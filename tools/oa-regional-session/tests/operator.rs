@@ -38,11 +38,7 @@ fn console_binaries() -> &'static [PathBuf; 2] {
                 // Strip only this private test copy; console startup hashes this exact executable.
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-                let status = Command::new("strip")
-                    .arg("-S")
-                    .arg(path)
-                    .status()
-                    .expect("the Unix test environment provides the installed strip tool");
+                let status = Command::new("strip").arg("-S").arg(path).status().unwrap();
                 assert!(
                     status.success(),
                     "debug sections are removed from the test copy"
