@@ -1569,7 +1569,7 @@ fn bad_row_reasons_are_counted_independently_and_may_overlap() {
 
 // REQ: OA-CA-016
 #[test]
-fn two_aircraft_on_the_ground_are_counted_apart_and_one_on_the_ground_is_flagged() {
+fn any_explicit_ground_report_excludes_the_pair_and_closes_prior_alerts() {
     let mut r = rig();
     let mut p = still(1, 0.0, 0.0, 500.0);
     p[0].ground = ON_GROUND;
@@ -1577,20 +1577,23 @@ fn two_aircraft_on_the_ground_are_counted_apart_and_one_on_the_ground_is_flagged
     let out = step(&mut r, 0, &p);
     assert_eq!((out.stats.ground_excluded, ca_open_len(&r.st)), (1, 0));
     assert_eq!(out.report, NetReport::Running);
-    // One on the ground with no altitude, one airborne: tested horizontally and flagged.
     let mut r = rig();
-    let mut p = still(1, 0.0, 0.0, 500.0);
-    p[0].ground = ON_GROUND;
-    p[0].alt_ft = f32::NAN;
-    p[0].vrate_fpm = f32::NAN;
+    let p = head_on(10_000.0);
     step(&mut r, 0, &p);
-    ca_finish(&mut r.st, &mut r.alerts, &mut r.net);
-    let a = r.alerts.items[0];
-    assert_eq!(
-        a.flags & (AF_ONE_GROUND | AF_ALT_UNKNOWN),
-        AF_ONE_GROUND | AF_ALT_UNKNOWN
-    );
-    assert_eq!(a.ground_either, 1);
+    assert!(ca_open_len(&r.st) > 0);
+    let mut grounded = p;
+    grounded[0].ground = ON_GROUND;
+    let out = step(&mut r, 1, &grounded);
+    assert_eq!(ca_open_len(&r.st), 0);
+    assert!(out.stats.ground_excluded > 0);
+    assert_eq!(out.stats.closed, 1);
+
+    let mut r = rig();
+    let mut uncertain_ground = head_on(10_000.0);
+    uncertain_ground[0].ground = GROUND_UNKNOWN;
+    let out = step(&mut r, 0, &uncertain_ground);
+    assert_eq!(out.stats.ground_excluded, 0);
+    assert!(ca_open_len(&r.st) > 0);
 }
 
 // REQ: OA-CA-017

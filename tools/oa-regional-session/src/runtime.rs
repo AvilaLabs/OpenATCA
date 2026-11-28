@@ -604,6 +604,7 @@ pub const MAX_PERFORMANCE_ENVELOPES: usize = MAX_DRIVER_FLIGHTS;
 fn transaction_item(event: &crate::input::NormalizedEvent) -> bool {
     match event.kind {
         crate::input::EventKind::Position { .. }
+        | crate::input::EventKind::Ground
         | crate::input::EventKind::Flight(_)
         | crate::input::EventKind::FiledRoute { .. }
         | crate::input::EventKind::ActiveCursor { .. } => true,
@@ -960,7 +961,8 @@ fn quarantine_stats(
 fn surveillance_refusal_reason(error: surveillance::SurveillanceStageError) -> Option<u16> {
     match error {
         surveillance::SurveillanceStageError::FailedSession => None,
-        surveillance::SurveillanceStageError::BarometricEvidenceCapacity => {
+        surveillance::SurveillanceStageError::BarometricEvidenceCapacity
+        | surveillance::SurveillanceStageError::GroundEvidenceCapacity => {
             Some(REASON_RESOURCE_LIMIT)
         }
         surveillance::SurveillanceStageError::WrongSourceKind

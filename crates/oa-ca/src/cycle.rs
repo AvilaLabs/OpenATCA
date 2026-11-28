@@ -334,7 +334,7 @@ fn evaluate(
     ) else {
         return false;
     };
-    if oi.ground == ON_GROUND && oj.ground == ON_GROUND {
+    if oi.ground == ON_GROUND || oj.ground == ON_GROUND {
         stats.ground_excluded += 1;
         return true;
     }
@@ -808,8 +808,19 @@ fn ca_cycle_inner(
     }
     alt_lost(st, t_ns, events, &mut stats);
     let hyst = st.cfg.hysteresis_ns;
+    let observed_tracks = &st.obs;
+    for open in &mut st.open {
+        if observed_tracks.iter().any(|track| {
+            track.ground == ON_GROUND && (track.addr == open.addr_a || track.addr == open.addr_b)
+        }) {
+            open.end_ns = t_ns;
+        }
+    }
     st.open.retain(|o| {
-        if t_ns.saturating_sub(o.end_ns) >= hyst {
+        let ground_reported = observed_tracks.iter().any(|track| {
+            track.ground == ON_GROUND && (track.addr == o.addr_a || track.addr == o.addr_b)
+        });
+        if ground_reported || t_ns.saturating_sub(o.end_ns) >= hyst {
             if !alert_push(alerts, o) {
                 stats.alerts_dropped += 1;
             }

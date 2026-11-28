@@ -163,6 +163,8 @@ pub enum EventKind {
         /// Absence is preserved for legacy/manual inputs; this is not an authentication claim.
         track_callsign: Option<[u8; 8]>,
     },
+    /// Explicit source report that this address is on the ground; it carries no position.
+    Ground,
     Flight(FlightOperation),
     Operator(OperatorCommand),
     Route {
@@ -540,6 +542,7 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
 fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputError> {
     let kind = match kind_name {
         "POS" if parts.len() == 15 || parts.len() == 17 => parse_position(parts)?,
+        "GROUND" if parts.len() == 9 => EventKind::Ground,
         "FLIGHT" => parse_flight(parts)?,
         "COMMAND" if parts.len() == 14 || parts.len() == 15 => {
             use oa_display::interaction::Intent;
@@ -685,12 +688,15 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     let centre = alphanumeric_field::<4>(centre_text)?;
     // ADS-B carries an aircraft address, not a GUFI. Preserve explicit absence instead of
     // requiring a normalizer to manufacture a flight identity for raw surveillance.
-    if flight_gufi == 0 && !matches!(kind_name, "POS" | "FEED") {
+    if flight_gufi == 0 && !matches!(kind_name, "POS" | "GROUND" | "FEED") {
+        return Err(InputError::EmptyIdentity);
+    }
+    if kind_name == "GROUND" && flight_gufi != 0 {
         return Err(InputError::EmptyIdentity);
     }
     let address_required = matches!(
         kind_name,
-        "POS" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
+        "POS" | "GROUND" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
     ) || (kind_name == "FLIGHT" && part(&parts, 9)? == "ADDRESS");
     if aircraft_address == 0 && address_required {
         return Err(InputError::EmptyIdentity);
@@ -708,7 +714,7 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
         return Err(InputError::SourceAfterReceipt);
     }
     let expected_source = match kind_name {
-        "POS" => Some(SourceKind::Surveillance),
+        "POS" | "GROUND" => Some(SourceKind::Surveillance),
         "FLIGHT" | "COMMAND" => Some(SourceKind::Flight),
         "ROUTE" | "FILED_ROUTE" | "CURSOR" => Some(SourceKind::Route),
         _ => None,
@@ -846,6 +852,32 @@ mod tests {
         assert!(parse_event_line(&future_raw).is_err());
         let source_after_raw = line.replace("1000000000", "2000000000");
         assert!(parse_event_line(&source_after_raw).is_err());
+    }
+
+    // REQ: OA-REG-011
+    #[test]
+    fn explicit_ground_row_round_trips_without_fabricated_position_or_flight_identity() {
+        let line = "v1\t2000000000\t1000000000\t9\tSURVEILLANCE\t00000000000000000000000000000000\tABCDEF\tZAU\tGROUND";
+        let event = parse_event_line(line).unwrap();
+        assert_eq!(event.identity.flight_gufi, 0);
+        assert_ne!(event.identity.aircraft_address, 0);
+        assert_eq!(event.kind, crate::input::EventKind::Ground);
+        let serialized = serialize_recorded_events(&[event]).unwrap();
+        let mut rows = serialized.lines();
+        assert_eq!(rows.next(), Some("OA-RS\t1"));
+        let encoded = rows.next().unwrap();
+        assert!(rows.next().is_none());
+        assert!(encoded.ends_with("\tGROUND"));
+        assert_eq!(parse_event_line(encoded).unwrap(), event);
+        let associated = line.replace(
+            "00000000000000000000000000000000",
+            "00000000000000000000000000000001",
+        );
+        assert!(parse_event_line(&associated).is_err());
+        let missing_address = line.replace("ABCDEF", "000000");
+        assert!(parse_event_line(&missing_address).is_err());
+        let wrong_source = line.replacen("SURVEILLANCE", "FLIGHT", 1);
+        assert!(parse_event_line(&wrong_source).is_err());
     }
 
     #[test]
