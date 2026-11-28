@@ -353,11 +353,6 @@ pub fn data_block_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
     Ok(text)
 }
 
-fn strip_text_right_edge(placement: StatusStripPlacement, text: &str) -> Result<u32, DisplayError> {
-    let bounds = placement.bounds_for(text)?;
-    u32::try_from(bounds.x1).map_err(|_| DisplayError::BadView("status row right edge is invalid"))
-}
-
 /// Maximum padded right edge of every status row the regional profile can emit.
 ///
 /// Safety strings are produced and measured by the safety renderer. Operator labels use their
@@ -371,7 +366,9 @@ pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32
             "data-block notice row is unavailable",
         ))?;
     let notice_text = data_block_notice_text(profile.max_data_blocks)?;
-    let mut maximum = strip_text_right_edge(notice, text_str(&notice_text))?;
+    let notice_bounds = notice.bounds_for(text_str(&notice_text))?;
+    let mut maximum = u32::try_from(notice_bounds.x1)
+        .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?;
     maximum = maximum.max(crate::core::safety::reserved_header_maximum_width(&plan)?);
 
     let mut maximum_console = text_new();
