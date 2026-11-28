@@ -79,6 +79,7 @@ pub struct RegionalStripProfile {
 
 /// Renderer-owned widths and family allocations for one regional strip profile.
 /// Budgets are computed here with the width envelope, so consumers reuse the same result.
+// A7.2: cold struct, size guard waived (one-shot validated admission result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionalStripRequirements {
     minimum_width_px: u32,
@@ -573,6 +574,10 @@ mod tests {
             regional_strip_minimum_width(profile).unwrap(),
             safety_right_edge_px
         );
+        let no_families = regional_strip_requirements(profile).unwrap();
+        assert_eq!(no_families.minimum_width_px(), safety_right_edge_px);
+        assert_eq!(no_families.msaw_budget(), None);
+        assert_eq!(no_families.final_monitor_budget(), None);
 
         let maximum_final = RegionalStripProfile {
             final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS),
@@ -581,17 +586,37 @@ mod tests {
         // The retained final-family budget conservatively probes a 77-character heading
         // envelope at size10: x8 + 770px + 2px padding. It exceeds the safety floor by2px.
         assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 780);
+        let mixed = RegionalStripProfile {
+            msaw_marker_budget: Some(3),
+            final_monitor_marker_budget: Some(5),
+            ..profile
+        };
+        let requirements = regional_strip_requirements(mixed).unwrap();
+        assert_eq!(requirements.minimum_width_px(), 780);
+        let msaw = requirements
+            .msaw_budget()
+            .expect("MSAW allocation is present");
+        assert_eq!(msaw.circles, 6);
+        assert_eq!(msaw.texts, 5);
+        let final_monitor = requirements
+            .final_monitor_budget()
+            .expect("final allocation is present");
+        assert_eq!(final_monitor.circles, 10);
+        assert_eq!(final_monitor.texts, 7);
+
         let invalid_final = RegionalStripProfile {
             final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
             ..profile
         };
         assert!(regional_strip_minimum_width(invalid_final).is_err());
+        assert!(regional_strip_requirements(invalid_final).is_err());
 
         let invalid_family = RegionalStripProfile {
             msaw_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
             ..profile
         };
         assert!(regional_strip_minimum_width(invalid_family).is_err());
+        assert!(regional_strip_requirements(invalid_family).is_err());
     }
 
     // Mutation: changing the shared omission formatter can make admission and the presenter
