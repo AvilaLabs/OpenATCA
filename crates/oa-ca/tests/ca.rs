@@ -13,8 +13,8 @@ use oa_ca::solve::*;
 use oa_ca::*;
 use oa_geo::aeqd::{frame_new, unproject};
 use oa_safety::inhibit::{
-    inhibit_config_none, inhibit_create, inhibits_new, pair_suppress_create, suppressed_log,
-    InhibitConfig, InhibitRequest,
+    inhibit_config_none, inhibit_create, inhibit_terminal_add, inhibits_new, pair_suppress_create,
+    suppressed_log, InhibitConfig, InhibitRequest,
 };
 use oa_safety::net::{
     net_status, state_table_new, NetId, NetReport, NetState, Reason, StateTable, NET_COUNT,
@@ -760,6 +760,118 @@ fn pair_suppression_keeps_the_detected_conflict_and_reveals_the_same_alert_after
     assert_eq!(visible.stats.suppressed, 0);
     assert_eq!(ca_open_len(&st), 1);
     assert_eq!(ca_open(&st)[0].start_ns, 0);
+    assert_eq!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
+}
+
+// REQ: OA-CA-037, OA-SAF-024
+#[test]
+fn terminal_suppression_uses_both_corrected_altitudes_at_the_presenter_boundary() {
+    let mut st = ca_new(&cfg()).unwrap();
+    let mut alerts = alert_log_new(16).unwrap();
+    let mut events = event_log_new(16).unwrap();
+    let mut net = state_table_new(30 * S, 5 * S).unwrap();
+    let mut inhibits = inhibits_new();
+    let profile = oa_runway::terminal::TerminalProfile::parse(
+        b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t0\t20000000000\tRWY OPS\tSUPERVISOR\n",
+    )
+    .unwrap();
+    let footprint = profile
+        .derive_footprint(
+            "KXYZ",
+            "09",
+            "27",
+            oa_runway::plane::Geo {
+                lat_deg: 41.5,
+                lon_deg: -88.005,
+            },
+            oa_runway::plane::Geo {
+                lat_deg: 41.5,
+                lon_deg: -87.995,
+            },
+        )
+        .unwrap();
+    inhibit_terminal_add(&mut inhibits, footprint).unwrap();
+    let rows = [
+        CaTrack {
+            lat_deg: 41.5,
+            lon_deg: -88.0005,
+            addr: 1,
+            vel_east_mps: 100.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 10_000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+        },
+        CaTrack {
+            lat_deg: 41.5,
+            lon_deg: -87.9995,
+            addr: 2,
+            vel_east_mps: -100.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 10_000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+        },
+    ];
+    let corrected = [
+        TerminalAltitude::new(1, 415_000_000, -880_005_000, 1000, S).unwrap(),
+        TerminalAltitude::new(2, 415_000_000, -879_995_000, 1500, S).unwrap(),
+    ];
+    let context = CaCycleInhibits::new(&mut inhibits, &corrected, 0).unwrap();
+    let hidden = ca_cycle_with_terminal_inhibits(
+        &mut st,
+        S,
+        &rows,
+        &mut alerts,
+        &mut events,
+        &mut net,
+        context,
+    );
+    assert_eq!(hidden.stats.suppressed, 1);
+    assert_eq!(
+        ca_open_len(&st),
+        1,
+        "terminal suppression preserves detector state"
+    );
+    assert_eq!(
+        ca_open(&st)[0].alt_ft,
+        10_000.0,
+        "detector altitude remains unchanged"
+    );
+    assert_ne!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
+    let receipt = suppressed_log(&inhibits).last().unwrap();
+    assert_eq!(
+        (
+            receipt.addr_a,
+            receipt.addr_b,
+            receipt.alert_start_ns,
+            receipt.inhibition_id,
+            receipt.source
+        ),
+        (1, 2, S, 1, 3)
+    );
+
+    let outside_band = [
+        corrected[0],
+        TerminalAltitude::new(2, 415_000_000, -879_995_000, 1801, 2 * S).unwrap(),
+    ];
+    let context = CaCycleInhibits::new(&mut inhibits, &outside_band, 0).unwrap();
+    let visible = ca_cycle_with_terminal_inhibits(
+        &mut st,
+        2 * S,
+        &rows,
+        &mut alerts,
+        &mut events,
+        &mut net,
+        context,
+    );
+    assert_eq!(visible.stats.suppressed, 0);
+    assert_eq!(ca_open_len(&st), 1);
+    assert_eq!(ca_open(&st)[0].start_ns, S);
     assert_eq!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
 }
 

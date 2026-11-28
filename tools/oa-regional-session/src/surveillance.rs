@@ -2,11 +2,11 @@
 //! the issue tick feeds both conflict alert and scope; intended routes never suppress CA.
 
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
-use oa_airspace::core::model::Model;
+use oa_airspace::core::model::{point_kind, str_at, Model};
 use oa_ca::{
-    alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, event_log_clear,
-    event_log_new, Area, CaConfig, CaTrack, Volume, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN,
-    MAX_VOLUMES,
+    alert_log_clear, alert_log_new, ca_cycle_with_terminal_inhibits, ca_new, ca_open,
+    event_log_clear, event_log_new, Area, CaConfig, CaCycleInhibits, CaTrack, TerminalAltitude,
+    Volume, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, MAX_VOLUMES,
 };
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
@@ -16,7 +16,10 @@ use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK};
-use oa_safety::inhibit::{inhibits_new, InhibitTable};
+use oa_safety::inhibit::{
+    inhibit_terminal_add, inhibit_terminal_clear, inhibit_terminal_count, inhibits_new,
+    InhibitTable,
+};
 use oa_safety::net::{state_table_new, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
@@ -191,6 +194,139 @@ pub struct Surveillance {
     tracker_drop_after_ns: i64,
 }
 
+/// Bind a verified terminal component to the exact threshold rows in its verified snapshot.
+/// Construction is all-or-empty: malformed model references never leave a partial inhibition set.
+pub(crate) fn install_terminal_profile(
+    surveillance: &mut Surveillance,
+    model: &Model,
+    profile: &oa_runway::terminal::TerminalProfile,
+) -> Result<(), String> {
+    let mut footprints = Vec::with_capacity(oa_runway::terminal::TERMINAL_RULE_CAP);
+    for rule in profile.rules() {
+        let rule = rule.map_err(|_| "terminal profile text is invalid".to_owned())?;
+        let mut endpoints = [None, None];
+        for (slot, name) in [&rule.end_a, &rule.end_b].into_iter().enumerate() {
+            let mut matches = model
+                .points
+                .kind
+                .iter()
+                .enumerate()
+                .filter(|(index, kind)| {
+                    **kind == point_kind::THRESHOLD
+                        && model
+                            .points
+                            .ident
+                            .get(*index)
+                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(name))
+                        && model
+                            .points
+                            .scope
+                            .get(*index)
+                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(rule.airport))
+                });
+            let (index, _) = matches.next().ok_or_else(|| {
+                "terminal runway threshold is absent from verified model".to_owned()
+            })?;
+            if matches.next().is_some() {
+                return Err("terminal runway threshold is ambiguous in verified model".into());
+            }
+            let lat = model
+                .points
+                .lat
+                .get(index)
+                .copied()
+                .ok_or("terminal threshold latitude is absent")?;
+            let lon = model
+                .points
+                .lon
+                .get(index)
+                .copied()
+                .ok_or("terminal threshold longitude is absent")?;
+            let endpoint = endpoints
+                .get_mut(slot)
+                .ok_or("terminal endpoint slot is invalid")?;
+            *endpoint = Some(oa_runway::plane::Geo {
+                lat_deg: f64::from(lat) / 1.0e7,
+                lon_deg: f64::from(lon) / 1.0e7,
+            });
+        }
+        let [Some(a), Some(b)] = endpoints else {
+            return Err("terminal threshold pair is incomplete".into());
+        };
+        let footprint = profile
+            .derive_footprint(rule.airport, rule.end_a, rule.end_b, a, b)
+            .ok_or("terminal runway footprint cannot be derived")?;
+        if footprints.len() >= oa_runway::terminal::TERMINAL_RULE_CAP {
+            return Err("terminal profile exceeds runtime rule capacity".into());
+        }
+        footprints.push(footprint);
+    }
+    inhibit_terminal_clear(&mut surveillance.inhibits);
+    for footprint in footprints {
+        if let Err(error) = inhibit_terminal_add(&mut surveillance.inhibits, footprint) {
+            inhibit_terminal_clear(&mut surveillance.inhibits);
+            return Err(format!("terminal control installation refused: {error:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn terminal_altitudes_for_cycle(
+    surveillance: &mut Surveillance,
+    time_ns: i64,
+    tracks: &[ObservedTrack],
+    flags: &[u8],
+    ca_rows: &[CaTrack],
+) -> Result<Vec<TerminalAltitude>, String> {
+    if inhibit_terminal_count(&surveillance.inhibits) == 0 || surveillance.msaw.is_none() {
+        return Ok(Vec::new());
+    }
+    if tracks.len() != flags.len() || tracks.len() != ca_rows.len() {
+        return Err("terminal inhibition rows lost track alignment".into());
+    }
+    let mut result = Vec::with_capacity(tracks.len());
+    let service = surveillance
+        .msaw
+        .as_mut()
+        .ok_or("terminal inhibition requires configured METAR service")?;
+    for ((track, flags), ca_row) in tracks.iter().zip(flags).zip(ca_rows) {
+        if *flags & (O_COAST | O_UNCERTAIN | O_IDENTITY_UNCONFIRMED) != 0 || *flags & O_HAS_ALT == 0
+        {
+            continue;
+        }
+        let Some(source_ns) = surveillance.baro_seen.get(&track.address).copied() else {
+            continue;
+        };
+        let Some(age_ns) = time_ns.checked_sub(source_ns) else {
+            continue;
+        };
+        if age_ns < 0 || age_ns > surveillance.tracker_drop_after_ns {
+            continue;
+        }
+        let Some(corrected_altitude_ft) = service.terminal_datum_ft(
+            f64::from(track.lat_e7) / 1.0e7,
+            f64::from(track.lon_e7) / 1.0e7,
+            time_ns,
+            f64::from(ca_row.alt_ft),
+        ) else {
+            continue;
+        };
+        let row = TerminalAltitude::new(
+            track.address,
+            track.lat_e7,
+            track.lon_e7,
+            corrected_altitude_ft,
+            source_ns,
+        )
+        .map_err(|_| "terminal altitude row is invalid")?;
+        result.push(row);
+    }
+    if result.len() > oa_ca::CA_TERMINAL_ALTITUDE_CAP {
+        return Err("terminal altitude row capacity exceeded".into());
+    }
+    Ok(result)
+}
+
 /// Callsign carried by an accepted position observation. It may survive coast frames only while
 /// the live tracker emits the same address/source epoch within its configured drop interval.
 /// This is observation-level corroboration data, never an authentication claim.
@@ -323,6 +459,7 @@ struct ProductCycleContext<'a, 'policy> {
     include_surveillance: bool,
     track_health_period_ns: i64,
     tracks: &'a [ObservedTrack],
+    flags: &'a [u8],
     ca_rows: &'a [CaTrack],
     msaw_rows: &'a [oa_msaw::MsawTrack],
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
@@ -1652,14 +1789,28 @@ fn run_frame_products(
         )?),
         None => None,
     };
-    let ca = ca_cycle_with_inhibits(
+    let terminal_altitudes = terminal_altitudes_for_cycle(
+        s,
+        context.time_ns,
+        context.tracks,
+        context.flags,
+        context.ca_rows,
+    )?;
+    let max_terminal_source_age_ns = s.tracker_drop_after_ns;
+    let terminal_inhibits = CaCycleInhibits::new(
+        &mut s.inhibits,
+        &terminal_altitudes,
+        max_terminal_source_age_ns,
+    )
+    .map_err(|_| "terminal inhibition sidecar refused its bounded row set")?;
+    let ca = ca_cycle_with_terminal_inhibits(
         &mut s.ca,
         context.time_ns,
         context.ca_rows,
         &mut s.alerts,
         &mut s.events,
         &mut s.states,
-        &mut s.inhibits,
+        terminal_inhibits,
     );
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
@@ -2033,6 +2184,7 @@ fn surveillance_finish_with_policy(
             include_surveillance,
             track_health_period_ns,
             tracks: &tracks,
+            flags: &flags,
             ca_rows: &ca_rows,
             msaw_rows: &msaw_rows,
             policy_for_track,
@@ -3364,6 +3516,141 @@ mod tests {
             model.points.name.push(model::StrIx::NONE);
         }
         model
+    }
+
+    fn append_test_threshold(model: &mut Model, name: &str, lat: i32, lon: i32) {
+        let interned = |model: &mut Model, value: &str| {
+            let index = model::StrIx::new(
+                u32::try_from(model.strings.offsets.len().saturating_sub(1)).unwrap_or(u32::MAX),
+            );
+            model.strings.text.push_str(value);
+            model
+                .strings
+                .offsets
+                .push(u32::try_from(model.strings.text.len()).unwrap_or(u32::MAX));
+            index
+        };
+        let ident = interned(model, name);
+        let scope = interned(model, "KXYZ");
+        model.points.kind.push(model::point_kind::THRESHOLD);
+        model.points.lat.push(lat);
+        model.points.lon.push(lon);
+        model.points.elev_ft.push(model::ELEV_NONE);
+        model.points.ident.push(ident);
+        model.points.alt_ident.push(model::StrIx::NONE);
+        model.points.region.push(model::StrIx::NONE);
+        model.points.scope.push(scope);
+        model.points.name.push(model::StrIx::NONE);
+    }
+
+    // REQ: OA-RWY-025
+    #[test]
+    fn terminal_profile_binds_unique_verified_thresholds_before_installation() {
+        let profile = oa_runway::terminal::TerminalProfile::parse(
+            b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t1000000000\t2000000000\tRWY OPS\tSUPERVISOR\n",
+        )
+        .expect("synthetic versioned runway profile");
+        let mut model = test_model();
+        model.points = model::Points::default();
+        model.strings = model::StrTable::default();
+        append_test_threshold(&mut model, "09", 410_000_000, -870_050_000);
+        append_test_threshold(&mut model, "27", 410_000_000, -869_950_000);
+        let mut surveillance = surveillance_new(
+            model.clone(),
+            SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 10.0,
+            },
+        )
+        .expect("synthetic surveillance");
+        install_terminal_profile(&mut surveillance, &model, &profile)
+            .expect("both unique runway ends bind");
+        let expected = profile.rules().count();
+        assert_eq!(inhibit_terminal_count(&surveillance.inhibits), expected);
+
+        append_test_threshold(&mut model, "09", 400_000_000, -750_000_000);
+        assert!(install_terminal_profile(&mut surveillance, &model, &profile).is_err());
+        assert_eq!(inhibit_terminal_count(&surveillance.inhibits), expected);
+    }
+
+    // REQ: OA-SAF-024
+    #[test]
+    fn terminal_altitude_sidecar_rejects_old_altitude_after_fresh_position() {
+        let profile = oa_runway::terminal::TerminalProfile::parse(
+            b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t1000000000\t2000000000\tRWY OPS\tSUPERVISOR\n",
+        )
+        .expect("synthetic versioned runway profile");
+        let mut model = test_model();
+        append_test_threshold(&mut model, "09", 400_000_000, -750_000_000);
+        append_test_threshold(&mut model, "27", 400_000_000, -749_900_000);
+        let mut surveillance = surveillance_new(
+            model.clone(),
+            SurveillanceConfig {
+                centre_lat_e7: 400_000_000,
+                centre_lon_e7: -750_000_000,
+                range_nm: 10.0,
+            },
+        )
+        .expect("synthetic surveillance");
+        install_terminal_profile(&mut surveillance, &model, &profile)
+            .expect("both unique runway ends bind");
+        surveillance.msaw = Some(
+            crate::msaw_bridge::regional_msaw_synthetic_for_profile(32, 1)
+                .expect("synthetic current-setting provider"),
+        );
+        let address = 0x00ab_cdef;
+        let time_ns = 200 * SECOND_NS;
+        let track = ObservedTrack {
+            state_ns: time_ns,
+            newest_source_ns: time_ns,
+            address,
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            altitude_ft: 1000,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let ca_row = CaTrack {
+            lat_deg: f64::from(track.lat_e7) / 1e7,
+            lon_deg: f64::from(track.lon_e7) / 1e7,
+            addr: address,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 1000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+        };
+        let track_rows = [track];
+        let track_flags = [O_HAS_ALT];
+        let ca_rows = [ca_row];
+        surveillance.baro_seen.insert(address, time_ns - SECOND_NS);
+        let fresh = terminal_altitudes_for_cycle(
+            &mut surveillance,
+            time_ns,
+            &track_rows,
+            &track_flags,
+            &ca_rows,
+        )
+        .expect("fresh accepted altitude is eligible for conversion");
+        assert_eq!(fresh.len(), track_rows.len());
+
+        let old_altitude_ns = time_ns - surveillance.tracker_drop_after_ns - 1;
+        surveillance.baro_seen.insert(address, old_altitude_ns);
+        // The position epoch remains at the current frame; only accepted altitude evidence ages.
+        let no_old_altitude = terminal_altitudes_for_cycle(
+            &mut surveillance,
+            time_ns,
+            &track_rows,
+            &track_flags,
+            &ca_rows,
+        )
+        .expect("stale altitude is a noneligible input, not a runtime failure");
+        assert!(no_old_altitude.is_empty());
     }
 
     fn review_map_model() -> Model {

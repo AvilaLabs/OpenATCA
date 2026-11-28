@@ -1673,7 +1673,11 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
     audit_checkpoint: oa_audit_core::Checkpoint,
 ) -> Result<RegionalRuntime, String> {
     let identity = package.identity();
-    regional_new_with_source_identity_and_checkpoint(
+    let terminal_profile = package.terminal_profile();
+    if package.terminal_profile_bytes().is_some() != terminal_profile.is_some() {
+        return Err("verified terminal component could not be loaded".into());
+    }
+    let mut runtime = regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model: package.model().clone(),
             expected_snapshot_sha256: identity.snapshot_sha256,
@@ -1684,7 +1688,15 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
         profile,
         DEFAULT_SESSION_NAMESPACE,
         audit_checkpoint,
-    )
+    )?;
+    if let Some(terminal_profile) = terminal_profile {
+        surveillance::install_terminal_profile(
+            &mut runtime.surveillance,
+            &runtime.model,
+            &terminal_profile,
+        )?;
+    }
+    Ok(runtime)
 }
 
 /// Construct a runtime with an explicit nonzero namespace for normalized-item quarantine IDs.
@@ -2832,6 +2844,10 @@ mod transaction_tests {
     use crate::input::{
         parse_event_line, EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind,
     };
+    use oa_adapt::manifest::{
+        issue_new_package_with_terminal_profile, verify_current, write_new_package, ChangeClass,
+        TerminalPackageIssue,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_config(range_nm: f64) -> SurveillanceConfig {
@@ -2843,6 +2859,9 @@ mod transaction_tests {
     }
 
     static NEXT_QUARANTINE_AUDIT_TEST: AtomicU64 = AtomicU64::new(0);
+    const TERMINAL_TEST_CONTROL_ID: u32 = 1;
+    const TERMINAL_TEST_PAIR: (u32, u32) = (1, 2);
+    const TERMINAL_TEST_PROFILE: &[u8] = b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t0\t10000000000000\tRWY OPS\tSUPERVISOR\n";
 
     // REQ: OA-QUAR-004, OA-REG-013
     #[test]
@@ -2874,6 +2893,226 @@ mod transaction_tests {
             .offsets
             .push(u32::try_from(model.strings.text.len()).unwrap());
         index
+    }
+
+    fn append_terminal_threshold(model: &mut Model, name: &str, lat: i32, lon: i32) {
+        let ident = intern(model, name);
+        let scope = intern(model, "KXYZ");
+        let points = &mut model.points;
+        points
+            .kind
+            .push(oa_airspace::core::model::point_kind::THRESHOLD);
+        points.lat.push(lat);
+        points.lon.push(lon);
+        points.elev_ft.push(oa_airspace::core::model::ELEV_NONE);
+        points.ident.push(ident);
+        points.alt_ident.push(oa_airspace::core::model::StrIx::NONE);
+        points.region.push(oa_airspace::core::model::StrIx::NONE);
+        points.scope.push(scope);
+        points.name.push(oa_airspace::core::model::StrIx::NONE);
+        oa_airspace::core::model::bit_push(&mut points.src_nasr, false);
+        oa_airspace::core::model::bit_push(&mut points.src_cifp, false);
+        oa_airspace::core::model::bit_push(&mut points.in_area, true);
+        oa_airspace::core::model::bit_push(&mut points.cls_b, false);
+        oa_airspace::core::model::bit_push(&mut points.cls_c, false);
+        oa_airspace::core::model::bit_push(&mut points.cls_d, false);
+        oa_airspace::core::model::bit_push(&mut points.cls_e, false);
+    }
+
+    fn issued_terminal_runtime(lat_e7: i32) -> (RegionalRuntime, std::path::PathBuf) {
+        let mut model = synthetic_model().expect("synthetic package model");
+        // The test needs only the two runway thresholds; remove unrelated FIX rows so the
+        // snapshot's strictly sorted point table remains valid when thresholds are added.
+        model.points = oa_airspace::core::model::Points::default();
+        model.strings = oa_airspace::core::model::StrTable::default();
+        append_terminal_threshold(&mut model, "09", lat_e7, -870_050_000);
+        append_terminal_threshold(&mut model, "27", lat_e7, -869_950_000);
+        let snapshot =
+            oa_airspace::core::snapshot::encode(&model).expect("terminal model snapshot encodes");
+        static NEXT_TERMINAL_PACKAGE: AtomicU64 = AtomicU64::new(0);
+        let serial = NEXT_TERMINAL_PACKAGE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "oa-regional-terminal-package-{}-{serial}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).expect("create temporary synthetic package parent");
+        let previous = root.join("previous");
+        let issued = root.join("issued");
+        let previous_pin = write_new_package(&previous, &snapshot, "base", "TEST", "BASE-1")
+            .expect("write synthetic predecessor");
+        let pver_catalog = b"schema,synthetic-pver-v1\nsynthetic-pver-v1,full,T1,410000000,-870000000,1.0,2.0,100.0,1.0\n";
+        let (_, pin) = issue_new_package_with_terminal_profile(
+            &issued,
+            TerminalPackageIssue {
+                snapshot_bytes: &snapshot,
+                pver_catalog,
+                terminal_profile: TERMINAL_TEST_PROFILE,
+                ca_preset: None,
+                release: "synthetic-terminal",
+                facility: "TEST",
+                change_ref: "TERMINAL-TEST",
+                previous_root: &previous,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-test",
+                approver_principal_id: "approver-test",
+                reason: "synthetic terminal-profile integration",
+            },
+        )
+        .expect("issue and verify pinned v5 package");
+        let package = verify_current(&issued, pin).expect("verify issued v5 package");
+        let mut runtime = regional_new_from_issued_package(
+            package,
+            *b"TEST",
+            SurveillanceConfig {
+                centre_lat_e7: lat_e7,
+                centre_lon_e7: -870_000_000,
+                range_nm: 20.0,
+            },
+            DEFAULT_REGIONAL_RUN_PROFILE,
+        )
+        .expect("normal runtime activates verified terminal profile");
+        regional_enable_synthetic_msaw(&mut runtime)
+            .expect("attach bounded synthetic QNH and terrain provider");
+        (runtime, root)
+    }
+
+    fn terminal_position_event(
+        receipt_ns: i64,
+        sequence: u64,
+        address: u32,
+        lat_e7: i32,
+        lon_e7: i32,
+        east_mmps: i32,
+    ) -> NormalizedEvent {
+        let line = format!(
+            "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t0\t{address:06x}\tTEST\tPOS\t{lat_e7}\t{lon_e7}\t1000\t{east_mmps}\t0\t0"
+        );
+        parse_event_line(&line).expect("synthetic normal-path terminal position")
+    }
+
+    fn terminal_position_step(
+        runtime: &mut RegionalRuntime,
+        receipt_ns: i64,
+        sequence: u64,
+        lat_e7: i32,
+        offset_e7: i32,
+    ) -> Result<RegionalFrame, String> {
+        let second_sequence = sequence
+            .checked_add(1)
+            .ok_or("synthetic position sequence overflow")?;
+        let events = vec![
+            terminal_position_event(
+                receipt_ns,
+                sequence,
+                1,
+                lat_e7,
+                -870_000_000 - offset_e7,
+                84_000,
+            ),
+            terminal_position_event(
+                receipt_ns,
+                second_sequence,
+                2,
+                lat_e7,
+                -870_000_000 + offset_e7,
+                -84_000,
+            ),
+        ];
+        regional_step(
+            runtime,
+            &ReceiptBatch {
+                receipt_ns,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+    }
+
+    fn run_terminal_scenario(
+        lat_e7: i32,
+        first_time_ns: i64,
+    ) -> (RegionalFrame, std::path::PathBuf) {
+        let (mut runtime, root) = issued_terminal_runtime(lat_e7);
+        let first = terminal_position_step(&mut runtime, first_time_ns, 1, lat_e7, 20_000)
+            .expect("first ordinary position batch");
+        assert!(first.surveillance.ca_suppressed.is_empty());
+        let second_time_ns = first_time_ns
+            .checked_add(surveillance::SECOND_NS)
+            .expect("second report time");
+        let frame = terminal_position_step(&mut runtime, second_time_ns, 3, lat_e7, 10_000)
+            .expect("second ordinary position batch");
+        (frame, root)
+    }
+
+    fn assert_terminal_overlay(frame: &RegionalFrame, examined: u32, drawn: u32) {
+        assert!(frame.surveillance.raster_rendered);
+        let overlay = frame
+            .surveillance
+            .ca_overlay
+            .as_ref()
+            .expect("scope renderer reports CA overlay accounting");
+        assert_eq!(overlay.pairs_examined, examined);
+        assert_eq!(overlay.pairs_drawn, drawn);
+        assert_eq!(overlay.pairs_offscreen, 0);
+        assert_eq!(overlay.pairs_unlocated, 0);
+    }
+
+    // REQ: OA-CA-037, OA-ADAPT-007, OA-RWY-025
+    #[test]
+    fn issued_terminal_package_suppresses_only_with_current_qnh_at_runtime_presenter() {
+        let (current, current_root) = run_terminal_scenario(415_000_000, surveillance::SECOND_NS);
+        let pair = TERMINAL_TEST_PAIR;
+        let receipt = current
+            .surveillance
+            .ca_suppressed
+            .iter()
+            .find(|receipt| (receipt.addr_a, receipt.addr_b) == pair)
+            .expect("normal verified-package path records the hidden alert instance");
+        assert_eq!(receipt.inhibition_id, TERMINAL_TEST_CONTROL_ID);
+        assert_terminal_overlay(&current, 0, 0);
+        assert!(current.surveillance.ca_stats.suppressed > 0);
+        assert!(current
+            .surveillance
+            .ca_open
+            .iter()
+            .all(|alert| (alert.addr_a, alert.addr_b) != pair));
+        let _ = std::fs::remove_dir_all(current_root);
+
+        let (no_station, no_station_root) =
+            run_terminal_scenario(430_000_000, surveillance::SECOND_NS);
+        assert_terminal_overlay(&no_station, 1, 1);
+        assert!(no_station.surveillance.ca_suppressed.is_empty());
+        assert!(no_station
+            .surveillance
+            .ca_open
+            .iter()
+            .any(|alert| (alert.addr_a, alert.addr_b) == pair));
+        assert!(no_station
+            .surveillance
+            .msaw
+            .as_ref()
+            .and_then(|frame| frame.stats)
+            .is_some_and(|stats| stats.qnh_missing > 0));
+        let _ = std::fs::remove_dir_all(no_station_root);
+
+        let (stale_station, stale_station_root) =
+            run_terminal_scenario(415_000_000, 7_200 * surveillance::SECOND_NS);
+        assert_terminal_overlay(&stale_station, 1, 1);
+        assert!(stale_station.surveillance.ca_suppressed.is_empty());
+        assert!(stale_station
+            .surveillance
+            .ca_open
+            .iter()
+            .any(|alert| (alert.addr_a, alert.addr_b) == pair));
+        assert!(stale_station
+            .surveillance
+            .msaw
+            .as_ref()
+            .and_then(|frame| frame.stats)
+            .is_some_and(|stats| stats.qnh_missing > 0));
+        let _ = std::fs::remove_dir_all(stale_station_root);
     }
 
     // REQ: OA-QUAR-004, OA-AUDIT-002, OA-AUDIT-003, OA-AUDIT-005, OA-AUDIT-006

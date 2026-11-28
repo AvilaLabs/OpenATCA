@@ -20,6 +20,7 @@
 
 use crate::geom::{polygon_contains, polygon_extent, polygon_new, Polygon, Vertex, POLYGON_EMPTY};
 use crate::net::{net_index, NetId, NET_COUNT};
+use oa_runway::terminal::TerminalFootprint;
 
 /// Most inhibitions retained at once, all nets. C2: a facility runs a few deliberate inhibitions at a
 /// time (a closed range, a helicopter route, a noisy approach); 64 is more than 15 per net, so
@@ -40,6 +41,9 @@ pub const PAIR_SUPPRESS_CAP: usize = 128;
 pub const GROUP_SUPPRESS_CAP: usize = 16;
 /// Maximum aircraft in one group control. Membership is checked as a set; duplicates are refused.
 pub const GROUP_TRACK_CAP: usize = 64;
+/// Runway-derived terminal controls retained at once. Expired controls are removable and the
+/// bounded array is reused when a new verified profile is installed.
+pub const TERMINAL_CONTROL_CAP: usize = 64;
 /// Maximum work needed to check every pair and group control once.
 pub const CONTROL_LOOKUP_WORK_MAX: u32 =
     (PAIR_SUPPRESS_CAP + GROUP_SUPPRESS_CAP * GROUP_TRACK_CAP) as u32;
@@ -161,6 +165,8 @@ pub enum InhibitError {
     AlertControlIdsExhausted,
     /// Lookup budget was too small to inspect all bounded control records.
     AlertControlWorkLimit,
+    TerminalControlFull,
+    BadTerminalControl,
 }
 
 /// Why a removal was refused.
@@ -221,7 +227,7 @@ pub struct Suppressed {
     pub lat_e7: i32,
     pub lon_e7: i32,
     pub net: NetId,
-    /// 0 area inhibition, 1 pair control, 2 group control.
+    /// 0 area inhibition, 1 pair control, 2 group control, 3 runway-derived terminal control.
     pub source: u8,
 }
 // Budget: one bounded acknowledgement/audit record per suppressed alert instance.
@@ -342,6 +348,26 @@ pub struct AlertCandidate {
     pub control_work_budget: u32,
 }
 
+/// A single current CA endpoint with altitude corrected from an admitted setting. Values are
+/// checked again at the inhibition boundary; a missing corrected altitude is never suppressible.
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalEndpoint {
+    pub addr: u32,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub corrected_alt_ft: Option<i32>,
+    pub source_ns: TimeNs,
+}
+
+/// Exact pair and both endpoint snapshots for one terminal-suppression query.
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalPairCandidate {
+    pub alert: AlertCandidate,
+    pub endpoint_a: TerminalEndpoint,
+    pub endpoint_b: TerminalEndpoint,
+    pub max_source_age_ns: TimeNs,
+}
+
 /// The inhibitions in force at one position and time: `count` ids in `ids`, in table order.
 // A7.2: cold struct, size guard waived (a result on the stack).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +395,8 @@ pub struct InhibitTable {
     pair_controls_len: usize,
     group_controls: [GroupSuppression; GROUP_SUPPRESS_CAP],
     group_controls_len: usize,
+    terminal_controls: [Option<TerminalFootprint>; TERMINAL_CONTROL_CAP],
+    terminal_controls_len: usize,
     refused_control: u32,
     control_work_refused: u64,
     refused_full: u32,
@@ -377,7 +405,7 @@ pub struct InhibitTable {
 }
 
 /// An empty table. The one allocation of the subsystem is the caller's, for the value itself
-/// (about 200 KiB with all bounded logs/control tables): box it once at start.
+/// (about 212 KiB with all bounded logs/control tables): box it once at start.
 pub fn inhibits_new() -> InhibitTable {
     InhibitTable {
         items: [EMPTY; INHIBIT_CAP],
@@ -394,6 +422,8 @@ pub fn inhibits_new() -> InhibitTable {
         pair_controls_len: 0,
         group_controls: [GROUP_SUPPRESSION_EMPTY; GROUP_SUPPRESS_CAP],
         group_controls_len: 0,
+        terminal_controls: [None; TERMINAL_CONTROL_CAP],
+        terminal_controls_len: 0,
         refused_control: 0,
         control_work_refused: 0,
         refused_full: 0,
@@ -643,6 +673,164 @@ pub fn alert_control_suppress(
         }
     }
     Ok(matched)
+}
+
+/// Add one verified runway-derived terminal control. Duplicate control IDs and a full table are
+/// refused and counted. Replacing an adaptation calls [`inhibit_terminal_clear`] first.
+pub fn inhibit_terminal_add(
+    t: &mut InhibitTable,
+    footprint: TerminalFootprint,
+) -> Result<(), InhibitError> {
+    let id = footprint.control_id();
+    let Some(active_controls) = t.terminal_controls.get(..t.terminal_controls_len) else {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::BadTerminalControl);
+    };
+    if active_controls.iter().any(Option::is_none)
+        || id == 0
+        || active_controls
+            .iter()
+            .flatten()
+            .any(|existing| existing.control_id() == id)
+    {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::BadTerminalControl);
+    }
+    let Some(slot) = t.terminal_controls.get_mut(t.terminal_controls_len) else {
+        t.refused_full = t.refused_full.saturating_add(1);
+        return Err(InhibitError::TerminalControlFull);
+    };
+    *slot = Some(footprint);
+    t.terminal_controls_len += 1;
+    Ok(())
+}
+
+/// Remove all terminal controls when the active verified adaptation is replaced.
+pub fn inhibit_terminal_clear(t: &mut InhibitTable) {
+    t.terminal_controls.fill(None);
+    t.terminal_controls_len = 0;
+}
+
+pub fn inhibit_terminal_count(t: &InhibitTable) -> usize {
+    t.terminal_controls_len
+}
+
+/// Apply the terminal rule only when both current endpoints have valid corrected altitude and
+/// sufficiently fresh source time. Each matched control writes an exact pair/instance receipt;
+/// a full suppressed log is counted and never silently treated as complete.
+pub fn inhibit_terminal_suppress_pair(
+    t: &mut InhibitTable,
+    pair: &TerminalPairCandidate,
+) -> Result<bool, InhibitError> {
+    let candidate = pair.alert;
+    let (addr_a, addr_b) = canonical_pair(candidate.addr_a, candidate.addr_b);
+    if candidate.net != NetId::ConflictAlert
+        || candidate.addr_a == candidate.addr_b
+        || addr_a == 0
+        || pair.endpoint_a.addr == pair.endpoint_b.addr
+        || ![pair.endpoint_a.addr, pair.endpoint_b.addr].contains(&addr_a)
+        || ![pair.endpoint_a.addr, pair.endpoint_b.addr].contains(&addr_b)
+        || !valid_terminal_endpoint(&pair.endpoint_a, candidate.now_ns)
+        || !valid_terminal_endpoint(&pair.endpoint_b, candidate.now_ns)
+        || pair.max_source_age_ns < 0
+    {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::BadTerminalControl);
+    }
+    let (Some(alt_a), Some(alt_b)) = (
+        pair.endpoint_a.corrected_alt_ft,
+        pair.endpoint_b.corrected_alt_ft,
+    ) else {
+        return Ok(false);
+    };
+    for endpoint in [pair.endpoint_a, pair.endpoint_b] {
+        let Some(age) = candidate.now_ns.checked_sub(endpoint.source_ns) else {
+            t.refused_invalid = t.refused_invalid.saturating_add(1);
+            return Err(InhibitError::BadTerminalControl);
+        };
+        if age > pair.max_source_age_ns {
+            return Ok(false);
+        }
+    }
+    let point_a = oa_runway::plane::Geo {
+        lat_deg: f64::from(pair.endpoint_a.lat_e7) / 1.0e7,
+        lon_deg: f64::from(pair.endpoint_a.lon_e7) / 1.0e7,
+    };
+    let point_b = oa_runway::plane::Geo {
+        lat_deg: f64::from(pair.endpoint_b.lat_e7) / 1.0e7,
+        lon_deg: f64::from(pair.endpoint_b.lon_e7) / 1.0e7,
+    };
+    let valid_extent = t
+        .terminal_controls
+        .get(..t.terminal_controls_len)
+        .is_some_and(|controls| controls.iter().all(Option::is_some));
+    if !valid_extent {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::BadTerminalControl);
+    }
+    let mut matched = false;
+    for index in 0..t.terminal_controls_len {
+        let Some(Some(footprint)) = t.terminal_controls.get(index).copied() else {
+            t.refused_invalid = t.refused_invalid.saturating_add(1);
+            return Err(InhibitError::BadTerminalControl);
+        };
+        if !footprint.contains(point_a, alt_a, candidate.now_ns)
+            || !footprint.contains(point_b, alt_b, candidate.now_ns)
+        {
+            continue;
+        }
+        matched = true;
+        push_suppressed(t, &candidate, footprint.control_id(), 3);
+    }
+    Ok(matched)
+}
+
+fn valid_terminal_endpoint(endpoint: &TerminalEndpoint, now_ns: TimeNs) -> bool {
+    endpoint.addr != 0
+        && (-900_000_000..=900_000_000).contains(&endpoint.lat_e7)
+        && (-1_800_000_000..=1_800_000_000).contains(&endpoint.lon_e7)
+        && endpoint
+            .corrected_alt_ft
+            .is_none_or(|alt| (-100_000..=100_000).contains(&alt))
+        && endpoint.source_ns >= 0
+        && endpoint.source_ns <= now_ns
+}
+
+fn push_suppressed(
+    t: &mut InhibitTable,
+    candidate: &AlertCandidate,
+    inhibition_id: u32,
+    source: u8,
+) {
+    let (addr_a, addr_b) = canonical_pair(candidate.addr_a, candidate.addr_b);
+    let entry = Suppressed {
+        time_ns: candidate.now_ns,
+        alert_start_ns: candidate.alert_start_ns,
+        inhibition_id,
+        addr_a,
+        addr_b,
+        lat_e7: candidate.lat_e7,
+        lon_e7: candidate.lon_e7,
+        net: candidate.net,
+        source,
+    };
+    if let Some(slot) = t.suppressed.get_mut(t.suppressed_len) {
+        *slot = entry;
+        t.suppressed_len += 1;
+    } else {
+        t.suppressed_overflow = t.suppressed_overflow.saturating_add(1);
+        if let Some(n) = t.suppressed_overflow_net.get_mut(net_index(candidate.net)) {
+            *n = n.saturating_add(1);
+        }
+    }
+}
+
+fn canonical_pair(a: u32, b: u32) -> (u32, u32) {
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 fn log_control_suppression(
@@ -1124,4 +1312,96 @@ pub fn inhibits_refused_event_full(t: &InhibitTable) -> u32 {
 /// Requests refused because the table was full.
 pub fn inhibits_refused_full(t: &InhibitTable) -> u32 {
     t.refused_full
+}
+
+#[cfg(test)]
+mod terminal_extent_tests {
+    use super::*;
+
+    fn terminal_footprint() -> Result<TerminalFootprint, &'static str> {
+        let profile = oa_runway::terminal::TerminalProfile::parse(
+            b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t0\t20000000000\tRWY OPS\tSUPERVISOR\n",
+        )?;
+        profile
+            .derive_footprint(
+                "KXYZ",
+                "09",
+                "27",
+                oa_runway::plane::Geo {
+                    lat_deg: 41.5,
+                    lon_deg: -88.005,
+                },
+                oa_runway::plane::Geo {
+                    lat_deg: 41.5,
+                    lon_deg: -87.995,
+                },
+            )
+            .ok_or("valid test runway should derive a terminal footprint")
+    }
+
+    // REQ: OA-SAF-024
+    #[test]
+    fn terminal_add_refuses_invalid_stored_extent_without_installing_control(
+    ) -> Result<(), &'static str> {
+        let mut table = inhibits_new();
+        table.terminal_controls_len = TERMINAL_CONTROL_CAP + 1;
+
+        assert_eq!(
+            inhibit_terminal_add(&mut table, terminal_footprint()?),
+            Err(InhibitError::BadTerminalControl)
+        );
+        assert_eq!(table.terminal_controls_len, TERMINAL_CONTROL_CAP + 1);
+        assert!(table.terminal_controls.iter().all(Option::is_none));
+        assert_eq!(table.refused_invalid, 1);
+        Ok(())
+    }
+
+    // REQ: OA-SAF-024
+    #[test]
+    fn terminal_lookup_refuses_invalid_stored_extent_without_partial_receipt(
+    ) -> Result<(), &'static str> {
+        let mut table = inhibits_new();
+        let slot = table
+            .terminal_controls
+            .get_mut(0)
+            .ok_or("test terminal control slot is present")?;
+        *slot = Some(terminal_footprint()?);
+        table.terminal_controls_len = TERMINAL_CONTROL_CAP + 1;
+        let candidate = TerminalPairCandidate {
+            alert: AlertCandidate {
+                net: NetId::ConflictAlert,
+                addr_a: 0x00ab_cdef,
+                addr_b: 0x0012_3456,
+                alert_start_ns: 10,
+                lat_e7: 415_000_000,
+                lon_e7: -880_000_000,
+                alt_ft: Some(1_000),
+                now_ns: 15,
+                control_work_budget: CONTROL_LOOKUP_WORK_MAX,
+            },
+            endpoint_a: TerminalEndpoint {
+                addr: 0x00ab_cdef,
+                lat_e7: 415_000_000,
+                lon_e7: -880_050_000,
+                corrected_alt_ft: Some(1_000),
+                source_ns: 10,
+            },
+            endpoint_b: TerminalEndpoint {
+                addr: 0x0012_3456,
+                lat_e7: 415_000_000,
+                lon_e7: -879_950_000,
+                corrected_alt_ft: Some(1_000),
+                source_ns: 10,
+            },
+            max_source_age_ns: 10,
+        };
+
+        assert_eq!(
+            inhibit_terminal_suppress_pair(&mut table, &candidate),
+            Err(InhibitError::BadTerminalControl)
+        );
+        assert_eq!(table.suppressed_len, 0);
+        assert_eq!(table.refused_invalid, 1);
+        Ok(())
+    }
 }

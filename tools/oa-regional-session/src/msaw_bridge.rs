@@ -134,6 +134,45 @@ pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
     service.settings.msaw.max_open
 }
 
+impl RegionalMsaw {
+    /// Return an altitude on the admitted local altimeter datum. Terminal inhibition is only
+    /// eligible when the report has a current in-radius setting; the ordinary MSAW fallback is
+    /// deliberately not used here.
+    pub(crate) fn terminal_datum_ft(
+        &mut self,
+        lat_deg: f64,
+        lon_deg: f64,
+        cutoff_ns: i64,
+        pressure_alt_ft: f64,
+    ) -> Option<i32> {
+        if cutoff_ns < 0
+            || !lat_deg.is_finite()
+            || lat_deg.abs() > oa_msaw::MAX_ABS_LAT_DEG
+            || !lon_deg.is_finite()
+            || lon_deg.abs() > 180.0
+            || !pressure_alt_ft.is_finite()
+            || pressure_alt_ft.abs() > oa_msaw::MAX_ABS_ALT_FT
+        {
+            return None;
+        }
+        let time_s = cutoff_ns.div_euclid(1_000_000_000);
+        // Terminal suppression requires a current station setting. In particular, it must not
+        // inherit MSAW's historical/cold fallback or its no-QNH allowance.
+        self.qnh.setting_hpa(lat_deg, lon_deg, time_s)?;
+        let (corrected_ft, missing) =
+            self.qnh
+                .datum_ft(lat_deg, lon_deg, time_s, pressure_alt_ft, 0);
+        if missing || !corrected_ft.is_finite() || corrected_ft.abs() > oa_msaw::MAX_ABS_ALT_FT {
+            return None;
+        }
+        let rounded = oa_ieee::round(corrected_ft);
+        if rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
+            return None;
+        }
+        Some(rounded as i32)
+    }
+}
+
 // A3/C6: bounded cold frame evidence; all rows are copied before the core logs are drained.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionalMsawFrame {
@@ -549,6 +588,29 @@ mod tests {
             alt_change_10s_ft: f32::NAN,
             ground_ft: f32::NAN,
         }
+    }
+
+    // REQ: OA-SAF-024
+    #[test]
+    fn terminal_altitude_requires_a_current_local_setting_without_msa_fallback() {
+        let mut service = regional_msaw_synthetic(32).unwrap();
+        assert!(
+            service
+                .terminal_datum_ft(41.0, -87.0, 2_000_000_000, 1000.0)
+                .is_some(),
+            "current admitted setting supports correction"
+        );
+
+        assert_eq!(
+            service.terminal_datum_ft(41.0, -87.0, 7_200_000_000_000, 1000.0),
+            None,
+            "historical fallback must not qualify terminal inhibition"
+        );
+        assert_eq!(
+            service.terminal_datum_ft(41.0, -85.5, 2_000_000_000, 1000.0),
+            None,
+            "a station outside the admitted radius must not qualify terminal inhibition"
+        );
     }
 
     // REQ: OA-REG-011

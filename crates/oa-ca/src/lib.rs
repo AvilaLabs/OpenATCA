@@ -60,7 +60,9 @@ mod types;
 mod volume;
 
 pub use cycle::{
-    ca_cycle, ca_cycle_with_inhibits, ca_finish, ca_publish_refused, net_report_of, CycleOut,
+    ca_cycle, ca_cycle_with_inhibits, ca_cycle_with_terminal_inhibits, ca_finish,
+    ca_publish_refused, net_report_of, CaCycleInhibits, CycleOut, TerminalAltitude,
+    CA_TERMINAL_ALTITUDE_CAP,
 };
 pub use preset::{
     ca_preset_apply, ca_preset_facility, ca_preset_parse, CaPreset, CA_PRESET_MAX_BYTES,

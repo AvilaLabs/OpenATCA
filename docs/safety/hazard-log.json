@@ -1102,7 +1102,11 @@
     "OA-ZIP-011",
     "OA-ZIP-061",
     "OA-ZIP-062",
-    "OA-DEMO-002"
+    "OA-DEMO-002",
+    "OA-ADAPT-007",
+    "OA-CA-037",
+    "OA-RWY-025",
+    "OA-SAF-024"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -8809,7 +8813,9 @@
         "OA-RTE-005",
         "OA-RTE-010",
         "OA-RTE-011",
-        "OA-ADAPT-004"
+        "OA-ADAPT-004",
+        "OA-ADAPT-007",
+        "OA-RWY-025"
       ],
       "source_refs": [
         {
@@ -8823,6 +8829,10 @@
         {
           "document": "REQUIREMENTS.md",
           "locator": "OA-NOTAM-026"
+        },
+        {
+          "document": "REQUIREMENTS.md",
+          "locator": "OA-ADAPT-007 and OA-RWY-025"
         }
       ],
       "verification_refs": [
@@ -9330,6 +9340,26 @@
           "requirement_id": "OA-ASP-074",
           "file": "crates/oa-airspace/src/core/geom.rs",
           "test_name": "incomplete_segment_fallback_refuses_after_valid_sampling_exhausts_budget"
+        },
+        {
+          "requirement_id": "OA-ADAPT-007",
+          "file": "tools/oa-adapt/src/manifest.rs",
+          "test_name": "v5_terminal_component_roundtrips_with_pver_and_rejects_damage_or_unbound_runway"
+        },
+        {
+          "requirement_id": "OA-RWY-025",
+          "file": "crates/oa-runway/src/terminal.rs",
+          "test_name": "runway_terminal_profile_derives_footprint_and_enforces_time_band"
+        },
+        {
+          "requirement_id": "OA-RWY-025",
+          "file": "crates/oa-runway/src/terminal.rs",
+          "test_name": "runway_terminal_profile_rejects_duplicate_and_malformed_rows"
+        },
+        {
+          "requirement_id": "OA-RWY-025",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "terminal_profile_binds_unique_verified_thresholds_before_installation"
         }
       ],
       "proof_refs": []
@@ -9485,7 +9515,9 @@
         "OA-L23-002",
         "OA-RWY-020",
         "OA-RWY-021",
-        "OA-ENC-023"
+        "OA-ENC-023",
+        "OA-CA-037",
+        "OA-SAF-024"
       ],
       "source_refs": [
         {
@@ -9551,6 +9583,10 @@
         {
           "document": "Historical source provenance only; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde, evidence tree commit 4e95a3642771666f6bd4278108445830dbdbbffd; not current verification",
           "locator": "OA-CA-032: pinned evidence https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L431; historical locator [historical tools/oa-ca/tests/nas_hour.rs::the_census_counts_distinct_airborne_addresses_by_hour_and_minute (line 73)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L431)"
+        },
+        {
+          "document": "REQUIREMENTS.md",
+          "locator": "OA-CA-037 and OA-SAF-024"
         }
       ],
       "verification_refs": [
@@ -9893,6 +9929,30 @@
           "requirement_id": "OA-RWY-016",
           "file": "tools/oa-perf/tests/parallel_final.rs",
           "test_name": "synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning"
+        },
+        {
+          "requirement_id": "OA-CA-037",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "terminal_suppression_uses_both_corrected_altitudes_at_the_presenter_boundary"
+        },
+        {
+          "requirement_id": "OA-CA-037",
+          "file": "tools/oa-regional-session/src/runtime.rs",
+          "test_name": "issued_terminal_package_suppresses_only_with_current_qnh_at_runtime_presenter"
+        },
+        {"requirement_id": "OA-SAF-024","file": "crates/oa-safety/tests/safety.rs","test_name": "terminal_suppression_requires_both_corrected_endpoints_and_records_exact_pair_instance"},
+        {"requirement_id": "OA-SAF-024","file": "tools/oa-regional-session/src/msaw_bridge.rs","test_name": "terminal_altitude_requires_a_current_local_setting_without_msa_fallback"},
+        {"requirement_id": "OA-SAF-024","file": "tools/oa-regional-session/src/surveillance.rs","test_name": "terminal_altitude_sidecar_rejects_old_altitude_after_fresh_position"},
+        {"requirement_id": "OA-SAF-024","file": "tools/oa-regional-session/src/runtime.rs","test_name": "issued_terminal_package_suppresses_only_with_current_qnh_at_runtime_presenter"},
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/src/inhibit.rs",
+          "test_name": "terminal_add_refuses_invalid_stored_extent_without_installing_control"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/src/inhibit.rs",
+          "test_name": "terminal_lookup_refuses_invalid_stored_extent_without_partial_receipt"
         }
       ],
       "proof_refs": [
@@ -23325,7 +23385,11 @@
       "function": "controller_display_and_interaction",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Engineering safety candidate: overflow in pointer distance can trap the demo engine or select a wrong target. Widened deltas and pick-radius bounds precede squaring; regression exercises extreme i32 inputs and an actual valid target."
-    }
+    },
+    {"id": "OA-ADAPT-007","function": "navigation_and_adaptation_data","hazard_id": "HZ-AIRSPACE-001","rationale": "Engineering safety candidate: a damaged or misbound terminal component could install an unintended suppression footprint. The v5 synthetic issue/read-back and runtime binding tests check component identity and unique runway-threshold resolution against one verified snapshot. They do not authenticate the issuer or establish facility approval or operational suitability."},
+    {"id": "OA-CA-037","function": "conflict_alert","hazard_id": "HZ-CA-001","rationale": "Engineering safety candidate: stale or mismatched endpoint altitude evidence could hide an active conflict. The direct CA presenter and ordinary regional runtime tests verify that only eligible current corrected endpoint evidence suppresses the exact alert instance and that absent/stale QNH leaves it visible. The tests are synthetic and do not establish operational effectiveness."},
+    {"id": "OA-RWY-025","function": "geodetic_and_navigation_geometry","hazard_id": "HZ-AIRSPACE-001","rationale": "Engineering safety candidate: an ambiguous runway threshold or malformed terminal control could place an inhibition footprint incorrectly. The bounded profile and runtime tests reject malformed or nonunique binding and derive geometry only from the verified snapshot. The fixtures are synthetic and do not establish facility approval."},
+    {"id": "OA-SAF-024","function": "conflict_alert","hazard_id": "HZ-CA-001","rationale": "Engineering safety candidate: incorrectly applying terminal suppression could remove a conflict warning from presentation. The bounded inhibition-table and CA consumer tests require both endpoints to satisfy the same finite spatial, altitude and time rule with current corrected evidence; receipts preserve the exact instance and detector state remains active. No facility approval or operational suitability is claimed."}
   ],
   "unresolved_requirement_assessments": []
 }

@@ -5,7 +5,7 @@
 //! they do not authenticate an issuer. The verified snapshot bytes are decoded directly, never
 //! reopened after checking.
 
-use oa_airspace::model::Model;
+use oa_airspace::model::{point_kind, str_at, Model};
 use oa_airspace::snapshot::{
     decode, encode, FORMAT_VERSION, FORMAT_VERSION_NOTE, MAX_SNAPSHOT_BYTES,
 };
@@ -21,17 +21,21 @@ const LEGACY_MANIFEST_VERSION: u16 = 1;
 const ISSUED_MANIFEST_VERSION: u16 = 2;
 const CA_PRESET_MANIFEST_VERSION: u16 = 3;
 const PVER_CATALOG_MANIFEST_VERSION: u16 = 4;
+const TERMINAL_PROFILE_MANIFEST_VERSION: u16 = 5;
 const READER_API: u16 = 1;
 const MANIFEST_FILE: &str = "manifest.oag2";
 const SNAPSHOT_FILE: &str = "airspace.snapshot";
 const CA_PRESET_FILE: &str = "ca-preset.oaca";
 const PVER_CATALOG_FILE: &str = "pver-catalog.oapv";
+const TERMINAL_PROFILE_FILE: &str = "terminal-suppression.oatp";
 pub const MAX_PVER_CATALOG_BYTES: usize = 16 * 1024;
+pub const MAX_TERMINAL_PROFILE_BYTES: usize = oa_runway::terminal::TERMINAL_PROFILE_MAX_BYTES;
 const MAX_MANIFEST_BYTES: usize = 1024;
 const MAX_PACKAGE_BYTES: u64 = MAX_SNAPSHOT_BYTES as u64
     + MAX_MANIFEST_BYTES as u64
     + oa_ca::CA_PRESET_MAX_BYTES as u64
-    + MAX_PVER_CATALOG_BYTES as u64;
+    + MAX_PVER_CATALOG_BYTES as u64
+    + MAX_TERMINAL_PROFILE_BYTES as u64;
 const MAX_RELEASE_BYTES: usize = 64;
 const MAX_FACILITY_BYTES: usize = 64;
 const MAX_CHANGE_REF_BYTES: usize = 128;
@@ -122,6 +126,8 @@ pub struct PackageIdentity {
     pub ca_preset_sha256: Option<Digest>,
     /// Present only for issued v4 packages; checksum of the exact PVER catalog companion.
     pub pver_catalog_sha256: Option<Digest>,
+    /// Present only for issued v5 packages; checksum of the terminal suppression companion.
+    pub terminal_profile_sha256: Option<Digest>,
     /// Present for structured issues; the legacy package command has no issued version.
     pub adaptation_version: Option<u64>,
     /// Structured issue metadata; SHA-256 still does not authenticate these claims.
@@ -149,6 +155,24 @@ pub enum ChangeClass {
     FieldChange = 3,
 }
 
+/// Inputs for an issued v5 package. The terminal component is required and the v4 PVER catalog
+/// remains required; the CA preset is optional.
+pub struct TerminalPackageIssue<'a> {
+    pub snapshot_bytes: &'a [u8],
+    pub pver_catalog: &'a [u8],
+    pub terminal_profile: &'a [u8],
+    pub ca_preset: Option<&'a [u8]>,
+    pub release: &'a str,
+    pub facility: &'a str,
+    pub change_ref: &'a str,
+    pub previous_root: &'a Path,
+    pub previous_manifest_sha256: Digest,
+    pub change_class: ChangeClass,
+    pub issuer_principal_id: &'a str,
+    pub approver_principal_id: &'a str,
+    pub reason: &'a str,
+}
+
 /// A verified immutable model plus identity. The model came from the exact bytes that were hashed.
 // A7.2: cold-start verified snapshot; size guard waived.
 pub struct VerifiedPackage {
@@ -156,6 +180,7 @@ pub struct VerifiedPackage {
     identity: PackageIdentity,
     ca_preset: Option<Vec<u8>>,
     pver_catalog: Option<Vec<u8>>,
+    terminal_profile: Option<Vec<u8>>,
 }
 
 impl VerifiedPackage {
@@ -178,6 +203,18 @@ impl VerifiedPackage {
     pub fn pver_catalog_bytes(&self) -> Option<&[u8]> {
         self.pver_catalog.as_deref()
     }
+
+    /// Exact manifest-bound terminal suppression profile bytes, if present.
+    pub fn terminal_profile_bytes(&self) -> Option<&[u8]> {
+        self.terminal_profile.as_deref()
+    }
+
+    /// Strict profile parsed from the exact manifest-bound companion bytes.
+    pub fn terminal_profile(&self) -> Option<oa_runway::terminal::TerminalProfile> {
+        self.terminal_profile
+            .as_deref()
+            .and_then(|bytes| oa_runway::terminal::TerminalProfile::parse(bytes).ok())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +225,12 @@ struct CaPresetMeta {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PverCatalogMeta {
+    len: u64,
+    sha256: Digest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalProfileMeta {
     len: u64,
     sha256: Digest,
 }
@@ -206,6 +249,7 @@ struct Manifest {
     issue: Option<IssueMetadata>,
     ca_preset: Option<CaPresetMeta>,
     pver_catalog: Option<PverCatalogMeta>,
+    terminal_profile: Option<TerminalProfileMeta>,
 }
 
 fn field<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8], VerifyError> {
@@ -293,6 +337,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         && version != ISSUED_MANIFEST_VERSION
         && version != CA_PRESET_MANIFEST_VERSION
         && version != PVER_CATALOG_MANIFEST_VERSION
+        && version != TERMINAL_PROFILE_MANIFEST_VERSION
     {
         return Err(VerifyError::UnsupportedManifestVersion(version));
     }
@@ -306,6 +351,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     let count_valid = match version {
         CA_PRESET_MANIFEST_VERSION => component_count == 2,
         PVER_CATALOG_MANIFEST_VERSION => component_count == 2 || component_count == 3,
+        TERMINAL_PROFILE_MANIFEST_VERSION => component_count == 3 || component_count == 4,
         _ => component_count == 1,
     };
     if !count_valid {
@@ -348,8 +394,14 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         None
     };
     let ca_preset = if version == CA_PRESET_MANIFEST_VERSION
-        || (version == PVER_CATALOG_MANIFEST_VERSION && component_count == 3)
-    {
+        || ((version == PVER_CATALOG_MANIFEST_VERSION
+            || version == TERMINAL_PROFILE_MANIFEST_VERSION)
+            && component_count
+                == if version == TERMINAL_PROFILE_MANIFEST_VERSION {
+                    4
+                } else {
+                    3
+                }) {
         let len = u64_at(bytes, &mut offset)?;
         let digest = field(bytes, &mut offset, 32)?
             .try_into()
@@ -364,7 +416,9 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     } else {
         None
     };
-    let pver_catalog = if version == PVER_CATALOG_MANIFEST_VERSION {
+    let pver_catalog = if version == PVER_CATALOG_MANIFEST_VERSION
+        || version == TERMINAL_PROFILE_MANIFEST_VERSION
+    {
         let len = u64_at(bytes, &mut offset)?;
         let digest = field(bytes, &mut offset, 32)?
             .try_into()
@@ -373,6 +427,21 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
             return Err(VerifyError::Oversize("PVER catalog"));
         }
         Some(PverCatalogMeta {
+            len,
+            sha256: digest,
+        })
+    } else {
+        None
+    };
+    let terminal_profile = if version == TERMINAL_PROFILE_MANIFEST_VERSION {
+        let len = u64_at(bytes, &mut offset)?;
+        let digest = field(bytes, &mut offset, 32)?
+            .try_into()
+            .map_err(|_| VerifyError::Truncated)?;
+        if len == 0 || len > MAX_TERMINAL_PROFILE_BYTES as u64 {
+            return Err(VerifyError::Oversize("terminal profile"));
+        }
+        Some(TerminalProfileMeta {
             len,
             sha256: digest,
         })
@@ -453,6 +522,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         issue,
         ca_preset,
         pver_catalog,
+        terminal_profile,
     };
     if encode_manifest(&manifest)?.as_slice() != bytes {
         return Err(VerifyError::NonCanonical);
@@ -472,6 +542,7 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         && manifest.schema_version != ISSUED_MANIFEST_VERSION
         && manifest.schema_version != CA_PRESET_MANIFEST_VERSION
         && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+        && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
     {
         return Err(VerifyError::UnsupportedManifestVersion(
             manifest.schema_version,
@@ -482,10 +553,18 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
             && (manifest.ca_preset.is_none() || manifest.issue.is_none()))
         || (manifest.schema_version != CA_PRESET_MANIFEST_VERSION
             && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+            && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
             && manifest.ca_preset.is_some())
-        || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION)
-            != manifest.pver_catalog.is_some()
+        || ((manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION
+            || manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION)
+            != manifest.pver_catalog.is_some())
         || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION && manifest.issue.is_none())
+        || (manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION
+            && (manifest.issue.is_none()
+                || manifest.pver_catalog.is_none()
+                || manifest.terminal_profile.is_none()))
+        || (manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
+            && manifest.terminal_profile.is_some())
     {
         return Err(VerifyError::InvalidField("manifest issue schema"));
     }
@@ -519,6 +598,8 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         ISSUED_HEADER_BYTES + 40
     } else if manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION {
         ISSUED_HEADER_BYTES + 40 + if manifest.ca_preset.is_some() { 40 } else { 0 }
+    } else if manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION {
+        ISSUED_HEADER_BYTES + 80 + if manifest.ca_preset.is_some() { 40 } else { 0 }
     } else if manifest.issue.is_some() {
         ISSUED_HEADER_BYTES
     } else {
@@ -557,6 +638,12 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         } else {
             2
         }
+    } else if manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION {
+        if manifest.ca_preset.is_some() {
+            4
+        } else {
+            3
+        }
     } else {
         1
     };
@@ -594,6 +681,13 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         }
         bytes.extend_from_slice(&catalog.len.to_le_bytes());
         bytes.extend_from_slice(&catalog.sha256);
+    }
+    if let Some(terminal) = manifest.terminal_profile {
+        if terminal.len == 0 || terminal.len > MAX_TERMINAL_PROFILE_BYTES as u64 {
+            return Err(VerifyError::Oversize("terminal profile"));
+        }
+        bytes.extend_from_slice(&terminal.len.to_le_bytes());
+        bytes.extend_from_slice(&terminal.sha256);
     }
     bytes.extend_from_slice(manifest.release.as_bytes());
     bytes.extend_from_slice(manifest.facility.as_bytes());
@@ -750,6 +844,7 @@ fn decode_verified(
     snapshot_bytes: Vec<u8>,
     ca_preset: Option<Vec<u8>>,
     pver_catalog: Option<Vec<u8>>,
+    terminal_profile: Option<Vec<u8>>,
 ) -> Result<VerifiedPackage, VerifyError> {
     let actual_len =
         u64::try_from(snapshot_bytes.len()).map_err(|_| VerifyError::Oversize("snapshot"))?;
@@ -818,6 +913,31 @@ fn decode_verified(
             "unexpected PVER catalog component",
         ));
     }
+    if let Some(meta) = manifest.terminal_profile {
+        let bytes = terminal_profile.as_ref().ok_or(VerifyError::InvalidField(
+            "terminal profile component missing",
+        ))?;
+        if bytes.is_empty() || bytes.len() as u64 != meta.len {
+            return Err(VerifyError::ComponentLengthMismatch {
+                expected: meta.len,
+                actual: bytes.len() as u64,
+            });
+        }
+        let actual = sha256(bytes);
+        if actual != meta.sha256 {
+            return Err(VerifyError::ComponentDigestMismatch {
+                expected: oa_sha256::to_hex(&meta.sha256),
+                actual: oa_sha256::to_hex(&actual),
+            });
+        }
+        let profile = oa_runway::terminal::TerminalProfile::parse(bytes)
+            .map_err(|_| VerifyError::InvalidField("terminal profile schema"))?;
+        validate_terminal_model(&profile, &model)?;
+    } else if terminal_profile.is_some() {
+        return Err(VerifyError::InvalidField(
+            "unexpected terminal profile component",
+        ));
+    }
     Ok(VerifiedPackage {
         model,
         identity: PackageIdentity {
@@ -829,6 +949,7 @@ fn decode_verified(
             snapshot_bytes: actual_len,
             ca_preset_sha256: manifest.ca_preset.map(|preset| preset.sha256),
             pver_catalog_sha256: manifest.pver_catalog.map(|catalog| catalog.sha256),
+            terminal_profile_sha256: manifest.terminal_profile.map(|profile| profile.sha256),
             adaptation_version: manifest
                 .issue
                 .as_ref()
@@ -837,7 +958,77 @@ fn decode_verified(
         },
         ca_preset,
         pver_catalog,
+        terminal_profile,
     })
+}
+
+fn validate_terminal_model(
+    profile: &oa_runway::terminal::TerminalProfile,
+    model: &Model,
+) -> Result<(), VerifyError> {
+    for rule in profile.rules() {
+        let rule = rule.map_err(|_| VerifyError::InvalidField("terminal profile text"))?;
+        let mut endpoints = [None, None];
+        for (slot, name) in [&rule.end_a, &rule.end_b].into_iter().enumerate() {
+            let mut matches = model
+                .points
+                .kind
+                .iter()
+                .enumerate()
+                .filter(|(index, kind)| {
+                    **kind == point_kind::THRESHOLD
+                        && model
+                            .points
+                            .ident
+                            .get(*index)
+                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(name))
+                        && model
+                            .points
+                            .scope
+                            .get(*index)
+                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(rule.airport))
+                });
+            let (index, _) = matches.next().ok_or(VerifyError::InvalidField(
+                "terminal runway threshold is absent from verified snapshot",
+            ))?;
+            if matches.next().is_some() {
+                return Err(VerifyError::InvalidField(
+                    "terminal runway threshold is ambiguous in verified snapshot",
+                ));
+            }
+            let lat = model
+                .points
+                .lat
+                .get(index)
+                .copied()
+                .ok_or(VerifyError::InvalidField("terminal threshold latitude"))?;
+            let lon = model
+                .points
+                .lon
+                .get(index)
+                .copied()
+                .ok_or(VerifyError::InvalidField("terminal threshold longitude"))?;
+            *endpoints
+                .get_mut(slot)
+                .ok_or(VerifyError::InvalidField("terminal threshold slot"))? =
+                Some(oa_runway::plane::Geo {
+                    lat_deg: f64::from(lat) / 1.0e7,
+                    lon_deg: f64::from(lon) / 1.0e7,
+                });
+        }
+        let [Some(a), Some(b)] = endpoints else {
+            return Err(VerifyError::InvalidField("terminal threshold pair"));
+        };
+        if profile
+            .derive_footprint(rule.airport, rule.end_a, rule.end_b, a, b)
+            .is_none()
+        {
+            return Err(VerifyError::InvalidField(
+                "terminal runway footprint is outside supported geometry",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Check an on-disk package against a separately provisioned manifest pin and return the model
@@ -887,6 +1078,15 @@ pub fn verify_current(
             "component set does not match manifest schema",
         ));
     }
+    let has_terminal_profile = before
+        .entries
+        .iter()
+        .any(|(name, _)| name == TERMINAL_PROFILE_FILE);
+    if has_terminal_profile != manifest.terminal_profile.is_some() {
+        return Err(VerifyError::InvalidField(
+            "component set does not match manifest schema",
+        ));
+    }
     if manifest.snapshot_len > MAX_SNAPSHOT_BYTES as u64 {
         return Err(VerifyError::Oversize("snapshot declared by manifest"));
     }
@@ -929,6 +1129,20 @@ pub fn verify_current(
     } else {
         None
     };
+    let terminal_profile_bytes = if let Some(meta) = manifest.terminal_profile {
+        let stamp = inventory_stamp(&before, TERMINAL_PROFILE_FILE)?;
+        Some(read_guarded(
+            &root.join(TERMINAL_PROFILE_FILE),
+            MAX_TERMINAL_PROFILE_BYTES,
+            "terminal profile",
+            Some(meta.len),
+            stamp,
+            root,
+            (before.device, before.inode),
+        )?)
+    } else {
+        None
+    };
     let after = check_package_entries(root)?;
     if after != before {
         return Err(VerifyError::PackageChanged("bounded package inventory"));
@@ -939,6 +1153,7 @@ pub fn verify_current(
         snapshot_bytes,
         ca_preset_bytes,
         pver_catalog_bytes,
+        terminal_profile_bytes,
     )
 }
 
@@ -970,6 +1185,7 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
             && name != SNAPSHOT_FILE
             && name != CA_PRESET_FILE
             && name != PVER_CATALOG_FILE
+            && name != TERMINAL_PROFILE_FILE
         {
             return Err(VerifyError::InvalidField("unreferenced package component"));
         }
@@ -991,7 +1207,7 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
             return Err(VerifyError::InvalidField("duplicate package component"));
         }
         names.push((name, entry_stamp));
-        if names.len() > 4 {
+        if names.len() > 5 {
             return Err(VerifyError::InvalidField("unreferenced package component"));
         }
     }
@@ -1009,6 +1225,21 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
                 CA_PRESET_FILE,
                 MANIFEST_FILE,
                 PVER_CATALOG_FILE,
+            ]
+        && component_names
+            != [
+                SNAPSHOT_FILE,
+                MANIFEST_FILE,
+                PVER_CATALOG_FILE,
+                TERMINAL_PROFILE_FILE,
+            ]
+        && component_names
+            != [
+                SNAPSHOT_FILE,
+                CA_PRESET_FILE,
+                MANIFEST_FILE,
+                PVER_CATALOG_FILE,
+                TERMINAL_PROFILE_FILE,
             ]
     {
         return Err(VerifyError::InvalidField("package component set"));
@@ -1066,6 +1297,7 @@ pub fn manifest_for_snapshot(
         issue: None,
         ca_preset: None,
         pver_catalog: None,
+        terminal_profile: None,
     };
     let bytes = encode_manifest(&manifest)?;
     let digest = sha256(&bytes);
@@ -1114,6 +1346,7 @@ fn issued_manifest_for_snapshot(
         issue: Some(issue),
         ca_preset: None,
         pver_catalog: None,
+        terminal_profile: None,
     };
     let bytes = encode_manifest(&manifest)?;
     let digest = sha256(&bytes);
@@ -1281,6 +1514,7 @@ pub fn issue_new_package_with_ca_preset(
             sha256: sha256(ca_preset),
         }),
         pver_catalog: None,
+        terminal_profile: None,
     };
     let manifest_bytes = encode_manifest(&manifest)?;
     let digest = sha256(&manifest_bytes);
@@ -1378,6 +1612,7 @@ pub fn issue_new_package_with_pver_catalog(
             len: pver_catalog.len() as u64,
             sha256: sha256(pver_catalog),
         }),
+        terminal_profile: None,
     };
     let manifest_bytes = encode_manifest(&manifest)?;
     let digest = sha256(&manifest_bytes);
@@ -1392,6 +1627,114 @@ pub fn issue_new_package_with_pver_catalog(
     verify_current(root, digest).map_err(|e| {
         VerifyError::Output(format!(
             "issued v4 package read-back verification failed; directory retained: {e}"
+        ))
+    })?;
+    Ok((adaptation_version, digest))
+}
+
+/// Issue a v5 package with mandatory PVER and terminal-area adaptation components.
+pub fn issue_new_package_with_terminal_profile(
+    root: &Path,
+    request: TerminalPackageIssue<'_>,
+) -> Result<(u64, Digest), VerifyError> {
+    if request.pver_catalog.is_empty() || request.pver_catalog.len() > MAX_PVER_CATALOG_BYTES {
+        return Err(VerifyError::Oversize("PVER catalog"));
+    }
+    if request.terminal_profile.is_empty()
+        || request.terminal_profile.len() > MAX_TERMINAL_PROFILE_BYTES
+    {
+        return Err(VerifyError::Oversize("terminal profile"));
+    }
+    if let Some(bytes) = request.ca_preset {
+        if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
+            return Err(VerifyError::Oversize("CA preset"));
+        }
+        oa_ca::ca_preset_parse(bytes, request.facility)
+            .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+    }
+    let profile = oa_runway::terminal::TerminalProfile::parse(request.terminal_profile)
+        .map_err(|_| VerifyError::InvalidField("terminal profile schema"))?;
+    let previous = verify_current(request.previous_root, request.previous_manifest_sha256)?;
+    if previous.identity().facility != request.facility {
+        return Err(VerifyError::InvalidField(
+            "previous package facility differs from issued facility",
+        ));
+    }
+    let adaptation_version = previous
+        .identity()
+        .adaptation_version
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(VerifyError::InvalidField("adaptation version overflow"))?;
+    if (adaptation_version == 1) != (request.change_class == ChangeClass::Initial) {
+        return Err(VerifyError::InvalidField(
+            "initial change class/version mismatch",
+        ));
+    }
+    validate_issue_fields(
+        request.issuer_principal_id,
+        request.approver_principal_id,
+        request.reason,
+    )?;
+    let model =
+        decode(request.snapshot_bytes).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
+    if encode(&model).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?
+        != request.snapshot_bytes
+    {
+        return Err(VerifyError::NonCanonical);
+    }
+    if request.facility != model.meta.artcc {
+        return Err(VerifyError::FacilityMismatch {
+            manifest: request.facility.to_owned(),
+            snapshot: model.meta.artcc,
+        });
+    }
+    validate_terminal_model(&profile, &model)?;
+    let issue = IssueMetadata {
+        adaptation_version,
+        previous_manifest_sha256: request.previous_manifest_sha256,
+        change_class: request.change_class,
+        issuer_principal_id: request.issuer_principal_id.to_owned(),
+        approver_principal_id: request.approver_principal_id.to_owned(),
+        reason: request.reason.to_owned(),
+    };
+    let manifest = Manifest {
+        schema_version: TERMINAL_PROFILE_MANIFEST_VERSION,
+        reader_min: READER_API,
+        reader_max: READER_API,
+        release: request.release.to_owned(),
+        facility: request.facility.to_owned(),
+        change_ref: request.change_ref.to_owned(),
+        snapshot_len: request.snapshot_bytes.len() as u64,
+        snapshot_sha256: sha256(request.snapshot_bytes),
+        issue: Some(issue),
+        ca_preset: request.ca_preset.map(|bytes| CaPresetMeta {
+            len: bytes.len() as u64,
+            sha256: sha256(bytes),
+        }),
+        pver_catalog: Some(PverCatalogMeta {
+            len: request.pver_catalog.len() as u64,
+            sha256: sha256(request.pver_catalog),
+        }),
+        terminal_profile: Some(TerminalProfileMeta {
+            len: request.terminal_profile.len() as u64,
+            sha256: sha256(request.terminal_profile),
+        }),
+    };
+    let manifest_bytes = encode_manifest(&manifest)?;
+    let digest = sha256(&manifest_bytes);
+    oa_sealed::refuse(root).map_err(VerifyError::Path)?;
+    fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
+    write_new_file(&root.join(SNAPSHOT_FILE), request.snapshot_bytes)?;
+    if let Some(bytes) = request.ca_preset {
+        write_new_file(&root.join(CA_PRESET_FILE), bytes)?;
+    }
+    write_new_file(&root.join(PVER_CATALOG_FILE), request.pver_catalog)?;
+    write_new_file(&root.join(TERMINAL_PROFILE_FILE), request.terminal_profile)?;
+    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
+    verify_current(root, digest).map_err(|e| {
+        VerifyError::Output(format!(
+            "issued v5 package read-back verification failed; directory retained: {e}"
         ))
     })?;
     Ok((adaptation_version, digest))
@@ -1426,7 +1769,7 @@ mod tests {
     )]
 
     use super::*;
-    use oa_airspace::model::{empty_model, Meta};
+    use oa_airspace::model::{bit_zeros, empty_model, point_kind, Meta, StrIx};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1443,6 +1786,29 @@ mod tests {
         });
         let bytes = encode(&model).expect("synthetic empty model encodes");
         (model, bytes)
+    }
+
+    fn sample_with_runway() -> Vec<u8> {
+        let (mut model, _) = sample();
+        model.strings.text = "0927KXYZZAU".to_owned();
+        model.strings.offsets = vec![0, 2, 4, 8, 11];
+        model.points.kind = vec![point_kind::THRESHOLD; 2];
+        model.points.lat = vec![400_000_000; 2];
+        model.points.lon = vec![-750_000_000, -749_900_000];
+        model.points.elev_ft = vec![0; 2];
+        model.points.ident = vec![StrIx::new(0), StrIx::new(1)];
+        model.points.alt_ident = vec![StrIx::NONE; 2];
+        model.points.region = vec![StrIx::new(3); 2];
+        model.points.scope = vec![StrIx::new(2); 2];
+        model.points.name = vec![StrIx::NONE; 2];
+        model.points.src_nasr = bit_zeros(2);
+        model.points.src_cifp = bit_zeros(2);
+        model.points.in_area = bit_zeros(2);
+        model.points.cls_b = bit_zeros(2);
+        model.points.cls_c = bit_zeros(2);
+        model.points.cls_d = bit_zeros(2);
+        model.points.cls_e = bit_zeros(2);
+        encode(&model).expect("synthetic runway snapshot encodes")
     }
 
     fn temp_root(label: &str) -> PathBuf {
@@ -1541,6 +1907,61 @@ mod tests {
         assert_eq!(verified.identity().adaptation_version, Some(1));
         assert!(verified.ca_preset_bytes().is_none());
         fs::write(root.join(PVER_CATALOG_FILE), b"tampered").expect("tamper synthetic catalog");
+        assert!(verify_current(&root, pin).is_err());
+        let _ = fs::remove_dir_all(previous_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // REQ: OA-ADAPT-007, OA-RWY-025
+    #[test]
+    fn v5_terminal_component_roundtrips_with_pver_and_rejects_damage_or_unbound_runway() {
+        let (previous_root, previous_pin) = make_package();
+        let root = temp_root("terminal-v5");
+        let snapshot = sample_with_runway();
+        let pver = b"synthetic-catalog-v1\n";
+        let terminal = b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t1000000000\t2000000000\tRWY OPS\tSUPERVISOR\n";
+        let request = TerminalPackageIssue {
+            snapshot_bytes: &snapshot,
+            pver_catalog: pver,
+            terminal_profile: terminal,
+            ca_preset: None,
+            release: "test-v5",
+            facility: "ZAU",
+            change_ref: "terminal-test",
+            previous_root: &previous_root,
+            previous_manifest_sha256: previous_pin,
+            change_class: ChangeClass::Initial,
+            issuer_principal_id: "issuer-a",
+            approver_principal_id: "approver-b",
+            reason: "synthetic runway-area test",
+        };
+        let (_, pin) = issue_new_package_with_terminal_profile(&root, request)
+            .expect("v5 package verifies by readback");
+        let verified = verify_current(&root, pin).expect("v5 package remains verified");
+        assert_eq!(verified.terminal_profile_bytes(), Some(terminal.as_slice()));
+        assert_eq!(verified.pver_catalog_bytes(), Some(pver.as_slice()));
+        let profile = verified.terminal_profile().expect("checked profile");
+        assert_eq!(profile.rules().count(), 1);
+        let footprint = profile
+            .derive_footprint(
+                "KXYZ",
+                "09",
+                "27",
+                oa_runway::plane::Geo {
+                    lat_deg: 40.0,
+                    lon_deg: -75.0,
+                },
+                oa_runway::plane::Geo {
+                    lat_deg: 40.0,
+                    lon_deg: -74.99,
+                },
+            )
+            .expect("model-bound profile can derive its runway footprint");
+        assert_eq!(footprint.control_id(), 1);
+        assert_eq!(&footprint.reason()[..7], b"RWY OPS");
+        assert_eq!(&footprint.author()[..10], b"SUPERVISOR");
+        fs::write(root.join(TERMINAL_PROFILE_FILE), b"changed")
+            .expect("synthetic component mutation");
         assert!(verify_current(&root, pin).is_err());
         let _ = fs::remove_dir_all(previous_root);
         let _ = fs::remove_dir_all(root);
@@ -1727,7 +2148,7 @@ mod tests {
         let (manifest_bytes, pin) = manifest_for_snapshot(&snapshot, "test-1", "ZAU", "CHG-17")
             .expect("manifest is derived from the supplied snapshot");
         let manifest = parse_manifest(&manifest_bytes).expect("canonical manifest");
-        let verified = decode_verified(manifest, pin, snapshot.clone(), None, None)
+        let verified = decode_verified(manifest, pin, snapshot.clone(), None, None, None)
             .expect("verified model is decoded from the exact snapshot bytes");
         assert_eq!(verified.model(), &model);
         assert_ne!(verified.model(), &different_same_facility);
