@@ -31,18 +31,6 @@ pub(super) fn assert_notice_isolated(
     assert_notice_isolated_with_frame(&runtime.surveillance, expected, row_kind, &spec, actual);
 }
 
-pub(super) fn assert_surveillance_notice_isolated(
-    session: &surveillance::Surveillance,
-    expected: &str,
-    row_kind: oa_display::status_strip::StatusStripRow,
-) {
-    let spec = surveillance::surveillance_frame_spec(session)
-        .expect("standalone frame geometry is available");
-    let actual =
-        surveillance::surveillance_pixels(session).expect("standalone frame pixels are available");
-    assert_notice_isolated_with_frame(session, expected, row_kind, &spec, actual);
-}
-
 pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, expected: &str) {
     let row = surveillance::surveillance_text_rows(session)
         .expect("actual safety text rows are valid")
