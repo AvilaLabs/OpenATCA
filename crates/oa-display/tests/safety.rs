@@ -174,7 +174,7 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
 }
 
 // The 778px shared value is a conservative formatter envelope, not an observed producer maximum.
-// This state-table-accepted input uses the longest producer-reportable reason and maximal fields.
+// This CA report uses the longest legal reason and maximum formatter fields through public APIs.
 // REQ: OA-DSP-078
 #[test]
 fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
@@ -184,7 +184,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         &mut states,
         NetId::ConflictAlert,
         NetReport::Degraded {
-            reason: Reason::RadiusCapped,
+            reason: Reason::SuppressionLogFull,
             area: Area::Polygon(u32::MAX),
             count: u32::MAX,
         },
@@ -221,16 +221,16 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         inhibit_create(&mut inhibits, &config, &request, NOW).unwrap();
     }
 
-    let expected = "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
+    let expected = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
     let plan = oa_display::status_strip::regional_status_plan().unwrap();
     let bounds = plan
         .row(oa_display::status_strip::StatusStripRow::Safety(0))
         .unwrap()
         .bounds_for(expected)
         .unwrap();
-    // Independent fixed-cell geometry: x=8, 94 cells at 8px, and 2px right padding.
-    assert_eq!((bounds.x0, bounds.x1), (6, 762));
-    assert!(bounds.x1 < 778, "778px is the conservative envelope");
+    // Independent fixed-cell geometry: x=8, 96 cells at 8px, and 2px right padding.
+    assert_eq!((bounds.x0, bounds.x1), (6, 778));
+    assert_eq!(bounds.x1, 778, "the conservative envelope edge");
 
     let feeds: [FeedStatus; 0] = [];
     let projection = projection_new(ORD.0, ORD.1, 20.0, 778, 600, plan.top_inset_px()).unwrap();
@@ -258,7 +258,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(stats.inhibitions_drawn, u32::try_from(INHIBIT_CAP).unwrap());
         let rendered = texts(&list);
         let index = rendered.iter().position(|line| line == expected).unwrap();
-        assert_eq!(rendered[index].chars().count(), 94);
+        assert_eq!(rendered[index].chars().count(), 96);
         let row = plan
             .row(oa_display::status_strip::StatusStripRow::Safety(slot))
             .unwrap();
@@ -271,21 +271,57 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(list.texts.x[index], row.x_px() * 16);
         assert_eq!(list.texts.y[index], row.y_px() * 16);
         assert_eq!(list.texts.size[index], row.size());
-        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 762);
+        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 778);
 
         let mut pixels = vec![0; frame_len(&spec)];
         rasterize(&list, &spec, &mut pixels).unwrap();
+        let mut text_only = list_new(ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 1,
+            text_bytes: expected.len(),
+        })
+        .unwrap();
+        push_text(
+            &mut text_only,
+            (8 * 16, row.y_px() * 16),
+            8,
+            ALIGN_LEFT,
+            pal::ALERT,
+            LAYER_BANNER,
+            expected,
+        )
+        .unwrap();
+        let mut expected_pixels = vec![0; frame_len(&spec)];
+        rasterize(&text_only, &spec, &mut expected_pixels).unwrap();
         let row_top = usize::try_from(row.y_px()).unwrap();
-        let right_ink = (row_top..row_top + usize::from(row.size())).any(|y| {
-            (752..762).any(|x| {
-                let offset = (y * spec.width as usize + x) * 4;
-                let colour = u32::from_le_bytes(pixels[offset..offset + 4].try_into().unwrap());
-                colour == pal::PALETTE[usize::from(pal::ALERT)]
-            })
-        });
+        // Compare the final glyph cell only. The banner's vertical outline is outside this
+        // text-only reference and cannot satisfy the ink assertion.
+        let glyph_start = 8 + (rendered[index].chars().count() - 1) * 8;
+        let border_x = usize::try_from(list.rects.x1[0] / 16).unwrap();
         assert!(
-            right_ink,
-            "row {slot} has no rendered glyph near its padded edge"
+            glyph_start + 6 < border_x,
+            "glyph crop must exclude the outline"
+        );
+        let mut matched_glyph_ink = false;
+        for y in row_top..row_top + usize::from(row.size()) {
+            for x in glyph_start..glyph_start + 6 {
+                let offset = (y * spec.width as usize + x) * 4;
+                let actual = u32::from_le_bytes(pixels[offset..offset + 4].try_into().unwrap());
+                let reference =
+                    u32::from_le_bytes(expected_pixels[offset..offset + 4].try_into().unwrap());
+                if reference == pal::PALETTE[usize::from(pal::ALERT)] {
+                    matched_glyph_ink = true;
+                    assert_eq!(actual, reference, "rightmost glyph differs at ({x}, {y})");
+                }
+            }
+        }
+        assert!(
+            matched_glyph_ink,
+            "row {slot} text-only reference has no rightmost glyph ink"
         );
     }
 }
