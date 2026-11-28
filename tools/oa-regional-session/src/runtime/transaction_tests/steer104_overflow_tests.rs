@@ -83,40 +83,50 @@ fn assert_safety_row_text(rows: &[surveillance::SurveillanceTextRow], text: &str
     );
 }
 
-// Mutation killed: admit a rendered profile whose first data-block omission notice is clipped.
+// Mutation killed: admit a rendered profile with a reachable safety row clipped at its edge.
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
-fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_controls() {
-    const NOTICE: &str = "DATA BLOCK +1 NOT PLACED";
-    let plan = oa_display::status_strip::regional_status_plan().unwrap();
-    let notice_bounds = plan
-        .row(oa_display::status_strip::StatusStripRow::DataBlockOmitted)
+fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
+    const FROZEN: &str = "PICTURE FROZEN, NO TRACK UPDATE";
+    const WHOLE_PROFILE_WIDTH: u32 = 778;
+    const MAX_SAFETY_ROW: &str = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
+    let max_safety_bounds = oa_display::core::status_strip::regional_status_plan()
         .unwrap()
-        .bounds_for(NOTICE)
+        .row(oa_display::core::status_strip::StatusStripRow::Safety(0))
+        .unwrap()
+        .bounds_for(MAX_SAFETY_ROW)
         .unwrap();
-    // Independent notice geometry: 8px anchor + 24 eight-pixel cells + 2px right padding
-    // gives a 202px canvas edge. The renderer's padded text box is x=[6, 202).
-    assert_eq!(NOTICE.chars().count(), 24);
-    assert_eq!((notice_bounds.x0, notice_bounds.x1), (6, 202));
+    // INH is bounded by the real 64-entry inhibition table; this is the longest reachable row.
+    assert_eq!(MAX_SAFETY_ROW.chars().count(), 96);
+    assert_eq!(max_safety_bounds.x1, WHOLE_PROFILE_WIDTH as i32);
+    let mut profile = overflow_profile(2).surveillance;
+    profile.frame_width = WHOLE_PROFILE_WIDTH;
+    profile.frame_height = 342;
+    profile.max_presentation_updates = 1;
+    let required = oa_display::core::status_strip::regional_strip_minimum_width(
+        oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: profile.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(required, WHOLE_PROFILE_WIDTH);
 
-    let mut profile = overflow_profile(2);
-    profile.surveillance.max_tracks = 1;
-    profile.max_flights = 1;
-    profile.surveillance.frame_width = 202;
-    profile.surveillance.frame_height = 342;
-    let mut short_profile = profile.surveillance;
-    short_profile.frame_width = 201;
     let model = synthetic_model().expect("public synthetic model");
-    assert!(surveillance::surveillance_new_with_profile(
+    let mut too_narrow = profile;
+    too_narrow.frame_width = WHOLE_PROFILE_WIDTH - 1;
+    let error = surveillance::surveillance_new_with_profile(
         model.clone(),
         SurveillanceConfig {
             centre_lat_e7: 410_000_000,
             centre_lon_e7: -870_000_000,
             range_nm: 180.0,
         },
-        short_profile,
+        too_narrow,
     )
-    .is_err());
+    .unwrap_err();
+    assert!(error.contains("rendered regional strip requires width 778 px; profile width is 777"));
 
     let mut session = surveillance::surveillance_new_with_profile(
         model,
@@ -125,59 +135,27 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
             centre_lon_e7: -870_000_000,
             range_nm: 180.0,
         },
-        profile.surveillance,
+        profile,
     )
-    .expect("first fitting notice width is admitted");
-    let mut completed = None;
-    for scan in 1_i64..=4 {
-        let batch = low_altitude_population_batch_with_address_range(
-            scan * surveillance::SECOND_NS,
-            0x00ab_c100,
-            1,
-        );
-        surveillance::surveillance_begin(&mut session, batch.receipt_ns)
-            .expect("standalone tracker frame begins");
-        for event in &batch.events {
-            surveillance::surveillance_event(&mut session, event)
-                .expect("real normalized report reaches the tracker");
-        }
-        completed = Some(
-            surveillance::surveillance_finish(&mut session, None)
-                .expect("standalone tracker output reaches the scope renderer"),
-        );
-    }
-    let frame = completed.expect("synthetic reports produce a completed frame");
-    assert_eq!(frame.tracks.len(), 1);
+    .expect("the first whole-profile width is admitted");
+    surveillance::surveillance_begin(&mut session, surveillance::SECOND_NS).unwrap();
+    let frame = surveillance::surveillance_finish(&mut session, None).unwrap();
     assert!(frame.raster_rendered);
-    let warnings = surveillance::surveillance_current_warnings(&session).unwrap();
-    assert!(warnings.iter().any(|warning| warning == NOTICE));
     let rows = surveillance::surveillance_text_rows(&session).unwrap();
-    let rendered = rows
-        .iter()
-        .find(|row| row.text == NOTICE)
-        .expect("actual tracker-to-renderer output carries the exact omission notice");
-    assert_eq!(rendered.bounds, notice_bounds);
-    super::overflow_pixels::assert_surveillance_notice_isolated(
-        &session,
-        NOTICE,
-        oa_display::status_strip::StatusStripRow::DataBlockOmitted,
-    );
+    let row = rows.iter().find(|row| row.text == FROZEN).unwrap();
+    assert!(row.bounds.x1 <= WHOLE_PROFILE_WIDTH as i32);
+    super::overflow_pixels::assert_safety_text_pixels(&session, FROZEN);
 
     let before_pixels = surveillance::surveillance_pixels(&session)
         .unwrap()
         .to_vec();
     let before_rows = surveillance::surveillance_text_rows(&session).unwrap();
     let before_primitives = surveillance::surveillance_overlay_primitive_counts(&session);
-    let console = format!(
-        "{}{}",
-        "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
-        "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
-    );
     assert!(surveillance::surveillance_present_controls_with_mode(
         &mut session,
         &oa_display::interaction::interaction_new(),
-        maximum_operator_status_label(),
-        &console,
+        "M",
+        &"C".repeat(MAX_OPERATOR_CONSOLE_BYTES + 1),
     )
     .is_err());
     assert_eq!(
@@ -192,31 +170,40 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
         surveillance::surveillance_overlay_primitive_counts(&session),
         before_primitives
     );
+    surveillance::surveillance_present_controls_with_mode(
+        &mut session,
+        &oa_display::interaction::interaction_new(),
+        "M",
+        "",
+    )
+    .expect("rejected controls do not consume the available redraw budget");
 }
 
-// Mutation killed: omit operator-row preflight on a rendered regional runtime.
+// Mutation killed: omit a configured safety row from full-runtime profile admission.
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
-fn regional_runtime_requires_and_renders_the_full_operator_width() {
-    let plan = oa_display::status_strip::regional_status_plan().unwrap();
-    let widest_console = "W".repeat(MAX_OPERATOR_CONSOLE_BYTES);
-    let operator_width = plan
-        .minimum_width_for_operator_rows(maximum_operator_status_label(), &widest_console)
-        .unwrap();
-    // Independent text geometry: 8px left + 64 seven-pixel cells + 2px padding + 8px margin.
-    assert_eq!(operator_width, 466);
-
+fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
+    const WHOLE_PROFILE_WIDTH: u32 = 778;
+    const DEGRADED: &str = "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 1, AGE 0S";
     let mut profile = overflow_profile(2);
-    profile.surveillance.max_tracks = 1;
-    profile.max_flights = 1;
-    profile.surveillance.frame_width = 466;
+    profile.surveillance.max_ca_work_per_frame = 1;
+    profile.surveillance.frame_width = WHOLE_PROFILE_WIDTH;
     profile.surveillance.frame_height = 342;
-    let mut short_profile = profile;
-    short_profile.surveillance.frame_width = 465;
+    let required = oa_display::core::status_strip::regional_strip_minimum_width(
+        oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: profile.surveillance.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(required, WHOLE_PROFILE_WIDTH);
+    let mut too_narrow = profile;
+    too_narrow.surveillance.frame_width = WHOLE_PROFILE_WIDTH - 1;
     let model = synthetic_model().expect("public synthetic model");
     let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
     let snapshot_sha = oa_sha256::sha256(&snapshot);
-    assert!(regional_new_with_profile(
+    let error = regional_new_with_profile(
         model.clone(),
         snapshot_sha,
         *b"ZAU1",
@@ -225,9 +212,10 @@ fn regional_runtime_requires_and_renders_the_full_operator_width() {
             centre_lon_e7: -870_000_000,
             range_nm: 180.0,
         },
-        short_profile,
+        too_narrow,
     )
-    .is_err());
+    .unwrap_err();
+    assert!(error.contains("rendered regional strip requires width 778 px; profile width is 777"));
 
     let mut runtime = regional_new_with_profile(
         model,
@@ -240,32 +228,44 @@ fn regional_runtime_requires_and_renders_the_full_operator_width() {
         },
         profile,
     )
-    .expect("first fitting operator width is admitted");
-    let frame = regional_step(
-        &mut runtime,
-        &low_altitude_population_batch_with_address_range(surveillance::SECOND_NS, 0x00ab_c100, 1),
-    )
-    .unwrap();
+    .expect("the first complete regional width is admitted");
+    let mut latest = None;
+    for scan in 1_i64..=4 {
+        latest = Some(
+            regional_step(
+                &mut runtime,
+                &low_altitude_population_batch_with_address_range(
+                    scan * surveillance::SECOND_NS,
+                    0x00ab_c100,
+                    1,
+                ),
+            )
+            .expect("normalized reports traverse tracker, CA and regional renderer"),
+        );
+    }
+    let frame = latest.unwrap();
     assert!(frame.surveillance.raster_rendered);
-    let console = format!(
-        "{}{}",
-        "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
-        "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
-    );
+    assert!(frame.surveillance.ca_work_short > 0);
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    let row = rows.iter().find(|row| row.text == DEGRADED).unwrap();
+    assert!(row.bounds.x1 <= WHOLE_PROFILE_WIDTH as i32);
+    super::overflow_pixels::assert_safety_text_pixels(&runtime.surveillance, DEGRADED);
+
+    let console = "A".repeat(MAX_OPERATOR_CONSOLE_BYTES);
     regional_console_overlay(&mut runtime, &console).unwrap();
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    let first = "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2);
-    let second = "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2);
-    assert_eq!(overflow_count(&rows, &first), 1);
-    assert_eq!(overflow_count(&rows, &second), 1);
+    let first = &console[..MAX_OPERATOR_CONSOLE_BYTES / 2];
+    let second = &console[MAX_OPERATOR_CONSOLE_BYTES / 2..];
+    assert_eq!(overflow_count(&rows, first), 1);
+    assert_eq!(overflow_count(&rows, second), 1);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
-        &first,
+        first,
         oa_display::status_strip::StatusStripRow::Console(0),
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
-        &second,
+        second,
         oa_display::status_strip::StatusStripRow::Console(1),
     );
 }
@@ -710,6 +710,19 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .alerts
         .first()
         .expect("the correlated target has a real final-monitor alert");
+    // Add a second actual tracker address at the same view point using normalized reports.
+    // The later warning layout must account for both independently omitted traffic blocks.
+    for scan in 5_i64..=8 {
+        regional_step(
+            &mut runtime,
+            &low_altitude_population_batch_with_address_range(
+                scan * surveillance::SECOND_NS,
+                0x00ab_c200,
+                1,
+            ),
+        )
+        .expect("second normalized tracker target is admitted");
+    }
     // The actual target is on the NTZ centreline and is itself a warning.
     assert_eq!(target.severity, final_monitor_core::FinalSeverity::Warning);
     let mut alerts = vec![target];
@@ -778,7 +791,7 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .expect("compact runtime exposes actual rendered text rows");
     let notice = rows
         .iter()
-        .find(|row| row.text == "DATA BLOCK +1 NOT PLACED")
+        .find(|row| row.text == "DATA BLOCK +2 NOT PLACED")
         .expect("exhausted candidate layout reports omitted full blocks");
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 7);
     assert!(!rows.iter().any(|row| row.text == "N123AB"));
@@ -791,7 +804,7 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .expect("current runtime warnings include rendered omissions");
     assert!(
         warnings.iter().any(|warning| warning == &notice.text),
-        "data-block omission reaches the existing warning channel"
+        "the exact two-block omission count reaches the existing warning channel"
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
@@ -914,7 +927,11 @@ fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
         .all(|row| !lower_block_texts.contains(&row.text)));
     assert!(!rows
         .iter()
-        .any(|row| row.text == "DATA BLOCK +1 NOT PLACED"));
+        .any(|row| { row.text.starts_with("DATA BLOCK +") && row.text.ends_with(" NOT PLACED") }));
+    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
+    assert!(!warnings.iter().any(|warning| {
+        warning.starts_with("DATA BLOCK +") && warning.ends_with(" NOT PLACED")
+    }));
     let warning_rows: Vec<_> = rows.iter().filter(|row| row.text == "W").collect();
     assert!(warning_rows.iter().all(|row| {
         row.bounds.x1 <= visible_callsign.bounds.x0

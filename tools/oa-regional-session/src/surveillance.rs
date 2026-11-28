@@ -416,19 +416,6 @@ pub(crate) fn regional_status_plan(
     oa_display::core::status_strip::regional_status_plan().map_err(err)
 }
 
-fn data_block_notice_text(count: usize) -> String {
-    format!("DATA BLOCK +{count} NOT PLACED")
-}
-
-pub(crate) fn minimum_data_block_notice_width(profile: SurveillanceProfile) -> Result<u32, String> {
-    let placement = regional_status_plan()?
-        .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
-        .ok_or("data-block notice row is unavailable")?;
-    let text = data_block_notice_text(profile.max_tracks);
-    let bounds = placement.bounds_for(&text).map_err(err)?;
-    u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge is unrepresentable".into())
-}
-
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
     s.track_callsigns.retain(|address, evidence| {
@@ -599,10 +586,17 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
     }
     if profile.render_scope {
         let plan = regional_status_plan()?;
-        let minimum_width = minimum_data_block_notice_width(profile)?;
+        let minimum_width = oa_display::core::status_strip::regional_strip_minimum_width(
+            oa_display::core::status_strip::RegionalStripProfile {
+                max_data_blocks: profile.max_tracks,
+                msaw_marker_budget: None,
+                final_monitor_marker_budget: None,
+            },
+        )
+        .map_err(err)?;
         if profile.frame_width < minimum_width {
             return Err(format!(
-                "rendered data-block notice requires width {minimum_width} px; profile width is {}",
+                "rendered regional strip requires width {minimum_width} px; profile width is {}",
                 profile.frame_width
             ));
         }
@@ -1799,8 +1793,10 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     let placement = regional_status_plan()?
         .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
         .ok_or("data-block notice row is unavailable")?;
-    let text = data_block_notice_text(s.data_blocks_not_placed);
-    let bounds = placement.bounds_for(&text).map_err(err)?;
+    let text = oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
+        .map_err(err)?;
+    let text = oa_display::core::text::text_str(&text);
+    let bounds = placement.bounds_for(text).map_err(err)?;
     let right = u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge")?;
     let bottom = u32::try_from(bounds.y1).map_err(|_| "data-block notice bottom edge")?;
     if bounds.x0 < 0 || bounds.y0 < 0 || right > s.scope.spec.width || bottom > s.scope.spec.height
@@ -1814,7 +1810,7 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         oa_display::core::list::ALIGN_LEFT,
         placement.colour(),
         placement.layer(),
-        &text,
+        text,
     )
     .map_err(err)
 }
@@ -2956,7 +2952,6 @@ fn surveillance_present_controls_inner(
     if s.failed || !s.completed || s.frames == 0 {
         return Err("control overlay requires a completed frame".into());
     }
-    oa_display::core::status_strip::regional_operator_rows(mode, console).map_err(err)?;
     let status_plan = regional_status_plan()?;
     let operator_width = status_plan
         .minimum_width_for_operator_rows(mode, console)

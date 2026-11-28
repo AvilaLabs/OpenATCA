@@ -43,6 +43,43 @@ pub(super) fn assert_surveillance_notice_isolated(
     assert_notice_isolated_with_frame(session, expected, row_kind, &spec, actual);
 }
 
+pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, expected: &str) {
+    let row = surveillance::surveillance_text_rows(session)
+        .expect("actual safety text rows are valid")
+        .into_iter()
+        .find(|row| row.text == expected)
+        .expect("expected safety state is present in the actual display list");
+    let spec = surveillance::surveillance_frame_spec(session)
+        .expect("actual safety frame geometry is available");
+    assert!(row.bounds.x0 >= 0 && row.bounds.y0 >= 0);
+    assert!(row.bounds.x1 <= spec.width as i32 && row.bounds.y1 <= spec.height as i32);
+    let pixels = surveillance::surveillance_pixels(session)
+        .expect("actual safety frame pixels are available");
+    let colour = oa_display::palette::bytes_of(oa_display::palette::ALERT)
+        .expect("alert palette entry exists");
+    let stride = usize::try_from(spec.stride).expect("frame stride is representable");
+    let x0 = usize::try_from(row.bounds.x0.max(0)).expect("text left bound is nonnegative");
+    let x1 = usize::try_from(row.bounds.x1).expect("text right bound is representable");
+    let y0 = usize::try_from(row.bounds.y0.max(0)).expect("text top bound is nonnegative");
+    let y1 = usize::try_from(row.bounds.y1).expect("text bottom bound is representable");
+    let mut alert_pixels = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let start = y
+                .checked_mul(stride)
+                .and_then(|offset| offset.checked_add(x.checked_mul(XRGB8888_BYTES_PER_PIXEL)?))
+                .expect("safety text pixel offset is representable");
+            if pixels.get(start..start + XRGB8888_BYTES_PER_PIXEL) == Some(colour.as_slice()) {
+                alert_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        alert_pixels > 0,
+        "safety row has visible alert-colour pixels"
+    );
+}
+
 fn assert_notice_isolated_with_frame(
     session: &surveillance::Surveillance,
     expected: &str,

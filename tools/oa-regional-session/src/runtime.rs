@@ -507,14 +507,19 @@ fn automation_status(
 }
 
 pub(crate) fn automation_status_label(status: RegionalAutomationStatus) -> &'static str {
-    match (status.effective, status.degradation) {
+    let mode = match (status.effective, status.degradation) {
         (
             EffectiveAutomationMode::FlightDataOnly,
             AutomationDegradation::SurveillanceUnavailable,
-        ) => "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF",
-        (EffectiveAutomationMode::FlightDataOnly, _) => "MODE FLIGHT DATA ONLY | FUSION OFF",
-        (EffectiveAutomationMode::Surveillance, _) => "MODE SURVEILLANCE | FUSION OFF",
-    }
+        ) => oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
+        (EffectiveAutomationMode::FlightDataOnly, _) => {
+            oa_display::core::status_strip::RegionalOperatorMode::FlightDataOnly
+        }
+        (EffectiveAutomationMode::Surveillance, _) => {
+            oa_display::core::status_strip::RegionalOperatorMode::Surveillance
+        }
+    };
+    oa_display::core::status_strip::regional_operator_mode_label(mode)
 }
 
 // A3/C6: cold offline evidence rows/frame are bounded by the selected flight profile capacity
@@ -1075,24 +1080,6 @@ fn alert_family_budget(
         .map_err(|error| format!("alert renderer budget: {error:?}"))
 }
 
-pub(crate) fn minimum_rendered_profile_width(
-    profile: surveillance::SurveillanceProfile,
-) -> Result<u32, String> {
-    if !profile.render_scope {
-        return Ok(0);
-    }
-    let plan = oa_display::status_strip::regional_status_plan()
-        .map_err(|error| format!("regional status plan: {error:?}"))?;
-    let operator_width = plan
-        .minimum_width_for_operator_rows(
-            maximum_operator_status_label(),
-            &"W".repeat(MAX_OPERATOR_CONSOLE_BYTES),
-        )
-        .map_err(|error| format!("regional operator width: {error:?}"))?;
-    let notice_width = surveillance::minimum_data_block_notice_width(profile)?;
-    Ok(operator_width.max(notice_width))
-}
-
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
     final_demand: Option<AlertFamilyDemand>,
@@ -1115,18 +1102,19 @@ fn validate_alert_composition(
     let final_budget = final_demand.map(alert_family_budget).transpose()?;
     let msaw_budget = msaw_demand.map(alert_family_budget).transpose()?;
     let budgets = [final_budget, msaw_budget];
-    let minimum_width = budgets
-        .iter()
-        .flatten()
-        .map(|budget| budget.minimum_width_px)
-        .max()
-        .ok_or("rendered alert family budget is absent")?;
     let plan = oa_display::status_strip::regional_status_plan()
         .map_err(|error| format!("regional status plan: {error:?}"))?;
-    let required_width = minimum_width.max(minimum_rendered_profile_width(profile)?);
+    let required_width = oa_display::core::status_strip::regional_strip_minimum_width(
+        oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: profile.max_tracks,
+            msaw_marker_budget: msaw_demand.map(|demand| demand.marker_budget),
+            final_monitor_marker_budget: final_demand.map(|demand| demand.marker_budget),
+        },
+    )
+    .map_err(|error| format!("regional strip width: {error:?}"))?;
     if profile.frame_width < required_width {
         return Err(format!(
-            "rendered alert/operator rows require width {required_width} px; profile width is {}",
+            "rendered regional strip requires width {required_width} px; profile width is {}",
             profile.frame_width
         ));
     }
@@ -1193,29 +1181,14 @@ fn validate_alert_composition(
 
 fn maximum_operator_status_label() -> &'static str {
     [
-        RegionalAutomationStatus {
-            selected: RegionalAutomationMode::FlightDataOnly,
-            effective: EffectiveAutomationMode::FlightDataOnly,
-            degradation: AutomationDegradation::SurveillanceUnavailable,
-            fusion_off: true,
-        },
-        RegionalAutomationStatus {
-            selected: RegionalAutomationMode::Surveillance,
-            effective: EffectiveAutomationMode::FlightDataOnly,
-            degradation: AutomationDegradation::SurveillanceUnavailable,
-            fusion_off: true,
-        },
-        RegionalAutomationStatus {
-            selected: RegionalAutomationMode::Surveillance,
-            effective: EffectiveAutomationMode::Surveillance,
-            degradation: AutomationDegradation::None,
-            fusion_off: true,
-        },
+        oa_display::core::status_strip::RegionalOperatorMode::FlightDataOnly,
+        oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
+        oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
     ]
     .iter()
-    .map(|status| automation_status_label(*status))
+    .map(|mode| oa_display::core::status_strip::regional_operator_mode_label(*mode))
     .max_by_key(|label| label.len())
-    .unwrap_or("MODE SURVEILLANCE | FUSION OFF")
+    .unwrap_or_default()
 }
 
 fn configure_final_monitor(
@@ -2000,10 +1973,21 @@ fn regional_new_with_source_identity_and_checkpoint(
     {
         return Err("regional profile exceeds fixed runtime bounds".into());
     }
-    let required_width = minimum_rendered_profile_width(profile.surveillance)?;
+    let required_width = if profile.surveillance.render_scope {
+        oa_display::core::status_strip::regional_strip_minimum_width(
+            oa_display::core::status_strip::RegionalStripProfile {
+                max_data_blocks: profile.surveillance.max_tracks,
+                msaw_marker_budget: None,
+                final_monitor_marker_budget: None,
+            },
+        )
+        .map_err(|error| format!("regional strip width: {error:?}"))?
+    } else {
+        0
+    };
     if profile.surveillance.frame_width < required_width {
         return Err(format!(
-            "rendered alert/operator rows require width {required_width} px; profile width is {}",
+            "rendered regional strip requires width {required_width} px; profile width is {}",
             profile.surveillance.frame_width
         ));
     }
