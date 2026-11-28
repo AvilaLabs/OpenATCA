@@ -803,7 +803,7 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
 // Mutation killed: skip the validated callsign-only fallback after the full block is obstructed.
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
-fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
+fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
     let mut runtime = overflow_runtime_with_dimensions(
         overflow_profile(8),
         final_monitor_config(100.0),
@@ -868,12 +868,12 @@ fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
     let center_x = center.0 / 16;
     let center_y = center.1 / 16;
     let callsign_height = callsign_bounds.y1 - callsign_bounds.y0;
-    let callsign_candidate_bottom = center_y - callsign_height / 2 + callsign_height;
+    let callsign_candidate_top = center_y - callsign_height / 2;
     let full_candidate_top = center_y - block_height / 2;
     let full_candidate_bottom = full_candidate_top + block_height;
-    let warning_y = callsign_candidate_bottom + 8;
-    assert!(warning_y - 7 >= callsign_candidate_bottom);
-    assert!(warning_y - 7 < full_candidate_bottom);
+    let warning_y = callsign_candidate_top - 10;
+    assert!(warning_y + 9 <= callsign_candidate_top);
+    assert!(warning_y + 9 > full_candidate_top);
 
     // These six positioned warning markers are layout obstacles, not detector-truth evidence.
     // They cover both horizontal distances and the bounded outer ring used by the actual chooser.
@@ -888,7 +888,7 @@ fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
             let warning_x = candidate_x0 + block_width / 2;
             let (latitude, longitude) =
                 oa_display::core::project::unproject(&projection, warning_x * 16, warning_y * 16)
-                    .expect("bounded lower-band warning point converts to geographic coordinates");
+                    .expect("bounded upper-band warning point converts to geographic coordinates");
             let mut warning = source;
             warning.address = 0x00ad_0200 + u32::try_from(warnings.len()).unwrap();
             warning.lat_e7 = latitude;
@@ -901,7 +901,7 @@ fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
     runtime.final_monitor_display.alerts = warnings;
     runtime.final_monitor_marker_budget = 6;
     regional_console_overlay(&mut runtime, "")
-        .expect("actual presenter lays out the lower warning band and fallback");
+        .expect("actual presenter lays out the upper warning band and fallback");
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
     let visible_callsign = rows
