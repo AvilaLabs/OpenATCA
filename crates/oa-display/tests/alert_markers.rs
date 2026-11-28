@@ -1077,7 +1077,7 @@ fn producer_refused_open_rows_are_checked_and_visible_without_fake_severity() {
 
     let mut refusing_grade_sum = list_for_render_budget(budget);
     let before_grade_sum = refusing_grade_sum.clone();
-    assert!(matches!(
+    assert_eq!(
         append_alert_markers_with_budget_and_producer_refusals(
             &mut refusing_grade_sum,
             &view,
@@ -1088,8 +1088,12 @@ fn producer_refused_open_rows_are_checked_and_visible_without_fake_severity() {
                 warning: 1,
             },
         ),
-        Err(DisplayError::TooLarge { .. })
-    ));
+        Err(DisplayError::TooLarge {
+            what: "producer refusal count",
+            requested: 18_446_744_073_709_551_616u128,
+            limit: 18_446_744_073_709_551_615u128,
+        })
+    );
     assert_eq!(refusing_grade_sum, before_grade_sum);
 
     let too_many = (1..=u32::try_from(MAX_ALERT_MARKERS + 1).unwrap())
@@ -1097,7 +1101,7 @@ fn producer_refused_open_rows_are_checked_and_visible_without_fake_severity() {
         .collect::<Vec<_>>();
     let mut refusing = list_for_render_budget(budget);
     let before = refusing.clone();
-    assert!(matches!(
+    assert_eq!(
         append_alert_markers_with_budget_and_producer_omissions(
             &mut refusing,
             &view,
@@ -1105,8 +1109,12 @@ fn producer_refused_open_rows_are_checked_and_visible_without_fake_severity() {
             MAX_ALERT_MARKERS,
             u64::MAX,
         ),
-        Err(DisplayError::TooLarge { .. })
-    ));
+        Err(DisplayError::TooLarge {
+            what: "combined omitted alert marker count",
+            requested: 18_446_744_073_709_551_744u128,
+            limit: 18_446_744_073_709_551_615u128,
+        })
+    );
     assert_eq!(refusing, before);
 }
 
