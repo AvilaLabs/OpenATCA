@@ -80,7 +80,11 @@ fn assert_notice_isolated_with_frame(
     );
 
     let mut isolated = oa_display::list::list_new(oa_display::list::ListCaps {
-        lines: 0,
+        lines: if row_kind == oa_display::status_strip::StatusStripRow::Console(1) {
+            1
+        } else {
+            0
+        },
         rects: 0,
         circles: 0,
         polylines: 0,
@@ -89,6 +93,23 @@ fn assert_notice_isolated_with_frame(
         text_bytes: expected.len(),
     })
     .expect("one-text display list fits");
+    if row_kind == oa_display::status_strip::StatusStripRow::Console(1) {
+        let strip_bottom = i32::try_from(plan.top_inset_px())
+            .expect("status strip inset is representable")
+            .saturating_sub(1)
+            * 16;
+        oa_display::list::push_line(
+            &mut isolated,
+            (0, strip_bottom),
+            (
+                i32::try_from(spec.width).expect("frame width is representable") * 16,
+                strip_bottom,
+            ),
+            oa_display::palette::DIM_TEXT,
+            15,
+        )
+        .expect("shared status-strip divider fits the isolated reference");
+    }
     oa_display::list::push_text(
         &mut isolated,
         (placement.x_px() * 16, placement.y_px() * 16),

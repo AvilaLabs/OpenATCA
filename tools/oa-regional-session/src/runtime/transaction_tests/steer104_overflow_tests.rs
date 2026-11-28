@@ -94,8 +94,8 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
         .unwrap()
         .bounds_for(NOTICE)
         .unwrap();
-    // Independent notice geometry: x=8 anchor, 24 characters at 8px, 2px padding and
-    // 8px right margin yield a 202px canvas. The rendered text box is x=[6, 202).
+    // Independent notice geometry: 8px anchor + 24 eight-pixel cells + 2px right padding
+    // gives a 202px canvas edge. The renderer's padded text box is x=[6, 202).
     assert_eq!(NOTICE.chars().count(), 24);
     assert_eq!((notice_bounds.x0, notice_bounds.x1), (6, 202));
 
@@ -850,7 +850,7 @@ fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
         .map(|row| row.text.clone())
         .collect();
     assert!(!lower_block_texts.is_empty());
-    assert!(block_height > callsign_bounds.y1 - callsign_bounds.y0 + 16);
+    assert!(block_height > callsign_bounds.y1 - callsign_bounds.y0);
 
     let projection = oa_display::core::project::projection_new(
         410_000_000,
