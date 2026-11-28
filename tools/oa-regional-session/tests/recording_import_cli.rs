@@ -16,9 +16,10 @@ fn scratch_dir() -> PathBuf {
     ))
 }
 
-// Execute an installed payload: remove only debug sections from the standalone test copy.
-// This keeps the unchanged 128MiB executable guard independent of compiler debug-info volume;
-// the original Cargo binary and the importer's actual-byte identity checks remain intact.
+// The Unix test environment must have a compatible `strip -S` preinstalled. This helper strips
+// only debug sections from the standalone test copy; the original Cargo binary is unchanged.
+// The importer's 128MiB executable guard and actual-byte identity checks remain intact, and
+// `strip` is not a product dependency.
 fn install_importer(destination: &Path) {
     fs::copy(env!("CARGO_BIN_EXE_regional-recording-import"), destination).unwrap();
     #[cfg(unix)]

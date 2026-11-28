@@ -173,6 +173,117 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     assert_eq!(short, before);
 }
 
+// The 778px shared value is a conservative formatter envelope, not an observed producer maximum.
+// This state-table-accepted input uses the longest producer-reportable reason and maximal fields.
+// REQ: OA-DSP-078
+#[test]
+fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
+    let mut states = state_table_new(i64::MAX, 0).unwrap();
+    let old_report_ns = NOW - 1_000_000 * S;
+    state_report(
+        &mut states,
+        NetId::ConflictAlert,
+        NetReport::Degraded {
+            reason: Reason::RadiusCapped,
+            area: Area::Polygon(u32::MAX),
+            count: u32::MAX,
+        },
+        old_report_ns,
+        NOW,
+    )
+    .unwrap();
+    for net in [NetId::Msaw, NetId::AreaProximity, NetId::ApproachPath] {
+        state_report(&mut states, net, NetReport::Running, NOW, NOW).unwrap();
+    }
+
+    let mut inhibits = Box::new(inhibits_new());
+    let mut config = inhibit_config_none();
+    config.max_duration_ns[net_index(NetId::ConflictAlert)] = Some(3600 * S);
+    config.max_start_ahead_ns = Some(3600 * S);
+    config.max_extent_e7 = Some(100_000);
+    let vertices = [
+        (ORD.0 - 1_000, ORD.1 - 1_000),
+        (ORD.0 + 1_000, ORD.1 - 1_000),
+        (ORD.0 + 1_000, ORD.1 + 1_000),
+        (ORD.0 - 1_000, ORD.1 + 1_000),
+    ];
+    let request = InhibitRequest {
+        net: NetId::ConflictAlert,
+        vertices: &vertices,
+        alt_low_ft: 0,
+        alt_high_ft: 60_000,
+        start_ns: NOW - S,
+        end_ns: NOW + 100 * S,
+        reason: "MAXIMUM RENDER CHECK",
+        author: "SUPERVISOR",
+    };
+    for _ in 0..INHIBIT_CAP {
+        inhibit_create(&mut inhibits, &config, &request, NOW).unwrap();
+    }
+
+    let expected = "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
+    assert_eq!(expected.chars().count(), 94);
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let bounds = plan
+        .row(oa_display::status_strip::StatusStripRow::Safety(0))
+        .unwrap()
+        .bounds_for(expected)
+        .unwrap();
+    // Independent fixed-cell geometry: x=8, 94 cells at 8px, and 2px right padding.
+    assert_eq!((bounds.x0, bounds.x1), (6, 762));
+    assert!(bounds.x1 < 778, "778px is the conservative envelope");
+
+    let feeds: [FeedStatus; 0] = [];
+    let projection = projection_new(ORD.0, ORD.1, 20.0, 778, 600, plan.top_inset_px()).unwrap();
+    let spec = FrameSpec {
+        width: 778,
+        height: 600,
+        stride: 778 * 4,
+    };
+    for (newest_track_ns, slot, expected_lines) in
+        [(Some(NOW - S), 0usize, 1u32), (None, 1usize, 2u32)]
+    {
+        let context = SafetyScene {
+            states: &states,
+            inhibits: &inhibits,
+            now_ns: NOW,
+            feeds: &feeds,
+            newest_track_ns,
+            frozen_limit_ns: 5 * S,
+            targets: no_targets(),
+        };
+        let mut list = list_new(safety_caps()).unwrap();
+        let stats = build_safety_in_reserved_header(&mut list, &projection, &context).unwrap();
+        assert_eq!(stats.banner_lines, expected_lines);
+        assert_eq!(stats.nets_shown, 1);
+        assert_eq!(stats.inhibitions_drawn, u32::try_from(INHIBIT_CAP).unwrap());
+        let rendered = texts(&list);
+        let index = rendered.iter().position(|line| line == expected).unwrap();
+        let row = plan
+            .row(oa_display::status_strip::StatusStripRow::Safety(slot))
+            .unwrap();
+        assert_eq!(list.texts.x[index], row.x_px() * 16);
+        assert_eq!(list.texts.y[index], row.y_px() * 16);
+        assert_eq!(list.texts.size[index], row.size());
+        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 762);
+
+        let mut pixels = vec![0; frame_len(&spec)];
+        rasterize(&list, &spec, &mut pixels).unwrap();
+        let row_top = usize::try_from(row.y_px()).unwrap();
+        let right_ink = (row_top..row_top + usize::from(row.size())).any(|y| {
+            (752..762).any(|x| {
+                let offset = (y * spec.width as usize + x) * 4;
+                let colour = u32::from_le_bytes(pixels[offset..offset + 4].try_into().unwrap());
+                colour == pal::PALETTE[usize::from(pal::ALERT)]
+            })
+        });
+        assert!(
+            right_ink,
+            "row {slot} has no rendered glyph near its padded edge"
+        );
+    }
+}
+
 // Mutation killed: fail to promote the first actual feed loss ahead of overflowed state lines.
 // REQ: OA-DSP-078
 #[test]

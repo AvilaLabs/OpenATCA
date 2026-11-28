@@ -701,7 +701,8 @@ fn reserved_text_right(row: StatusStripPlacement, text: &TextBuf) -> Result<u32,
     u32::try_from(bounds.x1).map_err(|_| DisplayError::BadView("safety row right edge is invalid"))
 }
 
-/// Widest actual line the reserved banner can reach, measured with its renderer row formatter.
+/// Conservative reserved-row formatter envelope, not an observed producer-output maximum.
+/// Candidate field combinations are measured with the same renderer row formatter.
 pub(crate) fn reserved_header_maximum_width(
     plan: &crate::core::status_strip::RegionalStatusPlan,
 ) -> Result<u32, DisplayError> {
