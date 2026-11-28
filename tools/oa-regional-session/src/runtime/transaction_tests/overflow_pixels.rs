@@ -26,9 +26,33 @@ pub(super) fn assert_notice_isolated(
     expected: &str,
     row_kind: oa_display::status_strip::StatusStripRow,
 ) {
+    let spec = regional_frame_spec(runtime).expect("completed frame geometry is available");
+    let actual = regional_pixels(runtime).expect("completed frame pixels are available");
+    assert_notice_isolated_with_frame(&runtime.surveillance, expected, row_kind, &spec, actual);
+}
+
+pub(super) fn assert_surveillance_notice_isolated(
+    session: &surveillance::Surveillance,
+    expected: &str,
+    row_kind: oa_display::status_strip::StatusStripRow,
+) {
+    let spec = surveillance::surveillance_frame_spec(session)
+        .expect("standalone frame geometry is available");
+    let actual =
+        surveillance::surveillance_pixels(session).expect("standalone frame pixels are available");
+    assert_notice_isolated_with_frame(session, expected, row_kind, &spec, actual);
+}
+
+fn assert_notice_isolated_with_frame(
+    session: &surveillance::Surveillance,
+    expected: &str,
+    row_kind: oa_display::status_strip::StatusStripRow,
+    spec: &oa_display::raster::FrameSpec,
+    actual: &[u8],
+) {
     assert!(!expected.is_empty(), "expected status text is nonempty");
-    let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
-        .expect("actual runtime text rows are valid");
+    let rows =
+        surveillance::surveillance_text_rows(session).expect("actual runtime text rows are valid");
     assert_eq!(
         rows.iter().filter(|row| row.text == expected).count(),
         1,
@@ -42,8 +66,6 @@ pub(super) fn assert_notice_isolated(
     let actual_text = placement
         .bounds_for(expected)
         .expect("expected notice fits the reserved row");
-    let spec = regional_frame_spec(runtime).expect("completed frame geometry is available");
-    let actual = regional_pixels(runtime).expect("completed frame pixels are available");
     let width = i32::try_from(spec.width).expect("frame width is representable");
     let height = i32::try_from(spec.height).expect("frame height is representable");
     let x0 = reserved.x0;
@@ -77,8 +99,8 @@ pub(super) fn assert_notice_isolated(
         expected,
     )
     .expect("expected text fits the isolated display list");
-    let mut alone = vec![0; oa_display::raster::frame_len(&spec)];
-    oa_display::raster::rasterize(&isolated, &spec, &mut alone)
+    let mut alone = vec![0; oa_display::raster::frame_len(spec)];
+    oa_display::raster::rasterize(&isolated, spec, &mut alone)
         .expect("isolated expected notice rasterizes");
     let background = oa_display::palette::bytes_of(oa_display::palette::BACKGROUND)
         .expect("background palette entry exists");

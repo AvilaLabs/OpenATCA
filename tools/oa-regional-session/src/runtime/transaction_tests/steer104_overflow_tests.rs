@@ -83,6 +83,178 @@ fn assert_safety_row_text(rows: &[surveillance::SurveillanceTextRow], text: &str
     );
 }
 
+// Mutation killed: admit a rendered profile whose first data-block omission notice is clipped.
+// REQ: OA-REG-019, OA-DSP-078
+#[test]
+fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_controls() {
+    const NOTICE: &str = "DATA BLOCK +1 NOT PLACED";
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let notice_bounds = plan
+        .row(oa_display::status_strip::StatusStripRow::DataBlockOmitted)
+        .unwrap()
+        .bounds_for(NOTICE)
+        .unwrap();
+    // Independent notice geometry: x=8 anchor, 24 characters at 8px, 2px padding and
+    // 8px right margin yield a 202px canvas. The rendered text box is x=[6, 202).
+    assert_eq!(NOTICE.chars().count(), 24);
+    assert_eq!((notice_bounds.x0, notice_bounds.x1), (6, 202));
+
+    let mut profile = overflow_profile(2);
+    profile.surveillance.max_tracks = 1;
+    profile.max_flights = 1;
+    profile.surveillance.frame_width = 202;
+    profile.surveillance.frame_height = 342;
+    let mut short_profile = profile.surveillance;
+    short_profile.frame_width = 201;
+    let model = synthetic_model().expect("public synthetic model");
+    assert!(
+        surveillance::surveillance_new_with_profile(
+            model.clone(),
+            test_config(180.0),
+            short_profile,
+        )
+        .is_err()
+    );
+
+    let mut session = surveillance::surveillance_new_with_profile(
+        model,
+        test_config(180.0),
+        profile.surveillance,
+    )
+    .expect("first fitting notice width is admitted");
+    let mut completed = None;
+    for scan in 1_i64..=4 {
+        let batch = low_altitude_population_batch_with_address_range(
+            scan * surveillance::SECOND_NS,
+            0x00ab_c100,
+            1,
+        );
+        surveillance::surveillance_begin(&mut session, batch.receipt_ns)
+            .expect("standalone tracker frame begins");
+        for event in &batch.events {
+            surveillance::surveillance_event(&mut session, event)
+                .expect("real normalized report reaches the tracker");
+        }
+        completed = Some(
+            surveillance::surveillance_finish(&mut session, None)
+                .expect("standalone tracker output reaches the scope renderer"),
+        );
+    }
+    let frame = completed.expect("synthetic reports produce a completed frame");
+    assert_eq!(frame.tracks.len(), 1);
+    assert!(frame.raster_rendered);
+    let warnings = surveillance::surveillance_current_warnings(&session).unwrap();
+    assert!(warnings.iter().any(|warning| warning == NOTICE));
+    let rows = surveillance::surveillance_text_rows(&session).unwrap();
+    let rendered = rows
+        .iter()
+        .find(|row| row.text == NOTICE)
+        .expect("actual tracker-to-renderer output carries the exact omission notice");
+    assert_eq!(rendered.bounds, notice_bounds);
+    super::overflow_pixels::assert_surveillance_notice_isolated(
+        &session,
+        NOTICE,
+        oa_display::status_strip::StatusStripRow::DataBlockOmitted,
+    );
+
+    let before_pixels = surveillance::surveillance_pixels(&session)
+        .unwrap()
+        .to_vec();
+    let before_rows = surveillance::surveillance_text_rows(&session).unwrap();
+    let before_primitives = surveillance::surveillance_overlay_primitive_counts(&session);
+    let console = format!(
+        "{}{}",
+        "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
+        "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
+    );
+    assert!(
+        surveillance::surveillance_present_controls_with_mode(
+            &mut session,
+            &oa_display::interaction::interaction_new(),
+            maximum_operator_status_label(),
+            &console,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        surveillance::surveillance_pixels(&session).unwrap(),
+        before_pixels
+    );
+    assert_eq!(
+        surveillance::surveillance_text_rows(&session).unwrap(),
+        before_rows
+    );
+    assert_eq!(
+        surveillance::surveillance_overlay_primitive_counts(&session),
+        before_primitives
+    );
+}
+
+// Mutation killed: omit operator-row preflight on a rendered regional runtime.
+// REQ: OA-REG-019, OA-DSP-078
+#[test]
+fn regional_runtime_requires_and_renders_the_full_operator_width() {
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let widest_console = "W".repeat(MAX_OPERATOR_CONSOLE_BYTES);
+    let operator_width = plan
+        .minimum_width_for_operator_rows(maximum_operator_status_label(), &widest_console)
+        .unwrap();
+    // Independent text geometry: 8px left + 64 seven-pixel cells + 2px padding + 8px margin.
+    assert_eq!(operator_width, 466);
+
+    let mut profile = overflow_profile(2);
+    profile.surveillance.max_tracks = 1;
+    profile.max_flights = 1;
+    profile.surveillance.frame_width = 466;
+    profile.surveillance.frame_height = 342;
+    let mut short_profile = profile;
+    short_profile.surveillance.frame_width = 465;
+    let model = synthetic_model().expect("public synthetic model");
+    let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+    let snapshot_sha = oa_sha256::sha256(&snapshot);
+    assert!(
+        regional_new_with_profile(
+            model.clone(),
+            snapshot_sha,
+            *b"ZAU1",
+            test_config(180.0),
+            short_profile,
+        )
+        .is_err()
+    );
+
+    let mut runtime =
+        regional_new_with_profile(model, snapshot_sha, *b"ZAU1", test_config(180.0), profile)
+            .expect("first fitting operator width is admitted");
+    let frame = regional_step(
+        &mut runtime,
+        &low_altitude_population_batch_with_address_range(surveillance::SECOND_NS, 0x00ab_c100, 1),
+    )
+    .unwrap();
+    assert!(frame.surveillance.raster_rendered);
+    let console = format!(
+        "{}{}",
+        "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
+        "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
+    );
+    regional_console_overlay(&mut runtime, &console).unwrap();
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    let first = "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2);
+    let second = "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2);
+    assert_eq!(overflow_count(&rows, &first), 1);
+    assert_eq!(overflow_count(&rows, &second), 1);
+    super::overflow_pixels::assert_notice_isolated(
+        &runtime,
+        &first,
+        oa_display::status_strip::StatusStripRow::Console(0),
+    );
+    super::overflow_pixels::assert_notice_isolated(
+        &runtime,
+        &second,
+        oa_display::status_strip::StatusStripRow::Console(1),
+    );
+}
+
 fn spatial_low_altitude_batch(receipt_ns: i64, first_address: u32, count: usize) -> ReceiptBatch {
     const LOW_ADDRESS_ORIGIN: u32 = 0x00ab_c200;
     let mut events = Vec::with_capacity(count);
@@ -237,11 +409,13 @@ fn valid_open_table_limit_discloses_one_refused_warning_and_keeps_notice_next_fr
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
         .expect("actual runtime display-list text rows");
     assert_eq!(overflow_count(&rows, "MSAW +1 NOT SHOWN (1 WARNING)"), 1);
-    assert!(overflow
-        .surveillance
-        .warnings
-        .iter()
-        .any(|warning| warning == "MSAW PARTIAL"));
+    assert!(
+        overflow
+            .surveillance
+            .warnings
+            .iter()
+            .any(|warning| warning == "MSAW PARTIAL")
+    );
     assert!(overflow.surveillance.raster_rendered);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
@@ -591,7 +765,7 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .expect("compact runtime exposes actual rendered text rows");
     let notice = rows
         .iter()
-        .find(|row| row.text.starts_with("DATA BLOCK +") && row.text.ends_with(" NOT PLACED"))
+        .find(|row| row.text == "DATA BLOCK +1 NOT PLACED")
         .expect("exhausted candidate layout reports omitted full blocks");
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 7);
     assert!(!rows.iter().any(|row| row.text == "N123AB"));
@@ -611,4 +785,149 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         &notice.text,
         oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
     );
+}
+
+// Mutation killed: skip the validated callsign-only fallback after the full block is obstructed.
+// REQ: OA-REG-019, OA-DSP-078
+#[test]
+fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
+    let mut runtime = overflow_runtime_with_dimensions(
+        overflow_profile(8),
+        final_monitor_config(100.0),
+        *b"ZAU\0",
+        800,
+        342,
+    );
+    let assigned = seed_confirmed_final_monitor_track(&mut runtime, 410_000_000, 0);
+    assert_eq!(assigned.final_monitor.status, FinalMonitorStatus::Available);
+    let source = *assigned
+        .final_monitor
+        .alerts
+        .first()
+        .expect("native-ZAU target produces an actual final-monitor warning");
+    let initial_rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    let callsign = initial_rows
+        .iter()
+        .find(|row| row.text == "N123AB")
+        .expect("the actual tracker output has its full callsign block");
+    let callsign_bounds = callsign.bounds;
+    let block_rows: Vec<_> = initial_rows
+        .iter()
+        .filter(|row| {
+            row.bounds.x0 == callsign_bounds.x0
+                && row.bounds.y0 >= callsign_bounds.y0
+                && row.bounds.y0 <= callsign_bounds.y0 + 3 * 14
+        })
+        .collect();
+    let block_right = block_rows
+        .iter()
+        .map(|row| row.bounds.x1)
+        .max()
+        .expect("full block has a measured right edge");
+    let block_bottom = block_rows
+        .iter()
+        .map(|row| row.bounds.y1)
+        .max()
+        .expect("full block has a measured lower edge");
+    let block_width = block_right - callsign_bounds.x0;
+    let block_height = block_bottom - callsign_bounds.y0;
+    let lower_block_texts: Vec<_> = block_rows
+        .iter()
+        .filter(|row| row.bounds.y0 > callsign_bounds.y0)
+        .map(|row| row.text.clone())
+        .collect();
+    assert!(!lower_block_texts.is_empty());
+    assert!(block_height > callsign_bounds.y1 - callsign_bounds.y0 + 16);
+
+    let projection = oa_display::core::project::projection_new(
+        410_000_000,
+        -870_000_000,
+        90.0,
+        800,
+        342,
+        oa_display::status_strip::regional_status_plan()
+            .unwrap()
+            .top_inset_px(),
+    )
+    .unwrap();
+    let center = oa_display::core::project::project(&projection, source.lat_e7, source.lon_e7)
+        .expect("actual final target projects into the runtime view");
+    let center_x = center.0 / 16;
+    let center_y = center.1 / 16;
+    let callsign_height = callsign_bounds.y1 - callsign_bounds.y0;
+    let callsign_candidate_bottom = center_y - callsign_height / 2 + callsign_height;
+    let full_candidate_top = center_y - block_height / 2;
+    let full_candidate_bottom = full_candidate_top + block_height;
+    let warning_y = callsign_candidate_bottom + 8;
+    assert!(warning_y - 7 >= callsign_candidate_bottom);
+    assert!(warning_y - 7 < full_candidate_bottom);
+
+    // These six positioned warning markers are layout obstacles, not detector-truth evidence.
+    // They cover both horizontal distances and the bounded outer ring used by the actual chooser.
+    let mut warnings = Vec::new();
+    for distance in [60_i32, 160, 320] {
+        for direction in [-1_i32, 1] {
+            let candidate_x0 = if direction > 0 {
+                center_x + distance
+            } else {
+                center_x - distance - block_width
+            };
+            let warning_x = candidate_x0 + block_width / 2;
+            let (latitude, longitude) =
+                oa_display::core::project::unproject(&projection, warning_x * 16, warning_y * 16)
+                    .expect("bounded lower-band warning point converts to geographic coordinates");
+            let mut warning = source;
+            warning.address = 0x00ad_0200 + u32::try_from(warnings.len()).unwrap();
+            warning.lat_e7 = latitude;
+            warning.lon_e7 = longitude;
+            warning.severity = final_monitor_core::FinalSeverity::Warning;
+            warnings.push(warning);
+        }
+    }
+    warnings.sort_unstable_by_key(|warning| warning.address);
+    runtime.final_monitor_display.alerts = warnings;
+    runtime.final_monitor_marker_budget = 6;
+    regional_console_overlay(&mut runtime, "")
+        .expect("actual presenter lays out the lower warning band and fallback");
+
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    let visible_callsign = rows
+        .iter()
+        .find(|row| row.text == "N123AB")
+        .expect("validated callsign-only fallback remains visible");
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 6);
+    assert!(
+        rows.iter()
+            .all(|row| !lower_block_texts.contains(&row.text))
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.text == "DATA BLOCK +1 NOT PLACED")
+    );
+    let warning_rows: Vec<_> = rows.iter().filter(|row| row.text == "W").collect();
+    assert!(warning_rows.iter().all(|row| {
+        row.bounds.x1 <= visible_callsign.bounds.x0
+            || visible_callsign.bounds.x1 <= row.bounds.x0
+            || row.bounds.y1 <= visible_callsign.bounds.y0
+            || visible_callsign.bounds.y1 <= row.bounds.y0
+    }));
+    for distance in [60_i32, 160, 320] {
+        for direction in [-1_i32, 1] {
+            let x0 = if direction > 0 {
+                center_x + distance
+            } else {
+                center_x - distance - block_width
+            };
+            let x1 = x0 + block_width;
+            assert!(warning_rows.iter().any(|row| {
+                row.bounds.x0 < x1
+                    && x0 < row.bounds.x1
+                    && row.bounds.y0 < full_candidate_bottom
+                    && full_candidate_top < row.bounds.y1
+            }));
+        }
+    }
+    super::overflow_pixels::assert_all_text_disjoint(&runtime);
+    assert!(!regional_pixels(&runtime).unwrap().is_empty());
 }
