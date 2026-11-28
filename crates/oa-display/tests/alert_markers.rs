@@ -890,6 +890,42 @@ fn budget_prioritizes_warning_and_protection_lost_at_the_tail() {
         );
     }
 
+    // Mutation killed: classify exact capacity as overflow and reorder the tail warning.
+    let mut exact_markers: Vec<_> = (1..=u32::try_from(MAX_ALERT_MARKERS).unwrap())
+        .map(|address| marker(address, MarkerState::Caution, CENTRE.0, CENTRE.1))
+        .collect();
+    *exact_markers.last_mut().unwrap() = marker(
+        u32::try_from(MAX_ALERT_MARKERS).unwrap(),
+        MarkerState::Warning,
+        CENTRE.0,
+        CENTRE.1,
+    );
+    let mut exact_list = list_for_render_budget(budget);
+    let exact_stats =
+        append_alert_markers_with_budget(&mut exact_list, &view, &exact_markers, MAX_ALERT_MARKERS)
+            .unwrap();
+    let exact_text = texts(&exact_list);
+    let first_marker = exact_text
+        .iter()
+        .position(|text| text == "C" || text == "W")
+        .unwrap();
+    let last_marker = exact_text
+        .iter()
+        .rposition(|text| text == "C" || text == "W")
+        .unwrap();
+    assert_eq!(exact_stats.drawn, u64::try_from(MAX_ALERT_MARKERS).unwrap());
+    assert_eq!(exact_stats.omitted, 0);
+    assert_eq!(exact_text[first_marker], "C");
+    assert_eq!(exact_text[last_marker], "W");
+    assert_eq!(
+        exact_list.texts.x.get(last_marker).copied(),
+        Some(visible_point.0)
+    );
+    assert_eq!(
+        exact_list.texts.y.get(last_marker).copied(),
+        Some(visible_point.1 - 80)
+    );
+
     let mut markers: Vec<_> = (1..=u32::try_from(MAX_ALERT_MARKERS + 2).unwrap())
         .map(|address| marker(address, MarkerState::Caution, CENTRE.0, CENTRE.1))
         .collect();
