@@ -1121,6 +1121,8 @@ fn validate_alert_composition(
         .map(|budget| budget.minimum_width_px)
         .max()
         .ok_or("rendered alert family budget is absent")?;
+    let plan = oa_display::status_strip::regional_status_plan()
+        .map_err(|error| format!("regional status plan: {error:?}"))?;
     let required_width = minimum_width.max(minimum_rendered_profile_width(profile)?);
     if profile.frame_width < required_width {
         return Err(format!(
