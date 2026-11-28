@@ -96,7 +96,7 @@ fn safety_banner_respects_additional_reserved_operator_header() {
     assert!(list.texts.y.iter().all(|&y| y >= 168 * 16));
 }
 
-// Mutation killed: lower or raise the minimum inset arithmetic, or reject its exact valid edge.
+// Mutation killed: reverse the minimum-inset guard or move the reserved backdrop's lower edge.
 // REQ: OA-DSP-078
 #[test]
 fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
@@ -130,6 +130,11 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     )
     .unwrap();
     assert_eq!(stats.banner_lines, 2);
+    // Independent geometry: safety rows are anchored at 160px and 176px; the 8px font has
+    // 12px pitch and 2px padding, so the reserved box spans y=158px through y=189px inclusive.
+    // Display-list coordinates use sixteenths of a pixel.
+    assert_eq!(exact.rects.y0.as_slice(), &[158 * 16]);
+    assert_eq!(exact.rects.y1.as_slice(), &[189 * 16]);
     assert_eq!(
         exact.texts.y,
         [
@@ -143,6 +148,17 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
                 * 16,
         ]
     );
+
+    let mut longer_band = list_new(safety_caps()).unwrap();
+    let stats = build_safety_in_reserved_header(
+        &mut longer_band,
+        &projection_new(ORD.0, ORD.1, 20.0, 800, 600, minimum_inset + 1).unwrap(),
+        &context,
+    )
+    .unwrap();
+    assert_eq!(stats.banner_lines, 2);
+    assert_eq!(longer_band.rects.y0.as_slice(), &[158 * 16]);
+    assert_eq!(longer_band.rects.y1.as_slice(), &[189 * 16]);
 
     let mut short = list_new(safety_caps()).unwrap();
     let before = short.clone();
