@@ -897,7 +897,8 @@ fn exact_fit_banner_counts_hidden_targets_without_adding_an_overflow_row() {
 fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
     let (states, mut inhibits, feeds) = well();
     let projection = projection_new(0, 0, 20.0, 800, 600, LEGEND_STRIP_PX).unwrap();
-    let antipode = (0, -1_800_000_000);
+    // The projection scales longitude by its ellipsoid factor; this is its actual antipode.
+    let antipode = (0, -1_793_964_941);
     assert!(project(&projection, antipode.0, antipode.1).is_none());
 
     {
