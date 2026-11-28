@@ -806,7 +806,7 @@ pub(crate) fn reserved_header_maximum_width(
         u64::MAX,
         maximum_inhibitions,
         u32::MAX,
-        u32::try_from(INHIBIT_CAP + MAX_BANNER_LINES)
+        u32::try_from(safety_caps().texts)
             .map_err(|_| DisplayError::BadView("safety text count cannot be represented"))?,
     );
     measure(&text)?;

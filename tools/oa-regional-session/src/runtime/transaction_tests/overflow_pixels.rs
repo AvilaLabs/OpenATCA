@@ -95,7 +95,8 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
     oa_display::raster::rasterize(&reference, &spec, &mut isolated).unwrap();
     // The renderer's padded box includes the safety backdrop's red border. Compare the
     // complete ink rectangle, excluding its two-pixel padding, so that border cannot pass
-    // this oracle when the warning glyphs are missing or clipped.
+    // this oracle when the warning glyphs are missing or clipped. The known right-border
+    // column is also excluded from the nonblank glyph count below.
     let x0 = usize::try_from(row.bounds.x0 + 2).unwrap();
     let x1 = usize::try_from(row.bounds.x1 - 2).unwrap();
     let y0 = usize::try_from(row.bounds.y0 + 2).unwrap();
@@ -118,7 +119,10 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
         assert_eq!(actual, wanted, "safety warning ink differs at row {y}");
         ink_pixels += wanted
             .chunks_exact(XRGB8888_BYTES_PER_PIXEL)
-            .filter(|pixel| *pixel == alert.as_slice())
+            .enumerate()
+            .filter(|(offset, pixel)| {
+                x0 + offset != usize::try_from(border_x).unwrap() && *pixel == alert.as_slice()
+            })
             .count();
     }
     assert!(
