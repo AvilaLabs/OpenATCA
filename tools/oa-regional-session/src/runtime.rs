@@ -1973,24 +1973,6 @@ fn regional_new_with_source_identity_and_checkpoint(
     {
         return Err("regional profile exceeds fixed runtime bounds".into());
     }
-    let required_width = if profile.surveillance.render_scope {
-        oa_display::core::status_strip::regional_strip_minimum_width(
-            oa_display::core::status_strip::RegionalStripProfile {
-                max_data_blocks: profile.surveillance.max_tracks,
-                msaw_marker_budget: None,
-                final_monitor_marker_budget: None,
-            },
-        )
-        .map_err(|error| format!("regional strip width: {error:?}"))?
-    } else {
-        0
-    };
-    if profile.surveillance.frame_width < required_width {
-        return Err(format!(
-            "rendered regional strip requires width {required_width} px; profile width is {}",
-            profile.surveillance.frame_width
-        ));
-    }
     let encoded_model = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("runtime model fingerprint encode: {error:?}"))?;
     let adaptation_sha256 = oa_sha256::sha256(&encoded_model);

@@ -769,7 +769,7 @@ pub(crate) fn reserved_header_maximum_width(
             let unavailable = NetStatus {
                 net,
                 state: NetState::Unavailable { reason },
-                inhibitions: u32::MAX,
+                inhibitions: maximum_inhibitions,
                 age_ns: Some(i64::MAX),
             };
             net_line(&mut text, &unavailable);
