@@ -1814,14 +1814,7 @@ fn legend(
 ) -> Result<(), DisplayError> {
     let p = &v.proj;
     let x = 8 * 16;
-    let row_bounds = crate::core::font::text_block_bounds_px(
-        (0, 0),
-        LEGEND_SIZE,
-        0,
-        1,
-        1,
-        u32::from(LEGEND_SIZE) + 2,
-    );
+    let row_bounds = crate::core::font::text_block_bounds_px((0, 0), LEGEND_SIZE, 0, 1, 1, 0);
     let pitch = row_bounds
         .y1
         .checked_sub(row_bounds.y0)

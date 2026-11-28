@@ -786,7 +786,6 @@ pub fn present_interaction(
     for &(x_px, y_px) in &candidates {
         let bounds = interaction_text_bounds(x_px, y_px, row_chars, line_count)?;
         if bounds.x0 < 0
-            || bounds.x1 > projection.width as i32
             || bounds.y0 < projection.top_inset as i32
             || bounds.y1 > projection.height as i32 - BOTTOM_NOTICE_RESERVE_PX as i32
         {

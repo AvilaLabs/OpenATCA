@@ -448,7 +448,6 @@ fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut 
 struct BannerLayout {
     x_px: i32,
     size: u8,
-    pitch: i32,
     pad: i32,
     top_px: i32,
     fit: usize,
@@ -473,7 +472,6 @@ fn banner_layout(proj: &Projection, reserved_header: bool) -> Result<BannerLayou
         return Ok(BannerLayout {
             x_px: first.x_px(),
             size: first.size(),
-            pitch: second.y_px() - first.y_px(),
             pad,
             top_px: first.y_px(),
             fit: 2,
@@ -487,7 +485,6 @@ fn banner_layout(proj: &Projection, reserved_header: bool) -> Result<BannerLayou
     Ok(BannerLayout {
         x_px: BANNER_X,
         size: BANNER_SIZE,
-        pitch: BANNER_PITCH,
         pad: BANNER_PAD,
         top_px: i32::try_from(i64::from(proj.top_inset.max(LEGEND_STRIP_PX)) + 8)
             .unwrap_or(i32::MAX),
@@ -506,7 +503,7 @@ fn box_of(n: usize, widest_units: i32, layout: BannerLayout) -> (i32, i32, i32, 
     let (y0, y1) = if let Some(rows) = layout.rows {
         let first = rows.first().map(StatusStripPlacement::reserved_bounds);
         let last = rows
-            .get(n.saturating_sub(1).min(rows.len() - 1))
+            .get(n.saturating_sub(1))
             .map(StatusStripPlacement::reserved_bounds);
         match (first, last) {
             (Some(first), Some(last)) => (px(first.y0), px(last.y1.saturating_sub(1))),
@@ -515,7 +512,7 @@ fn box_of(n: usize, widest_units: i32, layout: BannerLayout) -> (i32, i32, i32, 
     } else {
         let top = px(layout.top_px).saturating_sub(px(layout.pad));
         let bottom = top.saturating_add(px(rows
-            .saturating_mul(layout.pitch)
+            .saturating_mul(BANNER_PITCH)
             .saturating_add(layout.pad)));
         (top, bottom)
     };
@@ -624,7 +621,7 @@ fn banner_draw(
             LAYER_BANNER,
             text_str(t),
         )?;
-        y = y.saturating_add(layout.pitch);
+        y = y.saturating_add(BANNER_PITCH);
     }
     Ok(())
 }
