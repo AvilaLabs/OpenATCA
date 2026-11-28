@@ -8,7 +8,9 @@ use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::interaction::preflight_text_room;
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
-use crate::core::text::{text_clipped, text_new, text_push_str, text_str, TextBuf};
+use crate::core::text::{
+    text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
+};
 
 const STRIP_FIRST_ANCHOR_PX: i32 = crate::core::scene::LEGEND_STRIP_PX as i32 + 2;
 const STRIP_X_PX: i32 = 8;
@@ -46,6 +48,33 @@ pub enum StatusStripRow {
     FinalOverflow,
     DataBlockOmitted,
     Console(usize),
+}
+
+/// One of the three mode labels the regional runtime can publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionalOperatorMode {
+    FlightDataOnly,
+    Surveillance,
+    SurveillanceLost,
+}
+
+pub const fn regional_operator_mode_label(mode: RegionalOperatorMode) -> &'static str {
+    match mode {
+        RegionalOperatorMode::FlightDataOnly => "MODE FLIGHT DATA ONLY | FUSION OFF",
+        RegionalOperatorMode::Surveillance => "MODE SURVEILLANCE | FUSION OFF",
+        RegionalOperatorMode::SurveillanceLost => {
+            "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF"
+        }
+    }
+}
+
+/// Capacity limits that determine which status-strip rows a regional profile can emit.
+// A7.2: cold admission description, consumed once at profile construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalStripProfile {
+    pub max_data_blocks: usize,
+    pub msaw_marker_budget: Option<usize>,
+    pub final_monitor_marker_budget: Option<usize>,
 }
 
 /// Pixel placement and draw style for one status row. Coordinates use whole canvas pixels.
@@ -305,6 +334,83 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     })
 }
 
+/// Render the exact data-block omission text used both by profile admission and presentation.
+pub fn data_block_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
+    let count = u64::try_from(count).map_err(|_| DisplayError::TooLarge {
+        what: "data-block notice count",
+        requested: u128::MAX,
+        limit: u64::MAX as u128,
+    })?;
+    let mut text = text_new();
+    text_push_str(&mut text, "DATA BLOCK +");
+    text_push_dec(&mut text, count, 0);
+    text_push_str(&mut text, " NOT PLACED");
+    if text_clipped(&text) {
+        return Err(DisplayError::BadView(
+            "data-block notice exceeds its renderer reservation",
+        ));
+    }
+    Ok(text)
+}
+
+fn strip_text_right_edge(placement: StatusStripPlacement, text: &str) -> Result<u32, DisplayError> {
+    let bounds = placement.bounds_for(text)?;
+    u32::try_from(bounds.x1).map_err(|_| DisplayError::BadView("status row right edge is invalid"))
+}
+
+/// Maximum padded right edge of every status row the regional profile can emit.
+///
+/// Safety strings are produced and measured by the safety renderer. Operator labels use their
+/// three runtime enum values and the actual 128-byte splitter. Optional alert families use their
+/// own heading/partial/overflow budget formatter.
+pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32, DisplayError> {
+    let plan = regional_status_plan()?;
+    let notice = plan
+        .row(StatusStripRow::DataBlockOmitted)
+        .ok_or(DisplayError::BadView(
+            "data-block notice row is unavailable",
+        ))?;
+    let notice_text = data_block_notice_text(profile.max_data_blocks)?;
+    let mut maximum = strip_text_right_edge(notice, text_str(&notice_text))?;
+    maximum = maximum.max(crate::core::safety::reserved_header_maximum_width(&plan)?);
+
+    let mut maximum_console = text_new();
+    for _ in 0..MAX_CONSOLE_BYTES {
+        text_push_char(&mut maximum_console, b' ');
+    }
+    if text_clipped(&maximum_console) {
+        return Err(DisplayError::BadView(
+            "maximum operator console is unrepresentable",
+        ));
+    }
+    let console = text_str(&maximum_console);
+    for mode in [
+        RegionalOperatorMode::FlightDataOnly,
+        RegionalOperatorMode::Surveillance,
+        RegionalOperatorMode::SurveillanceLost,
+    ] {
+        let width =
+            plan.minimum_width_for_operator_rows(regional_operator_mode_label(mode), console)?;
+        maximum = maximum.max(width);
+    }
+
+    if let Some(marker_budget) = profile.msaw_marker_budget {
+        let budget = crate::core::alert_markers::alert_render_budget(
+            crate::core::alert_markers::AlertRenderKind::Msaw,
+            marker_budget,
+        )?;
+        maximum = maximum.max(budget.minimum_width_px);
+    }
+    if let Some(marker_budget) = profile.final_monitor_marker_budget {
+        let budget = crate::core::alert_markers::alert_render_budget(
+            crate::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
+            marker_budget,
+        )?;
+        maximum = maximum.max(budget.minimum_width_px);
+    }
+    Ok(maximum)
+}
+
 /// Validate and split operator text according to the reserved mode/console row widths.
 pub fn regional_operator_rows(
     mode: &str,
@@ -407,6 +513,45 @@ fn push_placement_text(
 )]
 mod tests {
     use super::*;
+
+    // Mutation: omitting the safety writer or reserving only a fixed sentinel width admits a
+    // rendered strip narrower than the formatter's reachable maximum line.
+    // REQ: OA-REG-020
+    #[test]
+    fn profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets() {
+        let profile = RegionalStripProfile {
+            max_data_blocks: 4096,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        };
+        // Independently measured from the 96-character degraded net line at x=8, size=8,
+        // with the renderer's two-pixel font padding. Inhibition count is bounded by its table.
+        let safety_right_edge_px = 6 + 96 * 8 + 4;
+        assert_eq!(
+            regional_strip_minimum_width(profile).unwrap(),
+            safety_right_edge_px
+        );
+
+        let invalid_family = RegionalStripProfile {
+            msaw_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
+            ..profile
+        };
+        assert!(regional_strip_minimum_width(invalid_family).is_err());
+    }
+
+    // Mutation: changing the shared omission formatter can make admission and the presenter
+    // disagree about the actual status string or its maximum-count extent.
+    // REQ: OA-REG-020
+    #[test]
+    fn data_block_notice_formats_the_actual_count_for_append_and_admission() {
+        let count = 4096usize;
+        let notice = data_block_notice_text(count).unwrap();
+        let expected = format!("DATA BLOCK +{count} NOT PLACED");
+        assert_eq!(text_str(&notice), expected);
+        let plan = regional_status_plan().unwrap();
+        let placement = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
+        assert!(placement.bounds_for(text_str(&notice)).is_ok());
+    }
 
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
     // REQ: OA-REG-020

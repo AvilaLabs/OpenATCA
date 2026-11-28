@@ -68,7 +68,7 @@ use crate::core::text::{
     text_clear, text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str,
     TextBuf, TEXT_BYTES,
 };
-use crate::core::traffic::{targets_columns, TargetSet};
+use crate::core::traffic::{targets_columns, TargetSet, MAX_TARGETS};
 use oa_safety::geom::MAX_VERTICES;
 use oa_safety::inhibit::{
     events_overflow, in_force, inhibits_expired_waiting, inhibits_slice, suppressed_overflow,
@@ -76,7 +76,7 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{
     net_name, net_statuses, reason_text, state_rejected, status_needs_banner, Area, NetState,
-    NetStatus, StateTable,
+    NetStatus, Reason, StateTable, NETS,
 };
 
 /// Inhibition outlines use the map text layer, above the map and below traffic.
@@ -567,10 +567,7 @@ fn banner_draw(
         // The last visible line says how many states are not shown: never silent.
         let hidden = b.n - (fit - 1);
         b.n = fit - 1;
-        text_clear(tb);
-        text_push_char(tb, b'+');
-        text_push_dec(tb, hidden as u64, 0);
-        text_push_str(tb, " MORE STATES NOT SHOWN");
+        more_states_line(tb, u32::try_from(hidden).unwrap_or(u32::MAX));
         banner_add(b, tb, st);
         st.banner_hidden = u32::try_from(hidden).unwrap_or(u32::MAX);
     }
@@ -584,9 +581,7 @@ fn banner_draw(
         box_of(b.n + 1, widest(b).max(text_width_units(30)), layout),
     );
     if under > 0 && b.n < fit {
-        text_clear(tb);
-        text_push_str(tb, "TARGETS UNDER BANNER: ");
-        push_capped(tb, u64::from(under), SHOW_MAX);
+        targets_under_line(tb, under);
         banner_add(b, tb, st);
     }
     st.targets_under_banner = targets_under(targets, proj, box_of(b.n, widest(b), layout));
@@ -629,16 +624,31 @@ fn banner_draw(
 /// The line for the losses the safety record has suffered: events, suppressions, expiries waiting,
 /// refused reports and clipped texts. Empty (and false) when there are none.
 fn record_line(tb: &mut TextBuf, s: &SafetyScene<'_>, clipped: u32) -> bool {
+    record_line_counts(
+        tb,
+        events_overflow(s.inhibits),
+        suppressed_overflow(s.inhibits),
+        inhibits_expired_waiting(s.inhibits, s.now_ns),
+        state_rejected(s.states),
+        clipped,
+    )
+}
+
+fn record_line_counts(
+    tb: &mut TextBuf,
+    events: u64,
+    suppressions: u64,
+    expired: u32,
+    rejected: u32,
+    clipped: u32,
+) -> bool {
     text_clear(tb);
     text_push_str(tb, "SAFETY RECORD INCOMPLETE:");
     let parts = [
-        (" EVT ", events_overflow(s.inhibits)),
-        (" SUPP ", suppressed_overflow(s.inhibits)),
-        (
-            " EXP ",
-            u64::from(inhibits_expired_waiting(s.inhibits, s.now_ns)),
-        ),
-        (" REJ ", u64::from(state_rejected(s.states))),
+        (" EVT ", events),
+        (" SUPP ", suppressions),
+        (" EXP ", u64::from(expired)),
+        (" REJ ", u64::from(rejected)),
         (" CLIP ", u64::from(clipped)),
     ];
     let mut any = false;
@@ -651,6 +661,179 @@ fn record_line(tb: &mut TextBuf, s: &SafetyScene<'_>, clipped: u32) -> bool {
         }
     }
     any
+}
+
+fn picture_time_inconsistent_line(tb: &mut TextBuf) {
+    text_clear(tb);
+    text_push_str(tb, "PICTURE TIME INCONSISTENT");
+}
+
+fn inhibition_areas_line(tb: &mut TextBuf, count: u32) {
+    text_clear(tb);
+    text_push_str(tb, "INHIBITION AREAS NOT DRAWN: ");
+    text_push_dec(tb, u64::from(count), 0);
+}
+
+fn targets_under_line(tb: &mut TextBuf, count: u32) {
+    text_clear(tb);
+    text_push_str(tb, "TARGETS UNDER BANNER: ");
+    push_capped(tb, u64::from(count), SHOW_MAX);
+}
+
+fn more_states_line(tb: &mut TextBuf, count: u32) {
+    text_clear(tb);
+    text_push_char(tb, b'+');
+    text_push_dec(tb, u64::from(count), 0);
+    text_push_str(tb, " MORE STATES NOT SHOWN");
+}
+
+fn safety_display_error_line(tb: &mut TextBuf, error: &DisplayError) {
+    text_clear(tb);
+    text_push_str(tb, "SAFETY DISPLAY ERROR ");
+    text_push_dec(tb, error_code(error), 0);
+}
+
+fn reserved_text_right(row: StatusStripPlacement, text: &TextBuf) -> Result<u32, DisplayError> {
+    if text_clipped(text) {
+        return Err(DisplayError::BadView("reserved safety text is clipped"));
+    }
+    let bounds = row.bounds_for(text_str(text))?;
+    u32::try_from(bounds.x1).map_err(|_| DisplayError::BadView("safety row right edge is invalid"))
+}
+
+/// Widest actual line the reserved banner can reach, measured with its renderer row formatter.
+pub(crate) fn reserved_header_maximum_width(
+    plan: &crate::core::status_strip::RegionalStatusPlan,
+) -> Result<u32, DisplayError> {
+    let rows = [
+        plan.row(StatusStripRow::Safety(0))
+            .ok_or(DisplayError::BadView("regional safety row is unavailable"))?,
+        plan.row(StatusStripRow::Safety(1))
+            .ok_or(DisplayError::BadView("regional safety row is unavailable"))?,
+    ];
+    let mut maximum = 0;
+    let mut text = text_new();
+    let mut measure = |candidate: &TextBuf| -> Result<(), DisplayError> {
+        for row in rows {
+            maximum = maximum.max(reserved_text_right(row, candidate)?);
+        }
+        Ok(())
+    };
+
+    for age in [None, Some(i64::MAX)] {
+        frozen_line(&mut text, age);
+        measure(&text)?;
+    }
+    picture_time_inconsistent_line(&mut text);
+    measure(&text)?;
+
+    let maximum_inhibitions = u32::try_from(INHIBIT_CAP).map_err(|_| {
+        DisplayError::BadView("inhibition cap cannot be represented in safety text")
+    })?;
+    for net in NETS {
+        let inhibited = NetStatus {
+            net,
+            state: NetState::Inhibited,
+            inhibitions: maximum_inhibitions,
+            age_ns: Some(i64::MAX),
+        };
+        net_line(&mut text, &inhibited);
+        measure(&text)?;
+        for reason in [
+            Reason::BudgetExceeded,
+            Reason::AltimeterRefused,
+            Reason::SurveillanceLost,
+            Reason::AltitudeMissing,
+            Reason::InputMissing,
+            Reason::Maintenance,
+            Reason::StateStale,
+            Reason::NeverReported,
+            Reason::TimeInconsistent,
+            Reason::SuppressionLogFull,
+            Reason::RadiusCapped,
+        ] {
+            for area in [Area::Whole, Area::Polygon(u32::MAX)] {
+                let degraded = NetStatus {
+                    net,
+                    state: NetState::Degraded {
+                        reason,
+                        area,
+                        count: u32::MAX,
+                    },
+                    inhibitions: maximum_inhibitions,
+                    age_ns: Some(i64::MAX),
+                };
+                net_line(&mut text, &degraded);
+                measure(&text)?;
+            }
+            let unavailable = NetStatus {
+                net,
+                state: NetState::Unavailable { reason },
+                inhibitions: u32::MAX,
+                age_ns: Some(i64::MAX),
+            };
+            net_line(&mut text, &unavailable);
+            measure(&text)?;
+        }
+    }
+
+    let feed_name = *b"WWWWWWWW";
+    for state in [
+        FeedState::Slow { age_ms: u32::MAX },
+        FeedState::Lost { age_ms: u32::MAX },
+        FeedState::NoMessageSeen,
+        FeedState::RejectedInput { count: u64::MAX },
+        FeedState::ClockMismatch,
+        FeedState::SlowAgeOverflow,
+        FeedState::LostAgeOverflow,
+        FeedState::Disconnected,
+        FeedState::CoverageLimited,
+        FeedState::InvalidHealth,
+    ] {
+        feed_line(
+            &mut text,
+            &FeedStatus {
+                name: feed_name,
+                state,
+            },
+        );
+        measure(&text)?;
+    }
+
+    record_line_counts(
+        &mut text,
+        u64::MAX,
+        u64::MAX,
+        maximum_inhibitions,
+        u32::MAX,
+        u32::try_from(INHIBIT_CAP + MAX_BANNER_LINES)
+            .map_err(|_| DisplayError::BadView("safety text count cannot be represented"))?,
+    );
+    measure(&text)?;
+    inhibition_areas_line(
+        &mut text,
+        u32::try_from(INHIBIT_CAP).map_err(|_| {
+            DisplayError::BadView("inhibition cap cannot be represented in safety text")
+        })?,
+    );
+    measure(&text)?;
+    targets_under_line(
+        &mut text,
+        u32::try_from(MAX_TARGETS).map_err(|_| {
+            DisplayError::BadView("target cap cannot be represented in safety text")
+        })?,
+    );
+    measure(&text)?;
+    more_states_line(
+        &mut text,
+        u32::try_from(MAX_BANNER_LINES).map_err(|_| {
+            DisplayError::BadView("banner cap cannot be represented in safety text")
+        })?,
+    );
+    measure(&text)?;
+    safety_display_error_line(&mut text, &DisplayError::NoPolyline);
+    measure(&text)?;
+    Ok(maximum)
 }
 
 /// A code for each reason a build can fail, shown on the banner.
@@ -753,8 +936,7 @@ fn build_inner(
     match s.newest_track_ns {
         // A track update dated after now is never "fresh": the clock or the data is wrong.
         Some(t) if t > s.now_ns => {
-            text_clear(&mut tb);
-            text_push_str(&mut tb, "PICTURE TIME INCONSISTENT");
+            picture_time_inconsistent_line(&mut tb);
             banner_add(&mut b, &tb, stats);
             stats.time_inconsistent = true;
         }
@@ -785,9 +967,7 @@ fn build_inner(
         }
     }
     if stats.inhibitions_unplaced > 0 {
-        text_clear(&mut tb);
-        text_push_str(&mut tb, "INHIBITION AREAS NOT DRAWN: ");
-        text_push_dec(&mut tb, u64::from(stats.inhibitions_unplaced), 0);
+        inhibition_areas_line(&mut tb, stats.inhibitions_unplaced);
         banner_add(&mut b, &tb, stats);
     }
     // The record line comes last in the build (it counts the clips of every other line) and goes
@@ -851,9 +1031,7 @@ fn build_safety_with_header_placement(
                     n: 0,
                 };
                 collect_nets(&mut b, &mut tb, s, &mut st);
-                text_clear(&mut tb);
-                text_push_str(&mut tb, "SAFETY DISPLAY ERROR ");
-                text_push_dec(&mut tb, error_code(&e), 0);
+                safety_display_error_line(&mut tb, &e);
                 banner_insert(&mut b, 0, &tb, &mut st);
                 // Best effort: a failure here leaves the list faulted, which the caller sees.
                 let _ = banner_draw(
