@@ -560,7 +560,11 @@ mod tests {
         assert_eq!(text_str(&notice), expected);
         let plan = regional_status_plan().unwrap();
         let placement = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
-        assert!(placement.bounds_for(text_str(&notice)).is_ok());
+        let bounds = placement.bounds_for(text_str(&notice)).unwrap();
+        let independent_notice_chars = expected.chars().count();
+        assert_eq!(independent_notice_chars, 27);
+        assert_eq!(bounds.x0, 6);
+        assert_eq!(bounds.x1, 6 + 27 * 8 + 4);
     }
 
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
@@ -709,43 +713,65 @@ mod tests {
         assert!(plan.row(StatusStripRow::Console(2)).is_none());
     }
 
-    // Mutation: dropping operator rows or corrupting their pixel coordinates must change output.
+    // Mutation: replacing a mode label with a placeholder or corrupting its rendered rows must fail.
     // REQ: OA-REG-020
     #[test]
     fn operator_rows_render_the_exact_reserved_text_and_refuse_short_capacity_atomically() {
         use crate::core::list::{list_new, ListCaps};
         let plan = regional_status_plan().unwrap();
-        let mode = "MODE SURVEILLANCE | FUSION OFF";
         let first = "A".repeat(64);
         let second = "B".repeat(64);
         let console = first.clone() + &second;
-        let caps = ListCaps {
-            lines: 0,
-            rects: 0,
-            circles: 0,
-            polylines: 0,
-            poly_vertices: 0,
-            texts: 3,
-            text_bytes: mode.len() + 128,
-        };
-        let mut list = list_new(caps).unwrap();
-        append_regional_operator_rows(&mut list, &plan, mode, &console).unwrap();
-        assert_eq!(list.texts.x, [128, 128, 128]);
-        assert_eq!(list.texts.y, [1696, 3872, 4080]);
-        assert_eq!(list.texts.size, [7, 7, 7]);
-        assert_eq!(list.texts.align, [0, 0, 0]);
-        for (row, expected) in [mode, first.as_str(), second.as_str()].iter().enumerate() {
-            let start = list.texts.start[row] as usize;
-            let end = start + list.texts.len[row] as usize;
-            assert_eq!(list.text.get(start..end), Some(*expected));
+        let modes = [
+            (
+                RegionalOperatorMode::FlightDataOnly,
+                "MODE FLIGHT DATA ONLY | FUSION OFF",
+            ),
+            (
+                RegionalOperatorMode::Surveillance,
+                "MODE SURVEILLANCE | FUSION OFF",
+            ),
+            (
+                RegionalOperatorMode::SurveillanceLost,
+                "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF",
+            ),
+        ];
+        for (mode, expected_mode) in modes {
+            let mode = regional_operator_mode_label(mode);
+            let caps = ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 3,
+                text_bytes: mode.len() + 128,
+            };
+            let mut list = list_new(caps).unwrap();
+            append_regional_operator_rows(&mut list, &plan, mode, &console).unwrap();
+            assert_eq!(list.texts.x, [128, 128, 128]);
+            assert_eq!(list.texts.y, [1696, 3872, 4080]);
+            assert_eq!(list.texts.size, [7, 7, 7]);
+            assert_eq!(list.texts.align, [0, 0, 0]);
+            for (row, expected) in [expected_mode, first.as_str(), second.as_str()]
+                .iter()
+                .enumerate()
+            {
+                let start = list.texts.start[row] as usize;
+                let end = start + list.texts.len[row] as usize;
+                assert_eq!(list.text.get(start..end), Some(*expected));
+            }
+
+            if mode == regional_operator_mode_label(RegionalOperatorMode::Surveillance) {
+                let mut short = list_new(ListCaps { texts: 2, ..caps }).unwrap();
+                let before = short.clone();
+                assert!(matches!(
+                    append_regional_operator_rows(&mut short, &plan, mode, &console),
+                    Err(DisplayError::Full { table: "texts", .. })
+                ));
+                assert_eq!(short, before);
+            }
         }
-        let mut short = list_new(ListCaps { texts: 2, ..caps }).unwrap();
-        let before = short.clone();
-        assert!(matches!(
-            append_regional_operator_rows(&mut short, &plan, mode, &console),
-            Err(DisplayError::Full { table: "texts", .. })
-        ));
-        assert_eq!(short, before);
         let empty_console = regional_operator_rows("M", "").unwrap();
         assert_eq!(empty_console.console_count, 0);
     }
