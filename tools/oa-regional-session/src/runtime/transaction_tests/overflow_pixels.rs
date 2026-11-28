@@ -56,7 +56,7 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
     assert!(row.bounds.x0 >= 0 && row.bounds.y0 >= 0);
     assert!(row.bounds.x1 <= spec.width as i32 && row.bounds.y1 <= spec.height as i32);
     let mut reference = oa_display::list::list_new(oa_display::list::ListCaps {
-        lines: 0,
+        lines: 1,
         rects: 0,
         circles: 0,
         polylines: 0,
@@ -64,6 +64,22 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
         texts: 1,
         text_bytes: expected.len(),
     })
+    .unwrap();
+    // The banner's right border is based on glyph width, which is slightly inside the
+    // conservative padded character-cell box. Reproduce that deliberate border too.
+    let glyph_width = i32::try_from(
+        i64::from(oa_display::core::font::text_width_units(expected.len())) * 8
+            / i64::from(oa_display::core::font::CAP_HEIGHT),
+    )
+    .unwrap();
+    let border_x = placement.x_px() + glyph_width + 2;
+    oa_display::list::push_line(
+        &mut reference,
+        (border_x * 16, row.bounds.y0 * 16),
+        (border_x * 16, row.bounds.y1 * 16),
+        oa_display::palette::ALERT,
+        placement.layer(),
+    )
     .unwrap();
     oa_display::list::push_text(
         &mut reference,

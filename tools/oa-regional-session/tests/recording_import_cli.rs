@@ -16,6 +16,27 @@ fn scratch_dir() -> PathBuf {
     ))
 }
 
+// Execute an installed payload: remove only debug sections from the standalone test copy.
+// This keeps the unchanged 128MiB executable guard independent of compiler debug-info volume;
+// the original Cargo binary and the importer's actual-byte identity checks remain intact.
+fn install_importer(destination: &Path) {
+    fs::copy(env!("CARGO_BIN_EXE_regional-recording-import"), destination).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(destination, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new("strip")
+            .arg("-S")
+            .arg(destination)
+            .status()
+            .expect("the Unix build environment provides the installed strip tool");
+        assert!(
+            status.success(),
+            "debug sections are removed from the test copy"
+        );
+    }
+}
+
 fn write_oaf(path: &Path, kind: u8, sequence: u64, receipt_ns: i64, jms_ms: i64, payload: &[u8]) {
     let mut frame = vec![0u8; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
     let len =
@@ -121,12 +142,7 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
 
     // A standalone copy avoids the Cargo target hardlink failing OA-SEAL-002.
     let importer = scratch.join("regional-recording-import");
-    fs::copy(env!("CARGO_BIN_EXE_regional-recording-import"), &importer).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&importer, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    install_importer(&importer);
     let import_result = Command::new(&importer)
         .args([
             "--adsb",
@@ -331,12 +347,7 @@ fn window_import_is_half_open_streamed_and_emits_an_hour_envelope() {
     let adsb_inside = scratch.join("adsb-inside.oaf");
     let imported = scratch.join("window-import");
     let importer = scratch.join("regional-recording-import");
-    fs::copy(env!("CARGO_BIN_EXE_regional-recording-import"), &importer).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&importer, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    install_importer(&importer);
 
     let start_ns = UTC_DAY_START_NS + WINDOW_HOUR * NS_PER_HOUR;
     let end_ns = start_ns + NS_PER_MINUTE;
