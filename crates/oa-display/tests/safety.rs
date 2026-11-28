@@ -9,7 +9,7 @@
 
 use oa_display::list::*;
 use oa_display::palette as pal;
-use oa_display::project::{projection_new, unproject, Projection};
+use oa_display::project::{project, projection_new, unproject, Projection};
 use oa_display::raster::{frame_digest, frame_len, rasterize, FrameSpec};
 use oa_display::safety::*;
 use oa_display::scene::LEGEND_STRIP_PX;
@@ -857,6 +857,85 @@ fn targets_under_the_opaque_banner_are_counted_on_it() {
     targets_push(&mut empty_set, &target()).unwrap();
     sc.targets = &empty_set;
     assert_eq!(texts(&draw(&sc).0).len(), 1);
+}
+
+// Mutation killed: banner_draw's exact-fit guard changes from `b.n < fit` to `b.n <= fit`.
+// REQ: OA-DSP-071
+#[test]
+fn exact_fit_banner_counts_hidden_targets_without_adding_an_overflow_row() {
+    let (states, inhibits, mut feeds) = well();
+    feeds[0].state = FeedState::Slow { age_ms: 1_000 };
+    feeds[1].state = FeedState::Lost { age_ms: 2_000 };
+    let projection = projection_new(ORD.0, ORD.1, 20.0, 800, 200, LEGEND_STRIP_PX).unwrap();
+    let (lat_e7, lon_e7) = unproject(&projection, 20 * 16, 116 * 16).unwrap();
+    let mut targets = targets_new(1).unwrap();
+    let mut hidden = target();
+    hidden.lat_e7 = lat_e7;
+    hidden.lon_e7 = lon_e7;
+    targets_push(&mut targets, &hidden).unwrap();
+    let mut context = scene(&states, &inhibits, &feeds);
+    context.targets = &targets;
+
+    let mut list = list_new(safety_caps()).unwrap();
+    let stats = build_safety(&mut list, &projection, &context).unwrap();
+    let rendered = texts(&list);
+    assert_eq!(stats.banner_lines, 2);
+    assert_eq!(stats.targets_under_banner, 1);
+    assert!(rendered.iter().any(|line| line.contains("ADSB SLOW")));
+    assert!(rendered.iter().any(|line| line.contains("ASR9 LOST")));
+    assert!(!rendered
+        .iter()
+        .any(|line| line.starts_with("TARGETS UNDER BANNER:")));
+    assert_eq!(list.rects.y0, vec![108 * 16]);
+    assert_eq!(list.rects.y1, vec![144 * 16]);
+}
+
+// Mutations killed: remove `inhibition_areas_line` output, or reverse the
+// `inhibitions_unplaced > 0` consumer condition.
+// REQ: OA-DSP-071
+#[test]
+fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
+    let (states, mut inhibits, feeds) = well();
+    let projection = proj();
+    let antipode = (-ORD.0, ORD.1 + 1_800_000_000);
+    assert!(project(&projection, antipode.0, antipode.1).is_none());
+
+    let mut context = scene(&states, &inhibits, &feeds);
+    let (clear_list, clear_stats) = draw(&context);
+    assert_eq!(clear_stats.inhibitions_unplaced, 0);
+    assert!(texts(&clear_list)
+        .iter()
+        .all(|line| !line.starts_with("INHIBITION AREAS NOT DRAWN:")));
+
+    let vertices = [
+        antipode,
+        (antipode.0 + 1_000, antipode.1),
+        (antipode.0 + 1_000, antipode.1 + 1_000),
+        (antipode.0, antipode.1 + 1_000),
+    ];
+    let mut config = inhibit_config_none();
+    config.max_duration_ns[net_index(NetId::Msaw)] = Some(3600 * S);
+    config.max_start_ahead_ns = Some(3600 * S);
+    config.max_extent_e7 = Some(100_000);
+    let request = InhibitRequest {
+        net: NetId::Msaw,
+        vertices: &vertices,
+        alt_low_ft: 0,
+        alt_high_ft: 3000,
+        start_ns: NOW - S,
+        end_ns: NOW + 100 * S,
+        reason: "TEST AREA",
+        author: "SUP TEST",
+    };
+    inhibit_create(&mut inhibits, &config, &request, NOW).unwrap();
+    context.inhibits = &inhibits;
+
+    let mut list = list_new(safety_caps()).unwrap();
+    let stats = build_safety(&mut list, &projection, &context).unwrap();
+    assert_eq!(stats.inhibitions_unplaced, 1);
+    assert!(texts(&list)
+        .iter()
+        .any(|line| line == "INHIBITION AREAS NOT DRAWN: 1"));
 }
 
 // Mutation killed: move or resize the banner box, or omit its prospective counting row.
