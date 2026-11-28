@@ -49,34 +49,69 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
         .into_iter()
         .find(|row| row.text == expected)
         .expect("expected safety state is present in the actual display list");
-    let spec = surveillance::surveillance_frame_spec(session)
-        .expect("actual safety frame geometry is available");
+    let spec = surveillance::surveillance_frame_spec(session).unwrap();
+    let pixels = surveillance::surveillance_pixels(session).unwrap();
+    let placement = oa_display::status_strip::regional_status_plan()
+        .unwrap()
+        .row(oa_display::status_strip::StatusStripRow::Safety(0))
+        .unwrap();
+    assert_eq!(placement.size(), 8);
+    assert_eq!(row.bounds, placement.bounds_for(expected).unwrap());
     assert!(row.bounds.x0 >= 0 && row.bounds.y0 >= 0);
     assert!(row.bounds.x1 <= spec.width as i32 && row.bounds.y1 <= spec.height as i32);
-    let pixels = surveillance::surveillance_pixels(session)
-        .expect("actual safety frame pixels are available");
-    let colour = oa_display::palette::bytes_of(oa_display::palette::ALERT)
-        .expect("alert palette entry exists");
-    let stride = usize::try_from(spec.stride).expect("frame stride is representable");
-    let x0 = usize::try_from(row.bounds.x0.max(0)).expect("text left bound is nonnegative");
-    let x1 = usize::try_from(row.bounds.x1).expect("text right bound is representable");
-    let y0 = usize::try_from(row.bounds.y0.max(0)).expect("text top bound is nonnegative");
-    let y1 = usize::try_from(row.bounds.y1).expect("text bottom bound is representable");
-    let mut alert_pixels = 0usize;
+    let mut reference = oa_display::list::list_new(oa_display::list::ListCaps {
+        lines: 0,
+        rects: 0,
+        circles: 0,
+        polylines: 0,
+        poly_vertices: 0,
+        texts: 1,
+        text_bytes: expected.len(),
+    })
+    .unwrap();
+    oa_display::list::push_text(
+        &mut reference,
+        (placement.x_px() * 16, placement.y_px() * 16),
+        8,
+        oa_display::core::list::ALIGN_LEFT,
+        oa_display::palette::ALERT,
+        placement.layer(),
+        expected,
+    )
+    .unwrap();
+    let mut isolated = vec![0; oa_display::raster::frame_len(&spec)];
+    oa_display::raster::rasterize(&reference, &spec, &mut isolated).unwrap();
+    // The renderer's padded box includes the safety backdrop's red border. Compare the
+    // complete ink rectangle, excluding its two-pixel padding, so that border cannot pass
+    // this oracle when the warning glyphs are missing or clipped.
+    let x0 = usize::try_from(row.bounds.x0 + 2).unwrap();
+    let x1 = usize::try_from(row.bounds.x1 - 2).unwrap();
+    let y0 = usize::try_from(row.bounds.y0 + 2).unwrap();
+    let y1 = usize::try_from(row.bounds.y1 - 2).unwrap();
+    assert!(x0 < x1 && y0 < y1);
+    let stride = usize::try_from(spec.stride).unwrap();
+    let alert = oa_display::palette::bytes_of(oa_display::palette::ALERT).unwrap();
+    let mut ink_pixels = 0usize;
     for y in y0..y1 {
-        for x in x0..x1 {
-            let start = y
-                .checked_mul(stride)
-                .and_then(|offset| offset.checked_add(x.checked_mul(XRGB8888_BYTES_PER_PIXEL)?))
-                .expect("safety text pixel offset is representable");
-            if pixels.get(start..start + XRGB8888_BYTES_PER_PIXEL) == Some(colour.as_slice()) {
-                alert_pixels += 1;
-            }
-        }
+        let start = y
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(x0.checked_mul(XRGB8888_BYTES_PER_PIXEL)?))
+            .unwrap();
+        let end = y
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(x1.checked_mul(XRGB8888_BYTES_PER_PIXEL)?))
+            .unwrap();
+        let actual = pixels.get(start..end).unwrap();
+        let wanted = isolated.get(start..end).unwrap();
+        assert_eq!(actual, wanted, "safety warning ink differs at row {y}");
+        ink_pixels += wanted
+            .chunks_exact(XRGB8888_BYTES_PER_PIXEL)
+            .filter(|pixel| *pixel == alert.as_slice())
+            .count();
     }
     assert!(
-        alert_pixels > 0,
-        "safety row has visible alert-colour pixels"
+        ink_pixels > 0,
+        "the independent literal has visible warning ink"
     );
 }
 

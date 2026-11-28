@@ -125,8 +125,12 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
         },
         too_narrow,
     )
-    .unwrap_err();
-    assert!(error.contains("rendered regional strip requires width 778 px; profile width is 777"));
+    .err()
+    .expect("one pixel below the complete strip width is refused");
+    assert_eq!(
+        error,
+        "rendered regional strip requires width 778 px; profile width is 777"
+    );
 
     let mut session = surveillance::surveillance_new_with_profile(
         model,
@@ -214,8 +218,12 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
         },
         too_narrow,
     )
-    .unwrap_err();
-    assert!(error.contains("rendered regional strip requires width 778 px; profile width is 777"));
+    .err()
+    .expect("one pixel below the complete strip width is refused");
+    assert_eq!(
+        error,
+        "rendered regional strip requires width 778 px; profile width is 777"
+    );
 
     let mut runtime = regional_new_with_profile(
         model,
@@ -251,7 +259,11 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
     assert!(row.bounds.x1 <= WHOLE_PROFILE_WIDTH as i32);
     super::overflow_pixels::assert_safety_text_pixels(&runtime.surveillance, DEGRADED);
 
-    let console = "A".repeat(MAX_OPERATOR_CONSOLE_BYTES);
+    let console = format!(
+        "{}{}",
+        "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
+        "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
+    );
     regional_console_overlay(&mut runtime, &console).unwrap();
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
     let first = &console[..MAX_OPERATOR_CONSOLE_BYTES / 2];
