@@ -1146,10 +1146,7 @@ pub(crate) fn decode_ordered_adsb_frame(
     if frame.mono_ns.is_none() && reports.time_ns.iter().any(|time| *time < frame.receipt_ns) {
         return Err(AdapterError::ArchiveHeaderLowerBound);
     }
-    let source_time_regressions = reports
-        .time_ns
-        .windows(2)
-        .any(|pair| matches!(pair, [before, after] if after < before));
+    let source_time_regressions = has_source_time_regression(&reports.time_ns);
     let mut rows = Vec::new();
     rows.try_reserve_exact(decoded.kept)
         .map_err(|_| AdapterError::AllocationRefused)?;
@@ -1526,11 +1523,7 @@ fn admit_adsb_reports(
     context: &mut AdsbFrameContext<'_>,
 ) -> Result<AdmittedAdsbReports, AdapterError> {
     let counts = &mut context.out.counts;
-    if reports
-        .time_ns
-        .windows(2)
-        .any(|pair| matches!(pair, [a, b] if b < a))
-    {
+    if has_source_time_regression(&reports.time_ns) {
         counts.adsb_source_time_regressions = counts.adsb_source_time_regressions.saturating_add(1);
     }
     let (mut airborne, report_indexes, unknown_indexes) = airborne_adsb_reports(&reports, counts)?;
@@ -1571,6 +1564,12 @@ fn admit_adsb_reports(
         reports: airborne,
         source_ordinals,
     })
+}
+
+fn has_source_time_regression(source_times: &[i64]) -> bool {
+    source_times
+        .windows(2)
+        .any(|pair| matches!(pair, [before, after] if after < before))
 }
 
 fn adsb_source_cursor(reports: &Reports) -> Result<AdsbSourceCursor, AdapterError> {
