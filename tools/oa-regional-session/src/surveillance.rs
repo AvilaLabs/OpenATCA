@@ -2958,6 +2958,15 @@ fn surveillance_present_controls_inner(
     }
     oa_display::core::status_strip::regional_operator_rows(mode, console).map_err(err)?;
     let status_plan = regional_status_plan()?;
+    let operator_width = status_plan
+        .minimum_width_for_operator_rows(mode, console)
+        .map_err(err)?;
+    if s.scope.spec.width < operator_width {
+        return Err(format!(
+            "rendered alert/operator rows require width {operator_width} px; profile width is {}",
+            s.scope.spec.width
+        ));
+    }
     if s.presentation_updates >= s.profile.max_presentation_updates {
         return Err("regional presentation update budget exhausted".into());
     }

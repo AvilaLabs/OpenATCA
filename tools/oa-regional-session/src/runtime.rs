@@ -1075,6 +1075,24 @@ fn alert_family_budget(
         .map_err(|error| format!("alert renderer budget: {error:?}"))
 }
 
+pub(crate) fn minimum_rendered_profile_width(
+    profile: surveillance::SurveillanceProfile,
+) -> Result<u32, String> {
+    if !profile.render_scope {
+        return Ok(0);
+    }
+    let plan = oa_display::status_strip::regional_status_plan()
+        .map_err(|error| format!("regional status plan: {error:?}"))?;
+    let operator_width = plan
+        .minimum_width_for_operator_rows(
+            maximum_operator_status_label(),
+            &"W".repeat(MAX_OPERATOR_CONSOLE_BYTES),
+        )
+        .map_err(|error| format!("regional operator width: {error:?}"))?;
+    let notice_width = surveillance::minimum_data_block_notice_width(profile)?;
+    Ok(operator_width.max(notice_width))
+}
+
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
     final_demand: Option<AlertFamilyDemand>,
@@ -1103,14 +1121,7 @@ fn validate_alert_composition(
         .map(|budget| budget.minimum_width_px)
         .max()
         .ok_or("rendered alert family budget is absent")?;
-    let plan = oa_display::status_strip::regional_status_plan()
-        .map_err(|error| format!("regional status plan: {error:?}"))?;
-    let maximum_mode = maximum_operator_status_label();
-    let maximum_console = "W".repeat(MAX_OPERATOR_CONSOLE_BYTES);
-    let operator_width = plan
-        .minimum_width_for_operator_rows(maximum_mode, &maximum_console)
-        .map_err(|error| format!("regional operator width: {error:?}"))?;
-    let required_width = minimum_width.max(operator_width);
+    let required_width = minimum_width.max(minimum_rendered_profile_width(profile)?);
     if profile.frame_width < required_width {
         return Err(format!(
             "rendered alert/operator rows require width {required_width} px; profile width is {}",
@@ -1986,6 +1997,13 @@ fn regional_new_with_source_identity_and_checkpoint(
             && profile.max_flights > profile.surveillance.max_tracks)
     {
         return Err("regional profile exceeds fixed runtime bounds".into());
+    }
+    let required_width = minimum_rendered_profile_width(profile.surveillance)?;
+    if profile.surveillance.frame_width < required_width {
+        return Err(format!(
+            "rendered alert/operator rows require width {required_width} px; profile width is {}",
+            profile.surveillance.frame_width
+        ));
     }
     let encoded_model = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("runtime model fingerprint encode: {error:?}"))?;
