@@ -5,8 +5,8 @@ use crate::input::{EventKind, Identity, NormalizedEvent, SourceKind};
 use crate::recordings_reader::{RecordedFrame, RecordingCounts, RecordingSource};
 
 use oa_adsb::{
-    decode_payload_lenient_with_dropped, encode_payload, reports_len, reports_push, reports_row,
-    Reports, F_GROUND, NONE_I32,
+    decode_payload_lenient_with_dropped, reports_len, reports_push, reports_row, Reports, F_GROUND,
+    NONE_I32,
 };
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
@@ -358,6 +358,22 @@ struct DecodedAdsbFrameMetadata {
     byte_offset: u64,
     skipped_before: u64,
     payload_len: usize,
+}
+
+fn adsb_metadata_frame(metadata: &DecodedAdsbFrameMetadata) -> RecordedFrame {
+    RecordedFrame {
+        source: RecordingSource::Adsb,
+        stream_index: metadata.stream_index,
+        receipt_ns: metadata.receipt_ns,
+        sequence: metadata.frame_sequence,
+        jms_timestamp_ms: metadata.jms_timestamp_ms,
+        mono_ns: metadata.mono_ns,
+        oaf_flags: metadata.oaf_flags,
+        byte_offset: metadata.byte_offset,
+        skipped_before: metadata.skipped_before,
+        kind: oa_feed::Kind::Message,
+        payload: Vec::new(),
+    }
 }
 
 impl DecodedAdsbRow {
@@ -895,6 +911,47 @@ impl<'a> RecordedFrameAdapter<'a> {
         self.adapt_frame(frame, issue_receipt_ns, frame_started)
     }
 
+    fn process_ordered_adsb_row(
+        &mut self,
+        frame: &RecordedFrame,
+        row: DecodedAdsbRow,
+    ) -> Result<(), AdapterError> {
+        let frame_started = Instant::now();
+        let Some(issue_receipt_ns) = self.admit_frame(frame, frame_started)? else {
+            return Ok(());
+        };
+        self.out.counts.frames_adsb = self.out.counts.frames_adsb.saturating_add(1);
+        self.out.counts.adsb_rows_in = self
+            .out
+            .counts
+            .adsb_rows_in
+            .checked_add(1)
+            .ok_or(AdapterError::CountOverflow)?;
+        let mut reports = Reports::default();
+        reports_push(&mut reports, &row.row);
+        let source_ordinals = [row.source_ordinal];
+        let mut quarantine = std::mem::take(&mut self.out.quarantine);
+        let result = adapt_adsb_rows(
+            reports,
+            &source_ordinals,
+            AdsbFrameContext {
+                frame,
+                issue_receipt_ns,
+                adsb_centre: self.adsb_centre,
+                max_events: self.max_events,
+                next_sequence: &mut self.next_surveillance_sequence,
+                quarantine_queue: &mut self.quarantine_queue,
+                quarantine: &mut quarantine,
+                conversion_started: self.conversion_started,
+                frame_started,
+                out: &mut self.out,
+                quality_cache: self.quality_cache,
+            },
+        );
+        self.out.quarantine = quarantine;
+        result
+    }
+
     fn admit_frame(
         &mut self,
         frame: &RecordedFrame,
@@ -918,7 +975,7 @@ impl<'a> RecordedFrameAdapter<'a> {
         let issue_receipt_ns = match issue_cutoff(frame.receipt_ns) {
             Ok(value) => value,
             Err(refusal) => {
-                self.count_cutoff_refusal(refusal);
+                record_cutoff_refusal(&mut self.out.counts, refusal);
                 self.quarantine_frame(
                     frame,
                     REASON_INPUT_INVALID,
@@ -940,37 +997,6 @@ impl<'a> RecordedFrameAdapter<'a> {
             return Ok(None);
         }
         Ok(Some(issue_receipt_ns))
-    }
-
-    fn count_cutoff_refusal(&mut self, refusal: CutoffRefusal) {
-        match refusal {
-            CutoffRefusal::Negative => {
-                self.out.counts.cutoff_negative_refused =
-                    self.out.counts.cutoff_negative_refused.saturating_add(1);
-            }
-            CutoffRefusal::Zero => {
-                self.out.counts.cutoff_zero_refused =
-                    self.out.counts.cutoff_zero_refused.saturating_add(1);
-            }
-            CutoffRefusal::SealedReceipt => {
-                self.out.counts.cutoff_sealed_receipt_refused = self
-                    .out
-                    .counts
-                    .cutoff_sealed_receipt_refused
-                    .saturating_add(1);
-            }
-            CutoffRefusal::Overflow => {
-                self.out.counts.cutoff_overflow_refused =
-                    self.out.counts.cutoff_overflow_refused.saturating_add(1);
-            }
-            CutoffRefusal::SealedCutoff => {
-                self.out.counts.cutoff_sealed_issue_refused = self
-                    .out
-                    .counts
-                    .cutoff_sealed_issue_refused
-                    .saturating_add(1);
-            }
-        }
     }
 
     fn quarantine_frame(
@@ -1006,6 +1032,7 @@ impl<'a> RecordedFrameAdapter<'a> {
                 let result = adapt_adsb_frame(
                     frame,
                     AdsbFrameContext {
+                        frame,
                         issue_receipt_ns,
                         adsb_centre: self.adsb_centre,
                         max_events: self.max_events,
@@ -1126,6 +1153,17 @@ pub(crate) fn decode_ordered_adsb_frame(
     let mut rows = Vec::new();
     rows.try_reserve_exact(decoded.kept)
         .map_err(|_| AdapterError::AllocationRefused)?;
+    let metadata = DecodedAdsbFrameMetadata {
+        stream_index: frame.stream_index,
+        frame_sequence: frame.sequence,
+        receipt_ns: frame.receipt_ns,
+        jms_timestamp_ms: frame.jms_timestamp_ms,
+        mono_ns: frame.mono_ns,
+        oaf_flags: frame.oaf_flags,
+        byte_offset: frame.byte_offset,
+        skipped_before: frame.skipped_before,
+        payload_len: frame.payload.len(),
+    };
     let mut dropped_cursor = 0;
     for ordinal in 0..declared_rows {
         if dropped_ordinals.get(dropped_cursor) == Some(&ordinal) {
@@ -1137,31 +1175,11 @@ pub(crate) fn decode_ordered_adsb_frame(
         rows.push(DecodedAdsbRow {
             row,
             source_ordinal: ordinal,
-            frame: DecodedAdsbFrameMetadata {
-                stream_index: frame.stream_index,
-                frame_sequence: frame.sequence,
-                receipt_ns: frame.receipt_ns,
-                jms_timestamp_ms: frame.jms_timestamp_ms,
-                mono_ns: frame.mono_ns,
-                oaf_flags: frame.oaf_flags,
-                byte_offset: frame.byte_offset,
-                skipped_before: frame.skipped_before,
-                payload_len: frame.payload.len(),
-            },
+            frame: metadata,
         });
     }
     Ok(DecodedAdsbFrameRows {
-        frame: DecodedAdsbFrameMetadata {
-            stream_index: frame.stream_index,
-            frame_sequence: frame.sequence,
-            receipt_ns: frame.receipt_ns,
-            jms_timestamp_ms: frame.jms_timestamp_ms,
-            mono_ns: frame.mono_ns,
-            oaf_flags: frame.oaf_flags,
-            byte_offset: frame.byte_offset,
-            skipped_before: frame.skipped_before,
-            payload_len: frame.payload.len(),
-        },
+        frame: metadata,
         declared_rows,
         dropped_ordinals,
         source_time_regressions,
@@ -1199,27 +1217,11 @@ pub(crate) fn account_ordered_adsb_drops(
     out.quarantine
         .try_reserve_exact(decoded.dropped_ordinals.len())
         .map_err(|_| AdapterError::AllocationRefused)?;
-    let frame = RecordedFrame {
-        source: RecordingSource::Adsb,
-        stream_index: decoded.frame.stream_index,
-        receipt_ns: decoded.frame.receipt_ns,
-        sequence: decoded.frame.frame_sequence,
-        jms_timestamp_ms: decoded.frame.jms_timestamp_ms,
-        mono_ns: decoded.frame.mono_ns,
-        oaf_flags: decoded.frame.oaf_flags,
-        byte_offset: decoded.frame.byte_offset,
-        skipped_before: decoded.frame.skipped_before,
-        kind: oa_feed::Kind::Message,
-        payload: Vec::new(),
-    };
+    let frame = adsb_metadata_frame(&decoded.frame);
     let mut queue = queue_new();
     let conversion_started = Instant::now();
     for &ordinal in &decoded.dropped_ordinals {
-        let row_locator = u32::try_from(ordinal)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
-            .ok_or(AdapterError::WorkBudget)?;
+        let row_locator = adsb_row_locator(ordinal)?;
         quarantine_item(
             &mut queue,
             &mut out.quarantine,
@@ -1258,35 +1260,41 @@ pub(crate) fn adapt_ordered_adsb_row(
         .checked_add(1)
         .filter(|locator| *locator < QUARANTINE_FRAME_ROW_LOCATOR)
         .ok_or(AdapterError::WorkBudget)?;
-    let frame = RecordedFrame {
-        source: RecordingSource::Adsb,
-        stream_index: row.frame.stream_index,
-        receipt_ns: row.frame.receipt_ns,
-        sequence: row.frame.frame_sequence,
-        jms_timestamp_ms: row.frame.jms_timestamp_ms,
-        mono_ns: row.frame.mono_ns,
-        oaf_flags: row.frame.oaf_flags,
-        byte_offset: row.frame.byte_offset,
-        skipped_before: row.frame.skipped_before,
-        kind: oa_feed::Kind::Message,
-        payload: encode_one_adsb_row(&row.row)?,
-    };
-    let payload_bytes = u64::try_from(frame.payload.len()).map_err(|_| AdapterError::WorkBudget)?;
+    let frame = adsb_metadata_frame(&row.frame);
+    let payload_bytes = u64::try_from(
+        oa_adsb::PAYLOAD_HEADER_LEN
+            .checked_add(oa_adsb::RECORD_LEN)
+            .ok_or(AdapterError::WorkBudget)?,
+    )
+    .map_err(|_| AdapterError::WorkBudget)?;
     let input_counts = RecordingCounts {
         total_frames: 1,
         total_bytes: payload_bytes,
         total_decoded_bytes: payload_bytes,
         ..RecordingCounts::default()
     };
-    let mut adapted = adapt_recorded_frames_with_sequence_starts_and_quality_limit(
-        &[frame],
+    if context.receipt_group_limit != crate::session::MAX_EVENTS_PER_RECEIPT
+        && context.receipt_group_limit != crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
+    {
+        return Err(AdapterError::WorkBudget);
+    }
+    let max_events = context.max_events.min(1);
+    validate_recorded_adaptation_input(
+        core::slice::from_ref(&frame),
         input_counts,
-        context.max_events.min(1),
+        max_events,
+        &context.centre,
+    )?;
+    let mut adapter = RecordedFrameAdapter::new(
+        input_counts,
+        max_events,
         context.centre,
         context.sequence_starts,
         context.receipt_group_limit,
         context.quality_cache,
     )?;
+    adapter.process_ordered_adsb_row(&frame, row)?;
+    let mut adapted = adapter.finish()?;
     for provenance in &mut adapted.provenance {
         provenance.emitted_item_ordinal = source_ordinal;
     }
@@ -1309,18 +1317,8 @@ pub(crate) fn adapt_ordered_adsb_row(
     Ok(adapted)
 }
 
-fn encode_one_adsb_row(row: &oa_adsb::Row) -> Result<Vec<u8>, AdapterError> {
-    let mut reports = Reports::default();
-    reports_push(&mut reports, row);
-    let mut payload = Vec::new();
-    payload
-        .try_reserve_exact(oa_adsb::PAYLOAD_HEADER_LEN + oa_adsb::RECORD_LEN)
-        .map_err(|_| AdapterError::AllocationRefused)?;
-    encode_payload(&mut payload, &reports, 0, 1).map_err(|_| AdapterError::WorkBudget)?;
-    Ok(payload)
-}
-
 struct AdsbFrameContext<'a> {
+    frame: &'a RecordedFrame,
     issue_receipt_ns: i64,
     adsb_centre: [u8; 4],
     max_events: usize,
@@ -1338,6 +1336,7 @@ fn adapt_adsb_frame(
     context: AdsbFrameContext<'_>,
 ) -> Result<(), AdapterError> {
     let AdsbFrameContext {
+        frame: _,
         issue_receipt_ns,
         adsb_centre,
         max_events,
@@ -1462,71 +1461,289 @@ fn adapt_adsb_frame(
             frame_started,
         )?;
     }
+    adapt_adsb_rows(
+        reports,
+        &decoded_source_ordinals,
+        AdsbFrameContext {
+            frame,
+            issue_receipt_ns,
+            adsb_centre,
+            max_events,
+            next_sequence,
+            quarantine_queue,
+            quarantine,
+            conversion_started,
+            frame_started,
+            out,
+            quality_cache,
+        },
+    )
+}
+
+// A7.2: cold bounded staging for one already decoded offline frame.
+struct AdmittedAdsbReports {
+    reports: Reports,
+    source_ordinals: Vec<usize>,
+}
+
+// A7.2: cold one-frame provenance join; every vector is bounded by admitted report count.
+struct AdsbSourceCursor {
+    order: Vec<(i64, u32)>,
+    next: usize,
+    represented: Vec<bool>,
+}
+
+fn adsb_row_locator(ordinal: usize) -> Result<u32, AdapterError> {
+    u32::try_from(ordinal)
+        .ok()
+        .and_then(|value| value.checked_add(1))
+        .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
+        .ok_or(AdapterError::WorkBudget)
+}
+
+fn quarantine_adsb_row(
+    context: &mut AdsbFrameContext<'_>,
+    row_locator: u32,
+    reason: u16,
+) -> Result<(), AdapterError> {
+    quarantine_item(
+        context.quarantine_queue,
+        context.quarantine,
+        context.frame,
+        row_locator,
+        reason,
+        1,
+        1,
+        context.conversion_started,
+        context.frame_started,
+    )?;
+    Ok(())
+}
+
+fn admit_adsb_reports(
+    reports: Reports,
+    decoded_source_ordinals: &[usize],
+    context: &mut AdsbFrameContext<'_>,
+) -> Result<AdmittedAdsbReports, AdapterError> {
+    let counts = &mut context.out.counts;
     if reports
         .time_ns
         .windows(2)
-        .any(|pair| matches!(pair, [before, after] if after < before))
+        .any(|pair| matches!(pair, [a, b] if b < a))
     {
-        out.counts.adsb_source_time_regressions =
-            out.counts.adsb_source_time_regressions.saturating_add(1);
+        counts.adsb_source_time_regressions = counts.adsb_source_time_regressions.saturating_add(1);
     }
-    let (mut airborne_reports, airborne_report_indexes, unknown_ground_indexes) =
-        airborne_adsb_reports(&reports, &mut out.counts)?;
-    let mut airborne_source_ordinals = Vec::new();
-    airborne_source_ordinals
-        .try_reserve_exact(airborne_report_indexes.len())
+    let (mut airborne, report_indexes, unknown_indexes) = airborne_adsb_reports(&reports, counts)?;
+    let mut source_ordinals = Vec::new();
+    source_ordinals
+        .try_reserve_exact(report_indexes.len())
         .map_err(|_| AdapterError::AllocationRefused)?;
-    for report_index in airborne_report_indexes {
-        airborne_source_ordinals.push(
+    for index in report_indexes {
+        source_ordinals.push(
             *decoded_source_ordinals
-                .get(report_index)
+                .get(index)
                 .ok_or(AdapterError::WorkBudget)?,
         );
     }
-    if frame.mono_ns.is_some() {
-        let (filtered_reports, filtered_ordinals) =
-            filter_oaf2_rows_after_receipt(Oaf2ReceiptFilterContext {
-                frame,
-                reports: &airborne_reports,
-                source_ordinals: &airborne_source_ordinals,
-                counts: &mut out.counts,
-                quarantine_queue,
-                quarantine,
-                conversion_started,
-                frame_started,
-            })?;
-        airborne_reports = filtered_reports;
-        airborne_source_ordinals = filtered_ordinals;
+    if context.frame.mono_ns.is_some() {
+        (airborne, source_ordinals) = filter_oaf2_rows_after_receipt(Oaf2ReceiptFilterContext {
+            frame: context.frame,
+            reports: &airborne,
+            source_ordinals: &source_ordinals,
+            counts,
+            quarantine_queue: context.quarantine_queue,
+            quarantine: context.quarantine,
+            conversion_started: context.conversion_started,
+            frame_started: context.frame_started,
+        })?;
     }
-    for report_index in unknown_ground_indexes {
+    for index in unknown_indexes {
         let ordinal = *decoded_source_ordinals
-            .get(report_index)
+            .get(index)
             .ok_or(AdapterError::WorkBudget)?;
-        let row_locator = u32::try_from(ordinal)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
-            .ok_or(AdapterError::WorkBudget)?;
-        quarantine_item(
-            quarantine_queue,
-            quarantine,
-            frame,
-            row_locator,
+        quarantine_adsb_row(
+            context,
+            adsb_row_locator(ordinal)?,
             REASON_SURVEILLANCE_INVALID,
-            1,
-            1,
-            conversion_started,
-            frame_started,
         )?;
     }
-    // Reuse the tracker’s existing quality/velocity conversion so the regional adapter does not
-    // duplicate ADS-B unit math or platform trig. All quality-gated row losses remain reported.
+    Ok(AdmittedAdsbReports {
+        reports: airborne,
+        source_ordinals,
+    })
+}
+
+fn adsb_source_cursor(reports: &Reports) -> Result<AdsbSourceCursor, AdapterError> {
+    let count = reports_len(reports);
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(count)
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    for (index, &time_ns) in reports.time_ns.iter().enumerate() {
+        order.push((
+            time_ns,
+            u32::try_from(index).map_err(|_| AdapterError::CountOverflow)?,
+        ));
+    }
+    order.sort_unstable();
+    let mut represented = Vec::new();
+    represented
+        .try_reserve_exact(count)
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    represented.resize(count, false);
+    Ok(AdsbSourceCursor {
+        order,
+        next: 0,
+        represented,
+    })
+}
+
+fn match_adsb_source(
+    cursor: &mut AdsbSourceCursor,
+    reports: &Reports,
+    measurement: &oa_track::Measurement,
+) -> Result<Option<(oa_adsb::Row, usize)>, AdapterError> {
+    while cursor.next < cursor.order.len() {
+        let (_, index) = cursor
+            .order
+            .get(cursor.next)
+            .copied()
+            .ok_or(AdapterError::WorkBudget)?;
+        let index = usize::try_from(index).map_err(|_| AdapterError::WorkBudget)?;
+        cursor.next += 1;
+        let Some(row) = reports_row(reports, index) else {
+            continue;
+        };
+        if row.icao == measurement.addr
+            && row.time_ns == measurement.toa_ns
+            && row.lat_e7 == measurement.lat_e7
+            && row.lon_e7 == measurement.lon_e7
+        {
+            *cursor
+                .represented
+                .get_mut(index)
+                .ok_or(AdapterError::WorkBudget)? = true;
+            return Ok(Some((row, index)));
+        }
+    }
+    Ok(None)
+}
+
+fn publish_adsb_measurement(
+    context: &mut AdsbFrameContext<'_>,
+    measurement: &oa_track::Measurement,
+    source_row: oa_adsb::Row,
+    source_ordinal: usize,
+) -> Result<(), AdapterError> {
+    let counts = &mut context.out.counts;
+    let locator = adsb_row_locator(source_ordinal)?;
+    if context.out.events.len() >= context.max_events {
+        counts.output_capacity_refusals = counts.output_capacity_refusals.saturating_add(1);
+        return quarantine_adsb_row(context, locator, REASON_RESOURCE_LIMIT);
+    }
+    if measurement.flags & oa_track::M_HAS_VEL == 0 {
+        counts.adsb_velocity_unavailable = counts.adsb_velocity_unavailable.saturating_add(1);
+        return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
+    }
+    // OAF1 headers are lower bounds; OAF2 future rows were refused before quality-cache use.
+    if measurement.toa_ns > context.frame.receipt_ns {
+        counts.source_after_receipt = counts.source_after_receipt.saturating_add(1);
+    }
+    let receipt_ns = if context.frame.mono_ns.is_some() {
+        context.issue_receipt_ns
+    } else {
+        match issue_cutoff(measurement.toa_ns) {
+            Ok(cutoff) => cutoff,
+            Err(refusal) => {
+                record_cutoff_refusal(counts, refusal);
+                counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
+                return quarantine_adsb_row(context, locator, REASON_INPUT_INVALID);
+            }
+        }
+    };
+    let (Some(east_mmps), Some(north_mmps)) = (
+        fixed_mmps(measurement.vel_east_mps),
+        fixed_mmps(measurement.vel_north_mps),
+    ) else {
+        counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
+        return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
+    };
+    let position = RecordedPosition {
+        receipt_ns,
+        source_ns: measurement.toa_ns,
+        sequence: *context.next_sequence,
+        address: measurement.addr,
+        identity: RecordedIdentity::Unknown,
+        centre: context.adsb_centre,
+        latitude_e7: measurement.lat_e7,
+        longitude_e7: measurement.lon_e7,
+        altitude_ft: (measurement.alt_ft != oa_track::NONE_I32).then_some(measurement.alt_ft),
+        east_mmps,
+        north_mmps,
+        vertical_rate_fpm: (measurement.vrate_fpm != oa_track::NONE_I32)
+            .then_some(measurement.vrate_fpm),
+    };
+    let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
+    counts.adsb_unknown_gufi_positions = counts
+        .adsb_unknown_gufi_positions
+        .saturating_add(adapted.counts.unknown_identity);
+    let Some(event) = adapted
+        .events
+        .into_iter()
+        .next()
+        .map(|event| attach_adsb_callsign(event, source_row.callsign))
+    else {
+        counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
+        return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
+    };
+    let next = context
+        .next_sequence
+        .checked_add(1)
+        .ok_or(AdapterError::CountOverflow)?;
+    context
+        .out
+        .events
+        .try_reserve(1)
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    context
+        .out
+        .provenance
+        .try_reserve(1)
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    context.out.events.push(event);
+    let frame = context.frame;
+    context.out.provenance.push(EventProvenance {
+        source: frame.source,
+        stream_index: frame.stream_index,
+        frame_sequence: frame.sequence,
+        input_receipt_ns: frame.receipt_ns,
+        jms_timestamp_ms: frame.jms_timestamp_ms,
+        mono_ns: frame.mono_ns,
+        oaf_flags: frame.oaf_flags,
+        frame_byte_offset: frame.byte_offset,
+        skipped_before: frame.skipped_before,
+        emitted_item_ordinal: u32::try_from(source_ordinal)
+            .map_err(|_| AdapterError::CountOverflow)?,
+        native_flags: u32::from(source_row.flags),
+        native_source: [source_row.source, 0],
+    });
+    *context.next_sequence = next;
+    Ok(())
+}
+
+fn adapt_adsb_rows(
+    reports: Reports,
+    decoded_source_ordinals: &[usize],
+    mut context: AdsbFrameContext<'_>,
+) -> Result<(), AdapterError> {
+    let admitted = admit_adsb_reports(reports, decoded_source_ordinals, &mut context)?;
     let (measurements, stats) = oa_track::adsb::adsb_measurements_with_cache(
-        &airborne_reports,
+        &admitted.reports,
         &oa_track::adsb::DEFAULT_ADSB_CONFIG,
-        quality_cache,
+        context.quality_cache,
     );
-    for (dst, src) in out
+    for (dst, src) in context
+        .out
         .counts
         .adsb_quality_removed
         .iter_mut()
@@ -1534,257 +1751,41 @@ fn adapt_adsb_frame(
     {
         *dst = dst.saturating_add(src);
     }
-    out.counts.adsb_quality_cache_capacity_refused = out
+    context.out.counts.adsb_quality_cache_capacity_refused = context
+        .out
         .counts
         .adsb_quality_cache_capacity_refused
         .saturating_add(stats.quality_state_capacity_refused);
-    out.counts.adsb_rows_order_refused = out
+    context.out.counts.adsb_rows_order_refused = context
+        .out
         .counts
         .adsb_rows_order_refused
         .saturating_add(stats.quality_state_order_refused);
-    // The tracker returns measurements sorted by source time (ties by original row index).
-    // Build the same bounded ordering for source rows so the join remains linear while provenance
-    // continues to use the unsorted source ordinal.
-    let mut source_order = Vec::new();
-    source_order
-        .try_reserve_exact(reports_len(&airborne_reports))
-        .map_err(|_| AdapterError::AllocationRefused)?;
-    for (index, &time_ns) in airborne_reports.time_ns.iter().enumerate() {
-        source_order.push((
-            time_ns,
-            u32::try_from(index).map_err(|_| AdapterError::CountOverflow)?,
-        ));
-    }
-    source_order.sort_unstable();
-    let mut source_row_cursor = 0usize;
-    let mut represented_rows = Vec::new();
-    represented_rows
-        .try_reserve_exact(airborne_source_ordinals.len())
-        .map_err(|_| AdapterError::AllocationRefused)?;
-    represented_rows.resize(airborne_source_ordinals.len(), false);
+    // Same source-time/index order as the tracker, retaining original source ordinals.
+    let mut cursor = adsb_source_cursor(&admitted.reports)?;
     for measurement in measurements {
-        let mut source_row = None;
-        let mut source_index = None;
-        while source_row_cursor < source_order.len() {
-            let (_, ordered_source_index) = source_order
-                .get(source_row_cursor)
-                .copied()
-                .ok_or(AdapterError::WorkBudget)?;
-            let index =
-                usize::try_from(ordered_source_index).map_err(|_| AdapterError::WorkBudget)?;
-            source_row_cursor += 1;
-            let Some(candidate) = reports_row(&airborne_reports, index) else {
-                continue;
-            };
-            if candidate.icao == measurement.addr
-                && candidate.time_ns == measurement.toa_ns
-                && candidate.lat_e7 == measurement.lat_e7
-                && candidate.lon_e7 == measurement.lon_e7
-            {
-                source_row = Some(candidate);
-                source_index = Some(index);
-                break;
-            }
-        }
-        let Some(source_row) = source_row else {
-            out.counts.invalid_position_rows = out.counts.invalid_position_rows.saturating_add(1);
-            continue;
-        };
-        let source_index = source_index.ok_or(AdapterError::WorkBudget)?;
-        let represented = represented_rows
-            .get_mut(source_index)
-            .ok_or(AdapterError::WorkBudget)?;
-        *represented = true;
-        let source_row_ordinal = airborne_source_ordinals
-            .get(source_index)
-            .copied()
-            .ok_or(AdapterError::WorkBudget)?;
-        let row_locator = u32::try_from(source_row_ordinal)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
-            .ok_or(AdapterError::WorkBudget)?;
-        if out.events.len() >= max_events {
-            out.counts.output_capacity_refusals =
-                out.counts.output_capacity_refusals.saturating_add(1);
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
-                REASON_RESOURCE_LIMIT,
-                1,
-                1,
-                conversion_started,
-                frame_started,
-            )?;
-            continue;
-        }
-        if measurement.flags & oa_track::M_HAS_VEL == 0 {
-            out.counts.adsb_velocity_unavailable =
-                out.counts.adsb_velocity_unavailable.saturating_add(1);
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
-                REASON_SURVEILLANCE_INVALID,
-                1,
-                1,
-                conversion_started,
-                frame_started,
-            )?;
-            continue;
-        }
-        // OAF1 archives store the first report time in the frame header; later row times are
-        // allowed there. OAF2 rows past receipt were refused before the cache update above.
-        if measurement.toa_ns > frame.receipt_ns {
-            out.counts.source_after_receipt = out.counts.source_after_receipt.saturating_add(1);
-        }
-        let row_receipt_ns = if frame.mono_ns.is_some() {
-            issue_receipt_ns
-        } else {
-            match issue_cutoff(measurement.toa_ns) {
-                Ok(cutoff) => cutoff,
-                Err(refusal) => {
-                    record_cutoff_refusal(&mut out.counts, refusal);
-                    out.counts.invalid_position_rows =
-                        out.counts.invalid_position_rows.saturating_add(1);
-                    quarantine_item(
-                        quarantine_queue,
-                        quarantine,
-                        frame,
-                        row_locator,
-                        REASON_INPUT_INVALID,
-                        1,
-                        1,
-                        conversion_started,
-                        frame_started,
-                    )?;
-                    continue;
-                }
-            }
-        };
-        let Some(east_mmps) = fixed_mmps(measurement.vel_east_mps) else {
-            out.counts.invalid_position_rows = out.counts.invalid_position_rows.saturating_add(1);
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
-                REASON_SURVEILLANCE_INVALID,
-                1,
-                1,
-                conversion_started,
-                frame_started,
-            )?;
-            continue;
-        };
-        let Some(north_mmps) = fixed_mmps(measurement.vel_north_mps) else {
-            out.counts.invalid_position_rows = out.counts.invalid_position_rows.saturating_add(1);
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
-                REASON_SURVEILLANCE_INVALID,
-                1,
-                1,
-                conversion_started,
-                frame_started,
-            )?;
-            continue;
-        };
-        let altitude_ft = (measurement.alt_ft != oa_track::NONE_I32).then_some(measurement.alt_ft);
-        let vertical_rate_fpm =
-            (measurement.vrate_fpm != oa_track::NONE_I32).then_some(measurement.vrate_fpm);
-        let position = RecordedPosition {
-            receipt_ns: row_receipt_ns,
-            source_ns: measurement.toa_ns,
-            sequence: *next_sequence,
-            address: measurement.addr,
-            identity: RecordedIdentity::Unknown,
-            centre: adsb_centre,
-            latitude_e7: measurement.lat_e7,
-            longitude_e7: measurement.lon_e7,
-            altitude_ft,
-            east_mmps,
-            north_mmps,
-            vertical_rate_fpm,
-        };
-        let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
-        out.counts.adsb_unknown_gufi_positions = out
-            .counts
-            .adsb_unknown_gufi_positions
-            .saturating_add(adapted.counts.unknown_identity);
-        if let Some(event) = adapted
-            .events
-            .into_iter()
-            .next()
-            .map(|event| attach_adsb_callsign(event, source_row.callsign))
+        if let Some((row, index)) = match_adsb_source(&mut cursor, &admitted.reports, &measurement)?
         {
-            let next = next_sequence
-                .checked_add(1)
-                .ok_or(AdapterError::CountOverflow)?;
-            out.events
-                .try_reserve(1)
-                .map_err(|_| AdapterError::AllocationRefused)?;
-            out.provenance
-                .try_reserve(1)
-                .map_err(|_| AdapterError::AllocationRefused)?;
-            out.events.push(event);
-            out.provenance.push(EventProvenance {
-                source: frame.source,
-                stream_index: frame.stream_index,
-                frame_sequence: frame.sequence,
-                input_receipt_ns: frame.receipt_ns,
-                jms_timestamp_ms: frame.jms_timestamp_ms,
-                mono_ns: frame.mono_ns,
-                oaf_flags: frame.oaf_flags,
-                frame_byte_offset: frame.byte_offset,
-                skipped_before: frame.skipped_before,
-                emitted_item_ordinal: u32::try_from(source_row_ordinal)
-                    .map_err(|_| AdapterError::CountOverflow)?,
-                native_flags: u32::from(source_row.flags),
-                native_source: [source_row.source, 0],
-            });
-            *next_sequence = next;
+            let ordinal = *admitted
+                .source_ordinals
+                .get(index)
+                .ok_or(AdapterError::WorkBudget)?;
+            publish_adsb_measurement(&mut context, &measurement, row, ordinal)?;
         } else {
-            out.counts.invalid_position_rows = out.counts.invalid_position_rows.saturating_add(1);
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
-                REASON_SURVEILLANCE_INVALID,
-                1,
-                1,
-                conversion_started,
-                frame_started,
-            )?;
+            context.out.counts.invalid_position_rows =
+                context.out.counts.invalid_position_rows.saturating_add(1);
         }
     }
-    for (index, represented) in represented_rows.into_iter().enumerate() {
+    for (index, represented) in cursor.represented.into_iter().enumerate() {
         if !represented {
-            let source_ordinal = airborne_source_ordinals
+            let ordinal = *admitted
+                .source_ordinals
                 .get(index)
-                .copied()
                 .ok_or(AdapterError::WorkBudget)?;
-            let row_locator = u32::try_from(source_ordinal)
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
-                .ok_or(AdapterError::WorkBudget)?;
-            quarantine_item(
-                quarantine_queue,
-                quarantine,
-                frame,
-                row_locator,
+            quarantine_adsb_row(
+                &mut context,
+                adsb_row_locator(ordinal)?,
                 REASON_SURVEILLANCE_INVALID,
-                1,
-                1,
-                conversion_started,
-                frame_started,
             )?;
         }
     }
@@ -2904,16 +2905,7 @@ pub fn adapt_positions(
 pub fn serialize_positions(events: &[NormalizedEvent]) -> Result<String, AdapterError> {
     let mut out = String::from("OA-RS\t1\n");
     for event in events {
-        let EventKind::Position {
-            latitude_e7,
-            longitude_e7,
-            altitude_ft,
-            east_mmps,
-            north_mmps,
-            vertical_rate_fpm,
-            track_callsign,
-        } = event.kind
-        else {
+        let EventKind::Position { .. } = event.kind else {
             return Err(AdapterError::UnsupportedEvent);
         };
         if event.source != SourceKind::Surveillance {
@@ -2923,33 +2915,59 @@ pub fn serialize_positions(events: &[NormalizedEvent]) -> Result<String, Adapter
             return Err(AdapterError::InvalidCentre);
         }
         use core::fmt::Write;
-        let callsign_suffix = match track_callsign {
-            Some(callsign) if normalized_adsb_callsign(callsign) == Some(callsign) => {
-                format!("\tCALLSIGN\t{}", ascii_trimmed(&callsign)?)
-            }
-            Some(_) => return Err(AdapterError::InvalidField),
-            None => String::new(),
-        };
-        writeln!(
+        write!(
             out,
-            "v1\t{}\t{}\t{}\tSURVEILLANCE\t{:032X}\t{:06X}\t{}\tPOS\t{}\t{}\t{}\t{}\t{}\t{}{}",
+            "v1\t{}\t{}\t{}\tSURVEILLANCE\t{:032X}\t{:06X}\t{}\tPOS",
             event.receipt_ns,
             event.source_ns,
             event.sequence,
             event.identity.flight_gufi,
             event.identity.aircraft_address,
-            ascii_trimmed(&event.centre)?,
-            latitude_e7,
-            longitude_e7,
-            altitude_ft.map_or_else(|| "-".to_owned(), |v| v.to_string()),
-            east_mmps,
-            north_mmps,
-            vertical_rate_fpm.map_or_else(|| "-".to_owned(), |v| v.to_string()),
-            callsign_suffix
+            ascii_trimmed(&event.centre)?
         )
         .map_err(|_| AdapterError::CountOverflow)?;
+        append_position_payload(&mut out, event)?;
+        out.push('\n');
     }
     Ok(out)
+}
+
+fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<(), AdapterError> {
+    use core::fmt::Write;
+    let EventKind::Position {
+        latitude_e7,
+        longitude_e7,
+        altitude_ft,
+        east_mmps,
+        north_mmps,
+        vertical_rate_fpm,
+        track_callsign,
+    } = event.kind
+    else {
+        return Err(AdapterError::UnsupportedEvent);
+    };
+    if event.source != SourceKind::Surveillance {
+        return Err(AdapterError::UnsupportedEvent);
+    }
+    write!(
+        out,
+        "\t{}\t{}\t{}\t{}\t{}\t{}",
+        latitude_e7,
+        longitude_e7,
+        altitude_ft.map_or_else(|| "-".to_owned(), |v| v.to_string()),
+        east_mmps,
+        north_mmps,
+        vertical_rate_fpm.map_or_else(|| "-".to_owned(), |v| v.to_string())
+    )
+    .map_err(|_| AdapterError::CountOverflow)?;
+    if let Some(callsign) = track_callsign {
+        if normalized_adsb_callsign(callsign) != Some(callsign) {
+            return Err(AdapterError::InvalidField);
+        }
+        write!(out, "\tCALLSIGN\t{}", ascii_trimmed(&callsign)?)
+            .map_err(|_| AdapterError::CountOverflow)?;
+    }
+    Ok(())
 }
 
 /// Serializes the complete subset emitted by the recording adapter as the established OA-RS v1
@@ -3020,36 +3038,8 @@ fn append_recorded_event_payload(
     use crate::input::{FlightOperation, HandoffOperation};
     use core::fmt::Write;
     match event.kind {
-        EventKind::Position {
-            latitude_e7,
-            longitude_e7,
-            altitude_ft,
-            east_mmps,
-            north_mmps,
-            vertical_rate_fpm,
-            track_callsign,
-        } => {
-            if event.source != SourceKind::Surveillance {
-                return Err(AdapterError::UnsupportedEvent);
-            }
-            write!(
-                out,
-                "\t{}\t{}\t{}\t{}\t{}\t{}",
-                latitude_e7,
-                longitude_e7,
-                altitude_ft.map_or_else(|| "-".to_owned(), |v| v.to_string()),
-                east_mmps,
-                north_mmps,
-                vertical_rate_fpm.map_or_else(|| "-".to_owned(), |v| v.to_string())
-            )
-            .map_err(|_| AdapterError::CountOverflow)?;
-            if let Some(callsign) = track_callsign {
-                if normalized_adsb_callsign(callsign) != Some(callsign) {
-                    return Err(AdapterError::InvalidField);
-                }
-                write!(out, "\tCALLSIGN\t{}", ascii_trimmed(&callsign)?)
-                    .map_err(|_| AdapterError::CountOverflow)?;
-            }
+        EventKind::Position { .. } => {
+            append_position_payload(out, event)?;
         }
         EventKind::Flight(op) if event.source == SourceKind::Flight => {
             match op {
@@ -3336,23 +3326,19 @@ fn ascii_trimmed(bytes: &[u8]) -> Result<String, AdapterError> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic
-)]
-mod tests {
-    use super::*;
-
-    // REQ: OA-MIG-415
-    #[test]
-    fn ordered_adsb_decoder_requires_rows_to_respect_archive_header_lower_bound() {
-        let row = oa_adsb::Row {
-            time_ns: 1_893_456_780_000_000_000,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
+pub(crate) mod test_support {
+    /// Valid ordinary ADS-B fields shared by unit-test row fixtures.
+    pub(crate) fn valid_adsb_row(
+        time_ns: i64,
+        icao: u32,
+        lat_e7: i32,
+        lon_e7: i32,
+    ) -> oa_adsb::Row {
+        oa_adsb::Row {
+            time_ns,
+            icao,
+            lat_e7,
+            lon_e7,
             baro_alt_ft: 35_000,
             gs_dkt: 4_500,
             track_ddeg: 900,
@@ -3364,7 +3350,30 @@ mod tests {
             version: 2,
             source: 0,
             ..oa_adsb::ROW_EMPTY
-        };
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod tests {
+    use super::*;
+    use oa_adsb::encode_payload;
+
+    // REQ: OA-MIG-415
+    #[test]
+    fn ordered_adsb_decoder_requires_rows_to_respect_archive_header_lower_bound() {
+        let row = test_support::valid_adsb_row(
+            1_893_456_780_000_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         let make_frame = |receipt_ns, payload| RecordedFrame {
             source: RecordingSource::Adsb,
             stream_index: 0,
@@ -4088,39 +4097,24 @@ mod tests {
         let reports = [
             oa_adsb::Row {
                 callsign: *b"LATE123 ",
-                time_ns: base_ns + 900_000_000,
-                icao: 0xABCDEF,
-                lat_e7: 419_000_000,
-                lon_e7: -873_000_000,
-                baro_alt_ft: 35_000,
-                gs_dkt: 4_500,
-                track_ddeg: 900,
-                vrate_fpm: 0,
-                nic: 8,
-                nac_p: 9,
-                nac_v: 2,
-                sil: 3,
-                version: 2,
-                source: 0,
-                ..oa_adsb::ROW_EMPTY
+                ..test_support::valid_adsb_row(
+                    base_ns + 900_000_000,
+                    0xABCDEF,
+                    419_000_000,
+                    -873_000_000,
+                )
             },
             oa_adsb::Row {
                 callsign: *b"EARLY12 ",
-                time_ns: base_ns + 100_000_000,
-                icao: 0x123456,
-                lat_e7: 420_000_000,
-                lon_e7: -872_000_000,
                 baro_alt_ft: 34_000,
                 gs_dkt: 4_300,
                 track_ddeg: 1_000,
-                vrate_fpm: 0,
-                nic: 8,
-                nac_p: 9,
-                nac_v: 2,
-                sil: 3,
-                version: 2,
-                source: 0,
-                ..oa_adsb::ROW_EMPTY
+                ..test_support::valid_adsb_row(
+                    base_ns + 100_000_000,
+                    0x123456,
+                    420_000_000,
+                    -872_000_000,
+                )
             },
         ];
         let mut decoded = Reports::default();
@@ -4219,23 +4213,7 @@ mod tests {
         ] {
             reports_push(
                 &mut reports,
-                &oa_adsb::Row {
-                    time_ns,
-                    icao,
-                    lat_e7,
-                    lon_e7: -873_000_000,
-                    baro_alt_ft: 35_000,
-                    gs_dkt: 4_500,
-                    track_ddeg: 900,
-                    vrate_fpm: 0,
-                    nic: 8,
-                    nac_p: 9,
-                    nac_v: 2,
-                    sil: 3,
-                    version: 2,
-                    source: 0,
-                    ..oa_adsb::ROW_EMPTY
-                },
+                &test_support::valid_adsb_row(time_ns, icao, lat_e7, -873_000_000),
             );
         }
         let mut payload = Vec::new();
@@ -4307,21 +4285,13 @@ mod tests {
     fn future_oaf2_quality_is_refused_before_cache_and_keeps_later_prefix_equivalent() {
         let base_ns = 1_893_456_780_000_000_000i64;
         let future = oa_adsb::Row {
-            time_ns: base_ns + 1_500_000_000,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
             nac_p: 8,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
+            ..test_support::valid_adsb_row(
+                base_ns + 1_500_000_000,
+                0xABCDEF,
+                419_000_000,
+                -873_000_000,
+            )
         };
         let earlier = oa_adsb::Row {
             time_ns: base_ns + 1_000_000_000,

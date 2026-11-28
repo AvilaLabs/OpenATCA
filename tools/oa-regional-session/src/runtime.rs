@@ -1529,6 +1529,34 @@ fn present_final_monitor_controls(
     .map(|(digest, stats)| (digest, Some(stats)))
 }
 
+fn present_runtime_controls(
+    runtime: &mut RegionalRuntime,
+    display: &RegionalFinalMonitorFrame,
+) -> Result<
+    (
+        [u8; 32],
+        Option<oa_display::core::alert_markers::MarkerStats>,
+    ),
+    String,
+> {
+    let mode = automation_status_label(runtime.last_automation);
+    let console = runtime.console_text.as_str();
+    match present_final_monitor_controls(
+        &mut runtime.surveillance,
+        &runtime.interaction,
+        mode,
+        console,
+        display,
+        runtime.final_monitor_marker_budget,
+    ) {
+        Ok(result) => Ok(result),
+        Err(reason) => {
+            runtime.failed = true;
+            Err(reason)
+        }
+    }
+}
+
 fn regional_final_monitor_timing(
     result: final_monitor_core::UpdateResult,
 ) -> RegionalFinalMonitorTiming {
@@ -2546,14 +2574,7 @@ fn execute(
         flight_data_unavailable,
     );
     if runtime.profile.surveillance.render_scope {
-        let (digest, display_stats) = present_final_monitor_controls(
-            &mut runtime.surveillance,
-            &runtime.interaction,
-            automation_status_label(automation),
-            &runtime.console_text,
-            &final_monitor,
-            runtime.final_monitor_marker_budget,
-        )?;
+        let (digest, display_stats) = present_runtime_controls(runtime, &final_monitor)?;
         final_monitor.display_stats = display_stats;
         surveillance.frame_sha256 = digest;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
@@ -2683,24 +2704,9 @@ pub fn regional_select(
     if !matches!(outcome, oa_display::interaction::InteractionResult::Applied) {
         oa_display::interaction::clear_selection(&mut runtime.interaction);
     }
-    let final_monitor_display = runtime.final_monitor_display.clone();
-    let digest = match present_final_monitor_controls(
-        &mut runtime.surveillance,
-        &runtime.interaction,
-        automation_status_label(runtime.last_automation),
-        &runtime.console_text,
-        &final_monitor_display,
-        runtime.final_monitor_marker_budget,
-    ) {
-        Ok((digest, stats)) => {
-            runtime.final_monitor_display.display_stats = stats;
-            digest
-        }
-        Err(reason) => {
-            runtime.failed = true;
-            return Err(reason);
-        }
-    };
+    let display = runtime.final_monitor_display.clone();
+    let (digest, stats) = present_runtime_controls(runtime, &display)?;
+    runtime.final_monitor_display.display_stats = stats;
     match outcome {
         oa_display::interaction::InteractionResult::Applied => Ok(digest),
         other => Err(format!("selection: {other:?}")),
@@ -2723,24 +2729,10 @@ pub fn regional_console_overlay(
     }
     runtime.console_text.clear();
     runtime.console_text.push_str(text);
-    let final_monitor_display = runtime.final_monitor_display.clone();
-    match present_final_monitor_controls(
-        &mut runtime.surveillance,
-        &runtime.interaction,
-        automation_status_label(runtime.last_automation),
-        &runtime.console_text,
-        &final_monitor_display,
-        runtime.final_monitor_marker_budget,
-    ) {
-        Ok((digest, stats)) => {
-            runtime.final_monitor_display.display_stats = stats;
-            Ok(digest)
-        }
-        Err(reason) => {
-            runtime.failed = true;
-            Err(reason)
-        }
-    }
+    let display = runtime.final_monitor_display.clone();
+    let (digest, stats) = present_runtime_controls(runtime, &display)?;
+    runtime.final_monitor_display.display_stats = stats;
+    Ok(digest)
 }
 
 /// Clear only operator selection; captured authority requests retain their own full identity.
@@ -2749,24 +2741,10 @@ pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32
         return Err("selection clearing requires a completed regional frame".into());
     }
     oa_display::interaction::clear_selection(&mut runtime.interaction);
-    let final_monitor_display = runtime.final_monitor_display.clone();
-    match present_final_monitor_controls(
-        &mut runtime.surveillance,
-        &runtime.interaction,
-        automation_status_label(runtime.last_automation),
-        &runtime.console_text,
-        &final_monitor_display,
-        runtime.final_monitor_marker_budget,
-    ) {
-        Ok((digest, stats)) => {
-            runtime.final_monitor_display.display_stats = stats;
-            Ok(digest)
-        }
-        Err(reason) => {
-            runtime.failed = true;
-            Err(reason)
-        }
-    }
+    let display = runtime.final_monitor_display.clone();
+    let (digest, stats) = present_runtime_controls(runtime, &display)?;
+    runtime.final_monitor_display.display_stats = stats;
+    Ok(digest)
 }
 
 pub fn regional_enable_msaw(
@@ -2863,6 +2841,14 @@ mod transaction_tests {
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    fn test_config(range_nm: f64) -> SurveillanceConfig {
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm,
+        }
+    }
+
     static NEXT_QUARANTINE_AUDIT_TEST: AtomicU64 = AtomicU64::new(0);
 
     // REQ: OA-QUAR-004, OA-REG-013
@@ -2911,11 +2897,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             DEFAULT_REGIONAL_RUN_PROFILE,
             checkpoint,
         )
@@ -3116,11 +3098,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             centre,
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             profile,
         )
         .unwrap()
@@ -3132,11 +3110,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             centre,
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
         )
         .unwrap()
     }
@@ -3150,11 +3124,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             profile,
         )
         .unwrap()
@@ -4326,21 +4296,14 @@ mod transaction_tests {
                 &mut reports,
                 &oa_adsb::Row {
                     callsign: *b"N123AB  ",
-                    time_ns,
-                    icao: address,
-                    lat_e7: 410_000_000,
-                    lon_e7: -870_000_000,
                     baro_alt_ft: 10_000,
                     gs_dkt: 1_000,
-                    track_ddeg: 900,
-                    vrate_fpm: 0,
-                    nic: 8,
-                    nac_p: 9,
-                    nac_v: 2,
-                    sil: 3,
-                    version: 2,
-                    source: 0,
-                    ..oa_adsb::ROW_EMPTY
+                    ..crate::recordings::test_support::valid_adsb_row(
+                        time_ns,
+                        address,
+                        410_000_000,
+                        -870_000_000,
+                    )
                 },
             );
         }
@@ -4623,11 +4586,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             RegionalRunProfile::recorded_peak_rendered(),
         )
         .unwrap();
@@ -4672,11 +4631,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             invalid,
         );
         assert!(result
@@ -4843,11 +4798,7 @@ mod transaction_tests {
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
+            test_config(180.0),
             DEFAULT_REGIONAL_RUN_PROFILE,
             final_monitor_config(max_r95_m),
         )

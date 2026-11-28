@@ -2117,6 +2117,30 @@ mod recorded_hour_tests {
         }
     }
 
+    fn flight_event(
+        receipt_ns: i64,
+        sequence: u64,
+        source_message_id: u64,
+        gufi: u128,
+        address: u32,
+        operation: EventFlightOperation,
+    ) -> NormalizedEvent {
+        NormalizedEvent {
+            receipt_ns,
+            input_receipt_ns: receipt_ns,
+            source_ns: receipt_ns,
+            sequence,
+            source_message_id: Some(source_message_id),
+            source: SourceKind::Flight,
+            identity: Identity {
+                flight_gufi: gufi,
+                aircraft_address: address,
+            },
+            centre: *b"ZAU1",
+            kind: EventKind::Flight(operation),
+        }
+    }
+
     // Mutation killed: left-closed cutoff admission drops the importer’s final ceiling bucket;
     // omitting empty ticks loses one-second steps, and replaying a batch duplicates events.
     #[test]
@@ -2436,55 +2460,37 @@ mod recorded_hour_tests {
         let (gufi, address) = (0x123_u128, 0xabc123);
         let plan_receipt = display_start - second;
         let plan_events = [
-            NormalizedEvent {
-                receipt_ns: plan_receipt,
-                input_receipt_ns: plan_receipt,
-                source_ns: plan_receipt,
-                sequence: 1,
-                source_message_id: Some(1),
-                source: SourceKind::Flight,
-                identity: Identity {
-                    flight_gufi: gufi,
-                    aircraft_address: address,
-                },
-                centre: *b"ZAU1",
-                kind: EventKind::Flight(EventFlightOperation::SetPlan {
+            flight_event(
+                plan_receipt,
+                1,
+                1,
+                gufi,
+                address,
+                EventFlightOperation::SetPlan {
                     plan_id: *b"PLAN00000001",
                     status: oa_flight::ST_ACTIVE,
-                }),
-            },
-            NormalizedEvent {
-                receipt_ns: plan_receipt,
-                input_receipt_ns: plan_receipt,
-                source_ns: plan_receipt,
-                sequence: 2,
-                source_message_id: Some(1),
-                source: SourceKind::Flight,
-                identity: Identity {
-                    flight_gufi: gufi,
-                    aircraft_address: address,
                 },
-                centre: *b"ZAU1",
-                kind: EventKind::Flight(EventFlightOperation::SetAddress),
-            },
-            NormalizedEvent {
-                receipt_ns: plan_receipt,
-                input_receipt_ns: plan_receipt,
-                source_ns: plan_receipt,
-                sequence: 3,
-                source_message_id: Some(2),
-                source: SourceKind::Flight,
-                identity: Identity {
-                    flight_gufi: gufi,
-                    aircraft_address: address,
-                },
-                centre: *b"ZAU1",
-                kind: EventKind::Flight(EventFlightOperation::SetIdentity {
+            ),
+            flight_event(
+                plan_receipt,
+                2,
+                1,
+                gufi,
+                address,
+                EventFlightOperation::SetAddress,
+            ),
+            flight_event(
+                plan_receipt,
+                3,
+                2,
+                gufi,
+                address,
+                EventFlightOperation::SetIdentity {
                     callsign: *b"N123AB\0\0",
                     departure: *b"KORD\0\0\0\0\0\0\0\0",
                     arrival: *b"KDEN\0\0\0\0\0\0\0\0",
-                }),
-            },
+                },
+            ),
             NormalizedEvent {
                 identity: Identity {
                     flight_gufi: 0,
@@ -2815,37 +2821,25 @@ mod recorded_hour_tests {
         let address = 0xdef456;
         let plan_receipt = display_start - second;
         let events = [
-            NormalizedEvent {
-                receipt_ns: plan_receipt,
-                input_receipt_ns: plan_receipt,
-                source_ns: plan_receipt,
-                sequence: 1,
-                source_message_id: Some(1),
-                source: SourceKind::Flight,
-                identity: Identity {
-                    flight_gufi: gufi,
-                    aircraft_address: address,
-                },
-                centre: *b"ZAU1",
-                kind: EventKind::Flight(EventFlightOperation::SetPlan {
+            flight_event(
+                plan_receipt,
+                1,
+                1,
+                gufi,
+                address,
+                EventFlightOperation::SetPlan {
                     plan_id: *b"PLAN00000002",
                     status: oa_flight::ST_ACTIVE,
-                }),
-            },
-            NormalizedEvent {
-                receipt_ns: plan_receipt,
-                input_receipt_ns: plan_receipt,
-                source_ns: plan_receipt,
-                sequence: 2,
-                source_message_id: Some(1),
-                source: SourceKind::Flight,
-                identity: Identity {
-                    flight_gufi: gufi,
-                    aircraft_address: address,
                 },
-                centre: *b"ZAU1",
-                kind: EventKind::Flight(EventFlightOperation::SetAddress),
-            },
+            ),
+            flight_event(
+                plan_receipt,
+                2,
+                1,
+                gufi,
+                address,
+                EventFlightOperation::SetAddress,
+            ),
             NormalizedEvent {
                 identity: Identity {
                     flight_gufi: 0,

@@ -1286,21 +1286,13 @@ where
                 RecordingSource::Adsb => 0,
                 RecordingSource::Sfdps => 1,
             };
-            self.accumulate_adaptation(source_index, &adapted)?;
+            self.accumulate_adaptation_counts(source_index, &adapted, adapted.counts, true)?;
             self.queue_adapted_events(&frame, adapted.events.into_iter().zip(adapted.provenance))?;
         }
         if archive_adsb {
             self.flush_adsb_rows(frame.receipt_ns)?;
         }
         self.flush_to(frame.receipt_ns)
-    }
-
-    fn accumulate_adaptation(
-        &mut self,
-        source_index: usize,
-        adapted: &crate::recordings::RecordedAdaptation,
-    ) -> Result<(), String> {
-        self.accumulate_adaptation_counts(source_index, adapted, adapted.counts, true)
     }
 
     fn accumulate_ordered_adsb_frame(
@@ -1464,18 +1456,6 @@ where
         self.queue_events(source_index, archive_adsb, events)
     }
 
-    fn queue_ordered_adsb_events(
-        &mut self,
-        events: impl Iterator<
-            Item = (
-                crate::input::NormalizedEvent,
-                crate::recordings::EventProvenance,
-            ),
-        >,
-    ) -> Result<(), String> {
-        self.queue_events(0, true, events)
-    }
-
     fn queue_events(
         &mut self,
         source_index: usize,
@@ -1579,7 +1559,7 @@ where
             )
             .map_err(|error| format!("ordered ADS-B row refused: {error:?}"))?;
             self.accumulate_ordered_adsb_row(&adapted, frame_key)?;
-            self.queue_ordered_adsb_events(adapted.events.into_iter().zip(adapted.provenance))?;
+            self.queue_events(0, true, adapted.events.into_iter().zip(adapted.provenance))?;
         }
         Ok(())
     }
@@ -1803,22 +1783,38 @@ mod tests {
         )))
     }
 
+    fn encoded_frame(
+        kind: u8,
+        flags: u8,
+        sequence: u64,
+        time_ns: i64,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut bytes = vec![0; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
+        let size = oa_feed::encode_frame(
+            &mut bytes,
+            kind,
+            flags,
+            sequence,
+            time_ns,
+            time_ns / 1_000_000,
+            payload,
+        )
+        .ok_or_else(|| std::io::Error::other("synthetic OAF frame encoding failed"))?;
+        bytes.truncate(size);
+        Ok(bytes)
+    }
+
     fn write_frames(path: &PathBuf, times: &[i64]) -> Result<(), Box<dyn Error>> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         for (sequence, time) in times.iter().copied().enumerate() {
-            let mut bytes = vec![0; 64];
-            let size = oa_feed::encode_frame(
-                &mut bytes,
+            file.write_all(&encoded_frame(
                 1,
                 0,
                 u64::try_from(sequence + 1)?,
                 time,
-                time / 1_000_000,
                 b"synthetic",
-            )
-            .ok_or_else(|| std::io::Error::other("synthetic OAF frame encoding failed"))?;
-            bytes.truncate(size);
-            file.write_all(&bytes)?;
+            )?)?;
         }
         file.sync_all()?;
         Ok(())
@@ -1830,19 +1826,13 @@ mod tests {
     ) -> Result<(), Box<dyn Error>> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         for (sequence, (kind, time)) in frames.iter().copied().enumerate() {
-            let mut bytes = vec![0; 64];
-            let size = oa_feed::encode_frame(
-                &mut bytes,
+            file.write_all(&encoded_frame(
                 kind as u8,
                 0,
                 u64::try_from(sequence + 1)?,
                 time,
-                time / 1_000_000,
                 b"synthetic",
-            )
-            .ok_or_else(|| std::io::Error::other("synthetic OAF frame encoding failed"))?;
-            bytes.truncate(size);
-            file.write_all(&bytes)?;
+            )?)?;
         }
         file.sync_all()?;
         Ok(())
@@ -1855,19 +1845,7 @@ mod tests {
         time_ns: i64,
         payload: &[u8],
     ) -> Result<(), Box<dyn Error>> {
-        let jms_ms = time_ns / 1_000_000;
-        let mut bytes = vec![0; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
-        let frame_len = oa_feed::encode_frame(
-            &mut bytes,
-            kind as u8,
-            oa_feed::FLAG_BYTES,
-            sequence,
-            time_ns,
-            jms_ms,
-            payload,
-        )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF payload encoding failed"))?;
-        bytes.truncate(frame_len);
+        let bytes = encoded_frame(kind as u8, oa_feed::FLAG_BYTES, sequence, time_ns, payload)?;
         fs::write(path, bytes)?;
         Ok(())
     }
@@ -1888,23 +1866,12 @@ mod tests {
         receive_ns: i64,
         report_count: usize,
     ) -> Result<(), Box<dyn Error>> {
-        let row = oa_adsb::Row {
-            time_ns: source_ns,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
-            nac_p: 9,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
-        };
+        let row = crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         let mut reports = oa_adsb::Reports::default();
         for _ in 0..report_count {
             oa_adsb::reports_push(&mut reports, &row);
@@ -2194,23 +2161,12 @@ mod tests {
             .open(&path)?;
         let start_ns = 1_893_456_780_000_000_000i64;
         let end_ns = start_ns + 20_000_000_000;
-        let first = oa_adsb::Row {
-            time_ns: start_ns - 1_000_000_000,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
-            nac_p: 9,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
-        };
+        let first = crate::recordings::test_support::valid_adsb_row(
+            start_ns - 1_000_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         let mut in_window = oa_adsb::Row {
             time_ns: start_ns + 1_000_000_000,
             ..first
@@ -2265,23 +2221,12 @@ mod tests {
             .create_new(true)
             .open(&path)?;
         let base = 1_893_456_780_000_000_000i64;
-        let first = oa_adsb::Row {
-            time_ns: base + 100_000_000,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
-            nac_p: 9,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
-        };
+        let first = crate::recordings::test_support::valid_adsb_row(
+            base + 100_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         let later_in_first_frame = oa_adsb::Row {
             icao: 0x123456,
             time_ns: base + 2_100_000_000,
@@ -2385,22 +2330,19 @@ mod tests {
             .create_new(true)
             .open(&path)?;
         let base = 1_893_456_780_000_000_000i64;
-        let without_quality = |time_ns| oa_adsb::Row {
-            time_ns,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: oa_adsb::NONE_U8,
-            nac_p: oa_adsb::NONE_U8,
-            nac_v: oa_adsb::NONE_U8,
-            sil: oa_adsb::NONE_U8,
-            version: oa_adsb::NONE_U8,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
+        let without_quality = |time_ns| {
+            let mut row = crate::recordings::test_support::valid_adsb_row(
+                time_ns,
+                0xABCDEF,
+                419_000_000,
+                -873_000_000,
+            );
+            row.nic = oa_adsb::NONE_U8;
+            row.nac_p = oa_adsb::NONE_U8;
+            row.nac_v = oa_adsb::NONE_U8;
+            row.sil = oa_adsb::NONE_U8;
+            row.version = oa_adsb::NONE_U8;
+            row
         };
         let first = without_quality(base + 100_000_000);
         let future_quality = oa_adsb::Row {
@@ -2457,23 +2399,12 @@ mod tests {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        let row = oa_adsb::Row {
-            time_ns: i64::MAX,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
-            nac_p: 9,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
-        };
+        let row = crate::recordings::test_support::valid_adsb_row(
+            i64::MAX,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         write_adsb_row(&mut file, 1, &row)?;
         file.sync_all()?;
         drop(file);
@@ -2512,23 +2443,12 @@ mod tests {
         let sfdps_first_path = temporary_path("mixed_source_sfdps_first")?;
         let sfdps_second_path = temporary_path("mixed_source_sfdps_second")?;
         let base = 1_893_553_445_000_000_000i64;
-        let first = oa_adsb::Row {
-            time_ns: base + 100_000_000,
-            icao: 0xABCDEF,
-            lat_e7: 419_000_000,
-            lon_e7: -873_000_000,
-            baro_alt_ft: 35_000,
-            gs_dkt: 4_500,
-            track_ddeg: 900,
-            vrate_fpm: 0,
-            nic: 8,
-            nac_p: 9,
-            nac_v: 2,
-            sil: 3,
-            version: 2,
-            source: 0,
-            ..oa_adsb::ROW_EMPTY
-        };
+        let first = crate::recordings::test_support::valid_adsb_row(
+            base + 100_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
         let same_cutoff = oa_adsb::Row {
             time_ns: base + 1_100_000_000,
             ..first

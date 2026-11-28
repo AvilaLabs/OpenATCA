@@ -3199,6 +3199,14 @@ mod tests {
 
     const SPARSE_TEST_ADDRESS: u32 = 0x00ab_cdef;
 
+    fn test_config(range_nm: f64) -> SurveillanceConfig {
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm,
+        }
+    }
+
     fn test_model() -> Model {
         let mut model = Model {
             meta: model::Meta {
@@ -3374,15 +3382,8 @@ mod tests {
     }
 
     fn new_surveillance() -> Surveillance {
-        surveillance_new(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-        )
-        .expect("synthetic surveillance setup is valid")
+        surveillance_new(test_model(), test_config(100.0))
+            .expect("synthetic surveillance setup is valid")
     }
 
     // Mutation killed: skip validation at the 100,000-row boundary or accept malformed text columns.
@@ -3920,16 +3921,8 @@ mod tests {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.frame_width = REVIEW_FRAME_WIDTH;
         profile.frame_height = REVIEW_FRAME_HEIGHT;
-        let surveillance = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )
-        .expect("bounded review raster profile");
+        let surveillance = surveillance_new_with_profile(test_model(), test_config(100.0), profile)
+            .expect("bounded review raster profile");
         let spec = surveillance_frame_spec(&surveillance).expect("replay frame geometry");
         assert_eq!(
             (spec.width, spec.height),
@@ -3938,16 +3931,10 @@ mod tests {
 
         let mut invalid_profile = DEFAULT_SURVEILLANCE_PROFILE;
         invalid_profile.frame_width = u32::MAX;
-        assert!(surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            invalid_profile,
-        )
-        .is_err());
+        assert!(
+            surveillance_new_with_profile(test_model(), test_config(100.0), invalid_profile,)
+                .is_err()
+        );
     }
 
     fn position(receipt_ns: i64, source_ns: i64, address: u32, sequence: u64) -> NormalizedEvent {
@@ -4015,15 +4002,8 @@ mod tests {
         profile: SurveillanceProfile,
     ) -> Result<SurveillanceFrame, String> {
         let base_ns = 1_893_456_780_000_000_000i64;
-        let mut surveillance = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )?;
+        let mut surveillance =
+            surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
         let mut latest = None;
         for tick in 0..=42i64 {
             let cutoff = base_ns + tick * SECOND_NS;
@@ -4077,15 +4057,7 @@ mod tests {
     fn archived_tracker_profile_uses_its_declared_drop_interval() -> Result<(), String> {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.tracker_timing = TrackerTimingProfile::ArchivedFixed10_30_120V1;
-        let s = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )?;
+        let s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
         assert_eq!(tracker_drop_after_ns(&s), RECORDED_HOUR_DROP_AFTER_NS);
         Ok(())
     }
@@ -4100,15 +4072,7 @@ mod tests {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.max_tracks = addresses.len();
         profile.tracker_timing = TrackerTimingProfile::ArchivedFixed10_30_120V1;
-        let mut s = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )?;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
 
         for tick in 0..=40i64 {
             let receipt_ns = base_ns + (tick + 1) * SECOND_NS;
@@ -4149,15 +4113,7 @@ mod tests {
     fn callsign_proof_survives_coast_and_missing_report_clears_it() -> Result<(), String> {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.max_tracks = 1;
-        let mut s = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )?;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
         let address = 0x123456;
         let callsign = *b"N123AB\0\0";
         for receipt in [SECOND_NS, 2 * SECOND_NS] {
@@ -4222,15 +4178,7 @@ mod tests {
     fn callsign_proof_expires_and_refills_at_selected_track_capacity() -> Result<(), String> {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.max_tracks = 1;
-        let mut s = surveillance_new_with_profile(
-            test_model(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 100.0,
-            },
-            profile,
-        )?;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
         let first_address = 0x123456;
         let replacement_address = 0x123457;
         let callsign = *b"N123AB\0\0";
