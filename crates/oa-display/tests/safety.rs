@@ -896,13 +896,14 @@ fn exact_fit_banner_counts_hidden_targets_without_adding_an_overflow_row() {
 #[test]
 fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
     let (states, mut inhibits, feeds) = well();
-    let projection = proj();
-    let antipode = (-ORD.0, ORD.1 + 1_800_000_000);
+    let projection = projection_new(0, 0, 20.0, 800, 600, LEGEND_STRIP_PX).unwrap();
+    let antipode = (0, -1_800_000_000);
     assert!(project(&projection, antipode.0, antipode.1).is_none());
 
     {
         let clear_context = scene(&states, &inhibits, &feeds);
-        let (clear_list, clear_stats) = draw(&clear_context);
+        let mut clear_list = list_new(safety_caps()).unwrap();
+        let clear_stats = build_safety(&mut clear_list, &projection, &clear_context).unwrap();
         assert_eq!(clear_stats.inhibitions_unplaced, 0);
         assert!(texts(&clear_list)
             .iter()
