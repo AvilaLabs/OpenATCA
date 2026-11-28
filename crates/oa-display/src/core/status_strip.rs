@@ -762,15 +762,13 @@ mod tests {
                 assert_eq!(list.text.get(start..end), Some(*expected));
             }
 
-            if mode == regional_operator_mode_label(RegionalOperatorMode::Surveillance) {
-                let mut short = list_new(ListCaps { texts: 2, ..caps }).unwrap();
-                let before = short.clone();
-                assert!(matches!(
-                    append_regional_operator_rows(&mut short, &plan, mode, &console),
-                    Err(DisplayError::Full { table: "texts", .. })
-                ));
-                assert_eq!(short, before);
-            }
+            let mut short = list_new(ListCaps { texts: 2, ..caps }).unwrap();
+            let before = short.clone();
+            assert!(matches!(
+                append_regional_operator_rows(&mut short, &plan, mode, &console),
+                Err(DisplayError::Full { table: "texts", .. })
+            ));
+            assert_eq!(short, before);
         }
         let empty_console = regional_operator_rows("M", "").unwrap();
         assert_eq!(empty_console.console_count, 0);
