@@ -195,7 +195,6 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
     for net in [NetId::Msaw, NetId::AreaProximity, NetId::ApproachPath] {
         state_report(&mut states, net, NetReport::Running, NOW, NOW).unwrap();
     }
-
     let mut inhibits = Box::new(inhibits_new());
     let mut config = inhibit_config_none();
     config.max_duration_ns[net_index(NetId::ConflictAlert)] = Some(3600 * S);
@@ -230,8 +229,6 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         .unwrap();
     // Independent fixed-cell geometry: x=8, 96 cells at 8px, and 2px right padding.
     assert_eq!((bounds.x0, bounds.x1), (6, 778));
-    assert_eq!(bounds.x1, 778, "the conservative envelope edge");
-
     let feeds: [FeedStatus; 0] = [];
     let projection = projection_new(ORD.0, ORD.1, 20.0, 778, 600, plan.top_inset_px()).unwrap();
     let spec = FrameSpec {
@@ -268,9 +265,6 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
             if slot == 0 { 160 * 16 } else { 176 * 16 }
         );
         assert_eq!(list.texts.size[index], 8);
-        assert_eq!(list.texts.x[index], row.x_px() * 16);
-        assert_eq!(list.texts.y[index], row.y_px() * 16);
-        assert_eq!(list.texts.size[index], row.size());
         assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 778);
 
         let mut pixels = vec![0; frame_len(&spec)];
@@ -298,8 +292,13 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         let mut expected_pixels = vec![0; frame_len(&spec)];
         rasterize(&text_only, &spec, &mut expected_pixels).unwrap();
         let row_top = usize::try_from(row.y_px()).unwrap();
-        // Compare the final glyph cell only. The banner's vertical outline is outside this
-        // text-only reference and cannot satisfy the ink assertion.
+        let row_bottom = row_top + usize::try_from(row.pitch_px()).unwrap();
+        let box_bottom = usize::try_from(list.rects.y1[0] / 16).unwrap();
+        assert!(
+            row_bottom <= box_bottom,
+            "pixel crop must exclude the lower outline"
+        );
+        // Compare the last glyph cell within the outline-free row pitch.
         let glyph_start = 8 + (rendered[index].chars().count() - 1) * 8;
         let border_x = usize::try_from(list.rects.x1[0] / 16).unwrap();
         assert!(
@@ -307,7 +306,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
             "glyph crop must exclude the outline"
         );
         let mut matched_glyph_ink = false;
-        for y in row_top..row_top + usize::from(row.size()) {
+        for y in row_top..row_bottom {
             for x in glyph_start..glyph_start + 6 {
                 let offset = (y * spec.width as usize + x) * 4;
                 let actual = u32::from_le_bytes(pixels[offset..offset + 4].try_into().unwrap());
@@ -315,8 +314,11 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
                     u32::from_le_bytes(expected_pixels[offset..offset + 4].try_into().unwrap());
                 if reference == pal::PALETTE[usize::from(pal::ALERT)] {
                     matched_glyph_ink = true;
-                    assert_eq!(actual, reference, "rightmost glyph differs at ({x}, {y})");
                 }
+                assert_eq!(
+                    actual, reference,
+                    "rightmost glyph cell differs at ({x}, {y})"
+                );
             }
         }
         assert!(
