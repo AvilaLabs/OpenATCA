@@ -532,6 +532,19 @@ mod tests {
             safety_right_edge_px
         );
 
+        let maximum_final = RegionalStripProfile {
+            final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS),
+            ..profile
+        };
+        // The retained final-family budget conservatively probes a 77-character heading
+        // envelope at size10: x8 + 770px + 2px padding. It exceeds the safety floor by2px.
+        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 780);
+        let invalid_final = RegionalStripProfile {
+            final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
+            ..profile
+        };
+        assert!(regional_strip_minimum_width(invalid_final).is_err());
+
         let invalid_family = RegionalStripProfile {
             msaw_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
             ..profile

@@ -826,7 +826,7 @@ pub(crate) fn reserved_header_maximum_width(
     measure(&text)?;
     more_states_line(
         &mut text,
-        u32::try_from(MAX_BANNER_LINES).map_err(|_| {
+        u32::try_from(MAX_BANNER_LINES.saturating_sub(1)).map_err(|_| {
             DisplayError::BadView("banner cap cannot be represented in safety text")
         })?,
     );
