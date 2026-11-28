@@ -365,6 +365,16 @@ fn present(st: &CaState, addr: u32) -> bool {
     st.obs.binary_search_by_key(&addr, |o| o.addr).is_ok()
 }
 
+/// `load` stores `st.obs` in unique address order, so each ground check is bounded to at most 21
+/// comparisons at the configured million-row ceiling.
+fn ground_reported(observed_tracks: &[CaTrack], address: u32) -> bool {
+    observed_tracks
+        .binary_search_by_key(&address, |track| track.addr)
+        .ok()
+        .and_then(|index| observed_tracks.get(index))
+        .is_some_and(|track| track.ground == ON_GROUND)
+}
+
 fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
@@ -972,19 +982,14 @@ fn ca_cycle_inner(
     alt_lost(st, t_ns, events, &mut stats);
     let hyst = st.cfg.hysteresis_ns;
     let observed_tracks = &st.obs;
-    for open in &mut st.open {
-        if observed_tracks.iter().any(|track| {
-            track.ground == ON_GROUND && (track.addr == open.addr_a || track.addr == open.addr_b)
-        }) {
+    st.open.retain_mut(|open| {
+        let is_ground_reported = ground_reported(observed_tracks, open.addr_a)
+            || ground_reported(observed_tracks, open.addr_b);
+        if is_ground_reported {
             open.end_ns = t_ns;
         }
-    }
-    st.open.retain(|o| {
-        let ground_reported = observed_tracks.iter().any(|track| {
-            track.ground == ON_GROUND && (track.addr == o.addr_a || track.addr == o.addr_b)
-        });
-        if ground_reported || t_ns.saturating_sub(o.end_ns) >= hyst {
-            if !alert_push(alerts, o) {
+        if is_ground_reported || t_ns.saturating_sub(open.end_ns) >= hyst {
+            if !alert_push(alerts, open) {
                 stats.alerts_dropped += 1;
             }
             stats.closed += 1;
