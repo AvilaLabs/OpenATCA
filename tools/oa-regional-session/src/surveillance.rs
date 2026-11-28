@@ -1900,10 +1900,10 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
         warnings.push(format!("MAP LABELS YIELDED: {}", s.map_labels_yielded));
     }
     if s.data_blocks_not_placed > 0 {
-        warnings.push(format!(
-            "DATA BLOCK +{} NOT PLACED",
-            s.data_blocks_not_placed
-        ));
+        let notice =
+            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
+                .map_err(err)?;
+        warnings.push(oa_display::core::text::text_str(&notice).to_owned());
     }
     Ok(warnings)
 }
@@ -2890,7 +2890,9 @@ pub fn surveillance_present_controls(
     surveillance_present_controls_inner(
         s,
         interaction,
-        "MODE SURVEILLANCE | FUSION OFF",
+        oa_display::core::status_strip::regional_operator_mode_label(
+            oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
+        ),
         console,
         None,
     )

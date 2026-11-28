@@ -151,6 +151,7 @@ pub struct RegionalFinalMonitorFrame {
 struct ConfiguredFinalMonitor {
     pair: final_monitor_core::FinalPair,
     assignments: Vec<FinalApproachAssignment>,
+    render_budget: Option<oa_display::core::alert_markers::AlertRenderBudget>,
     state: final_monitor_core::FinalMonitorState,
     latest_alerts: Vec<RegionalFinalMonitorAlert>,
     loss_reason: Option<FinalMonitorDegradation>,
@@ -1071,20 +1072,32 @@ pub fn regional_new_with_runtime_final_monitor(
 struct AlertFamilyDemand {
     kind: oa_display::core::alert_markers::AlertRenderKind,
     marker_budget: usize,
+    validated_budget: Option<oa_display::core::alert_markers::AlertRenderBudget>,
 }
 
 fn alert_family_budget(
     demand: AlertFamilyDemand,
 ) -> Result<oa_display::core::alert_markers::AlertRenderBudget, String> {
-    oa_display::core::alert_markers::alert_render_budget(demand.kind, demand.marker_budget)
-        .map_err(|error| format!("alert renderer budget: {error:?}"))
+    match demand.validated_budget {
+        Some(budget) => Ok(budget),
+        None => {
+            oa_display::core::alert_markers::alert_render_budget(demand.kind, demand.marker_budget)
+                .map_err(|error| format!("alert renderer budget: {error:?}"))
+        }
+    }
 }
 
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
     final_demand: Option<AlertFamilyDemand>,
     msaw_demand: Option<AlertFamilyDemand>,
-) -> Result<(), String> {
+) -> Result<
+    (
+        Option<oa_display::core::alert_markers::AlertRenderBudget>,
+        Option<oa_display::core::alert_markers::AlertRenderBudget>,
+    ),
+    String,
+> {
     let final_rows = final_demand.map_or(0, |demand| demand.marker_budget);
     let msaw_rows = msaw_demand.map_or(0, |demand| demand.marker_budget);
     let total_rows = final_rows
@@ -1097,7 +1110,7 @@ fn validate_alert_composition(
         ));
     }
     if !profile.render_scope {
-        return Ok(());
+        return Ok((None, None));
     }
     let final_budget = final_demand.map(alert_family_budget).transpose()?;
     let msaw_budget = msaw_demand.map(alert_family_budget).transpose()?;
@@ -1176,7 +1189,7 @@ fn validate_alert_composition(
     if bytes_needed > bytes_reserved {
         return Err("composed alert/status text bytes exceed shared reservation".into());
     }
-    Ok(())
+    Ok((final_budget, msaw_budget))
 }
 
 fn maximum_operator_status_label() -> &'static str {
@@ -1218,11 +1231,12 @@ fn configure_final_monitor(
             run_profile.max_flights
         ));
     }
-    validate_alert_composition(
+    let (final_render_budget, _) = validate_alert_composition(
         profile,
         Some(AlertFamilyDemand {
             kind: oa_display::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
             marker_budget: monitor.assignments.len(),
+            validated_budget: None,
         }),
         None,
     )?;
@@ -1280,6 +1294,7 @@ fn configure_final_monitor(
     Ok(ConfiguredFinalMonitor {
         pair: monitor.pair,
         assignments: monitor.assignments,
+        render_budget: final_render_budget,
         state: final_monitor_core::FinalMonitorState::new(),
         latest_alerts: Vec::with_capacity(MAX_FINAL_APPROACH_ASSIGNMENTS),
         loss_reason: None,
@@ -2813,10 +2828,15 @@ pub fn regional_attach_msaw(
     let final_demand = (final_rows > 0).then_some(AlertFamilyDemand {
         kind: oa_display::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
         marker_budget: final_rows,
+        validated_budget: runtime
+            .final_monitor
+            .as_ref()
+            .and_then(|monitor| monitor.render_budget),
     });
     let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand {
         kind: oa_display::core::alert_markers::AlertRenderKind::Msaw,
         marker_budget: alert_limit.min(MAX_FINAL_APPROACH_ASSIGNMENTS),
+        validated_budget: None,
     });
     validate_alert_composition(runtime.profile.surveillance, final_demand, msaw_demand)?;
     let marker_budget = if runtime.profile.surveillance.render_scope {
