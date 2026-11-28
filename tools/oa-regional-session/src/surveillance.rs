@@ -416,6 +416,19 @@ pub(crate) fn regional_status_plan(
     oa_display::core::status_strip::regional_status_plan().map_err(err)
 }
 
+fn data_block_notice_text(count: usize) -> String {
+    format!("DATA BLOCK +{count} NOT PLACED")
+}
+
+pub(crate) fn minimum_data_block_notice_width(profile: SurveillanceProfile) -> Result<u32, String> {
+    let placement = regional_status_plan()?
+        .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
+        .ok_or("data-block notice row is unavailable")?;
+    let text = data_block_notice_text(profile.max_tracks);
+    let bounds = placement.bounds_for(&text).map_err(err)?;
+    u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge is unrepresentable".into())
+}
+
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
     s.track_callsigns.retain(|address, evidence| {
@@ -586,6 +599,13 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
     }
     if profile.render_scope {
         let plan = regional_status_plan()?;
+        let minimum_width = minimum_data_block_notice_width(profile)?;
+        if profile.frame_width < minimum_width {
+            return Err(format!(
+                "rendered data-block notice requires width {minimum_width} px; profile width is {}",
+                profile.frame_width
+            ));
+        }
         let minimum_height = plan.minimum_frame_height_with_selection().map_err(err)?;
         if profile.frame_height < minimum_height {
             return Err(format!(
@@ -1779,8 +1799,14 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     let placement = regional_status_plan()?
         .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
         .ok_or("data-block notice row is unavailable")?;
-    let text = format!("DATA BLOCK +{} NOT PLACED", s.data_blocks_not_placed);
-    placement.bounds_for(&text).map_err(err)?;
+    let text = data_block_notice_text(s.data_blocks_not_placed);
+    let bounds = placement.bounds_for(&text).map_err(err)?;
+    let right = u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge")?;
+    let bottom = u32::try_from(bounds.y1).map_err(|_| "data-block notice bottom edge")?;
+    if bounds.x0 < 0 || bounds.y0 < 0 || right > s.scope.spec.width || bottom > s.scope.spec.height
+    {
+        return Err("data-block notice exceeds the rendered frame bounds".into());
+    }
     oa_display::core::list::push_text(
         &mut s.scope.list,
         (placement.x_px() * 16, placement.y_px() * 16),
