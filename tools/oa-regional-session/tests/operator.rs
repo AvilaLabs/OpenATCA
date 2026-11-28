@@ -33,6 +33,21 @@ fn console_binaries() -> &'static [PathBuf; 2] {
         let binaries = [temp_path("console-bin"), temp_path("full-bin")];
         for path in &binaries {
             fs::copy(env!("CARGO_BIN_EXE_oa-regional-console"), path).unwrap();
+            #[cfg(unix)]
+            {
+                // Strip only this private test copy; console startup hashes this exact executable.
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+                let status = Command::new("strip")
+                    .arg("-S")
+                    .arg(path)
+                    .status()
+                    .expect("the Unix test environment provides the installed strip tool");
+                assert!(
+                    status.success(),
+                    "debug sections are removed from the test copy"
+                );
+            }
         }
         binaries
     })
