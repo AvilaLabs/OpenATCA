@@ -1809,7 +1809,7 @@ fn publish_adsb_ground(
         .map_err(|_| AdapterError::AllocationRefused)?;
     context.out.events.push(NormalizedEvent {
         receipt_ns,
-        input_receipt_ns: receipt_ns,
+        input_receipt_ns: context.frame.receipt_ns,
         source_ns: row.time_ns,
         sequence: *context.next_sequence,
         source_message_id: None,
@@ -4251,15 +4251,17 @@ mod tests {
         assert_eq!(adsb_ground_class(0, 12_000), AdsGroundClass::Airborne);
     }
 
-    // Kills silently dropping explicit readsb ground rows instead of emitting a causal transition.
+    // Kills dropping ground rows and replacing the raw receipt with its issue cutoff; also
+    // exercises the recorded-event parser's sealed-window refusal on the preserved raw receipt.
     // REQ: OA-REG-011
     #[test]
     fn recorded_adsb_ground_row_emits_only_ground_transition() {
         let base_ns = 1_893_456_780_000_000_000i64;
+        let raw_receipt_ns = base_ns + 999_999_999;
         let source = oa_adsb::Row {
             flags: F_GROUND,
             baro_alt_ft: NONE_I32,
-            ..test_support::valid_adsb_row(base_ns, 0xABCDEF, 0, 0)
+            ..test_support::valid_adsb_row(raw_receipt_ns, 0xABCDEF, 0, 0)
         };
         let mut reports = Reports::default();
         reports_push(&mut reports, &source);
@@ -4268,9 +4270,9 @@ mod tests {
         let frame = RecordedFrame {
             source: RecordingSource::Adsb,
             stream_index: 0,
-            receipt_ns: base_ns,
+            receipt_ns: raw_receipt_ns,
             sequence: 1,
-            jms_timestamp_ms: base_ns / 1_000_000,
+            jms_timestamp_ms: raw_receipt_ns / 1_000_000,
             mono_ns: None,
             oaf_flags: oa_feed::FLAG_BYTES,
             byte_offset: 0,
@@ -4292,12 +4294,41 @@ mod tests {
         assert_eq!(adapted.events[0].identity.aircraft_address, source.icao);
         assert_eq!(adapted.events[0].identity.flight_gufi, 0);
         assert_eq!(adapted.events[0].source_ns, source.time_ns);
+        assert_eq!(adapted.events[0].receipt_ns, raw_receipt_ns + 1);
+        assert_eq!(adapted.events[0].input_receipt_ns, raw_receipt_ns);
         assert_eq!(adapted.events[0].kind, EventKind::Ground);
         let provenance = adapted.provenance.first().expect("ground provenance row");
         assert_eq!(provenance.emitted_item_ordinal, 0);
+        assert_eq!(provenance.input_receipt_ns, raw_receipt_ns);
         assert_eq!(provenance.native_flags, u32::from(F_GROUND));
         assert_eq!(adapted.counts.adsb_ground_excluded, 1);
         assert_eq!(adapted.counts.adsb_unknown_ground_refused, 0);
+
+        let serialized = serialize_recorded_events(&adapted.events).expect("ground row serializes");
+        let row = serialized
+            .lines()
+            .nth(1)
+            .expect("serialized ground event row");
+        let reparsed = crate::input::parse_event_line(row).expect("ground row roundtrips");
+        assert_eq!(reparsed, adapted.events[0]);
+
+        let sealed = oa_sealed::Sealed::production()
+            .windows()
+            .first()
+            .expect("production sealed interval");
+        let mut sealed_raw = adapted.events[0];
+        sealed_raw.source_ns = sealed.from_ns - 1;
+        sealed_raw.input_receipt_ns = sealed.from_ns;
+        sealed_raw.receipt_ns = sealed.from_ns + 1;
+        let serialized = serialize_recorded_events(&[sealed_raw]).expect("ground row serializes");
+        let row = serialized
+            .lines()
+            .nth(1)
+            .expect("serialized sealed ground event row");
+        assert_eq!(
+            crate::input::parse_event_line(row),
+            Err(crate::input::InputError::SealedTimestamp)
+        );
     }
 
     #[test]
