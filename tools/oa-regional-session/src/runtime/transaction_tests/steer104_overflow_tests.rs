@@ -107,14 +107,12 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
     let mut short_profile = profile.surveillance;
     short_profile.frame_width = 201;
     let model = synthetic_model().expect("public synthetic model");
-    assert!(
-        surveillance::surveillance_new_with_profile(
-            model.clone(),
-            test_config(180.0),
-            short_profile,
-        )
-        .is_err()
-    );
+    assert!(surveillance::surveillance_new_with_profile(
+        model.clone(),
+        test_config(180.0),
+        short_profile,
+    )
+    .is_err());
 
     let mut session = surveillance::surveillance_new_with_profile(
         model,
@@ -167,15 +165,13 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
         "A".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2),
         "B".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2)
     );
-    assert!(
-        surveillance::surveillance_present_controls_with_mode(
-            &mut session,
-            &oa_display::interaction::interaction_new(),
-            maximum_operator_status_label(),
-            &console,
-        )
-        .is_err()
-    );
+    assert!(surveillance::surveillance_present_controls_with_mode(
+        &mut session,
+        &oa_display::interaction::interaction_new(),
+        maximum_operator_status_label(),
+        &console,
+    )
+    .is_err());
     assert_eq!(
         surveillance::surveillance_pixels(&session).unwrap(),
         before_pixels
@@ -212,16 +208,14 @@ fn regional_runtime_requires_and_renders_the_full_operator_width() {
     let model = synthetic_model().expect("public synthetic model");
     let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
     let snapshot_sha = oa_sha256::sha256(&snapshot);
-    assert!(
-        regional_new_with_profile(
-            model.clone(),
-            snapshot_sha,
-            *b"ZAU1",
-            test_config(180.0),
-            short_profile,
-        )
-        .is_err()
-    );
+    assert!(regional_new_with_profile(
+        model.clone(),
+        snapshot_sha,
+        *b"ZAU1",
+        test_config(180.0),
+        short_profile,
+    )
+    .is_err());
 
     let mut runtime =
         regional_new_with_profile(model, snapshot_sha, *b"ZAU1", test_config(180.0), profile)
@@ -409,13 +403,11 @@ fn valid_open_table_limit_discloses_one_refused_warning_and_keeps_notice_next_fr
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
         .expect("actual runtime display-list text rows");
     assert_eq!(overflow_count(&rows, "MSAW +1 NOT SHOWN (1 WARNING)"), 1);
-    assert!(
-        overflow
-            .surveillance
-            .warnings
-            .iter()
-            .any(|warning| warning == "MSAW PARTIAL")
-    );
+    assert!(overflow
+        .surveillance
+        .warnings
+        .iter()
+        .any(|warning| warning == "MSAW PARTIAL"));
     assert!(overflow.surveillance.raster_rendered);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
@@ -896,15 +888,12 @@ fn callsign_fallback_keeps_name_visible_above_a_clear_lower_warning_band() {
         .find(|row| row.text == "N123AB")
         .expect("validated callsign-only fallback remains visible");
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 6);
-    assert!(
-        rows.iter()
-            .all(|row| !lower_block_texts.contains(&row.text))
-    );
-    assert!(
-        !rows
-            .iter()
-            .any(|row| row.text == "DATA BLOCK +1 NOT PLACED")
-    );
+    assert!(rows
+        .iter()
+        .all(|row| !lower_block_texts.contains(&row.text)));
+    assert!(!rows
+        .iter()
+        .any(|row| row.text == "DATA BLOCK +1 NOT PLACED"));
     let warning_rows: Vec<_> = rows.iter().filter(|row| row.text == "W").collect();
     assert!(warning_rows.iter().all(|row| {
         row.bounds.x1 <= visible_callsign.bounds.x0
