@@ -109,14 +109,22 @@ fn standalone_notice_width_edge_renders_exact_omission_and_refuses_short_control
     let model = synthetic_model().expect("public synthetic model");
     assert!(surveillance::surveillance_new_with_profile(
         model.clone(),
-        test_config(180.0),
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
         short_profile,
     )
     .is_err());
 
     let mut session = surveillance::surveillance_new_with_profile(
         model,
-        test_config(180.0),
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
         profile.surveillance,
     )
     .expect("first fitting notice width is admitted");
@@ -212,14 +220,27 @@ fn regional_runtime_requires_and_renders_the_full_operator_width() {
         model.clone(),
         snapshot_sha,
         *b"ZAU1",
-        test_config(180.0),
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
         short_profile,
     )
     .is_err());
 
-    let mut runtime =
-        regional_new_with_profile(model, snapshot_sha, *b"ZAU1", test_config(180.0), profile)
-            .expect("first fitting operator width is admitted");
+    let mut runtime = regional_new_with_profile(
+        model,
+        snapshot_sha,
+        *b"ZAU1",
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
+        profile,
+    )
+    .expect("first fitting operator width is admitted");
     let frame = regional_step(
         &mut runtime,
         &low_altitude_population_batch_with_address_range(surveillance::SECOND_NS, 0x00ab_c100, 1),
