@@ -6265,8 +6265,9 @@ configuration with no default; the crate's tests use synthetic values.
   speed over the bound, a non-finite value or an altitude or rate out of range are refused, all counted. The
   summary also reports overlapping bad-row reason counts for latitude, longitude, velocity components,
   speed, altitude and vertical rate; these subsets are not additional rejected rows and must not be summed.
-- **OA-CA-016** A pair with both aircraft on the ground is left out and counted; a pair with one on the
-  ground is tested and its alert carries `ONE_GROUND`.
+- **OA-CA-016** A pair with either aircraft explicitly on the ground is left out and counted, and
+  any already-open alert for that pair closes at the current cycle. Unknown ground state remains
+  eligible; an ordinary position observation never establishes airborne state.
 - **OA-CA-017** A pair with both altitudes known and a vertical rate unknown on either track is tested
   horizontally only (the rate is not assumed level), counted, and its alert carries `RATE_UNKNOWN`.
 - **OA-CA-018** Proved (Kani, bounded): for every relative position, velocity, limit and look-ahead within the

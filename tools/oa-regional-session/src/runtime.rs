@@ -3059,7 +3059,7 @@ mod transaction_tests {
         assert_eq!(overlay.pairs_unlocated, 0);
     }
 
-    // REQ: OA-CA-037, OA-ADAPT-007, OA-RWY-025
+    // REQ: OA-CA-037, OA-ADAPT-007, OA-RWY-025, OA-SAF-024
     #[test]
     fn issued_terminal_package_suppresses_only_with_current_qnh_at_runtime_presenter() {
         let (current, current_root) = run_terminal_scenario(415_000_000, surveillance::SECOND_NS);

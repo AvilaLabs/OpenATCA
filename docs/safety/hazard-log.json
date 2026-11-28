@@ -9678,7 +9678,7 @@
         {
           "requirement_id": "OA-CA-016",
           "file": "crates/oa-ca/tests/ca.rs",
-          "test_name": "two_aircraft_on_the_ground_are_counted_apart_and_one_on_the_ground_is_flagged"
+          "test_name": "any_explicit_ground_report_excludes_the_pair_and_closes_prior_alerts"
         },
         {
           "requirement_id": "OA-CA-017",
