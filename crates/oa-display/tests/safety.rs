@@ -900,12 +900,14 @@ fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
     let antipode = (-ORD.0, ORD.1 + 1_800_000_000);
     assert!(project(&projection, antipode.0, antipode.1).is_none());
 
-    let mut context = scene(&states, &inhibits, &feeds);
-    let (clear_list, clear_stats) = draw(&context);
-    assert_eq!(clear_stats.inhibitions_unplaced, 0);
-    assert!(texts(&clear_list)
-        .iter()
-        .all(|line| !line.starts_with("INHIBITION AREAS NOT DRAWN:")));
+    {
+        let clear_context = scene(&states, &inhibits, &feeds);
+        let (clear_list, clear_stats) = draw(&clear_context);
+        assert_eq!(clear_stats.inhibitions_unplaced, 0);
+        assert!(texts(&clear_list)
+            .iter()
+            .all(|line| !line.starts_with("INHIBITION AREAS NOT DRAWN:")));
+    }
 
     let vertices = [
         antipode,
@@ -928,7 +930,7 @@ fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
         author: "SUP TEST",
     };
     inhibit_create(&mut inhibits, &config, &request, NOW).unwrap();
-    context.inhibits = &inhibits;
+    let context = scene(&states, &inhibits, &feeds);
 
     let mut list = list_new(safety_caps()).unwrap();
     let stats = build_safety(&mut list, &projection, &context).unwrap();
