@@ -220,7 +220,7 @@ impl TerminalProfile {
         let length_m = oa_ieee::sqrt(end.east_m * end.east_m + end.north_m * end.north_m);
         let far_along = length_m + f64::from(rule.extend_b_m);
         let far_back = f64::from(rule.extend_a_m);
-        let far = far_along.max(far_back);
+        let far = oa_math::max_f64(far_along, far_back);
         let farthest_corner =
             oa_ieee::sqrt(far * far + f64::from(rule.half_width_m) * f64::from(rule.half_width_m));
         if !(length_m.is_finite()
