@@ -592,7 +592,9 @@ mod tests {
             ..profile
         };
         let requirements = regional_strip_requirements(mixed).unwrap();
-        assert_eq!(requirements.minimum_width_px(), 780);
+        // These small budgets keep all heading counts to one digit. Even the exact u64 MSAW
+        // overflow row is narrower than the independently measured 778px safety envelope.
+        assert_eq!(requirements.minimum_width_px(), safety_right_edge_px);
         let msaw = requirements
             .msaw_budget()
             .expect("MSAW allocation is present");
