@@ -44,7 +44,15 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
         .row(oa_display::status_strip::StatusStripRow::Safety(0))
         .unwrap();
     assert_eq!(placement.size(), 8);
-    assert_eq!(row.bounds, placement.bounds_for(expected).unwrap());
+    let planned = placement.bounds_for(expected).unwrap();
+    assert_eq!(
+        (row.bounds.x0, row.bounds.x1, row.bounds.y0),
+        (planned.x0, planned.x1, planned.y0)
+    );
+    assert!(
+        row.bounds.y1 <= planned.y1,
+        "actual ink remains within the reserved row"
+    );
     assert!(row.bounds.x0 >= 0 && row.bounds.y0 >= 0);
     assert!(row.bounds.x1 <= spec.width as i32 && row.bounds.y1 <= spec.height as i32);
     let mut reference = oa_display::list::list_new(oa_display::list::ListCaps {

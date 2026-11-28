@@ -704,10 +704,8 @@ fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
 }
 
-// Mutation killed: leave traffic blocks under late warning text or silently omit exhausted labels.
-// REQ: OA-REG-019, OA-DSP-078
-#[test]
-fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
+// Both cases use the same actual compact compositor, with independently pinned notice literals.
+fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: &str) {
     let mut runtime = overflow_runtime_with_dimensions(
         overflow_profile(8),
         final_monitor_config(100.0),
@@ -722,18 +720,20 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .alerts
         .first()
         .expect("the correlated target has a real final-monitor alert");
-    // Add a second actual tracker address at the same view point using normalized reports.
-    // The later warning layout must account for both independently omitted traffic blocks.
-    for scan in 5_i64..=8 {
-        regional_step(
-            &mut runtime,
-            &low_altitude_population_batch_with_address_range(
-                scan * surveillance::SECOND_NS,
-                0x00ab_c200,
-                1,
-            ),
-        )
-        .expect("second normalized tracker target is admitted");
+    if include_second_target {
+        // Add a second actual tracker address at the same view point using normalized reports.
+        // The later warning layout must account for both independently omitted traffic blocks.
+        for scan in 5_i64..=8 {
+            regional_step(
+                &mut runtime,
+                &low_altitude_population_batch_with_address_range(
+                    scan * surveillance::SECOND_NS,
+                    0x00ab_c200,
+                    1,
+                ),
+            )
+            .expect("second normalized tracker target is admitted");
+        }
     }
     // The actual target is on the NTZ centreline and is itself a warning.
     assert_eq!(target.severity, final_monitor_core::FinalSeverity::Warning);
@@ -803,7 +803,7 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .expect("compact runtime exposes actual rendered text rows");
     let notice = rows
         .iter()
-        .find(|row| row.text == "DATA BLOCK +2 NOT PLACED")
+        .find(|row| row.text == expected_notice)
         .expect("exhausted candidate layout reports omitted full blocks");
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 7);
     assert!(!rows.iter().any(|row| row.text == "N123AB"));
@@ -816,13 +816,27 @@ fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
         .expect("current runtime warnings include rendered omissions");
     assert!(
         warnings.iter().any(|warning| warning == &notice.text),
-        "the exact two-block omission count reaches the existing warning channel"
+        "the exact omission count reaches the existing warning channel"
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
         &notice.text,
         oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
     );
+}
+
+// Mutation killed: silently omit an exhausted block, or always format a count of two.
+// REQ: OA-REG-019, OA-DSP-078
+#[test]
+fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
+    assert_exhausted_compact_scene(false, "DATA BLOCK +1 NOT PLACED");
+}
+
+// Mutation killed: always format one omission instead of the actual two normalized tracks.
+// REQ: OA-REG-019, OA-DSP-078
+#[test]
+fn exhausted_compact_scene_reports_two_real_unplaced_blocks() {
+    assert_exhausted_compact_scene(true, "DATA BLOCK +2 NOT PLACED");
 }
 
 // Mutation killed: skip the validated callsign-only fallback after the full block is obstructed.

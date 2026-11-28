@@ -4976,10 +4976,18 @@ mod transaction_tests {
     #[test]
     fn final_monitor_admission_refuses_unrenderable_profile_width() {
         let mut at_boundary = DEFAULT_REGIONAL_RUN_PROFILE;
-        at_boundary.surveillance.frame_width = 710;
+        // The final-family heading still needs 710px; the shared safety rows dominate
+        // this complete profile at their independently measured 778px right edge.
+        let family = oa_display::alert_markers::alert_render_budget(
+            oa_display::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
+            1,
+        )
+        .unwrap();
+        assert_eq!(family.minimum_width_px, 710);
+        at_boundary.surveillance.frame_width = 778;
         let mut accepted =
             configured_runtime_with_profile(at_boundary, final_monitor_config(100.0))
-                .expect("independent 710 px empty-loss padded-bound edge is admitted");
+                .expect("independent 778 px complete-profile edge is admitted");
         let loss = regional_step(
             &mut accepted,
             &final_monitor_batch(1_000_000_000, 1_000_000_000, 410_000_000, 0, false),
@@ -4992,11 +5000,14 @@ mod transaction_tests {
         assert!(loss.surveillance.raster_rendered);
 
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_width = 709;
+        profile.surveillance.frame_width = 777;
         let error = configured_runtime_with_profile(profile, final_monitor_config(100.0))
             .err()
             .expect("narrow rendered profile must refuse before the first receipt");
-        assert!(error.contains("rendered alert/operator rows require width 710 px"));
+        assert_eq!(
+            error,
+            "rendered regional strip requires width 778 px; profile width is 777"
+        );
     }
 
     // Mutation killed: admit a rendered canvas too short for the actual selection block.
