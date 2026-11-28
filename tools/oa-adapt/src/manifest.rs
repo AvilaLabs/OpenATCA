@@ -321,6 +321,94 @@ fn validate_issue_fields(issuer: &str, approver: &str, reason: &str) -> Result<(
     Ok(())
 }
 
+fn validate_manifest_component_count(version: u16, component_count: u8) -> Result<(), VerifyError> {
+    let count_valid = match version {
+        CA_PRESET_MANIFEST_VERSION => component_count == 2,
+        PVER_CATALOG_MANIFEST_VERSION => component_count == 2 || component_count == 3,
+        TERMINAL_PROFILE_MANIFEST_VERSION => component_count == 3 || component_count == 4,
+        _ => component_count == 1,
+    };
+    if !count_valid {
+        return Err(VerifyError::WrongComponentCount(component_count));
+    }
+    Ok(())
+}
+
+// A7.2: cold parsed companion metadata, size guard waived.
+struct ManifestCompanions {
+    ca_preset: Option<CaPresetMeta>,
+    pver_catalog: Option<PverCatalogMeta>,
+    terminal_profile: Option<TerminalProfileMeta>,
+}
+
+fn parse_manifest_companions(
+    bytes: &[u8],
+    offset: &mut usize,
+    version: u16,
+    component_count: u8,
+) -> Result<ManifestCompanions, VerifyError> {
+    let ca_preset = if version == CA_PRESET_MANIFEST_VERSION
+        || ((version == PVER_CATALOG_MANIFEST_VERSION
+            || version == TERMINAL_PROFILE_MANIFEST_VERSION)
+            && component_count
+                == if version == TERMINAL_PROFILE_MANIFEST_VERSION {
+                    4
+                } else {
+                    3
+                }) {
+        let len = u64_at(bytes, offset)?;
+        let digest = field(bytes, offset, 32)?
+            .try_into()
+            .map_err(|_| VerifyError::Truncated)?;
+        if len == 0 || len > oa_ca::CA_PRESET_MAX_BYTES as u64 {
+            return Err(VerifyError::Oversize("CA preset"));
+        }
+        Some(CaPresetMeta {
+            len,
+            sha256: digest,
+        })
+    } else {
+        None
+    };
+    let pver_catalog = if version == PVER_CATALOG_MANIFEST_VERSION
+        || version == TERMINAL_PROFILE_MANIFEST_VERSION
+    {
+        let len = u64_at(bytes, offset)?;
+        let digest = field(bytes, offset, 32)?
+            .try_into()
+            .map_err(|_| VerifyError::Truncated)?;
+        if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
+            return Err(VerifyError::Oversize("PVER catalog"));
+        }
+        Some(PverCatalogMeta {
+            len,
+            sha256: digest,
+        })
+    } else {
+        None
+    };
+    let terminal_profile = if version == TERMINAL_PROFILE_MANIFEST_VERSION {
+        let len = u64_at(bytes, offset)?;
+        let digest = field(bytes, offset, 32)?
+            .try_into()
+            .map_err(|_| VerifyError::Truncated)?;
+        if len == 0 || len > MAX_TERMINAL_PROFILE_BYTES as u64 {
+            return Err(VerifyError::Oversize("terminal profile"));
+        }
+        Some(TerminalProfileMeta {
+            len,
+            sha256: digest,
+        })
+    } else {
+        None
+    };
+    Ok(ManifestCompanions {
+        ca_preset,
+        pver_catalog,
+        terminal_profile,
+    })
+}
+
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(VerifyError::Oversize("manifest"));
@@ -348,15 +436,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     let facility_len = usize::from(*lengths.get(1).ok_or(VerifyError::Truncated)?);
     let change_len = usize::from(*lengths.get(2).ok_or(VerifyError::Truncated)?);
     let component_count = *lengths.get(3).ok_or(VerifyError::Truncated)?;
-    let count_valid = match version {
-        CA_PRESET_MANIFEST_VERSION => component_count == 2,
-        PVER_CATALOG_MANIFEST_VERSION => component_count == 2 || component_count == 3,
-        TERMINAL_PROFILE_MANIFEST_VERSION => component_count == 3 || component_count == 4,
-        _ => component_count == 1,
-    };
-    if !count_valid {
-        return Err(VerifyError::WrongComponentCount(component_count));
-    }
+    validate_manifest_component_count(version, component_count)?;
     let snapshot_len = u64_at(bytes, &mut offset)?;
     let digest: Digest = field(bytes, &mut offset, 32)?
         .try_into()
@@ -393,61 +473,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     } else {
         None
     };
-    let ca_preset = if version == CA_PRESET_MANIFEST_VERSION
-        || ((version == PVER_CATALOG_MANIFEST_VERSION
-            || version == TERMINAL_PROFILE_MANIFEST_VERSION)
-            && component_count
-                == if version == TERMINAL_PROFILE_MANIFEST_VERSION {
-                    4
-                } else {
-                    3
-                }) {
-        let len = u64_at(bytes, &mut offset)?;
-        let digest = field(bytes, &mut offset, 32)?
-            .try_into()
-            .map_err(|_| VerifyError::Truncated)?;
-        if len == 0 || len > oa_ca::CA_PRESET_MAX_BYTES as u64 {
-            return Err(VerifyError::Oversize("CA preset"));
-        }
-        Some(CaPresetMeta {
-            len,
-            sha256: digest,
-        })
-    } else {
-        None
-    };
-    let pver_catalog = if version == PVER_CATALOG_MANIFEST_VERSION
-        || version == TERMINAL_PROFILE_MANIFEST_VERSION
-    {
-        let len = u64_at(bytes, &mut offset)?;
-        let digest = field(bytes, &mut offset, 32)?
-            .try_into()
-            .map_err(|_| VerifyError::Truncated)?;
-        if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
-            return Err(VerifyError::Oversize("PVER catalog"));
-        }
-        Some(PverCatalogMeta {
-            len,
-            sha256: digest,
-        })
-    } else {
-        None
-    };
-    let terminal_profile = if version == TERMINAL_PROFILE_MANIFEST_VERSION {
-        let len = u64_at(bytes, &mut offset)?;
-        let digest = field(bytes, &mut offset, 32)?
-            .try_into()
-            .map_err(|_| VerifyError::Truncated)?;
-        if len == 0 || len > MAX_TERMINAL_PROFILE_BYTES as u64 {
-            return Err(VerifyError::Oversize("terminal profile"));
-        }
-        Some(TerminalProfileMeta {
-            len,
-            sha256: digest,
-        })
-    } else {
-        None
-    };
+    let companions = parse_manifest_companions(bytes, &mut offset, version, component_count)?;
     if release_len > MAX_RELEASE_BYTES
         || facility_len > MAX_FACILITY_BYTES
         || change_len > MAX_CHANGE_REF_BYTES
@@ -520,9 +546,9 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         snapshot_len,
         snapshot_sha256: digest,
         issue,
-        ca_preset,
-        pver_catalog,
-        terminal_profile,
+        ca_preset: companions.ca_preset,
+        pver_catalog: companions.pver_catalog,
+        terminal_profile: companions.terminal_profile,
     };
     if encode_manifest(&manifest)?.as_slice() != bytes {
         return Err(VerifyError::NonCanonical);
@@ -538,51 +564,7 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         MAX_CHANGE_REF_BYTES,
         "change reference",
     )?;
-    if manifest.schema_version != LEGACY_MANIFEST_VERSION
-        && manifest.schema_version != ISSUED_MANIFEST_VERSION
-        && manifest.schema_version != CA_PRESET_MANIFEST_VERSION
-        && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
-        && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
-    {
-        return Err(VerifyError::UnsupportedManifestVersion(
-            manifest.schema_version,
-        ));
-    }
-    if (manifest.schema_version == LEGACY_MANIFEST_VERSION) != manifest.issue.is_none()
-        || (manifest.schema_version == CA_PRESET_MANIFEST_VERSION
-            && (manifest.ca_preset.is_none() || manifest.issue.is_none()))
-        || (manifest.schema_version != CA_PRESET_MANIFEST_VERSION
-            && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
-            && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
-            && manifest.ca_preset.is_some())
-        || ((manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION
-            || manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION)
-            != manifest.pver_catalog.is_some())
-        || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION && manifest.issue.is_none())
-        || (manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION
-            && (manifest.issue.is_none()
-                || manifest.pver_catalog.is_none()
-                || manifest.terminal_profile.is_none()))
-        || (manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
-            && manifest.terminal_profile.is_some())
-    {
-        return Err(VerifyError::InvalidField("manifest issue schema"));
-    }
-    if let Some(issue) = &manifest.issue {
-        if issue.adaptation_version == 0 {
-            return Err(VerifyError::InvalidField("adaptation version"));
-        }
-        if (issue.adaptation_version == 1) != (issue.change_class == ChangeClass::Initial) {
-            return Err(VerifyError::InvalidField(
-                "initial change class/version mismatch",
-            ));
-        }
-        validate_issue_fields(
-            &issue.issuer_principal_id,
-            &issue.approver_principal_id,
-            &issue.reason,
-        )?;
-    }
+    validate_manifest_encoding_schema(manifest)?;
     if manifest.reader_min > manifest.reader_max
         || manifest.release.len() > MAX_RELEASE_BYTES
         || manifest.facility.len() > MAX_FACILITY_BYTES
@@ -668,6 +650,71 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
                 .to_le_bytes(),
         );
     }
+    append_manifest_companions(&mut bytes, manifest)?;
+    bytes.extend_from_slice(manifest.release.as_bytes());
+    bytes.extend_from_slice(manifest.facility.as_bytes());
+    bytes.extend_from_slice(manifest.change_ref.as_bytes());
+    if let Some(issue) = &manifest.issue {
+        bytes.extend_from_slice(issue.issuer_principal_id.as_bytes());
+        bytes.extend_from_slice(issue.approver_principal_id.as_bytes());
+        bytes.extend_from_slice(issue.reason.as_bytes());
+    }
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(VerifyError::Oversize("manifest"));
+    }
+    Ok(bytes)
+}
+
+fn validate_manifest_encoding_schema(manifest: &Manifest) -> Result<(), VerifyError> {
+    if manifest.schema_version != LEGACY_MANIFEST_VERSION
+        && manifest.schema_version != ISSUED_MANIFEST_VERSION
+        && manifest.schema_version != CA_PRESET_MANIFEST_VERSION
+        && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+        && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
+    {
+        return Err(VerifyError::UnsupportedManifestVersion(
+            manifest.schema_version,
+        ));
+    }
+    if (manifest.schema_version == LEGACY_MANIFEST_VERSION) != manifest.issue.is_none()
+        || (manifest.schema_version == CA_PRESET_MANIFEST_VERSION
+            && (manifest.ca_preset.is_none() || manifest.issue.is_none()))
+        || (manifest.schema_version != CA_PRESET_MANIFEST_VERSION
+            && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+            && manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
+            && manifest.ca_preset.is_some())
+        || ((manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION
+            || manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION)
+            != manifest.pver_catalog.is_some())
+        || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION && manifest.issue.is_none())
+        || (manifest.schema_version == TERMINAL_PROFILE_MANIFEST_VERSION
+            && (manifest.issue.is_none()
+                || manifest.pver_catalog.is_none()
+                || manifest.terminal_profile.is_none()))
+        || (manifest.schema_version != TERMINAL_PROFILE_MANIFEST_VERSION
+            && manifest.terminal_profile.is_some())
+    {
+        return Err(VerifyError::InvalidField("manifest issue schema"));
+    }
+    if let Some(issue) = &manifest.issue {
+        if issue.adaptation_version == 0 {
+            return Err(VerifyError::InvalidField("adaptation version"));
+        }
+        if (issue.adaptation_version == 1) != (issue.change_class == ChangeClass::Initial) {
+            return Err(VerifyError::InvalidField(
+                "initial change class/version mismatch",
+            ));
+        }
+        validate_issue_fields(
+            &issue.issuer_principal_id,
+            &issue.approver_principal_id,
+            &issue.reason,
+        )?;
+    }
+    Ok(())
+}
+
+fn append_manifest_companions(bytes: &mut Vec<u8>, manifest: &Manifest) -> Result<(), VerifyError> {
     if let Some(preset) = manifest.ca_preset {
         if preset.len == 0 || preset.len > oa_ca::CA_PRESET_MAX_BYTES as u64 {
             return Err(VerifyError::Oversize("CA preset"));
@@ -689,18 +736,7 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         bytes.extend_from_slice(&terminal.len.to_le_bytes());
         bytes.extend_from_slice(&terminal.sha256);
     }
-    bytes.extend_from_slice(manifest.release.as_bytes());
-    bytes.extend_from_slice(manifest.facility.as_bytes());
-    bytes.extend_from_slice(manifest.change_ref.as_bytes());
-    if let Some(issue) = &manifest.issue {
-        bytes.extend_from_slice(issue.issuer_principal_id.as_bytes());
-        bytes.extend_from_slice(issue.approver_principal_id.as_bytes());
-        bytes.extend_from_slice(issue.reason.as_bytes());
-    }
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(VerifyError::Oversize("manifest"));
-    }
-    Ok(bytes)
+    Ok(())
 }
 
 /// Parses an independently provisioned, lowercase SHA-256 pin. No manifest value can supply it.
