@@ -97,6 +97,7 @@ dependencies = [
  "oa-geo",
  "oa-ieee",
  "oa-math",
+ "oa-runway",
  "oa-safety",
 ]
 
@@ -218,6 +219,9 @@ dependencies = [
 [[package]]
 name = "oa-safety"
 version = "0.0.1"
+dependencies = [
+ "oa-runway",
+]
 
 [[package]]
 name = "oa-scope-replay"
