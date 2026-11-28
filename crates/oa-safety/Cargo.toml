@@ -10,7 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-# F1 / Steer97: the safety inhibition owner stores and queries only runway-derived footprints;
+# F1a / Steer97: the safety inhibition owner stores and queries only runway-derived footprints;
 # runway has no dependency back on this crate.
 oa-runway = { path = "../oa-runway" }
 
