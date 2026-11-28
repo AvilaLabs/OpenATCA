@@ -3116,18 +3116,9 @@ mod transaction_tests {
     }
 
     fn runtime_with_flight_capacity(max_flights: usize) -> RegionalRuntime {
-        let model = synthetic_model().unwrap();
-        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
         profile.max_flights = max_flights;
-        regional_new_with_profile(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU1",
-            test_config(180.0),
-            profile,
-        )
-        .unwrap()
+        runtime_with_profile_and_centre(profile, *b"ZAU1")
     }
 
     fn step_event_line(
@@ -4580,16 +4571,8 @@ mod transaction_tests {
     // REQ: OA-REG-019
     #[test]
     fn explicit_rendered_recording_profile_processes_more_than_default_track_capacity() {
-        let model = synthetic_model().unwrap();
-        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
-        let mut engine = regional_new_with_profile(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU1",
-            test_config(180.0),
-            RegionalRunProfile::recorded_peak_rendered(),
-        )
-        .unwrap();
+        let mut engine =
+            runtime_with_profile_and_centre(RegionalRunProfile::recorded_peak_rendered(), *b"ZAU1");
         for second in 1..=3_i64 {
             let time_ns = second * 1_000_000_000;
             let longitude_e7 = -870_000_000 + i32::try_from(second - 1).unwrap() * 12_000;
@@ -4829,8 +4812,6 @@ mod transaction_tests {
     // truncate the excess while rendering final-monitor markers.
     #[test]
     fn final_monitor_refuses_assignments_beyond_renderable_marker_capacity() {
-        let model = synthetic_model().unwrap();
-        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
         let mut monitor = final_monitor_config(100.0);
         monitor.assignments = (1..=MAX_FINAL_APPROACH_ASSIGNMENTS + 1)
             .map(|key| FinalApproachAssignment {
@@ -4839,18 +4820,7 @@ mod transaction_tests {
                 end_name: *b"27R",
             })
             .collect();
-        let result = regional_new_with_runtime_final_monitor(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
-            DEFAULT_REGIONAL_RUN_PROFILE,
-            monitor,
-        );
+        let result = configured_runtime_with_profile(DEFAULT_REGIONAL_RUN_PROFILE, monitor);
         assert!(result.is_err(), "unrenderable assignments must be refused");
     }
 
