@@ -77,6 +77,31 @@ pub struct RegionalStripProfile {
     pub final_monitor_marker_budget: Option<usize>,
 }
 
+/// Renderer-owned widths and family allocations for one regional strip profile.
+/// Budgets are computed here with the width envelope, so consumers reuse the same result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalStripRequirements {
+    minimum_width_px: u32,
+    msaw_budget: Option<crate::core::alert_markers::AlertRenderBudget>,
+    final_monitor_budget: Option<crate::core::alert_markers::AlertRenderBudget>,
+}
+
+impl RegionalStripRequirements {
+    pub const fn minimum_width_px(self) -> u32 {
+        self.minimum_width_px
+    }
+
+    pub const fn msaw_budget(self) -> Option<crate::core::alert_markers::AlertRenderBudget> {
+        self.msaw_budget
+    }
+
+    pub const fn final_monitor_budget(
+        self,
+    ) -> Option<crate::core::alert_markers::AlertRenderBudget> {
+        self.final_monitor_budget
+    }
+}
+
 /// Pixel placement and draw style for one status row. Coordinates use whole canvas pixels.
 // D5: prepared renderer geometry; methods query the privately constructed row reservation.
 // A7.2: cold struct, size guard waived (one of ten fixed renderer configuration rows).
@@ -353,12 +378,14 @@ pub fn data_block_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
     Ok(text)
 }
 
-/// Maximum padded right edge of every status row the regional profile can emit.
+/// Calculate the padded width and alert-list budgets for one regional profile together.
 ///
 /// Safety strings are produced and measured by the safety renderer. Operator labels use their
 /// three runtime enum values and the actual 128-byte splitter. Optional alert families use their
-/// own heading/partial/overflow budget formatter.
-pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32, DisplayError> {
+/// heading/partial/overflow formatter once; consumers reuse those exact allocation results.
+pub fn regional_strip_requirements(
+    profile: RegionalStripProfile,
+) -> Result<RegionalStripRequirements, DisplayError> {
     let plan = regional_status_plan()?;
     let notice = plan
         .row(StatusStripRow::DataBlockOmitted)
@@ -391,21 +418,39 @@ pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32
         maximum = maximum.max(width);
     }
 
-    if let Some(marker_budget) = profile.msaw_marker_budget {
+    let msaw_budget = if let Some(marker_budget) = profile.msaw_marker_budget {
         let budget = crate::core::alert_markers::alert_render_budget(
             crate::core::alert_markers::AlertRenderKind::Msaw,
             marker_budget,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
-    }
-    if let Some(marker_budget) = profile.final_monitor_marker_budget {
+        Some(budget)
+    } else {
+        None
+    };
+    let final_monitor_budget = if let Some(marker_budget) = profile.final_monitor_marker_budget {
         let budget = crate::core::alert_markers::alert_render_budget(
             crate::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
             marker_budget,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
-    }
-    Ok(maximum)
+        Some(budget)
+    } else {
+        None
+    };
+    Ok(RegionalStripRequirements {
+        minimum_width_px: maximum,
+        msaw_budget,
+        final_monitor_budget,
+    })
+}
+
+/// Maximum padded right edge of every status row the regional profile can emit.
+///
+/// This compatibility wrapper preserves the width-only API; composition users should retain
+/// [`regional_strip_requirements`] when they also need the alert allocations.
+pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32, DisplayError> {
+    Ok(regional_strip_requirements(profile)?.minimum_width_px())
 }
 
 /// Validate and split operator text according to the reserved mode/console row widths.

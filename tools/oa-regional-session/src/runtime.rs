@@ -151,7 +151,6 @@ pub struct RegionalFinalMonitorFrame {
 struct ConfiguredFinalMonitor {
     pair: final_monitor_core::FinalPair,
     assignments: Vec<FinalApproachAssignment>,
-    render_budget: Option<oa_display::core::alert_markers::AlertRenderBudget>,
     state: final_monitor_core::FinalMonitorState,
     latest_alerts: Vec<RegionalFinalMonitorAlert>,
     loss_reason: Option<FinalMonitorDegradation>,
@@ -1070,34 +1069,14 @@ pub fn regional_new_with_runtime_final_monitor(
 
 #[derive(Clone, Copy)]
 struct AlertFamilyDemand {
-    kind: oa_display::core::alert_markers::AlertRenderKind,
     marker_budget: usize,
-    validated_budget: Option<oa_display::core::alert_markers::AlertRenderBudget>,
-}
-
-fn alert_family_budget(
-    demand: AlertFamilyDemand,
-) -> Result<oa_display::core::alert_markers::AlertRenderBudget, String> {
-    match demand.validated_budget {
-        Some(budget) => Ok(budget),
-        None => {
-            oa_display::core::alert_markers::alert_render_budget(demand.kind, demand.marker_budget)
-                .map_err(|error| format!("alert renderer budget: {error:?}"))
-        }
-    }
 }
 
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
     final_demand: Option<AlertFamilyDemand>,
     msaw_demand: Option<AlertFamilyDemand>,
-) -> Result<
-    (
-        Option<oa_display::core::alert_markers::AlertRenderBudget>,
-        Option<oa_display::core::alert_markers::AlertRenderBudget>,
-    ),
-    String,
-> {
+) -> Result<(), String> {
     let final_rows = final_demand.map_or(0, |demand| demand.marker_budget);
     let msaw_rows = msaw_demand.map_or(0, |demand| demand.marker_budget);
     let total_rows = final_rows
@@ -1110,14 +1089,11 @@ fn validate_alert_composition(
         ));
     }
     if !profile.render_scope {
-        return Ok((None, None));
+        return Ok(());
     }
-    let final_budget = final_demand.map(alert_family_budget).transpose()?;
-    let msaw_budget = msaw_demand.map(alert_family_budget).transpose()?;
-    let budgets = [final_budget, msaw_budget];
     let plan = oa_display::status_strip::regional_status_plan()
         .map_err(|error| format!("regional status plan: {error:?}"))?;
-    let required_width = oa_display::core::status_strip::regional_strip_minimum_width(
+    let requirements = oa_display::core::status_strip::regional_strip_requirements(
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.max_tracks,
             msaw_marker_budget: msaw_demand.map(|demand| demand.marker_budget),
@@ -1125,6 +1101,11 @@ fn validate_alert_composition(
         },
     )
     .map_err(|error| format!("regional strip width: {error:?}"))?;
+    let budgets = [
+        requirements.final_monitor_budget(),
+        requirements.msaw_budget(),
+    ];
+    let required_width = requirements.minimum_width_px();
     if profile.frame_width < required_width {
         return Err(format!(
             "rendered regional strip requires width {required_width} px; profile width is {}",
@@ -1189,7 +1170,7 @@ fn validate_alert_composition(
     if bytes_needed > bytes_reserved {
         return Err("composed alert/status text bytes exceed shared reservation".into());
     }
-    Ok((final_budget, msaw_budget))
+    Ok(())
 }
 
 fn maximum_operator_status_label() -> &'static str {
@@ -1231,12 +1212,10 @@ fn configure_final_monitor(
             run_profile.max_flights
         ));
     }
-    let (final_render_budget, _) = validate_alert_composition(
+    validate_alert_composition(
         profile,
         Some(AlertFamilyDemand {
-            kind: oa_display::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
             marker_budget: monitor.assignments.len(),
-            validated_budget: None,
         }),
         None,
     )?;
@@ -1294,7 +1273,6 @@ fn configure_final_monitor(
     Ok(ConfiguredFinalMonitor {
         pair: monitor.pair,
         assignments: monitor.assignments,
-        render_budget: final_render_budget,
         state: final_monitor_core::FinalMonitorState::new(),
         latest_alerts: Vec::with_capacity(MAX_FINAL_APPROACH_ASSIGNMENTS),
         loss_reason: None,
@@ -2826,17 +2804,10 @@ pub fn regional_attach_msaw(
         .as_ref()
         .map_or(0, |monitor| monitor.assignments.len());
     let final_demand = (final_rows > 0).then_some(AlertFamilyDemand {
-        kind: oa_display::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
         marker_budget: final_rows,
-        validated_budget: runtime
-            .final_monitor
-            .as_ref()
-            .and_then(|monitor| monitor.render_budget),
     });
     let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand {
-        kind: oa_display::core::alert_markers::AlertRenderKind::Msaw,
         marker_budget: alert_limit.min(MAX_FINAL_APPROACH_ASSIGNMENTS),
-        validated_budget: None,
     });
     validate_alert_composition(runtime.profile.surveillance, final_demand, msaw_demand)?;
     let marker_budget = if runtime.profile.surveillance.render_scope {
