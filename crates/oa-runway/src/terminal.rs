@@ -14,6 +14,7 @@ const REASON_BYTES: usize = 32;
 const AUTHOR_BYTES: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived (one-shot issued-adaptation loading).
 struct Rule {
     id: u32,
     airport: [u8; IDENT_BYTES],
@@ -48,6 +49,7 @@ const EMPTY_RULE: Rule = Rule {
 
 /// A strictly parsed, fixed-capacity terminal suppression component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived (one-shot issued-adaptation loading).
 pub struct TerminalProfile {
     rules: [Rule; TERMINAL_RULE_CAP],
     len: u8,
@@ -56,6 +58,8 @@ pub struct TerminalProfile {
 /// One runway-derived footprint. Fields are private so callers cannot label an arbitrary box as
 /// a terminal runway area.
 #[derive(Clone, Copy, Debug)]
+// A7.2: cold struct, size guard waived (immutable issued runway configuration).
+// A9: retain derived runway-plane coefficients; no aircraft filter state is stored here.
 pub struct TerminalFootprint {
     id: u32,
     plane: Plane,
@@ -74,6 +78,7 @@ pub struct TerminalFootprint {
 }
 
 #[derive(Clone, Copy, Debug)]
+// A7.2: cold struct, size guard waived (one-shot issued-adaptation loading).
 pub struct TerminalRuleView<'a> {
     pub id: u32,
     pub airport: &'a str,

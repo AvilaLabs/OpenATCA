@@ -351,6 +351,7 @@ pub struct AlertCandidate {
 /// A single current CA endpoint with altitude corrected from an admitted setting. Values are
 /// checked again at the inhibition boundary; a missing corrected altitude is never suppressible.
 #[derive(Clone, Copy, Debug)]
+// A7.2: cold struct, size guard waived (one suppression query on the stack).
 pub struct TerminalEndpoint {
     pub addr: u32,
     pub lat_e7: i32,
@@ -361,6 +362,7 @@ pub struct TerminalEndpoint {
 
 /// Exact pair and both endpoint snapshots for one terminal-suppression query.
 #[derive(Clone, Copy, Debug)]
+// A7.2: cold struct, size guard waived (one suppression query on the stack).
 pub struct TerminalPairCandidate {
     pub alert: AlertCandidate,
     pub endpoint_a: TerminalEndpoint,

@@ -41,6 +41,7 @@ pub const CA_TERMINAL_ALTITUDE_CAP: usize = 8192;
 /// Corrected terminal altitude tied to one exact address and position/source timestamp. The
 /// constructor rejects malformed values; callers cannot construct an unchecked record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
 pub struct TerminalAltitude {
     addr: u32,
     lat_e7: i32,
@@ -48,6 +49,9 @@ pub struct TerminalAltitude {
     altitude_ft: i32,
     source_ns: i64,
 }
+
+// Budget: one corrected position/time snapshot per admitted terminal endpoint (8192 maximum).
+const _: () = assert!(core::mem::size_of::<TerminalAltitude>() == 24);
 
 impl TerminalAltitude {
     pub fn new(
@@ -77,6 +81,7 @@ impl TerminalAltitude {
 
 /// Cycle-local inhibition inputs. Only this context can carry corrected endpoint altitudes to
 /// terminal controls; ordinary CA detector rows keep their original altitude unchanged.
+// A7.2: cold struct, size guard waived (one borrowed invocation context, never stored per track).
 pub struct CaCycleInhibits<'a> {
     table: &'a mut InhibitTable,
     terminal_altitudes: &'a [TerminalAltitude],
