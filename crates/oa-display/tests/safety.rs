@@ -222,7 +222,6 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
     }
 
     let expected = "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
-    assert_eq!(expected.chars().count(), 94);
     let plan = oa_display::status_strip::regional_status_plan().unwrap();
     let bounds = plan
         .row(oa_display::status_strip::StatusStripRow::Safety(0))
@@ -259,9 +258,16 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(stats.inhibitions_drawn, u32::try_from(INHIBIT_CAP).unwrap());
         let rendered = texts(&list);
         let index = rendered.iter().position(|line| line == expected).unwrap();
+        assert_eq!(rendered[index].chars().count(), 94);
         let row = plan
             .row(oa_display::status_strip::StatusStripRow::Safety(slot))
             .unwrap();
+        assert_eq!(list.texts.x[index], 8 * 16);
+        assert_eq!(
+            list.texts.y[index],
+            if slot == 0 { 160 * 16 } else { 176 * 16 }
+        );
+        assert_eq!(list.texts.size[index], 8);
         assert_eq!(list.texts.x[index], row.x_px() * 16);
         assert_eq!(list.texts.y[index], row.y_px() * 16);
         assert_eq!(list.texts.size[index], row.size());
