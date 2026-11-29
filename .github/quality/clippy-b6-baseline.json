@@ -1,6 +1,7 @@
 {
   "schema": "openatca-clippy-b6-baseline-v1",
   "measured_source_commit": "3f0c2ee1e77bc7e728233b385e82ce3f4540678c",
+  "measurement_status": "provisional arithmetic reconciliation; pending exact full Clippy qualification",
   "crates": {
     "oa-adapt": {"too_many_lines":4,"too_many_arguments":3},
     "oa-adsb": {"too_many_lines":1,"too_many_arguments":0},
