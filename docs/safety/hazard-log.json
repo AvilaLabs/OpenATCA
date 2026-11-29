@@ -11132,6 +11132,22 @@
         {
           "document": "Historical source provenance only; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde, evidence tree commit 4e95a3642771666f6bd4278108445830dbdbbffd; not current verification",
           "locator": "OA-ENC-022: pinned evidence https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L476; historical locator [historical tools/oa-encounter/tests/test_a3_rate_join.py::test_coverage_validation_rejects_nonfinite_and_reversed_timestamps (line 97)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L476)"
+        },
+        {
+          "document": "Historical-only source provenance; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence manifest pin 4e95a3642771666f6bd4278108445830dbdbbffd; no current verification credit",
+          "locator": "OA-MIG-411 historical test counts_conserve_g3_and_snapshot_denominators: https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/tools/oa-regional-session/src/migration_full_day.rs#L362"
+        },
+        {
+          "document": "Historical-only source provenance; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence manifest pin 4e95a3642771666f6bd4278108445830dbdbbffd; no current verification credit",
+          "locator": "OA-MIG-411 historical test denominator_overflow_fails_instead_of_wrapping: https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/tools/oa-regional-session/src/migration_full_day.rs#L446"
+        },
+        {
+          "document": "Historical-only source provenance; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence manifest pin 4e95a3642771666f6bd4278108445830dbdbbffd; no current verification credit",
+          "locator": "OA-MIG-411 historical test missing_candidate_counts_every_declared_snapshot_field: https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/tools/oa-regional-session/src/migration_full_day.rs#L495"
+        },
+        {
+          "document": "Historical-only source provenance; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence manifest pin 4e95a3642771666f6bd4278108445830dbdbbffd; no current verification credit",
+          "locator": "OA-MIG-411 historical test rejected_and_unemitted_fixm_messages_cannot_disappear_from_denominator: https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/tools/oa-regional-session/src/migration_full_day_runner.rs#L882"
         }
       ],
       "verification_refs": [
