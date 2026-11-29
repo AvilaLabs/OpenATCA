@@ -1943,15 +1943,6 @@ fn admit_adsb_reports(
                     }
                 }
                 AdsGroundClass::Unknown => {
-                    if row.baro_alt_ft != NONE_I32 && !usable_adsb_altitude(row.baro_alt_ft) {
-                        context.out.counts.invalid_position_rows =
-                            context.out.counts.invalid_position_rows.saturating_add(1);
-                    }
-                    context.out.counts.adsb_unknown_ground_refused = context
-                        .out
-                        .counts
-                        .adsb_unknown_ground_refused
-                        .saturating_add(1);
                     if ground_unknown_row_identity_is_usable(&row)
                         && context.ground_evidence.is_newer_ground(
                             row.icao,
@@ -1965,6 +1956,11 @@ fn admit_adsb_reports(
                     {
                         AdsbRowOutput::GroundUnknown
                     } else {
+                        context.out.counts.adsb_unknown_ground_refused = context
+                            .out
+                            .counts
+                            .adsb_unknown_ground_refused
+                            .saturating_add(1);
                         AdsbRowOutput::Discarded
                     }
                 }
@@ -4955,7 +4951,11 @@ mod tests {
         )
         .expect("bounded phase ledger accepts the bounded input");
 
-        assert_eq!(got.counts.output_capacity_refusals, 2);
+        assert_eq!(
+            got.counts.output_capacity_refusals, 2,
+            "capacity quarantine provenance: {:?}",
+            got.quarantine
+        );
         assert_eq!(got.quarantine.len(), 2);
         assert!(got
             .quarantine

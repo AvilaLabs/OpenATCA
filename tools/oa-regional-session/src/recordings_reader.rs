@@ -539,14 +539,14 @@ pub fn read_oaf_inputs(inputs: &[RecordingInput]) -> Result<RecordingFrames, Rec
     Ok(result)
 }
 
-/// Canonical receipt merge. Source rank matches the normalized same-receipt category order.
+/// Canonical frame merge; source rank breaks ties after receipt, stream, and sequence.
 pub fn sort_recording_frames(frames: &mut [RecordedFrame]) {
     frames.sort_unstable_by_key(|f| {
         (
             f.receipt_ns,
-            recording_source_rank(f.source),
-            f.sequence,
             f.stream_index,
+            f.sequence,
+            recording_source_rank(f.source),
             f.byte_offset,
         )
     });
