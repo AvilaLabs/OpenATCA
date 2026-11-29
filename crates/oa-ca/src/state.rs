@@ -308,6 +308,45 @@ pub fn ca_totals(st: &CaState) -> CycleStats {
     st.totals
 }
 
+/// A log with room for `capacity` alerts, or the refusal if that much cannot be allocated.
+pub fn alert_log_new(capacity: usize) -> Result<AlertLog, &'static str> {
+    Ok(AlertLog {
+        capacity,
+        overflow: 0,
+        items: table(capacity)?,
+    })
+}
+
+/// Removes the alerts, keeping the allocation and the overflow count.
+pub fn alert_log_clear(l: &mut AlertLog) {
+    l.items.clear();
+}
+
+/// A log with room for `capacity` altitude-loss events, or the refusal if that much cannot be
+/// allocated.
+pub fn event_log_new(capacity: usize) -> Result<EventLog, &'static str> {
+    Ok(EventLog {
+        capacity,
+        overflow: 0,
+        items: table(capacity)?,
+    })
+}
+
+/// Removes the events, keeping the allocation and the overflow count.
+pub fn event_log_clear(l: &mut EventLog) {
+    l.items.clear();
+}
+
+/// Appends an alert, or counts the overflow; true if it was kept.
+pub(crate) fn alert_push(l: &mut AlertLog, a: &Alert) -> bool {
+    if l.items.len() >= l.capacity {
+        l.overflow = l.overflow.saturating_add(1);
+        return false;
+    }
+    l.items.push(*a);
+    true
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod checkpoint_tests {
@@ -372,43 +411,4 @@ mod checkpoint_tests {
         assert!(checkpoint.cands.capacity() >= cfg.max_candidates);
         assert!(checkpoint.open.capacity() >= cfg.max_open);
     }
-}
-
-/// A log with room for `capacity` alerts, or the refusal if that much cannot be allocated.
-pub fn alert_log_new(capacity: usize) -> Result<AlertLog, &'static str> {
-    Ok(AlertLog {
-        capacity,
-        overflow: 0,
-        items: table(capacity)?,
-    })
-}
-
-/// Removes the alerts, keeping the allocation and the overflow count.
-pub fn alert_log_clear(l: &mut AlertLog) {
-    l.items.clear();
-}
-
-/// A log with room for `capacity` altitude-loss events, or the refusal if that much cannot be
-/// allocated.
-pub fn event_log_new(capacity: usize) -> Result<EventLog, &'static str> {
-    Ok(EventLog {
-        capacity,
-        overflow: 0,
-        items: table(capacity)?,
-    })
-}
-
-/// Removes the events, keeping the allocation and the overflow count.
-pub fn event_log_clear(l: &mut EventLog) {
-    l.items.clear();
-}
-
-/// Appends an alert, or counts the overflow; true if it was kept.
-pub(crate) fn alert_push(l: &mut AlertLog, a: &Alert) -> bool {
-    if l.items.len() >= l.capacity {
-        l.overflow = l.overflow.saturating_add(1);
-        return false;
-    }
-    l.items.push(*a);
-    true
 }
