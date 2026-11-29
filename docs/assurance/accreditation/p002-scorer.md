@@ -41,17 +41,17 @@ change requires a reviewed prospective amendment and a new decision.
 
 ### Source-backed checks and known-answer evidence
 
-- Test: `crates/oa-track-tools/examples/p002.rs::the_hold_out_gate_counts_only_openatca_rows_matched_to_a_grid_sample`
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_hold_out_gate_counts_only_openatca_rows_matched_to_a_grid_sample`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   (OA-TRK-373) checks that hold-out scoring counts only rows matched to the defined grid sample.
-- Test: `crates/oa-track-tools/examples/p002.rs::the_cross_day_rule_is_met_only_on_a_and_b_in_openatcas_favour_and_c_not_against`
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_cross_day_rule_is_met_only_on_a_and_b_in_openatcas_favour_and_c_not_against`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   (OA-TRK-393) checks the stated cross-day rule and pins the generated synthetic report SHA-256
   to `cd54b9880a95154f58dc5316b377eb06c69659af398b38bda23ef54572afc288`. The producer is source
   commit `8c4a196d826be9cf6b2a14d2e1c7365c7f44e503`; the input rows and three-day rule evaluation
   in this test are synthetic. Guarded request `openatca-L1-D1-accreditation-20261126-234048-168744`
   ran the example's 58 tests, all passed.
-- Test: `crates/oa-track-tools/examples/p002.rs::the_reports_the_tool_prints_are_read_exactly`
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_reports_the_tool_prints_are_read_exactly`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   checks exact report parsing.
-- Test: `crates/oa-track-tools/examples/p002.rs::export_requires_sidecar_and_checks_its_digest`
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::export_requires_sidecar_and_checks_its_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   checks export binding to its required sidecar digest.
 - Test: `crates/oa-track-tools/tests/score.rs::the_real_clip_tracker_run_has_the_pinned_digest`
   (OA-TRK-171, OA-TRK-330) conditionally pins an upstream tracker output digest to

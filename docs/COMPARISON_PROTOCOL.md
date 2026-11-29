@@ -6,7 +6,7 @@ tracker or make an operational performance promise.
 
 ## 1. Version and claim boundaries
 
-The normative machine-readable companion is `validation/comparison-protocol-v1.json` (version
+The normative machine-readable companion is [historical source: `validation/comparison-protocol-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1146) (version
 1.0.3). The initial 1.0.0 draft overlapped a development seed with the qualification set;
 v1.0.2 froze initialization and post-initialization scoring; v1.0.3 adds paired-key scoring and
 a separate dropout fault cohort before qualification measurements.
@@ -191,8 +191,8 @@ different resource cap to manufacture a margin.
 
 ## 6. How the tools hold the freeze
 
-The SHA-256 of `validation/comparison-protocol-v1.json` is a constant in
-`tools/comparison_evaluator.py` and `tools/run_comparison.py`. If the file does not match it, the
+The SHA-256 of [historical source: `validation/comparison-protocol-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1146) is a constant in
+[historical source: `tools/comparison_evaluator.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L391) and [historical source: `tools/run_comparison.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L986). If the file does not match it, the
 evaluator gives no thresholds and the status `unqualified_protocol_hash_mismatch`; a run cannot
 qualify. Every threshold the evaluator applies is read from the verified file, not written in the
 code. A run started from a source tree with uncommitted changes is `exploratory (source tree not

@@ -433,6 +433,11 @@ pub fn check(root: &Path) -> Vec<String> {
         .unwrap_or_default();
     let active_definitions: BTreeSet<String> = definitions
         .iter()
+        .filter(|requirement| !requirement.withdrawn && !requirement.historical)
+        .map(|requirement| requirement.id.clone())
+        .collect();
+    let recognized_definitions: BTreeSet<_> = definitions
+        .iter()
         .filter(|requirement| !requirement.withdrawn)
         .map(|requirement| requirement.id.clone())
         .collect();
@@ -476,7 +481,7 @@ pub fn check(root: &Path) -> Vec<String> {
         );
         let id = text_field(disposition, "id").unwrap_or("");
         if id.is_empty()
-            || !active_definitions.contains(id)
+            || !recognized_definitions.contains(id)
             || !non_safety_ids.insert(id.to_string())
         {
             errors.push(format!(
@@ -586,7 +591,7 @@ pub fn check(root: &Path) -> Vec<String> {
                             errors.push(format!("withdrawn disposition {id:?} must name its replacement requirement(s)"));
                         }
                         for replacement in ids {
-                            if !active_definitions.contains(&replacement) {
+                            if !recognized_definitions.contains(&replacement) {
                                 errors.push(format!(
                                 "withdrawn disposition {id:?} replacement {replacement} is not active"
                             ));
@@ -1086,6 +1091,36 @@ mod tests {
 
     // REQ: OA-MIG-602
     #[test]
+    fn historical_non_safety_is_accepted_without_current_safety_credit() {
+        let root = TempRoot::new();
+        fs::write(
+            root.0.join("REQUIREMENTS.md"),
+            "- **OA-AAA-001** HISTORICAL SOURCE ONLY: old offline clause\n- **OA-BBB-001** active safety clause\n",
+        )
+        .unwrap();
+        let source = "// REQ: OA-AAA-001, OA-BBB-001\n#[test]\nfn safety_fixture() {}\n";
+        fs::write(root.0.join("tests/safety.rs"), source).unwrap();
+        let log = fixture()
+            .replace("OA-AAA-001", "OA-BBB-001")
+            .replace(
+                "\"non_safety_requirement_assessments\":[]",
+                "\"non_safety_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"function\":\"historical\",\"rationale\":\"offline source only\",\"register_clause\":\"historical\"}]",
+            );
+        root.write_log(&log);
+        assert!(check(&root.0).is_empty());
+
+        let current_credit = log.replace(
+            "\"safety_requirement_ids\":[\"OA-BBB-001\"]",
+            "\"safety_requirement_ids\":[\"OA-BBB-001\",\"OA-AAA-001\"]",
+        );
+        root.write_log(&current_credit);
+        assert!(check(&root.0).iter().any(|error| {
+            error == "safety requirement OA-AAA-001 is not an active register ID"
+        }));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
     fn verification_reference_cap_accepts_160_and_refuses_161() {
         let root = TempRoot::new();
         root.write_log(&fixture_with_verification_count(
@@ -1136,7 +1171,7 @@ mod tests {
         let root = TempRoot::new();
         fs::write(
             root.0.join("REQUIREMENTS.md"),
-            "- **OA-AAA-001** WITHDRAWN: replaced by OA-BBB-001\n- **OA-BBB-001** active requirement\n",
+            "- **OA-AAA-001** WITHDRAWN: replaced by OA-CCC-001\n- **OA-BBB-001** active requirement\n- **OA-CCC-001** HISTORICAL SOURCE ONLY: archived replacement\n",
         )
         .unwrap();
         fs::write(
@@ -1148,12 +1183,12 @@ mod tests {
             .replace("OA-AAA-001", "OA-BBB-001")
             .replace(
                 "\"withdrawn_requirement_assessments\":[]",
-                "\"withdrawn_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"source_document\":\"REQUIREMENTS.md\",\"source_clause\":\"WITHDRAWN: replaced by OA-BBB-001\",\"superseded_by\":[\"OA-BBB-001\"],\"rationale\":\"Register marks the clause withdrawn and names the replacement.\"}]",
+                "\"withdrawn_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"source_document\":\"REQUIREMENTS.md\",\"source_clause\":\"WITHDRAWN: replaced by OA-CCC-001\",\"superseded_by\":[\"OA-CCC-001\"],\"rationale\":\"Register marks the clause withdrawn and names the replacement.\"}]",
             );
         root.write_log(&log);
         assert!(check(&root.0).is_empty());
         root.write_log(&log.replace(
-            "OA-BBB-001\"],\"rationale",
+            "OA-CCC-001\"],\"rationale",
             "OA-NOT-ACTIVE-001\"],\"rationale",
         ));
         assert!(check(&root.0)

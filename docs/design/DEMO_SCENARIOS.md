@@ -38,7 +38,7 @@ shell can map those samples to explicitly synthetic ADS3 rows, build truth, and 
 plots with `oa-sensorsim` using a named profile and explicit site settings. This is simulated
 traffic, not a performance model or captured aircraft data.
 
-The private preparation CLI is `tools/oa-demo-scenario-prep`. Its source requires the pinned
+The private preparation CLI is [historical source: `tools/oa-demo-scenario-prep`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L446). Its source requires the pinned
 public CIFP archive, a caller-pinned public 737 type-certificate PDF, and exact airway, STAR, and
 approach route selectors. Published route-component endpoints must match exactly; the separate
 synthetic DCT exception is explicit in the CLI, route source, and provenance. Unsupported fixes,

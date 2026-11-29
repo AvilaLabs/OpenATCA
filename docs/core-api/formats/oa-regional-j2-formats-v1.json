@@ -6,6 +6,7 @@
     "recording_import_writer": "../../../tools/oa-regional-session/src/bin/regional-recording-import.rs",
     "recording_serializers": "../../../tools/oa-regional-session/src/recordings.rs",
     "portability_writer_and_reader": "../../../tools/j2_portability.py",
+    "portability_source_manifest": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406",
     "operator_frame_writer": "../../../tools/oa-regional-session/src/operator.rs"
   },
   "common_tsv": {
@@ -104,7 +105,8 @@
         "render_scope": "true"
       },
       "reader_requires_exact_tuple": true,
-      "reader_implementation": "../../../tools/j2_portability.py::regional_run_profile"
+      "reader_implementation": "../../../tools/j2_portability.py::regional_run_profile",
+      "reader_source_manifest": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406"
     },
     "row_semantics": {
       "msaw_input_manifest_sha256": "present only when supplied MSAW manifest input is used; lowercase SHA-256 of the input manifest bytes",
@@ -434,6 +436,7 @@
   "portability_bundle": {
     "filename": "PORTABILITY.json",
     "writer": "../../../tools/j2_portability.py::export_bundle",
+    "writer_source_manifest": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406",
     "serialization": "UTF-8 compact JSON with recursively sorted keys and one trailing LF; separators are comma/colon without spaces; JSON standard escaping uses ensure_ascii=true default",
     "top_level_object": {
       "schema": {

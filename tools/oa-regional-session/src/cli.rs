@@ -28,6 +28,8 @@ const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 // Debug executables include symbols; hash them incrementally rather than retaining the image.
 const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
+const MAX_SESSION_MANIFEST_BYTES: usize = 64 * 1024;
+const MAX_SESSION_SETTINGS_BYTES: usize = 64 * 1024;
 const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tfinal_markers_omitted\n";
 pub const RECORDED_HOUR_FRAMES: usize = 3_600;
 const RECORDED_HOUR_NS: i64 = RECORDED_HOUR_FRAMES as i64 * crate::surveillance::SECOND_NS;
@@ -345,6 +347,37 @@ pub fn read_guarded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
         return Err("input grew beyond byte limit".into());
     }
     Ok(bytes)
+}
+
+/// Reads persisted settings only when the session manifest and completion marker bind them.
+pub fn verify_session_settings(output: &Path) -> Result<Vec<u8>, String> {
+    let manifest = read_guarded(&output.join("manifest.tsv"), MAX_SESSION_MANIFEST_BYTES)?;
+    let complete = read_guarded(&output.join("COMPLETE"), 128)?;
+    let expected_complete = format!("{}\n", oa_sha256::to_hex(&oa_sha256::sha256(&manifest)));
+    if complete != expected_complete.as_bytes() {
+        return Err("session completion marker does not bind manifest".into());
+    }
+    let manifest = std::str::from_utf8(&manifest).map_err(|_| "invalid session manifest")?;
+    if !matches!(
+        manifest.lines().next(),
+        Some("OA_REGIONAL_MANIFEST\t1" | "OA_REGIONAL_HOUR_MANIFEST\t1")
+    ) {
+        return Err("unsupported session manifest".into());
+    }
+    let mut settings_digest = None;
+    for line in manifest.lines() {
+        if let Some(value) = line.strip_prefix("settings_sha256\t") {
+            if settings_digest.replace(value).is_some() {
+                return Err("duplicate settings digest".into());
+            }
+        }
+    }
+    let expected = settings_digest.ok_or("missing settings digest")?;
+    let settings = read_guarded(&output.join("settings.tsv"), MAX_SESSION_SETTINGS_BYTES)?;
+    if expected != oa_sha256::to_hex(&oa_sha256::sha256(&settings)) {
+        return Err("session settings digest mismatch".into());
+    }
+    Ok(settings)
 }
 
 fn hash_guarded(path: &Path, max: usize) -> Result<[u8; 32], String> {

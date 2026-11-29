@@ -15,7 +15,7 @@ performance or accuracy claim.
 
 ## Metric definition
 
-This is observable ground-track-course-rate turn onset. It is distinct from `tools/motion_study.py`
+This is observable ground-track-course-rate turn onset. It is distinct from [historical source: `tools/motion_study.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L416)
 `mu_ct`, which inspects OA's internal coordinated-turn model state. It uses no filter model
 probability or internal turn flag. It makes no claim about aircraft heading, bank angle, or what a
 controller perceives. All courses are ground-track course from east/north horizontal velocity.
@@ -98,7 +98,7 @@ summaries alone are not a success metric.
 
 ## Files and bounded scorer
 
-`tools/turn_onset.py` consumes two CSVs:
+[historical source: `tools/turn_onset.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1131) consumes two CSVs:
 
 ```text
 truth.csv:     leg,time_ms,truth_course_deg,truth_speed_kt
@@ -149,13 +149,12 @@ claim; this draft authorizes no hold-out use.
 
 ## Commands queued for the coordinator
 
-No command here has been executed. After source review, Sol should validate the synthetic source,
-then run the diagnostic adapter and scorer on development-only inputs and inspect the outputs:
+These commands describe a historical development procedure; the pinned evidence package records its source and run contract: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/turn-scoring/manifest.json#L62. No result is claimed here.
 
 ```sh
-python3 -m unittest tools/test_turn_onset.py
-cargo run --release -p oa-track --example vs_eram -- --adsb <development-clip.oaf> --sfdps-dir <development-sfdps-dir> --out <turn-onset-output-dir> --turn-onset --turn-from-ms <utc-ms> --turn-to-ms <utc-ms>
-python3 tools/turn_onset.py --truth <turn-onset-output-dir/turn-onset-truth.csv> --estimates <turn-onset-output-dir/turn-onset-estimates.csv>
+# Historical commands are not current product entrypoints.
+# Pinned procedure: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/turn-scoring/manifest.json#L62
+# Original test/source provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1106 and #L1131
 ```
 
 Run coordinator workloads serially under the workspace's memory guard. Archive code/input hashes,

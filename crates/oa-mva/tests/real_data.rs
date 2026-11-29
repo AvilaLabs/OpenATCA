@@ -248,68 +248,6 @@ fn real_clearance_of_one_chart_against_terrain_and_obstacles() {
     assert!(margins.iter().all(|&x| x > 0.0), "{margins:?}");
 }
 
-// REQ: OA-MVA-020
-#[test]
-fn the_check_binary_prints_the_summary_and_exits_by_result() {
-    let exe = env!("CARGO_BIN_EXE_oa-mva-check");
-    // seal-allow: runs the built binary of this package on the test's own temp files
-    let bad = std::process::Command::new(exe)
-        .arg("--bogus")
-        .output()
-        .unwrap();
-    assert_eq!(bad.status.code(), Some(2));
-    let Some(dir) = mva_dir() else { return };
-    // `--dof` at a path that is not there: the clearance section reports it did not run.
-    // seal-allow: runs the built binary of this package, on real data when it is set, which the binary reads only through the guard
-    let out = std::process::Command::new(exe)
-        .args([
-            "--dir",
-            dir.to_str().unwrap(),
-            "--charts",
-            "RFD",
-            "--dof",
-            "/nonexistent.zip",
-            "--terrain",
-            "/nonexistent",
-        ])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    for want in [
-        "== Load",
-        "35 files, 35 loaded, 0 refused",
-        "423 sectors",
-        "== Ring integrity",
-        "== Coverage",
-        "== PDF cross-check",
-        "== Clearance",
-        "not run",
-    ] {
-        assert!(text.contains(want), "missing {want:?} in\n{text}");
-    }
-    // A directory with a refused file exits 1 and names the file.
-    let tmp = std::env::temp_dir().join(format!("oa-mva-bad-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    std::fs::write(tmp.join("BAD.xml"), b"<a xmlns:x=\"y\"/>").unwrap();
-    // seal-allow: runs the built binary of this package on the test's own temp files
-    let out = std::process::Command::new(exe)
-        .args([
-            "--dir",
-            tmp.to_str().unwrap(),
-            "--terrain",
-            "/nonexistent",
-            "--dof",
-            "/nonexistent.zip",
-        ])
-        .output()
-        .unwrap();
-    std::fs::remove_dir_all(&tmp).ok();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("BAD.xml: REFUSED"), "{text}");
-}
-
 // REQ: OA-MVA-024
 #[test]
 fn real_zjx_charts_all_load_including_the_sub_area_chart() {

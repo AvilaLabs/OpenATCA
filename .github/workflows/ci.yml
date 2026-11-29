@@ -127,22 +127,14 @@ jobs:
         run: cargo +1.89.0 clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments
       - name: Candidate evaluator tests
         run: python3 tools/test_validate_candidate.py
-      - name: Latency aggregate validation tests
-        run: python3 tools/test_latency_validation.py
-      - name: Validate checked-in latency aggregate
-        run: python3 tools/check_latency_validation.py
       - name: Python wheel backend tests
         run: python3 -m unittest discover -s python/tests -v
       - name: Python release gate and wheel verification tests
         run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
-      - name: J2 format specs and synthetic readers
-        run: python3 -m unittest discover -s docs/core-api/formats -p test_format_specs.py
       - name: Reusable tracker package boundary tests
         run: python3 tools/test_tracker_package_boundary.py
       - name: Allocator evaluator tests
         run: python3 tools/test_allocator_validation.py
-      - name: Proof control provisioning tests
-        run: python3 tools/test_prepare_rust_proof_controls.py
       - name: Allocation harness
         run: python3 tools/check_allocations.py --target-dir "$RUNNER_TEMP/oa-allocator-target" --out "$RUNNER_TEMP/oa-allocator-evidence"
       - name: Attach allocation qualification diagnostics
@@ -263,17 +255,9 @@ jobs:
             crates/openatca-core-ffi/tests/fixtures/grib2-bitmap-v1.tsv
           python3 crates/openatca-core-ffi/tests/test_polygon_thread_safety.py
           test "$library_sha" = "$(sha256sum "$ffi_lib" | cut -d' ' -f1)"
-      - name: Diagnostic example regressions
+      - name: Tracker package behavior regressions
         run: |
           cargo +1.89.0 test --release --locked -p oa-track
-          cargo +1.89.0 test --release --locked -p oa-track-tools --example turn_diag --example vs_eram --example p002
-          cargo +1.89.0 test --release --locked -p oa-adsb --example surface_counts
-      - name: Turn-onset scorer regressions
-        run: python3 tools/test_turn_onset.py
-      - name: Reproduction package regressions
-        run: |
-          python3 tools/test_repro_package_io.py
-          python3 tools/test_reproduce_zau.py
       - name: Requirements and assurance traceability
         run: |
           set -euo pipefail
@@ -281,9 +265,6 @@ jobs:
           python3 tools/test_f1a_dependency_graph.py
           python3 tools/check_f1a_dependency_graph.py
           cargo +1.89.0 run --locked -p oa-trace -- --root "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/oa-trace-vdd.txt"
-          python3 -m unittest discover -s tools/oa-encounter/tests -p 'test_*.py'
-          python3 tools/test_generate_oscal_control_map.py
-          python3 tools/generate_oscal_control_map.py --check
           python3 tools/test_generate_safety_tables.py
           python3 tools/generate_safety_tables.py
       - name: Attach generated safety tables

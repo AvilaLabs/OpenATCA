@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,20 +15,28 @@ module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 
 
+def synthetic_email(local: str) -> str:
+    return local + "@" + "example.invalid"
+
+
+OWNER_EMAIL = synthetic_email("owner")
+
+
 class CommitHygieneTests(unittest.TestCase):
-    def check_commit_fields(self, message: str, *, author_name="Connor Avila", author_email="owner@example.invalid"):
-        fields = "\0".join((author_name, author_email, "Connor Avila", "owner@example.invalid", message))
+    def check_commit_fields(self, message: str, *, author_name="Connor Avila", author_email=OWNER_EMAIL):
+        fields = "\0".join((author_name, author_email, "Connor Avila", OWNER_EMAIL, message))
         with patch.object(module, "git", return_value=fields.encode()):
-            module.check_commit("0123456789abcdef", "owner@example.invalid")
+            module.check_commit("0123456789abcdef", OWNER_EMAIL)
 
     def test_rejects_wrong_author_or_committer_email(self):
+        bad_email = synthetic_email("bad")
         for fields, expected in (
-            ("Connor Avila\0bad@example.invalid\0Connor Avila\0owner@example.invalid\0safe", "author-email"),
-            ("Connor Avila\0owner@example.invalid\0Connor Avila\0bad@example.invalid\0safe", "committer-email"),
+            ("\0".join(("Connor Avila", bad_email, "Connor Avila", OWNER_EMAIL, "safe")), "author-email"),
+            ("\0".join(("Connor Avila", OWNER_EMAIL, "Connor Avila", bad_email, "safe")), "committer-email"),
         ):
             with self.subTest(expected=expected), patch.object(module, "git", return_value=fields.encode()):
                 with self.assertRaises(module.Refusal) as caught:
-                    module.check_commit("0123456789abcdef", "owner@example.invalid")
+                    module.check_commit("0123456789abcdef", OWNER_EMAIL)
                 self.assertEqual(caught.exception.rule, expected)
 
     def test_rejects_non_owner_name_and_ai_attribution(self):
@@ -41,10 +50,19 @@ class CommitHygieneTests(unittest.TestCase):
                 self.assertEqual(caught.exception.rule, "prohibited-message-marker")
 
     def test_rejects_absolute_user_path_in_tracked_tree(self):
-        with patch.object(module.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
-            with self.assertRaises(module.Refusal) as caught:
-                module.check_tracked_paths(["0123456789abcdef"])
-        self.assertEqual(caught.exception.rule, "tracked-user-path")
+        home = "/" + "ho" + "me" + "/" + "fixture-user"
+        for path in (home, home + "/capture"):
+            def grep_fixture(arguments, **kwargs):
+                pattern = arguments[4]
+                matched = bool(re.search(pattern, path))
+                return SimpleNamespace(returncode=0 if matched else 1)
+
+            with self.subTest(bare=path == home), patch.object(
+                module.subprocess, "run", side_effect=grep_fixture
+            ):
+                with self.assertRaises(module.Refusal) as caught:
+                    module.check_tracked_paths(["0123456789abcdef"])
+                self.assertEqual(caught.exception.rule, "tracked-user-path")
 
     def test_cursor_word_boundary_does_not_reject_unrelated_words(self):
         self.check_commit_fields("Search cursorily for an unrelated issue")

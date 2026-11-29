@@ -34,14 +34,14 @@ specification alone.
 
 ## 3. Moving out: the portability drill
 
-`tools/j2_portability.py` exports one complete setup: the adaptation, the recording index, the
+[historical source: `tools/j2_portability.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406) exports one complete setup: the adaptation, the recording index, the
 configuration and the replay profile. Each part carries its SHA-256 digest.
 
 The drill (J2) imports that export into a fresh clone, with an empty build cache and an empty
 build directory. It builds offline with the pinned toolchain, replays the setup, and compares
 every frame digest with the original. On 26 November 2026, at commit 4793f3d, all 23 frame
 digests of a complete 60-second recorded setup matched byte for byte. The public aggregate is in
-`validation/portability-drill-v1.json`.
+[historical source: `validation/portability-drill-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201).
 
 The same export is the hand-over package for any successor: another maintainer, another vendor,
 or the facility's own staff. A facility should run the drill on its own setup at each release and

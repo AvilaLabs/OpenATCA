@@ -329,13 +329,13 @@ for their own receiver; there is no token or payment.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
-- **Protocol model.** The bounded TLA+ slice in `docs/tla/RecoveryProtocol.tla` checks verified
+- **Protocol model.** The bounded TLA+ slice in [historical source: `docs/tla/RecoveryProtocol.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L271) checks verified
   checkpoint acceptance, replay-watermark fencing and crash/restart recovery. Its README states
   the model bounds and limits. Isolation and rebuild remain outside this model's scope.
-  `docs/tla/SinkCutoverFence.tla` checks a publication sink with delayed generation delivery. The
+  [historical source: `docs/tla/SinkCutoverFence.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L346) checks a publication sink with delayed generation delivery. The
   modeled transfer waits for acknowledgement that the sink stopped old output and persisted its
   new minimum generation.
-  `docs/tla/ApplyAckRecovery.tla` checks a replacement retry after a lost acknowledgement
+  [historical source: `docs/tla/ApplyAckRecovery.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L251) checks a replacement retry after a lost acknowledgement
   when the downstream effect and its durable decision commit together. The split-commit control
   reproduces a duplicate effect.
 - **Proofs.** Kani proofs on the Merkle, signature-envelope and parsing code, as for the rest of

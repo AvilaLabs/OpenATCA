@@ -85,7 +85,7 @@ class that differs fails the comparison (exit 1). `--expect` needs both rows fil
 ## Two commits
 
 ```
-tools/replay_compare.sh <commitA> <commitB> <clip.oaf> <outdir> [scratchdir] [--expect <file>]
+# Historical procedure only: see https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/comparison-benchmark/manifest.json#L79
 ```
 
 Builds each commit in a detached worktree and runs `oa-track-run --no-score --digest --rows`.
@@ -94,8 +94,8 @@ file of an earlier comparison can be read as this one's. On a failure the two ro
 removed.
 Writes `report.txt`, `summary.txt`, `digest-A.txt`, `digest-B.txt`, the run logs and, where
 `/usr/bin/time` exists, `time-A.txt` and `time-B.txt` (wall time and peak memory). The two
-rows files are removed unless `REPLAY_COMPARE_KEEP_ROWS=1`. A commit from before the
-`--digest`/`--rows` flags gets `tools/replay_compare_overlay.patch` applied in its worktree by
-`tools/replay_overlay_apply.sh`, only if each patched file is the blob the patch was made against
+rows files are removed unless `REPLAY_COMPARE_KEEP_ROWS=1`. The historical wrapper source and procedure are pinned in the [comparison package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/comparison-benchmark/manifest.json#L79). A commit from before the
+`--digest`/`--rows` flags gets [historical source: `tools/replay_compare_overlay.patch`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L956) applied in its worktree by
+[historical source: `tools/replay_overlay_apply.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L961), only if each patched file is the blob the patch was made against
 (zero fuzz; any mismatch is a refusal). Builds use `--locked` with the `RUSTFLAGS` family cleared;
 the report records that, the toolchain and the sha256 of the patch and of every patched file.

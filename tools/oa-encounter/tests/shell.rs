@@ -7,12 +7,8 @@
     clippy::panic
 )]
 
-#[path = "../../../crates/oa-sealed/src/test_support/sealed_output.rs"]
-mod sealed_output;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use oa_encounter::{CycleStats, Encounter, CLASS_ALT_UNKNOWN};
 use oa_encounter_run::args::parse;
@@ -80,40 +76,6 @@ fn a_link_into_a_sealed_recording_is_refused_and_so_is_an_output_below_one() {
     }
     assert!(refuse_sealed(&root.join("fine").join("out")).is_ok());
     let _ = std::fs::remove_dir_all(&root);
-}
-
-// REQ: OA-ENC-009
-#[test]
-fn the_program_exits_2_for_a_sealed_path_and_opens_and_creates_nothing() {
-    let exe = env!("CARGO_BIN_EXE_oa-encounter");
-    let out = scratch("exit");
-    let fine = out.join("fine.oaf");
-    for (adsb, o) in [
-        (
-            PathBuf::from("/x/scds/rec-20261119/day2/a.oaf"),
-            out.join("o"),
-        ),
-        (
-            fine.clone(),
-            PathBuf::from("/x/scds/stdds-smoke-20261119T1/o"),
-        ),
-    ] {
-        let r = Command::new(exe)
-            .args([
-                "--adsb",
-                adsb.to_str().unwrap(),
-                "--out",
-                o.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
-        assert_eq!(r.status.code(), Some(2), "{adsb:?} {o:?}");
-        assert!(String::from_utf8_lossy(&r.stderr).contains("sealed"));
-    }
-    sealed_output::assert_no_output(&out.join("o"));
-    let r = Command::new(exe).args(["--adsb", "a"]).output().unwrap();
-    assert_eq!(r.status.code(), Some(2));
-    let _ = std::fs::remove_dir_all(&out);
 }
 
 // REQ: OA-ENC-009

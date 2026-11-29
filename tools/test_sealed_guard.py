@@ -438,29 +438,6 @@ class SealedGuardTests(unittest.TestCase):
                             capture_output=True, text=True)
         self.assertEqual(ok.returncode, 0)
 
-    # REQ: OA-SEAL-005
-    def test_the_shell_scripts_refuse_a_sealed_path_before_anything_is_created(self):
-        here = Path(__file__).resolve().parent
-        out = self.base / "out"
-        # Fake paths that only name a sealed folder: nothing real is touched.
-        r = subprocess.run(["bash", str(here / "replay_compare.sh"), "HEAD", "HEAD",
-                            "/nonexistent-fake/scds/rec-20261119/day2/clip.oaf", str(out)],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("OA-SEAL-001", r.stderr)
-        self.assertFalse(out.exists())
-        # An output directory under a link to a sealed folder is refused as well.
-        os.symlink(self.root / "scds/rec-20261119/day2", self.base / "lnk")
-        r = subprocess.run(["bash", str(here / "replay_compare.sh"), "HEAD", "HEAD",
-                            str(self.base / "clip.oaf"), str(self.base / "lnk/out")],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("OA-SEAL-001", r.stderr)
-        r = subprocess.run(["bash", str(here / "p002_build.sh"), "/nonexistent-fake/scds/stdds-20261119-holdout/x"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("OA-SEAL-001", r.stderr)
-
     # REQ: OA-SEAL-007
     def test_a_file_swapped_in_after_the_check_is_caught_on_the_opened_descriptor(self):
         os.symlink(self.root / "scds/rec-20261119/day2/sfdps/a.bin", self.base / "late")
@@ -490,17 +467,10 @@ class SealedGuardTests(unittest.TestCase):
         os.symlink(t / "scds", open_dir / "parent-link")
         benign = str(self.base / "benign")
         tools = {
-            "track_set_score.py": ["--truth", "--outputs", "--manifest", "--out"],
-            "comparison_reference.py": ["--truth", "--measurements", "--manifest", "--protocol", "--out", "--runner-source"],
-            "comparison_evaluator.py": ["--truth", "--measurements", "--candidate", "--baseline", "--metadata", "--out"],
             "validate_candidate.py": ["--repo", "--target-dir", "--out", "--reference-env", "--clip"],
-            "run_comparison.py": ["--repo", "--out", "--target-dir", "--runner"],
         }
         fixed = {"validate_candidate.py": ["--revision", "x"]}
-        required = {
-            "validate_candidate.py": ["--repo", "--target-dir", "--out"],
-            "run_comparison.py": ["--out"],
-        }
+        required = {"validate_candidate.py": ["--repo", "--target-dir", "--out"]}
         for tool, flags in tools.items():
             base_args = {f: benign for f in flags}
             if tool in required:
@@ -540,14 +510,8 @@ class SealedGuardTests(unittest.TestCase):
         fake = "/nonexistent-fake/scds/stdds-smoke-20261119T192936Z/x.csv"
         out = self.base / "o.json"
         for tool, argv in (
-            ("track_set_score.py", ["--truth", fake, "--outputs", fake, "--manifest", fake, "--out", str(out)]),
-            ("comparison_reference.py", ["--truth", fake, "--measurements", fake, "--manifest", fake,
-                                         "--protocol", fake, "--out", str(out)]),
-            ("comparison_evaluator.py", ["--truth", fake, "--measurements", fake, "--candidate", fake,
-                                         "--baseline", fake, "--metadata", fake, "--out", str(out)]),
             ("validate_candidate.py", ["--repo", str(here.parent), "--revision", "x", "--target-dir",
                                        str(self.base / "t"), "--out", str(self.base / "gate"), "--clip", fake]),
-            ("run_comparison.py", ["--out", str(self.base / "run"), "--runner", fake]),
         ):
             r = subprocess.run([sys.executable, str(here / tool), *argv], capture_output=True, text=True)
             self.assertEqual(r.returncode, 2, (tool, r.stderr))

@@ -111,11 +111,6 @@ const ALLOW: &[Allow] = &[
         reason: "reads this tool's own generated KV report; `nan` is an intentional missing-value sentinel consumed by fmt_f, not an outside measurement",
     },
     Allow {
-        file: "tools/oa-stdds-census/src/main.rs",
-        needle: "v.parse::<f64>().ok()",
-        reason: "the shared option parser rejects nonfinite values; each option then has an explicit domain bound (gate and time-window validation, or 0 < max-gap <= 30)",
-    },
-    Allow {
         file: "tools/oa-legacy-traj/src/shell/args.rs",
         needle: "v.parse::<f64>().ok()",
         reason: "shared CLI number parser rejects nonfinite and nonpositive values; landing-gap and step additionally require whole seconds before integer conversion",
@@ -230,16 +225,6 @@ const ALLOW: &[Allow] = &[
         file: "crates/oa-track/src/spill.rs",
         needle: "f32::from_le_bytes",
         reason: "bit-exact round trip of a value this program wrote to its own spill file (NaN marks an absent altitude)",
-    },
-    Allow {
-        file: "crates/oa-truth/src/bin/oa-truth-check.rs",
-        needle: "v?.parse().ok()?",
-        reason: "finite_positive, the checked reader for the tuning options",
-    },
-    Allow {
-        file: "crates/oa-wind/src/bin/oa-wind-check/adsb_mode.rs",
-        needle: "v.parse::<f64>().ok()",
-        reason: "the guard arm accepts only a finite value of 0 or more",
     },
     Allow {
         file: "tools/oa-compass/src/shell/radar.rs",

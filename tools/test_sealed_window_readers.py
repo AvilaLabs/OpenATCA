@@ -1,8 +1,5 @@
-"""The sealed time window in the Python tools: the text scan, the fuzz corpus builder and its
-`--filter-existing` mode, and every reader that takes rows with times. Synthetic files in temp
-directories only; nothing here reads a real data directory."""
+"""The product sealed time guard and fuzz corpus builder, exercised with synthetic files only."""
 import calendar
-import csv
 import gzip
 import io
 import json
@@ -20,12 +17,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sealed_guard as sg  # noqa: E402
-import comparison_baseline as cb  # noqa: E402
-import comparison_evaluator as ce  # noqa: E402
-import comparison_reference as ref  # noqa: E402
-import motion_study as ms  # noqa: E402
-import run_comparison as rc  # noqa: E402
-import track_set_score as tss  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 NS = 1_000_000_000
@@ -62,6 +53,7 @@ def make_tree(base, git=False):
     (tree / "crates" / "oa-notam" / "tests" / "common").mkdir(parents=True)
     shutil.copy(REPO / "crates" / "oa-notam" / "tests" / "common" / "mod.rs", tree / "crates" / "oa-notam" / "tests" / "common")
     data.mkdir()
+    (data / sg.DATA_ROOT_SENTINEL).write_bytes(sg.DATA_ROOT_SENTINEL_BYTES)
     if git:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(base)}
         for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
@@ -70,7 +62,12 @@ def make_tree(base, git=False):
 
 
 def run_filter(tree, directory, extra_env=None):
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tree.parent), **(extra_env or {})}
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tree.parent),
+        "OPENATCA_DATA": str(Path(tree).resolve().parent / "data"),
+        **(extra_env or {}),
+    }
     return subprocess.run([sys.executable, "-I", str(tree / "fuzz" / "make_corpora.py"), "--filter-existing", str(directory)],
                           capture_output=True, text=True, env=env)
 
@@ -163,7 +160,7 @@ class RowTests(unittest.TestCase):
         self.assertFalse(sg.time_in_window("12x", keep_malformed=True))
         for spelled in ("+" + str(IN_NS), "1_0", " " + str(IN_NS), str(IN_NS) + " ", "٣"):
             self.assertFalse(sg.time_in_window(spelled, keep_malformed=True), spelled)
-        # ... except a reader that itself reads text with int() (motion_study): every spelling it accepts is judged
+        # Loose numeric parsing judges integer-like spellings, even if a caller later rejects them.
         self.assertTrue(sg.time_in_window(" " + str(IN_NS), keep_malformed=True, loose=True))
         self.assertTrue(sg.time_in_window("+" + str(IN_NS), keep_malformed=True, loose=True))
         self.assertTrue(sg.row_in_window({"a": str(IN_NS)}, ("a",), keep_malformed=True))
@@ -272,6 +269,8 @@ class FilterExistingTests(unittest.TestCase):
     def test_filter_corpus_dir_prunes_sealed_directories_and_never_deletes_what_it_cannot_judge(self):
         with tempfile.TemporaryDirectory() as t:
             data = Path(t).resolve() / "data"
+            data.mkdir()
+            (data / sg.DATA_ROOT_SENTINEL).write_bytes(sg.DATA_ROOT_SENTINEL_BYTES)
             corpus = data / "fuzz" / "x" / "corpus"
             sealed_sub = corpus / "scds" / "stdds-20261119-holdout"
             day_sub = corpus / "raw" / "2026.11.20"
@@ -311,6 +310,7 @@ class FilterRaceTests(unittest.TestCase):
         self.corpus = self.data / "fuzz" / "x" / "corpus"
         self.corpus.mkdir(parents=True)
         (self.data / "other").mkdir()
+        (self.data / sg.DATA_ROOT_SENTINEL).write_bytes(sg.DATA_ROOT_SENTINEL_BYTES)
         self.g = sg.Guard(root=self.data)
         self.bad = b"<x>2026-11-21T12:00:00Z</x>"
 
@@ -383,11 +383,6 @@ class LongCellAndRunTests(unittest.TestCase):
         self.assertFalse(sg.time_in_window(big, keep_malformed=True, loose=True))
         self.assertTrue(sg.time_in_window(big))   # the corpus builder fails closed
         self.assertFalse(sg.row_in_window({"a": big}, ("a",), keep_malformed=True))
-        write = [dict(scenario_id="s", flight_id="f", time_ns=big, lat_deg=0, lon_deg=0, ve_mps=0, vn_mps=0, phase="p")]
-        with tempfile.TemporaryDirectory() as t:
-            write_rows(Path(t) / "t.csv", ce.EXPECTED["truth"], write)
-            with self.assertRaises(ce.EvaluationError):
-                ce._csv(str(Path(t) / "t.csv"), "truth")
 
     def test_a_long_digit_run_is_read_at_every_position(self):
         s = IN_NS // NS
@@ -497,98 +492,6 @@ class CorpusBuilderTests(unittest.TestCase):
             # frames (in window, payload time, bad CRC; a run holding one is not counted again), the later-dated
             # recording 1, the in-window trace 1
             self.assertTrue(r.stderr.strip().endswith("sealed-window rows dropped: 8"), r.stderr)
-
-
-def write_rows(path, fields, rows):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
-        w.writeheader()
-        w.writerows(rows)
-
-
-class ConsumerTests(unittest.TestCase):
-    def setUp(self):
-        self._t = tempfile.TemporaryDirectory()
-        self.d = Path(self._t.name)
-
-    def tearDown(self):
-        self._t.cleanup()
-
-    def test_evaluator_drops_in_window_rows_but_unparsable_ones_still_raise(self):
-        rows = [dict(scenario_id="s", flight_id="f", time_ns=v, lat_deg=0, lon_deg=0, ve_mps=0, vn_mps=0, phase="p")
-                for v in (OUT_NS, OUT_NS + NS, IN_NS)]
-        write_rows(self.d / "t.csv", ce.EXPECTED["truth"], rows)
-        before = ce.DROPS.count
-        self.assertEqual(len(ce._csv(str(self.d / "t.csv"), "truth")), 2)
-        self.assertEqual(ce.DROPS.count, before + 1)
-        rows[1]["time_ns"] = "1_000_000_000"
-        write_rows(self.d / "t2.csv", ce.EXPECTED["truth"], rows)
-        with self.assertRaises(ce.EvaluationError):
-            ce._csv(str(self.d / "t2.csv"), "truth")
-        out = [dict(scenario_id="s", flight_id="f", score_ns=OUT_NS, source_ns=IN_NS, publish_ns=OUT_NS, lat_deg=0,
-                    lon_deg=0, ve_mps=0, vn_mps=0, status="valid"),
-               dict(scenario_id="s", flight_id="f", score_ns=OUT_NS + NS, source_ns="", publish_ns="", lat_deg="",
-                    lon_deg="", ve_mps="", vn_mps="", status="missing")]
-        write_rows(self.d / "o.csv", ce.EXPECTED["output"], out)
-        self.assertEqual(len(ce._csv(str(self.d / "o.csv"), "output")), 1)
-
-    def test_baseline_output_skips_in_window_grid_rows(self):
-        write_rows(self.d / "g.csv", ce.EXPECTED["grid"], [dict(scenario_id="s", flight_id="f", time_ns=v) for v in (OUT_NS, IN_NS)])
-        write_rows(self.d / "m.csv", ce.EXPECTED["measurements"], [])
-        m = cb.run(None, str(self.d / "m.csv"), str(self.d / "o.csv"), grid_path=str(self.d / "g.csv"))
-        self.assertEqual(m["output_rows"], 1)
-
-    def test_track_set_score_drops_in_window_rows(self):
-        rows = [dict(scenario_id="s", time_ns=v, truth_id="a", lat_deg=0, lon_deg=0) for v in (OUT_NS, IN_NS, "zz")]
-        write_rows(self.d / "t.csv", tss.TRUTH_FIELDS, rows)
-        before = tss.DROPS.count
-        pts, _ = tss._bounded_csv(self.d / "t.csv", tss.TRUTH_FIELDS, "truth")
-        # the in-window row is dropped; the unparsable one stays for the scorer's own validation
-        self.assertEqual([r["time_ns"] for r in pts], [str(OUT_NS), "zz"])
-        self.assertEqual(tss.DROPS.count, before + 1)
-
-    def test_reference_drops_in_window_rows(self):
-        rows = [dict(scenario_id="s", flight_id=1, time_ns=v, lat_deg=0, lon_deg=0, ve_mps=0, vn_mps=0, phase="p")
-                for v in (OUT_NS, IN_NS)]
-        write_rows(self.d / "t.csv", ref.TRUTH_FIELDS, rows)
-        before = ref.DROPS.count
-        self.assertEqual(len(list(ref._bounded_rows(self.d / "t.csv", ref.TRUTH_FIELDS, 10))), 1)
-        self.assertEqual(ref.DROPS.count, before + 1)
-        rows[0]["time_ns"] = "1_0"
-        write_rows(self.d / "t2.csv", ref.TRUTH_FIELDS, rows)
-        with self.assertRaises(ref.ValidationError):
-            ref._parse_truth(self.d / "t2.csv", 10)
-
-    def test_run_comparison_key_reader_drops_in_window_rows(self):
-        write_rows(self.d / "g.csv", ["scenario_id", "flight_id", "time_ns"],
-                   [dict(scenario_id="s", flight_id="f", time_ns=v) for v in (OUT_NS, IN_NS, "bad")])
-        before = rc.DROPS.count
-        self.assertEqual(len(rc._csv_keys(self.d / "g.csv", ["scenario_id", "flight_id", "time_ns"])), 2)
-        self.assertEqual(rc.DROPS.count, before + 1)
-
-    def test_motion_study_drops_rows_and_refuses_sealed_paths(self):
-        rows = [dict(scenario_id="s", flight_id=1, time_ns=v, lat_deg=0, lon_deg=0, ve_mps=0, vn_mps=0, phase="p")
-                for v in (OUT_NS, IN_NS)]
-        write_rows(self.d / "t.csv", ms.TRUTH_FIELDS, rows)
-        before = ms.DROPS.count
-        self.assertEqual(len(ms._csv(self.d / "t.csv", ms.TRUTH_FIELDS)), 1)
-        self.assertEqual(ms.DROPS.count, before + 1)
-        rows[0]["time_ns"] = " " + str(IN_NS)   # int() reads it, so it is judged and dropped
-        write_rows(self.d / "t3.csv", ms.TRUTH_FIELDS, rows[:1])
-        self.assertEqual(len(ms._csv(self.d / "t3.csv", ms.TRUTH_FIELDS)), 0)
-        rows[0]["time_ns"] = "abc"
-        write_rows(self.d / "t2.csv", ms.TRUTH_FIELDS, rows[:1])
-        self.assertEqual(len(ms._csv(self.d / "t2.csv", ms.TRUTH_FIELDS)), 1)  # kept; the row checks reject it
-        sealed_dir = self.d / "scds" / "stdds-20261119-holdout"
-        sealed_dir.mkdir(parents=True)
-        write_rows(sealed_dir / "truth.csv", ms.TRUTH_FIELDS, [])
-        for call in (lambda: ms._csv(sealed_dir / "truth.csv", ms.TRUTH_FIELDS), lambda: ms.sha256(sealed_dir / "truth.csv"),
-                     lambda: ms.read_json(sealed_dir / "x.json"), lambda: ms._load_run(sealed_dir, self.d / "b.json")):
-            with self.assertRaises(ms.StudyError) as c:
-                call()
-            self.assertIn("OA-SEAL-001", str(c.exception))
-        self.assertEqual(ms.main(["score", "--candidate-dir", str(sealed_dir), "--candidate-build", "b", "--default-dir", "d",
-                                  "--default-build", "b", "--out", str(self.d / "o.json")]), 2)
 
 
 if __name__ == "__main__":

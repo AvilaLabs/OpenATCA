@@ -24,6 +24,7 @@ pub struct Requirement {
     /// 1-based line in the register.
     pub line: usize,
     pub withdrawn: bool,
+    pub historical: bool,
 }
 
 /// A test or proof harness that names a requirement.
@@ -61,6 +62,10 @@ pub struct Report {
     pub unknown: BTreeMap<String, Vec<TestRef>>,
     /// Warnings: tests naming a withdrawn requirement.
     pub withdrawn_tested: BTreeMap<String, Vec<TestRef>>,
+    /// Source references for historical requirements, excluded from current coverage.
+    pub historical_tested: BTreeMap<String, Vec<TestRef>>,
+    /// Historical requirement IDs, never counted as current untested or covered.
+    pub historical: Vec<String>,
     pub malformed: Vec<TagError>,
     /// Duplicate ID -> lines where it is defined.
     pub duplicates: BTreeMap<String, Vec<usize>>,
@@ -106,6 +111,7 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
                         id: id.to_string(),
                         line: i + 1,
                         withdrawn: tail.contains("WITHDRAWN"),
+                        historical: tail.contains("HISTORICAL SOURCE ONLY"),
                     });
                     continue;
                 }
@@ -115,6 +121,11 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
         if line.starts_with(' ') && line.contains("WITHDRAWN") {
             if let Some(last) = out.last_mut() {
                 last.withdrawn = true;
+            }
+        }
+        if line.starts_with(' ') && line.contains("HISTORICAL SOURCE ONLY") {
+            if let Some(last) = out.last_mut() {
+                last.historical = true;
             }
         }
     }
@@ -318,13 +329,14 @@ pub fn analyze(root: &Path) -> Report {
             Vec::new()
         }
     };
-    let mut defs: BTreeMap<String, (Vec<usize>, bool)> = BTreeMap::new();
+    let mut defs: BTreeMap<String, (Vec<usize>, bool, bool)> = BTreeMap::new();
     for r in &reqs {
         let e = defs.entry(r.id.clone()).or_default();
         e.0.push(r.line);
         e.1 |= r.withdrawn;
+        e.2 |= r.historical;
     }
-    for (id, (lines, _)) in &defs {
+    for (id, (lines, _, _)) in &defs {
         if lines.len() > 1 {
             rep.duplicates.insert(id.clone(), lines.clone());
         }
@@ -363,7 +375,8 @@ pub fn analyze(root: &Path) -> Report {
                 };
                 let bucket = match defs.get(id) {
                     None => &mut rep.unknown,
-                    Some((_, true)) => &mut rep.withdrawn_tested,
+                    Some((_, true, _)) => &mut rep.withdrawn_tested,
+                    Some((_, false, true)) => &mut rep.historical_tested,
                     Some(_) => &mut rep.covered,
                 };
                 let v = bucket.entry(id.clone()).or_default();
@@ -378,13 +391,16 @@ pub fn analyze(root: &Path) -> Report {
         .values_mut()
         .chain(rep.unknown.values_mut())
         .chain(rep.withdrawn_tested.values_mut())
+        .chain(rep.historical_tested.values_mut())
     {
         v.sort();
     }
     rep.malformed.sort();
-    for (id, (_, withdrawn)) in &defs {
+    for (id, (_, withdrawn, historical)) in &defs {
         if *withdrawn {
             rep.withdrawn.push(id.clone());
+        } else if *historical {
+            rep.historical.push(id.clone());
         } else if !rep.covered.contains_key(id) {
             rep.untested.push(id.clone());
         }
@@ -449,6 +465,15 @@ pub fn render_text(rep: &Report) -> String {
             fmt_tests(&mut o, tests);
         }
     }
+    if !rep.historical.is_empty() {
+        o.push_str("\nHistorical source only (not current coverage):\n");
+        for id in &rep.historical {
+            o.push_str(&format!("  {id}\n"));
+            if let Some(tests) = rep.historical_tested.get(id) {
+                fmt_tests(&mut o, tests);
+            }
+        }
+    }
     o.push_str(&format!(
         "\nTraceability (every requirement linked, ids unique; no test or proof run): {}\n",
         if rep.ok() { "PASS" } else { "FAIL" }
@@ -465,6 +490,7 @@ pub fn render_markdown(rep: &Report) -> String {
         .keys()
         .chain(rep.untested.iter())
         .chain(rep.withdrawn.iter())
+        .chain(rep.historical.iter())
         .collect();
     ids.sort();
     ids.dedup();
@@ -489,6 +515,10 @@ pub fn render_markdown(rep: &Report) -> String {
             o.push_str(&format!("| {id} | {status} | {cell} |\n"));
         } else if rep.withdrawn.contains(id) {
             o.push_str(&format!("| {id} | withdrawn | |\n"));
+        } else if rep.historical.contains(id) {
+            o.push_str(&format!(
+                "| {id} | historical source only | no current test credit |\n"
+            ));
         } else {
             o.push_str(&format!("| {id} | **NO TEST** | |\n"));
         }
@@ -564,6 +594,40 @@ mod tests {
         assert_eq!(r.untested, vec!["OA-AAA-002"]);
         assert_eq!(r.withdrawn, vec!["OA-424-003"]);
         assert!(!r.ok());
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn historical_tag_never_becomes_current_coverage() {
+        let id = "OA-MIG-411";
+        let linked = Tmp::new();
+        linked.write(
+            "REQUIREMENTS.md",
+            &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
+        );
+        linked.write("a.rs", &tag(id, "#[test]"));
+        let report = analyze(&linked.0);
+        assert!(report.historical_tested.contains_key(id));
+        assert!(!report.covered.contains_key(id));
+        assert!(!report.untested.iter().any(|candidate| candidate == id));
+        assert_eq!(report.historical, vec![id]);
+        assert!(render_markdown(&report).contains("historical source only"));
+
+        let absent = Tmp::new();
+        absent.write(
+            "REQUIREMENTS.md",
+            &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
+        );
+        let absent_report = analyze(&absent.0);
+        assert!(absent_report
+            .historical
+            .iter()
+            .any(|candidate| candidate == id));
+        assert!(!absent_report.covered.contains_key(id));
+        assert!(!absent_report
+            .untested
+            .iter()
+            .any(|candidate| candidate == id));
     }
 
     // REQ: OA-TRC-001

@@ -1,7 +1,8 @@
 //! RAP against the winds and temperatures aircraft report over ADS-B (`oa-adsb` measurements):
 //! readsb's `ws`/`wd` (derived from true airspeed, true heading, ground speed and track) and
 //! `oat` (derived from Mach and true airspeed). Shell (B1, B7, C6): pure, but it works on
-//! `oa-adsb` reports. The query is a closure, so the statistics are tested on synthetic hours and run against the archive by `oa-wind-check`.
+//! `oa-adsb` reports. The query is a closure, so the statistics are tested on synthetic hours;
+//! the historical CLI also ran them against the archive (OA-WIND-017).
 //! What the readsb values mean and their limits are in the `oa-adsb` crate documentation.
 
 use crate::shell::check::{obs_components, refusal_name, summarize, Summary};

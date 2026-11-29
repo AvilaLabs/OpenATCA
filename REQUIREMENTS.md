@@ -2639,8 +2639,8 @@ frame of their feed has been fed (as the ADS-B table is).
   outside `TIME_MIN_NS..TIME_MAX_NS`, so every row it produces is one the payload reader accepts.
 - **OA-ADSB-174** Bounded public V2 snapshots retain full source identity and available quality fields, estimate source time only from envelope time minus explicit position age, count every exclusion, and never fall back to a historical position. Required source arrays follow the V2Response_AcItem schema; contradictory source flags cannot be admitted as direct ADS-B.
 - **OA-ADSB-175** Snapshot decoding refuses oversized structures, row arrays, inconsistent counts, duplicate keys and invalid or sealed envelope timestamps before admitting rows; sealed row timestamps are separately dropped and counted.
-- **OA-ADSB-176** The offline surface census verifies a bounded completion manifest and archive parts before counting up to 1,000,000 positioned address/time bins. It preserves explicit ground flags even when geometric elevation is present; absent altitude never implies ground. Missing, stale, mixed and non-direct-source observations remain counted and labeled. Counts are conditional on position-bearing trace observations; they imply neither total airport coverage nor runway/taxiway occupancy. Input/output provenance and partial decoding are visible, inputs remain sealed-path guarded, and every capacity refusal stops or marks the run incomplete.
-- **OA-ADSB-177** The offline surface census remains counts-only by default. Its explicit `--position-csv <private-path>` option may write every valid positioned observation in the verified bbox/time window to the fixed normalized schema, including transponder address; it must create a new distinct path, enforce the 256 MiB byte cap before each write and the 10,000,000 report-row cap, and remove/refuse incomplete output after any error. Provenance records the private CSV path, row count and hash after flush/close, plus the complete readsb `addrtype_t` source-index mapping. A partial trace decode must label the CSV partial, never complete. The optional export adds no raw positions or addresses to the counts report or stdout.
+- **OA-ADSB-176** HISTORICAL SOURCE ONLY: The offline surface census verifies a bounded completion manifest and archive parts before counting up to 1,000,000 positioned address/time bins. It preserves explicit ground flags even when geometric elevation is present; absent altitude never implies ground. Missing, stale, mixed and non-direct-source observations remain counted and labeled. Counts are conditional on position-bearing trace observations; they imply neither total airport coverage nor runway/taxiway occupancy. Input/output provenance and partial decoding are visible, inputs remain sealed-path guarded, and every capacity refusal stops or marks the run incomplete. Historical evidence source: [crates/oa-adsb/examples/surface_counts.rs (historical test source lines 1353, 1372)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L6).
+- **OA-ADSB-177** HISTORICAL SOURCE ONLY: The offline surface census remains counts-only by default. Its explicit `--position-csv <private-path>` option may write every valid positioned observation in the verified bbox/time window to the fixed normalized schema, including transponder address; it must create a new distinct path, enforce the 256 MiB byte cap before each write and the 10,000,000 report-row cap, and remove/refuse incomplete output after any error. Provenance records the private CSV path, row count and hash after flush/close, plus the complete readsb `addrtype_t` source-index mapping. A partial trace decode must label the CSV partial, never complete. The optional export adds no raw positions or addresses to the counts report or stdout. Historical evidence source: [crates/oa-adsb/examples/surface_counts.rs (historical test source lines 1392, 1421, 1432, 1447)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L6).
 - **OA-ADSB-100** (proof) The record decoder, for every `ADS2` record (80 octets) and every `ADS1` record
   (64 octets), never panics or overflows; a record it keeps has a position inside +-90 and +-180 degrees,
   a source type that is absent, known or `unknown`, and anomaly bits among the three that exist.
@@ -2905,8 +2905,8 @@ decoder is OA-GRIB-021.
 - **OA-MVA-019** On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the
   3DEP terrain and DOF obstacle maxima are found for every sector and every margin is positive;
   the test skips when the terrain or DOF files are absent.
-- **OA-MVA-020** `oa-mva-check` prints the load, ring, coverage, PDF and clearance sections,
-  exits 0 when every file loads, 1 when a file is refused (naming it), and 2 on bad arguments.
+- **OA-MVA-020** HISTORICAL SOURCE ONLY: `oa-mva-check` prints the load, ring, coverage, PDF and clearance sections,
+  exits 0 when every file loads, 1 when a file is refused (naming it), and 2 on bad arguments. Historical evidence source: [crates/oa-mva/src/bin/oa-mva-check.rs (historical source)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L56), [crates/oa-mva/tests/real_data.rs (historical source)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L61).
 - **OA-MVA-021** A message named `<FAC>_<SUB>_MVA[_<year>][_v<n>]` (`SAV_LHW_MVA_2022`) loads as
   a sub-area chart of facility FAC with set kind `Sub` and the sub-area kept per sector and per
   chart; the same facility and sub-area twice is a duplicate, another sub-area is not.
@@ -3086,10 +3086,10 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   accounting balances, the model's 95 % radius covers 85 to 99.5 % of hidden reports, the
   leave-one-out horizontal p95 is under the 50 m gate, nothing is answered before an aircraft's
   first report, and two builds are identical.
-- **OA-TRUTH-016** `oa-truth-check <clip.oaf>` reads OAF1 ADS-B frames and prints the legs, rows
+- **OA-TRUTH-016** HISTORICAL SOURCE ONLY: `oa-truth-check <clip.oaf>` reads OAF1 ADS-B frames and prints the legs, rows
   kept and removed by reason, the leave-one-out table, the share of query times under the
   uncertainty gate, the build time and the model digest (equal to the library's); `--accel-q`,
-  `--sigma-scale` (each up to 1e6) and `--no-loo` are honoured; usage errors and unreadable input exit 2.
+  `--sigma-scale` (each up to 1e6) and `--no-loo` are honoured; usage errors and unreadable input exit 2. Historical evidence source: [crates/oa-truth/tests/check_bin.rs (historical test source lines 43)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L141).
 - **OA-TRUTH-017** An aircraft flying 900 kt in a straight line and reporting 900 kt gives one
   continuous leg with no report removed as a jump, at 1 s and at 3 s between reports.
 - **OA-TRUTH-018** A position jump of 2,782 kt in a 450 kt track is removed and counted, whether or
@@ -3110,8 +3110,8 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   the quality rules and are kept, and a cap-raising one must persist (`oa_adsb::category_observe`):
   one report printing B7 or a reserved code does not let a 2,782 kt jump into truth, and a category
   printed by every report does raise the cap after three.
-- **OA-TRUTH-023** `oa-truth-check` on a clip that ends inside a frame (a partial header or a partial body)
-  keeps the valid frames and counts the partial frame in the frames it prints as refused.
+- **OA-TRUTH-023** HISTORICAL SOURCE ONLY: `oa-truth-check` on a clip that ends inside a frame (a partial header or a partial body)
+  keeps the valid frames and counts the partial frame in the frames it prints as refused. Historical evidence source: [crates/oa-truth/tests/check_bin.rs (historical test source lines 118)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L141).
 - **OA-TRUTH-024** Whether a same-time row takes part in the conflict check is decided by the full
   selection (coordinates, NACp, NIC, SIL, version, stale flag, source) against the carried quality as
   it was before the instant; an ineligible row is removed for its own reason and cannot veto a
@@ -3138,8 +3138,8 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   non-finite state or variance counts as not predicted. It is never zero uncertainty.
 - **OA-TRUTH-041** A query whose converted latitude, longitude or velocity is not finite (a state past the
   frame's chart) is refused as too uncertain, never returned as a sample.
-- **OA-TRUTH-042** A `--accel-q` or `--sigma-scale` value of `oa-truth-check` that is not a finite number
-  above zero is a usage error, before the clip is read.
+- **OA-TRUTH-042** HISTORICAL SOURCE ONLY: A `--accel-q` or `--sigma-scale` value of `oa-truth-check` that is not a finite number
+  above zero is a usage error, before the clip is read. Historical evidence source: [crates/oa-truth/tests/check_bin.rs (historical test source lines 153)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L141).
 - **OA-TRUTH-043** A difference of two report times that does not fit an `i64` never panics: the builder
   splits the leg there, queries refuse it as no nearby report, and interpolation and the leave-one-out
   bracket treat it as no interval.
@@ -3203,10 +3203,10 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   covariance between and at reports, equal the Kalman and Rauch-Tung-Striebel equations evaluated independently;
   the process noise is the white-jerk matrix element by element; the 3 x 3 inverse is exact and a singular or
   non-finite matrix has none.
-- **OA-TRUTH-059** `oa-truth-check` prints each removal reason with its count, the removal total beside the kept
+- **OA-TRUTH-059** HISTORICAL SOURCE ONLY: `oa-truth-check` prints each removal reason with its count, the removal total beside the kept
   and input counts, the shares as `percent (hit of n)` (`n/a` with no sample), the records dropped from decoded
   frames when there are any and only then, and refuses an unknown option, a missing value and a second path with
-  the usage text.
+  the usage text. Historical evidence source: [crates/oa-truth/tests/check_bin.rs (historical test source lines 204, 254, 280)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L141).
 - **OA-TRUTH-060** The clip reader's caps are 4 GiB and 50 million rows; a row total exactly at the cap is accepted
   and one past it refused; after the cap is crossed later frames change nothing; frames that are not messages are
   ignored; dropped records, undecodable payloads and a cut frame are each counted once; `ClipError` has its
@@ -3573,7 +3573,8 @@ synthetic world only. Tests use hand-made fixtures; the real-sample test reads
 
 Wind and temperature at any (latitude, longitude, pressure altitude, time) from NOAA RAP analyses decoded
 by `oa-grib2`: the trajectory predictor's weather input. Pure core, file shell in `archive`, and the
-`oa-wind-check` validation tool. Nothing is extrapolated.
+former `oa-wind-check` validation CLI, which is historical source evidence under OA-WIND-017. Nothing
+is extrapolated.
 
 - **OA-WIND-001** Pressure altitude becomes pressure by the ICAO standard atmosphere (exact, since
   pressure altitude is defined on the ISA): 1013.25 hPa at 0 ft, 506.0 at FL180, 300.9 at FL300, 226.32 at
@@ -3623,9 +3624,10 @@ by `oa-grib2`: the trajectory predictor's weather input. Pure core, file shell i
   vector difference, the speed bias and the u and v bias, and the temperature difference against `oat`,
   for all observations, by altitude band (4) and by turning state (straight, turning, unknown); a refused
   query is counted by reason and left out, and a failed file load stops it.
-- **OA-WIND-017** `oa-wind-check adsb` refuses a bad `--gap-s` (exit 2), skips with a note and exit 0
-  when there are no RAP files, does not scan an archive whose day does not overlap the RAP hours, and on
-  the real data (skipped when absent) exits 0 with either the comparison or the no-overlap statement.
+- **OA-WIND-017** HISTORICAL SOURCE ONLY: The former `oa-wind-check adsb` CLI refused a bad `--gap-s`
+  (exit 2), skipped with a note and exit 0 when there were no RAP files, avoided archives whose days did
+  not overlap the RAP hours, and on real data (skipped when absent) exited 0 with either the comparison
+  or the no-overlap statement. Its packaged source provenance is the [pinned source-manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151); the implementation and original test remain historical source provenance only; the [wind diagnostic run manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/wind-diagnostic/manifest.json#L43) records that no dedicated CLI test was packaged.
 
 - **OA-WIND-050** No answer carries a non-finite number: `build_hour` refuses an infinite cell (a
   NaN is a missing value and stays), and the sampler refuses an infinite corner value, and any
@@ -3654,8 +3656,8 @@ by `oa-grib2`: the trajectory predictor's weather input. Pure core, file shell i
   refused for the local subset and the hour equals the whole-file hour; an index written from the
   subset's own headers is accepted and gives the same hour.
 - **OA-WIND-057** Two wanted fields of one message (rows `N.1` and `N.2`) select one byte range.
-- **OA-WIND-058** The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to
-  9999 (not a day 1 to 31 in any month).
+- **OA-WIND-058** HISTORICAL SOURCE ONLY: The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to
+  9999 (not a day 1 to 31 in any month). Historical evidence source: [crates/oa-wind/src/bin/oa-wind-check/adsb_mode.rs (historical test source lines 281)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151).
 - **OA-WIND-059** A percentile rank that is NaN gives no value; it is not read as rank 0.
 
 Encoder and decoder for EUROCONTROL ASTERIX category 021 (ADS-B target reports, Ed 2.7), 048 (monoradar
@@ -5210,9 +5212,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-RDF-005** A rows file with a wrong magic, unsupported version or version-mismatched row size, truncated, not grouped by
   ascending second, or whose row counts disagree with its digest file is an error (exit 2), never a
   comparison.
-- **OA-RDF-006** `tools/replay_compare.sh` accepts only commit hashes or refs of the repository,
+- **OA-RDF-006** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) accepts only commit hashes or refs of the repository,
   refuses a working-tree or option-like spec, builds each commit in its own clean detached worktree,
-  one build at a time, and records both commits and the clip's SHA-256 in its report.
+  one build at a time, and records both commits and the clip's SHA-256 in its report. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 83, 109)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 
 ## COMPASS export (oa-compass)
 
@@ -5399,12 +5401,12 @@ scope.
   a whole oversized second.
 - **OA-TRK-372** The header of a rows file is checked in full (magic, version, row size, exact
   length), and the hash of a second's rows is computable from the rows alone (`hash_rows`).
-- **OA-TRK-373** The scorer's flag join counts duplicate (address, millisecond) keys and never
+- **OA-TRK-373** HISTORICAL SOURCE ONLY: The scorer's flag join counts duplicate (address, millisecond) keys and never
   overwrites one; rows that disagree make the key a conflict. A sample with no tracker row, or only
   a conflicting one, is a third state, scored in its own `UNMATCHED` group and written as
   `unmatched`, never as "no". A run that is neither `--development` nor `--allow-dirty` fails if
   any sample is unmatched, counted over every point after the join.
-- **OA-TRK-374** In every coverage-penalised metric (M4, M4t, M7, M7t) a present value that is not a
+- **OA-TRK-374** HISTORICAL SOURCE ONLY: In every coverage-penalised metric (M4, M4t, M7, M7t) a present value that is not a
   number is a failure, and the count of such values is printed; an aircraft whose M6 RMS is not a
   number is a failure for the share and is left out of the sign test; samples left out of a metric's
   common set for a non-finite value are counted per system apart from samples not in all three; aircraft with no usable time fit are
@@ -5429,20 +5431,20 @@ scope.
   it that the digest lacks; the first bad second is named and the exit is 2.
 - **OA-RDF-013** A rows file whose header count differs from its digest's total, that has bytes after
   its last row, or that ends early is an error (exit 2).
-- **OA-RDF-014** `tools/replay_overlay_apply.sh` applies the overlay patch only to files whose blob
+- **OA-RDF-014** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_overlay_apply.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L961) applies the overlay patch only to files whose blob
   is the patch's preimage, at zero fuzz, checks the postimage blobs, and records the sha256 of the
-  patch and of every patched file; any mismatch is a refusal (exit 2).
+  patch and of every patched file; any mismatch is a refusal (exit 2). Historical evidence source: [tools/test_replay_compare.py (historical test source lines 190, 201, 229, 255)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 - **OA-RDF-015** The overlay patch creates `canon.rs` and `canon_spill.rs` byte for byte as they are in
   `crates/oa-track/src/`, so an old commit writes the digest line, second hash, chain and end line
   of the tree. Reading the spill columns back turns every NaN among the `f32` fields into the one
   canonical NaN, so rows are canonical whatever bits the old commit spilled.
-- **OA-RDF-016** `tools/replay_compare.sh` builds with `--locked` and with compiler flags
+- **OA-RDF-016** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) builds with `--locked` and with compiler flags
   neutralised: the environment variables `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and `RUSTDOCFLAGS`
   are not passed, `CARGO_ENCODED_RUSTFLAGS` is passed empty (which cargo reads before every
   config file, so a `target.<triple>.rustflags` or `target.<cfg>.rustflags` in the user's config
   is not read), and `--config build.rustflags=[]` is given; its report states what the caller's
   four flag variables held, that they were cleared, and the toolchain. Flags in a
-  `.cargo/config.toml` of the tree under test are not neutralised.
+  `.cargo/config.toml` of the tree under test are not neutralised. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 344, 533, 688)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 - **OA-RDF-017** A digest ends with `end <seconds> <rows> <chain>` (format v2), which the reader
   recomputes from the lines before it and requires, compared field by field on single spaces (tabs,
   repeated or trailing spaces are refused); a digest cut at a line boundary, an end line that
@@ -5454,305 +5456,305 @@ scope.
 - **OA-RDF-020** A second the digests call different but whose rows do not differ, or a differing
   second that was not diffed, is an inconsistency: exit 2, never a pass.
 - **OA-RDF-021** An option given twice is a usage error (exit 2).
-- **OA-RDF-022** `tools/replay_compare.sh` runs cargo and rustc under `env -i` with only PATH, HOME,
+- **OA-RDF-022** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) runs cargo and rustc under `env -i` with only PATH, HOME,
   RUSTUP_HOME, CARGO_HOME, TMPDIR, an empty `CARGO_ENCODED_RUSTFLAGS` and the two variables it
   sets, with `--config build.rustflags=[]`;
   it records the dropped variable names, the sha256 of both digests, both rows files, both
-  tracker binaries and the diff binary, and a missing diff binary is exit 2.
-- **OA-RDF-023** `tools/replay_compare.sh` refuses an output directory that exists and is not
+  tracker binaries and the diff binary, and a missing diff binary is exit 2. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 423)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
+- **OA-RDF-023** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) refuses an output directory that exists and is not
   empty (exit 2, before any build, touching nothing), and a run that does not reach its end removes
-  the rows files it made.
+  the rows files it made. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 127)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 
 ## Comparison protocol
 
-- **OA-CPR-200** The frozen development seed set, including its default seed, is disjoint from every
-  qualification seed; protocol validation rejects any overlap.
-- **OA-CPR-201** Qualification seed IDs are unique and their declared count equals the list length;
-  duplicate IDs or a count mismatch fail protocol validation.
-- **OA-CPR-202** Competitive thresholds remain fixed at position RMS ratio ≤0.70, p99 position
+- **OA-CPR-200** HISTORICAL SOURCE ONLY: The frozen development seed set, including its default seed, is disjoint from every
+  qualification seed; protocol validation rejects any overlap. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 27)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-201** HISTORICAL SOURCE ONLY: Qualification seed IDs are unique and their declared count equals the list length;
+  duplicate IDs or a count mismatch fail protocol validation. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 35)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-202** HISTORICAL SOURCE ONLY: Competitive thresholds remain fixed at position RMS ratio ≤0.70, p99 position
   error ratio ≤0.80, p99 receive-to-usable latency ratio ≤0.50, and throughput ratio ≥2.0, with
-  equal quality and resource envelope required; mutation fails protocol validation.
-- **OA-CPR-203** The truth, measurement, and output CSV headers and allowed comparison stages are
-  versioned contract values; unsupported headers or claim stages fail protocol validation.
-- **OA-CPR-204** Qualification declares at least 10,000 simulated aircraft-hours and a seed ×
+  equal quality and resource envelope required; mutation fails protocol validation. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 42)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-203** HISTORICAL SOURCE ONLY: The truth, measurement, and output CSV headers and allowed comparison stages are
+  versioned contract values; unsupported headers or claim stages fail protocol validation. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 52)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-204** HISTORICAL SOURCE ONLY: Qualification declares at least 10,000 simulated aircraft-hours and a seed ×
   aircraft × duration allocation whose arithmetic exactly matches the declared total, with the
-  100 qualification seeds assigned 20 each to the five nominal scenarios and zero to dropout.
-- **OA-CPR-205** The qualification uses the frozen IDs 1,000,001 through 1,000,100, distinct from
+  100 qualification seeds assigned 20 each to the five nominal scenarios and zero to dropout. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 73)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-205** HISTORICAL SOURCE ONLY: The qualification uses the frozen IDs 1,000,001 through 1,000,100, distinct from
   development IDs 0 through 31; generator, distribution, and allocation are frozen before candidate
-  freeze.
-- **OA-CPR-206** A frozen input/output ledger gives each event exactly one terminal disposition
+  freeze. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 90)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-206** HISTORICAL SOURCE ONLY: A frozen input/output ledger gives each event exactly one terminal disposition
   and each required score-grid point exactly one status; missing outputs are scored and any
-  unaccounted work fails the strict gate.
-- **OA-CPR-207** The actual holdout is consumed once after freeze, is unavailable for tuning, and
-  is reclassified as development if its outcome informs a change; consumption state is published.
-- **OA-CPR-208** No unqualified professional tracker or unauthenticated legacy export is claimed;
-  a controlled or Python baseline cannot be labelled as a professional reference.
-- **OA-CPR-209** Qualification seed replicates are not represented as independent references or
-  aircraft; shared world/reference-model dependence is stated in the protocol.
+  unaccounted work fails the strict gate. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 96)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-207** HISTORICAL SOURCE ONLY: The actual holdout is consumed once after freeze, is unavailable for tuning, and
+  is reclassified as development if its outcome informs a change; consumption state is published. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 106)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-208** HISTORICAL SOURCE ONLY: No unqualified professional tracker or unauthenticated legacy export is claimed;
+  a controlled or Python baseline cannot be labelled as a professional reference. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 114)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-209** HISTORICAL SOURCE ONLY: Qualification seed replicates are not represented as independent references or
+  aircraft; shared world/reference-model dependence is stated in the protocol. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 121)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
 
 ## Independent comparison evaluator (OA-CMP)
 
-- **OA-CPR-001** The evaluator parses the shared truth, measurement and output CSV schemas by header name and refuses absent required columns.
-- **OA-CPR-002** CSV byte, row and field sizes are bounded and malformed, non-UTF-8, duplicate-header and non-finite numeric values are refused with source context.
-- **OA-CPR-003** Truth keys are unique and strictly ordered by scenario, time and flight; numeric flight IDs compare numerically.
-- **OA-CPR-004** Output score keys outside the truth grid are counted as false-identity rows and prevent qualification.
-- **OA-CPR-005** Duplicate output grid keys are counted and prevent qualification.
-- **OA-CPR-006** Missing output rows and explicit missing statuses are counted for each system.
-- **OA-CPR-007** Candidate and baseline outputs are evaluated on the common truth grid.
-- **OA-CPR-008** Output timestamps require score time equal publish time for logical accuracy scoring.
-- **OA-CPR-009** Outputs whose source time follows publish time are refused.
-- **OA-CPR-010** The evaluator checks coordinate ranges and computes horizontal position error in a local tangent plane from Earth-centered coordinates.
-- **OA-CPR-011** The evaluator reports velocity error separately from position error.
-- **OA-CPR-012** Aggregate position and velocity results report sample count, RMS, mean and nearest-rank 95th and 99th percentiles.
-- **OA-CPR-013** Position and velocity metrics are split by scenario, flight and truth phase.
-- **OA-CPR-014** Coast, missing and refused outputs are accounted separately from valid outputs, with each status count and fraction of the full truth grid.
-- **OA-CPR-015** A source-timestamp join to input receive time is reported only as a labeled diagnostic proxy; receive-to-usable delay requires an event-level first-valid-use ledger.
-- **OA-CPR-016** Receive-to-usable delay and its competitive ratio are unavailable without a complete event-level first-use ledger that records no-usable-completion dispositions.
-- **OA-CPR-017** A negative receive-to-usable delay is refused.
-- **OA-CPR-018** The evaluator uses fixed thresholds of 0.70 RMS ratio and 0.80 p99 position-error ratio, with hierarchical 95% upper bounds under those thresholds; nominal scoring starts at scenario epoch plus the predeclared two-second initialization window.
-- **OA-CPR-019** A speed claim requires a complete event-level first-use ledger, p99 receive-to-usable delay no greater than 0.50 of reference, and at least 2.0 throughput ratio.
-- **OA-CPR-020** Accuracy and speed qualifications are reported separately from measured logical metrics.
-- **OA-CPR-021** A zero or near-zero reference error produces an explicit unqualified ratio, never a fabricated finite ratio.
-- **OA-CPR-022** Development-control comparisons cannot qualify performance claims.
-- **OA-CPR-023** Missing comparison provenance disables qualification.
-- **OA-CPR-024** Qualification requires an explicit reference qualification state and input fingerprint.
-- **OA-CPR-025** Qualification requires content-validated, matching-input timing ledgers for candidate and reference.
-- **OA-CPR-026** Hashed timing ledger contents identify the monotonic wall clock, elapsed wall time, work units, drain state and input fingerprint.
-- **OA-CPR-027** Speed qualification requires a drained workload and zero reported loss counters.
-- **OA-CPR-028** The evaluator never derives a speed claim from Python runtime measurements.
-- **OA-CPR-029** Paired uncertainty resamples scenario clusters and flight clusters within each scenario rather than individual pings.
-- **OA-CPR-030** The hierarchical cluster bootstrap is deterministic and reports scenario and flight cluster counts.
-- **OA-CPR-031** Fewer than two paired scenario clusters produce unavailable confidence bounds.
-- **OA-CPR-032** The independent CV Kalman baseline consumes measurements and emits outputs on the supplied truth grid.
-- **OA-CPR-033** The baseline estimator does not consume truth coordinates, truth velocity, or truth phase.
-- **OA-CPR-034** The baseline estimator does not apply measurements whose sensor time follows the output grid time.
-- **OA-CPR-035** The baseline uses fixed, declared process noise and measurement uncertainty fields, confirms after two of the last three distinct reports, and marks output coast when source age exceeds two seconds.
-- **OA-CPR-036** The baseline identifies itself as a development control and is never a speed reference.
-- **OA-CPR-037** The command line reports malformed input or metadata with a nonzero exit status.
-- **OA-CPR-038** The command line writes machine-readable JSON with distinct metrics, qualification and accounting sections.
-- **OA-CPR-039** Qualification metadata uses only registered comparison classes and records reference status and input fingerprint.
-- **OA-CPR-040** Throughput is derived from hashed ledger work units and elapsed wall time for equal workload counts.
-- **OA-CPR-041** Timing evidence binds both system timing ledgers to their recorded hashes, and each ledger's contents are parsed and validated.
-- **OA-CPR-042** The evaluator reports the number of measurement events independently of output rows.
-- **OA-CPR-043** The evaluator validates a hashed independent system/scenario/flight/time/track/truth-flight binding and does not silently discard false flight identities.
-- **OA-CPR-044** Empty metric populations report count zero and null statistics.
-- **OA-CPR-045** Percentiles use nearest-rank selection with no interpolation.
-- **OA-CPR-046** The evaluator never divides by a zero reference metric.
-- **OA-CPR-047** Loss, refusal, missing and stale-output coverage remain visible even if accuracy is measurable; nominal post-initialization usable coverage must be at least 99.9% for both systems and candidate coverage cannot be below reference coverage, while dropout runs remain diagnostic-only and cold-start rows stay reported separately.
-- **OA-CPR-048** The baseline emits one valid, coast or missing row per truth grid key; it reports matching M-of-N startup and source-age coast behavior.
-- **OA-CPR-049** The evaluator and baseline use only Python standard-library modules.
+- **OA-CPR-001** HISTORICAL SOURCE ONLY: The evaluator parses the shared truth, measurement and output CSV schemas by header name and refuses absent required columns. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 43)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-002** HISTORICAL SOURCE ONLY: CSV byte, row and field sizes are bounded and malformed, non-UTF-8, duplicate-header and non-finite numeric values are refused with source context. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-003** HISTORICAL SOURCE ONLY: Truth keys are unique and strictly ordered by scenario, time and flight; numeric flight IDs compare numerically. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 47, 149)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-004** HISTORICAL SOURCE ONLY: Output score keys outside the truth grid are counted as false-identity rows and prevent qualification. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 83)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-005** HISTORICAL SOURCE ONLY: Duplicate output grid keys are counted and prevent qualification. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 88)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-006** HISTORICAL SOURCE ONLY: Missing output rows and explicit missing statuses are counted for each system. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 169, 174, 179)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-007** HISTORICAL SOURCE ONLY: Candidate and baseline outputs are evaluated on the common truth grid. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 199)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-008** HISTORICAL SOURCE ONLY: Output timestamps require score time equal publish time for logical accuracy scoring. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 93, 165)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-009** HISTORICAL SOURCE ONLY: Outputs whose source time follows publish time are refused. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 97)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-010** HISTORICAL SOURCE ONLY: The evaluator checks coordinate ranges and computes horizontal position error in a local tangent plane from Earth-centered coordinates. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 43, 55, 64)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-011** HISTORICAL SOURCE ONLY: The evaluator reports velocity error separately from position error. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-012** HISTORICAL SOURCE ONLY: Aggregate position and velocity results report sample count, RMS, mean and nearest-rank 95th and 99th percentiles. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 289)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-013** HISTORICAL SOURCE ONLY: Position and velocity metrics are split by scenario, flight and truth phase. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-014** HISTORICAL SOURCE ONLY: Coast, missing and refused outputs are accounted separately from valid outputs, with each status count and fraction of the full truth grid. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 169, 179)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-015** HISTORICAL SOURCE ONLY: A source-timestamp join to input receive time is reported only as a labeled diagnostic proxy; receive-to-usable delay requires an event-level first-valid-use ledger. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-016** HISTORICAL SOURCE ONLY: Receive-to-usable delay and its competitive ratio are unavailable without a complete event-level first-use ledger that records no-usable-completion dispositions. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-017** HISTORICAL SOURCE ONLY: A negative receive-to-usable delay is refused. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-018** HISTORICAL SOURCE ONLY: The evaluator uses fixed thresholds of 0.70 RMS ratio and 0.80 p99 position-error ratio, with hierarchical 95% upper bounds under those thresholds; nominal scoring starts at scenario epoch plus the predeclared two-second initialization window. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 179, 237)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-019** HISTORICAL SOURCE ONLY: A speed claim requires a complete event-level first-use ledger, p99 receive-to-usable delay no greater than 0.50 of reference, and at least 2.0 throughput ratio. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-020** HISTORICAL SOURCE ONLY: Accuracy and speed qualifications are reported separately from measured logical metrics. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-021** HISTORICAL SOURCE ONLY: A zero or near-zero reference error produces an explicit unqualified ratio, never a fabricated finite ratio. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 219)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-022** HISTORICAL SOURCE ONLY: Development-control comparisons cannot qualify performance claims. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 257, 262, 275)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-023** HISTORICAL SOURCE ONLY: Missing comparison provenance disables qualification. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 257)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-024** HISTORICAL SOURCE ONLY: Qualification requires an explicit reference qualification state and input fingerprint. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 257, 262)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-025** HISTORICAL SOURCE ONLY: Qualification requires content-validated, matching-input timing ledgers for candidate and reference. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 323)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-026** HISTORICAL SOURCE ONLY: Hashed timing ledger contents identify the monotonic wall clock, elapsed wall time, work units, drain state and input fingerprint. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 295)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-027** HISTORICAL SOURCE ONLY: Speed qualification requires a drained workload and zero reported loss counters. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 295)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-028** HISTORICAL SOURCE ONLY: The evaluator never derives a speed claim from Python runtime measurements. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-029** HISTORICAL SOURCE ONLY: Paired uncertainty resamples scenario clusters and flight clusters within each scenario rather than individual pings. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 229)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-030** HISTORICAL SOURCE ONLY: The hierarchical cluster bootstrap is deterministic and reports scenario and flight cluster counts. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 229)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-031** HISTORICAL SOURCE ONLY: Fewer than two paired scenario clusters produce unavailable confidence bounds. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 225)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-032** HISTORICAL SOURCE ONLY: The independent CV Kalman baseline consumes measurements and emits outputs on the supplied truth grid. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 101, 107, 131, 149)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-033** HISTORICAL SOURCE ONLY: The baseline estimator does not consume truth coordinates, truth velocity, or truth phase. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 107)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-034** HISTORICAL SOURCE ONLY: The baseline estimator does not apply measurements whose sensor time follows the output grid time. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 115)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-035** HISTORICAL SOURCE ONLY: The baseline uses fixed, declared process noise and measurement uncertainty fields, confirms after two of the last three distinct reports, and marks output coast when source age exceeds two seconds. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 122, 141, 149)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-036** HISTORICAL SOURCE ONLY: The baseline identifies itself as a development control and is never a speed reference. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 101)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-037** HISTORICAL SOURCE ONLY: The command line reports malformed input or metadata with a nonzero exit status. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 165, 311)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-038** HISTORICAL SOURCE ONLY: The command line writes machine-readable JSON with distinct metrics, qualification and accounting sections. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 311)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-039** HISTORICAL SOURCE ONLY: Qualification metadata uses only registered comparison classes and records reference status and input fingerprint. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 257, 262, 275)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-040** HISTORICAL SOURCE ONLY: Throughput is derived from hashed ledger work units and elapsed wall time for equal workload counts. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 295)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-041** HISTORICAL SOURCE ONLY: Timing evidence binds both system timing ledgers to their recorded hashes, and each ledger's contents are parsed and validated. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 295)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-042** HISTORICAL SOURCE ONLY: The evaluator reports the number of measurement events independently of output rows. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-043** HISTORICAL SOURCE ONLY: The evaluator validates a hashed independent system/scenario/flight/time/track/truth-flight binding and does not silently discard false flight identities. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 83, 155)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-044** HISTORICAL SOURCE ONLY: Empty metric populations report count zero and null statistics. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 289)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-045** HISTORICAL SOURCE ONLY: Percentiles use nearest-rank selection with no interpolation. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 289)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-046** HISTORICAL SOURCE ONLY: The evaluator never divides by a zero reference metric. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 219)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-047** HISTORICAL SOURCE ONLY: Loss, refusal, missing and stale-output coverage remain visible even if accuracy is measurable; nominal post-initialization usable coverage must be at least 99.9% for both systems and candidate coverage cannot be below reference coverage, while dropout runs remain diagnostic-only and cold-start rows stay reported separately. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 169, 179)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-048** HISTORICAL SOURCE ONLY: The baseline emits one valid, coast or missing row per truth grid key; it reports matching M-of-N startup and source-age coast behavior. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 101, 122)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-049** HISTORICAL SOURCE ONLY: The evaluator and baseline use only Python standard-library modules. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 107)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
 
-- **OA-CPR-050** The comparison command requires a fresh output directory outside the checkout and
-  never writes build artifacts under the checkout; output and target directories cannot overlap.
-- **OA-CPR-051** Every run records Git head, dirty status, tracked source digest, patch digest,
-  untracked source digests, and before/after snapshots; a changed source snapshot fails the run.
-- **OA-CPR-052** Without a prebuilt binary, the command checks Cargo 1.89.0 and builds the standalone
+- **OA-CPR-050** HISTORICAL SOURCE ONLY: The comparison command requires a fresh output directory outside the checkout and
+  never writes build artifacts under the checkout; output and target directories cannot overlap. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 20)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-051** HISTORICAL SOURCE ONLY: Every run records Git head, dirty status, tracked source digest, patch digest,
+  untracked source digests, and before/after snapshots; a changed source snapshot fails the run. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 33, 218)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-052** HISTORICAL SOURCE ONLY: Without a prebuilt binary, the command checks Cargo 1.89.0 and builds the standalone
   runner with the locked release manifest in offline mode, one Cargo job, and an external target
-  directory; every subprocess has a fixed timeout and retained bounded logs.
-- **OA-CPR-053** The command records hashes for the runner binary, run configuration, every CSV/JSON
-  input and output, stdout, stderr, command list, and comparison result.
-- **OA-CPR-054** The CLI supports a named scenario or `all`; `all` executes six scenarios in fresh
-  isolated directories, then reports each result without turning process success into a score pass.
-- **OA-CPR-055** Baseline generation receives only a derived grid containing `scenario_id`,
+  directory; every subprocess has a fixed timeout and retained bounded logs. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 262)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-053** HISTORICAL SOURCE ONLY: The command records hashes for the runner binary, run configuration, every CSV/JSON
+  input and output, stdout, stderr, command list, and comparison result. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 61)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-054** HISTORICAL SOURCE ONLY: The CLI supports a named scenario or `all`; `all` executes six scenarios in fresh
+  isolated directories, then reports each result without turning process success into a score pass. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 130)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-055** HISTORICAL SOURCE ONLY: Baseline generation receives only a derived grid containing `scenario_id`,
   `flight_id`, and `time_ns`, plus the shared measurements; truth coordinates and phase are not
-  passed to the baseline.
-- **OA-CPR-056** The wrapper validates candidate and baseline output coverage against the truth grid
+  passed to the baseline. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 140)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-056** HISTORICAL SOURCE ONLY: The wrapper validates candidate and baseline output coverage against the truth grid
   and emits one identity binding per output row, normalizing runner identity to `candidate` and
-  deriving baseline mapping only from known input flight identifiers.
-- **OA-CPR-057** Wrapper metadata labels the Python constant-velocity control `development_control`
-  and never represents it as a professional tracker or qualified comparison baseline.
-- **OA-CPR-058** Replay-call-cost timing is preserved as such and is never converted to first-use
-  wall latency; absent valid timing ledgers leave speed comparison unknown.
-- **OA-CPR-059** The reference validator's evidence status is recorded exactly; a failed or unknown
-  reference cannot be upgraded by the wrapper to qualified evidence.
-- **OA-CPR-060** The qualification seed set is not launched by the development wrapper; runs use the
-  explicit development seed and record source cleanliness and seed/configuration identity.
-- **OA-CPR-061** `--require-competitive-pass` returns nonzero unless every scenario passes accuracy,
-  all-quality, and speed bars; missing, unqualified, or unknown evidence fails that option.
-- **OA-CPR-062** Any build, runner, validator, or evaluator failure exits nonzero and retains the
-  command record, logs, source snapshots, and all outputs created before failure.
-- **OA-CPR-063** JSON artifacts are size bounded, parse as a JSON object with finite values, and
-  malformed content fails with a retained error record when execution has begun.
-- **OA-CPR-064** The command wrapper's aircraft and duration bounds match the standalone runner's
+  deriving baseline mapping only from known input flight identifiers. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 157)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-057** HISTORICAL SOURCE ONLY: Wrapper metadata labels the Python constant-velocity control `development_control`
+  and never represents it as a professional tracker or qualified comparison baseline. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 193)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-058** HISTORICAL SOURCE ONLY: Replay-call-cost timing is preserved as such and is never converted to first-use
+  wall latency; absent valid timing ledgers leave speed comparison unknown. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 212)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-059** HISTORICAL SOURCE ONLY: The reference validator's evidence status is recorded exactly; a failed or unknown
+  reference cannot be upgraded by the wrapper to qualified evidence. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 113, 199)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-060** HISTORICAL SOURCE ONLY: The qualification seed set is not launched by the development wrapper; runs use the
+  explicit development seed and record source cleanliness and seed/configuration identity. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 251)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-061** HISTORICAL SOURCE ONLY: `--require-competitive-pass` returns nonzero unless every scenario passes accuracy,
+  all-quality, and speed bars; missing, unqualified, or unknown evidence fails that option. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 181)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-062** HISTORICAL SOURCE ONLY: Any build, runner, validator, or evaluator failure exits nonzero and retains the
+  command record, logs, source snapshots, and all outputs created before failure. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 49)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-063** HISTORICAL SOURCE ONLY: JSON artifacts are size bounded, parse as a JSON object with finite values, and
+  malformed content fails with a retained error record when execution has begun. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 119)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-064** HISTORICAL SOURCE ONLY: The command wrapper's aircraft and duration bounds match the standalone runner's
   300-aircraft / 1,200-second profile and report the normative profile ID separately from the
-  runner implementation model ID.
-- **OA-CPR-065** Standard output and error are drained into fixed-size bounded buffers while the
+  runner implementation model ID. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 274)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-065** HISTORICAL SOURCE ONLY: Standard output and error are drained into fixed-size bounded buffers while the
   process runs; exceeding a limit or timeout terminates the entire child process group and records
-  the failure.
-- **OA-CPR-066** Each run binds its cohort ID and scoring role to the frozen protocol plus the raw
+  the failure. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 81, 99)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-066** HISTORICAL SOURCE ONLY: Each run binds its cohort ID and scoring role to the frozen protocol plus the raw
   runner manifest seed/scenario; metadata must agree, and the development command cannot launch
-  nominal qualification or sealed fault-cohort seeds.
-- **OA-CPR-067** The wrapper pins the comparison protocol hash (equal to the evaluator's pinned value) and refuses a protocol file or recorded `protocol_sha256` that differs.
-- **OA-CPR-068** A run's status is `completed` only for a clean, reference-validated run; a dirty source tree gives `exploratory (source tree not clean)`, and every status other than `completed`, including `reference_failure`, exits 3 whether or not `--require-competitive-pass` is given.
-- **OA-CPR-210** A `missing` output is an explicit row with scheduled `score_ns == publish_ns`,
-  empty `source_ns` and empty position/velocity values; no required grid row may be omitted.
+  nominal qualification or sealed fault-cohort seeds. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 281)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-067** HISTORICAL SOURCE ONLY: The wrapper pins the comparison protocol hash (equal to the evaluator's pinned value) and refuses a protocol file or recorded `protocol_sha256` that differs. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 294)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-068** HISTORICAL SOURCE ONLY: A run's status is `completed` only for a clean, reference-validated run; a dirty source tree gives `exploratory (source tree not clean)`, and every status other than `completed`, including `reference_failure`, exits 3 whether or not `--require-competitive-pass` is given. Historical evidence source: [tools/test_run_comparison.py (historical test source lines 304, 319)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1086).
+- **OA-CPR-210** HISTORICAL SOURCE ONLY: A `missing` output is an explicit row with scheduled `score_ns == publish_ns`,
+  empty `source_ns` and empty position/velocity values; no required grid row may be omitted. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 133)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
 
 ## Independent synthetic comparison reference
 
-- **OA-CPR-150** The stdlib-only reference validator accepts explicit truth, measurements, manifest, protocol and output paths, applies bounded strict CSV/JSON parsing, and rejects malformed, non-finite, duplicate, reordered or incomplete rows.
-- **OA-CPR-151** The validator independently recomputes supported v2 scenario truth (including all-positive turns and alternating crossing signs), WGS84 ground velocity and regional extent, and sanity-checks velocity with ECEF central differences.
-- **OA-CPR-152** Measurement IDs, causal receive schedule, dropout denominator and reported covariance reconcile with the manifest, including truth-grid event ordinals absent from dropout measurements.
-- **OA-CPR-153** The declared Box-Muller seed/event/axis noise model is checked against deterministic latents, distinct axis keys and finite-sample residual bounds.
-- **OA-CPR-154** Evidence records bind input artifacts and protocol by SHA-256; a passing result requires the supplied runner source bytes to match the manifest's declared implementation SHA-256.
-- **OA-CPR-155** Passing evidence is labeled `independent_simulation` with `declared_model_only` scope and explicitly makes no physical-accuracy claim; it preserves the exact recognized protocol version/status and reports the v1.0.3 dropout fault gate as blocked.
-- **OA-CPR-156** Unknown model/protocol versions or missing required artifacts produce `UNQUALIFIED`; readable contradictions produce `FAIL` with a reason.
-- **OA-CPR-157** The validator checks v1.0.3 paired post-init key-set rules and the separate 20-seed dropout fault cohort, exact allocation and pending gates; it never presents that blocked cohort as a passed quality gate. Unit tests cover evidence hashes, negative controls, and missing/mismatched runner source.
+- **OA-CPR-150** HISTORICAL SOURCE ONLY: The stdlib-only reference validator accepts explicit truth, measurements, manifest, protocol and output paths, applies bounded strict CSV/JSON parsing, and rejects malformed, non-finite, duplicate, reordered or incomplete rows. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 318, 354)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-151** HISTORICAL SOURCE ONLY: The validator independently recomputes supported v2 scenario truth (including all-positive turns and alternating crossing signs), WGS84 ground velocity and regional extent, and sanity-checks velocity with ECEF central differences. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 232, 243, 278, 288)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-152** HISTORICAL SOURCE ONLY: Measurement IDs, causal receive schedule, dropout denominator and reported covariance reconcile with the manifest, including truth-grid event ordinals absent from dropout measurements. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 232, 298, 318)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-153** HISTORICAL SOURCE ONLY: The declared Box-Muller seed/event/axis noise model is checked against deterministic latents, distinct axis keys and finite-sample residual bounds. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 232, 344)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-154** HISTORICAL SOURCE ONLY: Evidence records bind input artifacts and protocol by SHA-256; a passing result requires the supplied runner source bytes to match the manifest's declared implementation SHA-256. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 388, 403)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-155** HISTORICAL SOURCE ONLY: Passing evidence is labeled `independent_simulation` with `declared_model_only` scope and explicitly makes no physical-accuracy claim; it preserves the exact recognized protocol version/status and reports the v1.0.3 dropout fault gate as blocked. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 232, 388)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-156** HISTORICAL SOURCE ONLY: Unknown model/protocol versions or missing required artifacts produce `UNQUALIFIED`; readable contradictions produce `FAIL` with a reason. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 379, 403)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
+- **OA-CPR-157** HISTORICAL SOURCE ONLY: The validator checks v1.0.3 paired post-init key-set rules and the separate 20-seed dropout fault cohort, exact allocation and pending gates; it never presents that blocked cohort as a passed quality gate. Unit tests cover evidence hashes, negative controls, and missing/mismatched runner source. Historical evidence source: [tools/test_comparison_reference.py (historical test source lines 416)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1016).
 
-- **OA-CPR-211** The scenario epoch is the score origin; candidate initialization is 2-of-3 distinct
-  events, and the development control requires two distinct input events before usable output.
-- **OA-CPR-212** Every run retains raw cold-start and all-grid results and separately scores only
-  `time_ns >= epoch + 2 s` as post-initialization metrics.
-- **OA-CPR-213** Coast status is determined from actual supporting source age and is required when
-  that age exceeds two seconds; only `valid` rows count as usable in post-initialization coverage.
-- **OA-CPR-214** Nominal scenarios straight, turn, acceleration, crossing, and delayed require
-  post-initialization usable coverage ≥0.999 and candidate coverage no lower than baseline.
-- **OA-CPR-215** Dropout is diagnostic-only under v1 and is excluded from qualification gates for
-  its predeclared 4-of-12 absent-source schedule and resulting 2-of-12 coast interval.
-- **OA-CPR-216** The runner, reference validator, evaluator, and wrapper preserve and report the
+- **OA-CPR-211** HISTORICAL SOURCE ONLY: The scenario epoch is the score origin; candidate initialization is 2-of-3 distinct
+  events, and the development control requires two distinct input events before usable output. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-212** HISTORICAL SOURCE ONLY: Every run retains raw cold-start and all-grid results and separately scores only
+  `time_ns >= epoch + 2 s` as post-initialization metrics. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-213** HISTORICAL SOURCE ONLY: Coast status is determined from actual supporting source age and is required when
+  that age exceeds two seconds; only `valid` rows count as usable in post-initialization coverage. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-214** HISTORICAL SOURCE ONLY: Nominal scenarios straight, turn, acceleration, crossing, and delayed require
+  post-initialization usable coverage ≥0.999 and candidate coverage no lower than baseline. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-215** HISTORICAL SOURCE ONLY: Dropout is diagnostic-only under v1 and is excluded from qualification gates for
+  its predeclared 4-of-12 absent-source schedule and resulting 2-of-12 coast interval. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-216** HISTORICAL SOURCE ONLY: The runner, reference validator, evaluator, and wrapper preserve and report the
   frozen v1.0.3 initialization, scenario-role, paired-key, and fault-cohort values without tuning
-  them from candidate results.
-- **OA-CPR-217** The v1 dropout fault cohort is separate from the 100 nominal performance seeds,
+  them from candidate results. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-217** HISTORICAL SOURCE ONLY: The v1 dropout fault cohort is separate from the 100 nominal performance seeds,
   uses seeds 1,000,101 through 1,000,120 and 2,000 additional simulated aircraft-hours, remains
   unopened, and blocks any all-quality pass until every independently reviewed fault gate is
-  measured and passes; nominal seed count cannot erase the fault-mode gate.
-- **OA-CPR-218** Qualified v1 accuracy requires identical candidate and baseline usable post-init
+  measured and passes; nominal seed count cannot erase the fault-mode gate. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 169)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-218** HISTORICAL SOURCE ONLY: Qualified v1 accuracy requires identical candidate and baseline usable post-init
   truth-grid key sets; a mismatch blocks qualified accuracy while raw per-system metrics and
-  keyset intersection/difference counts remain reported.
-- **OA-CPR-219** The evaluator pins the SHA-256 of `validation/comparison-protocol-v1.json`; any other protocol bytes make accuracy qualification `unqualified_protocol_hash_mismatch` with the reason "protocol file does not match the frozen v1 hash", and every threshold it applies (ratios, coverage minimum, coast age, initialization window) is read from the verified protocol.
-- **OA-CPR-220** Every unpaired position, velocity, age and per-group statistic carries its coverage (rows used, rows expected, fraction) in the same object as its figures.
-- **OA-CPR-221** Parsed integers and numbers must match a strict decimal pattern; underscores, spaces, a leading plus sign, and inf/nan text are refused.
-- **OA-CPR-222** The cluster bootstrap reports its replicate count and how many replicates were dropped for a zero denominator.
+  keyset intersection/difference counts remain reported. Historical evidence source: [tools/test_comparison_protocol.py (historical test source lines 141)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1011).
+- **OA-CPR-219** HISTORICAL SOURCE ONLY: The evaluator pins the SHA-256 of [historical source: `validation/comparison-protocol-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1146); any other protocol bytes make accuracy qualification `unqualified_protocol_hash_mismatch` with the reason "protocol file does not match the frozen v1 hash", and every threshold it applies (ratios, coverage minimum, coast age, initialization window) is read from the verified protocol. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 332, 341)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-220** HISTORICAL SOURCE ONLY: Every unpaired position, velocity, age and per-group statistic carries its coverage (rows used, rows expected, fraction) in the same object as its figures. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 356)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-221** HISTORICAL SOURCE ONLY: Parsed integers and numbers must match a strict decimal pattern; underscores, spaces, a leading plus sign, and inf/nan text are refused. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 370)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
+- **OA-CPR-222** HISTORICAL SOURCE ONLY: The cluster bootstrap reports its replicate count and how many replicates were dropped for a zero denominator. Historical evidence source: [tools/test_comparison_evaluator.py (historical test source lines 381)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1006).
 
 ## Motion-model development study
 
-- **OA-ACC-150** The versioned study preregistration is committed before experiment outputs and fixes its developmental-only claim scope.
-- **OA-ACC-151** The study evaluates exactly `H_Q_CV` values 1, 0.1, and 0.01 while all other motion and measurement settings remain frozen at default.
-- **OA-ACC-152** Training runs exactly three candidate settings across seeds 1–3, six v1 scenarios and onset-exit (63 candidate run cases), with 20 aircraft for 300 seconds; each is paired to frozen default and winner selection follows the preregistered pooled nominal RMS rule subject to all gates.
-- **OA-ACC-153** Seeds 4–6 are used only once for the selected candidate paired with the frozen-default control across all six v1 scenarios and onset-exit; no other experimental setting is run, and results cannot retune or replace the selected candidate.
-- **OA-ACC-154** The study excludes qualification seeds 1,000,001 and above and the sealed fault cohort.
-- **OA-ACC-155** Candidate selection requires zero lost, pending or refused inputs, full nominal post-initialization coverage, identical usable key sets and the preregistered 1.02 regression bounds.
-- **OA-ACC-156** Dropout remains diagnostic-only and is compared to frozen default using the preregistered paired p99 and coverage checks.
-- **OA-ACC-157** Mirrored onset-exit transitions are scored separately by direction and entry/exit in fixed 30-second windows; both motion probability and turn rate must cross their thresholds for three samples, candidate lag is at most one second worse than default, and censoring fails the response gate.
-- **OA-ACC-158** Posterior 2D containment is computed from candidate ENU covariance using a seed-then-flight paired cluster bootstrap; preregistered one-sided lower-bound floors apply per nominal scenario and each onset-exit direction/window group, invalid covariance fails the setting, and overcoverage is reported.
-- **OA-ACC-159** The study does not claim NIS, physical accuracy, professional performance, or independent qualification; thresholds are not changed after observing results.
+- **OA-ACC-150** HISTORICAL SOURCE ONLY: The versioned study preregistration is committed before experiment outputs and fixes its developmental-only claim scope. Historical evidence source: [tools/test_motion_study.py (historical test source lines 36, 210, 251, 267)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-151** HISTORICAL SOURCE ONLY: The study evaluates exactly `H_Q_CV` values 1, 0.1, and 0.01 while all other motion and measurement settings remain frozen at default. Historical evidence source: [tools/test_motion_study.py (historical test source lines 44)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-152** HISTORICAL SOURCE ONLY: Training runs exactly three candidate settings across seeds 1–3, six v1 scenarios and onset-exit (63 candidate run cases), with 20 aircraft for 300 seconds; each is paired to frozen default and winner selection follows the preregistered pooled nominal RMS rule subject to all gates. Historical evidence source: [tools/test_motion_study.py (historical test source lines 135)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-153** HISTORICAL SOURCE ONLY: Seeds 4–6 are used only once for the selected candidate paired with the frozen-default control across all six v1 scenarios and onset-exit; no other experimental setting is run, and results cannot retune or replace the selected candidate. Historical evidence source: [tools/test_motion_study.py (historical test source lines 135, 166)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-154** HISTORICAL SOURCE ONLY: The study excludes qualification seeds 1,000,001 and above and the sealed fault cohort. Historical evidence source: [tools/test_motion_study.py (historical test source lines 166)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-155** HISTORICAL SOURCE ONLY: Candidate selection requires zero lost, pending or refused inputs, full nominal post-initialization coverage, identical usable key sets and the preregistered 1.02 regression bounds. Historical evidence source: [tools/test_motion_study.py (historical test source lines 124, 251, 267)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-156** HISTORICAL SOURCE ONLY: Dropout remains diagnostic-only and is compared to frozen default using the preregistered paired p99 and coverage checks. Historical evidence source: [tools/test_motion_study.py (historical test source lines 218)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-157** HISTORICAL SOURCE ONLY: Mirrored onset-exit transitions are scored separately by direction and entry/exit in fixed 30-second windows; both motion probability and turn rate must cross their thresholds for three samples, candidate lag is at most one second worse than default, and censoring fails the response gate. Historical evidence source: [tools/test_motion_study.py (historical test source lines 36, 44, 53, 118, 187)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-158** HISTORICAL SOURCE ONLY: Posterior 2D containment is computed from candidate ENU covariance using a seed-then-flight paired cluster bootstrap; preregistered one-sided lower-bound floors apply per nominal scenario and each onset-exit direction/window group, invalid covariance fails the setting, and overcoverage is reported. Historical evidence source: [tools/test_motion_study.py (historical test source lines 75, 109, 251)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-159** HISTORICAL SOURCE ONLY: The study does not claim NIS, physical accuracy, professional performance, or independent qualification; thresholds are not changed after observing results. Historical evidence source: [tools/test_motion_study.py (historical test source lines 362)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
 ## Motion filter diagnostics study
 
-- **OA-ACC-160** Every candidate setting has a recorded pass for the preselection `oa-track core accelerating_flight_is_tracked` regression guard; missing or nonzero evidence blocks selection, and the selected candidate receives the full core suite afterward.
+- **OA-ACC-160** HISTORICAL SOURCE ONLY: Every candidate setting has a recorded pass for the preselection `oa-track core accelerating_flight_is_tracked` regression guard; missing or nonzero evidence blocks selection, and the selected candidate receives the full core suite afterward. Historical evidence source: [tools/test_motion_study.py (historical test source lines 124, 210, 251)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
 ## Independent track-set accuracy scoring
 
-- **OA-ACC-050** The set scorer is a standalone Python standard-library tool with explicit truth, outputs, manifest and evidence paths.
-- **OA-ACC-051** Truth and output CSV headers exactly match the registered snapshot schemas.
-- **OA-ACC-052** Input bytes, records, fields, grid ticks, per-tick points and matching work are bounded; exceeded exact-work limits return `UNQUALIFIED`.
-- **OA-ACC-053** Invalid IDs, timestamps, statuses, coordinates, non-finite values and out-of-range geodetic positions are excluded and counted.
-- **OA-ACC-054** Manifest schema version, scenario, run configuration, sources, grid and expected truth counts are validated before scoring.
-- **OA-ACC-055** Truth, output and manifest artifacts are hash-bound; declared source file hashes and row counts reconcile with supplied bytes; whole and measured fusion input fingerprints/counts match their offered input counts.
-- **OA-ACC-056** Manifest accounting requires explicit export validity, strict processing state, reconciliation flags and complete nonnegative counters; unassigned plots remain reported, not treated as loss by default.
-- **OA-ACC-057** The truth manifest inventory explicitly names every score tick and expected cardinality, including zero-truth ticks.
-- **OA-ACC-058** The output manifest inventory explicitly names every score tick and emitted row count, including intentional empty output sets.
-- **OA-ACC-059** An output snapshot count mismatch or incomplete truth inventory is `UNQUALIFIED`; absent outputs are never silently interpreted as valid empty sets.
-- **OA-ACC-060** A declared intentional empty output set at a required tick is scored as an empty track set and counts all truth objects as misses.
-- **OA-ACC-061** Missing whole output ticks are separately reported; expected nonempty output ticks with no emitted rows are `UNQUALIFIED`.
-- **OA-ACC-062** A zero-truth snapshot is valid and charges the false-track penalty for each emitted output.
-- **OA-ACC-063** Duplicate truth and output IDs are detected per time, counted, excluded after the first occurrence and invalidate trace quality.
-- **OA-ACC-064** Malformed rows are counted and excluded; scoring cannot pass with malformed rows.
-- **OA-ACC-065** Scenario/time exclusions and invalid identity rows are included in named excluded-truth and excluded-output counts.
-- **OA-ACC-066** Both `valid` and `coast` outputs with positions participate in the set metric.
-- **OA-ACC-067** Output source timestamps are nonnegative, within the signed timestamp domain and no later than their score time.
-- **OA-ACC-068** Truth IDs and output track IDs are unique within each snapshot; IDs may persist across snapshots.
-- **OA-ACC-069** Every row is joined only to the manifest scenario and a declared grid timestamp.
-- **OA-ACC-070** The preregistered score is GOSPA with p=2, alpha=2 and c=1000 m.
-- **OA-ACC-071** Pair distances use the declared zero-height WGS84 ECEF chord, including correct behavior at the dateline and antipodes.
-- **OA-ACC-072** A bounded 3-D spatial hash generates every possible pair strictly inside the cutoff without all-pairs distance evaluation.
-- **OA-ACC-073** Pair distances at or above 1000 m are never matched; a spatial-bin margin cannot change the final metric cutoff.
-- **OA-ACC-074** The score uses a minimum-cost one-to-one partial assignment; each truth and output occurs in at most one match.
-- **OA-ACC-075** Each unmatched truth contributes c²/2 to squared GOSPA cost.
-- **OA-ACC-076** Each unmatched output contributes c²/2 to squared GOSPA cost.
-- **OA-ACC-077** Each selected in-cutoff pair contributes its squared ECEF chord distance to localization cost.
-- **OA-ACC-078** Snapshot GOSPA distance is the square root of localization, missed-object and false-object squared costs.
-- **OA-ACC-079** The exact assignment solver is implemented in-tree without SciPy or other external dependencies.
-- **OA-ACC-080** Candidate graphs are decomposed into independent connected components before exact assignment.
-- **OA-ACC-081** Equal-cost assignments use stable sorted-ID row/column order and a deterministic first-minimum solver rule.
-- **OA-ACC-082** Local equal-nearest candidate ties are counted and labeled with their numerical tie tolerance.
-- **OA-ACC-083** Global assignment uniqueness is explicitly reported as not assessed; a deterministic representative is not claimed unique.
-- **OA-ACC-084** Track-ID to truth-ID assignment changes between adjacent ticks are reported by both IDs and time.
-- **OA-ACC-085** Truth-ID to track-ID changes between adjacent ticks are reported by both IDs and time.
-- **OA-ACC-086** Proximity-based assignment and association changes are never represented as proof of physical identity continuity.
-- **OA-ACC-087** Every manifest score tick has a result row with truth/output cardinality, matches, misses, extras, costs and GOSPA.
-- **OA-ACC-088** Aggregate output reports summed localization, missed, extra and total costs and counts across all ticks.
-- **OA-ACC-089** Intentional empty outputs and missing output snapshots are distinguishable through the per-tick manifest inventory.
-- **OA-ACC-090** Inventory rows are ordered, unique, nonnegative and cover the complete inclusive grid.
-- **OA-ACC-091** Truth point counts and truth file declarations reconcile with per-tick truth inventories before any score is emitted.
-- **OA-ACC-092** Offered, input, processed, applied and pending counts reconcile using the declared fusion accounting identities.
-- **OA-ACC-093** Late/refused events, input-address refusals, queue overflow, work failure, counter overflow, prediction failure and output overflow block the strict processing-quality pass; complete structurally valid exports retain descriptive metrics with status `UNQUALIFIED_PROCESSING`.
-- **OA-ACC-094** No approximate assignment fallback is permitted when a component or work bound is exceeded.
-- **OA-ACC-095** Retained candidate edges have explicit per-tick and whole-run caps checked before storing each edge.
-- **OA-ACC-096** Assignment component size has an explicit hard cap; exceeding it produces `UNQUALIFIED`.
-- **OA-ACC-097** Candidate-search and Hungarian cubic work have explicit hard caps; exceeding them produces `UNQUALIFIED`.
-- **OA-ACC-098** Small-set exact assignments are exhaustively cross-checked against a separate brute-force partial-matching implementation for all sizes through four.
-- **OA-ACC-099** The report is a set-level synthetic metric only; it makes no full-quality or physical identity claim.
-- **OA-ACC-161** Study CSVs enforce exact bounded schemas, finite numeric values, unique truth/diagnostic/output keys, unique event IDs and nonregressing input order.
-- **OA-ACC-162** Candidate and frozen-default artifacts bind identical truth and measurement bytes, the six compiled motion parameters, source/configuration hashes, and the preregistered `H_Q_CV` difference only.
-- **OA-ACC-163** The scorer reports all-grid, cold-start and post-initialization position/velocity metrics plus valid/coast/missing counts and fractions, with paired post-initialization position/velocity metrics also split by truth phase.
-- **OA-ACC-164** The native regression guard passes only with hash-verified result and log artifacts, matching source identity, the exact pinned test command and a one-test successful log summary.
-- **OA-ACC-165** Candidate and frozen-default builds share the same source head and runner, have parameter-source bytes differing only at the registered `H_Q_CV` declaration, bind a source diff limited to that declaration, and both carry passing native regression evidence.
-- **OA-ACC-166** Run manifests use the frozen `adsb_kinematic_v2` model for the six established scenarios and `adsb_motion_study_v1` only for onset-exit.
-- **OA-ACC-167** Onset-exit truth validation compares geographic velocity using the WGS84 Jacobian at each generated latitude while retaining the frozen position and velocity tolerances.
-- **OA-ACC-168** Containment uses position error in candidate-local ENU axes matching emitted covariance, and turn-rate residuals use the tracker's clockwise-positive sign convention.
-- **OA-ACC-169** The motion-study scorer, selector and checker load `validation/motion-study-v1.json` only if its bytes match the pinned v1 SHA-256, and otherwise fail closed with "protocol file does not match the frozen v1 hash".
+- **OA-ACC-050** HISTORICAL SOURCE ONLY: The set scorer is a standalone Python standard-library tool with explicit truth, outputs, manifest and evidence paths. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 176, 205)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-051** HISTORICAL SOURCE ONLY: Truth and output CSV headers exactly match the registered snapshot schemas. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-052** HISTORICAL SOURCE ONLY: Input bytes, records, fields, grid ticks, per-tick points and matching work are bounded; exceeded exact-work limits return `UNQUALIFIED`. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-053** HISTORICAL SOURCE ONLY: Invalid IDs, timestamps, statuses, coordinates, non-finite values and out-of-range geodetic positions are excluded and counted. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 232, 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-054** HISTORICAL SOURCE ONLY: Manifest schema version, scenario, run configuration, sources, grid and expected truth counts are validated before scoring. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 205)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-055** HISTORICAL SOURCE ONLY: Truth, output and manifest artifacts are hash-bound; declared source file hashes and row counts reconcile with supplied bytes; whole and measured fusion input fingerprints/counts match their offered input counts. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 205)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-056** HISTORICAL SOURCE ONLY: Manifest accounting requires explicit export validity, strict processing state, reconciliation flags and complete nonnegative counters; unassigned plots remain reported, not treated as loss by default. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 457)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-057** HISTORICAL SOURCE ONLY: The truth manifest inventory explicitly names every score tick and expected cardinality, including zero-truth ticks. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-058** HISTORICAL SOURCE ONLY: The output manifest inventory explicitly names every score tick and emitted row count, including intentional empty output sets. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259, 271)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-059** HISTORICAL SOURCE ONLY: An output snapshot count mismatch or incomplete truth inventory is `UNQUALIFIED`; absent outputs are never silently interpreted as valid empty sets. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 271)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-060** HISTORICAL SOURCE ONLY: A declared intentional empty output set at a required tick is scored as an empty track set and counts all truth objects as misses. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-061** HISTORICAL SOURCE ONLY: Missing whole output ticks are separately reported; expected nonempty output ticks with no emitted rows are `UNQUALIFIED`. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259, 271)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-062** HISTORICAL SOURCE ONLY: A zero-truth snapshot is valid and charges the false-track penalty for each emitted output. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187, 285)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-063** HISTORICAL SOURCE ONLY: Duplicate truth and output IDs are detected per time, counted, excluded after the first occurrence and invalidate trace quality. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 232, 259)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-064** HISTORICAL SOURCE ONLY: Malformed rows are counted and excluded; scoring cannot pass with malformed rows. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-065** HISTORICAL SOURCE ONLY: Scenario/time exclusions and invalid identity rows are included in named excluded-truth and excluded-output counts. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-066** HISTORICAL SOURCE ONLY: Both `valid` and `coast` outputs with positions participate in the set metric. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 285)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-067** HISTORICAL SOURCE ONLY: Output source timestamps are nonnegative, within the signed timestamp domain and no later than their score time. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 232)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-068** HISTORICAL SOURCE ONLY: Truth IDs and output track IDs are unique within each snapshot; IDs may persist across snapshots. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259, 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-069** HISTORICAL SOURCE ONLY: Every row is joined only to the manifest scenario and a declared grid timestamp. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 340)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-070** HISTORICAL SOURCE ONLY: The preregistered score is GOSPA with p=2, alpha=2 and c=1000 m. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-071** HISTORICAL SOURCE ONLY: Pair distances use the declared zero-height WGS84 ECEF chord, including correct behavior at the dateline and antipodes. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 318)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-072** HISTORICAL SOURCE ONLY: A bounded 3-D spatial hash generates every possible pair strictly inside the cutoff without all-pairs distance evaluation. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 318)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-073** HISTORICAL SOURCE ONLY: Pair distances at or above 1000 m are never matched; a spatial-bin margin cannot change the final metric cutoff. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 318)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-074** HISTORICAL SOURCE ONLY: The score uses a minimum-cost one-to-one partial assignment; each truth and output occurs in at most one match. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293, 365, 381, 393)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-075** HISTORICAL SOURCE ONLY: Each unmatched truth contributes c²/2 to squared GOSPA cost. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-076** HISTORICAL SOURCE ONLY: Each unmatched output contributes c²/2 to squared GOSPA cost. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187, 285)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-077** HISTORICAL SOURCE ONLY: Each selected in-cutoff pair contributes its squared ECEF chord distance to localization cost. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-078** HISTORICAL SOURCE ONLY: Snapshot GOSPA distance is the square root of localization, missed-object and false-object squared costs. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 187, 393)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-079** HISTORICAL SOURCE ONLY: The exact assignment solver is implemented in-tree without SciPy or other external dependencies. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 393)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-080** HISTORICAL SOURCE ONLY: Candidate graphs are decomposed into independent connected components before exact assignment. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 393)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-081** HISTORICAL SOURCE ONLY: Equal-cost assignments use stable sorted-ID row/column order and a deterministic first-minimum solver rule. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 308)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-082** HISTORICAL SOURCE ONLY: Local equal-nearest candidate ties are counted and labeled with their numerical tie tolerance. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 308)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-083** HISTORICAL SOURCE ONLY: Global assignment uniqueness is explicitly reported as not assessed; a deterministic representative is not claimed unique. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 308)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-084** HISTORICAL SOURCE ONLY: Track-ID to truth-ID assignment changes between adjacent ticks are reported by both IDs and time. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-085** HISTORICAL SOURCE ONLY: Truth-ID to track-ID changes between adjacent ticks are reported by both IDs and time. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-086** HISTORICAL SOURCE ONLY: Proximity-based assignment and association changes are never represented as proof of physical identity continuity. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-087** HISTORICAL SOURCE ONLY: Every manifest score tick has a result row with truth/output cardinality, matches, misses, extras, costs and GOSPA. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-088** HISTORICAL SOURCE ONLY: Aggregate output reports summed localization, missed, extra and total costs and counts across all ticks. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-089** HISTORICAL SOURCE ONLY: Intentional empty outputs and missing output snapshots are distinguishable through the per-tick manifest inventory. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 259, 271)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-090** HISTORICAL SOURCE ONLY: Inventory rows are ordered, unique, nonnegative and cover the complete inclusive grid. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 271)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-091** HISTORICAL SOURCE ONLY: Truth point counts and truth file declarations reconcile with per-tick truth inventories before any score is emitted. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 232)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-092** HISTORICAL SOURCE ONLY: Offered, input, processed, applied and pending counts reconcile using the declared fusion accounting identities. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 457)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-093** HISTORICAL SOURCE ONLY: Late/refused events, input-address refusals, queue overflow, work failure, counter overflow, prediction failure and output overflow block the strict processing-quality pass; complete structurally valid exports retain descriptive metrics with status `UNQUALIFIED_PROCESSING`. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 457)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-094** HISTORICAL SOURCE ONLY: No approximate assignment fallback is permitted when a component or work bound is exceeded. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-095** HISTORICAL SOURCE ONLY: Retained candidate edges have explicit per-tick and whole-run caps checked before storing each edge. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-096** HISTORICAL SOURCE ONLY: Assignment component size has an explicit hard cap; exceeding it produces `UNQUALIFIED`. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-097** HISTORICAL SOURCE ONLY: Candidate-search and Hungarian cubic work have explicit hard caps; exceeding them produces `UNQUALIFIED`. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-098** HISTORICAL SOURCE ONLY: Small-set exact assignments are exhaustively cross-checked against a separate brute-force partial-matching implementation for all sizes through four. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 365, 381, 393)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-099** HISTORICAL SOURCE ONLY: The report is a set-level synthetic metric only; it makes no full-quality or physical identity claim. Historical evidence source: [tools/test_track_set_score.py (historical test source lines 293)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1096).
+- **OA-ACC-161** HISTORICAL SOURCE ONLY: Study CSVs enforce exact bounded schemas, finite numeric values, unique truth/diagnostic/output keys, unique event IDs and nonregressing input order. Historical evidence source: [tools/test_motion_study.py (historical test source lines 317, 351)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-162** HISTORICAL SOURCE ONLY: Candidate and frozen-default artifacts bind identical truth and measurement bytes, the six compiled motion parameters, source/configuration hashes, and the preregistered `H_Q_CV` difference only. Historical evidence source: [tools/test_motion_study.py (historical test source lines 332)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-163** HISTORICAL SOURCE ONLY: The scorer reports all-grid, cold-start and post-initialization position/velocity metrics plus valid/coast/missing counts and fractions, with paired post-initialization position/velocity metrics also split by truth phase. Historical evidence source: [tools/test_motion_study.py (historical test source lines 332)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-164** HISTORICAL SOURCE ONLY: The native regression guard passes only with hash-verified result and log artifacts, matching source identity, the exact pinned test command and a one-test successful log summary. Historical evidence source: [tools/test_motion_study.py (historical test source lines 332)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-165** HISTORICAL SOURCE ONLY: Candidate and frozen-default builds share the same source head and runner, have parameter-source bytes differing only at the registered `H_Q_CV` declaration, bind a source diff limited to that declaration, and both carry passing native regression evidence. Historical evidence source: [tools/test_motion_study.py (historical test source lines 275)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-166** HISTORICAL SOURCE ONLY: Run manifests use the frozen `adsb_kinematic_v2` model for the six established scenarios and `adsb_motion_study_v1` only for onset-exit. Historical evidence source: [tools/test_motion_study.py (historical test source lines 305)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-167** HISTORICAL SOURCE ONLY: Onset-exit truth validation compares geographic velocity using the WGS84 Jacobian at each generated latitude while retaining the frozen position and velocity tolerances. Historical evidence source: [tools/test_motion_study.py (historical test source lines 53)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-168** HISTORICAL SOURCE ONLY: Containment uses position error in candidate-local ENU axes matching emitted covariance, and turn-rate residuals use the tracker's clockwise-positive sign convention. Historical evidence source: [tools/test_motion_study.py (historical test source lines 83, 95)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
+- **OA-ACC-169** HISTORICAL SOURCE ONLY: The motion-study scorer, selector and checker load [historical source: `validation/motion-study-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1156) only if its bytes match the pinned v1 SHA-256, and otherwise fail closed with "protocol file does not match the frozen v1 hash". Historical evidence source: [tools/test_motion_study.py (historical test source lines 369)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1046).
 
-- **OA-RDF-024** `tools/replay_compare.sh` reads from each commit's tree, before any build, the
+- **OA-RDF-024** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) reads from each commit's tree, before any build, the
   digest format it will emit (the header constant of its `canon.rs`, or v2 for a commit that gets
   the overlay); a commit that would emit v1, a half-way commit (only one of `canon.rs` and
   `--digest`) or an unknown header is exit 2. It runs both `oa-track-run` calls in the same
   `env -i` environment as the builds, and records the diff tool's build commit and whether that
-  tree was clean in the report and in `summary.txt`.
+  tree was clean in the report and in `summary.txt`. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 667, 678)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 - **OA-RDF-025** Replay witness comparison accepts two guarded regular files containing only
   the versioned settings, complete ordered-input, and final-state lines. Each file is limited
   to 4 KiB. Positive frame counts and zero refusal counters are required. The verdict checks
   settings first, then admitted frame count and ordered-input digest, then final-state digest.
-- **OA-TRK-377** A P-002 hold-out run (neither `--development` nor `--allow-dirty`) needs
+- **OA-TRK-377** HISTORICAL SOURCE ONLY: A P-002 hold-out run (neither `--development` nor `--allow-dirty`) needs
   `--frozen-commit <40 hex>` and is refused (exit 2) unless the commit embedded in the binary at
-  build time (`OA_BUILD_COMMIT`, with `OA_BUILD_DIRTY=0`, set by `tools/p002_build.sh`) equals it,
+  build time (`OA_BUILD_COMMIT`, with `OA_BUILD_DIRTY=0`, set by [historical source: `tools/p002_build.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L936)) equals it,
   and the working tree at run time is at that commit and clean. This gates which runs count as
   hold-out scores; it does not change what is computed.
-- **OA-TRK-389** The P-002 scorer scores every system, passthrough included, on the truth legs that contain
+- **OA-TRK-389** HISTORICAL SOURCE ONLY: The P-002 scorer scores every system, passthrough included, on the truth legs that contain
   an aircraft's grid samples, and on no others; no system chooses its own flight (P-004). The grid is the
   paired samples of the aircraft's most-paired ERAM flight. The output prints each system's coverage under that rule and under the replaced per-system rule.
-- **OA-TRK-390** The reacquired group is OpenATCA's rows within 10 s after an update row of the same address
+- **OA-TRK-390** HISTORICAL SOURCE ONLY: The reacquired group is OpenATCA's rows within 10 s after an update row of the same address
   flagged `O_REACQUIRED`; ERAM and passthrough are shown on the same samples.
-- **OA-TRK-391** Every grid sample at which a system has no value is counted in exactly one class per system:
+- **OA-TRK-391** HISTORICAL SOURCE ONLY: Every grid sample at which a system has no value is counted in exactly one class per system:
   before its first row for the address, after its last, in a gap, address never present, other.
-- **OA-TRK-392** M1, M3t and M5 and their breakdowns are computed on the two-way common set (OpenATCA and ERAM
+- **OA-TRK-392** HISTORICAL SOURCE ONLY: M1, M3t and M5 and their breakdowns are computed on the two-way common set (OpenATCA and ERAM
   both have a value); the three-way set is used only for the reference-floor test; the n of each set is printed.
-- **OA-TRK-393** M1 median, M5 ground-speed median and M4t at 300 m are the primary metrics. Each run prints,
+- **OA-TRK-393** HISTORICAL SOURCE ONLY: M1 median, M5 ground-speed median and M4t at 300 m are the primary metrics. Each run prints,
   per primary metric, whether the day's interval of OpenATCA minus ERAM excludes zero in OpenATCA's favour,
   in ERAM's favour, or neither, as `CLAIM` lines; `p002 --combine <dirA> <dirB> <dirC>` applies the cross-day
   rule (OpenATCA's favour on A and B, C not in ERAM's favour) and refuses a day that is not a hold-out run, days
   scored at different commits or by different binaries, days with the same clip hash, a `samples.csv` that is
   not the one its run recorded, and primary metrics that differ from those recomputed from the three `samples.csv`.
-- **OA-TRK-394** `--candidate-commit <40 hex>` is required with `--frozen-commit`; the run is refused unless
+- **OA-TRK-394** HISTORICAL SOURCE ONLY: `--candidate-commit <40 hex>` is required with `--frozen-commit`; the run is refused unless
   `git diff --name-only <candidate> <frozen>` is exactly `crates/oa-sealed/sealed_paths.txt`; both commits are
   printed.
-- **OA-TRK-395** The scorer writes `p002.txt` and `samples.csv` to `.partial` names, flushes them and renames
+- **OA-TRK-395** HISTORICAL SOURCE ONLY: The scorer writes `p002.txt` and `samples.csv` to `.partial` names, flushes them and renames
   both (after the ledger line of a hold-out run, OA-TRK-399), only if neither final name exists; otherwise it refuses and writes nothing; a leftover `.partial` is
   reported. It prints the SFDPS loader notes, the replay hash and the ingest drop counts.
-- **OA-TRK-396** On a development run, `--exclude-window <from ISO> <to ISO>` (repeatable, whole-nanosecond
+- **OA-TRK-396** HISTORICAL SOURCE ONLY: On a development run, `--exclude-window <from ISO> <to ISO>` (repeatable, whole-nanosecond
   or whole-second ISO times) removes every grid sample inside any window for all three systems alike, before any metric; each window and
   the number of samples it removed are printed and written to the `CLAIM` lines.
-- **OA-TRK-397** Each `CLAIM metric=` line carries `floor=0|1` and the three-way OpenATCA and passthrough
+- **OA-TRK-397** HISTORICAL SOURCE ONLY: Each `CLAIM metric=` line carries `floor=0|1` and the three-way OpenATCA and passthrough
   values it was judged on (M4t on the share over all grid samples); `--combine` prints "AT REFERENCE FLOOR:
   no claim" for a metric whose floor applies on any day and never "RULE MET" for it.
-- **OA-TRK-398** A hold-out run takes its excluded windows only from `--damage-report` (an `oa-feed-gaps`
+- **OA-TRK-398** HISTORICAL SOURCE ONLY: A hold-out run takes its excluded windows only from `--damage-report` (an `oa-feed-gaps`
   report: the `window:` line, the `exclude <iso> <iso>` lines and the verdict line `CLEAN`), and refuses
   `--exclude-window`, a report that is not CLEAN, a window under 600 s, windows over 3,600 s in all, and a
   report whose window is not the scored window: it must lie inside the clip's UTC day and match S = [max(day
   start, first SFDPS message), min(day end, last SFDPS message, last clip report)] to within 60 s at each end
   (both windows are printed on a refusal). The parser is tested on reports printed by the tool itself.
-- **OA-TRK-399** Every run needs `--ledger <file>` and is refused when the clip's SHA-256 is in it; a hold-out
+- **OA-TRK-399** HISTORICAL SOURCE ONLY: Every run needs `--ledger <file>` and is refused when the clip's SHA-256 is in it; a hold-out
   run appends one line (clip SHA-256, scored commit, candidate commit, UTC time) after both `.partial` files are
   written and flushed and before either is renamed; if the append fails the partials are deleted and the run
   fails, so a ledger line exists only when both result files were written.
-- **OA-TRK-400** OpenATCA's and ERAM's time offsets are fitted on the two-way common set, the passthrough's on
+- **OA-TRK-400** HISTORICAL SOURCE ONLY: OpenATCA's and ERAM's time offsets are fitted on the two-way common set, the passthrough's on
   the three-way set (P-008 §1).
 
 - **OA-TRK-401** Velocity lag. A measurement carries `vel_lag_s`, how far its velocity lags behind the
@@ -5771,7 +5773,7 @@ scope.
     and not negative. A singular innovation covariance changes nothing.
   - Limit: with the ADS-B lag, the shipped gate accepts a report forged 2 km away after a 9 s gap in the
     track's reports, against 10 s without the lag (docs/TURNS_EXPERIMENTS.md).
-- **OA-TRK-402** `turn_diag` reports OpenATCA's and ERAM's cross-track and track-angle error on the common
+- **OA-TRK-402** HISTORICAL SOURCE ONLY: `turn_diag` reports OpenATCA's and ERAM's cross-track and track-angle error on the common
   samples of a P-002 `samples.csv`: n, median, p95 and RMS of the absolute values, by nearest rank.
   - It bins them by the reference's turn rate, the turn phase, the tracker's turn-model probability, the
     time since the track's last report, and the gap the sample falls in. A value goes to the highest bin
@@ -5779,7 +5781,7 @@ scope.
   - It reports how far the reported velocity's track angle lags behind the reference's.
   - With `--rescore`, `--thin N` keeps every Nth input report per aircraft and `--vel-lag` sets the lag, so both effects can
     be measured on the same day.
-- **OA-TRK-404** The opt-in development turn-onset export requires a checked, increasing,
+- **OA-TRK-404** HISTORICAL SOURCE ONLY: The opt-in development turn-onset export requires a checked, increasing,
   whole-second-aligned half-open UTC-millisecond window, refuses overflow or overlap with sealed
   timestamps, retains full source history for filter warmup, exports only rows in that window for
   truth/OA/CV/SFDPS, preflights the selected truth grid against its row cap using overflow-safe
@@ -5802,12 +5804,12 @@ scope.
   both inputs extend beyond the cutoff to exclude final-flush artifacts.
 - **OA-TRK-406** Without an explicit timing profile, scoring preserves the existing measured
   median/p90 intervals and one-second empty-distribution fallback; its 120-second drop age remains
-  fixed. The new profile is development-only: `p002` refuses it without `--development`, with
+  fixed. HISTORICAL SCOPE ONLY: The new profile is development-only: `p002` refuses it without `--development`, with
   frozen/candidate bindings, combine mode or export-only mode; `vs_eram` requires turn export.
   Opt-in reports record the profile and actual constants and state that interval statistics were
   not computed. OA and CV turn replays share these timing settings; the CV model choice remains
   explicit. Legacy reports acquire no profile lines.
-- **OA-TRK-407** The opt-in `p002 --oa-publication-grid sfdps-v1` mode requires an explicit
+- **OA-TRK-407** HISTORICAL SOURCE ONLY: The opt-in `p002 --oa-publication-grid sfdps-v1` mode requires an explicit
   `--development` run and refuses frozen/candidate, combine, and export-only modes. It quantizes
   only OpenATCA tick rows after the single tracker replay and before legacy adaptation, pairing,
   and scoring: latitude/longitude to nearest whole arcsecond with exact integer signed half-away
@@ -5825,11 +5827,11 @@ scope.
   CSV bytes remain unchanged. Synthetic source tests cover signed ties, canonical coordinates,
   poles/dateline, invalid positions, zero/nonfinite velocity, refused modes, and row-count
   accounting.
-- **OA-TRK-408** B1/H2 public-window runner loads and splits the full public clip once, filters existing set-A measurements to its half-open warm-up interval, and emits canonical rows/digests only on the half-open score interval with an explicit timing profile. Fixed constants do not inspect cadence statistics; legacy full-set-A calibration is an explicitly noncausal secondary arm.
-- **OA-TRK-409** B1/H2 public-window input/output paths, strict UTC conversion and nanosecond bounds are checked before use. Canonical output identity excludes wall time; ordinary runner behavior remains unchanged when the mode is absent.
-- **OA-TRK-410** B1/H2 private P010 scoring requires the exact registered full-day/split/window/box contract and explicit timing arm; incompatible hold-out, export, damage, address-drop and dirty-tree options are refused. Private per-arm ledgers are new and empty and are never original hold-out ledgers.
-- **OA-TRK-411** B1/H2 P010 eligibility is determined from public set-B truth at UTC minutes, with one unambiguous truth leg, finite position/velocity in the registered box and the P006 pairing direction threshold. Actual-time samples must retain that same leg; addresses, legs, eligible minutes and work have explicit caps and all exclusions are counted.
-- **OA-TRK-412** B1/H2/D1 P010 keeps actual local ERAM times inside its score interval for all systems and time fits, reports availability with its scoped denominator and all input-health counters, and distinguishes measurement completion from qualification. Public reproduction has no FAA input; private per-flight evidence never enters the aggregate allowlist. Wrapper input/source/build/binary/archive identities, fresh outputs and resource caps are enforced, with partial failures preserved.
+- **OA-TRK-408** HISTORICAL SOURCE ONLY: The B1/H2 public-window runner loaded and split the full public clip once, filtered existing set-A measurements to its half-open warm-up interval, and emitted canonical rows/digests only on the half-open score interval with an explicit timing profile. Fixed constants did not inspect cadence statistics; legacy full-set-A calibration was an explicitly noncausal secondary arm. These removed-runner behaviors are pinned historical source at [the original public-window CLI](https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/crates/oa-track-tools/src/main.rs), not current product verification.
+- **OA-TRK-409** The retained canonical spill window writer emits only rows in the half-open requested interval, preserves repeated rows, and matches the corresponding subset from a full run. The removed B1/H2 public-window CLI path checks, strict UTC conversion, nanosecond bounds, wall-time-excluded output identity, and default-mode behavior are historical source behavior at [the original CLI](https://github.com/AvilaLabs/OpenATCA/blob/64c44e714bc47bdeb956e671d7e15aa4f06edfde/crates/oa-track-tools/src/main.rs), not current verification.
+- **OA-TRK-410** HISTORICAL SOURCE ONLY: B1/H2 private P010 scoring requires the exact registered full-day/split/window/box contract and explicit timing arm; incompatible hold-out, export, damage, address-drop and dirty-tree options are refused. Private per-arm ledgers are new and empty and are never original hold-out ledgers.
+- **OA-TRK-411** HISTORICAL SOURCE ONLY: B1/H2 P010 eligibility is determined from public set-B truth at UTC minutes, with one unambiguous truth leg, finite position/velocity in the registered box and the P006 pairing direction threshold. Actual-time samples must retain that same leg; addresses, legs, eligible minutes and work have explicit caps and all exclusions are counted.
+- **OA-TRK-412** HISTORICAL SOURCE ONLY: B1/H2/D1 P010 keeps actual local ERAM times inside its score interval for all systems and time fits, reports availability with its scoped denominator and all input-health counters, and distinguishes measurement completion from qualification. Public reproduction has no FAA input; private per-flight evidence never enters the aggregate allowlist. Wrapper input/source/build/binary/archive identities, fresh outputs and resource caps are enforced, with partial failures preserved.
 - **OA-TRK-413** The reusable `oa-track` package has no direct normal Cargo dependency on the private
   benchmark harness (`oa-bench`), simulator (`oa-sensorsim`), or sealed path guard (`oa-sealed`).
   Scoring, fusion-study and simulator-backed command support lives in the separate shell package
@@ -5880,97 +5882,97 @@ scope.
   printed on every exit.
 ## Shadow comparator (oa-shadow)
 
-A tool crate (`tools/oa-shadow`, class `shell`) that runs OpenATCA's tracker beside ERAM's published track
+A tool crate ([historical source: `tools/oa-shadow`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L686), class `shell`) that runs OpenATCA's tracker beside ERAM's published track
 (SFDPS) on a recording and reports where the two disagree. It uses neither system's accuracy to decide what is a
 difference: a live shadow has no truth. Every threshold is a value of one table (`thresholds::THRESHOLDS`) and a
 value is a difference only when strictly greater than it.
 
-- **OA-SHD-001** Flights are paired by exactly one rule. An ERAM flight with a Mode S address that OpenATCA has an
+- **OA-SHD-001** HISTORICAL SOURCE ONLY: Flights are paired by exactly one rule. An ERAM flight with a Mode S address that OpenATCA has an
   aircraft for pairs with that aircraft. Any other ERAM flight with a beacon code pairs with the OpenATCA aircraft
   that is not already paired (by address or by beacon) to an ERAM flight whose span overlaps this one's (beacon
   claims are exclusive within overlapping spans), was offered the code within the flight's span plus 30 s, and is
   nearest to ERAM's first in-box, in-window report of the flight within 5 NM (ties to the lowest address). The code
   is the one in force at that first report, or the earliest if the first message came later. Several ERAM flights
-  of one aircraft form one group.
-- **OA-SHD-002** A flight or aircraft with no partner is a difference (`UNPAIRED_ERAM`, `UNPAIRED_OA`) with its
-  first and last time and duration and its own row in the flight table; it is not dropped.
-- **OA-SHD-003** At each ERAM report time the raw cross-track and along-track separations from OpenATCA are judged
+  of one aircraft form one group. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 25, 41, 55, 86, 583, 598, 627)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-002** HISTORICAL SOURCE ONLY: A flight or aircraft with no partner is a difference (`UNPAIRED_ERAM`, `UNPAIRED_OA`) with its
+  first and last time and duration and its own row in the flight table; it is not dropped. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 112)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-003** HISTORICAL SOURCE ONLY: At each ERAM report time the raw cross-track and along-track separations from OpenATCA are judged
   separately: above 0.5 NM (926 m) and up to 1 NM (1852 m) is `POS_*_0P5_TO_1NM`, above 1 NM is `POS_*_GT_1NM`; a
-  separation exactly at a threshold is not in the class above it.
-- **OA-SHD-004** ERAM stamps whole seconds. The classification uses the raw along-track separation; the event
+  separation exactly at a threshold is not in the class above it. Historical evidence source: [tools/oa-shadow/tests/position.rs (historical test source lines 17, 29, 59)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L766).
+- **OA-SHD-004** HISTORICAL SOURCE ONLY: ERAM stamps whole seconds. The classification uses the raw along-track separation; the event
   carries OpenATCA's ground speed times 1 s (`along_credit_m`) and a flag `within_1s_stamp_allowance`, true when the
   raw separation less that credit is not over the event's threshold; the summary counts the events with and
   without the flag. Cross-track events carry no flag. Below 2 kt the direction is undefined and the whole
-  separation counts as cross-track.
-- **OA-SHD-005** OpenATCA is linearly interpolated to the ERAM report time between two of its one-second rows at
-  most 2 s apart, or taken from the row at that time; with no such rows it has no sample there.
-- **OA-SHD-006** An altitude difference above 300 ft either way is `ALT_GT_300FT`, only where both systems have an
+  separation counts as cross-track. Historical evidence source: [tools/oa-shadow/tests/position.rs (historical test source lines 97, 132)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L766).
+- **OA-SHD-005** HISTORICAL SOURCE ONLY: OpenATCA is linearly interpolated to the ERAM report time between two of its one-second rows at
+  most 2 s apart, or taken from the row at that time; with no such rows it has no sample there. Historical evidence source: [tools/oa-shadow/tests/position.rs (historical test source lines 160)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L766).
+- **OA-SHD-006** HISTORICAL SOURCE ONLY: An altitude difference above 300 ft either way is `ALT_GT_300FT`, only where both systems have an
   altitude; the others are counted as not comparable. Each event names the band of ERAM's altitude (below or at or
   above 18,000 ft), and the summary gives the event counts and the median signed difference of both bands (no
-  altimeter setting is applied).
-- **OA-SHD-007** Identity: a report disagrees on the beacon when ERAM's code in force (each message's code carried
+  altimeter setting is applied). Historical evidence source: [tools/oa-shadow/tests/position.rs (historical test source lines 190)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L766), [tools/oa-shadow/tests/report.rs (historical test source lines 389)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-007** HISTORICAL SOURCE ONLY: Identity: a report disagrees on the beacon when ERAM's code in force (each message's code carried
   forward) differs from every squawk the OpenATCA adapter was offered within +-60 s of the report time (inclusive,
   the one in force at the window start included); a disagreement counts only when it lasts at least 3 consecutive
   reports of the ERAM flight, and each such run is one `ID_BEACON` event with its span (the first report's codes in
   the detail). Nothing is compared where either side has no code, and a report that agrees or is not compared ends
-  a run. `ID_CALLSIGN` is the same for ERAM's callsign against the callsigns offered (case and padding ignored).
-- **OA-SHD-008** A paired aircraft's first compared ERAM report and OpenATCA's first in-box row (and the last of each)
+  a run. `ID_CALLSIGN` is the same for ERAM's callsign against the callsigns offered (case and padding ignored). Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 342, 357, 396, 443)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-008** HISTORICAL SOURCE ONLY: A paired aircraft's first compared ERAM report and OpenATCA's first in-box row (and the last of each)
   differ by more than 12 s plus the ERAM report interval at that end: `START_TIMING`, `DROP_TIMING`, with the
-  direction. Gaps inside the track are `ERAM_REPORT_GAP` only. The summary prints the median ERAM report interval.
-- **OA-SHD-009** ERAM reports with no OpenATCA sample are `ERAM_ONLY_SPAN` (consecutive reports one span);
+  direction. Gaps inside the track are `ERAM_REPORT_GAP` only. The summary prints the median ERAM report interval. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 245)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-009** HISTORICAL SOURCE ONLY: ERAM reports with no OpenATCA sample are `ERAM_ONLY_SPAN` (consecutive reports one span);
   OpenATCA rows outside the span of every ERAM flight of the aircraft, each widened by 12 s plus the report interval
   at that end, are `OA_ONLY_SPAN` (consecutive rows one span). A span's duration is first to last plus half the
-  local sample interval at each end (a lone sample gets one interval; an interval counts at most 30 s).
-- **OA-SHD-010** Where ERAM has a report and OpenATCA has a row at exactly that time, ERAM flagging coast and
+  local sample interval at each end (a lone sample gets one interval; an interval counts at most 30 s). Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 132, 166)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-010** HISTORICAL SOURCE ONLY: Where ERAM has a report and OpenATCA has a row at exactly that time, ERAM flagging coast and
   OpenATCA not is `COAST_ERAM_ONLY` and the reverse is `COAST_OA_ONLY`; the flag is not interpolated and the summary
-  says the two flags are different concepts.
-- **OA-SHD-011** With truth, each position event also names which system was closer to the truth at the ERAM
+  says the two flags are different concepts. Historical evidence source: [tools/oa-shadow/tests/position.rs (historical test source lines 234, 262)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L766).
+- **OA-SHD-011** HISTORICAL SOURCE ONLY: With truth, each position event also names which system was closer to the truth at the ERAM
   report time (`ERAM`, `OpenATCA`, `tie` within 1 m, or empty without truth), computed after classification. The
   events, their order and values are the same with and without truth. The summary states that the truth shares
-  its source with OpenATCA's input and favours OpenATCA, and counts the truth queries that gave no answer.
-- **OA-SHD-012** The report is deterministic: `events.csv`, `flights.csv` and `summary.txt` are byte-identical for
+  its source with OpenATCA's input and favours OpenATCA, and counts the truth queries that gave no answer. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 57, 112, 136)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-012** HISTORICAL SOURCE ONLY: The report is deterministic: `events.csv`, `flights.csv` and `summary.txt` are byte-identical for
   the same inputs; the summary holds no path, clock or run time and ends with a digest line over the three texts;
   it counts every class (events, flights, span, largest) and gives no aircraft address or callsign. A value that
-  rounds to zero is written without a sign.
-- **OA-SHD-013** The thresholds are one table and the summary prints every one.
-- **OA-SHD-014** The flight table has one row per group and per unpaired flight or aircraft, with a flight index
+  rounds to zero is written without a sign. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 152, 165, 207)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-013** HISTORICAL SOURCE ONLY: The thresholds are one table and the summary prints every one. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 248)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-014** HISTORICAL SOURCE ONLY: The flight table has one row per group and per unpaired flight or aircraft, with a flight index
   (the only name in the summary), the compared count and the worst cross-track, along-track and altitude
-  difference.
-- **OA-SHD-015** Both systems are restricted to the clip box (38.5 to 46.5 N, 83.5 to 93.5 W, inclusive); the
+  difference. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 266)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-015** HISTORICAL SOURCE ONLY: Both systems are restricted to the clip box (38.5 to 46.5 N, 83.5 to 93.5 W, inclusive); the
   identity the adapter was offered is the squawk and callsign carried forward from the aircraft's reports, one point
-  per change.
-- **OA-SHD-016** An input or output path the shared sealed list refuses (OA-SEAL-001), as given or after
-  resolving links, is refused before anything is opened, exit 2.
-- **OA-SHD-017** A missing, repeated, unknown or valueless flag (a value starting with `--` is missing) is a usage
-  error, exit 2.
-- **OA-SHD-018** The two recordings are cut to the overlap of their in-box recorded extents (ERAM's in-box track
+  per change. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 290)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-016** HISTORICAL SOURCE ONLY: An input or output path the shared sealed list refuses (OA-SEAL-001), as given or after
+  resolving links, is refused before anything is opened, exit 2. Historical evidence source: [tools/oa-shadow/tests/sealed.rs (historical test source lines 25, 53, 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L781).
+- **OA-SHD-017** HISTORICAL SOURCE ONLY: A missing, repeated, unknown or valueless flag (a value starting with `--` is missing) is a usage
+  error, exit 2. Historical evidence source: [tools/oa-shadow/tests/sealed.rs (historical test source lines 117)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L781).
+- **OA-SHD-018** HISTORICAL SOURCE ONLY: The two recordings are cut to the overlap of their in-box recorded extents (ERAM's in-box track
   positions, OpenATCA's rows) before anything is compared, edges inclusive; a flight or aircraft left with no
-  samples is gone, and the summary states the window in UTC. Recordings that do not overlap are an error.
-- **OA-SHD-019** A gap of more than 30 s between two reports of one ERAM flight is `ERAM_REPORT_GAP` with its
-  length; OpenATCA rows inside the flight's span are not `OA_ONLY_SPAN`.
-- **OA-SHD-020** Two ERAM flights of one aircraft with overlapping spans: the overlap is `DUP_ERAM_TRACK` (its
+  samples is gone, and the summary states the window in UTC. Recordings that do not overlap are an error. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 337, 413)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
+- **OA-SHD-019** HISTORICAL SOURCE ONLY: A gap of more than 30 s between two reports of one ERAM flight is `ERAM_REPORT_GAP` with its
+  length; OpenATCA rows inside the flight's span are not `OA_ONLY_SPAN`. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 186)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-020** HISTORICAL SOURCE ONLY: Two ERAM flights of one aircraft with overlapping spans: the overlap is `DUP_ERAM_TRACK` (its
   duration, the union of the overlap with the flights before it in priority), and a flight's reports inside the
   segments of those flights (gaps over 30 s not covered) are not compared; the flight with the earliest first report
-  (ties: the lower flight index) is the primary. Each (aircraft, ERAM time) is compared once.
-- **OA-SHD-021** An address-paired ERAM flight more than 20 NM from the paired aircraft for 3 or more consecutive
+  (ties: the lower flight index) is the primary. Each (aircraft, ERAM time) is compared once. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 459)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-021** HISTORICAL SOURCE ONLY: An address-paired ERAM flight more than 20 NM from the paired aircraft for 3 or more consecutive
   reports is `ADDR_CONTRADICTS_TRACK` (with the span) and its reports in the span are left out of the position
-  classes and of the worst-case columns.
-- **OA-SHD-022** Every file the run opens is canonicalised and refused when it resolves into a sealed recording, so a
-  link inside an unsealed directory is caught; the run itself checks its arguments before creating anything.
-- **OA-SHD-023** A start or drop difference is not reported as `START_TIMING`/`DROP_TIMING` where an `OA_ONLY_SPAN` or
+  classes and of the worst-case columns. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 522)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-022** HISTORICAL SOURCE ONLY: Every file the run opens is canonicalised and refused when it resolves into a sealed recording, so a
+  link inside an unsealed directory is caught; the run itself checks its arguments before creating anything. Historical evidence source: [tools/oa-shadow/tests/sealed.rs (historical test source lines 144, 165)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L781).
+- **OA-SHD-023** HISTORICAL SOURCE ONLY: A start or drop difference is not reported as `START_TIMING`/`DROP_TIMING` where an `OA_ONLY_SPAN` or
   `ERAM_ONLY_SPAN` already covers the interval between the two times; the span classes are disjoint by construction
-  and the summary says span totals add.
-- **OA-SHD-024** `DUP_ERAM_TRACK` is one event per secondary flight, its value the union of overlap time with the
-  primary flights; a secondary's reports inside a gap of over 30 s of the primary are compared.
-- **OA-SHD-025** `ERAM_REPORT_GAP` is measured on the compared (not duplicate-excluded) reports only.
-- **OA-SHD-026** A beacon-paired flight is measured against the OpenATCA row nearest its first report within 12 s plus
-  the ERAM report interval, else the first row inside its span; no interpolated sample is needed.
-- **OA-SHD-027** Reports in an `ADDR_CONTRADICTS_TRACK` span are also left out of altitude, coast and identity; a
-  report with no OpenATCA sample neither extends nor breaks a contradiction run.
-- **OA-SHD-028** An output path that does not exist yet is resolved through its nearest existing ancestor before the
-  sealed check.
-- **OA-SHD-029** Every nonzero load count is printed in the summary header; a beacon table that overflowed
-  (`DROP_SFDPS_BEACON_FULL`) fails the run.
+  and the summary says span totals add. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 261, 291)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-024** HISTORICAL SOURCE ONLY: `DUP_ERAM_TRACK` is one event per secondary flight, its value the union of overlap time with the
+  primary flights; a secondary's reports inside a gap of over 30 s of the primary are compared. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 640)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-025** HISTORICAL SOURCE ONLY: `ERAM_REPORT_GAP` is measured on the compared (not duplicate-excluded) reports only. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 666)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-026** HISTORICAL SOURCE ONLY: A beacon-paired flight is measured against the OpenATCA row nearest its first report within 12 s plus
+  the ERAM report interval, else the first row inside its span; no interpolated sample is needed. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 684)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-027** HISTORICAL SOURCE ONLY: Reports in an `ADDR_CONTRADICTS_TRACK` span are also left out of altitude, coast and identity; a
+  report with no OpenATCA sample neither extends nor breaks a contradiction run. Historical evidence source: [tools/oa-shadow/tests/pairing.rs (historical test source lines 703, 729)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L761).
+- **OA-SHD-028** HISTORICAL SOURCE ONLY: An output path that does not exist yet is resolved through its nearest existing ancestor before the
+  sealed check. Historical evidence source: [tools/oa-shadow/tests/sealed.rs (historical test source lines 181)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L781).
+- **OA-SHD-029** HISTORICAL SOURCE ONLY: Every nonzero load count is printed in the summary header; a beacon table that overflowed
+  (`DROP_SFDPS_BEACON_FULL`) fails the run. Historical evidence source: [tools/oa-shadow/tests/report.rs (historical test source lines 422)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L771).
 
 
 ## M5 close-encounter record (oa-encounter, tools/oa-encounter)
@@ -5996,7 +5998,7 @@ value is a difference only when strictly greater than it.
 - **OA-ENC-019** A shortfall never ends or splits an encounter: when the candidate table overflowed, or rows were removed (a duplicate address, no valid position, over capacity), every open encounter not evaluated at the tick whose pair could have been lost to it is kept alive and its unevaluated ticks counted; the counts add up (`evaluated + not_evaluated = candidates`, the dropped ones a part of `not_evaluated`), and a hysteresis of zero or less is refused.
 - **OA-ENC-020** The grid skips, and counts, a pair whose two altitudes are known and not under the record volume's vertical limit apart (strict, as the volume test); an unknown altitude is never skipped, and the record is the same as without the skip.
 - **OA-ENC-021** The core states the latitude limit of the grid test, rows above it are counted, and the summary prints both and calls the record degraded when any is non-zero, as for duplicate and invalid rows.
-- **OA-ENC-022** The offline A3 rate join consumes actual `oa-ca` alerts and `oa-encounter` episodes from the same clip; requires matching clip digest and exact 5 NM / 1,000 ft profiles; canonicalizes unordered address pairs; and matches only closed same-pair interval overlap. Encounter class values are exactly `C1` through `C6`, `VOLUME_ONLY`, and `ALT_UNKNOWN`; missing, unknown or misspelled classes are refused before any hit, miss or nuisance classification. Fixed 2026-11-19 UTC bins are half-open `[hour_start,hour_end)` from 00:00 through 23:00 exclusive; episodes are assigned once by onset. A 120-second warmup is applied locally from first usable clip time: an early episode before that context is unresolved, while later fully covered hours remain eligible. Right censoring is also local: events reaching clip coverage end are counted and unresolved for negative labels. Per-hour covered seconds are reported; nuisance alert rate divides covered nuisance episodes by covered hours. Warning sensitivity is matched known-altitude episodes divided by resolved known-altitude episodes (matches plus misses). Global `oa-ca` and `oa-encounter` summary shortfalls conservatively make every label unresolved. Known-altitude encounter-volume episodes without a matching alert are misses only with complete global run summaries, no unevaluated ticks, sufficient local warmup, and no right censoring. Unmatched alerts are nuisance only with complete global run summaries, no unevaluated ticks, sufficient local warmup, no right censoring, and no overlapping `ALT_UNKNOWN` episode. Unknown-altitude labels, unevaluated episodes, global run shortfalls, and event-local coverage gaps remain explicit unresolved counts. Inputs are opened only through the production sealed guard as bounded regular, single-link files; episode timestamps intersecting a guarded holdout window refuse the join. Output is a new private directory with create-new 0600 aggregate files, no pair identifiers/event rows, and no sealed-path bypass. The matching v2 profile has fixed ceilings of 200,000 rows per input CSV, 512 MiB per CSV, and 10,000,000 same-pair interval comparisons; any exceeded ceiling refuses v2 output. A separate after-the-fact count-only diagnostic profile can stream at most 1,000,000 rows per input CSV (still at most 512 MiB), emitting 23 hourly onset counts, coverage and censoring, plus available run shortfall counters. It performs no matching, classification, or rate calculation; every in-window row remains unresolved, degraded run status is preserved, and this diagnostic does not make the unavailable v2 rate result available. Claims are limited to ADS-B-derived encounter-volume coincidence proxies, never independent FAA/human truth or facility false-alert qualification. Synthetic coverage is in `tools/oa-encounter/tests/test_a3_rate_join.py` tests `test_exact_encounter_class_vocabulary_is_accepted`, `test_unknown_missing_and_typo_encounter_classes_refuse_input`, `test_direct_aggregate_refuses_invalid_encounter_class_before_labeling`, `test_closed_interval_endpoint_overlap_is_a_match_and_unordered_pair_matches`, `test_wrong_pair_does_not_match`, `test_altitude_unknown_truth_and_alert_stay_unresolved`, `test_incomplete_run_or_unevaluated_episode_never_creates_negative_claim`, `test_episode_onset_is_counted_once_in_utc_half_open_hour`, `test_unmatched_alert_is_nuisance_only_with_complete_coverage`, `test_clip_without_full_window_and_warmup_makes_negative_claim_unresolved`, `test_missing_preroll_only_affects_near_start_episodes`, `test_right_censoring_is_local_to_the_event_time`, `test_cli_requires_matching_clip_profiles_and_emits_only_aggregate_data`, `test_episode_csv_guard_requires_regular_file`, and `test_episode_interval_guard_rejects_holdout_overlap_including_closed_boundary`, `test_count_only_diagnostic_reports_bounded_unresolved_counts_without_rates`, and `test_count_only_diagnostic_refuses_more_than_fixed_row_limit`, `test_summary_counter_map_stops_before_later_numeric_sections`, and `test_coverage_validation_rejects_nonfinite_and_reversed_timestamps`.
+- **OA-ENC-022** HISTORICAL SOURCE ONLY: The offline A3 rate join consumes actual `oa-ca` alerts and `oa-encounter` episodes from the same clip; requires matching clip digest and exact 5 NM / 1,000 ft profiles; canonicalizes unordered address pairs; and matches only closed same-pair interval overlap. Encounter class values are exactly `C1` through `C6`, `VOLUME_ONLY`, and `ALT_UNKNOWN`; missing, unknown or misspelled classes are refused before any hit, miss or nuisance classification. Fixed 2026-11-19 UTC bins are half-open `[hour_start,hour_end)` from 00:00 through 23:00 exclusive; episodes are assigned once by onset. A 120-second warmup is applied locally from first usable clip time: an early episode before that context is unresolved, while later fully covered hours remain eligible. Right censoring is also local: events reaching clip coverage end are counted and unresolved for negative labels. Per-hour covered seconds are reported; nuisance alert rate divides covered nuisance episodes by covered hours. Warning sensitivity is matched known-altitude episodes divided by resolved known-altitude episodes (matches plus misses). Global `oa-ca` and `oa-encounter` summary shortfalls conservatively make every label unresolved. Known-altitude encounter-volume episodes without a matching alert are misses only with complete global run summaries, no unevaluated ticks, sufficient local warmup, and no right censoring. Unmatched alerts are nuisance only with complete global run summaries, no unevaluated ticks, sufficient local warmup, no right censoring, and no overlapping `ALT_UNKNOWN` episode. Unknown-altitude labels, unevaluated episodes, global run shortfalls, and event-local coverage gaps remain explicit unresolved counts. Inputs are opened only through the production sealed guard as bounded regular, single-link files; episode timestamps intersecting a guarded holdout window refuse the join. Output is a new private directory with create-new 0600 aggregate files, no pair identifiers/event rows, and no sealed-path bypass. The matching v2 profile has fixed ceilings of 200,000 rows per input CSV, 512 MiB per CSV, and 10,000,000 same-pair interval comparisons; any exceeded ceiling refuses v2 output. A separate after-the-fact count-only diagnostic profile can stream at most 1,000,000 rows per input CSV (still at most 512 MiB), emitting 23 hourly onset counts, coverage and censoring, plus available run shortfall counters. It performs no matching, classification, or rate calculation; every in-window row remains unresolved, degraded run status is preserved, and this diagnostic does not make the unavailable v2 rate result available. Claims are limited to ADS-B-derived encounter-volume coincidence proxies, never independent FAA/human truth or facility false-alert qualification. Synthetic coverage is in [historical source: `tools/oa-encounter/tests/test_a3_rate_join.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L476) tests `test_exact_encounter_class_vocabulary_is_accepted`, `test_unknown_missing_and_typo_encounter_classes_refuse_input`, `test_direct_aggregate_refuses_invalid_encounter_class_before_labeling`, `test_closed_interval_endpoint_overlap_is_a_match_and_unordered_pair_matches`, `test_wrong_pair_does_not_match`, `test_altitude_unknown_truth_and_alert_stay_unresolved`, `test_incomplete_run_or_unevaluated_episode_never_creates_negative_claim`, `test_episode_onset_is_counted_once_in_utc_half_open_hour`, `test_unmatched_alert_is_nuisance_only_with_complete_coverage`, `test_clip_without_full_window_and_warmup_makes_negative_claim_unresolved`, `test_missing_preroll_only_affects_near_start_episodes`, `test_right_censoring_is_local_to_the_event_time`, `test_cli_requires_matching_clip_profiles_and_emits_only_aggregate_data`, `test_episode_csv_guard_requires_regular_file`, and `test_episode_interval_guard_rejects_holdout_overlap_including_closed_boundary`, `test_count_only_diagnostic_reports_bounded_unresolved_counts_without_rates`, and `test_count_only_diagnostic_refuses_more_than_fixed_row_limit`, `test_summary_counter_map_stops_before_later_numeric_sections`, and `test_coverage_validation_rejects_nonfinite_and_reversed_timestamps`.
   Additional synthetic coverage checks degraded-summary clip digest preservation and mixed-run unresolved classification in `test_degraded_summary_keeps_clip_digest_and_mixed_runs_stay_unresolved` and `test_different_degraded_clip_digests_never_alias`.
 - **OA-ENC-023** The offline A8 probe obtains each active plan's positions only from the shared route walk in `tools/oa-legacy-traj/src/core/trajectory.rs`: the established `issue_trajectory` API and the bounded `trajectory_profile_offsets` plus `issue_trajectory_samples` APIs use the same route-walk implementation. Each profile contains its state epoch, the complete 20-minute horizon at 30-second intervals, and the rounded-millisecond arrival time of every active filed route vertex within that horizon; a partial horizon or any sample gap over 30 seconds is invalid. The established 5-, 10- and 20-minute outputs remain equal to the sampled API at those durations. Pair profiles are evaluated only when their state epochs match; different epochs return `Unavailable` instead of aligning relative durations. Equal-epoch profiles are merged into one sorted absolute-time pair timeline, and both plans are reevaluated at every merged duration. Unavailable or degraded horizons, nonzero `over_capacity_unexamined`, mismatched identity, missing altitude or invalid time axes produce `Unavailable`, never a fallback forecast. For an aircraft pair, adjacent aligned samples are joined by the shared probe's stated segment approximation: project both aircraft into an azimuthal-equidistant chart centred at the first aircraft's segment-start position, then use straight-line relative motion. Actual filed route vertices are included so a pair segment does not span a modeled route turn; between samples this remains a piecewise-linear probe approximation, not an independent route or aircraft-performance model. The probe uses strict `< 9,260 m` horizontal and `< 1,000 ft` vertical limits over the fully covered 20-minute window, reports the earliest integer millisecond inside both strict loss intervals, and reports the minimum horizontal CPA and its corresponding vertical separation over all examined adjacent sample pairs (ties retain the earlier pair). A detached trial-plan input is evaluated against the other active plan without mutating either active input; only the route/plan revision may differ, while the candidate must retain the active aircraft's GUFI, address, centre, observed track, cutoff, ownership, clearance, ETA target and age policy. A caller-supplied SUA geometry with an authoritative half-open active-time interval and MSL floor/ceiling is evaluated only against a complete 20-minute profile with gaps no greater than 30 seconds. The airspace core checks geodesically interpolated positions and linearly interpolated MSL altitude at samples no more than 30 seconds apart. It reports `Entry` only for an interior sampled point inside the geometry and altitude band; a boundary-quantized point, unresolved/tangent segment, schedule coverage beyond a truncated tail, or any other uncertified interval returns `Unavailable`, never `Clear`. Unknown schedule/altitude and oversized geometry also return `Unavailable`. These are offline screening results, not operational separation assurance or independent trajectory truth.
 
@@ -6138,51 +6140,51 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-DSP-076** All cooperating publishers, including overwrite writers, hold one same-host
   exclusive lock through validation, removal and final publication. This is not distributed fencing
   or restoration of tracker/process state.
-- **OA-SHD-030** `oa-shadow screen` compares ADS-B with ERAM's reports of address-paired aircraft: ADS-B is
+- **OA-SHD-030** HISTORICAL SOURCE ONLY: `oa-shadow screen` compares ADS-B with ERAM's reports of address-paired aircraft: ADS-B is
   evaluated at each ERAM report time by oa-truth's smoother (default settings) and the offset ADS-B minus ERAM is
   resolved along and across the ADS-B velocity direction. The along offset is `c - L x speed`: L is the apparent
   latency, positive when ADS-B is late (a late report is behind); b is the mean cross offset, positive to the right.
-  A known injected latency and offset are recovered within the bootstrap interval.
-- **OA-SHD-031** Two stages, because one aircraft's speed barely varies and its c and L are collinear: (a) the fleet
+  A known injected latency and offset are recovered within the bootstrap interval. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 122, 137)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-031** HISTORICAL SOURCE ONLY: Two stages, because one aircraft's speed barely varies and its c and L are collinear: (a) the fleet
   fit of c and L over all samples of the screened aircraft, by Theil-Sen (the reference: all pairs of 12 evenly
   spaced samples of each aircraft, the same for the point fit and every bootstrap resample; a bootstrap over
   aircraft for its interval) and by least squares (pulled by lagged aircraft); (b) per aircraft L_i alone, the
   median of (c_fleet - along) / speed, and its latency excess L_i - fleet L; the cross offset b is the median cross
   offset. A constant along-track offset and a latency are indistinguishable at constant speed, so a constant-speed
   aircraft is identified only through stage (b). The two-parameter per-aircraft fit is a cross-check for aircraft
-  whose speed (5th to 95th percentile) spans 50 kt or more. Aircraft are listed by ascending address.
-- **OA-SHD-032** LAG is the lower 95 % bound of the latency excess strictly over 0.1 s, meaning an along-track
+  whose speed (5th to 95th percentile) spans 50 kt or more. Aircraft are listed by ascending address. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 175, 234)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-032** HISTORICAL SOURCE ONLY: LAG is the lower 95 % bound of the latency excess strictly over 0.1 s, meaning an along-track
   excess equivalent to a latency of 0.1 s or more; EARLY is the upper bound strictly under -0.1 s (counted, not a
   LAG). BIAS is |b - fleet cross reference| (the reference: the median of the aircraft's median cross offsets)
   strictly over max(3 x the 95 % bound of the aircraft's median NACp, the fleet's p95 of |b - reference|) with the
   lower 95 % bound of it strictly over it too; an unknown NACp never flags BIAS. A LAG or BIAS stays only if the
   aircraft recomputed without the one sample that most supports it still has it; the counts before and after are
-  printed. LAG is also given with c at both ends of the Theil-Sen c interval and under the least-squares fleet fit.
-- **OA-SHD-033** The aircraft interval is a block bootstrap (blocks of 10 consecutive samples, circular starts,
+  printed. LAG is also given with c at both ends of the Theil-Sen c interval and under the least-squares fleet fit. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 259, 579, 612)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-033** HISTORICAL SOURCE ONLY: The aircraft interval is a block bootstrap (blocks of 10 consecutive samples, circular starts,
   1000 resamples) seeded from the aircraft address, the fleet interval a seeded bootstrap over aircraft (200
-  resamples), so two runs give identical values; the valid replicates behind each interval are printed.
-- **OA-SHD-034** A sample needs a smoother state, |ADS-B - ERAM| at most 2000 m, a direction of travel (over
+  resamples), so two runs give identical values; the valid replicates behind each interval are printed. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 281)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-034** HISTORICAL SOURCE ONLY: A sample needs a smoother state, |ADS-B - ERAM| at most 2000 m, a direction of travel (over
   2 kt), a 95 % horizontal radius of at most 15 m, a turn rate (heading change over 2 s either side) of at most
   0.5 deg/s, a vertical rate of at most 500 ft/min in magnitude (edges kept) and finite offsets; an ERAM report is
   left out for the first reason that applies, in that order, and every reason is counted. No gap rule applies: a
   thinned ADS-B trace still gives samples; the distance of a used sample to the nearest raw report is printed. An
-  unknown ERAM altitude has its own band code.
-- **OA-SHD-035** Left out of the screen and counted: ERAM reports in a duplicate-track overlap (a flight lends its
+  unknown ERAM altitude has its own band code. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 296, 514)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-035** HISTORICAL SOURCE ONLY: Left out of the screen and counted: ERAM reports in a duplicate-track overlap (a flight lends its
   span only over the reports that survive the contradiction rule), in a contradicted address span (3 or more
   consecutive reports over 20 NM from the smoother), and coasted ones; the reasons of OA-SHD-034; the counts add up
-  to the ERAM reports.
-- **OA-SHD-036** Two minimums, both printed: the fleet fit and cross reference use every aircraft with 30 or more
+  to the ERAM reports. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 363, 558)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-036** HISTORICAL SOURCE ONLY: Two minimums, both printed: the fleet fit and cross reference use every aircraft with 30 or more
   samples over 10 minutes or more; only aircraft with 100 or more samples (ten blocks) over 10 minutes or more are
   screened for flags, and every prevalence line is over those. Aircraft out of the fit are counted under their
   reason; an aircraft eligible for flags that cannot be screened is an error, so screened equals eligible; with
-  fewer than 30 screened the summary says the day has too few long, gated tracks for a prevalence estimate.
-- **OA-SHD-037** The screen summary carries the fixed caveat text and the statement that an offset and a latency are
+  fewer than 30 screened the summary says the day has too few long, gated tracks for a prevalence estimate. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 395, 624)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-037** HISTORICAL SOURCE ONLY: The screen summary carries the fixed caveat text and the statement that an offset and a latency are
   indistinguishable at constant speed, the fleet c and L with intervals, the BIAS threshold rule and both its terms,
   the counts and fractions of LAG, BIAS and EARLY, the distributions (p05, p50, p95) and a digest over
-  `aircraft.csv` and the summary; the summary names no address.
-- **OA-SHD-038** The screen reads only usable raw ADS-B positions (not stale, not on the ground, an ADS-B source, a
+  `aircraft.csv` and the summary; the summary names no address. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 426)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
+- **OA-SHD-038** HISTORICAL SOURCE ONLY: The screen reads only usable raw ADS-B positions (not stale, not on the ground, an ADS-B source, a
   non-zero latitude), one per millisecond per address, with the NACp carried forward from the last known value
-  (1 to 15) within the truth configuration's carry age; an absent or zero NACp is unknown.
+  (1 to 15) within the truth configuration's carry age; an absent or zero NACp is unknown. Historical evidence source: [tools/oa-shadow/tests/screen.rs (historical test source lines 467)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L776).
 
 ## M5 — Conflict alert (oa-ca, tools/oa-ca)
 
@@ -6347,7 +6349,7 @@ configuration with no default; the crate's tests use synthetic values.
   through `main`, a usage error, a refusal and a failed run included (with N the count, 0 when nothing was
   read), through `oa_sealed::DropReport`; the count is also a line of `summary.txt`. A failure while the clip
   is being read still reports the rows dropped up to that point.
-- **OA-CA-032** The example `nas_hour` (`tools/oa-ca/examples`) is the M9 national-hour measurement. `census` counts
+- **OA-CA-032** HISTORICAL SOURCE ONLY: The example `nas_hour` (`tools/oa-ca/examples`) is the M9 national-hour measurement. `census` counts
   the distinct airborne addresses (a barometric altitude, not on the ground) and the trace rows of each UTC
   hour of a clip, and the peak minute of each hour, and prints no address. `track` and `ca` feed every
   measurement of the clip to the tracker (and, for `ca`, the one-second rows to conflict alert), measure only
@@ -6467,9 +6469,10 @@ configuration with no default; the crate's tests use synthetic values.
 - **OA-STD-023** Message frames of a recorded feed parse to the same counts as the same bytes parsed
   directly; the summary example reads such a feed (raw or gzip) and prints counts and schema names only,
   never a position, identity or time.
-- **OA-STD-024** The summary example exits 2 before opening the file when the path, as given or with links
+- **OA-STD-024** HISTORICAL SOURCE ONLY: The summary example exits 2 before opening the file when the path, as given or with links
   resolved, is sealed by the shared guard (OA-SEAL-001, OA-SEAL-002), including through a link to the
   file, to the folder or to a link.
+  Historical summary source: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L81.
 - **OA-STD-025** Forms the real feed uses are accepted: a decimal with up to 24 fraction digits (a heading
   printed as a binary double, still range checked), a callsign with an inner space, a runway with `*` or `+`,
   a flight plan status word up to 16 characters (`terminated`), and the sender's no-value words
@@ -6527,12 +6530,12 @@ configuration with no default; the crate's tests use synthetic values.
   read.
 - **OA-STD-041** An `r` attribute other than `"1"` or `"0"` is a counted field error; an unknown element
   path is stored cut to 120 bytes.
-- **OA-STD-042** The summary example prints a status text only if it is `[A-Za-z0-9 _-]` (up to 64 bytes) and
+- **OA-STD-042** HISTORICAL SOURCE ONLY: The summary example prints a status text only if it is `[A-Za-z0-9 _-]` (up to 64 bytes) and
   an unknown element or root name only if it is those characters or `:./{}`; anything else is counted as
   "other". It exits 3 with a count of the bytes dropped if the frame reader stalls, reads until two bytes to
   sniff gzip, and refuses (exit 2) a path with a sealed name inside any component, as given or resolved, and
   any path it cannot resolve.
-
+  Historical summary source: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L81.
 ## M4 flight data: the per-flight record (oa-flight, oa-flight-sfdps)
 
 - **OA-FLT-001** A flight is keyed by its GUFI, or by the TFMS key (callsign, departure, arrival) where a source has no GUFI; a
@@ -6666,47 +6669,47 @@ configuration with no default; the crate's tests use synthetic values.
 
 ## STDDS adsb-flag census (tools/oa-stdds-census)
 
-- **OA-CEN-001** The update interval of a TAIS track is the difference of consecutive `mrtTime` values of
+- **OA-CEN-001** HISTORICAL SOURCE ONLY: The update interval of a TAIS track is the difference of consecutive `mrtTime` values of
   one track segment (a run of one key, facility, `recSTARSSrcID` and `trackNum`, that no restart has cut; see OA-CEN-019;
   a coasting, pseudo or frozen update takes part in the time state, so a coast keeps a segment alive across a gap, since
   STARS kept the track), attributed to the `adsb` flag of the update that ends
   it, kept in 10 ms bins to 120 s; the census prints per flag the count, median, 10th and 90th percentile
-  and a histogram in 0.5 s bins to 15 s with the count at 15 s and over.
-- **OA-CEN-002** Flag changes within a track segment are counted (total, segments with one, segments by number of
+  and a histogram in 0.5 s bins to 15 s with the count at 15 s and over. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1002, 2355)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/hist.rs (historical test source lines 85, 110)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L811), [tools/oa-stdds-census/src/report.rs (historical test source lines 883)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L831).
+- **OA-CEN-002** HISTORICAL SOURCE ONLY: Flag changes within a track segment are counted (total, segments with one, segments by number of
   changes), and for each direction the interval across the change, the one before it and the one after it
-  are distributions of their own; intervals across a change stay out of the per-flag distributions.
-- **OA-CEN-003** For the updates of each flag the census counts the share carrying a Mode S address, a
+  are distributions of their own; intervals across a change stay out of the per-flag distributions. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1056)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-003** HISTORICAL SOURCE ONLY: For the updates of each flag the census counts the share carrying a Mode S address, a
   Mode 3/A code, code 1200, a callsign, any flight plan field, address with code, and none of address,
   code and callsign, plus the share with the new flag (the identity shares leave out pseudo, frozen and coasting updates,
   OA-CEN-021); and the track segments whose adsb=false
-  updates ever carried an address.
-- **OA-CEN-004** Every count and distribution is also kept per source facility (the message `src`); a
+  updates ever carried an address. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1123, 1163)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-004** HISTORICAL SOURCE ONLY: Every count and distribution is also kept per source facility (the message `src`); a
   track number at two facilities, or under two `recSTARSSrcID`, is two tracks. A record with neither `src` nor
   `recSTARSSrcID` is in a facility printed "facility unknown", not a merged all-zero source id; with no `src`, the
-  record's `recSTARSSrcID` names the facility.
-- **OA-CEN-005** An update with no `adsb` element is counted apart (never as false); updates with no
+  record's `recSTARSSrcID` names the facility. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1192, 2288)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-005** HISTORICAL SOURCE ONLY: An update with no `adsb` element is counted apart (never as false); updates with no
   `mrtTime`, with a time before the track's previous one, or with a gap over 120 s (a reset) are counted
   and make no interval; a record with no `trackNum` is counted and not tracked; a frame cut short or a
   gzip file that ends inside a member (a recording still being written) is counted, never fatal. A damaged gzip file
-  is counted and the run exits 3 after printing the report, as stalled bytes do.
+  is counted and the run exits 3 after printing the report, as stalled bytes do. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1021, 1035, 1220)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/read.rs (historical test source lines 657, 690, 787, 827, 872)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L826), [tools/oa-stdds-census/tests/wiring.rs (historical test source lines 195)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L851).
 - **OA-CEN-006** WITHDRAWN: the address-based cross-check (replaced by OA-CEN-009 to OA-CEN-012; the gateless check by address of
   adsb=true updates in OA-CEN-010 is a different, later check, not this one: the
   address field reads zero on almost all adsb=false updates).
-- **OA-CEN-007** The output holds counts, shares and distributions only: no position, address, callsign,
+- **OA-CEN-007** HISTORICAL SOURCE ONLY: The output holds counts, shares and distributions only: no position, address, callsign,
   code, flight-plan content or individual time; the only text from the data is a source id of letters and
   digits, and the only times are the start (rounded down) and end (rounded up) to the second of the STDDS
   recording and of the ADS-B clip, which are the span of each recording and not the time of any aircraft. Every path (the directory, the ADS-B clip, each subdirectory before it is listed, each
   file before and after it is opened) goes through the shared guard (OA-SEAL-001), as given and with
   links resolved, and a sealed one is refused, naming the path (exit 2). A capture day directory is
   read from its `rec/stdds` folder and only files named `scds-stdds-*`; a day or `rec` directory with no
-  `rec/stdds` is refused (exit 2).
-- **OA-CEN-008** Track segments (not track numbers: STARS reuses them, so one key holds many aircraft) are classed by
+  `rec/stdds` is refused (exit 2). Historical evidence source: [tools/oa-stdds-census/src/guard.rs (historical test source lines 75, 105, 130, 156)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L806), [tools/oa-stdds-census/src/read.rs (historical test source lines 711, 748, 909, 929)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L826), [tools/oa-stdds-census/src/report.rs (historical test source lines 845, 873)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L831), [tools/oa-stdds-census/tests/guard_exit.rs (historical test source lines 6)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L846).
+- **OA-CEN-008** HISTORICAL SOURCE ONLY: Track segments (not track numbers: STARS reuses them, so one key holds many aircraft) are classed by
   the flags seen on them (fewer than two flagged updates, all adsb=false, all adsb=true, mixed), with their update
   counts and per-flag interval distributions. Class, flag counts, changes, change bins, segments with adsb=false,
   false address counts and the cross-check by class are all taken per segment; the report says "track segments".
   A segment with no flagged update (only status updates, or only updates with no flag) is counted as "segments with no
-  flagged update" and is in no class; the class "one flagged update" holds segments with exactly one.
-- **OA-CEN-009** Position cross-check (with an ADS-B clip, read by the loader oa-encounter and oa-bench use):
+  flagged update" and is in no class; the class "one flagged update" holds segments with exactly one. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1096, 2117)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-009** HISTORICAL SOURCE ONLY: Position cross-check (with an ADS-B clip, read by the loader oa-encounter and oa-bench use):
   each tracked update with a flag, position and `mrtTime` is compared with every ADS-B aircraft interpolated
   linearly to `mrtTime` between the two reports around it (at most 5 s apart by default, 30 s at most; `--max-gap-s`; a
   segment faster than 600 m/s is left out and counted; ground reports are left out). A candidate is one aircraft inside the horizontal gate and, when both altitudes exist, the
@@ -6715,8 +6718,8 @@ configuration with no default; the crate's tests use synthetic values.
   count is kept at the primary gate. Updates with no position or time, with no flag, or on a pseudo, frozen or
   coasting track update are counted apart (a coasting position is dead-reckoned, not measured), as are updates whose
   `mrtTime` is outside the ADS-B clip's time span (OA-CEN-023). A
-  gate above 10 NM, a gap above 30 s, or an unusable parameter is refused.
-- **OA-CEN-010** For exactly-one matches at the primary gate, per flag, the
+  gate above 10 NM, a gap above 30 s, or an unusable parameter is refused. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1285, 1328, 1360, 1896, 2065, 2193)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 752, 781, 799, 811, 830, 851, 1112, 1200, 1215)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836), [tools/oa-stdds-census/tests/wiring.rs (historical test source lines 90, 116)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L851).
+- **OA-CEN-010** HISTORICAL SOURCE ONLY: For exactly-one matches at the primary gate, per flag, the
   horizontal difference, the vertical difference, and the along-track and cross-track differences (STDDS
   minus ADS-B, along the ADS-B track, positive ahead and to the right; aircraft at 100 kt or more) are summarised by count, median,
   10th, 90th and 99th percentile and a 20-bin histogram; the vertical differences of horizontal-only
@@ -6727,14 +6730,14 @@ configuration with no default; the crate's tests use synthetic values.
   match ratio, worded as a rough indication of unknown direction and not as an estimate of the chance share (OA-CEN-017). The ADS-B bracket width of the matches is counted
   (up to 2 s, 2 to 5, 5 to 10, over 10). A bias injected into synthetic STDDS updates shows in the
   matched distribution of adsb=false and not of adsb=true. adsb=true updates with a Mode S address are
-  also checked by address, with no gate, and reported apart.
-- **OA-CEN-011** The along-track difference is also given as time (along-track metres over the ADS-B ground
+  also checked by address, with no gate, and reported apart. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1374, 2097)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/dist.rs (historical test source lines 80, 100)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L801).
+- **OA-CEN-011** HISTORICAL SOURCE ONLY: The along-track difference is also given as time (along-track metres over the ADS-B ground
   speed, aircraft at 100 kt or more); the ADS-B time is receipt time, so this is the STARS latency minus the
   ADS-B latency; a known clock offset in synthetic data is recovered, positive when the
-  STDDS position is where the aircraft is later than the stated time.
-- **OA-CEN-012** The cross-check counts and difference medians are split by track class and by facility, and
-  absent without a clip.
-- **OA-CEN-013** The ADS-B reference is built with the gating of the tracker and the truth
+  STDDS position is where the aircraft is later than the stated time. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1412)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-012** HISTORICAL SOURCE ONLY: The cross-check counts and difference medians are split by track class and by facility, and
+  absent without a clip. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1449, 1492, 1924)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-013** HISTORICAL SOURCE ONLY: The ADS-B reference is built with the gating of the tracker and the truth
   (`oa_truth::quality_check`, default config: source type adsb_icao, adsb_icao_nt or adsb_other, NACp, NIC,
   SIL, version, stale and range gates), in time order with per-aircraft carried state, not a parallel
   filter; reports on the ground are then dropped. The census prints the clip's reports by source type before
@@ -6742,31 +6745,31 @@ configuration with no default; the crate's tests use synthetic values.
   radar-only update is not a candidate. `--from` and `--to` restrict both sides to a time of the UTC day
   (the ADS-B side padded by the interpolation gap and the placebo shift of 60 s, across midnight too); a window
   outside 0 to 86400 s, or a non-finite bound, is refused. The STDDS and ADS-B time spans are printed, and
-  a run whose spans do not overlap (a wrong day or clip) exits 2.
-- **OA-CEN-014** The candidate search is exact at any latitude to 85 degrees and across the antimeridian:
+  a run whose spans do not overlap (a wrong day or clip) exits 2. Historical evidence source: [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 906, 948, 965)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836), [tools/oa-stdds-census/tests/guard_exit.rs (historical test source lines 35, 54)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L846).
+- **OA-CEN-014** HISTORICAL SOURCE ONLY: The candidate search is exact at any latitude to 85 degrees and across the antimeridian:
   each segment is stored in every grid cell its bounding box touches after widening by the largest gate
   (in longitude at the box's highest latitude), longitude cells wrap, interpolation and the east difference
   take the short way round. Distances are in the tangent plane at the interpolated ADS-B point. Segments and updates above 85 degrees, and segments faster than 600 m/s, are
-  counted and not used.
-- **OA-CEN-015** Coverage is counted apart from no candidate: per flag, the share of checked updates with
-  any indexed ADS-B aircraft within 30 NM at their time.
-- **OA-CEN-016** The cross-check counts reconcile exactly with the update counts per flag: updates equal
+  counted and not used. Historical evidence source: [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 1004, 1055, 1092)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836).
+- **OA-CEN-015** HISTORICAL SOURCE ONLY: Coverage is counted apart from no candidate: per flag, the share of checked updates with
+  any indexed ADS-B aircraft within 30 NM at their time. Historical evidence source: [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 1161)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836).
+- **OA-CEN-016** HISTORICAL SOURCE ONLY: The cross-check counts reconcile exactly with the update counts per flag: updates equal
   checked plus no position or time, above 85 degrees, no trackNum, pseudo, frozen or coasting update, outside the
   ADS-B clip's time span, and updates with the same time and position as the track's previous update (updates with
   the same key, time, position and flags are dropped earlier, OA-CEN-022); updates with no flag equal the not-checked no-flag count.
   The report also reconciles, with or without a clip, the input TAIS records read against the updates, the duplicates
   dropped, the updates outside the window and the updates with no time outside the window; with a clip, per flag and
   shift of the placebo, matched plus not matched plus outside the clip against checked. Each line says "reconciles" or
-  "DOES NOT RECONCILE".
-- **OA-CEN-017** A null control is run beside the real match: the same positions with the STDDS time
+  "DOES NOT RECONCILE". Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1503, 2409, 2434)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-017** HISTORICAL SOURCE ONLY: A null control is run beside the real match: the same positions with the STDDS time
   shifted by plus and minus 60 s, printing per flag the outcome counts and the horizontal difference
   distribution of its exactly-one matches; the placebo exactly-one count (mean of the two shifts) over the
   real one is printed as a rough indication of unknown direction, not as an estimate of the chance share: the
   placebo shares route structure with the real match (aircraft in trail about 60 s apart, slow or circling aircraft
   matching themselves) and is not suppressed by the single-candidate rule the way a real chance match is. A placebo
   lookup at a window's edge finds its shifted ADS-B; a lookup whose shifted time lies outside the clip's time span (no
-  window, or near the clip's edges) is counted as "placebo outside the clip", never as a non-match.
-- **OA-CEN-018** Per flag the census prints the matches without a vertical difference, the distinct matched
+  window, or near the clip's edges) is counted as "placebo outside the clip", never as a non-match. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1562, 1618, 1994, 2220)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 986)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836).
+- **OA-CEN-018** HISTORICAL SOURCE ONLY: Per flag the census prints the matches without a vertical difference, the distinct matched
   ADS-B aircraft and the distinct STDDS track segments with a match, and the distribution over track
   segments of each segment's median difference (segments with 3 or more matches). A segment is a run of
   one track number that a restart of the interval state (a gap over 120 s, an update flagged new, a resync)
@@ -6774,13 +6777,13 @@ configuration with no default; the crate's tests use synthetic values.
   leave out aircraft below 100 kt; a value is kept inside its histogram range after rounding to f32; the along-track-as-time figure leaves out aircraft
   below 100 kt; a class or facility cell with fewer than 30 matches prints "n<30" for a flag instead of
   medians; `--gate-nm` and `--gate-ft` without `--adsb` are refused; the histogram's upper edge is
-  inclusive.
-- **OA-CEN-019** Track state is kept in step: a change of flag is counted only where an interval across it
+  inclusive. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1652, 1730, 1756, 1863, 1958)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-019** HISTORICAL SOURCE ONLY: Track state is kept in step: a change of flag is counted only where an interval across it
   exists (so changes equal the changes by direction); a backwards update changes neither the time nor the
   flag of the track, an absent-flag update obeys the same backwards and reset rules, 3 backwards updates in
   a row restart the track (counted), and an update flagged new on a track number with state starts a new
-  segment (counted).
-- **OA-CEN-020** Three checks against 4 GB. Each is an estimate under stated assumptions, not a guaranteed
+  segment (counted). Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1781, 1809, 2141, 2311, 2325, 2341)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-020** HISTORICAL SOURCE ONLY: Three checks against 4 GB. Each is an estimate under stated assumptions, not a guaranteed
   bound. (1) Before the ADS-B index is built: 16 bytes for every clip report, and for each report the padded
   window keeps, its point and an assumed 8 cell entries and 2 new grid cells (72 bytes each), all with 2x
   growth slack; a run past it is refused (exit 2) before the index is allocated. The cell assumption fails for
@@ -6790,24 +6793,24 @@ configuration with no default; the crate's tests use synthetic values.
   all, class, facility), the tracks map, the segments and the set of seen update fingerprints. The quality-state map
   of the index build is counted, per distinct aircraft, in checks (1) and (2). Not counted: the loaded clip columns, the
   read buffers and the output. The report and the refusal message call the figure an estimate, not a bound. Updates left out by the time window are counted. A test sets the budget through
-  `OA_STDDS_CENSUS_BUDGET_BYTES`, which exists for tests only.
-- **OA-CEN-021** Updates flagged pseudo, frozen or coasting (each read only when present and true) are never counted
+  `OA_STDDS_CENSUS_BUDGET_BYTES`, which exists for tests only. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 1830, 2029)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796), [tools/oa-stdds-census/src/xcheck.rs (historical test source lines 1182, 1243)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L836), [tools/oa-stdds-census/tests/wiring.rs (historical test source lines 149)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L851).
+- **OA-CEN-021** HISTORICAL SOURCE ONLY: Updates flagged pseudo, frozen or coasting (each read only when present and true) are never counted
   in the flag tallies, the track-segment class, the change counts or the interval census (the interval that starts at
   one is not counted either); they remain in the update totals and have their own counts per kind and flag, so the
   report shows how many coasts carried adsb=false and how many adsb=true. An all adsb=true segment with coasting
   adsb=false updates stays "all adsb=true". The identity shares (address, callsign, code 1200), the adsb=false share of
   flagged updates and the per-facility false share also leave out these updates, so they agree with the class lines;
-  the update totals still count them.
-- **OA-CEN-022** An update with the same facility, `recSTARSSrcID`, `trackNum`, `mrtTime`, position and flags as one
+  the update totals still count them. Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 2162, 2383)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-022** HISTORICAL SOURCE ONLY: An update with the same facility, `recSTARSSrcID`, `trackNum`, `mrtTime`, position and flags as one
   already seen, across files or within a file, is dropped before any count and counted as "duplicate updates dropped";
   updates without a time or a track number are not checked for duplicates; the
   consecutive-repeat rule of the position check (OA-CEN-016) stays. With `--from` and `--to`, an update with no
   `mrtTime` is outside every window: it is excluded and counted as "no time, outside the window". `--from` and `--to`
-  take whole seconds; a fractional value, or one whose milliseconds do not fit an i64, is a usage error (exit 2).
-- **OA-CEN-023** An update whose `mrtTime` lies outside the ADS-B clip's time span is counted, per flag, as "outside the
+  take whole seconds; a fractional value, or one whose milliseconds do not fit an i64, is a usage error (exit 2). Historical evidence source: [tools/oa-stdds-census/src/census.rs (historical test source lines 2249, 2269)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L796).
+- **OA-CEN-023** HISTORICAL SOURCE ONLY: An update whose `mrtTime` lies outside the ADS-B clip's time span is counted, per flag, as "outside the
   ADS-B clip", never as no candidate or no ADS-B, and not checked; the run goes on. Exit 2 stays for no overlap at all.
-  The spans are printed to the second.
-- **OA-CEN-024** `--surface-only` scans an immutable STDDS input snapshot without accumulating the TAIS census. It
+  The spans are printed to the second. Historical evidence source: [tools/oa-stdds-census/tests/wiring.rs (historical test source lines 172)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L851).
+- **OA-CEN-024** HISTORICAL SOURCE ONLY: `--surface-only` scans an immutable STDDS input snapshot without accumulating the TAIS census. It
   counts SMES Cat11 `asdexMsg/positionReport` rows only when the parsed message airport is exactly `KORD`, and
   reports their parser-UTC Unix-minute counts. Minute storage is bounded by a named 1,440-key one-day capacity;
   reports whose key cannot be retained, unreadable times, unreadable airport codes, whole-message refusals,
@@ -6817,7 +6820,7 @@ configuration with no default; the crate's tests use synthetic values.
   verdict; COMPLETE requires nonempty input with no omitted, unassignable, untimed or refused input. Only the
   SMES Cat11 output is airport- and time-attributable; TAIS is a separate STARS product and Cat10 ASDE-X reports
   remain classification-only. This output is counts-only, guarded by OA-SEAL-001, and makes no inference that
-  product absence or a capture gap establishes operational outage start or resumption.
+  product absence or a capture gap establishes operational outage start or resumption. Historical evidence source: [tools/oa-stdds-census/src/read.rs (historical test source lines 564)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L826).
 
 
 ## Sealed hold-out guard (oa-sealed, tools/sealed_guard.py)
@@ -6896,7 +6899,7 @@ configuration with no default; the crate's tests use synthetic values.
   `derived/zau-20261121.oaf` and any renamed or partial copy. The consecutive components `2026`, `11`, `20` (and
   `2026-11`, `21`, in any spelling) name a day too. A scope is matched as consecutive components anywhere in a path, so a
   copy under another root is refused. The match is on digits only and fails closed: `120261120` and an epoch name that
-  holds the compact day are refused under these directories. A directory named `raw`, `scds` or `derived` anywhere in a path is a scope, so a path such as `/home/x/raw/notes.txt` is in scope and an ordinary file under such a directory can be refused (fail-closed refusals of ordinary files are expected); the digits are ASCII only, and full-width digits are not matched. Not matched: day-first dates (`20.11.2026`), month names and
+  holds the compact day are refused under these directories. A directory named `raw`, `scds` or `derived` anywhere in a path is a scope, so a path such as `$HOME/raw/notes.txt` is in scope and an ordinary file under such a directory can be refused (fail-closed refusals of ordinary files are expected); the digits are ASCII only, and full-width digits are not matched. Not matched: day-first dates (`20.11.2026`), month names and
   ordinals, and anything outside the scopes; a copy outside the data root that is named in none of these ways is
   caught only by the window rule on its rows (OA-SEAL-011, OA-SEAL-014). Also sealed: `scds/stdds-20261119-holdout*` (so
   `.tar`, `.bak` and `-copy` variants). Near misses are accepted: `scds/day-20261124`, `scds/rec-20261119/day1`,
@@ -6956,7 +6959,7 @@ configuration with no default; the crate's tests use synthetic values.
   `oa-replay` pipeline's ADS-B frames (whole frame, by any row's time; the frame is in no error, frame, message, byte or `fed`
   count) and FNS rows (issue or cancel time; the validity span is not a message time),
   the `oa-adsb` archive reader (trace rows; `Stats::sealed_window_dropped`, and `oa-adsb-clip` refuses, OA-SEAL-015),
-  `oa-wind-check adsb` and the `stdds_summary` example, which
+  the ADS-B wind decoder (its former CLI is historical under OA-WIND-017) and the `stdds_summary` example, which
   drops inside the decoder. The window is a required argument of every decoder, so a caller cannot forget it:
   `oa_stdds::Limits`, `oa_fixm::Limits` and `oa_notam::Limits` have no `Default` and a constructor `Limits::new(DropWindow)`;
   `oa_tbfm::new_rows` and `oa_tfms::new_rows` take it as their last argument. `oa_sealed::DropWindow` is the half-open span in
@@ -7038,64 +7041,64 @@ configuration with no default; the crate's tests use synthetic values.
 
 ## Scoring against STDDS terminal tracks (oa-stdds-ref)
 
-- **OA-SRF-001** A STDDS record is paired with the tracker and the ADS-B truth by its Mode S address
-  (`acAddress`, 24 bits) only; a record without an address is counted and never paired.
-- **OA-SRF-002** Every STDDS record has a class from its own flags, by one function, read as the census
+- **OA-SRF-001** HISTORICAL SOURCE ONLY: A STDDS record is paired with the tracker and the ADS-B truth by its Mode S address
+  (`acAddress`, 24 bits) only; a record without an address is counted and never paired. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 174, 223)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-002** HISTORICAL SOURCE ONLY: Every STDDS record has a class from its own flags, by one function, read as the census
   reads them and only when a flag's bit is in `present` (an absent flag is never false): `track/pseudo`,
   `track/frozen` or `track/coast` present and true is "pseudo, frozen or coasting"; otherwise `track/adsb`
   present gives "adsb=false" or "adsb=true", and absent gives "adsb absent". The names state the flag value,
-  not a meaning: what `track/adsb` means is not confirmed (the census measures it).
-- **OA-SRF-003** Every metric, count and time-offset distribution is reported per class; no line or section
+  not a meaning: what `track/adsb` means is not confirmed (the census measures it). Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 297)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-003** HISTORICAL SOURCE ONLY: Every metric, count and time-offset distribution is reported per class; no line or section
   blends the classes, "pseudo, frozen or coasting" is never pooled with another, and a class's records are
-  fitted as tracks of their own.
-- **OA-SRF-004** Per class, three error sets are computed on the same paired samples: tracker minus STDDS,
-  ADS-B truth minus STDDS, tracker minus ADS-B truth (the second is the diagnostic for STDDS following ADS-B).
-- **OA-SRF-005** Per STDDS track the stamp offset is fitted against the ADS-B truth only, never the tracker,
+  fitted as tracks of their own. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 783, 1056)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-004** HISTORICAL SOURCE ONLY: Per class, three error sets are computed on the same paired samples: tracker minus STDDS,
+  ADS-B truth minus STDDS, tracker minus ADS-B truth (the second is the diagnostic for STDDS following ADS-B). Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 649)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-005** HISTORICAL SOURCE ONLY: Per STDDS track the stamp offset is fitted against the ADS-B truth only, never the tracker,
   over -15 s to +15 s in 0.1 s steps minimising along-track error, ties toward zero; every metric is reported
-  at offset 0 and at the fitted offset, and a track with no fit has no fitted samples.
-- **OA-SRF-006** The offset search is exact at its edges, flags an offset at either end of the range, and
+  at offset 0 and at the fitted offset, and a track with no fit has no fitted samples. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 438, 464, 536)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-006** HISTORICAL SOURCE ONLY: The offset search is exact at its edges, flags an offset at either end of the range, and
   refuses a fit with fewer than 8 samples that have a moving truth at every offset (OA-SRF-015 gives the
-  reason).
-- **OA-SRF-007** Tracker fixes are interpolated between rows at most 5 s apart; at a track end a fix is
-  extrapolated by the end row's velocity up to 1 s and counted, and refused beyond that.
-- **OA-SRF-008** Per set: horizontal error, along and cross track, altitude difference (feet) and velocity
-  difference (m/s), each with n, rms, mean, p50, p95 and p99; an absent value is no data, never 0.
-- **OA-SRF-009** The summary carries the SHA-256 of each input file and one digest over the summary and the
+  reason). Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 487)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-007** HISTORICAL SOURCE ONLY: Tracker fixes are interpolated between rows at most 5 s apart; at a track end a fix is
+  extrapolated by the end row's velocity up to 1 s and counted, and refused beyond that. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 573, 619)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-008** HISTORICAL SOURCE ONLY: Per set: horizontal error, along and cross track, altitude difference (feet) and velocity
+  difference (m/s), each with n, rms, mean, p50, p95 and p99; an absent value is no data, never 0. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 703)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-009** HISTORICAL SOURCE ONLY: The summary carries the SHA-256 of each input file and one digest over the summary and the
   per-sample CSV; the CSV (record place, class, status, offset and errors) carries neither. Both outputs
-  are byte-identical for the same inputs given by the same paths.
-- **OA-SRF-010** The tool uses the shared guard (`oa-sealed`, OA-SEAL-001, OA-SEAL-002) and no guard of
+  are byte-identical for the same inputs given by the same paths. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 837)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-010** HISTORICAL SOURCE ONLY: The tool uses the shared guard (`oa-sealed`, OA-SEAL-001, OA-SEAL-002) and no guard of
   its own: every path it is given (the STDDS files, the ADS-B clip, the output folder) is checked before
   anything is read or created, and a sealed one (a sealed folder, a sealed ADS-B day, a link into sealed
-  data) exits 2 with a message that names the path.
-- **OA-SRF-013** Every file the tool reads is opened by check, open and verify-the-open through the shared
+  data) exits 2 with a message that names the path. Historical evidence source: [tools/oa-stdds-ref/src/guard.rs (historical test source lines 87, 117, 196)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L881), [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 900)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-013** HISTORICAL SOURCE ONLY: Every file the tool reads is opened by check, open and verify-the-open through the shared
   guard, so a link swapped between the check and the open is refused (exit 2, the path named). The tool
-  walks no directory.
-- **OA-SRF-014** The text and the per-sample CSV hold counts and aggregate statistics only: never a track
-  number, callsign, Mode S address, time or position of a record.
-- **OA-SRF-011** A `.oaf` or `.oaf.gz` recording is read into records with counts of frames, other products
-  and damage, and the SHA-256 of the file's stored bytes.
-- **OA-SRF-012** A record with no time or no position is counted as its own unpaired reason, never paired.
-- **OA-SRF-015** Tracks that are not fitted are reported per class by reason: no ADS-B truth over the
+  walks no directory. Historical evidence source: [tools/oa-stdds-ref/src/guard.rs (historical test source lines 117, 140, 196)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L881), [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 900)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-014** HISTORICAL SOURCE ONLY: The text and the per-sample CSV hold counts and aggregate statistics only: never a track
+  number, callsign, Mode S address, time or position of a record. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 866)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-011** HISTORICAL SOURCE ONLY: A `.oaf` or `.oaf.gz` recording is read into records with counts of frames, other products
+  and damage, and the SHA-256 of the file's stored bytes. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 370)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-012** HISTORICAL SOURCE ONLY: A record with no time or no position is counted as its own unpaired reason, never paired. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 248)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-015** HISTORICAL SOURCE ONLY: Tracks that are not fitted are reported per class by reason: no ADS-B truth over the
   +-15 s window at enough samples (the track has at least 8 sample records), and fewer than 8 usable samples
-  (too few records, or a covered truth too slow to give a direction).
-- **OA-SRF-016** The tool creates `stdds_ref.txt` and `stdds_ref.csv` with create-new and never overwrites:
+  (too few records, or a covered truth too slow to give a direction). Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 970)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-016** HISTORICAL SOURCE ONLY: The tool creates `stdds_ref.txt` and `stdds_ref.csv` with create-new and never overwrites:
   an existing output (or link) exits 1 with its path named, before any work; each output path is checked
-  through the shared guard before it is created, and one that leads into sealed data exits 2.
-- **OA-SRF-017** The report states the assumed units (STDDS altitude feet, velocity m/s east and north) and
+  through the shared guard before it is created, and one that leads into sealed data exits 2. Historical evidence source: [tools/oa-stdds-ref/src/guard.rs (historical test source lines 167)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L881), [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 1252)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-017** HISTORICAL SOURCE ONLY: The report states the assumed units (STDDS altitude feet, velocity m/s east and north) and
   which tracker altitude is compared, and prints per class the median STDDS altitude against the median
   truth altitude and the median ratio of STDDS speed to truth speed on the paired samples, with "units
   suspect" when the altitude medians (floored at 100 ft) differ by more than a factor of 10 or the speed
-  ratio is outside 0.8 to 1.25.
-- **OA-SRF-018** Offset calibration requires a positive address and complete source-facility/track
+  ratio is outside 0.8 to 1.25. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 1014)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-018** HISTORICAL SOURCE ONLY: Offset calibration requires a positive address and complete source-facility/track
   key. Ambiguous duplicate timestamps are excluded without choosing class order; every unambiguous
-  class transition and declared reuse gap starts a separate fit segment, including A-to-B-to-A.
-- **OA-SRF-019** Comparison input, retained records, fit work and output bytes have checked limits.
+  class transition and declared reuse gap starts a separate fit segment, including A-to-B-to-A. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 1089, 1125)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-019** HISTORICAL SOURCE ONLY: Comparison input, retained records, fit work and output bytes have checked limits.
   Reports distinguish each mode's cohort from the same-record raw/fitted intersection and publish
-  per-metric denominators. In-sample calibration and unverified units remain explicit limitations.
-- **OA-SRF-020** Summary, CSV and JSON are published without replacing existing outputs; a final
+  per-metric denominators. In-sample calibration and unverified units remain explicit limitations. Historical evidence source: [tools/oa-stdds-ref/tests/scoring.rs (historical test source lines 1221)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L931).
+- **OA-SRF-020** HISTORICAL SOURCE ONLY: Summary, CSV and JSON are published without replacing existing outputs; a final
   content/provenance marker binds all three. Cooperating same-host writers hold one publisher lock.
-  This does not establish distributed fencing or automatic recovery of a partial report set.
-- **OA-SRF-021** Published-time cohort selection uses explicit half-open bounds before offset fitting, retains the complete ADS-B boundary context, and counts selected, untimed and outside rows against the post-seal denominator. Oversized retained sets are refused before selection mutates any row.
+  This does not establish distributed fencing or automatic recovery of a partial report set. Historical evidence source: [tools/oa-stdds-ref/src/publish.rs (historical test source lines 236)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L906).
+- **OA-SRF-021** HISTORICAL SOURCE ONLY: Published-time cohort selection uses explicit half-open bounds before offset fitting, retains the complete ADS-B boundary context, and counts selected, untimed and outside rows against the post-seal denominator. Oversized retained sets are refused before selection mutates any row. Historical evidence source: [tools/oa-stdds-ref/src/selection.rs (historical test source lines 106, 122, 148, 159)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L921).
 
 ## M4 legacy trajectory measurement (tools/oa-legacy-traj)
 
@@ -7287,7 +7290,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
 - **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Barometric evidence capacity is checked before tracker mutation. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
-- **OA-REG-020** A regional replay profile is persisted in settings covered by the run manifest digest. J2 export/reimport preserves those exact settings and cold replay selects only the matching known profile; absent profile metadata retains the historical default.
+- **OA-REG-020** A regional replay profile is persisted in settings covered by the run manifest digest. HISTORICAL SCOPE ONLY: J2 export/reimport preserves those exact settings and cold replay selects only the matching known profile; absent profile metadata retains the historical default.
 
 ## Current alert presentation (oa-display)
 
@@ -7687,25 +7690,25 @@ FAA value.
 
 ## Feed damage check (oa-feed-gaps, P-006 section 6 and P-007)
 
-- **OA-GAP-001** An interval between consecutive times of a feed over 600 s is an excluded interval (P-007), not damage by itself; exactly 600 s is not over.
-- **OA-GAP-002** The interval from the window start to the first time, and from the last time to the window end, counts.
-- **OA-GAP-003** A window with no message in a feed is damaged.
-- **OA-GAP-004** At most 1,000 intervals over 600 s are listed; the rest are counted and make the window damaged.
-- **OA-GAP-005** Any reader gzip or frame error count, and any ADS-B damaged-frame count, makes the window damaged.
-- **OA-GAP-006** A time earlier than the one before it is counted, left out of the intervals, and makes the window damaged.
-- **OA-GAP-007** SFDPS times are the recorder's receive times, sorted, so files that overlap or are named out of order give the true intervals.
-- **OA-GAP-008** A frame the reader finds damaged is counted by kind, never skipped silently.
-- **OA-GAP-009** ADS-B report times are sorted before the intervals are taken.
-- **OA-GAP-010** Exit 0 clean, 1 damaged, 2 usage or read error; the report is deterministic and written by temporary file and rename.
-- **OA-GAP-011** Both inputs go through the shared sealed guard (OA-SEAL-001); a refusal is exit 2.
-- **OA-GAP-012** `--from` and `--to` are `YYYY-MM-DDTHH:MM:SSZ`, both required, from before to.
-- **OA-GAP-013** An excluded interval is the interval over 600 s and the 300 s after it, in either feed, cut at the window end; each merged block is written as `exclude <from ISO ns> <to ISO ns>`.
-- **OA-GAP-014** Excluded intervals are merged where they overlap; more than 3600 s in total makes the window damaged.
-- **OA-GAP-015** `--clip-log` is required. A refused trace, not exactly one summary line and one `archive:` line, or an archive not reported complete makes the window damaged.
-- **OA-GAP-016** The clip log's `kept` must equal the reports decoded from the clip; a mismatch is damage, with both numbers printed.
-- **OA-GAP-017** A regular file in the SFDPS directory that is not `.oaf` or `.oaf.gz` is a read error (exit 2) that names it; the report names the files used.
-- **OA-GAP-018** An `exclude` line parses back to the same nanosecond window under the whole-second ISO grammar of `oa_adsb::cli::parse_iso` plus a nine-digit fraction. The scorer's own parser of these lines is tested on its side, not here.
-- **OA-GAP-019** An existing `--out` is refused (exit 2); the report is written to a new temporary file, synced, then renamed.
+- **OA-GAP-001** HISTORICAL SOURCE ONLY: An interval between consecutive times of a feed over 600 s is an excluded interval (P-007), not damage by itself; exactly 600 s is not over. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 62, 74)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-002** HISTORICAL SOURCE ONLY: The interval from the window start to the first time, and from the last time to the window end, counts. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 310)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-003** HISTORICAL SOURCE ONLY: A window with no message in a feed is damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 337)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-004** HISTORICAL SOURCE ONLY: At most 1,000 intervals over 600 s are listed; the rest are counted and make the window damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 348)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-005** HISTORICAL SOURCE ONLY: Any reader gzip or frame error count, and any ADS-B damaged-frame count, makes the window damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 362)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-006** HISTORICAL SOURCE ONLY: A time earlier than the one before it is counted, left out of the intervals, and makes the window damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 376)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-007** HISTORICAL SOURCE ONLY: SFDPS times are the recorder's receive times, sorted, so files that overlap or are named out of order give the true intervals. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 412)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-008** HISTORICAL SOURCE ONLY: A frame the reader finds damaged is counted by kind, never skipped silently. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 432)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-009** HISTORICAL SOURCE ONLY: ADS-B report times are sorted before the intervals are taken. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 475)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-010** HISTORICAL SOURCE ONLY: Exit 0 clean, 1 damaged, 2 usage or read error; the report is deterministic and written by temporary file and rename. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 528)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-011** HISTORICAL SOURCE ONLY: Both inputs go through the shared sealed guard (OA-SEAL-001); a refusal is exit 2. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 672)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-012** HISTORICAL SOURCE ONLY: `--from` and `--to` are `YYYY-MM-DDTHH:MM:SSZ`, both required, from before to. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 699)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-013** HISTORICAL SOURCE ONLY: An excluded interval is the interval over 600 s and the 300 s after it, in either feed, cut at the window end; each merged block is written as `exclude <from ISO ns> <to ISO ns>`. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 94)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-014** HISTORICAL SOURCE ONLY: Excluded intervals are merged where they overlap; more than 3600 s in total makes the window damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 129, 231)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-015** HISTORICAL SOURCE ONLY: `--clip-log` is required. A refused trace, not exactly one summary line and one `archive:` line, or an archive not reported complete makes the window damaged. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 249)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-016** HISTORICAL SOURCE ONLY: The clip log's `kept` must equal the reports decoded from the clip; a mismatch is damage, with both numbers printed. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 288)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-017** HISTORICAL SOURCE ONLY: A regular file in the SFDPS directory that is not `.oaf` or `.oaf.gz` is a read error (exit 2) that names it; the report names the files used. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 600)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-018** HISTORICAL SOURCE ONLY: An `exclude` line parses back to the same nanosecond window under the whole-second ISO grammar of `oa_adsb::cli::parse_iso` plus a nine-digit fraction. The scorer's own parser of these lines is tested on its side, not here. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 614)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
+- **OA-GAP-019** HISTORICAL SOURCE ONLY: An existing `--out` is refused (exit 2); the report is written to a new temporary file, synced, then renamed. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 654)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
 
 ## Raw scope replay restart witness (oa-scope-replay)
 
@@ -7793,7 +7796,7 @@ FAA value.
   unsupported packing, and capacity atomicity. The binding does not establish GRIB2 freshness, weather
   coverage, or operational consumer behavior; HZ-WEATHER-001 remains a consumer hazard.
 
-## Reproducible ZAU comparison package (p002 `--export-eram`, `--eram-export`, tools/reproduce_zau.sh)
+## Reproducible ZAU comparison package (p002 `--export-eram`, `--eram-export`; historical procedure: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/p002-zau/manifest.json#L122)
 
 - **OA-REP-001** `p002 --export-eram FILE --sfdps-dir DIR` writes the ERAM data the scorer reads and nothing else:
   per flight in order the address, address hint, normalised callsign and sample count, and per sample of a flight
@@ -7804,59 +7807,59 @@ FAA value.
   mismatch, a missing line or a repeated line is refused.
 - **OA-REP-004** An export is never written or read with a sample inside a sealed window, and every path the export
   and scoring modes take (recording, export, drop list, output) goes through the sealed guard first.
-- **OA-REP-005** `p002 --eram-export FILE` replaces `--sfdps-dir` (exactly one) in a development run only; its output
+- **OA-REP-005** HISTORICAL SOURCE ONLY: `p002 --eram-export FILE` replaces `--sfdps-dir` (exactly one) in a development run only; its output
   files are byte for byte those of the run on the recording. The run's own timings and memory go to standard error, not
-  into `p002.txt`.
+  into `p002.txt`. Historical evidence source: [crates/oa-track-tools/tests/sealed_tools.rs (historical test source lines 147)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126).
 - **OA-REP-006** `--drop-addresses FILE` (one 24-bit hex address per line) removes every flight whose address or
   address hint is listed, with its samples, and a run that removes any says how many in its loader notes.
 - **OA-REP-007** The export's summary counts flights by key, samples listed and counted only, coast samples and
   distinct addresses.
-- **OA-REP-008** `tools/reproduce_zau.sh DAY DATA_DIR OUT_DIR` checks every input against the package manifest,
+- **OA-REP-008** HISTORICAL SOURCE ONLY: [historical source: `tools/reproduce_zau.sh DAY DATA_DIR OUT_DIR`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L981) checks every input against the package manifest,
   refuses a tree that is not at the manifest's commit, runs the clip tool and the scorer, and prints PASS only when
   every output hash matches. The format-1 manifest contains one release-summary URL for its first ADS-B part and an
   exact release-download URL bound to each part's validated `v2026.MM.DD-planes-readsb-prod-N.tar.aa` name; all
-  part dates must be real calendar dates equal to the package UTC day, while distinct same-day `prodN` tags are allowed.
+  part dates must be real calendar dates equal to the package UTC day, while distinct same-day `prodN` tags are allowed. Historical evidence source: [tools/test_reproduce_zau.py (historical test source lines 85, 102, 117, 135, 177, 184, 209, 229, 245, 259, 268, 294)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1081).
 - **OA-REP-009** The development export/package reader refuses manifests above 64 KiB or 512 lines, duplicate scalar
   or unknown fields, more than 16 archive parts, a part above 8 GiB, more than 64 GiB total archive bytes, and
   compressed expansion above the smaller of the declared size and 512 MiB. The export is limited to 512 MiB,
   8,000,000 rows, 100,000 flights and 16 KiB per line; its sidecar is limited to 4 KiB and drop list to 1 MiB.
   XZ decoding is one stream, with 128 MiB decoder memory, 64 KiB compressed reads and 1 MiB output steps;
   truncation, trailing bytes or a second stream are refused. Reads and parsing remain bounded even when a manifest advertises a larger value.
-- **OA-REP-010** `--eram-export` is accepted only with explicit `--development` and without `--damage-report`;
+- **OA-REP-010** HISTORICAL SOURCE ONLY: `--eram-export` is accepted only with explicit `--development` and without `--damage-report`;
   `--allow-dirty` alone is insufficient. The clip argument manifest accepts only the finite allowlist and cannot
   inject shell syntax or output-changing options. Package names cannot alias the wrapper's files. The reproduction
   instructions require a coordinator-verified canonical release inventory and exact part completeness before use;
   the wrapper's manifest cannot prove that an omitted release part does not exist. Raw exports and outputs remain
-  private; the procedure is development-only and makes no runtime safety or complete-traffic claim.
+  private; the procedure is development-only and makes no runtime safety or complete-traffic claim. Historical evidence source: [tools/test_reproduce_zau.py (historical test source lines 75)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1081).
 
 ## Empirical ZAU sector occupancy (oa-sector-reconstruct; development-only G3 evidence)
 
-- **OA-G3-001** The tool accepts only the complete pinned `H2-OBSERVED-STATE-1` header with
+- **OA-G3-001** HISTORICAL SOURCE ONLY: The tool accepts only the complete pinned `H2-OBSERVED-STATE-1` header with
   `scope=SFDPS-replay-compatibility`, `independent_predictions=not-measured`, and
   `independent_agreement_denominator=not-observable`, plus the complete H2 CONFIG/BUILD/event/
   RESULT/COUNTS/INPUT envelope. Unknown records/fields or schema changes refuse before aggregation.
   It reads no raw SFDPS recordings and never treats a replayed owner, handoff, or flight-data field
-  as an independent controller-action label.
-- **OA-G3-002** Training and check partitions are fixed to 2026-11-15 and 2026-11-19 UTC,
+  as an independent controller-action label. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2412, 2454, 2465, 2475, 2494, 2504, 2535)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-002** HISTORICAL SOURCE ONLY: Training and check partitions are fixed to 2026-11-15 and 2026-11-19 UTC,
   respectively. The shared `oa-sealed` path guard runs before each open; the complete bounded
   trace is pre-scanned for source, position/state, operation, and receive timestamps before
   aggregation, and every present timestamp must be outside a sealed window and inside the declared
-  UTC partition. ROW source clock fields are required by schema but may explicitly be `none`.
-- **OA-G3-003** A spatial label requires positive same-row identity: the exact zero-padded four-byte
+  UTC partition. ROW source clock fields are required by schema but may explicitly be `none`. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2442, 2549)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-003** HISTORICAL SOURCE ONLY: A spatial label requires positive same-row identity: the exact zero-padded four-byte
   ZAU centre encoding, a non-unknown zero-padded controlling-owner unit/sector value, and a full GUFI. Handoff
   transferring/receiving/accepting units are separately counted observations and never substitute
-  for the controlling-owner field. Unknown identity abstains.
-- **OA-G3-004** The frozen empirical grid uses 0.05-degree global WGS-84 cells, 2,000-ft slabs
+  for the controlling-owner field. Unknown identity abstains. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2376)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-004** HISTORICAL SOURCE ONLY: The frozen empirical grid uses 0.05-degree global WGS-84 cells, 2,000-ft slabs
   of reported altitude, and 15-minute bins of position/state time. State time and feed receive time
   remain distinct and both coverage spans are reported. Missing reported altitude is counted and
-  remains missing; assigned altitude is not a substitute.
-- **OA-G3-005** A cell/altitude/owner label is `supported` only with at least three distinct GUFIs
+  remains missing; assigned altitude is not a substitute. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2314, 2376)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-005** HISTORICAL SOURCE ONLY: A cell/altitude/owner label is `supported` only with at least three distinct GUFIs
   and two distinct state-time bins; competing labels meeting the same minima are `contested` and
   all other observed labels are `unknown`. The result is empirical occupancy support, not a
   probability, confidence of official-boundary correctness, official geometry, or autonomous-policy
   agreement. No hull, interpolation, smoothing, carry-forward, or outside-sector inference is
-  used; no official coverage mask is claimed.
-- **OA-G3-006** Fixed limits bound input bytes, line bytes, total records, row records, unique
+  used; no official coverage mask is claimed. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2314, 2330)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-006** HISTORICAL SOURCE ONLY: Fixed limits bound input bytes, line bytes, total records, row records, unique
   evidence keys, model bytes, and report bytes. Source receipts use the full
   `(stream, decoded_offset, recorder_sequence, row)` identity. Exact repeats, conflicting source
   receipts, conflicting GUFI/state-time owners, unknown identities, missing/invalid fields,
@@ -7866,8 +7869,8 @@ FAA value.
   per-row declared operation counts must equal contiguous observed indices. Future source/state
   clocks relative to receive time are counted; affected ROWs abstain from occupancy without
   claiming causal synchronization. The row disposition counters conserve every ROW input; any cap
-  or conservation failure is `INCOMPLETE` and creates no report.
-- **OA-G3-007** Training and check are separate artifacts; the check reader cannot modify the
+  or conservation failure is `INCOMPLETE` and creates no report. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2166, 2360, 2394, 2412, 2465, 2504, 2535)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
+- **OA-G3-007** HISTORICAL SOURCE ONLY: Training and check are separate artifacts; the check reader cannot modify the
   model. Artifacts carry input, policy, binary, and training-model SHA-256 values plus frozen
   schema/partition metadata and an optional embedded source revision, contain only
   aggregate cell support and handoff counts, and are written exclusively under an explicit
@@ -7875,7 +7878,7 @@ FAA value.
   digest and source revision to training. Reproducibility is limited to the exact trace and G3
   binary; no H2 source reconstruction claim is made. The output reports coverage denominators and
   sparse abstentions; a zero eligible check denominator is not a pass. Synthetic tests use
-  fabricated source rows only.
+  fabricated source rows only. Historical evidence source: [tools/oa-sector-reconstruct/src/main.rs (historical test source lines 2166, 2330, 2421, 2475)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L676).
 
 ## OpenATCA Core conformance vectors (`oacv`)
 
@@ -7992,7 +7995,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 - **OA-MIG-409** M4-H2-G3-OCCUPANCY-TRANSFER-V1 compares each evaluation-day SFDPS controllingUnit with the unique supported owner label in a frozen G3 empirical occupancy model trained only on 2026-11-15 and evaluated only on 2026-11-19. The model identity binds its whole-artifact SHA-256, training-trace SHA-256, policy SHA-256, source revision, and binary SHA-256 to independently verified caller receipts. It uses the existing global WGS-84 0.05-degree grid, 2,000-ft altitude slabs, minimum three distinct GUFIs and two state-time bins; no official coverage mask, smoothing, or extrapolation is introduced. Each row requires the exact positive GUFI, candidate-owned address association, candidate state at the SFDPS receive time, source/availability clocks, valid position and altitude, and a known source owner. Supported match/mismatch, contested, unknown support, no training cell, unavailable output, identity mismatch, invalid/future time, stale position, invalid position/altitude, missing altitude, and unknown owner are explicit dispositions whose counts reconcile to all evaluation rows. This is a held-out empirical occupancy transfer proxy, not official sector geometry, controller intent, probability, or physical boundary accuracy. The candidate-vs-input controllingUnit byte comparison in OA-MIG-408 remains a separate propagation diagnostic, never independent sector-assignment evidence.
 - **OA-MIG-410** Flight-data values are compared only as same-input SFDPS row facts against the candidate's stored state after that row. The result is an explicit propagation diagnostic, not an independently keyed amendment event. The current input contract has no independent candidate amendment-event business key or legacy alert feed; these families remain unobservable and cannot be converted from snapshots, omitted rows, or zero-difference counts into agreement or qualification.
-- **OA-MIG-411** The offline M4/H2 full-day runner uses only a fixed 24-hour evaluation partition and consumes guarded ordered OAF segments without retaining the day's runtime frames. It binds input, executable, airspace, G3 artifact, policy, and run-profile digests; preserves the runtime state continuously; aggregates and drops each output frame; and publishes aggregate counts only. Physical bytes, expanded bytes, decoded frames, normalized events, runtime frames, tracks, flights, per-receipt events, work, and pending-source memory have fixed checked ceilings. Any parser refusal, timestamp gap, out-of-order stream, failed reconciliation, or exhausted capacity prevents a complete result; prefixes are not complete-day evidence. Defaults for existing research/live entrypoints remain unchanged.
+- **OA-MIG-411** HISTORICAL SOURCE ONLY: The offline M4/H2 full-day runner uses only a fixed 24-hour evaluation partition and consumes guarded ordered OAF segments without retaining the day's runtime frames. It binds input, executable, airspace, G3 artifact, policy, and run-profile digests; preserves the runtime state continuously; aggregates and drops each output frame; and publishes aggregate counts only. Physical bytes, expanded bytes, decoded frames, normalized events, runtime frames, tracks, flights, per-receipt events, work, and pending-source memory have fixed checked ceilings. Any parser refusal, timestamp gap, out-of-order stream, failed reconciliation, or exhausted capacity prevents a complete result; prefixes are not complete-day evidence. Defaults for existing research/live entrypoints remain unchanged.
 - **OA-MIG-412** `M4-H2-G3-OCCUPANCY-TRANSFER-V2` compares each SFDPS row against the latest already-emitted candidate track state at or before its recorded receive time, no more than one second old. Candidate source and input-availability timestamps must not exceed the query time. Comparison occurs before stepping a later issue tick; future states and future availability are explicit non-comparable dispositions. No prediction or ceil/future tick is used. Every source row retains one explicit G3 disposition and contributes to reconciled denominators. This is a causal as-of occupancy transfer proxy, not physical boundary truth or controller intent.
 - **OA-MIG-413** The full-day shell compares SFDPS row facts with only fields exported in the regional runtime's immutable `SharedFlightView`. Fields absent from that view, including requested altitude and route, are explicitly `CandidateNotModeled`; assigned-at-fix values are not compared when the output view lacks the fix identifier. The view adapter does not read back hidden table state or turn source snapshots into independent events.
 - **OA-MIG-415** The bounded OAF segment adapter accepts explicit ordered source segments, applies per-segment and aggregate byte/frame limits, validates each frame before visiting it, and merges accepted frames by recorded receive time with the declared deterministic source/sequence tie-break. It preserves per-source hashes/counts, distinguishes OAF frame-activity coverage from message coverage, reports physical prefix/suffix frames outside the half-open evaluation window without decoding them, and refuses malformed, non-monotone, incomplete, or capacity-exhausted input rather than claiming a complete stream. The normalized visitor is called one event at a time; the day is not materialized. Synthetic coverage includes receipt-order merge, nonmonotone refusal, half-open prefix/suffix skipping and its counters, normalized receive provenance, and recorder-frame activity semantics in `recordings_stream.rs` tests `bounded_segment_merge_streams_messages_in_receipt_order`, `nonmonotone_segment_refuses_before_claiming_full_stream`, `declared_window_counts_and_skips_physical_prefix_and_suffix`, `normalized_stream_carries_sequences_and_exact_receive_provenance`, and `source_coverage_reports_unobserved_prefix_without_erasing_available_rows`.
@@ -8103,26 +8106,26 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 ## Migration drill harness (M3, H5)
 
-- **OA-MIG-301** The synthetic selector drill calls the production `oa-migration-switch` API for
+- **OA-MIG-301** HISTORICAL SOURCE ONLY: The synthetic selector drill calls the production `oa-migration-switch` API for
   at least 100 independently initialized flip-and-rollback cycles. Each side supplies the declared
   maximum 64 tracks, flights, handoffs and alerts; reconciliation compares all rows, including
   active, acknowledged and suppressed alert fields. Every clean cycle records both ordered
   selector delivery observations and a zero-loss denominator.
-- **OA-MIG-302** A sustained single-selector case retains its full trace across 64 distinct M2
+- **OA-MIG-302** HISTORICAL SOURCE ONLY: A sustained single-selector case retains its full trace across 64 distinct M2
   promotion intents and rollback events under one reusable accepted M1 S2-window grant. The 64th
   rollback succeeds into the final trace slot, with the exact `Candidate`→`Legacy` record checked.
   The next promotion reports `TraceFull` while the selected output stays Legacy; the drill reports
   this per-unit trace-capacity limit instead of resetting the ledger.
-- **OA-MIG-303** Synthetic fault cases record refusal reasons for an epoch change after
+- **OA-MIG-303** HISTORICAL SOURCE ONLY: Synthetic fault cases record refusal reasons for an epoch change after
   reconciliation, duplicate/gapped/out-of-order delivery observations, stale legacy health,
   expiry and incomplete family coverage. A rollback during pending promotion is exercised; any
   resulting delivery gap is counted as injected loss, not hidden in a clean-cycle denominator.
-- **OA-MIG-304** Decision-path wall samples and selector-API delivery-call samples are separate
+- **OA-MIG-304** HISTORICAL SOURCE ONLY: Decision-path wall samples and selector-API delivery-call samples are separate
   fields. Modeled delivery delay is not a consumer-wire measurement. Until a normalized,
   source-backed recorded H2/M4 input adapter exists, the harness labels recorded replay
   `NOT_BUILT` and qualification `INCOMPLETE`; synthetic output cannot close H5 or authorize
   readiness.
-- **OA-MIG-305** An ordinary Cargo test starts two bounded local synthetic producer processes
+- **OA-MIG-305** HISTORICAL SOURCE ONLY: An ordinary Cargo test starts two bounded local synthetic producer processes
   and an independent consumer process over a versioned internal test protocol. Selector snapshots
   are constructed from producer-returned side, epoch-family, source-sequence, and state-version
   fields; the selected payload bytes are delivered and echoed by the consumer before M2 records
@@ -8133,9 +8136,9 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   establish a public interface, recorded-data result, network property, or operational readiness.
 
 
-## Migration safety evidence package (`tools/migration_evidence.py`; H3)
+## Migration safety evidence package ([historical source: `tools/migration_evidence.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L411); H3)
 
-- **OA-MIG-601** The standard-library-only offline generator accepts a versioned bounded internal
+- **OA-MIG-601** HISTORICAL SOURCE ONLY: The standard-library-only offline generator accepts a versioned bounded internal
   manifest for exactly one function, scope, family, half-open window, policy, and pair of source
   epochs. It opens every input with the production sealed guard, verifies descriptor stability,
   declared byte lengths and SHA-256 values, rejects duplicate IDs/schema fields, checks absolute
@@ -8157,7 +8160,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 ### NIST SP 800-53 Rev. 5 HIGH control evidence map
 
-- **OA-E1-001** `docs/security/control-map.json` contains every control and enhancement selected by
+- **OA-E1-001** HISTORICAL SOURCE ONLY: `docs/security/control-map.json` contains every control and enhancement selected by
   the pinned NIST SP 800-53 Rev. 5 HIGH resolved OSCAL profile. The checked-in source URL, release
   commit, byte length and SHA-256 are recorded in `docs/security/oscal/SOURCES.md`; the inventory
   generator rejects missing, duplicate, extra, or source-mismatched control IDs and titles.
@@ -8166,7 +8169,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   `inherited` records state missing facts; facility/hosting inheritance remains unverified until
   the responsible provider and boundary evidence are identified. These engineering dispositions
   are not compliance findings, an ATO, or FAA authorization.
-- **OA-E1-003** The deterministic generator produces Markdown and CSV counts by control family and
+- **OA-E1-003** HISTORICAL SOURCE ONLY: The deterministic generator produces Markdown and CSV counts by control family and
   evidence status. CI checks the generated files and rejects incomplete or duplicate inventories.
 
 ## Privileged action audit log (E3, I10)

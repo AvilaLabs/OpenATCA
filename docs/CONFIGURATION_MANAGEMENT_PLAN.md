@@ -157,9 +157,9 @@ structured method for issuing them. Ours:
 
 - The toolchain is pinned (`rust-toolchain.toml`, 1.89.0); `Cargo.lock` is committed; the build
   runs offline.
-- The portability drill (`tools/j2_portability.py`) rebuilds from a fresh clone with empty
+- The historical portability-drill procedure is documented in the [pinned format-j2 evidence package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json); its source is listed in the [source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406). It rebuilt from a fresh clone with empty
   build and cache directories, offline, and compares outputs with the source checkout. At commit
-  `4793f3d` all 23 frame digests matched (`validation/portability-drill-v1.json`). That drill ran
+  `4793f3d` all 23 frame digests matched ([historical source: `validation/portability-drill-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201)). That drill ran
   on one host; the same drill on a second machine is planned.
 - Each release states the commit, toolchain and build host, so a third party can repeat the
   build and compare digests with the release attachments.

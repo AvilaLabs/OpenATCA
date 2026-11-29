@@ -20,8 +20,8 @@ paired p99 and coverage comparison as a descriptive gate. Per-scenario covarianc
 candidate-local ENU errors and the emitted covariance. The study reports undercoverage and
 overcoverage; it makes no NIS claim because the public pre-gate API does not expose NIS.
 
-The study file `validation/motion-study-v1.json` is pinned by its SHA-256 in
-`tools/motion_study.py`; a changed file stops the study before any run.
+The study file [historical source: `validation/motion-study-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1156) is pinned by its SHA-256 in
+[historical source: `tools/motion_study.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L416); a changed file stops the study before any run.
 
 This is a developmental model check. It cannot establish physical accuracy, professional tracker
 performance, or independent qualification. It does not use qualification or sealed fault seeds,

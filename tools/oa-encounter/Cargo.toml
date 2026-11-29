@@ -33,9 +33,5 @@ oa-feed = { path = "../../crates/oa-feed" }
 name = "oa_encounter_run"
 path = "src/lib.rs"
 
-[[bin]]
-name = "oa-encounter"
-path = "src/main.rs"
-
 [package.metadata.openatca]
 class = "shell"

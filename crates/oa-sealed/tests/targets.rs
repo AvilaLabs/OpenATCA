@@ -191,34 +191,10 @@ fn calls_guard(text: &str) -> bool {
     })
 }
 
-/// The replay example delegates its only recording input to the guarded ADS-B clip reader.
-/// Check this specific chain so a removed guard in the reader fails even when the example uses
-/// the same library API.
-fn replay_example_uses_guard(text: &str) -> bool {
-    let example = rust_code(text);
-    let replay =
-        rust_code(&fs::read_to_string(repo().join("crates/openatca-core/src/lib.rs")).unwrap());
-    let clips =
-        rust_code(&fs::read_to_string(repo().join("crates/oa-truth/src/shell/clip.rs")).unwrap());
-    let mut clip_functions = clips.split("\npub fn ");
-    let counted = clip_functions
-        .find(|body| body.starts_with("read_clip_counted("))
-        .unwrap_or_default();
-    let tallied = clip_functions
-        .find(|body| body.starts_with("read_clip_tallied("))
-        .unwrap_or_default();
-    is_called(&example, "SurveillanceReplay::open", false)
-        && is_called(&replay, "read_clip_counted", true)
-        && is_called(counted, "read_clip_tallied", true)
-        && is_called(tallied, "oa_sealed::open", false)
-}
-
 fn uses_guard(t: &Target, all: &[Target]) -> bool {
     if !t.is_bin {
         let text = fs::read_to_string(&t.entry).unwrap();
-        return calls_guard(&text)
-            || (t.entry == repo().join("crates/openatca-core/examples/replay.rs")
-                && replay_example_uses_guard(&text));
+        return calls_guard(&text);
     }
     // A bin: its entry file, and the crate's other source files that are not the entry of a
     // target (those are other programs of the crate).
@@ -363,7 +339,7 @@ const ALLOW: &str = "seal-allow:";
 // Synthetic guard fixtures: seven parser subprocess, fixture enumeration/open and fixture-link sites.
 // STDDS reference publication: four generated-report reads, output enumeration, and two
 // synthetic preservation checks; these are included in the exact live scanner count below.
-const ALLOW_COUNT: usize = 228;
+const ALLOW_COUNT: usize = 165;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

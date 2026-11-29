@@ -63,7 +63,7 @@ def discovery_record(preset_name, disambiguator=DISAMBIGUATOR):
         **discover_loop_unwind_loops(preset_name, late_goto_loops(disambiguator)),
         "goto_binary": "x.out",
         "goto_binary_sha256": "a" * 64,
-        "goto_instrument_path": "/home/u/.kani/kani-0.68.0/bin/goto-instrument",
+        "goto_instrument_path": "/workspace/.kani/kani-0.68.0/bin/goto-instrument",
         "goto_instrument_sha256": "b" * 64,
         "loops_listing_sha256": "c" * 64,
     }
@@ -677,7 +677,7 @@ class KaniBindingTests(unittest.TestCase):
         for key, bad in (
             ("goto_binary_sha256", None), ("goto_instrument_sha256", "abc"), ("loops_listing_sha256", "G" * 64),
             ("goto_instrument_path", "/usr/bin/goto-instrument"),
-            ("goto_instrument_path", "/home/u/.kani/kani-0.67.0/bin/goto-instrument"),
+            ("goto_instrument_path", "/workspace/.kani/kani-0.67.0/bin/goto-instrument"),
         ):
             tampered = json.loads(json.dumps(record))
             tampered["loop_unwind_discovery"][key] = bad

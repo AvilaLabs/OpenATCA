@@ -26,7 +26,7 @@ which is refused.
 That check confirms the element names, the text forms and the value ranges. It does not confirm
 **units**. A field whose doc comment still says ASSUMED is confirmed only by comparing its values
 with an independent source, such as the same aircraft's ADS-B, and nothing downstream trusts it
-before then. `tools/oa-stdds-ref` and `tools/oa-stdds-census` are where that comparison happens.
+before then. [historical source: `tools/oa-stdds-ref`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L861) and [historical source: `tools/oa-stdds-census`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L791) are where that comparison happens.
 
 ## Interface rules (`docs/INTERFACES.md`)
 

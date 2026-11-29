@@ -24,7 +24,7 @@ Kani 0.68.0 has 112 registered proofs, including 103 enabled proofs and nine dis
 - Each entry records a time in `ci_seconds` and identifies its source as CI or local. The enabled registry contains 32 nightly proofs over 120 s and 71 push proofs.
 - A push or pull request runs the push-tier proofs of the packages it changes, and of every package that depends on them, in four balanced shards. A change to the registry, the runner, the workflow, the toolchain, the lock file or a few listed paths runs the whole push tier. The full registry runs nightly and on manual dispatch.
 - The 19 large-move and snapshot proofs of RT-239 (listed in [Verification](VERIFICATION.md)) were each run locally on 2026-11-20 and are recorded in the status file under `rt239_large_move_snapshot_runs`: eighteen at `5e2d601`, and `large-move-decision-rejected` at `007a8a4`, which changed only that harness.
-- The [machine-readable record](../validation/rust-proof-status.json) keeps the earlier local results in distinct frozen source groups, without the records of retired proofs. It is a cumulative local record, not one fresh-checkout run.
+- The [historical source: machine-readable record](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1206) keeps the earlier local results in distinct frozen source groups, without the records of retired proofs. It is a cumulative local record, not one fresh-checkout run.
 - After the core/shell split moved `mono_split.rs` to `crates/oa-replay/src/core/`, the registered harness id is `core::mono_split::proofs::split_matches_i128_for_the_full_typed_domain`; that one proof was rerun locally (PASS, nine covers satisfied) and is recorded as a new source group in the status file, with the earlier record kept. The 43 records are unchanged by that move.
 
 The OA-SAF-016 harness checks the first representable timestamp beyond the horizon for a fresh net
@@ -69,7 +69,7 @@ Install the pinned tools shown in [.github/workflows/rust-proofs.yml](../.github
 ```sh
 python3 tools/test_kani_validation.py
 python3 tools/test_rust_proof_suite.py
-python3 tools/test_prepare_rust_proof_controls.py
+# Historical provisioning procedure: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/proof-controls/manifest.json#L85
 python3 tools/rust_proof_suite.py --repo "$PWD" \
   --registry "$PWD/tools/rust_proofs.json" \
   --out /tmp/oa-rust-proof-evidence --target-dir /tmp/oa-rust-proof-cache --fail-fast
@@ -77,7 +77,7 @@ python3 tools/rust_proof_suite.py --repo "$PWD" \
 
 The runner records source and tool identities, exact commands, required branch covers, declared stubs, raw results, and resource outcomes. It refuses partial reports, mismatched bindings, failed assertions/unwind checks, and missing required covers. A compiler-cloned cover site must have a satisfied instance; an unsatisfiable site alone cannot pass. Build caches are namespaced by the resolved checkout path, and solver runs are offline and single-job.
 
-The [Creusot package instructions](../validation/oa-creusot-check/README.md) describe its separate pinned toolchain and direct production-source import. It adds no product dependency. `tools/prepare_rust_proof_controls.py` freezes source and prepares isolated one-site negative-control checkouts; provisioning alone is not a proof or a detected control.
+The [historical source: Creusot package instructions](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1181) describe its separate pinned toolchain and direct production-source import. It adds no product dependency. [historical source: `tools/prepare_rust_proof_controls.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L941) freezes source and prepares isolated one-site negative-control checkouts; provisioning alone is not a proof or a detected control.
 
 ## Requirements and claims
 

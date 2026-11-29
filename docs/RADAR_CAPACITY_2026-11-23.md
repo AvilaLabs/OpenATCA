@@ -54,9 +54,9 @@ plots and 135 swaps in 57,431 assignment rows. The baseline reports 1 wrong plot
 only 1,536 assignment rows; those counts have different processed cohorts and cannot establish
 an accuracy improvement or regression rate by themselves.
 
-Raw synthetic evidence is retained in [baseline KV](evidence/radar-polar-20261123/baseline.kv),
-[final KV](evidence/radar-polar-20261123/final.kv), [baseline seconds](evidence/radar-polar-20261123/baseline-seconds.csv)
-and [final seconds](evidence/radar-polar-20261123/final-seconds.csv). These preserve the failed
+Raw synthetic evidence is retained in [historical source: baseline KV](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L216),
+[historical source: final KV](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L226), [historical source: baseline seconds](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L211)
+and [historical source: final seconds](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L221). These preserve the failed
 verdict, all exported counters and the complete per-second timing sequence.
 
 ## Source change and review scope

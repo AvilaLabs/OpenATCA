@@ -818,72 +818,6 @@ fn messages_framed_in_a_feed_parse_to_the_same_counts_as_direct_parsing() {
     assert_eq!(framed.messages, 5);
 }
 
-// REQ: OA-STD-024
-#[test]
-fn the_summary_example_refuses_sealed_folders_as_given_and_through_links() {
-    use std::os::unix::fs::symlink;
-    use std::process::Command;
-    let exe = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/stdds_summary");
-    if !exe.exists() {
-        panic!("example binary not built: {}", exe.display());
-    }
-    let run = |p: &std::path::Path| Command::new(&exe).arg(p).output().unwrap();
-    let root = std::env::temp_dir().join(format!("oa-stdds-seal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    for name in [
-        "rec-20261119/day2",
-        "stdds-20261119-holdout",
-        "stdds-smoke-20261119",
-    ] {
-        let dir = root.join("scds").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.oaf");
-        std::fs::write(&file, b"").unwrap();
-        let name = name.replace('/', "-");
-        // As given.
-        let o = run(&file);
-        assert_eq!(o.status.code(), Some(2), "{name}");
-        assert!(String::from_utf8_lossy(&o.stderr).contains("OA-SEAL-001"));
-        // A link to the file, and a link to the folder, from outside `scds`.
-        let outside = root.join("elsewhere");
-        std::fs::create_dir_all(&outside).unwrap();
-        let l1 = outside.join(format!("file-{name}"));
-        symlink(&file, &l1).unwrap();
-        assert_eq!(run(&l1).status.code(), Some(2), "file link {name}");
-        let l2 = outside.join(format!("dir-{name}"));
-        symlink(&dir, &l2).unwrap();
-        assert_eq!(
-            run(&l2.join("a.oaf")).status.code(),
-            Some(2),
-            "dir link {name}"
-        );
-        // A link to a link.
-        let l3 = outside.join(format!("chain-{name}"));
-        symlink(&l2, &l3).unwrap();
-        assert_eq!(
-            run(&l3.join("a.oaf")).status.code(),
-            Some(2),
-            "chain {name}"
-        );
-    }
-    // A similar but different folder is not refused (an empty file reads as an empty feed).
-    let ok = root.join("scds").join("rec-20261118");
-    std::fs::create_dir_all(&ok).unwrap();
-    std::fs::write(ok.join("a.oaf"), b"").unwrap();
-    assert_eq!(run(&ok.join("a.oaf")).status.code(), Some(0));
-    // A path that cannot be opened exits 2 as well, naming the path.
-    let o = run(&ok.join("none.oaf"));
-    assert_eq!(o.status.code(), Some(2), "fail closed");
-    assert!(String::from_utf8_lossy(&o.stderr).contains("unreadable"));
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
 const TAIS_NS: &str =
     "urn:us:gov:dot:faa:atm:terminal:entities:v4-0:tais:terminalautomationinformation";
 const SMES_NS: &str = "urn:us:gov:dot:faa:atm:terminal:entities:v4-0:smes:surfacemovementevent";
@@ -1663,52 +1597,6 @@ fn an_r_attribute_other_than_one_or_zero_is_a_field_error_and_unknown_paths_are_
     assert_eq!((st.unknown[0].text.len(), st.unknown[0].count), (120, 2));
 }
 
-// REQ: OA-STD-042
-#[test]
-fn the_summary_prints_status_and_unknown_names_only_when_they_are_plain_text() {
-    use oa_feed::frame::{encode_frame, MAX_FRAME_LEN};
-    let msgs = [
-        format!(
-            r#"<s:AirportDataServiceStatus xmlns:s="{STATUS_NS}"><serviceStatus>Ok;!</serviceStatus></s:AirportDataServiceStatus>"#
-        ),
-        format!(
-            r#"<s:AirportDataServiceStatus xmlns:s="{STATUS_NS}"><serviceStatus>Normal</serviceStatus></s:AirportDataServiceStatus>"#
-        ),
-        tais_xml("<record><\u{e9}trange>1</\u{e9}trange><plain>1</plain></record>"),
-    ];
-    let mut stream = Vec::new();
-    let mut out = vec![0u8; MAX_FRAME_LEN];
-    for (i, m) in msgs.iter().enumerate() {
-        let len = encode_frame(&mut out, 1, 0, i as u64, 0, 0, m.as_bytes()).unwrap();
-        stream.extend_from_slice(&out[..len]);
-    }
-    let file = std::env::temp_dir().join(format!("oa-stdds-names-{}.oaf", std::process::id()));
-    std::fs::write(&file, &stream).unwrap();
-    let exe = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/stdds_summary");
-    let o = std::process::Command::new(&exe)
-        .arg(&file)
-        .output()
-        .unwrap();
-    std::fs::remove_file(&file).unwrap();
-    let out = String::from_utf8(o.stdout).unwrap();
-    assert_eq!(o.status.code(), Some(0), "{out}");
-    assert!(
-        out.contains("stdds-status AirportDataServiceStatus AirportDataServiceStatus=Normal: 1")
-    );
-    assert!(out.contains("stdds-status other (text outside [A-Za-z0-9 _-]): 1"));
-    assert!(!out.contains("Ok;"));
-    assert!(out.contains("unknown element plain: 1"));
-    assert!(!out.contains("trange"));
-    assert!(out.contains("unknown names printed as other: 1"));
-    assert!(out.contains("frame reader stalled, bytes not read: 0"));
-}
-
 /// 2026-11-20T00:00:00Z and 2026-11-23T00:17:00Z in Unix milliseconds: the sealed window.
 const DROP: (i64, i64) = (1_795_132_800_000, 1_795_393_020_000);
 
@@ -1811,18 +1699,6 @@ fn an_asdex_message_with_a_report_in_the_window_is_dropped_whole() {
         (st.sealed_window_dropped, st.records, st.messages),
         (0, 2, 1)
     );
-}
-
-// REQ: OA-SEAL-014
-#[test]
-fn the_summary_example_passes_the_sealed_window_to_the_decoder() {
-    // An example is not a library: its source is read, so the window it passes cannot drift.
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/stdds_summary.rs"),
-    )
-    .unwrap();
-    assert!(src.contains("Limits::new(oa_sealed::sealed_drop_window())"));
-    assert!(!src.contains("empty_for_tests_and_fuzz"));
 }
 
 // REQ: OA-SEAL-014

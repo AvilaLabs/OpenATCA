@@ -2,7 +2,7 @@
 
 `oa-adsb-snapshot` decodes one adsb.lol V2 regional JSON response from stdin. It writes one
 OAF2 MESSAGE frame carrying the existing ADS3 payload to stdout; counters go to stderr. The
-capture adapter `tools/oa-stdds-ref/capture_adsb_lol.py` retains each exact response, frame, local
+capture adapter [historical source: `tools/oa-stdds-ref/capture_adsb_lol.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L866) retains each exact response, frame, local
 wall and monotonic receipt, request parameters, decoder/capture source hashes, and a hashed
 completion manifest. It requires a new output directory below `openatca-private`, uses the shared
 sealed-data guard for every input/output path, and writes `COMPLETE` last. A partial run has no

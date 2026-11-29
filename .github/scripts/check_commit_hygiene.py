@@ -161,11 +161,11 @@ def check_commit(sha: str, expected_email: str, cwd=None) -> None:
 
 
 def check_tracked_paths(commits: list[str], cwd=None) -> None:
-    # Compose the user-specific path fragment so this checker does not contain the literal.
-    needle = "/" + "home" + "/" + "connoravila"
+    # Match a home-directory component for any username.
+    pattern = "/" + "ho" + "me" + "/[^/]+(/|$)"
     for start in range(0, len(commits), PATH_SCAN_CHUNK):
         result = subprocess.run(
-            ["git", "grep", "-l", "--fixed-strings", needle,
+            ["git", "grep", "-l", "--extended-regexp", pattern,
              *commits[start:start + PATH_SCAN_CHUNK], "--", "."],
             cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
@@ -174,7 +174,7 @@ def check_tracked_paths(commits: list[str], cwd=None) -> None:
         if result.returncode == 0:
             for sha in commits[start:start + PATH_SCAN_CHUNK]:
                 individual = subprocess.run(
-                    ["git", "grep", "-l", "--fixed-strings", needle, sha, "--", "."],
+                    ["git", "grep", "-l", "--extended-regexp", pattern, sha, "--", "."],
                     cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 )
                 if individual.returncode == 0:

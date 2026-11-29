@@ -410,5 +410,12 @@ class TargetCacheIsolationTests(unittest.TestCase):
                             for e in gate.evaluate_allocator_report(report, "candidate-rev")))
 
 
+def load_tests(loader, tests, _pattern):
+    # The recurring candidate gate owns the current path/time and corpus guard suites.
+    tests.addTests(loader.loadTestsFromName("test_sealed_guard"))
+    tests.addTests(loader.loadTestsFromName("test_sealed_window_readers"))
+    return tests
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,7 @@ not identities. Authenticating those people is the facility's responsibility (E1
    comparison in section 7, record the threshold, its direction, the minimum sample and the minimum
    exposure. Agree them with the controllers' representative. Record the policy digest. Once the
    window opens, the criteria do not change. A changed criterion makes a new unit.
-3. **Generate the evidence package.** Run `tools/migration_evidence.py` for the unit. The package
+3. **Generate the historical evidence package.** Follow the [pinned M6 migration procedure](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/m6-migration/manifest.json#L32); the original generator is listed in the [source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L411). The package
    carries the hazards for the function, exposure hours, every shadow difference by class,
    quarantine events, rollbacks and drill results (H3). Any difference classed "worse" or
    "unresolved" blocks the unit until it is resolved and reclassified.

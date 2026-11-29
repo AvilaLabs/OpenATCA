@@ -1,4 +1,4 @@
-//! Accuracy against correctly rounded mpmath references (tools/oa-math-ref/gen_ref.py).
+//! Accuracy against correctly rounded mpmath references (tools/oa-math-ref/gen_ref.py; historical source: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L581).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

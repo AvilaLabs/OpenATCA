@@ -219,21 +219,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-demo-scenario-prep"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-arinc424",
- "oa-asterix",
- "oa-demo-scenario",
- "oa-sealed",
- "oa-sensorsim",
- "oa-sha256",
- "oa-truth",
- "oa-zip",
-]
-
-[[package]]
 name = "oa-demo-wasm"
 version = "0.0.1"
 dependencies = [
@@ -303,17 +288,6 @@ dependencies = [
  "oa-deflate",
  "oa-sealed",
  "oa-zip",
-]
-
-[[package]]
-name = "oa-feed-gaps"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-feed",
- "oa-replay",
- "oa-sealed",
 ]
 
 [[package]]
@@ -614,16 +588,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-sector-reconstruct"
-version = "0.0.1"
-dependencies = [
- "oa-fixm",
- "oa-flight",
- "oa-sealed",
- "oa-sha256",
-]
-
-[[package]]
 name = "oa-sensorsim"
 version = "0.0.1"
 dependencies = [
@@ -641,63 +605,12 @@ name = "oa-sha256"
 version = "0.0.1"
 
 [[package]]
-name = "oa-shadow"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-feed",
- "oa-math",
- "oa-replay",
- "oa-sealed",
- "oa-sha256",
- "oa-track",
- "oa-track-tools",
- "oa-truth",
-]
-
-[[package]]
 name = "oa-stdds"
 version = "0.0.1"
 dependencies = [
  "oa-feed",
  "oa-sealed",
  "oa-time-window",
- "oa-xml",
- "oa-zip",
-]
-
-[[package]]
-name = "oa-stdds-census"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-feed",
- "oa-math",
- "oa-sealed",
- "oa-stdds",
- "oa-time-window",
- "oa-truth",
- "oa-xml",
- "oa-zip",
-]
-
-[[package]]
-name = "oa-stdds-ref"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-feed",
- "oa-geo",
- "oa-sealed",
- "oa-sha256",
- "oa-stdds",
- "oa-time-window",
- "oa-track",
- "oa-track-tools",
- "oa-truth",
  "oa-xml",
  "oa-zip",
 ]

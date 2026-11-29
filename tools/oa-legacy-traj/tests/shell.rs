@@ -9,7 +9,6 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
-use std::process::Command;
 
 use oa_legacy_traj::shell::args::parse;
 use oa_legacy_traj::shell::write::write_all;
@@ -163,7 +162,7 @@ fn an_existing_temporary_report_link_does_not_touch_its_target() {
 
 // REQ: OA-LTJ-019, OA-LTJ-033
 #[test]
-fn a_link_into_sealed_data_is_refused_for_every_input_and_the_output() {
+fn library_readers_refuse_sealed_symlink_inputs_before_output() {
     let t = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ltj-sealed");
     let _ = fs::remove_dir_all(&t);
     let sealed = t.join("scds/stdds-smoke-20261119T192936Z");
@@ -172,59 +171,6 @@ fn a_link_into_sealed_data_is_refused_for_every_input_and_the_output() {
     symlink(&sealed, t.join("dir-link")).unwrap();
     symlink(sealed.join("clip.oaf"), t.join("clip-link.oaf")).unwrap();
     fs::write(t.join("fine.oaf"), b"x").unwrap();
-    let out = t.join("out");
-    let run = |sfdps: PathBuf, adsb: PathBuf, o: PathBuf| {
-        Command::new(env!("CARGO_BIN_EXE_oa-legacy-traj"))
-            .arg("--sfdps")
-            .arg(sfdps)
-            .arg("--tbfm")
-            .arg(t.join("fine.oaf"))
-            .arg("--tfms")
-            .arg(t.join("fine.oaf"))
-            .arg("--adsb")
-            .arg(adsb)
-            .arg("--out")
-            .arg(o)
-            .output()
-            .unwrap()
-    };
-    for o in [
-        run(t.join("dir-link"), t.join("fine.oaf"), out.clone()),
-        run(t.join("fine.oaf"), t.join("clip-link.oaf"), out.clone()),
-        run(
-            t.join("fine.oaf"),
-            t.join("fine.oaf"),
-            t.join("dir-link/new"),
-        ),
-    ] {
-        assert_eq!(o.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("OA-SEAL-001"));
-    }
-    assert!(!out.exists() && !sealed.join("new").exists());
-    // The NASR archive and the places file are checked like every other input.
-    for flag in ["--nasr", "--places"] {
-        let o = Command::new(env!("CARGO_BIN_EXE_oa-legacy-traj"))
-            .args(["--sfdps"])
-            .arg(t.join("fine.oaf"))
-            .arg("--tbfm")
-            .arg(t.join("fine.oaf"))
-            .arg("--tfms")
-            .arg(t.join("fine.oaf"))
-            .arg("--adsb")
-            .arg(t.join("fine.oaf"))
-            .arg(flag)
-            .arg(t.join("clip-link.oaf"))
-            .arg("--out")
-            .arg(&out)
-            .output()
-            .unwrap();
-        assert_eq!(o.status.code(), Some(2), "{flag}");
-        assert!(
-            String::from_utf8_lossy(&o.stderr).contains("OA-SEAL-001"),
-            "{flag}"
-        );
-        assert!(!out.exists());
-    }
     // The readers themselves go through the guard, so a caller that skips the check is refused.
     let e = oa_legacy_traj::shell::places::load_nasr(&t.join("clip-link.oaf")).unwrap_err();
     assert!(e.contains("OA-SEAL"), "{e}");

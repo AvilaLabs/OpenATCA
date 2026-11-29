@@ -88,10 +88,6 @@ name = "regional-recording-import"
 path = "src/bin/regional-recording-import.rs"
 
 [[bin]]
-name = "regional-m4-h2-full-day"
-path = "src/bin/regional-m4-h2-full-day.rs"
-
-[[bin]]
 name = "oa-regional-console"
 path = "src/bin/regional-console.rs"
 

@@ -1,6 +1,6 @@
-//! Validation statistics for `oa-wind-check`: the model against `oa-grib2`'s own decoded values,
-//! against HRRR, and against pilot-reported winds. Shell (B1, B7, C6): pure but offline, over decoded fields; the binary reads
-//! the files.
+//! Validation statistics formerly presented by `oa-wind-check`: the model against `oa-grib2`'s
+//! own decoded values, against HRRR, and against pilot-reported winds. Shell (B1, B7, C6): pure
+//! but offline, over decoded fields; the historical CLI read the files.
 
 use crate::core::error::Refusal;
 use crate::shell::hour::Hour;

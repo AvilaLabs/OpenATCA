@@ -26,9 +26,5 @@ oa-adsb-model = { path = "../oa-adsb-model" }
 name = "oa-adsb-clip"
 path = "src/main.rs"
 
-[[bin]]
-name = "oa-adsb-snapshot"
-path = "src/snapshot_main.rs"
-
 [package.metadata.openatca]
 class = "shell"

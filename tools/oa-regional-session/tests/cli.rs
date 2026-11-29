@@ -317,6 +317,11 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
             "missing {line}"
         );
     }
+    assert_eq!(
+        oa_regional_session::cli::verify_session_settings(&output)
+            .expect("consume settings bound by the persisted manifest"),
+        settings.as_bytes()
+    );
     let manifest = fs::read(output.join("manifest.tsv")).expect("manifest");
     let complete = fs::read_to_string(output.join("COMPLETE")).expect("completion marker");
     assert_eq!(
@@ -324,5 +329,7 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
         oa_sha256::to_hex(&oa_sha256::sha256(&manifest))
     );
     assert!(output.join("frame-0002.ppm").is_file());
+    fs::write(output.join("settings.tsv"), b"profile\tchanged\n").expect("tamper settings");
+    assert!(oa_regional_session::cli::verify_session_settings(&output).is_err());
     fs::remove_dir_all(root).expect("cleanup");
 }

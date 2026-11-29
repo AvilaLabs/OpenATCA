@@ -115,7 +115,7 @@ today is in [docs/STATUS.md](docs/STATUS.md).
 | Flight data and safety nets | `oa-flight`, `oa-ca`, `oa-msaw`, `oa-safety`, `oa-runway`, `oa-encounter` |
 | Weather and terrain | `oa-grib2`, `oa-j2k`, `oa-wind`, `oa-awc`, `oa-tiff` |
 | Replay and display | `oa-replay`, `oa-display`, `oa-display-present`, `oa-scope-replay` |
-| Comparison and measurement | `oa-bench`, `tools/oa-shadow`, `tools/oa-perf`, `tools/oa-compass`, `tools/oa-stdds-ref` |
+| Comparison and measurement | `oa-bench`, [historical source: `tools/oa-shadow`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L686), `tools/oa-perf`, `tools/oa-compass`, [historical source: `tools/oa-stdds-ref`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L861) |
 | Foundations | `oa-math` (bit-identical elementary functions), `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-ieee`, `oa-sealed` |
 | Assurance | `tools/oa-trace` (requirements traceability), the Kani proof suite, fuzz targets |
 | Library | `openatca-core`: replay recorded ADS-B through the tracker from your own code ([guide](crates/openatca-core/README.md)) |

@@ -712,7 +712,7 @@ fn the_report_lists_inputs_counts_unknowns_and_the_snapshot_hash() {
     }
     // The report is a pure function of its inputs: no clock, no paths.
     assert_eq!(report, report_for(&out, &src));
-    assert!(!report.contains("/home/") && !report.contains("/tmp/"));
+    assert!(!report.contains(concat!("/ho", "me/")) && !report.contains("/tmp/"));
 }
 
 // REQ: OA-ASP-001

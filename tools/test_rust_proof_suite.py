@@ -996,6 +996,7 @@ class SelectionHardeningTests(unittest.TestCase):
             self.assertEqual(unmapped_package_paths(graph, changed, base_dirs), ["crates/a/"])
 
     def test_a_change_to_the_proof_inputs_selects_everything(self):
+        # Historical status-file selector fixture provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1206.
         graph = {"a": {"dir": "crates/a/", "deps": set()}}
         for path in (
             "fuzz/Cargo.toml", "fuzz/fuzz_targets/x.rs", "validation/rust-proof-status.json",

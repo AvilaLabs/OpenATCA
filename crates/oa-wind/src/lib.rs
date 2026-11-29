@@ -15,7 +15,7 @@
 //!   Shell (owns the files).
 //! * [`adsb`]: RAP against the winds and temperatures aircraft report over ADS-B.
 //!   Shell (pure, over `oa-adsb` reports).
-//! * [`check`]: the validation statistics used by `oa-wind-check`. Shell (pure, offline).
+//! * [`check`]: the validation statistics formerly presented by the `oa-wind-check` CLI. Shell (pure, offline).
 //!
 //! Model of the query:
 //!
