@@ -77,7 +77,8 @@ fn command_binary_forbids_unsafe_code() {
 #[test]
 fn issue_cli_binds_catalog_companion_and_reads_it_back_from_v4() {
     let scratch = Scratch::new("issue-pver-v4");
-    let legacy_snapshot = include_bytes!("../../oa-ca/tests/fixtures/a3-empty-synthetic.oag2");
+    let legacy_snapshot =
+        include_bytes!("../../../crates/oa-airspace/tests/fixtures/a3-empty-synthetic.oag2");
     let model = decode(legacy_snapshot).expect("legacy v3 synthetic snapshot");
     // Package issuance requires the current canonical encoding, while this fixture
     // intentionally starts from the legacy snapshot used by older callers.

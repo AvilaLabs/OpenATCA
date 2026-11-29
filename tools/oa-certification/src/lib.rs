@@ -3277,7 +3277,8 @@ mod tests {
     // REQ: OA-CERT-001
     #[test]
     fn bound_pver_refuses_package_without_issued_catalog() {
-        let legacy_snapshot = include_bytes!("../../oa-ca/tests/fixtures/a3-empty-synthetic.oag2");
+        let legacy_snapshot =
+            include_bytes!("../../../crates/oa-airspace/tests/fixtures/a3-empty-synthetic.oag2");
         let model = oa_airspace::snapshot::decode(legacy_snapshot)
             .expect("legacy synthetic snapshot decodes");
         let snapshot =
@@ -3302,7 +3303,8 @@ mod tests {
     // REQ: OA-CERT-001, OA-CERT-002, OA-CERT-009
     #[test]
     fn issued_package_catalog_binds_qc_rows_to_verified_adaptation_and_artifact() {
-        let legacy_snapshot = include_bytes!("../../oa-ca/tests/fixtures/a3-empty-synthetic.oag2");
+        let legacy_snapshot =
+            include_bytes!("../../../crates/oa-airspace/tests/fixtures/a3-empty-synthetic.oag2");
         let model = oa_airspace::snapshot::decode(legacy_snapshot)
             .expect("legacy synthetic snapshot decodes");
         let snapshot =

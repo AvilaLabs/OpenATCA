@@ -117,7 +117,8 @@ fn certify_mode(
 fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs() {
     let root = fresh_root();
     let package = root.join("adaptation");
-    let legacy_snapshot = include_bytes!("../../oa-ca/tests/fixtures/a3-empty-synthetic.oag2");
+    let legacy_snapshot =
+        include_bytes!("../../../crates/oa-airspace/tests/fixtures/a3-empty-synthetic.oag2");
     let model =
         oa_airspace::snapshot::decode(legacy_snapshot).expect("legacy synthetic snapshot decodes");
     let snapshot =
