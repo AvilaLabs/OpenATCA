@@ -24,4 +24,4 @@ conforming machine returns the same bits for every result that is not a NaN. (A 
 One caveat: because `oa-ieee` is in the dependency graph, the compiler still resolves the
 std-only inherent methods on `f64` (`x.sqrt()`) in these crates. Paths into `std` itself
 (`std::fs`, `std::time`, ...) are refused, but the method calls are not, so `tests/purity.rs`
-(here) and `tests/general.rs` (in `oa-geo`) scan the sources and fail on them.
+(here) and `crates/oa-geo/tests/general.rs` (in `oa-geo`) scan the sources and fail on them.
