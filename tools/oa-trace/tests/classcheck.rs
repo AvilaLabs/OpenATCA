@@ -478,13 +478,64 @@ fn product_root_policy_distinguishes_runtime_dev_and_analyst_edges() {
     }
 }
 
-fn facility_dependency_ws(tag: &str, package: &str, deps: &str, workspace_deps: Option<&str>) -> Ws {
+// REQ: OA-TRC-266. Mutation killed: inspect root edges only or ignore reached resolver failures.
+#[test]
+fn product_root_policy_walks_intermediate_runtime_dependencies_and_refuses_unresolved_aliases() {
+    let transitive = facility_chain_ws(
+        "transitive",
+        "[dependencies]\nbench = { package = \"oa-bench\", path = \"../fx-b\" }\n",
+    );
+    assert!(!transitive.failures().is_empty());
+
+    let unresolved = facility_chain_ws(
+        "unresolved",
+        "[dependencies]\nalias = { package = \"oa-unresolved-alias\", version = \"1\" }\n",
+    );
+    assert!(!unresolved.failures().is_empty());
+}
+
+fn facility_chain_ws(tag: &str, intermediate_deps: &str) -> Ws {
+    let ws = Ws::named(tag, "oa-regional-session", "shell", &[]);
+    ws.put(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/fx-a\", \"crates/fx-b\", \"crates/fx-c\"]\n",
+    );
+    ws.put(
+        "crates/fx-a/Cargo.toml",
+        "[package]\nname = \"oa-regional-session\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n\n[dependencies]\nmid = { path = \"../fx-c\" }\n",
+    );
+    ws.put("crates/fx-a/src/lib.rs", "pub fn route() {}\n");
+    ws.put(
+        "crates/fx-b/Cargo.toml",
+        "[package]\nname = \"oa-bench\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n",
+    );
+    ws.put("crates/fx-b/src/lib.rs", "pub fn bench() {}\n");
+    ws.put(
+        "crates/fx-c/Cargo.toml",
+        &format!("[package]\nname = \"neutral-runtime\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n\n{intermediate_deps}"),
+    );
+    ws.put("crates/fx-c/src/lib.rs", "pub fn intermediate() {}\n");
+    ws
+}
+
+fn facility_dependency_ws(
+    tag: &str,
+    package: &str,
+    deps: &str,
+    workspace_deps: Option<&str>,
+) -> Ws {
     let ws = Ws::named(tag, package, "shell", &[]);
     if let Some(root_deps) = workspace_deps {
-        ws.put("Cargo.toml", &format!("[workspace]\nmembers = [\"crates/fx-a\", \"crates/fx-b\"]\n{root_deps}"));
+        ws.put(
+            "Cargo.toml",
+            &format!("[workspace]\nmembers = [\"crates/fx-a\", \"crates/fx-b\"]\n{root_deps}"),
+        );
     }
     ws.put("crates/fx-a/Cargo.toml", &format!("[package]\nname = \"{package}\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n\n{deps}"));
-    ws.put("crates/fx-b/Cargo.toml", "[package]\nname = \"oa-bench\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n");
+    ws.put(
+        "crates/fx-b/Cargo.toml",
+        "[package]\nname = \"oa-bench\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n",
+    );
     ws
 }
 

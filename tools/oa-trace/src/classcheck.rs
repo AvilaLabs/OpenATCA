@@ -15,7 +15,15 @@ use std::path::{Path, PathBuf};
 
 const FFI_PACKAGE: &str = "openatca-core-ffi";
 const FFI_PACKAGE_DIR: &str = "crates/openatca-core-ffi";
-const PRODUCT_ROOT_PACKAGES: &[&str] = &["oa-adapt", "oa-certification", "oa-demo-wasm", "oa-display", "oa-regional-session", "oa-scope-replay", "openatca-core-ffi"];
+const PRODUCT_ROOT_PACKAGES: &[&str] = &[
+    "oa-adapt",
+    "oa-certification",
+    "oa-demo-wasm",
+    "oa-display",
+    "oa-regional-session",
+    "oa-scope-replay",
+    "openatca-core-ffi",
+];
 const FFI_EXPORTS: &[&str] = &[
     "oa_asterix_decode_block",
     "oa_geo_wgs84_inverse",
@@ -2726,10 +2734,8 @@ fn check_inner(
         sealing_mods: &seals.sealing_mods,
         private: &seals.private,
     };
+    check_product_root_dependencies(&members, &view, &mut rep.failures);
     for m in &members {
-        if PRODUCT_ROOT_PACKAGES.contains(&m.name.as_str()) {
-            check_product_root_dependencies(m, &view, &mut rep.failures);
-        }
         if matches!(m.class, Class::Core | Class::Split) {
             check_member(root, m, &view, &mut cbs, &mut rep.failures);
         }
@@ -3838,22 +3844,47 @@ fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) 
     }
 }
 
-fn check_product_root_dependencies(m: &Member, w: &Workspace<'_>, fails: &mut Vec<String>) {
-    for dependency in m.man.deps.iter().filter(|dep| dep.runtime) {
-        let stated_name = dependency
-            .package
-            .as_deref()
-            .unwrap_or(dependency.key.as_str());
-        let target = resolve_dep(dependency, &m.rel_dir, w.ws_deps, w.by_dir, w.classes).ok();
-        if forbidden_product_dependency(stated_name)
-            || target
-                .as_deref()
-                .is_some_and(forbidden_product_dependency)
-        {
+fn check_product_root_dependencies(members: &[Member], w: &Workspace<'_>, fails: &mut Vec<String>) {
+    let by_name: BTreeMap<&str, &Member> = members.iter().map(|m| (m.name.as_str(), m)).collect();
+    let mut pending: Vec<String> = members
+        .iter()
+        .filter(|m| PRODUCT_ROOT_PACKAGES.contains(&m.name.as_str()))
+        .map(|m| m.name.clone())
+        .collect();
+    let mut visited = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let Some(member) = by_name.get(name.as_str()).copied() else {
             fails.push(format!(
-                "{}: F1: product runtime dependency `{}` resolves to a forbidden tool package",
-                m.name, dependency.key
+                "F1: selected product root {name} is not a workspace member"
             ));
+            continue;
+        };
+        for dependency in member.man.deps.iter().filter(|dep| dep.runtime) {
+            let stated_name = dependency
+                .package
+                .as_deref()
+                .unwrap_or(dependency.key.as_str());
+            if forbidden_product_dependency(stated_name) {
+                fails.push(format!(
+                    "{}: F1: product runtime dependency `{}` is forbidden",
+                    member.name, dependency.key
+                ));
+                continue;
+            }
+            match resolve_dep(dependency, &member.rel_dir, w.ws_deps, w.by_dir, w.classes) {
+                Ok(target) if forbidden_product_dependency(&target) => fails.push(format!(
+                    "{}: F1: product runtime dependency `{}` resolves to forbidden `{target}`",
+                    member.name, dependency.key
+                )),
+                Ok(target) => pending.push(target),
+                Err(error) => fails.push(format!(
+                    "{}: F1: cannot resolve reached runtime dependency `{}`: {error}",
+                    member.name, dependency.key
+                )),
+            }
         }
     }
 }
