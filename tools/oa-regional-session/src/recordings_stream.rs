@@ -2542,15 +2542,14 @@ mod tests {
         Ok(())
     }
 
+    struct FixedSeedMultistreamCorpus {
+        streams: [Vec<RecordedFrame>; 3],
+        raw_receipts: [Vec<i64>; 3],
+    }
+
     fn fixed_seed_multistream_corpus(
         base: i64,
-    ) -> Result<
-        (
-            [Vec<crate::recordings_reader::RecordedFrame>; 3],
-            [Vec<i64>; 3],
-        ),
-        Box<dyn Error>,
-    > {
+    ) -> Result<FixedSeedMultistreamCorpus, Box<dyn Error>> {
         let mut ground = crate::recordings::test_support::valid_adsb_row(base, 0xABCDEF, 0, 0);
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
@@ -2662,7 +2661,10 @@ mod tests {
             vec![base + 700_000_000],
         ];
 
-        Ok((streams, raw_receipts))
+        Ok(FixedSeedMultistreamCorpus {
+            streams,
+            raw_receipts,
+        })
     }
 
     fn assert_prefix_stable_for_order(
@@ -2670,11 +2672,12 @@ mod tests {
         seed: usize,
         order: [usize; 3],
     ) -> Result<(), Box<dyn Error>> {
-        let (corpus_streams, corpus_receipts) = fixed_seed_multistream_corpus(base)?;
+        let corpus = fixed_seed_multistream_corpus(base)?;
         let mut streams = Vec::new();
         let mut raw_receipts = Vec::new();
         for (stream_id, corpus_id) in order.into_iter().enumerate() {
-            let mut frames = corpus_streams
+            let mut frames = corpus
+                .streams
                 .get(corpus_id)
                 .ok_or_else(|| std::io::Error::other("fixed stream seed is invalid"))?
                 .clone();
@@ -2683,7 +2686,8 @@ mod tests {
             }
             streams.push(frames);
             raw_receipts.push(
-                corpus_receipts
+                corpus
+                    .raw_receipts
                     .get(corpus_id)
                     .ok_or_else(|| std::io::Error::other("fixed receipt seed is invalid"))?
                     .clone(),
@@ -2709,10 +2713,12 @@ mod tests {
             .map_err(|error| std::io::Error::other(format!("public conversion: {error:?}")))?;
         assert_eq!(cli.adaptation.events, full);
         let materialized_frames = streams.iter().flatten().cloned().collect::<Vec<_>>();
-        let decoded_bytes = materialized_frames
-            .iter()
-            .map(|frame| u64::try_from(frame.payload.len()).expect("fixture bytes fit"))
-            .sum::<u64>();
+        let decoded_bytes = materialized_frames.iter().try_fold(0u64, |total, frame| {
+            let frame_bytes = u64::try_from(frame.payload.len()).map_err(std::io::Error::other)?;
+            total
+                .checked_add(frame_bytes)
+                .ok_or_else(|| std::io::Error::other("fixture byte total overflow"))
+        })?;
         let materialized = crate::recordings::adapt_recorded_frames(
             &materialized_frames,
             crate::recordings_reader::RecordingCounts {
@@ -2746,9 +2752,8 @@ mod tests {
                 let received = frames
                     .iter()
                     .zip(receipts)
-                    .filter_map(|(frame, raw_receipt_ns)| {
-                        (*raw_receipt_ns <= cutoff).then(|| frame.clone())
-                    })
+                    .filter(|(_, raw_receipt_ns)| **raw_receipt_ns <= cutoff)
+                    .map(|(frame, _)| frame.clone())
                     .collect::<Vec<_>>();
                 write_adsb_fixture_stream(path, &received)?;
             }
@@ -2862,7 +2867,10 @@ mod tests {
             .map_err(std::io::Error::other)?,
         ];
         write_adsb_fixture_stream(&path, &frames)?;
-        write_adsb_fixture_stream(&prefix_path, &frames[..2])?;
+        let retained_rows = frames
+            .get(..2)
+            .ok_or_else(|| std::io::Error::other("OAF2 prefix fixture has two frames"))?;
+        write_adsb_fixture_stream(&prefix_path, retained_rows)?;
         let full = normalized_fixture(&path)?;
         let prefix = normalized_fixture(&prefix_path)?;
         let _ = fs::remove_file(path);
