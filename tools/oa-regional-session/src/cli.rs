@@ -2266,8 +2266,8 @@ mod recorded_hour_tests {
         }
     }
 
-    // Mutation killed: publishing a profile-derived capacity instead of the runtime's validated
-    // cutoff budget would make the recorded settings disagree with the budget used for admission.
+    // Mutation killed: publishing the default capacity for recorded-hour settings instead
+    // of the budget stored by that session runtime.
     #[test]
     fn published_settings_match_the_runtime_cutoff_budget() {
         let start = 1_800_000_000_000_000_000i64;
