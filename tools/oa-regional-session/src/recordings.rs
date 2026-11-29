@@ -4901,6 +4901,12 @@ mod tests {
         let candidate = 0x200000;
         let position =
             test_support::valid_adsb_row(position_time, 0x100000, 419_000_000, -873_000_000);
+        let position_before_expiry = test_support::valid_adsb_row(
+            position_time + half_life,
+            0x100000,
+            419_000_000,
+            -873_000_000,
+        );
         let stale_ground = make_ground(position_time - 1, 0x100000);
         let exact_expiry = position_time
             .checked_add(drop_after)
@@ -4915,20 +4921,27 @@ mod tests {
             make_frame(
                 1,
                 4,
-                position_time + 2,
+                position_time + half_life,
                 None,
-                &[make_ground(position_time + 2, candidate)],
+                &[position_before_expiry],
             ),
             make_frame(
                 1,
                 5,
+                position_time + half_life + 1,
+                None,
+                &[make_ground(position_time + half_life + 1, candidate)],
+            ),
+            make_frame(
+                1,
+                6,
                 exact_expiry,
                 None,
                 &[make_ground(exact_expiry, candidate)],
             ),
             make_frame(
                 1,
-                6,
+                7,
                 after_expiry,
                 None,
                 &[make_ground(after_expiry, candidate)],
@@ -4959,17 +4972,8 @@ mod tests {
         assert_eq!(
             got.quarantine.len(),
             2,
-            "capacity quarantine provenance: {:?}; cutoff counters {:?}",
-            got.quarantine,
-            (
-                got.counts.cutoff_negative_refused,
-                got.counts.cutoff_zero_refused,
-                got.counts.cutoff_sealed_receipt_refused,
-                got.counts.cutoff_overflow_refused,
-                got.counts.cutoff_sealed_issue_refused,
-                got.counts.invalid_position_rows,
-                got.counts.source_after_receipt,
-            )
+            "capacity quarantine provenance: {:?}",
+            got.quarantine
         );
         assert!(got
             .quarantine
@@ -4996,8 +5000,13 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(event.kind, EventKind::Position { .. }))
                 .count(),
-            1
+            2
         );
+        assert!(got.events.iter().any(|event| {
+            event.identity.aircraft_address == 0x100000
+                && event.source_ns == position_before_expiry.time_ns
+                && matches!(event.kind, EventKind::Position { .. })
+        }));
         assert!(got.events.iter().any(|event| {
             event.identity.aircraft_address == 0x100000
                 && matches!(event.kind, EventKind::Position { .. })
