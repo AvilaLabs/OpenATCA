@@ -106,7 +106,10 @@ fn timed_guard_precedes_payload_interpretation_and_output_creation() {
     let input = root.join("neutral.tsv");
     let output = root.join("out");
     fs::write(&input, format!("OA-RS\t1\nv1\t{stamp}\t{stamp}\tbad-sequence\tbad-source\tbad-gufi\tbad-address\tbad-centre\tbad-body\n")).expect("fake sealed-time row");
-    let result = Command::new(env!("CARGO_BIN_EXE_oa-regional-session"))
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable)
+        .expect("install standalone test binary");
+    let result = Command::new(&executable)
         .args(["run", "--synthetic-model", "--input"])
         .arg(&input)
         .arg("--out")
