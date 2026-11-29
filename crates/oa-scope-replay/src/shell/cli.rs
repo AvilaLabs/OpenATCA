@@ -70,7 +70,7 @@ use oa_track::{
     output_clear, output_len, output_new, tracker_advance, tracker_new, tracker_stats,
     tracker_update, DEFAULT_CONFIG, REFUSE_KINDS, REFUSE_NAMES,
 };
-use oa_track_tools::score::{interval_stats, scoring_config};
+use oa_track::scoring::{interval_stats, scoring_config};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

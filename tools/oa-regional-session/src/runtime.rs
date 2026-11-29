@@ -17,7 +17,7 @@ use crate::session::{
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
 use oa_airspace::core::model::Model;
-use oa_legacy_traj::core::trajectory::{
+use oa_flight::trajectory::{
     PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput,
 };
 use oa_quarantine::{
@@ -1063,7 +1063,7 @@ fn surveillance_refusal_reason(error: surveillance::SurveillanceStageError) -> O
 
 fn performance_for_key(
     rows: &[PerformanceEnvelope],
-    key: oa_legacy_traj::core::trajectory::FlightKey,
+    key: oa_flight::trajectory::FlightKey,
     cutoff_ms: i64,
 ) -> Result<Option<PerformanceEnvelope>, &'static str> {
     let mut selected = None;
@@ -2652,7 +2652,7 @@ fn execute(
                         Ok((trajectory, vertical_profile)) => {
                             row.trajectory = Some(trajectory);
                             row.vertical_refusal = if vertical_profile.refusal
-                                == oa_legacy_traj::core::trajectory::Refusal::None
+                                == oa_flight::trajectory::Refusal::None
                             {
                                 String::new()
                             } else {
@@ -3876,7 +3876,7 @@ mod transaction_tests {
     #[test]
     fn required_route_refusal_fence_capacity_failure_is_atomic() {
         let mut engine = runtime();
-        let key = oa_legacy_traj::core::trajectory::FlightKey {
+        let key = oa_flight::trajectory::FlightKey {
             gufi: 1_u128.to_be_bytes(),
             aircraft_address: 0x00ab_cdef,
             centre: *b"ZAU1",
@@ -5116,7 +5116,7 @@ mod transaction_tests {
         let gufi = 0x1020_3040_5060_7080_90a0_b0c0_d0e0_f001;
         let context = NamFlightContext {
             key: oa_flight::key_gufi(gufi),
-            route_key: oa_legacy_traj::core::trajectory::FlightKey {
+            route_key: oa_flight::trajectory::FlightKey {
                 gufi: gufi.to_be_bytes(),
                 aircraft_address: 0x123456,
                 centre: *b"KZMP",

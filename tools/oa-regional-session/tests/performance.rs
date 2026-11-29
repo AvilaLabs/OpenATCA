@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_legacy_traj::core::trajectory::{PerformanceSource, PerformanceStatus};
+use oa_flight::trajectory::{PerformanceSource, PerformanceStatus};
 use oa_regional_session::performance::{
     load_performance, parse_performance_manifest, MAX_PERFORMANCE_MANIFEST_BYTES,
     MAX_PERFORMANCE_ROWS,

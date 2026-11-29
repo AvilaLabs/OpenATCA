@@ -1,13 +1,13 @@
 //! Shell adapter for the first bounded conflict-probe slice.
 //!
-//! Both forecasts are produced here from the shared `oa-legacy-traj` predictor. A trial input is
+//! Both forecasts are produced here from the shared `oa-flight` predictor. A trial input is
 //! borrowed and evaluated separately; this module never commits it to active flight state.
 
 use oa_airspace::core::conflict_probe::{self, SuaTrajectoryKnots};
 pub use oa_airspace::core::conflict_probe::{SuaProbeResult, SuaRefusal, SuaStatus};
 use oa_airspace::core::geom::Area;
 use oa_ca::probe::{probe_pair, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
-use oa_legacy_traj::core::trajectory as t;
+use oa_flight::trajectory as t;
 
 pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 75_656;
 
@@ -328,7 +328,7 @@ mod tests {
     )]
 
     use super::*;
-    use oa_legacy_traj::core::trajectory::*;
+    use oa_flight::trajectory::*;
 
     fn fix() -> FixIdentity {
         FixIdentity {

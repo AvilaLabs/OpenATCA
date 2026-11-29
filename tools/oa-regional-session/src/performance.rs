@@ -7,7 +7,7 @@
 //! feet/minute bounds, groundspeed millimetres/second bound, source (`MEASURED` or
 //! `EMPIRICAL_MODEL`), and status (`VALID` or `CONTRADICTORY`). No cutoff is applied here.
 
-use oa_legacy_traj::core::trajectory::{
+use oa_flight::trajectory::{
     FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus,
 };
 use std::fs::File;

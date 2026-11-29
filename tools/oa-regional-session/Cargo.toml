@@ -19,7 +19,6 @@ oa-flight = { path = "../../crates/oa-flight" }
 # Actual observed traffic and deterministic issue-time tracker output.
 oa-track = { path = "../../crates/oa-track" }
 # Shared deterministic route trajectory calculation; existing study remains independent.
-oa-legacy-traj = { path = "../oa-legacy-traj" }
 # Actual short-term alerts remain based on observed traffic, independent of route intent.
 oa-ca = { path = "../../crates/oa-ca" }
 # Net availability, input degradation and inhibition state.

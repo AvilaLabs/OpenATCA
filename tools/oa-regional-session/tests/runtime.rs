@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use oa_legacy_traj::core::trajectory::{
+use oa_flight::trajectory::{
     FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus,
 };
 use oa_regional_session::cli::synthetic_model;
@@ -1249,11 +1249,11 @@ fn opt_in_uses_full_key_performance_and_preserves_horizontal_only_results() {
     assert_eq!(profile.key, envelope.key);
     assert_eq!(
         profile.availability,
-        oa_legacy_traj::core::trajectory::Availability::Available
+        oa_flight::trajectory::Availability::Available
     );
     assert_eq!(
         profile.points[0].availability,
-        oa_legacy_traj::core::trajectory::Availability::Available
+        oa_flight::trajectory::Availability::Available
     );
     assert_eq!(profile.points[0].reachable_min_ft, 10_000);
     assert!(profile.points[0].reachable_max_ft >= 10_000);

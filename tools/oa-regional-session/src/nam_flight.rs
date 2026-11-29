@@ -32,7 +32,7 @@ const MANUAL_COORDINATION_CODE: u8 = 62;
 pub struct NamFlightContext {
     pub key: FlightKey,
     /// Complete trajectory identity supplied by the source context for the existing route store.
-    pub route_key: oa_legacy_traj::core::trajectory::FlightKey,
+    pub route_key: oa_flight::trajectory::FlightKey,
     pub plan_id: [u8; 12],
     pub centre: [u8; 4],
     pub plan_status: u8,
@@ -1130,7 +1130,7 @@ mod tests {
         let gufi = 0x1020_3040_5060_7080_90a0_b0c0_d0e0_f001;
         NamFlightContext {
             key: key_gufi(gufi),
-            route_key: oa_legacy_traj::core::trajectory::FlightKey {
+            route_key: oa_flight::trajectory::FlightKey {
                 gufi: gufi.to_be_bytes(),
                 aircraft_address: 0x123456,
                 centre: *b"KZMP",
@@ -1152,7 +1152,7 @@ mod tests {
         plan_id[4..].copy_from_slice(&index.to_be_bytes());
         NamFlightContext {
             key: key_gufi(gufi),
-            route_key: oa_legacy_traj::core::trajectory::FlightKey {
+            route_key: oa_flight::trajectory::FlightKey {
                 gufi: gufi.to_be_bytes(),
                 aircraft_address: 0x100000 + u32::try_from(index).expect("bounded plan index"),
                 centre: *b"KZMP",
@@ -1203,7 +1203,7 @@ mod tests {
         };
         assert!(valid_context(NamFlightContext {
             key,
-            route_key: oa_legacy_traj::core::trajectory::FlightKey {
+            route_key: oa_flight::trajectory::FlightKey {
                 gufi: key.gufi.to_be_bytes(),
                 aircraft_address: 0x123456,
                 centre: *b"KZMP",
@@ -1218,7 +1218,7 @@ mod tests {
         }));
         assert!(!valid_context(NamFlightContext {
             key: FlightKey { gufi: 0, ..key },
-            route_key: oa_legacy_traj::core::trajectory::FlightKey {
+            route_key: oa_flight::trajectory::FlightKey {
                 gufi: [0; 16],
                 aircraft_address: 0x123456,
                 centre: *b"KZMP",

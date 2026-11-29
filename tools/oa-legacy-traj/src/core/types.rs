@@ -62,13 +62,7 @@ impl Config {
     }
 }
 
-/// A point on the earth, degrees.
-// A7.2: cold struct, size guard waived
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Place {
-    pub lat_deg: f64,
-    pub lon_deg: f64,
-}
+pub use oa_flight::trajectory::Place;
 
 /// One sample of a truth path. `gap_before` is true when truth had no answer between the previous
 /// sample and this one (the path is not continuous across it); the first sample's value is

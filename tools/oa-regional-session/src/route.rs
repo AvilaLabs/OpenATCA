@@ -11,7 +11,7 @@ use oa_airspace::core::route::{
     RouteStep,
 };
 use oa_airspace::shell::route_parse::parse_route_steps;
-use oa_legacy_traj::core::trajectory::{
+use oa_flight::trajectory::{
     self as t, AltitudeConstraintKind as A, SpeedConstraintKind as S,
 };
 

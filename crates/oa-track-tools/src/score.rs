@@ -55,6 +55,9 @@ use oa_sha256::{to_hex, Sha256};
 use oa_truth::{quality_check, QualityState, TruthConfig, DEFAULT_CONFIG};
 
 use oa_track::params::NS_PER_S;
+pub use oa_track::scoring::{
+    interval_stats, scoring_config, IntervalStats, SCORE_DROP_AFTER_NS, SCORE_OUT_CAPACITY,
+};
 use oa_track::spill::{
     spill_append, spill_counts, spill_finish, spill_new, spill_rows, SpilledRun,
 };
@@ -69,18 +72,8 @@ use oa_track::{
 pub const SPLIT_TEXT: &str = "per aircraft, copies of one observation removed, then distinct (time, input index) groups numbered from 0: even to set A (tracker), odd to set B (truth); reports of different content at one time stay on one side";
 /// The basis every scored number carries.
 pub const BASIS_TEXT: &str = "on ADS-B input split into disjoint report groups; not an ESASSP exit result; GNSS error correlated over seconds is shared between the sets; disagreement does not bound absolute error";
-/// A track is dropped after this long without an update in the scoring run, ns: the gap at which
-/// `oa-truth` starts a new leg (`oa_truth::LEG_GAP_MS`), so tracker and truth end an aircraft's
-/// pass at the same silence. This is an existing fixed 120-second engineering value, not a
-/// per-day interval estimate.
-pub const SCORE_DROP_AFTER_NS: i64 = oa_truth::LEG_GAP_MS * 1_000_000;
-/// The scoring run gives the tracker an output table this large (rows) and drains it often, so
-/// no row is lost: 1 Mi rows.
-pub const SCORE_OUT_CAPACITY: usize = 1 << 20;
 /// Drain the output table into the accumulator when it holds more than this many rows.
 pub const DRAIN_ROWS: usize = 1 << 16;
-/// Longest gap between two reports counted in the measured interval distribution, ns.
-const MAX_INTERVAL_NS: i64 = 120 * NS_PER_S;
 /// Turn classification: half-width of the span over which the truth heading rate is measured, ms.
 pub const TURN_SPAN_MS: i64 = 3_000;
 /// ESASSP section 4.2.14: transversal acceleration above this is a turn, m/s^2.
@@ -199,59 +192,6 @@ pub fn split_reports_keyed<K: Ord>(
         k += 1;
     }
     (a, b, st)
-}
-
-/// Distribution of the intervals between consecutive measurements of one aircraft (gaps over
-/// two minutes excluded). Plain record (A1); A7.2: cold struct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IntervalStats {
-    pub n: u64,
-    pub p50_ns: i64,
-    pub p90_ns: i64,
-    pub p99_ns: i64,
-}
-
-/// The measured interval distribution of `meas` (sorted by aircraft internally); `None` if no
-/// aircraft has two measurements within two minutes.
-pub fn interval_stats(meas: &[Measurement]) -> Option<IntervalStats> {
-    let mut by: Vec<(u32, i64)> = meas.iter().map(|m| (m.addr, m.toa_ns)).collect();
-    by.sort_unstable();
-    let mut d: Vec<i64> = by
-        .windows(2)
-        .filter_map(|w| match (w.first(), w.get(1)) {
-            (Some(a), Some(b)) if a.0 == b.0 => Some(b.1.saturating_sub(a.1)),
-            _ => None,
-        })
-        .filter(|&x| x > 0 && x <= MAX_INTERVAL_NS)
-        .collect();
-    if d.is_empty() {
-        return None;
-    }
-    d.sort_unstable();
-    let at = |p: usize| {
-        let k = (p * d.len()).div_ceil(100).clamp(1, d.len());
-        d.get(k - 1).copied().unwrap_or(0)
-    };
-    Some(IntervalStats {
-        n: d.len() as u64,
-        p50_ns: at(50),
-        p90_ns: at(90),
-        p99_ns: at(99),
-    })
-}
-
-/// The tracker configuration of a scoring run: the base with the expected interval set from the
-/// input's measured median (what coasting is judged against), the initiation interval from its
-/// 90th percentile (so the slow tail can be confirmed), the drop time of
-/// [`SCORE_DROP_AFTER_NS`] and a large output table.
-pub fn scoring_config(base: &TrackerConfig, iv: &IntervalStats) -> TrackerConfig {
-    TrackerConfig {
-        expected_interval_ns: iv.p50_ns.max(NS_PER_S),
-        init_interval_ns: iv.p90_ns.max(NS_PER_S),
-        drop_after_ns: SCORE_DROP_AFTER_NS,
-        out_capacity: SCORE_OUT_CAPACITY,
-        ..*base
-    }
 }
 
 /// Versioned fixed timing values for the development-only timing profile.

@@ -20,6 +20,7 @@ oa-sealed = { path = "../../crates/oa-sealed" }
 oa-nasr = { path = "../../crates/oa-nasr" }
 oa-zip = { path = "../../crates/oa-zip" }
 oa-sha256 = { path = "../../crates/oa-sha256" }
+oa-flight = { path = "../../crates/oa-flight" }
 
 [package.metadata.openatca]
 class = "split"

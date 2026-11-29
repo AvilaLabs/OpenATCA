@@ -6,7 +6,7 @@
 )]
 
 use oa_airspace::core::route::{empty_converted_route, RouteSource};
-use oa_legacy_traj::core::trajectory::{
+use oa_flight::trajectory::{
     self as t, AltitudeConstraintKind, PathGeometry, SpeedConstraintKind, SpeedReference,
 };
 use oa_regional_session::flight::{EffectiveClearance, SharedAltitude, SharedFlightView};

@@ -425,11 +425,4 @@ pub fn near_box_edge(p: Place, box_deg: [f64; 4], margin_m: f64) -> bool {
 }
 
 /// The great-circle distance in metres between two places (haversine, sphere of 6,371,008.8 m).
-pub fn great_circle_m(a: Place, b: Place) -> f64 {
-    let rad = core::f64::consts::PI / 180.0;
-    let (la, lb) = (a.lat_deg * rad, b.lat_deg * rad);
-    let sin_dlat = oa_math::sin((lb - la) / 2.0);
-    let sin_dlon = oa_math::sin((b.lon_deg - a.lon_deg) * rad / 2.0);
-    let h = sin_dlat * sin_dlat + oa_math::cos(la) * oa_math::cos(lb) * sin_dlon * sin_dlon;
-    2.0 * 6_371_008.8 * oa_math::asin(oa_math::min_f64(1.0, oa_ieee::sqrt(h)))
-}
+pub use oa_flight::trajectory::great_circle_m;

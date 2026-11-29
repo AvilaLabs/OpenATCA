@@ -54,6 +54,7 @@ mod apply;
 mod index;
 mod table;
 mod types;
+pub mod trajectory;
 
 pub use apply::{flights_apply, flights_op_avail, op_new};
 pub use table::{
