@@ -755,12 +755,12 @@ fn output_route_refusal(
 /// Evaluate one shared issue-time route walk at caller-selected, increasing duration horizons.
 /// Outputs keep absolute `predicted_time_ms`; offsets are durations from `CurrentTrack::state_ms`.
 /// Route scans and sample work are bounded before the forecast loop.
-fn issue_trajectory_with_horizons(
+fn validate_horizon_and_work(
     input: &TrajectoryIssueInput<'_>,
     horizon_offsets_ms: &[i64],
     horizon_outputs: &mut [HorizonOutput],
     horizons_valid: &mut bool,
-) -> TrajectoryIssueOutput {
+) -> Result<(), TrajectoryIssueOutput> {
     *horizons_valid = false;
     if horizon_offsets_ms.is_empty()
         || horizon_offsets_ms.len() != horizon_outputs.len()
@@ -775,13 +775,13 @@ fn issue_trajectory_with_horizons(
                 _ => true,
             })
     {
-        return output_unavailable(input, Refusal::InvalidSampleHorizon);
+        return Err(output_unavailable(input, Refusal::InvalidSampleHorizon));
     }
     for (offset, output) in horizon_offsets_ms.iter().zip(horizon_outputs.iter_mut()) {
         *output = unavailable_horizon(*offset, Refusal::None);
     }
     if input.points.len() > MAX_ROUTE_POINTS {
-        return output_unavailable(input, Refusal::RouteTooLong);
+        return Err(output_unavailable(input, Refusal::RouteTooLong));
     }
     let planned_work = input
         .points
@@ -809,40 +809,54 @@ fn issue_trajectory_with_horizons(
         MAX_PAIR_SAMPLE_WORK
     };
     if planned_work > work_limit {
-        return output_unavailable(input, Refusal::WorkLimit);
+        return Err(output_unavailable(input, Refusal::WorkLimit));
     }
+    Ok(())
+}
+
+struct TrajectoryRouteBase {
+    active_index: usize,
+    first: RoutePoint,
+    clearance_evidence_valid: bool,
+    clearance_supported: bool,
+    owner_valid: bool,
+}
+
+fn prepare_trajectory_route_base(
+    input: &TrajectoryIssueInput<'_>,
+) -> Result<TrajectoryRouteBase, TrajectoryIssueOutput> {
     if input.route.source_ms > input.route.available_ms {
-        return output_unavailable(input, Refusal::SourceAfterAvailability);
+        return Err(output_unavailable(input, Refusal::SourceAfterAvailability));
     }
     if input.route.available_ms > input.cutoff_ms {
-        return output_unavailable(input, Refusal::RouteUnavailableAtCutoff);
+        return Err(output_unavailable(input, Refusal::RouteUnavailableAtCutoff));
     }
     if input.route.key != input.key {
-        return output_unavailable(input, Refusal::RouteIdentityMismatch);
+        return Err(output_unavailable(input, Refusal::RouteIdentityMismatch));
     }
     if !reserved_zero(&input.route.reserved) {
-        return output_unavailable(input, Refusal::InvalidReservedFields);
+        return Err(output_unavailable(input, Refusal::InvalidReservedFields));
     }
     if input.track.aircraft_address != input.key.aircraft_address {
-        return output_unavailable(input, Refusal::TrackIdentityMismatch);
+        return Err(output_unavailable(input, Refusal::TrackIdentityMismatch));
     }
     if input.track.available_ms > input.cutoff_ms || input.track.state_ms > input.cutoff_ms {
-        return output_unavailable(input, Refusal::FutureTrack);
+        return Err(output_unavailable(input, Refusal::FutureTrack));
     }
     if input.track.newest_source_ms > input.track.state_ms
         || input.track.state_ms > input.track.available_ms
     {
-        return output_unavailable(input, Refusal::FutureTrack);
+        return Err(output_unavailable(input, Refusal::FutureTrack));
     }
     if input.max_track_age_ms < 0 {
-        return output_unavailable(input, Refusal::StaleTrack);
+        return Err(output_unavailable(input, Refusal::StaleTrack));
     }
     let track_age_ms = match input.cutoff_ms.checked_sub(input.track.newest_source_ms) {
         Some(value) => value,
-        None => return output_unavailable(input, Refusal::TimeOverflow),
+        None => return Err(output_unavailable(input, Refusal::TimeOverflow)),
     };
     if track_age_ms > input.max_track_age_ms {
-        return output_unavailable(input, Refusal::StaleTrack);
+        return Err(output_unavailable(input, Refusal::StaleTrack));
     }
     let clearance_absent = input.clearance.form == ClearanceForm::Absent
         && input.clearance.source_ms == 0
@@ -862,35 +876,38 @@ fn issue_trajectory_with_horizons(
     let owner_evidence_valid = input.owner.available_ms <= input.cutoff_ms
         && input.owner.source_ms <= input.owner.available_ms;
     if owner_evidence_valid && !reserved_zero(&input.owner.reserved) {
-        return output_unavailable(input, Refusal::InvalidReservedFields);
+        return Err(output_unavailable(input, Refusal::InvalidReservedFields));
     }
     if clearance_evidence_valid && !reserved_zero(&input.clearance.reserved) {
-        return output_unavailable(input, Refusal::InvalidReservedFields);
+        return Err(output_unavailable(input, Refusal::InvalidReservedFields));
     }
     if !coord_ok(input.track.lat_e7, input.track.lon_e7) {
-        return output_unavailable(input, Refusal::InvalidTrack);
+        return Err(output_unavailable(input, Refusal::InvalidTrack));
     }
     if !flight_key_ok(input.key) {
-        return output_unavailable(input, Refusal::InvalidFlightIdentity);
+        return Err(output_unavailable(input, Refusal::InvalidFlightIdentity));
     }
     let cursor = match input.route_cursor {
         Some(value) => value,
-        None => return output_unavailable(input, Refusal::ActiveLegUnknown),
+        None => return Err(output_unavailable(input, Refusal::ActiveLegUnknown)),
     };
     if cursor.source_ms > cursor.available_ms || cursor.available_ms > input.cutoff_ms {
-        return output_unavailable(input, Refusal::CursorUnavailableAtCutoff);
+        return Err(output_unavailable(
+            input,
+            Refusal::CursorUnavailableAtCutoff,
+        ));
     }
     if cursor.key != input.key || cursor.route_payload_sha256 != input.route.payload_sha256 {
-        return output_unavailable(input, Refusal::CursorIdentityMismatch);
+        return Err(output_unavailable(input, Refusal::CursorIdentityMismatch));
     }
     if !reserved_zero(&cursor.reserved) {
-        return output_unavailable(input, Refusal::InvalidReservedFields);
+        return Err(output_unavailable(input, Refusal::InvalidReservedFields));
     }
     if !fix_identity_ok(cursor.next_fix) {
-        return output_unavailable(input, Refusal::InvalidFixIdentity);
+        return Err(output_unavailable(input, Refusal::InvalidFixIdentity));
     }
     if input.points.is_empty() {
-        return output_unavailable(input, Refusal::RouteHasNoEnd);
+        return Err(output_unavailable(input, Refusal::RouteHasNoEnd));
     }
     let mut active_point = None;
     let mut active_index = 0usize;
@@ -908,67 +925,92 @@ fn issue_trajectory_with_horizons(
     let first = match active_point {
         Some(point) if matches == 1 => point,
         Some(_) => {
-            return output_route_refusal(input, Refusal::AmbiguousActiveLeg, input.points.len(), 0);
+            return Err(output_route_refusal(
+                input,
+                Refusal::AmbiguousActiveLeg,
+                input.points.len(),
+                0,
+            ));
         }
         None => {
-            return output_route_refusal(input, Refusal::ActiveLegUnknown, input.points.len(), 0);
+            return Err(output_route_refusal(
+                input,
+                Refusal::ActiveLegUnknown,
+                input.points.len(),
+                0,
+            ));
         }
     };
     if input.track.groundspeed_mmps == 0 || input.track.groundspeed_mmps == NO_SPEED_MMPS {
-        return output_unavailable(input, Refusal::NoGroundspeed);
+        return Err(output_unavailable(input, Refusal::NoGroundspeed));
     }
     if clearance_evidence_valid
         && input.clearance.min_altitude_ft != NO_ALTITUDE_FT
         && input.clearance.max_altitude_ft != NO_ALTITUDE_FT
         && input.clearance.min_altitude_ft > input.clearance.max_altitude_ft
     {
-        return output_unavailable(input, Refusal::InfeasibleAltitudeWindow);
+        return Err(output_unavailable(input, Refusal::InfeasibleAltitudeWindow));
     }
+    Ok(TrajectoryRouteBase {
+        active_index,
+        first,
+        clearance_evidence_valid,
+        clearance_supported,
+        owner_valid,
+    })
+}
+
+fn validate_route_constraints(
+    input: &TrajectoryIssueInput<'_>,
+    active_index: usize,
+    clearance_evidence_valid: bool,
+    clearance_supported: bool,
+) -> Result<bool, TrajectoryIssueOutput> {
     let mut unsupported_route_constraint = false;
     let mut validated_route_points = 0usize;
     for p in input.points.iter().skip(active_index) {
         validated_route_points += 1;
         if !reserved_zero(&p.reserved) {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InvalidReservedFields,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         if !coord_ok(p.lat_e7, p.lon_e7) {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InvalidCoordinate,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         if !fix_identity_ok(p.fix) {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InvalidFixIdentity,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         if p.geometry == PathGeometry::Unsupported {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::UnsupportedGeometry,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         if p.altitude_constraint_kind == AltitudeConstraintKind::Window
             && p.min_altitude_ft > p.max_altitude_ft
         {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InfeasibleAltitudeWindow,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         if matches!(
             p.altitude_constraint_kind,
@@ -987,73 +1029,37 @@ fn issue_trajectory_with_horizons(
             || (p.altitude_constraint_kind == AltitudeConstraintKind::Window
                 && (p.min_altitude_ft == NO_ALTITUDE_FT || p.max_altitude_ft == NO_ALTITUDE_FT))
         {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InfeasibleAltitudeWindow,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
-        if p.altitude_constraint_kind == AltitudeConstraintKind::Window
-            && clearance_evidence_valid
-            && clearance_supported
-        {
-            let min = if input.clearance.min_altitude_ft == NO_ALTITUDE_FT {
-                i32::MIN
-            } else {
-                input.clearance.min_altitude_ft
-            };
-            let max = if input.clearance.max_altitude_ft == NO_ALTITUDE_FT {
-                i32::MAX
-            } else {
-                input.clearance.max_altitude_ft
-            };
-            if p.max_altitude_ft < min || p.min_altitude_ft > max {
-                return output_route_refusal(
-                    input,
-                    Refusal::InfeasibleAltitudeWindow,
-                    validated_route_points,
-                    active_index,
-                );
-            }
-        }
-        if p.altitude_constraint_kind == AltitudeConstraintKind::Minimum
-            && clearance_evidence_valid
-            && clearance_supported
-            && input.clearance.max_altitude_ft != NO_ALTITUDE_FT
-            && input.clearance.max_altitude_ft < p.min_altitude_ft
-        {
-            return output_route_refusal(
+        if !route_clearance_compatible(
+            p,
+            input.clearance,
+            clearance_evidence_valid,
+            clearance_supported,
+        ) {
+            return Err(output_route_refusal(
                 input,
                 Refusal::InfeasibleAltitudeWindow,
                 validated_route_points,
                 active_index,
-            );
-        }
-        if p.altitude_constraint_kind == AltitudeConstraintKind::Maximum
-            && clearance_evidence_valid
-            && clearance_supported
-            && input.clearance.min_altitude_ft != NO_ALTITUDE_FT
-            && input.clearance.min_altitude_ft > p.max_altitude_ft
-        {
-            return output_route_refusal(
-                input,
-                Refusal::InfeasibleAltitudeWindow,
-                validated_route_points,
-                active_index,
-            );
+            ));
         }
         if p.speed_constraint_kind == SpeedConstraintKind::Window
             && p.min_speed_mmps != NO_SPEED_MMPS
             && p.max_speed_mmps != NO_SPEED_MMPS
             && p.min_speed_mmps > p.max_speed_mmps
         {
-            return output_route_refusal(
+            return Err(output_route_refusal(
                 input,
                 Refusal::InfeasibleSpeedWindow,
                 validated_route_points,
                 active_index,
-            );
+            ));
         }
         let has_speed_constraint = matches!(
             p.speed_constraint_kind,
@@ -1077,264 +1083,317 @@ fn issue_trajectory_with_horizons(
         }
     }
 
-    let speed_mps = input.track.groundspeed_mmps as f64 / 1000.0;
-    let start = Place {
-        lat_deg: input.track.lat_e7 as f64 / 10_000_000.0,
-        lon_deg: input.track.lon_e7 as f64 / 10_000_000.0,
-    };
-    let remaining_m = great_circle_m(
-        start,
-        Place {
-            lat_deg: first.lat_e7 as f64 / 10_000_000.0,
-            lon_deg: first.lon_e7 as f64 / 10_000_000.0,
-        },
-    );
-    let mut output = output_unavailable(input, Refusal::None);
-    output.examined_route_points = (input.points.len() - active_index) as u16;
-    output.over_capacity_unexamined = 0;
-    output.prior_route_points_ignored = active_index as u16;
-    output.model_flags = MODEL_CONSTANT_GROUNDSPEED
-        | MODEL_CONSTANT_VERTICAL_RATE
-        | MODEL_WIND_NOT_MODELLED
-        | MODEL_PERFORMANCE_NOT_MODELLED
-        | MODEL_FORWARD_UNCERTAINTY_NOT_MODELLED;
-    if input.owner.owner_state == OwnerState::Unknown || !owner_valid {
-        output.model_flags |= MODEL_OWNER_UNKNOWN;
-    }
+    Ok(unsupported_route_constraint)
+}
+
+fn route_clearance_compatible(
+    point: &RoutePoint,
+    clearance: Clearance,
+    clearance_evidence_valid: bool,
+    clearance_supported: bool,
+) -> bool {
     if !clearance_evidence_valid || !clearance_supported {
-        output.model_flags |= MODEL_CLEARANCE_UNAVAILABLE;
+        return true;
     }
-    if unsupported_route_constraint {
-        output.model_flags |= MODEL_ROUTE_CONSTRAINT_UNSUPPORTED;
-    }
-    if input.track.altitude_ft == NO_ALTITUDE_FT
-        || input.track.vertical_rate_fpm == NO_VERTICAL_RATE_FPM
-    {
-        output.model_flags |= MODEL_ALTITUDE_UNAVAILABLE;
-    }
-
-    for (horizon_ms_ref, horizon_output) in
-        horizon_offsets_ms.iter().zip(horizon_outputs.iter_mut())
-    {
-        let horizon_ms = *horizon_ms_ref;
-        let mut distance_m = speed_mps * (horizon_ms as f64 / 1000.0);
-        let mut origin = start;
-        let mut origin_e7 = (input.track.lat_e7, input.track.lon_e7);
-        let mut first_leg = true;
-        let mut position = None;
-        let mut geometry_refused = false;
-        let mut vectors_gap = false;
-        let mut speed_constraint_checked = false;
-        let mut degraded = !owner_valid
-            || input.owner.owner_state == OwnerState::Unknown
-            || !clearance_evidence_valid
-            || !clearance_supported;
-        let mut vertical_refusal = if !clearance_evidence_valid {
-            Refusal::ClearanceUnavailableAtCutoff
-        } else if !clearance_supported {
-            Refusal::UnsupportedClearanceForm
+    if point.altitude_constraint_kind == AltitudeConstraintKind::Window {
+        let min = if clearance.min_altitude_ft == NO_ALTITUDE_FT {
+            i32::MIN
         } else {
-            Refusal::None
+            clearance.min_altitude_ft
         };
-        let mut route_iter = input.points.iter().skip(active_index).peekable();
-        while let Some(point) = route_iter.next() {
-            vectors_gap |= point.geometry == PathGeometry::VectorsGap;
-            let leg_m = if first_leg {
-                remaining_m
-            } else {
-                route_leg_length_m(origin, point)
-            };
-            let is_last = route_iter.peek().is_none();
-            if distance_m <= leg_m || is_last {
-                if is_last && distance_m > leg_m {
-                    break;
-                }
-                let ratio = if leg_m <= 0.0 {
-                    0.0
-                } else {
-                    distance_m / leg_m
-                };
-                match interpolate_great_circle(
-                    origin,
-                    Place {
-                        lat_deg: point.lat_e7 as f64 / 10_000_000.0,
-                        lon_deg: point.lon_e7 as f64 / 10_000_000.0,
-                    },
-                    origin_e7,
-                    (point.lat_e7, point.lon_e7),
-                    ratio,
-                    leg_m,
-                ) {
-                    Some(value) => position = Some(value),
-                    None => {
-                        position = None;
-                        geometry_refused = true;
-                    }
-                }
-                degraded = degraded || vectors_gap;
-                if point.altitude_constraint_kind == AltitudeConstraintKind::Unsupported
-                    || point.speed_constraint_kind == SpeedConstraintKind::Unsupported
-                {
-                    degraded = true;
-                    vertical_refusal = Refusal::UnsupportedConstraint;
-                }
-                let has_speed_constraint = matches!(
-                    point.speed_constraint_kind,
-                    SpeedConstraintKind::Minimum
-                        | SpeedConstraintKind::Maximum
-                        | SpeedConstraintKind::Window
-                );
-                let missing_speed_bound = (point.speed_constraint_kind
-                    == SpeedConstraintKind::Minimum
-                    && point.min_speed_mmps == NO_SPEED_MMPS)
-                    || (point.speed_constraint_kind == SpeedConstraintKind::Maximum
-                        && point.max_speed_mmps == NO_SPEED_MMPS)
-                    || (point.speed_constraint_kind == SpeedConstraintKind::Window
-                        && (point.min_speed_mmps == NO_SPEED_MMPS
-                            || point.max_speed_mmps == NO_SPEED_MMPS));
-                let speed_constraint_supported = has_speed_constraint
-                    && point.speed_reference == SpeedReference::GroundSpeed
-                    && !missing_speed_bound;
-                speed_constraint_checked = has_speed_constraint && speed_constraint_supported;
-                let speed_violation = speed_constraint_supported
-                    && ((point.speed_constraint_kind == SpeedConstraintKind::Minimum
-                        && input.track.groundspeed_mmps < point.min_speed_mmps)
-                        || (point.speed_constraint_kind == SpeedConstraintKind::Maximum
-                            && input.track.groundspeed_mmps > point.max_speed_mmps)
-                        || (point.speed_constraint_kind == SpeedConstraintKind::Window
-                            && (input.track.groundspeed_mmps < point.min_speed_mmps
-                                || input.track.groundspeed_mmps > point.max_speed_mmps)));
-                if has_speed_constraint && !speed_constraint_supported {
-                    degraded = true;
-                    vertical_refusal = Refusal::UnsupportedConstraint;
-                }
-                if point.altitude_constraint_kind != AltitudeConstraintKind::None {
-                    degraded = true;
-                    vertical_refusal = Refusal::UnsupportedConstraint;
-                }
-                if speed_violation {
-                    degraded = true;
-                    vertical_refusal = Refusal::InfeasibleSpeedWindow;
-                }
-                break;
-            }
-            if is_last {
-                break;
-            }
-            distance_m -= leg_m;
-            origin = Place {
-                lat_deg: point.lat_e7 as f64 / 10_000_000.0,
-                lon_deg: point.lon_e7 as f64 / 10_000_000.0,
-            };
-            origin_e7 = (point.lat_e7, point.lon_e7);
-            first_leg = false;
-        }
-        let target_time = input.track.state_ms.checked_add(horizon_ms);
-        if let (Some((lat, lon)), Some(predicted_time_ms)) = (position, target_time) {
-            let mut altitude = if vertical_refusal == Refusal::None {
-                if input.track.altitude_ft == NO_ALTITUDE_FT
-                    || input.track.vertical_rate_fpm == NO_VERTICAL_RATE_FPM
-                {
-                    vertical_refusal = Refusal::NoAltitude;
-                    NO_ALTITUDE_FT
-                } else {
-                    let delta = (input.track.vertical_rate_fpm as i64)
-                        .checked_mul(horizon_ms)
-                        .map(|v| v / 60_000);
-                    let predicted =
-                        delta.and_then(|v| (input.track.altitude_ft as i64).checked_add(v));
-                    match predicted {
-                        Some(v) if v > i32::MIN as i64 && v <= i32::MAX as i64 => v as i32,
-                        _ => {
-                            vertical_refusal = Refusal::AltitudeOverflow;
-                            NO_ALTITUDE_FT
-                        }
-                    }
-                }
-            } else {
-                NO_ALTITUDE_FT
-            };
-            if vertical_refusal != Refusal::None {
-                degraded = true;
-            }
-            let mut flags = 0;
-            let clearance = input.clearance;
-            // Intent may capture observed motion approaching a cleared boundary. It must not
-            // teleport a level aircraft to a different cleared altitude or reverse motion that
-            // is already moving away from that boundary. Observed CA remains independent.
-            let captured = if clearance_evidence_valid
-                && clearance_supported
-                && altitude != NO_ALTITUDE_FT
-                && input.track.vertical_rate_fpm < 0
-                && clearance.min_altitude_ft != NO_ALTITUDE_FT
-                && input.track.altitude_ft >= clearance.min_altitude_ft
-                && altitude <= clearance.min_altitude_ft
-            {
-                altitude = clearance.min_altitude_ft;
-                true
-            } else if clearance_evidence_valid
-                && clearance_supported
-                && altitude != NO_ALTITUDE_FT
-                && input.track.vertical_rate_fpm > 0
-                && clearance.max_altitude_ft != NO_ALTITUDE_FT
-                && input.track.altitude_ft <= clearance.max_altitude_ft
-                && altitude >= clearance.max_altitude_ft
-            {
-                altitude = clearance.max_altitude_ft;
-                true
-            } else {
-                false
-            };
-            if captured {
-                flags |= OUTPUT_CAPTURED_ALTITUDE;
-            }
-            if speed_constraint_checked && vertical_refusal != Refusal::InfeasibleSpeedWindow {
-                flags |= OUTPUT_CONSTRAINT_CHECKED;
-            }
-            if input.owner.owner_state == OwnerState::Unknown || !owner_valid {
-                flags |= OUTPUT_OWNER_UNKNOWN;
-            }
-            if !clearance_evidence_valid || !clearance_supported {
-                flags |= OUTPUT_CLEARANCE_UNAVAILABLE;
-            }
-            if vertical_refusal == Refusal::UnsupportedConstraint {
-                flags |= OUTPUT_CONSTRAINT_UNSUPPORTED;
-            }
-            if vertical_refusal == Refusal::InfeasibleSpeedWindow {
-                flags |= OUTPUT_SPEED_CONSTRAINT_VIOLATED;
-            }
-            if vectors_gap {
-                flags |= OUTPUT_VECTORS_GAP;
-            }
-            *horizon_output = HorizonOutput {
-                horizon_ms,
-                available: if degraded {
-                    Availability::Degraded
-                } else {
-                    Availability::Available
-                },
-                refusal: vertical_refusal,
-                lat_e7: lat,
-                lon_e7: lon,
-                altitude_ft: altitude,
-                groundspeed_mmps: input.track.groundspeed_mmps,
-                predicted_time_ms,
-                flags,
-                reserved: [0; 2],
-            };
+        let max = if clearance.max_altitude_ft == NO_ALTITUDE_FT {
+            i32::MAX
         } else {
-            let refusal = if target_time.is_none() {
-                Refusal::TimeOverflow
-            } else if geometry_refused {
-                Refusal::UnsupportedGeometry
-            } else {
-                Refusal::RouteHasNoEnd
-            };
-            *horizon_output = unavailable_horizon(horizon_ms, refusal);
+            clearance.max_altitude_ft
+        };
+        if point.max_altitude_ft < min || point.min_altitude_ft > max {
+            return false;
         }
     }
+    if point.altitude_constraint_kind == AltitudeConstraintKind::Minimum
+        && clearance.max_altitude_ft != NO_ALTITUDE_FT
+        && clearance.max_altitude_ft < point.min_altitude_ft
+    {
+        return false;
+    }
+    if point.altitude_constraint_kind == AltitudeConstraintKind::Maximum
+        && clearance.min_altitude_ft != NO_ALTITUDE_FT
+        && clearance.min_altitude_ft > point.max_altitude_ft
+    {
+        return false;
+    }
+    true
+}
 
-    *horizons_valid = true;
+#[derive(Clone, Copy)]
+struct TrajectoryHorizonContext {
+    active_index: usize,
+    start: Place,
+    remaining_m: f64,
+    speed_mps: f64,
+    clearance_evidence_valid: bool,
+    clearance_supported: bool,
+    owner_valid: bool,
+}
+
+struct HorizonPosition {
+    position: Option<(i32, i32)>,
+    geometry_refused: bool,
+    vectors_gap: bool,
+    speed_constraint_checked: bool,
+    speed_violation: bool,
+    degraded: bool,
+    vertical_refusal: Refusal,
+}
+
+fn project_horizon_position(
+    input: &TrajectoryIssueInput<'_>,
+    context: TrajectoryHorizonContext,
+    horizon_ms: i64,
+) -> HorizonPosition {
+    let mut distance_m = context.speed_mps * (horizon_ms as f64 / 1000.0);
+    let mut origin = context.start;
+    let mut origin_e7 = (input.track.lat_e7, input.track.lon_e7);
+    let mut first_leg = true;
+    let mut position = None;
+    let mut geometry_refused = false;
+    let mut vectors_gap = false;
+    let mut speed_constraint_checked = false;
+    let mut degraded = !context.owner_valid
+        || input.owner.owner_state == OwnerState::Unknown
+        || !context.clearance_evidence_valid
+        || !context.clearance_supported;
+    let mut vertical_refusal = if !context.clearance_evidence_valid {
+        Refusal::ClearanceUnavailableAtCutoff
+    } else if !context.clearance_supported {
+        Refusal::UnsupportedClearanceForm
+    } else {
+        Refusal::None
+    };
+    let mut speed_violation = false;
+    let mut route_iter = input.points.iter().skip(context.active_index).peekable();
+    while let Some(point) = route_iter.next() {
+        vectors_gap |= point.geometry == PathGeometry::VectorsGap;
+        let leg_m = if first_leg {
+            context.remaining_m
+        } else {
+            route_leg_length_m(origin, point)
+        };
+        let is_last = route_iter.peek().is_none();
+        if distance_m <= leg_m || is_last {
+            if is_last && distance_m > leg_m {
+                break;
+            }
+            let ratio = if leg_m <= 0.0 {
+                0.0
+            } else {
+                distance_m / leg_m
+            };
+            match interpolate_great_circle(
+                origin,
+                Place {
+                    lat_deg: point.lat_e7 as f64 / 10_000_000.0,
+                    lon_deg: point.lon_e7 as f64 / 10_000_000.0,
+                },
+                origin_e7,
+                (point.lat_e7, point.lon_e7),
+                ratio,
+                leg_m,
+            ) {
+                Some(value) => position = Some(value),
+                None => {
+                    position = None;
+                    geometry_refused = true;
+                }
+            }
+            degraded = degraded || vectors_gap;
+            if point.altitude_constraint_kind == AltitudeConstraintKind::Unsupported
+                || point.speed_constraint_kind == SpeedConstraintKind::Unsupported
+            {
+                degraded = true;
+                vertical_refusal = Refusal::UnsupportedConstraint;
+            }
+            let has_speed_constraint = matches!(
+                point.speed_constraint_kind,
+                SpeedConstraintKind::Minimum
+                    | SpeedConstraintKind::Maximum
+                    | SpeedConstraintKind::Window
+            );
+            let missing_speed_bound = (point.speed_constraint_kind == SpeedConstraintKind::Minimum
+                && point.min_speed_mmps == NO_SPEED_MMPS)
+                || (point.speed_constraint_kind == SpeedConstraintKind::Maximum
+                    && point.max_speed_mmps == NO_SPEED_MMPS)
+                || (point.speed_constraint_kind == SpeedConstraintKind::Window
+                    && (point.min_speed_mmps == NO_SPEED_MMPS
+                        || point.max_speed_mmps == NO_SPEED_MMPS));
+            let speed_constraint_supported = has_speed_constraint
+                && point.speed_reference == SpeedReference::GroundSpeed
+                && !missing_speed_bound;
+            speed_constraint_checked = has_speed_constraint && speed_constraint_supported;
+            speed_violation = speed_constraint_supported
+                && ((point.speed_constraint_kind == SpeedConstraintKind::Minimum
+                    && input.track.groundspeed_mmps < point.min_speed_mmps)
+                    || (point.speed_constraint_kind == SpeedConstraintKind::Maximum
+                        && input.track.groundspeed_mmps > point.max_speed_mmps)
+                    || (point.speed_constraint_kind == SpeedConstraintKind::Window
+                        && (input.track.groundspeed_mmps < point.min_speed_mmps
+                            || input.track.groundspeed_mmps > point.max_speed_mmps)));
+            if has_speed_constraint && !speed_constraint_supported {
+                degraded = true;
+                vertical_refusal = Refusal::UnsupportedConstraint;
+            }
+            if point.altitude_constraint_kind != AltitudeConstraintKind::None {
+                degraded = true;
+                vertical_refusal = Refusal::UnsupportedConstraint;
+            }
+            if speed_violation {
+                degraded = true;
+                vertical_refusal = Refusal::InfeasibleSpeedWindow;
+            }
+            break;
+        }
+        if is_last {
+            break;
+        }
+        distance_m -= leg_m;
+        origin = Place {
+            lat_deg: point.lat_e7 as f64 / 10_000_000.0,
+            lon_deg: point.lon_e7 as f64 / 10_000_000.0,
+        };
+        origin_e7 = (point.lat_e7, point.lon_e7);
+        first_leg = false;
+    }
+    HorizonPosition {
+        position,
+        geometry_refused,
+        vectors_gap,
+        speed_constraint_checked,
+        speed_violation,
+        degraded,
+        vertical_refusal,
+    }
+}
+
+fn build_horizon_output(
+    input: &TrajectoryIssueInput<'_>,
+    context: TrajectoryHorizonContext,
+    horizon_ms: i64,
+    projected: HorizonPosition,
+) -> HorizonOutput {
+    let target_time = input.track.state_ms.checked_add(horizon_ms);
+    if let (Some((lat, lon)), Some(predicted_time_ms)) = (projected.position, target_time) {
+        let mut vertical_refusal = projected.vertical_refusal;
+        let mut degraded = projected.degraded;
+        let mut altitude = if vertical_refusal == Refusal::None {
+            if input.track.altitude_ft == NO_ALTITUDE_FT
+                || input.track.vertical_rate_fpm == NO_VERTICAL_RATE_FPM
+            {
+                vertical_refusal = Refusal::NoAltitude;
+                NO_ALTITUDE_FT
+            } else {
+                let delta = (input.track.vertical_rate_fpm as i64)
+                    .checked_mul(horizon_ms)
+                    .map(|value| value / 60_000);
+                let predicted =
+                    delta.and_then(|value| (input.track.altitude_ft as i64).checked_add(value));
+                match predicted {
+                    Some(value) if value > i32::MIN as i64 && value <= i32::MAX as i64 => {
+                        value as i32
+                    }
+                    _ => {
+                        vertical_refusal = Refusal::AltitudeOverflow;
+                        NO_ALTITUDE_FT
+                    }
+                }
+            }
+        } else {
+            NO_ALTITUDE_FT
+        };
+        if vertical_refusal != Refusal::None {
+            degraded = true;
+        }
+        let mut flags = 0;
+        let clearance = input.clearance;
+        let captured = if context.clearance_evidence_valid
+            && context.clearance_supported
+            && altitude != NO_ALTITUDE_FT
+            && input.track.vertical_rate_fpm < 0
+            && clearance.min_altitude_ft != NO_ALTITUDE_FT
+            && input.track.altitude_ft >= clearance.min_altitude_ft
+            && altitude <= clearance.min_altitude_ft
+        {
+            altitude = clearance.min_altitude_ft;
+            true
+        } else if context.clearance_evidence_valid
+            && context.clearance_supported
+            && altitude != NO_ALTITUDE_FT
+            && input.track.vertical_rate_fpm > 0
+            && clearance.max_altitude_ft != NO_ALTITUDE_FT
+            && input.track.altitude_ft <= clearance.max_altitude_ft
+            && altitude >= clearance.max_altitude_ft
+        {
+            altitude = clearance.max_altitude_ft;
+            true
+        } else {
+            false
+        };
+        if captured {
+            flags |= OUTPUT_CAPTURED_ALTITUDE;
+        }
+        if projected.speed_constraint_checked && vertical_refusal != Refusal::InfeasibleSpeedWindow
+        {
+            flags |= OUTPUT_CONSTRAINT_CHECKED;
+        }
+        if input.owner.owner_state == OwnerState::Unknown || !context.owner_valid {
+            flags |= OUTPUT_OWNER_UNKNOWN;
+        }
+        if !context.clearance_evidence_valid || !context.clearance_supported {
+            flags |= OUTPUT_CLEARANCE_UNAVAILABLE;
+        }
+        if vertical_refusal == Refusal::UnsupportedConstraint {
+            flags |= OUTPUT_CONSTRAINT_UNSUPPORTED;
+        }
+        if vertical_refusal == Refusal::InfeasibleSpeedWindow {
+            flags |= OUTPUT_SPEED_CONSTRAINT_VIOLATED;
+        }
+        if projected.vectors_gap {
+            flags |= OUTPUT_VECTORS_GAP;
+        }
+        HorizonOutput {
+            horizon_ms,
+            available: if degraded {
+                Availability::Degraded
+            } else {
+                Availability::Available
+            },
+            refusal: vertical_refusal,
+            lat_e7: lat,
+            lon_e7: lon,
+            altitude_ft: altitude,
+            groundspeed_mmps: input.track.groundspeed_mmps,
+            predicted_time_ms,
+            flags,
+            reserved: [0; 2],
+        }
+    } else {
+        let refusal = if target_time.is_none() {
+            Refusal::TimeOverflow
+        } else if projected.geometry_refused {
+            Refusal::UnsupportedGeometry
+        } else {
+            Refusal::RouteHasNoEnd
+        };
+        unavailable_horizon(horizon_ms, refusal)
+    }
+}
+
+fn populate_eta(
+    input: &TrajectoryIssueInput<'_>,
+    active_index: usize,
+    start: Place,
+    speed_mps: f64,
+    output: &mut TrajectoryIssueOutput,
+) {
     if input.eta_target.present {
         if !fix_identity_ok(input.eta_target.fix) {
             output.eta = EtaOutput {
@@ -1344,7 +1403,7 @@ fn issue_trajectory_with_horizons(
                 eta_ms: 0,
                 reserved: [0; 7],
             };
-            return output;
+            return;
         }
         let mut elapsed_m = 0.0;
         let mut from = start;
@@ -1404,6 +1463,89 @@ fn issue_trajectory_with_horizons(
             reserved: [0; 7],
         };
     }
+}
+
+fn issue_trajectory_with_horizons(
+    input: &TrajectoryIssueInput<'_>,
+    horizon_offsets_ms: &[i64],
+    horizon_outputs: &mut [HorizonOutput],
+    horizons_valid: &mut bool,
+) -> TrajectoryIssueOutput {
+    if let Err(output) =
+        validate_horizon_and_work(input, horizon_offsets_ms, horizon_outputs, horizons_valid)
+    {
+        return output;
+    }
+    let route = match prepare_trajectory_route_base(input) {
+        Ok(route) => route,
+        Err(output) => return output,
+    };
+    let active_index = route.active_index;
+    let first = route.first;
+    let clearance_evidence_valid = route.clearance_evidence_valid;
+    let clearance_supported = route.clearance_supported;
+    let owner_valid = route.owner_valid;
+    let unsupported_route_constraint = match validate_route_constraints(
+        input,
+        active_index,
+        clearance_evidence_valid,
+        clearance_supported,
+    ) {
+        Ok(value) => value,
+        Err(output) => return output,
+    };
+    let speed_mps = input.track.groundspeed_mmps as f64 / 1000.0;
+    let start = Place {
+        lat_deg: input.track.lat_e7 as f64 / 10_000_000.0,
+        lon_deg: input.track.lon_e7 as f64 / 10_000_000.0,
+    };
+    let remaining_m = great_circle_m(
+        start,
+        Place {
+            lat_deg: first.lat_e7 as f64 / 10_000_000.0,
+            lon_deg: first.lon_e7 as f64 / 10_000_000.0,
+        },
+    );
+    let mut output = output_unavailable(input, Refusal::None);
+    output.examined_route_points = (input.points.len() - active_index) as u16;
+    output.over_capacity_unexamined = 0;
+    output.prior_route_points_ignored = active_index as u16;
+    output.model_flags = MODEL_CONSTANT_GROUNDSPEED
+        | MODEL_CONSTANT_VERTICAL_RATE
+        | MODEL_WIND_NOT_MODELLED
+        | MODEL_PERFORMANCE_NOT_MODELLED
+        | MODEL_FORWARD_UNCERTAINTY_NOT_MODELLED;
+    if input.owner.owner_state == OwnerState::Unknown || !owner_valid {
+        output.model_flags |= MODEL_OWNER_UNKNOWN;
+    }
+    if !clearance_evidence_valid || !clearance_supported {
+        output.model_flags |= MODEL_CLEARANCE_UNAVAILABLE;
+    }
+    if unsupported_route_constraint {
+        output.model_flags |= MODEL_ROUTE_CONSTRAINT_UNSUPPORTED;
+    }
+    if input.track.altitude_ft == NO_ALTITUDE_FT
+        || input.track.vertical_rate_fpm == NO_VERTICAL_RATE_FPM
+    {
+        output.model_flags |= MODEL_ALTITUDE_UNAVAILABLE;
+    }
+
+    let context = TrajectoryHorizonContext {
+        active_index,
+        start,
+        remaining_m,
+        speed_mps,
+        clearance_evidence_valid,
+        clearance_supported,
+        owner_valid,
+    };
+    for (horizon_ms, horizon_output) in horizon_offsets_ms.iter().zip(horizon_outputs.iter_mut()) {
+        let projected = project_horizon_position(input, context, *horizon_ms);
+        *horizon_output = build_horizon_output(input, context, *horizon_ms, projected);
+    }
+
+    *horizons_valid = true;
+    populate_eta(input, active_index, start, speed_mps, &mut output);
     output
 }
 
@@ -1626,7 +1768,44 @@ pub fn select_revision_evidence(
     cutoff_ms: i64,
     candidates: &[RevisionEvidence],
 ) -> EvidenceSelection {
-    let mut counts = EvidenceCounts {
+    let mut counts = empty_evidence_counts();
+    if candidates.len() > MAX_REVISION_EVIDENCE {
+        counts.over_capacity_unexamined = candidates.len() as u64;
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::TooManyCandidates);
+    }
+    if !flight_key_ok(key) {
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::InvalidIdentity);
+    }
+    let comparisons = candidates
+        .len()
+        .saturating_mul(candidates.len().saturating_sub(1))
+        / 2;
+    if !evidence_work_is_bounded(candidates.len(), comparisons) {
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::TooManyCandidates);
+    }
+    if !count_revision_candidate_evidence(key, cutoff_ms, candidates, &mut counts) {
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::InvalidEvidence);
+    }
+    counts.conflicts = revision_conflict_count(key, cutoff_ms, candidates);
+    if counts.conflicts > 0 {
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::SameSourceConflict);
+    }
+    let selected = select_revision_candidate(key, cutoff_ms, candidates);
+    let Some(selected) = selected else {
+        return unavailable_evidence_selection(key, counts, EvidenceRefusal::NoAvailableEvidence);
+    };
+    counts.duplicates = revision_duplicate_count(key, cutoff_ms, candidates, selected);
+    EvidenceSelection {
+        selected,
+        available: Availability::Available,
+        refusal: EvidenceRefusal::None,
+        counts,
+        reserved: [0; 6],
+    }
+}
+
+fn empty_evidence_counts() -> EvidenceCounts {
+    EvidenceCounts {
         examined: 0,
         foreign_gufi: 0,
         foreign_aircraft_address: 0,
@@ -1638,40 +1817,32 @@ pub fn select_revision_evidence(
         duplicates: 0,
         conflicts: 0,
         over_capacity_unexamined: 0,
-    };
-    let zero = RevisionEvidence {
-        key,
-        source_ms: 0,
-        available_ms: 0,
-        message_id: 0,
-        payload_sha256: [0; 32],
-        reserved: [0; 4],
-    };
-    if candidates.len() > MAX_REVISION_EVIDENCE {
-        counts.over_capacity_unexamined = candidates.len() as u64;
-        return EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::TooManyCandidates,
-            counts,
-            reserved: [0; 6],
-        };
     }
-    if !flight_key_ok(key) {
-        return EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::InvalidIdentity,
-            counts,
-            reserved: [0; 6],
-        };
+}
+
+fn unavailable_evidence_selection(
+    key: FlightKey,
+    counts: EvidenceCounts,
+    refusal: EvidenceRefusal,
+) -> EvidenceSelection {
+    EvidenceSelection {
+        selected: RevisionEvidence {
+            key,
+            source_ms: 0,
+            available_ms: 0,
+            message_id: 0,
+            payload_sha256: [0; 32],
+            reserved: [0; 4],
+        },
+        available: Availability::Unavailable,
+        refusal,
+        counts,
+        reserved: [0; 6],
     }
-    let comparisons = candidates
-        .len()
-        .saturating_mul(candidates.len().saturating_sub(1))
-        / 2;
-    let planned_work = candidates
-        .len()
+}
+
+fn evidence_work_is_bounded(candidate_count: usize, comparisons: usize) -> bool {
+    let planned_work = candidate_count
         .saturating_mul(
             4 + FLIGHT_KEY_IDENTITY_BYTE_WORK
                 + FLIGHT_CENTRE_MATCH_BYTE_WORK
@@ -1679,85 +1850,72 @@ pub fn select_revision_evidence(
         )
         .saturating_add(comparisons.saturating_mul(EVIDENCE_REVISION_BYTE_WORK))
         .saturating_add(FLIGHT_KEY_IDENTITY_BYTE_WORK);
-    if comparisons > MAX_EVIDENCE_COMPARISONS || planned_work > MAX_EVIDENCE_SCAN_WORK {
-        return EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::TooManyCandidates,
-            counts,
-            reserved: [0; 6],
-        };
-    }
-    // Validate/count the whole cutoff-eligible set before selecting anything. A malformed
-    // amendment for this flight blocks fallback to an older good route.
+    comparisons <= MAX_EVIDENCE_COMPARISONS && planned_work <= MAX_EVIDENCE_SCAN_WORK
+}
+
+fn count_revision_candidate_evidence(
+    key: FlightKey,
+    cutoff_ms: i64,
+    candidates: &[RevisionEvidence],
+    counts: &mut EvidenceCounts,
+) -> bool {
     let mut matching_invalid = false;
-    for c in candidates.iter() {
+    for candidate in candidates.iter() {
         counts.examined = counts.examined.saturating_add(1);
-        // Availability is the outer cutoff: future rows are counted without inspecting any
-        // identity or payload fields.
-        if c.available_ms > cutoff_ms {
+        if candidate.available_ms > cutoff_ms {
             counts.future_availability = counts.future_availability.saturating_add(1);
             continue;
         }
-        if c.key.gufi != key.gufi {
+        if candidate.key.gufi != key.gufi {
             counts.foreign_gufi = counts.foreign_gufi.saturating_add(1);
             continue;
         }
-        if c.key.aircraft_address != key.aircraft_address {
+        if candidate.key.aircraft_address != key.aircraft_address {
             counts.foreign_aircraft_address = counts.foreign_aircraft_address.saturating_add(1);
             continue;
         }
-        if c.key.centre != key.centre {
+        if candidate.key.centre != key.centre {
             counts.foreign_reporting_centre = counts.foreign_reporting_centre.saturating_add(1);
             continue;
         }
-        let invalid_identity = !reserved_zero(&c.reserved) || !flight_key_ok(c.key);
-        if invalid_identity {
+        if !reserved_zero(&candidate.reserved) || !flight_key_ok(candidate.key) {
             counts.invalid_identity = counts.invalid_identity.saturating_add(1);
             matching_invalid = true;
         }
-        if c.source_ms > c.available_ms {
+        if candidate.source_ms > candidate.available_ms {
             counts.invalid_time_order = counts.invalid_time_order.saturating_add(1);
             matching_invalid = true;
-        } else if c.source_ms > cutoff_ms {
+        } else if candidate.source_ms > cutoff_ms {
             counts.future_source = counts.future_source.saturating_add(1);
         }
     }
-    if matching_invalid {
-        return EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::InvalidEvidence,
-            counts,
-            reserved: [0; 6],
-        };
-    }
+    !matching_invalid
+}
 
-    // With the eligible set validated, detect all same-source conflicts before choosing a row.
-    for (i, c) in candidates.iter().enumerate() {
-        if c.available_ms <= cutoff_ms && same_flight_identity(c.key, key) {
-            for prev in candidates.iter().take(i) {
-                if prev.available_ms <= cutoff_ms
-                    && same_flight_identity(prev.key, key)
-                    && prev.source_ms == c.source_ms
-                    && (prev.key.plan_id != c.key.plan_id
-                        || prev.payload_sha256 != c.payload_sha256)
+fn revision_conflict_count(key: FlightKey, cutoff_ms: i64, candidates: &[RevisionEvidence]) -> u64 {
+    let mut conflicts = 0u64;
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.available_ms <= cutoff_ms && same_flight_identity(candidate.key, key) {
+            for previous in candidates.iter().take(index) {
+                if previous.available_ms <= cutoff_ms
+                    && same_flight_identity(previous.key, key)
+                    && previous.source_ms == candidate.source_ms
+                    && (previous.key.plan_id != candidate.key.plan_id
+                        || previous.payload_sha256 != candidate.payload_sha256)
                 {
-                    counts.conflicts = counts.conflicts.saturating_add(1);
+                    conflicts = conflicts.saturating_add(1);
                 }
             }
         }
     }
-    if counts.conflicts > 0 {
-        return EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::SameSourceConflict,
-            counts,
-            reserved: [0; 6],
-        };
-    }
+    conflicts
+}
 
+fn select_revision_candidate(
+    key: FlightKey,
+    cutoff_ms: i64,
+    candidates: &[RevisionEvidence],
+) -> Option<RevisionEvidence> {
     let mut selected: Option<RevisionEvidence> = None;
     for c in candidates.iter() {
         if c.available_ms <= cutoff_ms && same_flight_identity(c.key, key) {
@@ -1778,39 +1936,28 @@ pub fn select_revision_evidence(
             }
         }
     }
-    match selected {
-        Some(selected) => {
-            // Count duplicate rows for this exact revision/payload, retaining earliest
-            // availability then lowest message id through deterministic selection above.
-            let mut n: usize = 0;
-            for c in candidates.iter() {
-                if same_flight_identity(c.key, key)
-                    && c.source_ms == selected.source_ms
-                    && c.key.plan_id == selected.key.plan_id
-                    && c.payload_sha256 == selected.payload_sha256
-                    && c.source_ms <= c.available_ms
-                    && c.available_ms <= cutoff_ms
-                {
-                    n += 1;
-                }
-            }
-            counts.duplicates = n.saturating_sub(1) as u64;
-            EvidenceSelection {
-                selected,
-                available: Availability::Available,
-                refusal: EvidenceRefusal::None,
-                counts,
-                reserved: [0; 6],
-            }
+    selected
+}
+
+fn revision_duplicate_count(
+    key: FlightKey,
+    cutoff_ms: i64,
+    candidates: &[RevisionEvidence],
+    selected: RevisionEvidence,
+) -> u64 {
+    let mut count = 0usize;
+    for candidate in candidates.iter() {
+        if same_flight_identity(candidate.key, key)
+            && candidate.source_ms == selected.source_ms
+            && candidate.key.plan_id == selected.key.plan_id
+            && candidate.payload_sha256 == selected.payload_sha256
+            && candidate.source_ms <= candidate.available_ms
+            && candidate.available_ms <= cutoff_ms
+        {
+            count += 1;
         }
-        None => EvidenceSelection {
-            selected: zero,
-            available: Availability::Unavailable,
-            refusal: EvidenceRefusal::NoAvailableEvidence,
-            counts,
-            reserved: [0; 6],
-        },
     }
+    count.saturating_sub(1) as u64
 }
 
 const MICROFEET_PER_FOOT: i64 = 1_000_000;
@@ -1983,41 +2130,51 @@ fn unavailable_performance(key: FlightKey) -> PerformanceEnvelope {
 
 /// Opt-in, sequential reachability under bounded vertical rates and constant observed groundspeed.
 /// Each successful prefix interval is retained if a later route point is infeasible.
-pub fn issue_vertical_profile(
+fn validate_vertical_input(
     input: &TrajectoryIssueInput<'_>,
     performance: PerformanceEnvelope,
-) -> VerticalProfileOutput {
+) -> Result<ClearanceAssumption, VerticalProfileOutput> {
     let assumption = clearance_assumption(input);
     if performance.available_ms > input.cutoff_ms || performance.source_ms > input.cutoff_ms {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             unavailable_performance(input.key),
             assumption,
             Refusal::PerformanceUnavailableAtCutoff,
-        );
+        ));
     }
     if input.points.len() > MAX_ROUTE_POINTS {
-        return vertical_output(input, performance, assumption, Refusal::RouteTooLong);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::RouteTooLong,
+        ));
     }
     let work = input.points.len().saturating_mul(12).saturating_add(512);
     if work > MAX_VERTICAL_WORK {
-        return vertical_output(input, performance, assumption, Refusal::VerticalWorkLimit);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::VerticalWorkLimit,
+        ));
     }
     if performance.key != input.key {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             assumption,
             Refusal::PerformanceIdentityMismatch,
-        );
+        ));
     }
     if performance.source == PerformanceSource::Unavailable || performance.max_age_ms < 0 {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             assumption,
             Refusal::PerformanceUnavailable,
-        );
+        ));
     }
     if performance.message_id == 0
         || performance.max_climb_fpm > MAX_PROFILE_RATE_FPM
@@ -2025,58 +2182,89 @@ pub fn issue_vertical_profile(
         || performance.max_groundspeed_mmps > MAX_PROFILE_GROUNDSPEED_MMPS
         || performance.status == PerformanceStatus::Contradictory
     {
-        return vertical_output(input, performance, assumption, Refusal::InvalidPerformance);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::InvalidPerformance,
+        ));
     }
     if !reserved_zero(&performance.reserved)
         || performance.reserved_key_align != [0; 4]
         || performance.reserved_speed_cap != 0
     {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             assumption,
             Refusal::InvalidReservedFields,
-        );
+        ));
     }
     if performance.source_ms > performance.available_ms {
-        return vertical_output(input, performance, assumption, Refusal::InvalidPerformance);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::InvalidPerformance,
+        ));
     }
     let age = match input.cutoff_ms.checked_sub(performance.source_ms) {
         Some(value) => value,
-        None => return vertical_output(input, performance, assumption, Refusal::TimeOverflow),
+        None => {
+            return Err(vertical_output(
+                input,
+                performance,
+                assumption,
+                Refusal::TimeOverflow,
+            ))
+        }
     };
     if age > performance.max_age_ms {
-        return vertical_output(input, performance, assumption, Refusal::PerformanceStale);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::PerformanceStale,
+        ));
     }
+    validate_vertical_clearance(input, performance, assumption)?;
+    Ok(assumption)
+}
+
+fn validate_vertical_clearance(
+    input: &TrajectoryIssueInput<'_>,
+    performance: PerformanceEnvelope,
+    assumption: ClearanceAssumption,
+) -> Result<(), VerticalProfileOutput> {
     let clearance = input.clearance;
     let clearance_absent = assumption == ClearanceAssumption::Absent;
     if clearance.form == ClearanceForm::Absent && !clearance_absent {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             ClearanceAssumption::Unavailable,
             Refusal::ClearanceUnavailableAtCutoff,
-        );
+        ));
     }
     if clearance.form != ClearanceForm::Absent {
         if clearance.source_ms > clearance.available_ms
             || clearance.available_ms > input.cutoff_ms
             || clearance.message_id == 0
         {
-            return vertical_output(
+            return Err(vertical_output(
                 input,
                 performance,
                 ClearanceAssumption::Unavailable,
                 Refusal::ClearanceUnavailableAtCutoff,
-            );
+            ));
         }
         if !reserved_zero(&clearance.reserved) {
-            return vertical_output(
+            return Err(vertical_output(
                 input,
                 performance,
                 assumption,
                 Refusal::InvalidReservedFields,
-            );
+            ));
         }
         match clearance.form {
             ClearanceForm::Exact => {
@@ -2084,12 +2272,12 @@ pub fn issue_vertical_profile(
                     || clearance.min_altitude_ft != clearance.max_altitude_ft
                     || clearance.altitude_at_fix_ft != NO_ALTITUDE_FT
                 {
-                    return vertical_output(
+                    return Err(vertical_output(
                         input,
                         performance,
                         assumption,
                         Refusal::InfeasibleAltitudeWindow,
-                    );
+                    ));
                 }
             }
             ClearanceForm::Window => {
@@ -2100,33 +2288,56 @@ pub fn issue_vertical_profile(
                         && clearance.max_altitude_ft != NO_ALTITUDE_FT
                         && clearance.min_altitude_ft > clearance.max_altitude_ft)
                 {
-                    return vertical_output(
+                    return Err(vertical_output(
                         input,
                         performance,
                         assumption,
                         Refusal::InfeasibleAltitudeWindow,
-                    );
+                    ));
                 }
             }
             _ => {
-                return vertical_output(
+                return Err(vertical_output(
                     input,
                     performance,
                     ClearanceAssumption::Unsupported,
                     Refusal::UnsupportedClearanceForm,
-                );
+                ));
             }
         }
     }
 
+    Ok(())
+}
+
+fn prepare_vertical_route(
+    input: &TrajectoryIssueInput<'_>,
+    performance: PerformanceEnvelope,
+    assumption: ClearanceAssumption,
+) -> Result<
+    (
+        usize,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        VerticalProfileOutput,
+        Place,
+    ),
+    VerticalProfileOutput,
+> {
     // Reuse the frozen horizontal mode for route/cursor/track admission without admitting an
     // unsupported present clearance. Canonical absence is an explicit profile assumption.
     let baseline = issue_trajectory(input);
     let Some(first_horizon) = baseline.horizons.first() else {
-        return vertical_output(input, performance, assumption, Refusal::InvalidTrack);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::InvalidTrack,
+        ));
     };
     if baseline.examined_route_points == 0 {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             assumption,
@@ -2135,7 +2346,7 @@ pub fn issue_vertical_profile(
             } else {
                 first_horizon.refusal
             },
-        );
+        ));
     }
     let baseline_degradation = matches!(
         first_horizon.refusal,
@@ -2148,10 +2359,20 @@ pub fn issue_vertical_profile(
             | Refusal::InfeasibleAltitudeWindow
     );
     if !baseline_degradation {
-        return vertical_output(input, performance, assumption, first_horizon.refusal);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            first_horizon.refusal,
+        ));
     }
     let Some(cursor) = input.route_cursor else {
-        return vertical_output(input, performance, assumption, Refusal::ActiveLegUnknown);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::ActiveLegUnknown,
+        ));
     };
     let mut start_index = None;
     let mut match_count = 0usize;
@@ -2162,7 +2383,7 @@ pub fn issue_vertical_profile(
         }
     }
     if match_count != 1 {
-        return vertical_output(
+        return Err(vertical_output(
             input,
             performance,
             assumption,
@@ -2171,332 +2392,371 @@ pub fn issue_vertical_profile(
             } else {
                 Refusal::AmbiguousActiveLeg
             },
-        );
+        ));
     }
     let Some(first) = start_index else {
-        return vertical_output(input, performance, assumption, Refusal::ActiveLegUnknown);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::ActiveLegUnknown,
+        ));
     };
     if input.track.altitude_ft == NO_ALTITUDE_FT
         || input.track.groundspeed_mmps == 0
         || input.track.groundspeed_mmps == NO_SPEED_MMPS
     {
-        return vertical_output(input, performance, assumption, Refusal::NoAltitude);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::NoAltitude,
+        ));
     }
     if performance.max_groundspeed_mmps < input.track.groundspeed_mmps {
-        return vertical_output(input, performance, assumption, Refusal::InvalidPerformance);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::InvalidPerformance,
+        ));
     }
     let Some(initial_altitude) = foot_to_microfeet(input.track.altitude_ft) else {
-        return vertical_output(input, performance, assumption, Refusal::AltitudeOverflow);
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::AltitudeOverflow,
+        ));
     };
 
-    let Some((clearance_low, clearance_high)) = altitude_band(clearance) else {
-        return vertical_output(input, performance, assumption, Refusal::AltitudeOverflow);
+    let Some((clearance_low, clearance_high)) = altitude_band(input.clearance) else {
+        return Err(vertical_output(
+            input,
+            performance,
+            assumption,
+            Refusal::AltitudeOverflow,
+        ));
     };
-    let mut output = vertical_output(input, performance, assumption, Refusal::None);
-    let mut origin = Place {
+    let output = vertical_output(input, performance, assumption, Refusal::None);
+    let start = Place {
         lat_deg: input.track.lat_e7 as f64 / 10_000_000.0,
         lon_deg: input.track.lon_e7 as f64 / 10_000_000.0,
     };
-    let speed_mps = f64::from(input.track.groundspeed_mmps) / 1000.0;
-    let mut elapsed_ms = 0.0f64;
-    let mut low = initial_altitude;
-    let mut high = initial_altitude;
-    for (offset, point) in input.points.iter().skip(first).enumerate() {
-        let Some(route_index) = first.checked_add(offset) else {
-            output.refusal = Refusal::VerticalWorkLimit;
-            return output;
-        };
-        let route_ix = match u16::try_from(route_index) {
-            Ok(value) => value,
-            Err(_) => {
-                output.refusal = Refusal::VerticalWorkLimit;
-                return output;
-            }
-        };
-        output.examined_points = match output.examined_points.checked_add(1) {
-            Some(value) => value,
-            None => {
-                output.refusal = Refusal::VerticalWorkLimit;
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-        };
-        if point.geometry == PathGeometry::Unsupported || point.geometry == PathGeometry::VectorsGap
-        {
-            output.refusal = Refusal::UnsupportedGeometry;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        let point_place = Place {
-            lat_deg: point.lat_e7 as f64 / 10_000_000.0,
-            lon_deg: point.lon_e7 as f64 / 10_000_000.0,
-        };
-        let leg_m = great_circle_m(origin, point_place);
-        if !leg_m.is_finite() || leg_m < 0.0 {
-            output.refusal = Refusal::InvalidCoordinate;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        let leg_duration_ms = leg_m / speed_mps * 1000.0;
-        if !leg_duration_ms.is_finite() || leg_duration_ms < 0.0 {
-            output.refusal = Refusal::TimeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        elapsed_ms += leg_duration_ms;
-        let Some(crossing_offset_ms) = cumulative_crossing_ms(elapsed_ms) else {
-            output.refusal = Refusal::TimeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        let Some(crossing_ms) = input.track.state_ms.checked_add(crossing_offset_ms) else {
-            output.refusal = Refusal::TimeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        let Some(climb_delta) =
-            altitude_allowance_microfeet(leg_duration_ms, performance.max_climb_fpm)
-        else {
-            output.refusal = Refusal::AltitudeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        let Some(descent_delta) =
-            altitude_allowance_microfeet(leg_duration_ms, performance.max_descent_fpm)
-        else {
-            output.refusal = Refusal::AltitudeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        let next_low = match low.checked_sub(descent_delta) {
-            Some(value) => value,
-            None => {
-                output.refusal = Refusal::AltitudeOverflow;
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-        };
-        let next_high = match high.checked_add(climb_delta) {
-            Some(value) => value,
-            None => {
-                output.refusal = Refusal::AltitudeOverflow;
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-        };
-        low = if let Some(bound) = clearance_low {
-            if low < bound {
-                low
-            } else {
-                next_low.max(bound)
-            }
-        } else {
-            next_low
-        };
-        high = if let Some(bound) = clearance_high {
-            if high > bound {
-                high
-            } else {
-                next_high.min(bound)
-            }
-        } else {
-            next_high
-        };
+    Ok((
+        first,
+        initial_altitude,
+        clearance_low,
+        clearance_high,
+        output,
+        start,
+    ))
+}
 
-        let mut route_low = None;
-        let mut route_high = None;
-        match point.altitude_constraint_kind {
-            AltitudeConstraintKind::None => {
-                if point.min_altitude_ft != NO_ALTITUDE_FT
-                    || point.max_altitude_ft != NO_ALTITUDE_FT
-                {
-                    output.refusal = Refusal::InfeasibleAltitudeWindow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                }
-            }
-            AltitudeConstraintKind::Minimum => {
-                if point.min_altitude_ft == NO_ALTITUDE_FT
-                    || point.max_altitude_ft != NO_ALTITUDE_FT
-                {
-                    output.refusal = Refusal::InfeasibleAltitudeWindow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                }
-                let Some(bound) = foot_to_microfeet(point.min_altitude_ft) else {
-                    output.refusal = Refusal::AltitudeOverflow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                };
-                route_low = Some(bound);
-            }
-            AltitudeConstraintKind::Maximum => {
-                if point.max_altitude_ft == NO_ALTITUDE_FT
-                    || point.min_altitude_ft != NO_ALTITUDE_FT
-                {
-                    output.refusal = Refusal::InfeasibleAltitudeWindow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                }
-                let Some(bound) = foot_to_microfeet(point.max_altitude_ft) else {
-                    output.refusal = Refusal::AltitudeOverflow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                };
-                route_high = Some(bound);
-            }
-            AltitudeConstraintKind::Window => {
-                if point.min_altitude_ft == NO_ALTITUDE_FT
-                    || point.max_altitude_ft == NO_ALTITUDE_FT
-                    || point.min_altitude_ft > point.max_altitude_ft
-                {
-                    output.refusal = Refusal::InfeasibleAltitudeWindow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                }
-                let (Some(minimum), Some(maximum)) = (
-                    foot_to_microfeet(point.min_altitude_ft),
-                    foot_to_microfeet(point.max_altitude_ft),
-                ) else {
-                    output.refusal = Refusal::AltitudeOverflow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                };
-                route_low = Some(minimum);
-                route_high = Some(maximum);
-            }
-            AltitudeConstraintKind::AtAltitude
-                if point.min_altitude_ft != NO_ALTITUDE_FT
-                    && point.max_altitude_ft == NO_ALTITUDE_FT =>
-            {
-                let Some(target) = foot_to_microfeet(point.min_altitude_ft) else {
-                    output.refusal = Refusal::AltitudeOverflow;
-                    output.first_infeasible_route_index = route_ix;
-                    return output;
-                };
-                route_low = Some(target);
-                route_high = route_low;
-            }
-            AltitudeConstraintKind::AtAltitude => {
-                output.refusal = Refusal::InfeasibleAltitudeWindow;
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-            _ => {
-                output.refusal = Refusal::UnsupportedConstraint;
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-        }
-        if point.speed_constraint_kind == SpeedConstraintKind::Window
-            && point.min_speed_mmps != NO_SPEED_MMPS
-            && point.max_speed_mmps != NO_SPEED_MMPS
-            && point.min_speed_mmps > point.max_speed_mmps
-        {
-            output.refusal = Refusal::InfeasibleSpeedWindow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        let speed_bounds_well_formed = match point.speed_constraint_kind {
-            SpeedConstraintKind::None => {
-                point.min_speed_mmps == NO_SPEED_MMPS && point.max_speed_mmps == NO_SPEED_MMPS
-            }
-            SpeedConstraintKind::Minimum => {
-                point.min_speed_mmps != NO_SPEED_MMPS && point.max_speed_mmps == NO_SPEED_MMPS
-            }
-            SpeedConstraintKind::Maximum => {
-                point.max_speed_mmps != NO_SPEED_MMPS && point.min_speed_mmps == NO_SPEED_MMPS
-            }
-            SpeedConstraintKind::Window => {
-                point.min_speed_mmps != NO_SPEED_MMPS && point.max_speed_mmps != NO_SPEED_MMPS
-            }
-            SpeedConstraintKind::Unsupported => false,
-        };
-        if !speed_bounds_well_formed {
-            output.refusal = Refusal::UnsupportedConstraint;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        if point.speed_constraint_kind != SpeedConstraintKind::None {
-            let speed_ok = point.speed_reference == SpeedReference::GroundSpeed
-                && match point.speed_constraint_kind {
-                    SpeedConstraintKind::Minimum => {
-                        point.min_speed_mmps != NO_SPEED_MMPS
-                            && input.track.groundspeed_mmps >= point.min_speed_mmps
-                    }
-                    SpeedConstraintKind::Maximum => {
-                        point.max_speed_mmps != NO_SPEED_MMPS
-                            && input.track.groundspeed_mmps <= point.max_speed_mmps
-                    }
-                    SpeedConstraintKind::Window => {
-                        point.min_speed_mmps != NO_SPEED_MMPS
-                            && point.max_speed_mmps != NO_SPEED_MMPS
-                            && input.track.groundspeed_mmps >= point.min_speed_mmps
-                            && input.track.groundspeed_mmps <= point.max_speed_mmps
-                    }
-                    _ => false,
-                };
-            if !speed_ok {
-                let minimum_exceeds_cap = point.speed_reference == SpeedReference::GroundSpeed
-                    && point.min_speed_mmps != NO_SPEED_MMPS
-                    && point.min_speed_mmps > performance.max_groundspeed_mmps;
-                output.refusal = if minimum_exceeds_cap {
-                    Refusal::InfeasibleSpeedWindow
-                } else {
-                    Refusal::UnsupportedConstraint
-                };
-                output.first_infeasible_route_index = route_ix;
-                return output;
-            }
-        }
-        if let Some(bound) = route_low {
-            low = low.max(bound);
-        }
-        if let Some(bound) = route_high {
-            high = high.min(bound);
-        }
-        if low > high {
-            output.refusal = Refusal::InfeasibleVerticalProfile;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        if low <= i64::from(i32::MIN) * MICROFEET_PER_FOOT
-            || high > i64::from(i32::MAX) * MICROFEET_PER_FOOT
-        {
-            output.refusal = Refusal::AltitudeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        let (Some(reachable_min_ft), Some(reachable_max_ft)) =
-            (lower_microfeet_to_feet(low), upper_microfeet_to_feet(high))
-        else {
-            output.refusal = Refusal::AltitudeOverflow;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        if reachable_min_ft > reachable_max_ft {
-            output.refusal = Refusal::InfeasibleVerticalProfile;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        }
-        let Some(slot) = output.points.get_mut(offset) else {
-            output.refusal = Refusal::VerticalWorkLimit;
-            output.first_infeasible_route_index = route_ix;
-            return output;
-        };
-        *slot = VerticalPointOutput {
-            route_index: route_ix,
-            availability: Availability::Available,
-            refusal: Refusal::None,
-            reserved_align: [0; 4],
-            crossing_ms,
-            reachable_min_ft,
-            reachable_max_ft,
-            speed_mmps: input.track.groundspeed_mmps,
-            reserved: [0; 4],
-        };
-        origin = point_place;
+struct VerticalWalk {
+    output: VerticalProfileOutput,
+    first: usize,
+    origin: Place,
+    speed_mps: f64,
+    elapsed_ms: f64,
+    low: i64,
+    high: i64,
+    clearance_low: Option<i64>,
+    clearance_high: Option<i64>,
+}
+
+struct VerticalPointTiming {
+    point_place: Place,
+    crossing_ms: i64,
+    climb_delta: i64,
+    descent_delta: i64,
+}
+
+fn vertical_point_timing(
+    input: &TrajectoryIssueInput<'_>,
+    performance: PerformanceEnvelope,
+    walk: &mut VerticalWalk,
+    point: &RoutePoint,
+) -> Result<VerticalPointTiming, Refusal> {
+    let point_place = Place {
+        lat_deg: point.lat_e7 as f64 / 10_000_000.0,
+        lon_deg: point.lon_e7 as f64 / 10_000_000.0,
+    };
+    let leg_m = great_circle_m(walk.origin, point_place);
+    if !leg_m.is_finite() || leg_m < 0.0 {
+        return Err(Refusal::InvalidCoordinate);
     }
-    output.availability = Availability::Available;
-    output
+    let leg_duration_ms = leg_m / walk.speed_mps * 1000.0;
+    if !leg_duration_ms.is_finite() || leg_duration_ms < 0.0 {
+        return Err(Refusal::TimeOverflow);
+    }
+    walk.elapsed_ms += leg_duration_ms;
+    let crossing_offset_ms =
+        cumulative_crossing_ms(walk.elapsed_ms).ok_or(Refusal::TimeOverflow)?;
+    let crossing_ms = input
+        .track
+        .state_ms
+        .checked_add(crossing_offset_ms)
+        .ok_or(Refusal::TimeOverflow)?;
+    let climb_delta = altitude_allowance_microfeet(leg_duration_ms, performance.max_climb_fpm)
+        .ok_or(Refusal::AltitudeOverflow)?;
+    let descent_delta = altitude_allowance_microfeet(leg_duration_ms, performance.max_descent_fpm)
+        .ok_or(Refusal::AltitudeOverflow)?;
+    Ok(VerticalPointTiming {
+        point_place,
+        crossing_ms,
+        climb_delta,
+        descent_delta,
+    })
+}
+
+fn route_altitude_bounds(point: &RoutePoint) -> Result<(Option<i64>, Option<i64>), Refusal> {
+    let mut low = None;
+    let mut high = None;
+    match point.altitude_constraint_kind {
+        AltitudeConstraintKind::None => {
+            if point.min_altitude_ft != NO_ALTITUDE_FT || point.max_altitude_ft != NO_ALTITUDE_FT {
+                return Err(Refusal::InfeasibleAltitudeWindow);
+            }
+        }
+        AltitudeConstraintKind::Minimum => {
+            if point.min_altitude_ft == NO_ALTITUDE_FT || point.max_altitude_ft != NO_ALTITUDE_FT {
+                return Err(Refusal::InfeasibleAltitudeWindow);
+            }
+            low = Some(foot_to_microfeet(point.min_altitude_ft).ok_or(Refusal::AltitudeOverflow)?);
+        }
+        AltitudeConstraintKind::Maximum => {
+            if point.max_altitude_ft == NO_ALTITUDE_FT || point.min_altitude_ft != NO_ALTITUDE_FT {
+                return Err(Refusal::InfeasibleAltitudeWindow);
+            }
+            high = Some(foot_to_microfeet(point.max_altitude_ft).ok_or(Refusal::AltitudeOverflow)?);
+        }
+        AltitudeConstraintKind::Window => {
+            if point.min_altitude_ft == NO_ALTITUDE_FT
+                || point.max_altitude_ft == NO_ALTITUDE_FT
+                || point.min_altitude_ft > point.max_altitude_ft
+            {
+                return Err(Refusal::InfeasibleAltitudeWindow);
+            }
+            low = Some(foot_to_microfeet(point.min_altitude_ft).ok_or(Refusal::AltitudeOverflow)?);
+            high = Some(foot_to_microfeet(point.max_altitude_ft).ok_or(Refusal::AltitudeOverflow)?);
+        }
+        AltitudeConstraintKind::AtAltitude
+            if point.min_altitude_ft != NO_ALTITUDE_FT
+                && point.max_altitude_ft == NO_ALTITUDE_FT =>
+        {
+            let target =
+                foot_to_microfeet(point.min_altitude_ft).ok_or(Refusal::AltitudeOverflow)?;
+            low = Some(target);
+            high = low;
+        }
+        AltitudeConstraintKind::AtAltitude => {
+            return Err(Refusal::InfeasibleAltitudeWindow);
+        }
+        _ => return Err(Refusal::UnsupportedConstraint),
+    }
+    Ok((low, high))
+}
+
+fn validate_route_speed(
+    point: &RoutePoint,
+    groundspeed_mmps: u32,
+    performance_cap_mmps: u32,
+) -> Result<(), Refusal> {
+    if point.speed_constraint_kind == SpeedConstraintKind::Window
+        && point.min_speed_mmps != NO_SPEED_MMPS
+        && point.max_speed_mmps != NO_SPEED_MMPS
+        && point.min_speed_mmps > point.max_speed_mmps
+    {
+        return Err(Refusal::InfeasibleSpeedWindow);
+    }
+    let speed_bounds_well_formed = match point.speed_constraint_kind {
+        SpeedConstraintKind::None => {
+            point.min_speed_mmps == NO_SPEED_MMPS && point.max_speed_mmps == NO_SPEED_MMPS
+        }
+        SpeedConstraintKind::Minimum => {
+            point.min_speed_mmps != NO_SPEED_MMPS && point.max_speed_mmps == NO_SPEED_MMPS
+        }
+        SpeedConstraintKind::Maximum => {
+            point.max_speed_mmps != NO_SPEED_MMPS && point.min_speed_mmps == NO_SPEED_MMPS
+        }
+        SpeedConstraintKind::Window => {
+            point.min_speed_mmps != NO_SPEED_MMPS && point.max_speed_mmps != NO_SPEED_MMPS
+        }
+        SpeedConstraintKind::Unsupported => false,
+    };
+    if !speed_bounds_well_formed {
+        return Err(Refusal::UnsupportedConstraint);
+    }
+    if point.speed_constraint_kind != SpeedConstraintKind::None {
+        let speed_ok = point.speed_reference == SpeedReference::GroundSpeed
+            && match point.speed_constraint_kind {
+                SpeedConstraintKind::Minimum => {
+                    point.min_speed_mmps != NO_SPEED_MMPS
+                        && groundspeed_mmps >= point.min_speed_mmps
+                }
+                SpeedConstraintKind::Maximum => {
+                    point.max_speed_mmps != NO_SPEED_MMPS
+                        && groundspeed_mmps <= point.max_speed_mmps
+                }
+                SpeedConstraintKind::Window => {
+                    point.min_speed_mmps != NO_SPEED_MMPS
+                        && point.max_speed_mmps != NO_SPEED_MMPS
+                        && groundspeed_mmps >= point.min_speed_mmps
+                        && groundspeed_mmps <= point.max_speed_mmps
+                }
+                _ => false,
+            };
+        if !speed_ok {
+            let minimum_exceeds_cap = point.speed_reference == SpeedReference::GroundSpeed
+                && point.min_speed_mmps != NO_SPEED_MMPS
+                && point.min_speed_mmps > performance_cap_mmps;
+            return Err(if minimum_exceeds_cap {
+                Refusal::InfeasibleSpeedWindow
+            } else {
+                Refusal::UnsupportedConstraint
+            });
+        }
+    }
+    Ok(())
+}
+
+fn set_vertical_failure(walk: &mut VerticalWalk, route_index: Option<u16>, refusal: Refusal) {
+    walk.output.refusal = refusal;
+    if let Some(index) = route_index {
+        walk.output.first_infeasible_route_index = index;
+    }
+}
+
+fn advance_vertical_point(
+    input: &TrajectoryIssueInput<'_>,
+    performance: PerformanceEnvelope,
+    walk: &mut VerticalWalk,
+    offset: usize,
+    point: &RoutePoint,
+) -> Result<(), (Option<u16>, Refusal)> {
+    let route_index = walk
+        .first
+        .checked_add(offset)
+        .ok_or((None, Refusal::VerticalWorkLimit))?;
+    let route_ix = u16::try_from(route_index).map_err(|_| (None, Refusal::VerticalWorkLimit))?;
+    walk.output.examined_points = walk
+        .output
+        .examined_points
+        .checked_add(1)
+        .ok_or((Some(route_ix), Refusal::VerticalWorkLimit))?;
+    if point.geometry == PathGeometry::Unsupported || point.geometry == PathGeometry::VectorsGap {
+        return Err((Some(route_ix), Refusal::UnsupportedGeometry));
+    }
+    let timing = vertical_point_timing(input, performance, walk, point)
+        .map_err(|refusal| (Some(route_ix), refusal))?;
+    let next_low = walk
+        .low
+        .checked_sub(timing.descent_delta)
+        .ok_or((Some(route_ix), Refusal::AltitudeOverflow))?;
+    let next_high = walk
+        .high
+        .checked_add(timing.climb_delta)
+        .ok_or((Some(route_ix), Refusal::AltitudeOverflow))?;
+    walk.low = if let Some(bound) = walk.clearance_low {
+        if walk.low < bound {
+            walk.low
+        } else {
+            next_low.max(bound)
+        }
+    } else {
+        next_low
+    };
+    walk.high = if let Some(bound) = walk.clearance_high {
+        if walk.high > bound {
+            walk.high
+        } else {
+            next_high.min(bound)
+        }
+    } else {
+        next_high
+    };
+    let (route_low, route_high) =
+        route_altitude_bounds(point).map_err(|refusal| (Some(route_ix), refusal))?;
+    validate_route_speed(
+        point,
+        input.track.groundspeed_mmps,
+        performance.max_groundspeed_mmps,
+    )
+    .map_err(|refusal| (Some(route_ix), refusal))?;
+    if let Some(bound) = route_low {
+        walk.low = walk.low.max(bound);
+    }
+    if let Some(bound) = route_high {
+        walk.high = walk.high.min(bound);
+    }
+    if walk.low > walk.high {
+        return Err((Some(route_ix), Refusal::InfeasibleVerticalProfile));
+    }
+    if walk.low <= i64::from(i32::MIN) * MICROFEET_PER_FOOT
+        || walk.high > i64::from(i32::MAX) * MICROFEET_PER_FOOT
+    {
+        return Err((Some(route_ix), Refusal::AltitudeOverflow));
+    }
+    let (reachable_min_ft, reachable_max_ft) = (
+        lower_microfeet_to_feet(walk.low).ok_or((Some(route_ix), Refusal::AltitudeOverflow))?,
+        upper_microfeet_to_feet(walk.high).ok_or((Some(route_ix), Refusal::AltitudeOverflow))?,
+    );
+    if reachable_min_ft > reachable_max_ft {
+        return Err((Some(route_ix), Refusal::InfeasibleVerticalProfile));
+    }
+    let slot = walk
+        .output
+        .points
+        .get_mut(offset)
+        .ok_or((Some(route_ix), Refusal::VerticalWorkLimit))?;
+    *slot = VerticalPointOutput {
+        route_index: route_ix,
+        availability: Availability::Available,
+        refusal: Refusal::None,
+        reserved_align: [0; 4],
+        crossing_ms: timing.crossing_ms,
+        reachable_min_ft,
+        reachable_max_ft,
+        speed_mmps: input.track.groundspeed_mmps,
+        reserved: [0; 4],
+    };
+    walk.origin = timing.point_place;
+    Ok(())
+}
+
+pub fn issue_vertical_profile(
+    input: &TrajectoryIssueInput<'_>,
+    performance: PerformanceEnvelope,
+) -> VerticalProfileOutput {
+    let assumption = match validate_vertical_input(input, performance) {
+        Ok(value) => value,
+        Err(output) => return output,
+    };
+    let (first, initial_altitude, clearance_low, clearance_high, output, start) =
+        match prepare_vertical_route(input, performance, assumption) {
+            Ok(plan) => plan,
+            Err(output) => return output,
+        };
+    let mut walk = VerticalWalk {
+        output,
+        first,
+        origin: start,
+        speed_mps: f64::from(input.track.groundspeed_mmps) / 1000.0,
+        elapsed_ms: 0.0,
+        low: initial_altitude,
+        high: initial_altitude,
+        clearance_low,
+        clearance_high,
+    };
+    for (offset, point) in input.points.iter().skip(first).enumerate() {
+        if let Err((index, refusal)) =
+            advance_vertical_point(input, performance, &mut walk, offset, point)
+        {
+            set_vertical_failure(&mut walk, index, refusal);
+            return walk.output;
+        }
+    }
+    walk.output.availability = Availability::Available;
+    walk.output
 }
