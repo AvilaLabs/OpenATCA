@@ -301,6 +301,10 @@ dependencies = [
 [[package]]
 name = "oa-flight"
 version = "0.0.1"
+dependencies = [
+ "oa-ieee",
+ "oa-math",
+]
 
 [[package]]
 name = "oa-flight-sfdps"
@@ -357,6 +361,7 @@ version = "0.0.1"
 dependencies = [
  "oa-adsb",
  "oa-bench",
+ "oa-flight",
  "oa-ieee",
  "oa-math",
  "oa-nasr",
@@ -408,7 +413,6 @@ version = "0.0.1"
 dependencies = [
  "oa-adsb",
  "oa-arinc424",
- "oa-awc",
  "oa-bench",
  "oa-dof",
  "oa-encounter",
@@ -419,6 +423,7 @@ dependencies = [
  "oa-math",
  "oa-msaw",
  "oa-mva",
+ "oa-regional-session",
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
@@ -493,19 +498,21 @@ dependencies = [
  "oa-airspace",
  "oa-audit-core",
  "oa-audit-log",
+ "oa-awc",
  "oa-ca",
  "oa-display",
  "oa-display-present",
+ "oa-dof",
  "oa-feed",
  "oa-fixm",
  "oa-flight",
  "oa-flight-sfdps",
  "oa-geo",
  "oa-ieee",
- "oa-legacy-traj",
+ "oa-math",
  "oa-migration-shadow",
  "oa-msaw",
- "oa-msaw-run",
+ "oa-mva",
  "oa-nam",
  "oa-quarantine",
  "oa-runway",
@@ -576,7 +583,6 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-track",
- "oa-track-tools",
  "oa-truth",
 ]
 
