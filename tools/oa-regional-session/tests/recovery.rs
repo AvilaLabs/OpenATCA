@@ -306,7 +306,7 @@ fn replay(
     count: usize,
     identity: &(String, String),
     batches: &[oa_regional_session::ReceiptBatch],
-    expected: &[Output],
+    expected: &[Option<Output>],
 ) {
     let prefix_hash = admitted_prefix_hash(count, batches);
     worker.send(&format!(
@@ -322,6 +322,11 @@ fn replay(
     }
     for (index, known) in expected.iter().take(count).enumerate() {
         let line = worker.receive();
+        if known.is_none() {
+            assert_eq!(line, format!("SKIPPED\t{generation}\t{}", index + 1));
+            continue;
+        }
+        let known = known.as_ref().expect("frame output exists for this input");
         let fields: Vec<_> = line.split('\t').collect();
         assert_eq!(fields.len(), 7, "bad replay response: {line}");
         assert_eq!(fields[0], "REPLAYED");
@@ -364,9 +369,14 @@ fn parse_source_lag(field: &str) -> Option<i64> {
     }
 }
 
-fn next_output(worker: &mut Worker, generation: u64, index: usize) -> Output {
+fn next_output(worker: &mut Worker, generation: u64, index: usize) -> Option<Output> {
     worker.send(&format!("STEP\t{generation}\t{index}"));
-    parse_output(&worker.receive())
+    let line = worker.receive();
+    if line == format!("SKIPPED\t{generation}\t{}", index + 1) {
+        None
+    } else {
+        Some(parse_output(&line))
+    }
 }
 
 fn acknowledge(worker: &mut Worker, generation: u64, sequence: u64) {
@@ -374,8 +384,9 @@ fn acknowledge(worker: &mut Worker, generation: u64, sequence: u64) {
     assert_eq!(worker.receive(), format!("ACKED\t{generation}\t{sequence}"));
 }
 
-// Mutation killed: removing co-timed source identity/callsign evidence leaves no trajectory rows
-// in recovered replay frames, while the retained-prefix hash and process-death comparisons remain.
+// Mutation killed: routing a source-only phase cutoff through the frame API aborts replay and
+// prevents later input from continuing after SKIPPED; co-timed source identity/callsign evidence
+// also remains part of the recovered replay frame oracle.
 // REQ: OA-REG-010
 #[test]
 fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
@@ -391,63 +402,80 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
     let mut reference = Worker::start(1);
     replay(&mut reference, 1, 0, &identity, &batches, &[]);
     let mut expected = Vec::with_capacity(batches.len());
+    let mut expected_frame_sequence = 0u64;
     for index in 0..batches.len() {
         let out = next_output(&mut reference, 1, index);
-        assert_eq!(out.sequence as usize, index + 1);
-        assert_eq!(
-            out.receipt_ns,
-            batches.get(index).expect("reference batch").receipt_ns
-        );
-        acknowledge(&mut reference, 1, out.sequence);
-        expected.push(out);
+        if let Some(out) = out {
+            expected_frame_sequence += 1;
+            assert_eq!(out.sequence, expected_frame_sequence);
+            assert_eq!(
+                out.receipt_ns,
+                batches.get(index).expect("reference batch").receipt_ns
+            );
+            expected.push(Some(out));
+        } else {
+            expected.push(None);
+        }
+        acknowledge(&mut reference, 1, u64::try_from(index + 1).unwrap());
     }
     reference.exit();
+    let expected_frames: Vec<_> = expected.iter().flatten().collect();
     assert_eq!(
-        expected[0].tracks, 0,
+        expected_frames[0].tracks, 0,
         "first surveillance reports cannot confirm targets"
     );
     assert_eq!(
-        expected[1].tracks, 2,
+        expected_frames[1].tracks, 2,
         "two synthetic targets confirm after repeat reports"
     );
     assert!(
-        expected.iter().any(|out| out.flights == 2),
+        expected_frames.iter().any(|out| out.flights == 2),
         "flight table state appears in composed frames"
     );
     assert!(
-        expected.iter().any(|out| out.trajectory_rows > 0),
+        expected_frames.iter().any(|out| out.trajectory_rows > 0),
         "route conversion contributes trajectory rows"
     );
     assert!(
-        expected.iter().any(|out| out.open_alerts > 0),
+        expected_frames.iter().any(|out| out.open_alerts > 0),
         "observed traffic produces a CA alert in the fixture"
     );
     assert!(
         expected
             .iter()
+            .flatten()
             .filter_map(|out| out.source_lag_ns)
             .any(|age| age > 0),
         "feed outage exposes stale measurement age"
     );
     assert_eq!(
-        (expected[2].handoff_state, expected[2].owner.as_str()),
+        (
+            expected_frames[2].handoff_state,
+            expected_frames[2].owner.as_str()
+        ),
         (1, "SECTOR1"),
         "offer preserves current ownership"
     );
     assert_eq!(
-        (expected[3].handoff_state, expected[3].owner.as_str()),
+        (
+            expected_frames[3].handoff_state,
+            expected_frames[3].owner.as_str()
+        ),
         (2, "SECTOR1"),
         "acceptance does not transfer ownership: {:?}",
-        expected[3]
+        expected_frames[3]
     );
     assert_eq!(
-        (expected[4].handoff_state, expected[4].owner.as_str()),
+        (
+            expected_frames[4].handoff_state,
+            expected_frames[4].owner.as_str()
+        ),
         (0, "SECTOR2"),
         "take transfers ownership once"
     );
-    assert_eq!(expected[2].command_dispatches, 1);
-    assert_eq!(expected[3].command_dispatches, 1);
-    assert_eq!(expected[4].command_dispatches, 1);
+    assert_eq!(expected_frames[2].command_dispatches, 1);
+    assert_eq!(expected_frames[3].command_dispatches, 1);
+    assert_eq!(expected_frames[4].command_dispatches, 1);
 
     let mut authority = Authority {
         generation: AUTHORITY_GENERATION,
@@ -455,7 +483,17 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
         watermark_ns: 0,
         accepted: Vec::new(),
     };
-    let prefix = 3;
+    let source_only_index = expected
+        .iter()
+        .position(Option::is_none)
+        .expect("fixture contains a source-only unmatched phase cutoff");
+    assert!(
+        expected
+            .get(source_only_index + 1)
+            .is_some_and(Option::is_some),
+        "ordinary input follows the source-only cutoff"
+    );
+    let prefix = source_only_index + 1;
     let mut serving = Worker::start(authority.generation);
     replay(
         &mut serving,
@@ -466,18 +504,31 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
         &[],
     );
     for (index, expected_output) in expected.iter().enumerate().take(prefix) {
-        let out = next_output(&mut serving, authority.generation, index);
+        let output = next_output(&mut serving, authority.generation, index);
+        let Some(out) = output else {
+            assert!(expected_output.is_none());
+            acknowledge(
+                &mut serving,
+                authority.generation,
+                u64::try_from(index + 1).unwrap(),
+            );
+            continue;
+        };
         assert_eq!(
             out,
             Output {
                 generation: authority.generation,
-                ..expected_output.clone()
+                ..expected_output.clone().expect("prefix frame exists")
             }
         );
         authority
             .accept(out.clone())
             .expect("serving generation publishes retained prefix");
-        acknowledge(&mut serving, authority.generation, out.sequence);
+        acknowledge(
+            &mut serving,
+            authority.generation,
+            u64::try_from(index + 1).unwrap(),
+        );
     }
 
     // Failure immediately before the next command is applied: the retained admitted prefix
@@ -497,13 +548,18 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
 
     // The process applies an actual regional frame and dies before publishing an output record.
     replacement.send(&format!("APPLY_ONLY\t{}\t{prefix}", authority.generation));
+    let next_frame_sequence = expected
+        .get(prefix)
+        .and_then(Option::as_ref)
+        .expect("continuation input produces a frame")
+        .sequence;
     assert_eq!(
         replacement.receive(),
         format!(
             "APPLIED\t{}\t{}\t{}",
             authority.generation,
             prefix + 1,
-            prefix + 1
+            next_frame_sequence
         )
     );
     replacement.terminate();
@@ -520,8 +576,12 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
         &batches,
         &expected,
     );
-    let output = next_output(&mut replacement, authority.generation, prefix);
-    let expected_unpublished = expected.get(prefix).expect("expected continuation frame");
+    let output = next_output(&mut replacement, authority.generation, prefix)
+        .expect("continuation input produces a frame");
+    let expected_unpublished = expected
+        .get(prefix)
+        .and_then(Option::as_ref)
+        .expect("expected continuation frame");
     assert_eq!(output.frame_hash, expected_unpublished.frame_hash);
     assert_eq!(output.pixels_hash, expected_unpublished.pixels_hash);
     assert_eq!(
@@ -573,23 +633,37 @@ fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
         .take(batches.len())
         .skip(prefix + 1)
     {
-        let out = next_output(&mut replacement, authority.generation, index);
+        let Some(out) = next_output(&mut replacement, authority.generation, index) else {
+            acknowledge(
+                &mut replacement,
+                authority.generation,
+                u64::try_from(index + 1).unwrap(),
+            );
+            continue;
+        };
         assert_eq!(
             out,
             Output {
                 generation: authority.generation,
-                ..expected_output.clone()
+                ..expected_output.clone().expect("frame response exists")
             }
         );
         authority
             .accept(out.clone())
             .expect("current-generation output accepted once");
-        acknowledge(&mut replacement, authority.generation, out.sequence);
+        acknowledge(
+            &mut replacement,
+            authority.generation,
+            u64::try_from(index + 1).unwrap(),
+        );
     }
     replacement.exit();
-    assert_eq!(authority.accepted.len(), batches.len());
+    assert_eq!(authority.accepted.len(), expected_frames.len());
 
-    let source_lag_ns = expected.iter().filter_map(|out| out.source_lag_ns).max();
+    let source_lag_ns = expected_frames
+        .iter()
+        .filter_map(|out| out.source_lag_ns)
+        .max();
     eprintln!("regional-recovery: recomputation=true accepted_suffix={} availability_gap_ms={} max_track_measurement_lag_ns={:?} generation={}", authority.accepted.len(), availability_gap_ms, source_lag_ns, authority.generation);
 }
 

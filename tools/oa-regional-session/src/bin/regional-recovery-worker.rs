@@ -2,7 +2,7 @@
 //! This is a local fault-injection protocol, not a production supervisor or remote wire API.
 
 use oa_regional_session::cli::synthetic_model;
-use oa_regional_session::runtime::{regional_new, regional_pixels, regional_step};
+use oa_regional_session::runtime::{regional_new, regional_pixels, regional_step_optional};
 use oa_regional_session::surveillance::SurveillanceConfig;
 use oa_regional_session::{flush_receipt_group, parse_event_line, push_event, session_cursor_new};
 use std::io::{self, BufRead, BufReader, Write};
@@ -190,8 +190,13 @@ fn run() -> Result<(), String> {
                     return Err("replay prefix digest mismatch".into());
                 }
                 for batch in batches.iter().take(count) {
-                    let frame = regional_step(&mut runtime, batch)?;
                     processed += 1;
+                    let Some(frame) = regional_step_optional(&mut runtime, batch)? else {
+                        writeln!(stdout, "SKIPPED\t{generation}\t{processed}")
+                            .map_err(|e| e.to_string())?;
+                        stdout.flush().map_err(|e| e.to_string())?;
+                        continue;
+                    };
                     let pixels = regional_pixels(&runtime)?;
                     let pixels_hash = oa_sha256::sha256(pixels);
                     let state_hash = oa_sha256::sha256(format!("{frame:?}").as_bytes());
@@ -225,8 +230,13 @@ fn run() -> Result<(), String> {
                 let batch = batches
                     .get(index)
                     .ok_or("step index outside retained fixture")?;
-                let frame = regional_step(&mut runtime, batch)?;
                 processed += 1;
+                let Some(frame) = regional_step_optional(&mut runtime, batch)? else {
+                    writeln!(stdout, "SKIPPED\t{generation}\t{processed}")
+                        .map_err(|e| e.to_string())?;
+                    stdout.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
                 let pixels = regional_pixels(&runtime)?;
                 let pixel_hash = oa_sha256::sha256(pixels);
                 let state_hash = oa_sha256::sha256(format!("{frame:?}").as_bytes());
@@ -293,8 +303,13 @@ fn run() -> Result<(), String> {
                 let batch = batches
                     .get(index)
                     .ok_or("step index outside retained fixture")?;
-                let frame = regional_step(&mut runtime, batch)?;
                 processed += 1;
+                let Some(frame) = regional_step_optional(&mut runtime, batch)? else {
+                    writeln!(stdout, "SKIPPED\t{generation}\t{processed}")
+                        .map_err(|e| e.to_string())?;
+                    stdout.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
                 writeln!(
                     stdout,
                     "APPLIED\t{generation}\t{}\t{}",
