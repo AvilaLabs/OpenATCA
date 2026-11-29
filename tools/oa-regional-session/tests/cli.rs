@@ -114,7 +114,11 @@ fn timed_guard_precedes_payload_interpretation_and_output_creation() {
         .output()
         .expect("CLI");
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("SealedTimestamp"));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("SealedTimestamp"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     assert!(!output.exists());
     fs::remove_dir_all(root).expect("cleanup");
 }
