@@ -217,6 +217,9 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
     fs::write(
         root.join("config.cfg"),
         include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("max_tracks = 8192", "max_tracks = 32")
+            .replace("max_open = 4096", "max_open = 32")
+            .replace("track_budget = 2048", "track_budget = 32")
             .replace("alert_log_capacity = 262144", "alert_log_capacity = 128")
             .replace("skip_log_capacity = 262144", "skip_log_capacity = 128"),
     )
