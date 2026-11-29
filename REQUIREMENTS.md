@@ -2449,7 +2449,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-JSON-007** Nothing recurses: a million nested arrays parse (with the depth limit raised)
   and are walked without overflowing the stack, and the default depth limit refuses them.
 - **OA-JSON-008** HISTORICAL SOURCE ONLY: the JSONTestSuite `i_` choice catalogue and corpus
-  reader are preserved in [historical tools/oa-compass/tests/json_suite.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L54).
+  reader are preserved in [historical tools/oa-compass/tests/json_suite.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L281).
   This is source provenance, with no current-code corpus-verification credit. Retained parser
   behavior is covered by OA-JSON-001 through OA-JSON-007 and OA-JSON-009 through OA-JSON-010.
 - **OA-JSON-009** The document is a flat arena in document order; `elements`, `members`, `get`,

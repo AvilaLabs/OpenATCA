@@ -8697,7 +8697,7 @@
       "id": "OA-JSON-008",
       "function": "historical_evidence",
       "rationale": "HISTORICAL SOURCE ONLY: the optional corpus reader moved to the pinned oa-compass source package; no current-code verification credit.",
-      "register_clause": "- **OA-JSON-008** HISTORICAL SOURCE ONLY: the JSONTestSuite `i_` choice catalogue and corpus\n  reader are preserved in [historical tools/oa-compass/tests/json_suite.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L54).\n  This is source provenance, with no current-code corpus-verification credit. Retained parser\n  behavior is covered by OA-JSON-001 through OA-JSON-007 and OA-JSON-009 through OA-JSON-010."
+      "register_clause": "- **OA-JSON-008** HISTORICAL SOURCE ONLY: the JSONTestSuite `i_` choice catalogue and corpus\n  reader are preserved in [historical tools/oa-compass/tests/json_suite.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L281).\n  This is source provenance, with no current-code corpus-verification credit. Retained parser\n  behavior is covered by OA-JSON-001 through OA-JSON-007 and OA-JSON-009 through OA-JSON-010."
     }
   ],
   "unclassified_requirement_policy": {
