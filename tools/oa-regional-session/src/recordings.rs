@@ -4959,8 +4959,17 @@ mod tests {
         assert_eq!(
             got.quarantine.len(),
             2,
-            "capacity quarantine provenance: {:?}",
-            got.quarantine
+            "capacity quarantine provenance: {:?}; cutoff counters {:?}",
+            got.quarantine,
+            (
+                got.counts.cutoff_negative_refused,
+                got.counts.cutoff_zero_refused,
+                got.counts.cutoff_sealed_receipt_refused,
+                got.counts.cutoff_overflow_refused,
+                got.counts.cutoff_sealed_issue_refused,
+                got.counts.invalid_position_rows,
+                got.counts.source_after_receipt,
+            )
         );
         assert!(got
             .quarantine
