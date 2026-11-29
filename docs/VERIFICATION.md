@@ -22,7 +22,7 @@ Harnesses are compiled only under `#[cfg(kani)]`. They are not in any shipped bu
 `cargo build`, `cargo test` and `cargo clippy` do not see them. The harness code is in
 `crates/oa-asterix/src/proofs.rs`, `crates/oa-asterix/src/proofs_wire.rs`,
 `crates/oa-adsb/src/frames.rs`, `crates/oa-feed/src/core/health.rs` and
-`crates/oa-replay/src/core/clock.rs`, `crates/oa-track/src/time_gate.rs`, `crates/oa-track/src/fixed_map.rs`,
+`crates/oa-replay/src/core/clock.rs`, `crates/oa-track-core/src/time_gate.rs`,
 `crates/oa-math/src/trig.rs`, `crates/oa-truth/src/shell/clip.rs` and `crates/oa-runway/src/occupy.rs` (each at the end, in a `proofs` module).
 
 Each harness is tagged `// REQ: OA-...-1nn` directly above `#[kani::proof]`. `oa-trace` links the

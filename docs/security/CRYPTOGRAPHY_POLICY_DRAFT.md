@@ -6,7 +6,7 @@ This proposal distinguishes current source behavior from the target security bou
 
 ## Source and design inventory
 
-The inventory below names the reviewed source paths, tracked tool paths, and network design section. It records repository source findings at the reviewed main baseline.
+The inventory below records reviewed source paths, tracked tool paths, and a network design section at its historical main baseline; it is not a current inventory of shipped paths. Removed entries are source provenance only (pinned snapshot manifest: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json).
 
 | Place | Purpose | Current classification | Current behavior | Target |
 |---|---|---|---|---|

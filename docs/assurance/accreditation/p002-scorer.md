@@ -5,11 +5,7 @@
 
 ## Intended use and boundary
 
-The P-002 scoring example in `crates/oa-track/examples/p002.rs`, together with its tracker, truth,
-and scoring helpers, is proposed for retrospective comparisons under one frozen protocol, dataset
-cohort, configuration, metrics, exclusions, and uncertainty method. Results apply to that cohort
-and method. They do not establish online accuracy, absolute truth, real-radar-only performance, live
-latency, operational suitability, or superiority beyond the reviewed scope.
+The former P-002 scoring example is historical source only ([pinned source manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)); no P-002 command is shipped in the current product. This proposal scopes any future retrospective comparison to a frozen protocol, dataset cohort, configuration, metrics, exclusions, and uncertainty method. Results would apply only to that cohort and method, and would not establish online accuracy, absolute truth, real-radar-only performance, live latency, operational suitability, or broader superiority.
 
 ## Configuration and admission record
 
@@ -45,10 +41,7 @@ change requires a reviewed prospective amendment and a new decision.
   (OA-TRK-373) checks that hold-out scoring counts only rows matched to the defined grid sample.
 - Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_cross_day_rule_is_met_only_on_a_and_b_in_openatcas_favour_and_c_not_against`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   (OA-TRK-393) checks the stated cross-day rule and pins the generated synthetic report SHA-256
-  to `cd54b9880a95154f58dc5316b377eb06c69659af398b38bda23ef54572afc288`. The producer is source
-  commit `8c4a196d826be9cf6b2a14d2e1c7365c7f44e503`; the input rows and three-day rule evaluation
-  in this test are synthetic. Guarded request `openatca-L1-D1-accreditation-20261126-234048-168744`
-  ran the example's 58 tests, all passed.
+  to `cd54b9880a95154f58dc5316b377eb06c69659af398b38bda23ef54572afc288`. The producer commit, input rows, and three-day rule evaluation in this test are synthetic. No source-bound run record for a historical guarded test request is available, so no test-run pass count is credited.
 - Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_reports_the_tool_prints_are_read_exactly`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)
   checks exact report parsing.
 - Test: [historical source: `crates/oa-track-tools/examples/p002.rs::export_requires_sidecar_and_checks_its_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)

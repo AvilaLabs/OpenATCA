@@ -192,7 +192,7 @@ prediction as a matter of course). With the pool full (a forger would need a con
 gap and a gate-passing report for every slot) the move is still marked, only without a
 rollback (`move_no_snapshot`). The flag only helps if the consumer shows it: a display that
 draws a marked row like any other gives no protection, and a display follow-up to show it (and
-the wider radius) is open. The pool size (64, 141 kB; the most moves unconfirmed at once on the two development days was 7) and what a forger can force by filling it are analysed beside `CONFIRM_POOL` in `crates/oa-track/src/params.rs`.
+the wider radius) is open. The pool size (64, 141 kB; the most moves unconfirmed at once on the two development days was 7) and what a forger can force by filling it are analysed beside `CONFIRM_POOL` in `crates/oa-track-core/src/params.rs`.
 
 ## 5. Flight plan correlation
 

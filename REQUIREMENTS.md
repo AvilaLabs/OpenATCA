@@ -2922,9 +2922,8 @@ decoder is OA-GRIB-021.
   on either side of the seam is found from either alias (a sector whose own extent crosses the
   seam is refused at load by the extent limit).
 - **OA-MVA-075** A sector whose terrain scan met any nodata sample or missing tile is incomplete
-  (`terrain_complete` is false): its margin is kept as an upper bound and it is left out of the
-  complete-terrain distribution. The former `oa-mva-check` per-sector nodata listing is historical
-  source evidence only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L56)); it is not a current product interface.
+  (`terrain_complete` is false) and its margin is kept as an upper bound. The former CLI distribution
+  filtering and per-sector nodata report are historical source behavior only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L56)); the retained clearance API does not claim or emit a complete-terrain distribution.
 - **OA-MVA-076** A non-finite terrain sample is counted as nodata in the sector scan, never as a
   known elevation; a sector with only such samples has no terrain maximum.
 - **OA-MVA-077** Coverage cell areas and overlap extents use the WGS-84 meridian and prime-vertical radii at the
@@ -3016,9 +3015,7 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   printed), a point never disagrees with its `rawSigmet` position, `altim` and `rawOb` never disagree, de-duplication
   counts balance, and at least 90 % of the stations in the ZAU box have a trusted altimeter in at
   least 95 % of the hours; the test prints the counts.
-- **OA-AWC-017** `oa-awc-summary [dir]` scans a directory tree, parses each recognised file by its
-  name, reports records, refusals by reason, duplicates, the altimeter cross-check and station
-  availability, lists files refused whole and skipped names, and exits 1 if any file was refused whole.
+- **OA-AWC-017** The retained `oa_awc::summary::scan_dir` API scans the supplied directory, parses recognized files by name, and returns record, refusal, duplicate, altimeter-cross-check, station-availability, refused-file and skipped-name results. `summary_scans_a_directory_and_reports` covers this API. The former `oa-awc-summary` command and its exit status are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L16)).
 - **OA-AWC-018** An international SIGMET `AREA` with exactly one coordinate is accepted as a point
   hazard (`GEOM_POINT`, one vertex) that covers nothing; an `AREA` of two coordinates, and a
   one-coordinate area from any other product, is refused as `bad-geometry` (the AWC API schema
@@ -3147,10 +3144,7 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
 - **OA-TRUTH-044** A time difference is never saturated: where it can exceed an `i64` (the quality carry
   age, the query bracket, interpolation) the overflow reads as "not within", and the steps of one leg the
   smoother subtracts without a check never exceed `leg_gap_ms`.
-- **OA-TRUTH-045** `oa-truth-check` refuses a clip over 4 GiB before reading it, and a clip whose frame
-  headers claim more than 50 million rows before decoding the frame that crosses the cap (typed
-  `ClipError`). Ten times the largest real day (330 MB, 4.07 million rows). `oa-sensorsim` reads clips
-  through the same reader (`oa_truth::clip::read_clip`), so it has the same caps.
+- **OA-TRUTH-045** The retained `oa-sensorsim::clip::read_clip` consumer invokes `oa_truth::clip::read_clip` with a 4 GiB byte cap and a 50-million declared-row cap. With these caps, a larger clip is refused before payload reading and a frame whose header would exceed the running row cap is refused before decoding, with a typed `ClipError`. The shared reader takes its limits from the caller; they are not hard-coded API maxima. The former `oa-truth-check` wrapper is historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L136)).
 - **OA-TRUTH-046** Proved (Kani, `clip_row_count_refuses_exactly_when_the_total_crosses_the_cap`,
   `clip_claim_rows_is_total`): the row count the clip reader accumulates from frame headers cannot wrap, and
   it refuses at the first frame whose exact running total is over the cap, and at no other.
@@ -5807,9 +5801,7 @@ scope.
   median/p90 intervals and one-second empty-distribution fallback; its 120-second drop age remains
   fixed. HISTORICAL SCOPE ONLY: The new profile is development-only: `p002` refuses it without `--development`, with
   frozen/candidate bindings, combine mode or export-only mode; `vs_eram` requires turn export.
-  Opt-in reports record the profile and actual constants and state that interval statistics were
-  not computed. OA and CV turn replays share these timing settings; the CV model choice remains
-  explicit. Legacy reports acquire no profile lines.
+  The former command-mode refusals and report lines are historical source behavior ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)); this tool route is not current product verification.
 - **OA-TRK-407** HISTORICAL SOURCE ONLY: The opt-in `p002 --oa-publication-grid sfdps-v1` mode requires an explicit
   `--development` run and refuses frozen/candidate, combine, and export-only modes. It quantizes
   only OpenATCA tick rows after the single tracker replay and before legacy adaptation, pairing,
@@ -7114,7 +7106,7 @@ configuration with no default; the crate's tests use synthetic values.
 - **OA-LTJ-022** A name with several places takes the one nearest the flight's route and the estimate is counted as ambiguous-resolved: for ERAM, the distance by great circle from the candidate to the nearest of the filed route's neighbouring points with coordinates (two each side in the same route), else of the flight's other route points with coordinates, else of the flown path (thinned to at most 200 places), and the report counts which was used; for TBFM the flown path; the name is refused and counted as ambiguous when its places are more than 500 NM apart or the flight has no reference place.
 - **OA-LTJ-023** Scored rows are in four blocks: address-joined and airborne at issue (the headline), address-joined and not airborne at issue (pre-departure, labelled as including departure delay), and the same two for callsign joins; each block reports as OA-LTJ-008, with the rows kept whose event was before the issue counted per bin. Headline-only diagnostics: the error by actual lead, a histogram, the error against the TFMS actual arrival time, the touchdown at the last airborne and at the first ground report, the gap of the landings used, one row per flight and bin (the last message in the bin) for every kind, and the crossing at the cuts 0.5, 1, 2 and 5 NM.
 - **OA-LTJ-024** `--nasr` reads `FIX_BASE`, `NAV_BASE` and `APT_BASE` from a NASR CSV archive through the sealed-data guard; the report gives, for ERAM name-only route points, TBFM meter-fix and scheduling-fix names and TFMS arrival codes, how many names and occurrences are not found, have one place, have several within 500 NM, or several over 500 NM, and lists the 20 most frequent names not resolvable.
-- **OA-LTJ-025** Percentiles are nearest rank, as `oa-bench` and `p002` define them: the value at 1-based rank ceil(p n / 100) of the sorted values, no interpolation.
+- **OA-LTJ-025** Percentiles are nearest rank, as `oa-bench` defines them: the value at 1-based rank ceil(p n / 100) of the sorted values, with no interpolation.
 - **OA-LTJ-026** A passage in progress at the issue time is chosen by its closest approach like any other; one whose closest approach is before the issue is the last passage and is kept.
 - **OA-LTJ-027** A change from airborne to ground is a landing only when no airborne report follows within 30 s of the last airborne report and that report is below the airport elevation (NASR) plus 1,000 ft or below 80 m/s; refused changes near the airport are counted (touch and go, blip, too high and fast); a landing elsewhere is a diversion exclusion; a leg with no ground report is excluded as `bound leg has no ground report`, checked after the look-ahead range; the landing exclusions are split by whether the bound leg ends inside the clip box or within 10 NM of its edge.
 - **OA-LTJ-028** A row whose event happened before the issue time and whose estimate is not before it is scored, not excluded, and counted per bin.
@@ -7318,7 +7310,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
 These requirements describe only the recovered OpenATCA prototype grammar and its synthetic
 state model. They make no claim about current ERAM/STARS command syntax, response text, or
-operational procedure; see `crates/oa-workstation/README.md` and `docs/DEMO_FIDELITY.md`.
+operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 
 - **OA-WS-001** The experimental parser accepts only the documented bounded prototype grammar;
   unknown commands, extra fields, malformed numbers and entries over 96 ASCII bytes are refused.
@@ -7676,7 +7668,9 @@ FAA value.
   `malformed_and_over_capacity_inputs_refuse_before_mutation`,
   `maximum_capacities_fit_checked_work_budget` and `candidate_path_ids_must_be_strictly_increasing`.
 
-## Feed damage check (oa-feed-gaps, P-006 section 6 and P-007)
+## Feed damage check (historical `oa-feed-gaps` source; P-006 section 6 and P-007)
+
+This removed command is historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L481)); the requirement rows below record its former behavior, not a current executable or verification claim.
 
 - **OA-GAP-001** HISTORICAL SOURCE ONLY: An interval between consecutive times of a feed over 600 s is an excluded interval (P-007), not damage by itself; exactly 600 s is not over. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 62, 74)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
 - **OA-GAP-002** HISTORICAL SOURCE ONLY: The interval from the window start to the first time, and from the last time to the window end, counts. Historical evidence source: [tools/oa-feed-gaps/tests/gaps.rs (historical test source lines 310)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L551).
@@ -7786,15 +7780,11 @@ FAA value.
 
 ## Reproducible ZAU comparison package (p002 `--export-eram`, `--eram-export`; historical procedure: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/p002-zau/manifest.json#L122)
 
-- **OA-REP-001** `p002 --export-eram FILE --sfdps-dir DIR` writes the ERAM data the scorer reads and nothing else:
-  per flight in order the address, address hint, normalised callsign and sample count, and per sample of a flight
-  with a key its time, position, altitude, velocity and coast flag, as the versioned text format `oa-eram-export 1`;
-  a flight with no key is its sample count only. FILE and its `FILE.sha256` manifest are written together or not at all.
+- **OA-REP-001** The retained `oa_bench::eram_export::write` API serializes the versioned `oa-eram-export 1` text format: per flight, the address, address hint, normalized callsign and sample count; for each keyed sample, time, position, altitude, velocity and coast flag; and only the sample count for a flight with no key. `manifest_line` returns the sidecar digest line. The former `p002 --export-eram` command and its atomic FILE/FILE.sha256 publication guarantee are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91), [historical command test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126)).
 - **OA-REP-002** The reader refuses a file whose own digest, counts or records are not exactly what the writer writes.
 - **OA-REP-003** A manifest line is `sha256sum` form; a file is checked against exactly one line naming it, and a
   mismatch, a missing line or a repeated line is refused.
-- **OA-REP-004** An export is never written or read with a sample inside a sealed window, and every path the export
-  and scoring modes take (recording, export, drop list, output) goes through the sealed guard first.
+- **OA-REP-004** The retained serializer refuses an export containing a sample inside a sealed window through `oa_bench::eram_export::check_unsealed`. The former command-level path checks for recording, export, drop-list and output paths are historical source behavior ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)).
 - **OA-REP-005** HISTORICAL SOURCE ONLY: `p002 --eram-export FILE` replaces `--sfdps-dir` (exactly one) in a development run only; its output
   files are byte for byte those of the run on the recording. The run's own timings and memory go to standard error, not
   into `p002.txt`. Historical evidence source: [crates/oa-track-tools/tests/sealed_tools.rs (historical test source lines 147)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126).

@@ -4,7 +4,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,112 @@ import unittest
 from unittest.mock import patch
 
 import generate_vdd
+
+
+DOC_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])((?:crates|tools|docs|validation|python|fuzz|demo|\.github)/"
+    r"[A-Za-z0-9_./+-]+\.(?:rs|py|md|json|toml|yaml|yml|sh|c|h|csv|txt|lock|hex))(?![A-Za-z0-9_.-])"
+)
+DIRECT_DOC_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(((?:\.\.?/)+[A-Za-z0-9_./+-]+|"
+    r"(?:crates|tools|docs|validation|python|fuzz|demo|\.github)/[A-Za-z0-9_./+-]+)"
+    r"\.(?:rs|py|md|json|toml|yaml|yml|sh|c|h|csv|txt|lock|hex))(?![A-Za-z0-9_.-])"
+)
+HISTORICAL_EVIDENCE_RE = re.compile(
+    r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-f]{40}/"
+)
+HISTORICAL_MARKER_RE = re.compile(r"\bhistorical\b", re.IGNORECASE)
+DOC_REFERENCE_FIELD_RE = re.compile(r"implementation|reader|writer|source|path|reference|test|script|command", re.I)
+DOC_FILE_CAP = 512
+DOC_FILE_BYTES = 2 * 1024 * 1024
+DOC_TOTAL_BYTES = 16 * 1024 * 1024
+
+
+def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
+    """Return missing live local pointers from bounded public doc inputs."""
+    tracked = None
+    if tracked_only:
+        tracked = set(filter(None, generate_vdd._git_text(root, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")))
+        names = [name for name in tracked if name == "REQUIREMENTS.md" or
+                 ("acceptance" in Path(name).name.lower() and Path(name).suffix.lower() == ".md") or
+                 (name.startswith("docs/") and Path(name).suffix.lower() in {".md", ".json"})]
+        paths = [root / name for name in names]
+    else:
+        paths = [root / "REQUIREMENTS.md", *(p for p in (root / "docs").rglob("*")
+                 if p.is_file() and p.suffix.lower() in {".md", ".json"})]
+        paths.extend(path for path in root.rglob("*acceptance*.md") if path.is_file())
+    paths = sorted(set(paths))
+    if len(paths) > DOC_FILE_CAP:
+        return [f"documentation inventory exceeds {DOC_FILE_CAP} files"]
+    total, errors = 0, []
+
+    def check(value: str, source: Path, markdown_link: bool = False) -> None:
+        value = value.strip().strip("`<>")
+        if not value or value.startswith(("https://", "http://", "mailto:", "#")):
+            return
+        value = value.split("#", 1)[0].split("::", 1)[0].rstrip(".,;:)")
+        if not value or value.startswith(("https://", "http://")):
+            return
+        relative = markdown_link or value.startswith(("./", "../"))
+        target = source.parent / value if relative else root / value
+        try:
+            relative_target = target.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            relative_target = ""
+        if ((relative_target not in tracked) if tracked is not None else not target.is_file()):
+            errors.append(f"{source.relative_to(root)}: missing {value}")
+
+    def visit_json(value, source: Path, reference: bool = False, implementation: bool = False,
+                   historical_context: bool = False) -> None:
+        if isinstance(value, dict):
+            pinned = historical_context and any(HISTORICAL_EVIDENCE_RE.search(item)
+                                                for item in value.values() if isinstance(item, str))
+            for key, item in value.items():
+                historical = "historical" in key.lower()
+                strict = implementation or "implementation" in key.lower()
+                pointer = reference or strict or bool(DOC_REFERENCE_FIELD_RE.search(key))
+                if pinned and not strict and isinstance(item, str):
+                    continue
+                if isinstance(item, str):
+                    if ((historical or HISTORICAL_MARKER_RE.search(item))
+                            and HISTORICAL_EVIDENCE_RE.search(item) and not strict):
+                        continue
+                    pattern = DIRECT_DOC_PATH_RE if pointer or item.startswith(("./", "../")) else DOC_PATH_RE
+                    for match in pattern.finditer(item):
+                        check(match.group(1), source)
+                else:
+                    visit_json(item, source, pointer, strict, historical_context or historical)
+        elif isinstance(value, list):
+            for item in value:
+                visit_json(item, source, reference, implementation, historical_context)
+        elif isinstance(value, str):
+            if ((HISTORICAL_MARKER_RE.search(value) or "historical" in value.lower())
+                    and HISTORICAL_EVIDENCE_RE.search(value)):
+                return
+            for match in DOC_PATH_RE.finditer(value):
+                check(match.group(1), source)
+
+    for path in paths:
+        size = path.stat().st_size
+        if size > DOC_FILE_BYTES or total + size > DOC_TOTAL_BYTES:
+            return [f"documentation inputs exceed byte limits at {path.relative_to(root)}"]
+        text = generate_vdd._read(path, DOC_FILE_BYTES).decode("utf-8")
+        total += size
+        if path.suffix.lower() == ".json":
+            visit_json(json.loads(text), path)
+            continue
+        for paragraph in re.split(r"\n\s*\n", text):
+            if HISTORICAL_MARKER_RE.search(paragraph) and HISTORICAL_EVIDENCE_RE.search(paragraph):
+                continue
+            for line in paragraph.splitlines():
+                links = re.findall(r"\]\(([^)]+)\)", line)
+                for link in links:
+                    check(link, path, markdown_link=True)
+                line = re.sub(r"\]\([^)]+\)", "]", line)
+                line = re.sub(r"https?://[^\s)]*", "", line)
+                for match in DOC_PATH_RE.finditer(line):
+                    check(match.group(1), path)
+    return sorted(set(errors))
 
 
 class VddFixture(unittest.TestCase):
@@ -304,6 +412,77 @@ class VddFixture(unittest.TestCase):
     def test_command_output_cap_refuses_before_accumulating_more(self):
         with self.assertRaisesRegex(generate_vdd.VddError, "command output exceeds"):
             generate_vdd._run(self.repo, [sys.executable, "-c", "print('0123456789')"], cap=4)
+
+    def test_documentation_paths_are_live_or_explicitly_historical(self):
+        self._write("tools/demo.py", "pass\n")
+        spec = self._write(
+            "docs/contracts/demo.json",
+            '{"implementation":"HISTORICAL SOURCE ONLY ../../tools/missing.py",'
+            '"reader_implementation":"../../tools/missing_reader.py",'
+            '"writer":"../../tools/missing_writer.py::export",'
+            '"register_clause":"Historical source: tools/retired.py",'
+            '"extra_reference":"tools/demo.py tools/missing_extra.py",'
+            '"implementation_source_commit":"0123456789abcdef0123456789abcdef01234567"}\n',
+        )
+        self.assertEqual(_doc_path_errors(self.repo), [
+            "docs/contracts/demo.json: missing ../../tools/missing.py",
+            "docs/contracts/demo.json: missing ../../tools/missing_reader.py",
+            "docs/contracts/demo.json: missing ../../tools/missing_writer.py",
+            "docs/contracts/demo.json: missing tools/missing_extra.py",
+            "docs/contracts/demo.json: missing tools/retired.py",
+        ])
+        spec.write_text(
+            '{"implementation":"../../tools/demo.py",'
+            '"reader_implementation":"../../tools/demo.py",'
+            '"writer":"../../tools/demo.py::export",'
+            '"register_clause":"Historical source: tools/retired.py; '
+            'https://github.com/AvilaLabs/OpenATCA-evidence/blob/'
+            + "a" * 40 + '/source/manifest.json",'
+            '"implementation_source_commit":"0123456789abcdef0123456789abcdef01234567"}\n',
+            encoding="utf-8",
+        )
+        guide = self._write(
+            "docs/guide.md",
+            "Live implementation: `tools/missing.py`.\n\n"
+            "Operator link: [details](VOICE_SWITCH.md).\n\n"
+            "Historical source: former reader `tools/retired.py`.\n",
+        )
+        self._write("docs/VOICE_SWITCH.md", "fixture\n")
+        self.assertEqual(_doc_path_errors(self.repo), [
+            "docs/guide.md: missing tools/missing.py",
+            "docs/guide.md: missing tools/retired.py",
+        ])
+        guide.write_text(
+            "Live implementation: `tools/missing.py`.\n\n"
+            "Operator link: [details](VOICE_SWITCH.md).\n\n"
+            "Historical recipe: former reader `tools/retired.py`; "
+            "https://github.com/AvilaLabs/OpenATCA-evidence/blob/"
+            + "a" * 40 + "/source/manifest.json\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(_doc_path_errors(self.repo), ["docs/guide.md: missing tools/missing.py"])
+        self._write("tools/missing.py", "pass\n")
+        self._write("tools/sample.hex", "0011\n")
+        guide.write_text("Fixture: `tools/sample.hex`.\n", encoding="utf-8")
+        self.assertEqual(_doc_path_errors(self.repo), [])
+        spec.write_text(json.dumps({"historical_source_refs": [
+            {"file": "tools/retired.py", "source_manifest":
+             "https://github.com/AvilaLabs/OpenATCA-evidence/blob/" + "a" * 40 + "/source/manifest.json"},
+            {"file": "tools/unpinned.py"},
+        ]}), encoding="utf-8")
+        self.assertEqual(_doc_path_errors(self.repo), ["docs/contracts/demo.json: missing tools/unpinned.py"])
+        spec.write_text("{}", encoding="utf-8")
+        guide.write_text("Outside [file](../../outside.md).\n", encoding="utf-8")
+        (self.base / "outside.md").write_text("not in HEAD\n", encoding="utf-8")
+        tracked = "REQUIREMENTS.md\0docs/guide.md\0"
+        with patch.object(generate_vdd, "_git_text", return_value=tracked):
+            self.assertEqual(_doc_path_errors(self.repo, tracked_only=True), [
+                "docs/guide.md: missing ../../outside.md",
+            ])
+
+    def test_current_public_documentation_has_no_missing_live_local_paths(self):
+        repo = Path(__file__).resolve().parents[1]
+        self.assertEqual(_doc_path_errors(repo, tracked_only=True), [])
 
 
 if __name__ == "__main__":

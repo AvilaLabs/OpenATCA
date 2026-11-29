@@ -1,12 +1,6 @@
-# Bounded adsb.lol development snapshots
+# Bounded adsb.lol snapshot decoder
 
-`oa-adsb-snapshot` decodes one adsb.lol V2 regional JSON response from stdin. It writes one
-OAF2 MESSAGE frame carrying the existing ADS3 payload to stdout; counters go to stderr. The
-capture adapter [historical source: `tools/oa-stdds-ref/capture_adsb_lol.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L866) retains each exact response, frame, local
-wall and monotonic receipt, request parameters, decoder/capture source hashes, and a hashed
-completion manifest. It requires a new output directory below `openatca-private`, uses the shared
-sealed-data guard for every input/output path, and writes `COMPLETE` last. A partial run has no
-`COMPLETE` marker and retains an `INCOMPLETE.json` reason.
+The retained `oa_adsb::decode_snapshot` library API validates one adsb.lol V2 JSON response. The former `oa-adsb-snapshot` command and its HTTP capture adapter are historical source only ([pinned command source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L11), [pinned capture adapter source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L866)); no current product command reads this endpoint or writes OAF2 frames/COMPLETE capture directories. The synthetic example and decoder details below describe the retained byte-decoding API where stated.
 
 Synthetic input example (not recorded data):
 
@@ -45,8 +39,7 @@ never relabeled as ADS-B.
 
 There are no callsign or proximity joins. Ground state is set only by `alt_baro: "ground"`; a
 missing altitude remains missing. Quality values are retained only when within the crate's known
-field ranges; absent or malformed values are not filled in. The raw response and per-snapshot
-stderr summary preserve the exact source inputs and exclusions. Every JSON object is capped at
+field ranges; absent or malformed values are not filled in. The former raw-response capture and per-snapshot stderr summary are historical wrapper behavior. Every JSON object is capped at
 128 members and the structural walk is depth/node bounded. The envelope's local receipt, server
 `now`, and `ctime` are checked against sealed windows before the aircraft array is decoded;
 individual estimated position times are also checked. The `mlat` and `tisb` identity arrays must
@@ -57,15 +50,15 @@ cannot be treated as independent ADS-B truth.
 The official OpenAPI schema checked on 2026-11-24 explicitly includes `mlat` and `tisb` in
 `V2Response_AcItem.required`; this requirement is for that V2 endpoint, not every readsb JSON feed.
 
-The capture wrapper has fixed ceilings: 300 seconds, polling no faster than every 5 seconds, 60
+The following ceilings describe the former capture wrapper, historical source only (pinned adapter above): 300 seconds, polling no faster than every 5 seconds, 60
 responses, 1 MiB per response, 64 MiB cumulative response bytes, 256 MiB OAF bytes, a 15-second
 total request deadline that includes DNS/connect/headers/body, bounded response headers, and 30
 seconds maximum position age. Each HTTPS request runs in a separate process group so a stalled
 name lookup or trickle response can be killed at the total deadline; urllib's socket inactivity
 timeout is an additional per-operation bound. Process cleanup waits are capped at two seconds
 after SIGKILL; an uninterruptible OS process is reported as a cleanup failure and never yields
-COMPLETE. It makes one current METAR request
-to the official Aviation Weather Center API and retains its response and HTTP receipt metadata.
+COMPLETE. The former wrapper made one METAR request
+to the official Aviation Weather Center API and retained its response and HTTP receipt metadata.
 It allows at most 32 METAR station identifiers. Its adsb.lol query is fixed to the documented
 ZAU coverage circle (42.5 N, 88.5 W, 250 nm), and the decoder applies the fixed 38.5–46.5 N,
 83.5–93.5 W box; rows outside that box are excluded. Cohort bounds require explicit timestamps

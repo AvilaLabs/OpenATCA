@@ -3125,7 +3125,7 @@
       "id": "OA-AWC-017",
       "function": "weather_sample_compatibility",
       "rationale": "This clause covers sample compatibility or report diagnostics, not the operational weather-to-warning calculation.",
-      "register_clause": "`oa-awc-summary [dir]` scans a directory tree, parses each recognised file by its name, reports records, refusals by reason, duplicates, the altimeter cross-check and station availability, lists files refused whole and skipped names, and exits 1 if any file was refused whole."
+      "register_clause": "The retained oa_awc::summary::scan_dir API scans a supplied directory, parses recognized files by name, and returns record, refusal, duplicate, altimeter-cross-check, station-availability, refused-file and skipped-name results; summary_scans_a_directory_and_reports covers it. The former oa-awc-summary command and its exit status are historical source only (pinned source manifest: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L16)."
     },
     {
       "id": "OA-AWC-022",
@@ -3364,8 +3364,8 @@
     {
       "id": "OA-TRUTH-045",
       "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "`oa-truth-check` refuses a clip over 4 GiB before reading it, and a clip whose frame headers claim more than 50 million rows before decoding the frame that crosses the cap (typed `ClipError`). Ten times the largest real day (330 MB, 4.07 million rows). `oa-sensorsim` reads clips through the same reader (`oa_truth::clip::read_clip`), so it has the same caps."
+      "rationale": "The retained oa-sensorsim clip consumer supplies the shared oa_truth::clip::read_clip reader with 4 GiB and 50-million declared-row caps; it refuses byte/row overflow with typed ClipError before payload reading/frame decoding respectively. These are caller-supplied consumer limits, not immutable shared-reader maxima. The former oa-truth-check wrapper is historical source only (https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L136).",
+      "register_clause": "The retained oa-sensorsim clip consumer supplies the shared oa_truth::clip::read_clip reader with 4 GiB and 50-million declared-row caps; it refuses byte/row overflow with typed ClipError before payload reading/frame decoding respectively. These are caller-supplied consumer limits, not immutable shared-reader maxima. The former oa-truth-check wrapper is historical source only (https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L136)."
     },
     {
       "id": "OA-TRUTH-046",
@@ -7649,7 +7649,7 @@
       "id": "OA-LTJ-025",
       "function": "offline_landing_time_scoring",
       "rationale": "This measures recorded landing-time estimates against truth; it does not provide an operational ETA or command.",
-      "register_clause": "Percentiles are nearest rank, as `oa-bench` and `p002` define them: the value at 1-based rank ceil(p n / 100) of the sorted values, no interpolation."
+      "register_clause": "Percentiles use nearest rank: 1-based rank ceil(p n / 100) of the sorted values, with no interpolation. oa-bench is the retained consumer; the former p002 command is historical source only."
     },
     {
       "id": "OA-LTJ-026",
@@ -8465,7 +8465,7 @@
       "id": "OA-REP-001",
       "function": "offline_encounter_and_migration_evaluation",
       "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "`p002 --export-eram FILE --sfdps-dir DIR` writes the ERAM data the scorer reads and nothing else: per flight in order the address, address hint, normalised callsign and sample count, and per sample of a flight with a key its time, position, altitude, velocity and coast flag, as the versioned text format `oa-eram-export 1`; a flight with no key is its sample count only. FILE and its `FILE.sha256` manifest are written together or not at all."
+      "register_clause": "The retained oa_bench::eram_export::write API serializes the oa-eram-export 1 versioned text format, and manifest_line returns its sidecar digest line. The former p002 --export-eram command and its atomic FILE/FILE.sha256 publication guarantee are historical source only (pinned source manifest: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91; historical test source: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126)."
     },
     {
       "id": "OA-REP-002",
@@ -8483,7 +8483,7 @@
       "id": "OA-REP-004",
       "function": "offline_encounter_and_migration_evaluation",
       "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "An export is never written or read with a sample inside a sealed window, and every path the export and scoring modes take (recording, export, drop list, output) goes through the sealed guard first."
+      "register_clause": "The retained serializer refuses exported samples inside a sealed window through oa_bench::eram_export::check_unsealed. The former command-level path checks for recording, export, drop-list and output paths are historical source behavior (pinned source manifest: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)."
     },
     {
       "id": "OA-REP-005",
@@ -19994,7 +19994,7 @@
       "id": "OA-MVA-075",
       "function": "terrain_obstacle_and_minimum_altitude_data",
       "hazard_id": "HZ-TERRAIN-001",
-      "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Current tested behavior marks sectors incomplete after nodata or missing tiles, keeps the margin as an upper bound, and excludes them from the complete-terrain distribution. The former oa-mva-check per-sector nodata listing is historical source only."
+      "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. The retained code marks a sector incomplete after nodata or missing tiles and keeps its margin as an upper bound. Exclusion from the former complete-terrain distribution and the per-sector nodata report were CLI behavior, historical source only."
     },
     {
       "id": "OA-MVA-076",
@@ -21272,7 +21272,7 @@
       "id": "OA-TRK-406",
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: Without an explicit timing profile, scoring preserves the existing measured median/p90 intervals and one-second empty-distribution fallback; its 120-second drop age remains fixed. The new profile is development-only: `p002` refuses it without `--development`, with frozen/candidate bindings, combine mode or export-only mode; `vs_eram` requires turn export. Opt-in reports record the profile and actual constants and state that interval statistics were not computed. OA and CV turn replays share these timing settings; the CV model choice remains explicit. Legacy reports acquire no profile lines."
+      "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Current evidence is limited to the retained scoring behavior for measured median/p90 intervals, its empty-distribution fallback and fixed drop age. Former p002/vs_eram profile-mode gates and command report behavior are historical source only (pinned source manifest: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)."
     },
     {
       "id": "OA-TRK-409",

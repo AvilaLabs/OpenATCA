@@ -189,23 +189,23 @@ aggregate after the frozen run. If holdout results lead to any change, label the
 start a new holdout. Baselines may not be deliberately weakened, starved of inputs, or run with a
 different resource cap to manufacture a margin.
 
-## 6. How the tools hold the freeze
+## 6. Historical runner behavior
+
+The `comparison_evaluator.py` and `run_comparison.py` implementation details in this section are historical source only; those scripts are not shipped in the current product ([pinned evaluator source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L391), [pinned runner source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L986)).
+
+## How the former runner held the freeze
 
 The SHA-256 of [historical source: `validation/comparison-protocol-v1.json`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1146) is a constant in
 [historical source: `tools/comparison_evaluator.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L391) and [historical source: `tools/run_comparison.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L986). If the file does not match it, the
 evaluator gives no thresholds and the status `unqualified_protocol_hash_mismatch`; a run cannot
 qualify. Every threshold the evaluator applies is read from the verified file, not written in the
 code. A run started from a source tree with uncommitted changes is `exploratory (source tree not
-clean)` and can never pass. `run_comparison.py` exits 0 only for a completed run; every other
-status, including a failed reference, exits 3. Every pooled accuracy figure carries its coverage:
+clean)` and can never pass. The former `run_comparison.py` exited 0 only for a completed run; every other status, including a failed reference, exited 3. Every pooled accuracy figure carries its coverage:
 rows used, rows expected and their ratio.
 
 ## 7. Current evidence boundary
 
-No qualification measurement has been made under this protocol. The synthetic comparison runner
-(`validation/oa-comparison-runner`) is not in the repository yet: it needs tracker work counters
-that have not landed, so `run_comparison.py` stops with "missing runner crate" before writing
-anything. There is no qualified independent RTK reference. Component tests need no external
+No qualification measurement has been made under this protocol. The former comparison runner and its `validation/oa-comparison-runner` integration are historical source only; no current comparison executable is shipped. The old runner was unable to produce a report because the required runner crate was absent. There is no qualified independent RTK reference. Component tests need no external
 data; a comparison whose source is unavailable stays unmeasured and does not change unrelated
 component evidence. No result may claim one of these gaps closed before its frozen gate has
 evidence.

@@ -34,14 +34,11 @@ specification alone.
 
 ## 3. Moving out: the portability drill
 
-There is no current-release J2 export, import, or cold-replay route. The last verified recipe
-and its recorded result are historical evidence for product source `64c44e7` in the
-[pinned Evidence package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json). The original implementation is indexed in the
-[pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406). Neither link describes a current product command or promises a runnable current-release drill.
+There is no current-release J2 export, import, or cold-replay route. The historical aggregate
+record reports a 23-frame digest match ([pinned historical aggregate source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201)) and identifies run source commit
+[`4793f3d615aef89f2d7d67e324c2fd83b2719afa`](https://github.com/AvilaLabs/OpenATCA/commit/4793f3d615aef89f2d7d67e324c2fd83b2719afa); it is a historical report, not current product evidence. The separate [Evidence package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json) pins source retrieval at `64c44e714bc47bdeb956e671d7e15aa4f06edfde`, includes no run output, and records run-input hashes as unknown. Its [source index entry for the old recipe](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406) is provenance for that source, not the run identity.
 
-The open-format specifications below remain documentation of the serialized formats. A future
-product route and a separately reviewed portability procedure are still required before an
-operator can perform this drill on a current release.
+The open-format specifications remain documentation of serialized formats. A product route, complete run bindings, and a separately reviewed portability procedure are required before an operator can perform a current-release drill.
 
 ## 4. Builds
 
