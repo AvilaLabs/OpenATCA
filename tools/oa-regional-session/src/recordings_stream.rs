@@ -1770,6 +1770,7 @@ fn record_oversized_receipt_group(
 #[cfg(test)]
 mod tests {
     use super::{stream_oaf_segments, stream_oaf_segments_in_window, RecordingSource, StreamInput};
+    use crate::recordings_reader::RecordedFrame;
     use std::error::Error;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
@@ -2714,11 +2715,11 @@ mod tests {
             .sum::<u64>();
         let materialized = crate::recordings::adapt_recorded_frames(
             &materialized_frames,
-            crate::recordings::RecordingCounts {
+            crate::recordings_reader::RecordingCounts {
                 total_frames: u64::try_from(materialized_frames.len())?,
                 total_bytes: decoded_bytes,
                 total_decoded_bytes: decoded_bytes,
-                ..crate::recordings::RecordingCounts::default()
+                ..crate::recordings_reader::RecordingCounts::default()
             },
             crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION,
             *b"ZAU1",

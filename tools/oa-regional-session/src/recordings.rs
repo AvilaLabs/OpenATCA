@@ -4842,7 +4842,7 @@ mod tests {
     fn ground_phase_capacity_refuses_live_overflow_and_refills_after_expiry() {
         const LEGACY_PROFILE_TRACKS: usize = 32;
         let base = 1_893_456_780_000_000_000i64;
-        let drop_after = oa_track::DROP_AFTER_NS;
+        let drop_after = oa_track::DEFAULT_CONFIG.drop_after_ns;
         let half_life = drop_after / 2;
         let position_time = base
             .checked_add(half_life)
