@@ -150,7 +150,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         model: source.model.clone(),
         index: source.index.clone(),
         scratch: source.scratch.clone(),
-        ell: source.ell,
+        ell: source.ell.clone(),
     })
 }
 
