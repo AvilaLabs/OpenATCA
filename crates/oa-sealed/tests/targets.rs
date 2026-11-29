@@ -339,7 +339,7 @@ const ALLOW: &str = "seal-allow:";
 // Synthetic guard fixtures: seven parser subprocess, fixture enumeration/open and fixture-link sites.
 // STDDS reference publication: four generated-report reads, output enumeration, and two
 // synthetic preservation checks; these are included in the exact live scanner count below.
-// Train61 source removal: CA shell2, COMPASS production6 + tests13, PERF4.
+// Train61 source removal: CA shell2, COMPASS production5 + tests13, PERF5.
 // Exactly25 annotated sites disappear; no retained read or allowance changes.
 const ALLOW_COUNT: usize = 140;
 
