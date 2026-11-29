@@ -294,25 +294,9 @@
     "maximum_package_bytes": "snapshot max + 1024-byte manifest + 65,536-byte CA preset + 16,384-byte PVER catalog (optional companions count only when present); enforced across package files.",
     "reference_reader_scope": "The synthetic reader validates canonical manifest bytes, declared component lengths/digests, and exact package filenames. It does not decode the airspace snapshot, parse CA preset contents, or interpret the PVER catalog. Production OA-G2 verification decodes the snapshot and validates CA preset contents; oa-certification interprets the bound PVER catalog."
   },
-  "portability_drill_reader": {
-    "implementation": "../../../tools/j2_portability.py::validate_adaptation_package",
-    "source_manifest": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406",
-    "supported_versions": [
-      1
-    ],
-    "refused_versions": [
-      2,
-      3,
-      4
-    ],
-    "reason": "the J2 portability bundle reader intentionally accepts only v1; it rejects v2-v4, independently of the OA-G2 package reader which supports v1-v4"
-  },
-  "synthetic_test_reference": "./test_format_specs.py",
   "implementation_source_commit": "f0812453ff73a54d3f20c9304293eac63bb2018c",
   "synthetic_test_references": [
-    "./test_format_specs.py::test_oag2adpt_reader_decodes_all_supported_manifest_versions",
-    "./test_format_specs.py::test_oag2adpt_v4_binds_catalog_with_optional_ca_preset",
-    "./test_format_specs.py::test_oag2adpt_v4_rejects_missing_tampered_oversize_and_inventory_mismatch",
     "../../../tools/oa-adapt/src/manifest.rs::v4_issued_pver_catalog_is_bound_and_component_damage_is_refused"
-  ]
+  ],
+  "reference_reader_scope": "The current OA-G2 Rust reader is the product implementation. Historical synthetic portability-reader tests are not current product verification."
 }

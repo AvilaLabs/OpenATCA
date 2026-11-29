@@ -2922,8 +2922,9 @@ decoder is OA-GRIB-021.
   on either side of the seam is found from either alias (a sector whose own extent crosses the
   seam is refused at load by the extent limit).
 - **OA-MVA-075** A sector whose terrain scan met any nodata sample or missing tile is incomplete
-  (`terrain_complete` is false): its margin is kept as an upper bound, it is left out of the
-  complete-terrain distribution, and `oa-mva-check` lists each such sector with its nodata count.
+  (`terrain_complete` is false): its margin is kept as an upper bound and it is left out of the
+  complete-terrain distribution. The former `oa-mva-check` per-sector nodata listing is historical
+  source evidence only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L56)); it is not a current product interface.
 - **OA-MVA-076** A non-finite terrain sample is counted as nodata in the sector scan, never as a
   known elevation; a sector with only such samples has no terrain maximum.
 - **OA-MVA-077** Coverage cell areas and overlap extents use the WGS-84 meridian and prime-vertical radii at the
@@ -5834,10 +5835,8 @@ scope.
 - **OA-TRK-412** HISTORICAL SOURCE ONLY: B1/H2/D1 P010 keeps actual local ERAM times inside its score interval for all systems and time fits, reports availability with its scoped denominator and all input-health counters, and distinguishes measurement completion from qualification. Public reproduction has no FAA input; private per-flight evidence never enters the aggregate allowlist. Wrapper input/source/build/binary/archive identities, fresh outputs and resource caps are enforced, with partial failures preserved.
 - **OA-TRK-413** The reusable `oa-track` package has no direct normal Cargo dependency on the private
   benchmark harness (`oa-bench`), simulator (`oa-sensorsim`), or sealed path guard (`oa-sealed`).
-  Scoring, fusion-study and simulator-backed command support lives in the separate shell package
-  `oa-track-tools`, which retains the `oa-track-run` and `oa-track-fusion` executable names and all
-  existing examples. Engine consumers retain the public tracker API; shell callers use
-  `oa-track-tools` for scoring helpers and the guarded adapter for filesystem-facing commands.
+  The retained `oa-track-tools` package provides the `oa-track-run` and `oa-track-fusion` executables.
+  Earlier examples and study-specific shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)); the reusable tracker API remains the current product boundary.
 
 - **OA-CMP-047** The sealed hold-out day (2026-11-19, one named constant) is never exported: `--date` of it is
   refused in every date syntax. Any input path the shared sealed list refuses (`oa-sealed`, OA-SEAL-001), and every file the run opens
@@ -6839,10 +6838,9 @@ configuration with no default; the crate's tests use synthetic values.
   arguments.
 - **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
   the checker is a usage error.
-- **OA-SEAL-005** Every tool that reads recordings refuses a sealed input or output path with a nonzero exit, a message that
-  names the rule, and nothing written: oa-compass, oa-encounter, oa-shadow, oa-track-run, oa-track-fusion, p002,
-  oa-replay-diff, validate_candidate.py, comparison_reference.py, comparison_evaluator.py, run_comparison.py,
-  track_set_score.py, replay_compare.sh, p002_build.sh, reproduce_zau.sh and zau_manifest.sh.
+- **OA-SEAL-005** Every retained recording reader refuses a sealed input or output path with a nonzero exit, a message that
+  names the rule, and nothing written: oa-compass, oa-encounter, oa-track-run, oa-track-fusion and oa-replay-diff.
+  Removed comparison and study shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)).
 - **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
   sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
   that does not exist, and a listed target that uses the guard all fail the test. In the `src/` and `examples/` of every
@@ -6941,33 +6939,28 @@ configuration with no default; the crate's tests use synthetic values.
   `AdsbClip::sealed_window_dropped`) and `for_each_adsb_frame` (a frame with a row in the
   window is not passed on), `oa_truth::clip::read_clip` (`read_clip_counted`; a frame with a row in the window is dropped whole,
   and is in no other count, `oa_adsb::reports_extend_unsealed`), the `oa-replay` recording reader (frames by
-  receive time; `MergeReport::sealed_window_dropped`) and the `oa-stdds-census` recording reader (`ReadStats`). A row at the
+  receive time; `MergeReport::sealed_window_dropped`). A row at the
   `from` instant of the widened window (the listed start less 15 minutes) and one at the last nanosecond before its `to`
   (the listed end plus 15 minutes) are dropped; one at `from - 1 ns` and one at `to` are kept. Every
   tool built on them prints `sealed-window rows dropped: N` (also when N is 0) and, where it writes a report or README,
-  records the line there: oa-bench (report note), oa-compass (README), oa-encounter (summary), oa-shadow (report header),
-  oa-stdds-census (the read section); oa-truth-check, oa-sensorsim, oa-track and its examples, oa-replay print it.
+  records the line there: oa-bench (report note), oa-compass (README), oa-encounter (summary); oa-replay print it.
   The message loaders do the same by frame and by record: `oa_bench::input::load_with` (SFDPS, TBFM, TFMS; frames by receive
   time, and a document with a message whose own time is in the window even when its frame was received outside it (the keys of
   the list below, which the decoders read; the loader has no key list of its own); `Loaded::sealed_window_dropped`, `Counts::sealed_window_dropped`),
   the `oa-replay` pipeline (documents by the times of their messages, and an ADS-B frame by its rows, each dropped whole;
   `Pipeline::sealed_window_dropped`), `oa-feed replay` (frames;
-  `Report::sealed_window_dropped`), the `oa-stdds-census` reader (TAIS records by `mrtTime`) and the `stdds_summary` example.
-  For these the printed count is frames plus records and the tool says so. The same holds for `oa-flight` (`oa-flight-sfdps`: frames by receive time from the merge, rows by their own time; a run stopped early by `--to` does not count the frames dropped before the stop), the SFDPS join of `oa-encounter` (added to the clip's count), the recordings and clip of `oa-stdds-ref` (frames by receive time, TAIS records by `mrtTime`), and for `oa-scope-replay` (clip
+  `Report::sealed_window_dropped`). The count combines dropped frames and records for these message readers. `oa-flight` (`oa-flight-sfdps`: frames by receive time from the merge, rows by their own time; a run stopped early by `--to` does not count the frames dropped before the stop), the SFDPS join of `oa-encounter` (added to the clip's count), and `oa-scope-replay` (clip
   frames by receive time, and a frame with a row in the window dropped whole and in no decode counter, through
   `oa_adsb::reports_extend_unsealed` on a per-frame scratch), the
   `oa-replay` pipeline's ADS-B frames (whole frame, by any row's time; the frame is in no error, frame, message, byte or `fed`
   count) and FNS rows (issue or cancel time; the validity span is not a message time),
-  the `oa-adsb` archive reader (trace rows; `Stats::sealed_window_dropped`, and `oa-adsb-clip` refuses, OA-SEAL-015),
-  the ADS-B wind decoder (its former CLI is historical under OA-WIND-017) and the `stdds_summary` example, which
-  drops inside the decoder. The window is a required argument of every decoder, so a caller cannot forget it:
+  the `oa-adsb` archive reader (trace rows; `Stats::sealed_window_dropped`; `oa-adsb-clip` refuses, OA-SEAL-015). The window is a required argument of every decoder, so a caller cannot forget it:
   `oa_stdds::Limits`, `oa_fixm::Limits` and `oa_notam::Limits` have no `Default` and a constructor `Limits::new(DropWindow)`;
   `oa_tbfm::new_rows` and `oa_tfms::new_rows` take it as their last argument. `oa_sealed::DropWindow` is the half-open span in
   Unix ms; `DropWindow::sealed()` is the sealed window (`oa_sealed::sealed_window_ms()`) and is what every tool passes;
   `DropWindow::empty_for_tests_and_fuzz()` drops nothing and is for tests and fuzz targets only (its name says so). A test per
   shell asserts the window it passes equals the sealed one (oa-replay `doc_fixm_limits`, `doc_notam_limits` and the TBFM and
-  TFMS row tables, which `oa-bench` and `oa-flight` use through `Reader::drop_windows` and `decoder_limits`, the census, the
-  `oa-stdds-ref` loader and the `stdds_summary` example). A document is dropped whole by the times of its messages. Every decoder's first step is
+  TFMS row tables, which `oa-bench` and `oa-flight` use through `Reader::drop_windows` and `decoder_limits`, and the retained reader integration tests). A document is dropped whole by the times of its messages. Every decoder's first step is
   a pre-scan of the whole document (the whole message for stdds), before any counter, row, table or string store is touched. It
   reads each message's or record's own time by the feed's known path, directly from the parsed tree, in any attribute order:
   its own times by the feed's known path (the key list below). If any is in the window the whole document
@@ -7011,19 +7004,13 @@ configuration with no default; the crate's tests use synthetic values.
   checked are outside the widened window; the clock moves for the frame of a dropped document too, and what it prints (the
   replay time and its own counters) comes from those receive times, not from the document. `oa-feed` health and the
   `oa-bench` input digests count by receive time and are file identities, covered by the 15-minute margin. The
-  `oa-flight-sfdps` merge report's bytes are not printed. The input digests and byte totals of `oa-bench` are
-  file identities, like the SHA-256 that `oa-stdds-ref` prints, and not statistics. A recording's byte count (`oa-replay`, `oa-feed replay`) is
-  the bytes after the window gate: the bytes of a frame dropped by receive time are not in it. A failed read still adds what
-  was counted so far (`oa-stdds-ref` `load_file_counted`, `stdds_summary`, the fixm survey, which uses `DropWindow::sealed()`, drops a file with a message in the window whole before any count (`files` counts the kept files only; the dropped ones are in the drop line), and returns an error through
-  `main` instead of unwrapping). The SHA-256 `oa-stdds-ref` prints is a file identity (of the file as a whole, as a name for it), not a statistic of its contents. `oa-bench` and `oa-stdds-census` record the line in their report and also print one
-  stderr line at exit, which is the same count printed once. Other message kinds (service status, classified only) carry no row time and go by
-  the receive time of their frame. Tests assert the `records:`, a TAIS field and a flag count, a refused message whose early
-  records are in the window, the fixm, TBFM, TFMS and NOTAM stats, the oa-replay TFMS flow rows, and the oa-bench tables. `oa-scope-replay` prints its line on every exit, an empty window included, and its decoder `records` and
+  `oa-flight-sfdps` merge report's bytes are not printed. Input digests and byte totals are file identities, not statistics. A recording's byte count (`oa-replay`, `oa-feed replay`) is
+  the bytes after the window gate: the bytes of a frame dropped by receive time are not in it. A failed read still adds what was counted so far and returns an error through `main` instead of unwrapping. A SHA-256 for an input file is a file identity, not a statistic of its contents. `oa-bench` records the line in its report and prints one stderr line at exit. Other message kinds (service status, classified only) carry no row time and go by
+  the receive time of their frame. Retained integration tests assert the FIXM, TBFM, TFMS and NOTAM window stats, `oa-replay` flow rows, and `oa-bench` tables. `oa-scope-replay` prints its line on every exit, an empty window included, and its decoder `records` and
   `kept` counts are after the window filter. A row or record with no time of its own is kept, backstopped by the receive time of its frame where
   the reader has one: SFDPS rows without a timestamp, TBFM/TFMS rows without a message time, a TAIS record without
   `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). `oa-compass slice` reads the `.ast`
-  files of an export, which carry only a time of day, and relies on the export, which never writes sealed rows; the Python
-  result tools (`run_comparison.py`, `track_set_score.py` and the like) read derived results, not data. The printed line is
+  files of an export, which carry only a time of day, and relies on the export, which never writes sealed rows; The printed line is
   printed once per run, by an `oa_sealed::DropReport` that the tool makes at the top of its run and adds each reader's
   count to as the reader returns; the line is printed when the report is dropped, so every exit that comes back through
   `main` prints it: a `?` error, `--hours`, a stop at `--to` (which adds the merge's own count of frames dropped before the
@@ -7031,6 +7018,7 @@ configuration with no default; the crate's tests use synthetic values.
   per-reader counts (`Loaded`, `MergeReport`, clip counts), each input counted once (an input read twice is not counted twice); the process-wide counter
   (`oa_sealed::window_dropped_total`) is kept only as a test cross-check. A test asserts the line for each tool that has
   an integration test.
+  Removed readers, examples and standalone shells are historical source only, not current product coverage ([pinned original source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)).
 - **OA-SEAL-015** `oa-adsb-clip` creates the sidecar and then the clip, each with `create_new` (`O_EXCL`), so nothing is replaced, truncated or
   followed (a dangling link included) and no second name for an existing file appears; an existing output or `.source` is refused, and a failure removes the files this run created and only those, and refuses to clip a report whose time is in a sealed window: exit 2, nothing written, the count
   printed as `sealed-window rows dropped: N` (the reports are counted, not clipped). Otherwise it writes `<out>.source` next
@@ -7290,7 +7278,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
 - **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Barometric evidence capacity is checked before tracker mutation. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
-- **OA-REG-020** A regional replay profile is persisted in settings covered by the run manifest digest. HISTORICAL SCOPE ONLY: J2 export/reimport preserves those exact settings and cold replay selects only the matching known profile; absent profile metadata retains the historical default.
+- **OA-REG-020** The regional settings are persisted and bound by the run manifest digest. The former J2 export/reimport and cold-replay selector is historical source evidence only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1026)); there is no current-release export or cold-replay route.
 
 ## Current alert presentation (oa-display)
 

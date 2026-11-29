@@ -334,11 +334,6 @@
           "unsupported construct refusal"
         ]
       }
-    ],
-    "reference_reader_synthetic_test": {
-      "path": "./test_format_specs.py",
-      "test": "test_iwxxm_synthetic_root_envelope_and_refusal",
-      "scope": "synthetic XML root/namespace/required-attribute envelope inspection only; it is not a production decoder conformance test"
-    }
+    ]
   }
 }

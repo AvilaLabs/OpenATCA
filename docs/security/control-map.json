@@ -20,7 +20,7 @@
     "planned": "No control-specific evidence is mapped; evidence assessment remains planned.",
     "inherited": "A facility/hosting responsibility is proposed as externally inherited, but provider, scope, and evidence remain unverified."
   },
-  "counts_are_derived_by": "tools/generate_oscal_control_map.py",
+  "counts_are_derived_by": "The former generator is historical source only; the pinned OSCAL input is recorded in the evidence package manifest.",
   "controls": [
     {
       "control_id": "AC-1",
