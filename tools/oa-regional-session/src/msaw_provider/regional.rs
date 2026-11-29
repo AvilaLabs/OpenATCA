@@ -11,7 +11,9 @@ use oa_sha256::{sha256, to_hex};
 use oa_zip::{Archive, Limits as ZipLimits};
 
 use crate::msaw_provider::config::{parse_config, GtmShape, Settings};
-use crate::msaw_provider::floors::{obstacle_index, Area, Floors, ObstacleIndex, TerrainServiceLimits};
+use crate::msaw_provider::floors::{
+    obstacle_index, Area, Floors, ObstacleIndex, TerrainServiceLimits,
+};
 use crate::msaw_provider::guard::{open_guarded, OpenFail};
 use crate::msaw_provider::qnh::Qnh;
 
@@ -515,7 +517,10 @@ pub fn load_regional_data(
     })
 }
 
-fn validate_regional_paths(paths: &RegionalDataPaths, limits: RegionalDataLimits) -> Result<(), String> {
+fn validate_regional_paths(
+    paths: &RegionalDataPaths,
+    limits: RegionalDataLimits,
+) -> Result<(), String> {
     if paths.dof_files.len() > limits.max_dof_files {
         return Err(format!("more than {} DOF files", limits.max_dof_files));
     }

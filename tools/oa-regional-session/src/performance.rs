@@ -7,9 +7,7 @@
 //! feet/minute bounds, groundspeed millimetres/second bound, source (`MEASURED` or
 //! `EMPIRICAL_MODEL`), and status (`VALID` or `CONTRADICTORY`). No cutoff is applied here.
 
-use oa_flight::trajectory::{
-    FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus,
-};
+use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
 use std::fs::File;
 use std::io::{Read, Take};
 use std::path::Path;

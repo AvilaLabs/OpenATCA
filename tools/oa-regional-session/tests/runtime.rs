@@ -1,8 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use oa_flight::trajectory::{
-    FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus,
-};
+use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::flight::FieldAsOf;
 use oa_regional_session::runtime::{

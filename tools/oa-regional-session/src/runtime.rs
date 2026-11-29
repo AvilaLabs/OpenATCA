@@ -17,9 +17,7 @@ use crate::session::{
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
 use oa_airspace::core::model::Model;
-use oa_flight::trajectory::{
-    PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput,
-};
+use oa_flight::trajectory::{PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput};
 use oa_quarantine::{
     queue_acknowledge, queue_front, route_input, source_stats, Disposition, InputIdentity,
     InputOutcome, InputSource, QuarantineEvent, QuarantineQueue, ReasonFlags, SourceStats,

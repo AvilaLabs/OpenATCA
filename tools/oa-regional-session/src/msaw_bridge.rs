@@ -1,19 +1,19 @@
 //! Regional MSAW composition (shell, B1/B3/C6). The tracker epoch and measured altitude age
 //! are supplied by surveillance; route intent never changes the warning inputs.
 
+use crate::msaw_provider::config as config_module;
+pub use crate::msaw_provider::{chart_raster, coarse, config, floors, guard, qnh, regional};
+use config::Settings;
+use floors::Floors;
 use oa_msaw::{
     alert_log_clear, alert_log_new, msaw_evaluate, msaw_new, msaw_open, msaw_plan, msaw_points,
     skip_log_clear, skip_log_new, Alert, AlertLog, CycleStats, FloorSample, MsawState, MsawTrack,
     SkipLog, Skipped, FLOOR_NONE, F_COLD_CORRECTED, F_COLD_HIGH, F_COLD_UNKNOWN, F_QNH_MISSING,
 };
-pub use crate::msaw_provider::{chart_raster, coarse, config, floors, guard, qnh, regional};
-use crate::msaw_provider::config as config_module;
-use config::Settings;
-use floors::Floors;
-use qnh::Qnh;
-use regional::RegionalData;
 use oa_safety::inhibit::InhibitTable;
 use oa_safety::net::{NetReport, StateTable};
+use qnh::Qnh;
+use regional::RegionalData;
 use std::path::{Path, PathBuf};
 
 const MAX_REGIONAL_MSAW_SAMPLES: usize = 64;
@@ -1201,9 +1201,11 @@ mod tests {
                     vertical_cs: None,
                 }],
             },
-            Some(floors::ObstacleIndex::from_points(
-                std::iter::empty::<(i32, i32, i32)>(),
-            )),
+            Some(floors::ObstacleIndex::from_points(std::iter::empty::<(
+                i32,
+                i32,
+                i32,
+            )>())),
             None,
         );
         (regional_msaw_new(data, rows).unwrap(), root)

@@ -153,5 +153,4 @@ pub(crate) mod tests {
         assert!(open_guarded(&g, &l2).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
     }
-
 }

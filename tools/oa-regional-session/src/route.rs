@@ -11,9 +11,7 @@ use oa_airspace::core::route::{
     RouteStep,
 };
 use oa_airspace::shell::route_parse::parse_route_steps;
-use oa_flight::trajectory::{
-    self as t, AltitudeConstraintKind as A, SpeedConstraintKind as S,
-};
+use oa_flight::trajectory::{self as t, AltitudeConstraintKind as A, SpeedConstraintKind as S};
 
 /// C6/C7: one session retains at most 256 route/cursor revisions across all flights, matching
 /// the shared selector's bound. Exhaustion stops the run before conversion or storage.
