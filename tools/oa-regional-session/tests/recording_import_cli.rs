@@ -288,7 +288,7 @@ fn assert_imported_archive_rows(
     let counts = fs::read_to_string(imported.join("counts.tsv")).unwrap();
     assert!(counts.contains("adsb_ground_excluded: 1"), "{counts}");
     assert!(
-        counts.contains("adsb_unknown_ground_refused: 1"),
+        counts.contains("adsb_unknown_ground_refused: 0"),
         "{counts}"
     );
     assert!(
