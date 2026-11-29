@@ -52,7 +52,7 @@ pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {
         (result.capacity() >= capacity).then_some(result)
     }
     Some(MsawState {
-        cfg: source.cfg,
+        cfg: source.cfg.clone(),
         cidx: source.cidx.checkpoint()?,
         plan: copy(&source.plan, source.plan.capacity())?,
         points: copy(&source.points, source.points.capacity())?,
