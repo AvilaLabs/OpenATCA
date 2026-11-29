@@ -13,7 +13,7 @@ use oa_track::assoc::{assoc_scratch_caps, assoc_scratch_new};
 use oa_track::fusion::{fusion_tracker_config, FusionError};
 use oa_track::registration::reg_new_with;
 use oa_track::synth_truth::{build_synthetic_truth, Seg, Traj};
-use oa_track::{check_config, Measurement, DEFAULT_CONFIG, NONE_I32, NO_IDENT};
+use oa_track::{check_config, DEFAULT_CONFIG};
 use oa_track_tools::fusion_score::{
     built_of, make_radar, run_variant, simulate_adsb, simulate_plots, AdsbSim, Kind, ADSB_STUDY,
     EPOCH_NS, V_OURS_NOREG,
@@ -48,27 +48,6 @@ fn traj(dur_s: f64) -> Traj {
             turn_dps: 0.0,
             vrate_fpm: 0.0,
         }],
-    }
-}
-
-fn meas(addr: u32, toa_ns: i64) -> Measurement {
-    Measurement {
-        toa_ns,
-        pos_cov_m2: [1.0, 0.0, 1.0],
-        vel_cov_m2s2: [0.0; 3],
-        vel_east_mps: 0.0,
-        vel_north_mps: 0.0,
-        lat_e7: 0,
-        lon_e7: 0,
-        alt_ft: NONE_I32,
-        vrate_fpm: NONE_I32,
-        addr,
-        alt_quant_ft: 0,
-        sensor: 0,
-        ident: NO_IDENT,
-        flags: 0,
-        category: 0,
-        vel_lag_s: 0.0,
     }
 }
 

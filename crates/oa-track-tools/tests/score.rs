@@ -25,7 +25,7 @@ use oa_track_tools::score::{
     esassp_of, flight_error_summaries, initiation_delays, interval_stats, run_tracker,
     run_tracker_spilled, score, score_ranges, score_source, scored_altitude_ft, scoring_config,
     split_reports, split_reports_with, transversal_accel, RowSet, RowSource, CLASS_STRAIGHT,
-    CLASS_TURN, SCORE_CHUNK_ROWS, SCORE_DROP_AFTER_NS, TURN_ACCEL_MPS2,
+    CLASS_TURN, SCORE_CHUNK_ROWS, TURN_ACCEL_MPS2,
 };
 use oa_truth::DEFAULT_CONFIG as TRUTH;
 
