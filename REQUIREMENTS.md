@@ -6185,6 +6185,7 @@ Build order step 3 of docs/M5_DESIGN.md (rules 1, 4 and 5 for conflict alert). `
 with no allocation after start; times are nanoseconds, positions degrees, altitudes feet, relative
 motion in the projection's metres and metres per second. Every value of the alerting rules is
 configuration with no default; the crate's tests use synthetic values.
+The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below are historical source only; their source-only package is [pinned at b333](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L1), with no executed run or current safety credit.
 
 - **OA-CA-001** The horizontal loss interval of a pair is the solved quadratic `|r + v t| < H` inside
   `[0, T]`, from the closest-approach time and the perpendicular miss; the edges are strict (a pass at
