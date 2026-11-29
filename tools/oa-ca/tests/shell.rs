@@ -353,11 +353,9 @@ fn summary_for(
     })
 }
 
-fn assert_alert_csv_and_event_order(list: &[Alert], events: &[AltLost]) {
-    let mut reversed = list.to_vec();
-    reversed.reverse();
+fn assert_alert_csv_and_event_order(list: &[Alert], reversed: &[Alert], events: &[AltLost]) {
     let csv = alerts_csv(list);
-    assert_eq!(csv, alerts_csv(&reversed));
+    assert_eq!(csv, alerts_csv(reversed));
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines.len(), 5);
     assert!(lines[1].starts_with("0000AAAA,0000BBBB,100.000"));
@@ -395,18 +393,9 @@ fn assert_summary_baseline(
     assert!(summary.contains("alerts: 4"));
     assert!(summary.contains("pairs left out: either endpoint on the ground: 0"));
     assert!(!summary.contains("pairs left out: both on the ground"));
-    let one_endpoint_ground = summary_for(
-        config,
-        &[],
-        events,
-        CycleStats {
-            ground_excluded: 1,
-            ..ok
-        },
-        cycles,
-        0,
-        0,
-    );
+    let mut ground_totals = ok;
+    ground_totals.ground_excluded = 1;
+    let one_endpoint_ground = summary_for(config, &[], events, ground_totals, cycles, 0, 0);
     assert!(one_endpoint_ground.contains("pairs left out: either endpoint on the ground: 1"));
     assert!(!one_endpoint_ground.contains("pairs left out: both on the ground"));
     assert!(summary.contains("  AIRBORNE: 1  [") && summary.contains("  ALT_UNKNOWN: 1  ["));
@@ -621,7 +610,7 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
         cycles: 3600,
         ..CycleStats::default()
     };
-    assert_alert_csv_and_event_order(&list, &events);
+    assert_alert_csv_and_event_order(&list, &reversed, &events);
     assert_summary_baseline(&config.ca, &list, &reversed, &events, &cycles, ok);
     assert_summary_shortfalls(&config.ca, &events, &cycles, ok);
     assert_report_name_mappings();
