@@ -124,7 +124,105 @@ jobs:
       - name: Format
         run: cargo +1.89.0 fmt --all --check
       - name: Lint
-        run: cargo +1.89.0 clippy --workspace --all-targets --locked -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments
+        run: |
+          set -euo pipefail
+          diagnostics="$RUNNER_TEMP/clippy-b6.jsonl"
+          metadata="$RUNNER_TEMP/workspace-metadata.json"
+          base_baseline="$RUNNER_TEMP/clippy-b6-base-baseline.json"
+          merge_base="$(git merge-base origin/main HEAD)"
+          baseline_entry="$(git ls-tree "$merge_base" -- .github/quality/clippy-b6-baseline.json)"
+          if [[ -n "$baseline_entry" ]]; then git show "$merge_base:.github/quality/clippy-b6-baseline.json" > "$base_baseline"; else : > "$base_baseline"; fi
+          cargo +1.89.0 metadata --no-deps --format-version 1 --locked > "$metadata"
+          cargo +1.89.0 clippy --workspace --all-targets --locked --message-format=json -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments > "$diagnostics" || {
+            cat "$diagnostics"
+            exit 1
+          }
+          python3 - "$diagnostics" "$metadata" .github/quality/clippy-b6-baseline.json "$base_baseline" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          import tomllib
+
+          diagnostics_path, metadata_path, baseline_path, prior_path, summary_path = map(Path, sys.argv[1:])
+          lint_config = tomllib.loads(Path("clippy.toml").read_text())
+          if lint_config.get("too-many-lines-threshold") != 150 or lint_config.get("too-many-arguments-threshold") != 7:
+              raise SystemExit("B6 lint thresholds must remain 150 lines and 7 arguments")
+          metadata = json.loads(metadata_path.read_text())
+          members = set(metadata["workspace_members"])
+          names = {package["id"]: package["name"] for package in metadata["packages"] if package["id"] in members}
+          if len(set(names.values())) != len(names):
+              raise SystemExit("B6 ratchet requires unique workspace crate names")
+          counts = {name: {"too_many_lines": 0, "too_many_arguments": 0} for name in sorted(names.values())}
+          seen = set()
+          with diagnostics_path.open() as diagnostics:
+              for raw in diagnostics:
+                  row = json.loads(raw)
+                  if row.get("reason") != "compiler-message":
+                      continue
+                  message = row.get("message", {})
+                  code = (message.get("code") or {}).get("code", "").split("::")[-1]
+                  if code not in {"too_many_lines", "too_many_arguments"}:
+                      continue
+                  package = names.get(row.get("package_id"))
+                  spans = [span for span in message.get("spans", []) if span.get("is_primary")]
+                  if package is None or not spans:
+                      raise SystemExit("B6 ratchet cannot bind a Clippy diagnostic to a workspace package and primary span")
+                  for span in spans:
+                      if not isinstance(span.get("file_name"), str) or any(not isinstance(span.get(key), int) for key in ("line_start", "line_end", "column_start", "column_end")):
+                          raise SystemExit("B6 ratchet primary span has incomplete location data")
+                      key = (package, code, span.get("file_name"), span.get("line_start"), span.get("line_end"), span.get("column_start"), span.get("column_end"))
+                      seen.add(key)
+          for package, code, *_span in seen:
+              counts[package][code] += 1
+          totals = {code: sum(row[code] for row in counts.values()) for code in ("too_many_lines", "too_many_arguments")}
+          lines = ["| Crate | >150 lines | >7 arguments |", "|---|---:|---:|"]
+          lines.extend(f"| {name} | {row['too_many_lines']} | {row['too_many_arguments']} |" for name, row in counts.items())
+          lines.append(f"| **Total** | **{totals['too_many_lines']}** | **{totals['too_many_arguments']}** |")
+          print("\n".join(lines))
+          with summary_path.open("a") as output:
+              output.write("\n### Clippy size ratchet diagnostics\n\n" + "\n".join(lines) + "\n")
+          if not baseline_path.is_file():
+              raise SystemExit("B6 ratchet baseline is not yet measured; record these counts from this exact source before enabling CI")
+          baseline = json.loads(baseline_path.read_text())
+          if baseline.get("schema") != "openatca-clippy-b6-baseline-v1":
+              raise SystemExit("B6 ratchet baseline schema is invalid")
+          def valid_counts(row):
+              return isinstance(row, dict) and set(row) == set(totals) and all(type(row[code]) is int and row[code] >= 0 for code in totals)
+          source_commit = baseline.get("measured_source_commit")
+          if not isinstance(source_commit, str) or len(source_commit) != 40 or any(char not in "0123456789abcdef" for char in source_commit):
+              raise SystemExit("B6 ratchet baseline source commit is invalid")
+          ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", source_commit, "HEAD"], check=False)
+          if ancestor.returncode != 0:
+              raise SystemExit("B6 ratchet baseline is not from this source history")
+          expected = baseline.get("crates")
+          if not isinstance(expected, dict) or set(expected) != set(counts):
+              raise SystemExit("B6 ratchet crate inventory differs from the measured baseline")
+          if any(not valid_counts(row) for row in expected.values()) or not valid_counts(baseline.get("totals")):
+              raise SystemExit("B6 ratchet per-crate baseline counts are malformed")
+          if baseline.get("totals") != {code: sum(row[code] for row in expected.values()) for code in totals}:
+              raise SystemExit("B6 ratchet baseline totals do not match its per-crate counts")
+          increases = [(name, code, row[code], expected[name].get(code))
+                       for name, row in counts.items() for code in totals
+                       if not isinstance(expected[name].get(code), int) or row[code] > expected[name][code]]
+          if increases:
+              raise SystemExit("B6 ratchet count increased: " + repr(increases))
+          if prior_path.stat().st_size:
+              prior = json.loads(prior_path.read_text())
+              if prior.get("schema") != baseline["schema"]:
+                  raise SystemExit("merge-base B6 ratchet baseline schema is invalid")
+              prior_crates = prior.get("crates")
+              prior_totals = prior.get("totals")
+              if not isinstance(prior_crates, dict) or any(not valid_counts(row) for row in prior_crates.values()) or not valid_counts(prior_totals):
+                  raise SystemExit("merge-base B6 ratchet counts are malformed")
+              if prior_totals != {code: sum(row[code] for row in prior_crates.values()) for code in totals}:
+                  raise SystemExit("merge-base B6 ratchet totals do not match its crate counts")
+              baseline_growth = [(name, code, row[code], prior_crates.get(name, {}).get(code, 0))
+                                 for name, row in expected.items() for code in totals
+                                 if row[code] > prior_crates.get(name, {}).get(code, 0)]
+              if baseline_growth:
+                  raise SystemExit("same-change B6 baseline increase refused: " + repr(baseline_growth))
+          PY
       - name: Candidate evaluator tests
         run: python3 tools/test_validate_candidate.py
       - name: Python wheel backend tests
