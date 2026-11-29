@@ -774,23 +774,6 @@ fn run() -> Result<(), CliError> {
         oa_sealed::refuse_io(&request.audit_log).map_err(CliError::Io)?;
     }
     let bytes = read_input(&input, input_byte_limit(options.profile))?;
-    let max_events = match options.profile {
-        oa_regional_session::cli::RegionalCliProfile::Default => MAX_SESSION_EVENTS,
-        oa_regional_session::cli::RegionalCliProfile::RecordedPeakRendered
-        | oa_regional_session::cli::RegionalCliProfile::RecordedHourRendered => {
-            MAX_RECORDED_PROFILE_EVENTS
-        }
-    };
-    let max_events_per_receipt = match options.profile {
-        oa_regional_session::cli::RegionalCliProfile::RecordedHourRendered => {
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-        }
-        oa_regional_session::cli::RegionalCliProfile::Default
-        | oa_regional_session::cli::RegionalCliProfile::RecordedPeakRendered => {
-            MAX_EVENTS_PER_RECEIPT
-        }
-    };
-    let frames = parse_input_with_profile_limits(&bytes, max_events, max_events_per_receipt)?;
     match model {
         Some(source) => oa_regional_session::cli::run_session_with_options_and_quarantine_release(
             &bytes,
@@ -802,7 +785,27 @@ fn run() -> Result<(), CliError> {
             quarantine_release.as_ref(),
         )
         .map_err(CliError::Runtime),
-        None => write_report(&output, &frames),
+        None => {
+            let max_events = match options.profile {
+                oa_regional_session::cli::RegionalCliProfile::Default => MAX_SESSION_EVENTS,
+                oa_regional_session::cli::RegionalCliProfile::RecordedPeakRendered
+                | oa_regional_session::cli::RegionalCliProfile::RecordedHourRendered => {
+                    MAX_RECORDED_PROFILE_EVENTS
+                }
+            };
+            let max_events_per_receipt = match options.profile {
+                oa_regional_session::cli::RegionalCliProfile::RecordedHourRendered => {
+                    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
+                }
+                oa_regional_session::cli::RegionalCliProfile::Default
+                | oa_regional_session::cli::RegionalCliProfile::RecordedPeakRendered => {
+                    MAX_EVENTS_PER_RECEIPT
+                }
+            };
+            let frames =
+                parse_input_with_profile_limits(&bytes, max_events, max_events_per_receipt)?;
+            write_report(&output, &frames)
+        }
     }
 }
 

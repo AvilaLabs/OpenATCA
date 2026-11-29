@@ -1,5 +1,6 @@
 #![allow(clippy::expect_used)]
 
+use std::fmt::Write as _;
 use std::fs;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -262,6 +263,213 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
         fs::read(first.join("manifest.tsv")).expect("unchanged")
     );
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+// Mutation killed: the run command summarizes raw source rows into u16 evidence before runtime
+// classification, refusing a source-only cutoff and blocking its later valid clear and alert.
+// REQ: OA-RPL-037
+#[test]
+fn runtime_cli_classifies_more_than_u16_source_only_phases_before_alerting_cutoff() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock follows the Unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "oa-regional-wide-phase-cli-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("create isolated test directory");
+    let input = root.join("synthetic.tsv");
+    let output = root.join("out");
+    let (source, source_only_receipt_ns, accepted_receipt_ns, expected_clear_events) =
+        dense_phase_cli_input();
+    fs::write(&input, source).expect("write bounded synthetic protocol input");
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable)
+        .expect("install standalone test binary");
+    let result = Command::new(&executable)
+        .args(["run", "--synthetic-model", "--input"])
+        .arg(&input)
+        .arg("--out")
+        .arg(&output)
+        .output()
+        .expect("run the regional CLI consumer");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut later_clear_report = None;
+    let mut source_only_frame_found = false;
+    for entry in fs::read_dir(&output).expect("regional output files") {
+        let entry = entry.expect("output entry");
+        if !entry.file_name().to_string_lossy().starts_with("frame-")
+            || entry.path().extension().is_none_or(|ext| ext != "txt")
+        {
+            continue;
+        }
+        let report = fs::read_to_string(entry.path()).expect("read regional frame");
+        source_only_frame_found |=
+            report.contains(&format!("receipt_ns: {source_only_receipt_ns}"));
+        if report.contains(&format!("receipt_ns: {accepted_receipt_ns}")) {
+            later_clear_report = Some(report);
+        }
+    }
+    assert!(!source_only_frame_found);
+    let report = later_clear_report.expect("whole-second accepted cutoff is published");
+    assert!(report.contains(&format!("clear_events: {expected_clear_events}")));
+    let open_alerts = report
+        .split("ca_open: [")
+        .nth(1)
+        .and_then(|section| section.split("],").next())
+        .expect("CA open section is present");
+    assert!(!open_alerts.trim().is_empty());
+    fs::remove_dir_all(root).expect("remove isolated test directory");
+}
+
+fn dense_phase_cli_input() -> (String, i64, i64, u64) {
+    let source_only_receipt_ns = 9_500_000_000;
+    let accepted_receipt_ns = 10_000_000_000;
+    let phase_count = usize::from(u16::MAX) + 1;
+    let mut source = String::from("OA-RS\t1\n");
+    let mut expected_clear_events = None;
+    for line in include_str!("../examples/synthetic-session.tsv")
+        .lines()
+        .skip(1)
+    {
+        if line.starts_with("v1\t9000000000\t") && line.contains("\tROUTE\t") {
+            writeln!(
+                source,
+                "{}",
+                cli_synthetic_event(
+                    9_000_000_000,
+                    12,
+                    "00000000000000000000000000000000",
+                    "ABC101",
+                    "GROUND"
+                )
+            )
+            .expect("append ground row");
+        }
+        if line.starts_with("v1\t9500000000\t") {
+            for offset in 0..phase_count {
+                let sequence = 13_u64 + u64::try_from(offset).expect("phase offset fits");
+                writeln!(
+                    source,
+                    "{}",
+                    cli_synthetic_event(
+                        source_only_receipt_ns,
+                        sequence,
+                        "00000000000000000000000000000000",
+                        "ABC103",
+                        "GROUND_UNKNOWN",
+                    )
+                )
+                .expect("append unmatched phase candidate");
+            }
+            continue;
+        }
+        if line.starts_with("v1\t10000000000\t") && line.contains("\tFLIGHT\t") {
+            let clear_rows = [cli_synthetic_event(
+                accepted_receipt_ns,
+                13_u64 + u64::try_from(phase_count).expect("phase count fits"),
+                "00000000000000000000000000000000",
+                "ABC101",
+                "GROUND_UNKNOWN",
+            )];
+            expected_clear_events = Some(
+                u64::try_from(
+                    clear_rows
+                        .iter()
+                        .filter(|row| row.ends_with("\tGROUND_UNKNOWN"))
+                        .count(),
+                )
+                .expect("fixture clear rows fit the audit counter"),
+            );
+            for row in &clear_rows {
+                writeln!(source, "{row}").expect("append valid clear");
+            }
+            let sequence = 14_u64 + u64::try_from(phase_count).expect("phase count fits");
+            writeln!(
+                source,
+                "{}",
+                cli_synthetic_event(
+                    accepted_receipt_ns,
+                    sequence,
+                    "00000000000000000000000000000001",
+                    "ABC101",
+                    "POS\t410000000\t-869961000\t10000\t20000\t0\t0\tCALLSIGN\tABC101",
+                )
+            )
+            .expect("append first alerting position");
+            writeln!(
+                source,
+                "{}",
+                cli_synthetic_event(
+                    accepted_receipt_ns,
+                    sequence + 1,
+                    "00000000000000000000000000000002",
+                    "ABC102",
+                    "POS\t410000000\t-869939000\t10000\t-20000\t0\t0",
+                )
+            )
+            .expect("append second alerting position");
+        }
+        let adjusted = adjust_cli_alert_trajectory(line);
+        writeln!(source, "{adjusted}").expect("append existing fixture row");
+    }
+    let generated_phase_rows = source
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("\t{source_only_receipt_ns}\t"))
+                && line.ends_with("\tGROUND_UNKNOWN")
+        })
+        .count();
+    assert_eq!(generated_phase_rows, phase_count);
+    let expected_clear_events = expected_clear_events.expect("fixture contains a valid clear");
+    (
+        source,
+        source_only_receipt_ns,
+        accepted_receipt_ns,
+        expected_clear_events,
+    )
+}
+
+fn adjust_cli_alert_trajectory(line: &str) -> String {
+    if line.starts_with("v1\t2000000000\t") {
+        line.replace("\t10000\t100000\t0\t0", "\t10000\t50000\t0\t0")
+            .replace("\t10000\t-100000\t0\t0", "\t10000\t-50000\t0\t0")
+    } else if line.starts_with("v1\t4000000000\t") {
+        line.replace("\t-869964000\t", "\t-869976000\t")
+            .replace("\t-869936000\t", "\t-869924000\t")
+            .replace("\t10000\t100000\t0\t0", "\t10000\t50000\t0\t0")
+            .replace("\t10000\t-100000\t0\t0", "\t10000\t-50000\t0\t0")
+    } else if line.starts_with("v1\t5000000000\t") {
+        line.replace("\t-869952000\t", "\t-869970000\t")
+            .replace("\t-869948000\t", "\t-869930000\t")
+            .replace("\t10000\t100000\t0\t0", "\t10000\t20000\t0\t0")
+            .replace("\t10000\t-100000\t0\t0", "\t10000\t-20000\t0\t0")
+    } else if line.starts_with("v1\t8000000000\t") {
+        line.replace("\t-869916000\t", "\t-869964600\t")
+            .replace("\t-869984000\t", "\t-869935400\t")
+            .replace("\t10000\t100000\t0\t0", "\t10000\t20000\t0\t0")
+            .replace("\t10000\t-100000\t0\t0", "\t10000\t-20000\t0\t0")
+    } else {
+        line.to_owned()
+    }
+}
+
+fn cli_synthetic_event(
+    receipt_ns: i64,
+    sequence: u64,
+    gufi: &str,
+    address: &str,
+    payload: &str,
+) -> String {
+    format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t{gufi}\t{address}\tZAU1\t{payload}"
+    )
 }
 
 // REQ: OA-REG-019, OA-REG-020
