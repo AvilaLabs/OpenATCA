@@ -258,20 +258,7 @@ jobs:
       - name: Tracker package behavior regressions
         run: |
           cargo +1.89.0 test --release --locked -p oa-track
-      - name: Checkout pinned historical source manifests
-        uses: actions/checkout@v4
-        with:
-          repository: AvilaLabs/OpenATCA-evidence
-          ref: 4e95a3642771666f6bd4278108445830dbdbbffd
-          path: .evidence-manifests
-          persist-credentials: false
-          sparse-checkout: |
-            source/64c44e7/manifest.json
-            source/0b93616/manifest.json
-          sparse-checkout-cone-mode: false
       - name: Requirements and assurance traceability
-        env:
-          OPENATCA_EVIDENCE: ${{ github.workspace }}/.evidence-manifests
         run: |
           set -euo pipefail
           python3 tools/test_generate_vdd.py
