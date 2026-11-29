@@ -146,6 +146,14 @@ pub struct NamFlightRuntime {
     last_applied_number: Option<u16>,
 }
 
+pub(crate) fn checkpoint_clone(runtime: &NamFlightRuntime) -> Result<NamFlightRuntime, String> {
+    Ok(NamFlightRuntime {
+        plans: crate::checkpoint::clone_vec(&runtime.plans, runtime.plans.capacity())?,
+        capacity: runtime.capacity,
+        last_applied_number: runtime.last_applied_number,
+    })
+}
+
 pub fn nam_flight_runtime_new(capacity: usize) -> Option<NamFlightRuntime> {
     if capacity == 0 || capacity > MAX_NAM_PLANS {
         return None;

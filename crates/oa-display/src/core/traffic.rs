@@ -232,6 +232,31 @@ pub struct TargetSet {
     trail_lon_e7: Vec<i32>,
 }
 
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
+    Some(TargetSet {
+        capacity: source.capacity,
+        refused_full: source.refused_full,
+        refused_malformed: source.refused_malformed,
+        lat_e7: crate::core::list::checkpoint_vec(&source.lat_e7)?,
+        lon_e7: crate::core::list::checkpoint_vec(&source.lon_e7)?,
+        track_ddeg: crate::core::list::checkpoint_vec(&source.track_ddeg)?,
+        gs_dkt: crate::core::list::checkpoint_vec(&source.gs_dkt)?,
+        alt_ft: crate::core::list::checkpoint_vec(&source.alt_ft)?,
+        addr: crate::core::list::checkpoint_vec(&source.addr)?,
+        ident: crate::core::list::checkpoint_vec(&source.ident)?,
+        ident_age_s: crate::core::list::checkpoint_vec(&source.ident_age_s)?,
+        ident_state: crate::core::list::checkpoint_vec(&source.ident_state)?,
+        callsign: crate::core::list::checkpoint_vec(&source.callsign)?,
+        flags: crate::core::list::checkpoint_vec(&source.flags)?,
+        reacq_age_s: crate::core::list::checkpoint_vec(&source.reacq_age_s)?,
+        r95_m: crate::core::list::checkpoint_vec(&source.r95_m)?,
+        trail_len: crate::core::list::checkpoint_vec(&source.trail_len)?,
+        trail_lat_e7: crate::core::list::checkpoint_vec(&source.trail_lat_e7)?,
+        trail_lon_e7: crate::core::list::checkpoint_vec(&source.trail_lon_e7)?,
+    })
+}
+
 /// Read access to the columns of a [`TargetSet`], all of one length (the number of targets), the
 /// trail columns [`MAX_TRAIL`] times that. A view of plain slices; A7.2: cold struct.
 #[derive(Clone, Copy, Debug)]

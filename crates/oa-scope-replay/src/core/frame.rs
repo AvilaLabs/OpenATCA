@@ -133,6 +133,27 @@ pub struct Replay {
     ell: oa_geo::Ellipsoid,
 }
 
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
+    Some(Replay {
+        cfg: source.cfg,
+        spec: source.spec,
+        buf: {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(source.buf.capacity()).ok()?;
+            buf.extend_from_slice(&source.buf);
+            buf
+        },
+        list: oa_display::core::list::list_checkpoint(&source.list)?,
+        set: oa_display::core::traffic::targets_checkpoint(&source.set)?,
+        view: source.view,
+        model: source.model.clone(),
+        index: source.index.clone(),
+        scratch: source.scratch.clone(),
+        ell: source.ell,
+    })
+}
+
 /// Health telemetry supplied by the scope producer as of the frame time. The historical replay
 /// command uses [`replay_build`] because its clip provides traffic observations only.
 #[derive(Clone, Copy, Debug)]

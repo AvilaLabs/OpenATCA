@@ -126,12 +126,6 @@ pub struct NormalizedInputCounts {
     pub sfdps_rejected_messages: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NormalizedStreamProfile {
-    Legacy,
-    RecordedHour,
-}
-
 const MAX_PENDING_NORMALIZED_EVENTS: usize = crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION;
 type AdsbFrameKey = (u8, u64, u64);
 
@@ -989,16 +983,10 @@ pub fn stream_normalized_events(
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_with_limit(
-        inputs,
-        receive_window_ns,
-        centre,
-        NormalizedStreamProfile::Legacy,
-        visit,
-    )
+    stream_normalized_events_inner(inputs, receive_window_ns, centre, visit)
 }
 
-/// Offline recorded-hour variant; the caller must select this path explicitly for that profile.
+/// Recorded-hour alias; the runtime applies the same stateful cutoff classification.
 pub fn stream_recorded_hour_normalized_events(
     inputs: &[StreamInput],
     receive_window_ns: Option<(i64, i64)>,
@@ -1008,36 +996,22 @@ pub fn stream_recorded_hour_normalized_events(
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_with_limit(
-        inputs,
-        receive_window_ns,
-        centre,
-        NormalizedStreamProfile::RecordedHour,
-        visit,
-    )
+    stream_normalized_events_inner(inputs, receive_window_ns, centre, visit)
 }
 
-pub(crate) fn stream_normalized_events_with_limit(
+fn stream_normalized_events_inner(
     inputs: &[StreamInput],
     receive_window_ns: Option<(i64, i64)>,
     centre: [u8; 4],
-    profile: NormalizedStreamProfile,
     visit: impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
-    let receipt_group_limit = match profile {
-        NormalizedStreamProfile::Legacy => crate::session::MAX_EVENTS_PER_RECEIPT,
-        NormalizedStreamProfile::RecordedHour => {
-            crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-        }
-    };
     if !crate::input::is_valid_centre_code(&centre) {
         return Err("normalization centre must be a valid padded ASCII alphanumeric code".into());
     }
-    let mut normalizer =
-        NormalizedStreamState::new(receive_window_ns, centre, receipt_group_limit, visit)?;
+    let mut normalizer = NormalizedStreamState::new(receive_window_ns, centre, visit)?;
     let recording = stream_oaf_segments_in_window(inputs, receive_window_ns, |frame| {
         normalizer.process_frame(frame)
     })?;
@@ -1130,7 +1104,6 @@ struct NormalizedAdapterCounts {
 struct NormalizedStreamState<F> {
     receive_window_ns: Option<(i64, i64)>,
     centre: [u8; 4],
-    receipt_group_limit: usize,
     sequence_starts: [u64; 2],
     pending_group: Vec<(
         crate::input::NormalizedEvent,
@@ -1157,21 +1130,19 @@ where
     fn new(
         receive_window_ns: Option<(i64, i64)>,
         centre: [u8; 4],
-        receipt_group_limit: usize,
         visit: F,
     ) -> Result<Self, String> {
         let mut pending_group = Vec::new();
         pending_group
-            .try_reserve_exact(receipt_group_limit)
+            .try_reserve_exact(crate::session::MAX_EVENTS_PER_RECEIPT)
             .map_err(|_| "normalized event group allocation refused")?;
         let mut pending_heap = BinaryHeap::new();
         pending_heap
-            .try_reserve(receipt_group_limit)
+            .try_reserve(crate::session::MAX_EVENTS_PER_RECEIPT)
             .map_err(|_| "normalized watermark queue allocation refused")?;
         Ok(Self {
             receive_window_ns,
             centre,
-            receipt_group_limit,
             sequence_starts: [0; 2],
             pending_group,
             pending_heap,
@@ -1265,13 +1236,12 @@ where
                 &mut self.quality_cache
             };
             let adapted =
-                crate::recordings::adapt_recorded_frames_with_sequence_starts_and_quality_limit(
+                crate::recordings::adapt_recorded_frames_with_sequence_starts_and_quality(
                     std::slice::from_ref(&frame),
                     input_counts,
                     100_000,
                     self.centre,
                     self.sequence_starts,
-                    self.receipt_group_limit,
                     quality_cache,
                 )
                 .map_err(|error| format!("normalized adapter refused message: {error:?}"))?;
@@ -1565,15 +1535,12 @@ where
         let pending_group = &mut self.pending_group;
         let normalized_sequences = &mut self.normalized_sequences;
         let visit = &mut self.visit;
-        let counts = &mut self.counts;
         flush_watermarked_groups(
             pending_heap,
             watermark_ns,
-            self.receipt_group_limit,
             pending_group,
             normalized_sequences,
             visit,
-            counts,
         )
     }
 
@@ -1652,7 +1619,6 @@ fn flush_normalized_group(
 fn flush_watermarked_groups(
     heap: &mut BinaryHeap<Reverse<PendingNormalizedEvent>>,
     watermark_ns: i64,
-    receipt_group_limit: usize,
     group: &mut Vec<(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
@@ -1662,7 +1628,6 @@ fn flush_watermarked_groups(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
-    counts: &mut NormalizedAdapterCounts,
 ) -> Result<(), String> {
     while heap
         .peek()
@@ -1685,86 +1650,8 @@ fn flush_watermarked_groups(
                 .ok_or("normalized watermark queue lost an event")?;
             group.push((entry.event, entry.provenance));
         }
-        let admitted_count = group
-            .iter()
-            .filter(|(event, _)| {
-                !matches!(
-                    event.kind,
-                    crate::input::EventKind::Ground | crate::input::EventKind::GroundUnknown
-                )
-            })
-            .count();
-        if admitted_count > receipt_group_limit {
-            record_oversized_receipt_group(counts, group)?;
-            group.clear();
-        } else {
-            flush_normalized_group(group, normalized_sequences, visit)?;
-        }
+        flush_normalized_group(group, normalized_sequences, visit)?;
     }
-    Ok(())
-}
-
-fn record_oversized_receipt_group(
-    counts: &mut NormalizedAdapterCounts,
-    group: &[(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-    )],
-) -> Result<(), String> {
-    let resource_reason = usize::try_from(oa_quarantine::REASON_RESOURCE_LIMIT.trailing_zeros())
-        .map_err(|_| "resource-limit reason index overflow")?;
-    let mut affected_sources = [false; 2];
-    let mut refused_rows = 0u64;
-    for (event, _) in group {
-        let source_index = match event.source {
-            crate::input::SourceKind::Surveillance => 0,
-            crate::input::SourceKind::Flight
-            | crate::input::SourceKind::Route
-            | crate::input::SourceKind::Weather
-            | crate::input::SourceKind::Adaptation => 1,
-        };
-        let source = counts
-            .source_counts
-            .get_mut(source_index)
-            .ok_or("normalized source index invariant")?;
-        source.quarantine_rows = source
-            .quarantine_rows
-            .checked_add(1)
-            .ok_or("source quarantine-row count overflow")?;
-        source.receipt_group_events_refused = source
-            .receipt_group_events_refused
-            .checked_add(1)
-            .ok_or("source refused-event count overflow")?;
-        let reason_count = source
-            .quarantine_reason_counts
-            .get_mut(resource_reason)
-            .ok_or("resource-limit reason index outside fixed counters")?;
-        *reason_count = reason_count
-            .checked_add(1)
-            .ok_or("source quarantine reason count overflow")?;
-        refused_rows = refused_rows
-            .checked_add(1)
-            .ok_or("quarantine-row count overflow")?;
-        *affected_sources
-            .get_mut(source_index)
-            .ok_or("oversized receipt-group source index invariant")? = true;
-    }
-    for (source_index, affected) in affected_sources.into_iter().enumerate() {
-        if affected {
-            let source = counts
-                .source_counts
-                .get_mut(source_index)
-                .ok_or("normalized source index invariant")?;
-            source.receipt_groups_over_capacity = source
-                .receipt_groups_over_capacity
-                .checked_add(1)
-                .ok_or("source oversized-group count overflow")?;
-        }
-    }
-    counts.quarantine_rows = counts
-        .quarantine_rows
-        .checked_add(refused_rows)
-        .ok_or("quarantine-row count overflow")?;
     Ok(())
 }
 
@@ -1962,7 +1849,6 @@ mod tests {
         let mut state = super::NormalizedStreamState::new(
             Some((window_start, window_start + 1_000_000_000)),
             *b"ZAU1",
-            crate::session::MAX_EVENTS_PER_RECEIPT,
             |_, _| Ok(()),
         )?;
         state
@@ -3655,7 +3541,10 @@ mod tests {
     }
 
     #[test]
-    fn normalized_stream_reports_oversized_adsb_receipt_group_aggregates(
+    // Mutation killed: the streaming adapter rejects a cutoff before the stateful runtime
+    // can classify phase candidates and preserve safety events.
+    // REQ: OA-RPL-037
+    fn normalized_stream_transports_oversized_adsb_receipt_group_to_runtime(
     ) -> Result<(), Box<dyn Error>> {
         use super::stream_normalized_events;
         use std::fs::OpenOptions;
@@ -3688,20 +3577,11 @@ mod tests {
             adsb.max_candidate_events_per_frame,
             adsb.candidate_events_before_receipt_filter
         );
-        assert_eq!(adsb.receipt_groups_over_capacity, 1);
-        assert_eq!(
-            adsb.receipt_group_events_refused,
-            adsb.candidate_events_before_receipt_filter
-        );
-        assert_eq!(
-            summary.quarantine_rows,
-            adsb.candidate_events_before_receipt_filter
-        );
-        assert_eq!(
-            adsb.quarantine_rows,
-            adsb.candidate_events_before_receipt_filter
-        );
-        assert_eq!(visited, 0);
+        assert!(adsb.receipt_groups_over_capacity < adsb.message_frames);
+        assert!(adsb.receipt_group_events_refused < adsb.candidate_events_before_receipt_filter);
+        assert!(summary.quarantine_rows < adsb.candidate_events_before_receipt_filter);
+        assert!(adsb.quarantine_rows < adsb.candidate_events_before_receipt_filter);
+        assert_eq!(visited, summary.normalized_events);
         Ok(())
     }
 

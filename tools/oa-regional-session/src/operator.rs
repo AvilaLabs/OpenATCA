@@ -6,7 +6,7 @@ use crate::input::{
 };
 use crate::runtime::{
     regional_adaptation_sha256, regional_new, regional_new_from_issued_package, regional_pixels,
-    regional_step, RegionalFrame, RegionalRuntime,
+    RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
@@ -347,26 +347,17 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<RecordedBatch>, String> {
         };
         let complete = push_event(&mut cursor, event).map_err(|e| format!("input order: {e:?}"))?;
         if let Some(batch) = complete {
-            if batches.len() >= MAX_FRAMES {
-                return Err("recording exceeds 512 receipt groups".into());
-            }
             batches.push(RecordedBatch {
                 receipt_ns: batch.receipt_ns,
                 source_clock_regressions: batch.source_clock_regressions,
                 events: core::mem::take(&mut pending),
             });
         }
-        if pending.len() >= crate::MAX_EVENTS_PER_RECEIPT {
-            return Err("receipt group exceeds 256 rows".into());
-        }
         pending.push(recorded);
     }
     if let Some(batch) =
         flush_receipt_group(&mut cursor).map_err(|e| format!("input order: {e:?}"))?
     {
-        if batches.len() >= MAX_FRAMES {
-            return Err("recording exceeds 512 receipt groups".into());
-        }
         batches.push(RecordedBatch {
             receipt_ns: batch.receipt_ns,
             source_clock_regressions: batch.source_clock_regressions,
@@ -725,7 +716,12 @@ impl SessionRunner {
             &mut self.next_sequence,
             &mut self.journal,
         )?;
-        let mut frame = regional_step(&mut self.runtime, &batch)?;
+        let Some(mut frame) = crate::runtime::regional_step_optional(&mut self.runtime, &batch)?
+        else {
+            self.next_batch += 1;
+            self.selected = None;
+            return Ok(());
+        };
         self.next_batch += 1;
         self.selected = None; // Every command requires selection against the newest view sequence.
         if frame.controller_dispatches.len() > crate::MAX_EVENTS_PER_RECEIPT {

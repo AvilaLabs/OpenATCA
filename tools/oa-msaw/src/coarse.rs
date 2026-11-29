@@ -76,6 +76,13 @@ impl CoarseTerrain {
         self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2
     }
 
+    pub(crate) fn checkpoint(&self) -> Option<Self> {
+        let blocks = crate::checkpoint::clone_map_with(&self.blocks, |values| {
+            crate::checkpoint::clone_vec(values, values.capacity())
+        })?;
+        Some(Self { blocks })
+    }
+
     /// Folds `g` in: every cell that `g` holds whole takes the highest sample touching it (and the
     /// highest of what it had). A cell reached past the grid's edge is left as it was.
     pub fn add_grid(&mut self, g: &Grid) {

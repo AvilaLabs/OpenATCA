@@ -39,6 +39,7 @@ const PATH_TF: u8 = 18;
 
 // A3/C6: cold immutable offline revisions, capped above. Complete converter output retains
 // airway/procedure/MEA/turn provenance even where the baseline predictor cannot use it.
+#[derive(Clone)]
 pub struct RouteRevision {
     pub evidence: t::RevisionEvidence,
     pub text_sha256: [u8; 32],
@@ -99,6 +100,31 @@ pub struct RouteStore {
     pub cursor_text_hashes: Vec<[u8; 32]>,
     pub rejected_legacy_routes: u64,
     pub snapshot_sha256: [u8; 32],
+}
+
+pub(crate) fn checkpoint_clone(store: &RouteStore) -> Result<RouteStore, String> {
+    Ok(RouteStore {
+        revisions: crate::checkpoint::clone_vec(&store.revisions, store.revisions.capacity())?,
+        route_refusals: crate::checkpoint::clone_vec(
+            &store.route_refusals,
+            store.route_refusals.capacity(),
+        )?,
+        history_expiries: crate::checkpoint::clone_vec(
+            &store.history_expiries,
+            store.history_expiries.capacity(),
+        )?,
+        revision_capacity: store.revision_capacity,
+        refusal_capacity: store.refusal_capacity,
+        reclaim_current_by_key: store.reclaim_current_by_key,
+        history_watermark_ms: store.history_watermark_ms,
+        cursors: crate::checkpoint::clone_vec(&store.cursors, store.cursors.capacity())?,
+        cursor_text_hashes: crate::checkpoint::clone_vec(
+            &store.cursor_text_hashes,
+            store.cursor_text_hashes.capacity(),
+        )?,
+        rejected_legacy_routes: store.rejected_legacy_routes,
+        snapshot_sha256: store.snapshot_sha256,
+    })
 }
 
 pub fn route_store_new(snapshot_sha256: [u8; 32]) -> RouteStore {

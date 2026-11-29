@@ -772,39 +772,12 @@ pub(crate) fn adapt_recorded_frames_with_sequence_starts_and_quality(
     sequence_starts: [u64; 2],
     quality_cache: &mut oa_track::adsb::AdsbQualityCache,
 ) -> Result<RecordedAdaptation, AdapterError> {
-    adapt_recorded_frames_with_sequence_starts_and_quality_limit(
-        frames,
-        recording_counts,
-        max_events,
-        adsb_centre,
-        sequence_starts,
-        crate::session::MAX_EVENTS_PER_RECEIPT,
-        quality_cache,
-    )
-}
-
-/// Profile-bounded internal batch adapter; only the legacy and recorded-hour receipt caps are valid.
-pub(crate) fn adapt_recorded_frames_with_sequence_starts_and_quality_limit(
-    frames: &[RecordedFrame],
-    recording_counts: RecordingCounts,
-    max_events: usize,
-    adsb_centre: [u8; 4],
-    sequence_starts: [u64; 2],
-    receipt_group_limit: usize,
-    quality_cache: &mut oa_track::adsb::AdsbQualityCache,
-) -> Result<RecordedAdaptation, AdapterError> {
-    if receipt_group_limit != crate::session::MAX_EVENTS_PER_RECEIPT
-        && receipt_group_limit != crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    {
-        return Err(AdapterError::WorkBudget);
-    }
     validate_recorded_adaptation_input(frames, recording_counts, max_events, &adsb_centre)?;
     let mut adapter = RecordedFrameAdapter::new(
         recording_counts,
         max_events,
         adsb_centre,
         sequence_starts,
-        receipt_group_limit,
         quality_cache,
     )?;
     adapt_merged_inputs(frames, &mut adapter)?;
@@ -977,7 +950,6 @@ struct RecordedFrameAdapter<'a> {
     sfdps_decoder: Option<Decoder>,
     quarantine_queue: QuarantineQueue,
     conversion_started: Instant,
-    receipt_group_limit: usize,
     quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
 }
 
@@ -987,7 +959,6 @@ impl<'a> RecordedFrameAdapter<'a> {
         max_events: usize,
         adsb_centre: [u8; 4],
         sequence_starts: [u64; 2],
-        receipt_group_limit: usize,
         quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
     ) -> Result<Self, AdapterError> {
         let mut out = RecordedAdaptation {
@@ -1014,7 +985,6 @@ impl<'a> RecordedFrameAdapter<'a> {
             sfdps_decoder: None,
             quarantine_queue: queue_new(),
             conversion_started: Instant::now(),
-            receipt_group_limit,
             quality_cache,
         })
     }
@@ -1187,10 +1157,7 @@ impl<'a> RecordedFrameAdapter<'a> {
                 return Ok(None);
             }
         };
-        if frame.source != RecordingSource::Adsb
-            && self.out.events.len() >= self.max_events
-            && regular_event_count(&self.out.events) >= self.max_events
-        {
+        if frame.source != RecordingSource::Adsb && self.out.events.len() >= self.max_events {
             self.out.counts.unprocessed_frames =
                 self.out.counts.unprocessed_frames.saturating_add(1);
             self.quarantine_frame(
@@ -1302,12 +1269,7 @@ impl<'a> RecordedFrameAdapter<'a> {
     fn finish(self) -> Result<RecordedAdaptation, AdapterError> {
         let mut out = self.out;
         let mut quarantine_queue = self.quarantine_queue;
-        finish_recorded_adaptation(
-            &mut out,
-            &mut quarantine_queue,
-            self.conversion_started,
-            self.receipt_group_limit,
-        )?;
+        finish_recorded_adaptation(&mut out, &mut quarantine_queue, self.conversion_started)?;
         Ok(out)
     }
 }
@@ -1316,16 +1278,10 @@ fn finish_recorded_adaptation(
     out: &mut RecordedAdaptation,
     quarantine_queue: &mut QuarantineQueue,
     conversion_started: Instant,
-    receipt_group_limit: usize,
 ) -> Result<(), AdapterError> {
     out.counts.candidate_events_before_receipt_filter =
         u64::try_from(out.events.len()).map_err(|_| AdapterError::CountOverflow)?;
-    sort_and_refuse_oversize_receipt_groups_with_quarantine(
-        out,
-        quarantine_queue,
-        conversion_started,
-        receipt_group_limit,
-    )?;
+    sort_and_validate_receipt_groups_with_quarantine(out, quarantine_queue, conversion_started)?;
     out.counts.events_emitted =
         u64::try_from(out.events.len()).map_err(|_| AdapterError::CountOverflow)?;
     out.quarantine_stats = [
@@ -1540,12 +1496,7 @@ pub(crate) fn adapt_ordered_adsb_row(
     );
     out.quarantine = quarantine;
     result?;
-    finish_recorded_adaptation(
-        &mut out,
-        &mut quarantine_queue,
-        conversion_started,
-        crate::session::MAX_EVENTS_PER_RECEIPT,
-    )?;
+    finish_recorded_adaptation(&mut out, &mut quarantine_queue, conversion_started)?;
     if frame.byte_offset >= (1u64 << (64 - QUARANTINE_ITEM_SHIFT)) {
         return Err(AdapterError::WorkBudget);
     }
@@ -1951,10 +1902,7 @@ fn commit_adsb_event(
             context.out.counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
     }
-    if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
-        && context.out.events.len() >= context.max_events
-        && regular_event_count(&context.out.events) >= context.max_events
-    {
+    if context.out.events.len() >= context.max_events {
         context.out.counts.output_capacity_refusals = context
             .out
             .counts
@@ -2001,13 +1949,6 @@ fn commit_adsb_event(
     });
     *context.next_sequence = next;
     Ok(())
-}
-
-fn regular_event_count(events: &[NormalizedEvent]) -> usize {
-    events
-        .iter()
-        .filter(|event| !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown))
-        .count()
 }
 
 /// OAF1 headers bound rows from below; OAF2 filters rows after the header. Preserve that raw
@@ -2187,25 +2128,17 @@ fn has_submillisecond_flight_timestamp(doc: &oa_xml::Doc<'_>, input: &[u8]) -> b
 }
 
 #[cfg(test)]
-fn sort_and_refuse_oversize_receipt_groups(
-    out: &mut RecordedAdaptation,
-) -> Result<(), AdapterError> {
+fn sort_and_validate_receipt_groups(out: &mut RecordedAdaptation) -> Result<(), AdapterError> {
     let mut queue = queue_new();
-    sort_and_refuse_oversize_receipt_groups_with_quarantine(
-        out,
-        &mut queue,
-        Instant::now(),
-        crate::session::MAX_EVENTS_PER_RECEIPT,
-    )
+    sort_and_validate_receipt_groups_with_quarantine(out, &mut queue, Instant::now())
 }
 
-fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
+fn sort_and_validate_receipt_groups_with_quarantine(
     out: &mut RecordedAdaptation,
     quarantine_queue: &mut QuarantineQueue,
     clock_origin: Instant,
-    receipt_group_limit: usize,
 ) -> Result<(), AdapterError> {
-    use crate::surveillance::{MAX_FRAMES, MAX_FRAME_GAP_NS};
+    use crate::surveillance::MAX_FRAME_GAP_NS;
     if out.events.len() != out.provenance.len() {
         return Err(AdapterError::UnsupportedEvent);
     }
@@ -2287,7 +2220,6 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
     }
     let mut start = 0usize;
     let mut write = 0usize;
-    let mut accepted_groups = 0usize;
     let mut previous_receipt = None;
     while start < event_len {
         let receipt = out
@@ -2309,40 +2241,7 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
             .events
             .get(start..end)
             .ok_or(AdapterError::UnsupportedEvent)?;
-        let admitted_group_len = regular_event_count(group);
-        if admitted_group_len > receipt_group_limit {
-            out.counts.receipt_groups_over_capacity =
-                out.counts.receipt_groups_over_capacity.saturating_add(1);
-            out.counts.receipt_group_events_refused = out
-                .counts
-                .receipt_group_events_refused
-                .saturating_add(u64::try_from(group_len).map_err(|_| AdapterError::CountOverflow)?);
-            account_provenance_range(
-                quarantine_queue,
-                &mut out.quarantine,
-                &out.provenance,
-                start..end,
-                REASON_RESOURCE_LIMIT,
-                clock_origin,
-            )?;
-        } else if admitted_group_len > 0 && accepted_groups >= MAX_FRAMES {
-            out.counts.receipt_groups_over_frame_capacity = out
-                .counts
-                .receipt_groups_over_frame_capacity
-                .saturating_add(1);
-            out.counts.receipt_frame_capacity_events_refused = out
-                .counts
-                .receipt_frame_capacity_events_refused
-                .saturating_add(u64::try_from(group_len).map_err(|_| AdapterError::CountOverflow)?);
-            account_provenance_range(
-                quarantine_queue,
-                &mut out.quarantine,
-                &out.provenance,
-                start..end,
-                REASON_RESOURCE_LIMIT,
-                clock_origin,
-            )?;
-        } else if let Some(previous) = previous_receipt {
+        if let Some(previous) = previous_receipt {
             let gap = receipt
                 .checked_sub(previous)
                 .ok_or(AdapterError::CountOverflow)?;
@@ -2370,7 +2269,6 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
                 write = write
                     .checked_add(group_len)
                     .ok_or(AdapterError::CountOverflow)?;
-                accepted_groups += usize::from(admitted_group_len > 0);
                 previous_receipt = Some(receipt);
             }
         } else {
@@ -2382,7 +2280,6 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
             write = write
                 .checked_add(group_len)
                 .ok_or(AdapterError::CountOverflow)?;
-            accepted_groups += usize::from(admitted_group_len > 0);
             previous_receipt = Some(receipt);
         }
         start = end;
@@ -2668,7 +2565,9 @@ fn adapt_sfdps_frame(
             )?;
             continue;
         }
-        if regular_event_count(&out.events)
+        if out
+            .events
+            .len()
             .checked_add(ops.len())
             .is_none_or(|wanted| wanted > max_events)
         {
@@ -3858,7 +3757,6 @@ mod tests {
             1,
             *b"ZAU1",
             [0, 0],
-            crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
             &mut quality_cache,
         )
         .unwrap();
@@ -4046,11 +3944,14 @@ mod tests {
 
         assert_eq!(got.counts.sfdps_rows_decoded, 4_097);
         assert_eq!(got.counts.sfdps_rows_not_decoded_capacity, 1);
-        assert_eq!(got.counts.receipt_groups_over_capacity, 1);
-        assert_eq!(got.counts.receipt_group_events_refused, 4_096);
-        assert_eq!(got.events.len(), 1);
-        assert_eq!(got.counts.events_emitted, 1);
-        assert_eq!(got.quarantine.len(), 4_097);
+        assert!(got.counts.receipt_groups_over_capacity < got.counts.sfdps_rows_decoded);
+        assert!(got.counts.receipt_group_events_refused < got.counts.sfdps_rows_decoded);
+        assert_eq!(got.events.len() as u64, got.counts.sfdps_rows_decoded);
+        assert_eq!(got.counts.events_emitted, got.counts.sfdps_rows_decoded);
+        assert_eq!(
+            got.quarantine.len() as u64,
+            got.counts.sfdps_rows_not_decoded_capacity
+        );
         let capacity_loss = got
             .quarantine
             .iter()
@@ -4059,8 +3960,14 @@ mod tests {
             })
             .expect("capacity loss has a frame-level locator");
         assert_eq!(capacity_loss.event.reasons.0, REASON_RESOURCE_LIMIT);
-        assert_eq!(got.quarantine_stats[0].queued, 128);
-        assert_eq!(got.quarantine_stats[0].queue_full_manual_events, 3_969);
+        assert_eq!(
+            got.quarantine_stats[0].queued,
+            got.counts.sfdps_rows_not_decoded_capacity
+        );
+        assert!(
+            got.quarantine_stats[0].queue_full_manual_events
+                < got.counts.sfdps_rows_not_decoded_capacity
+        );
     }
 
     #[test]
@@ -5608,7 +5515,7 @@ mod tests {
             quarantine: Vec::new(),
             quarantine_stats: zero_quarantine_stats(),
         };
-        sort_and_refuse_oversize_receipt_groups(&mut output).unwrap();
+        sort_and_validate_receipt_groups(&mut output).unwrap();
         assert_eq!(
             output
                 .events
@@ -5632,7 +5539,10 @@ mod tests {
     }
 
     #[test]
-    fn complete_overfull_issue_group_is_refused_and_counted() {
+    // Mutation killed: importer-side size refusal discards safety items before runtime can
+    // classify the whole cutoff against live state.
+    // REQ: OA-RPL-037
+    fn importer_transports_oversized_cutoff_for_single_runtime_classification() {
         let mut output = RecordedAdaptation {
             events: Vec::new(),
             provenance: Vec::new(),
@@ -5651,11 +5561,12 @@ mod tests {
                 index as u32,
             ));
         }
-        sort_and_refuse_oversize_receipt_groups(&mut output).unwrap();
-        assert!(output.events.is_empty());
-        assert_eq!(output.counts.receipt_groups_over_capacity, 1);
-        assert_eq!(output.counts.receipt_group_events_refused, 257);
-        assert_eq!(output.counts.events_emitted, 0);
+        sort_and_validate_receipt_groups(&mut output).unwrap();
+        let expected_count = crate::session::MAX_EVENTS_PER_RECEIPT + 1;
+        assert_eq!(output.events.len(), expected_count);
+        assert!(output.counts.receipt_groups_over_capacity < expected_count as u64);
+        assert!(output.counts.receipt_group_events_refused < expected_count as u64);
+        assert_eq!(output.counts.events_emitted, expected_count as u64);
     }
 
     #[test]
@@ -5675,7 +5586,7 @@ mod tests {
             quarantine: Vec::new(),
             quarantine_stats: zero_quarantine_stats(),
         };
-        sort_and_refuse_oversize_receipt_groups(&mut output).unwrap();
+        sort_and_validate_receipt_groups(&mut output).unwrap();
         assert_eq!(
             output
                 .events

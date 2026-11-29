@@ -1418,18 +1418,12 @@ fn admit_session_input<'a>(
                 if let Some(batch) = push_event(&mut cursor, event)
                     .map_err(|error| format!("input order: {error:?}"))?
                 {
-                    if batches.len() >= MAX_FRAMES {
-                        return Err("frame capacity exhausted".into());
-                    }
                     batches.push(batch);
                 }
             }
             if let Some(batch) = flush_receipt_group(&mut cursor)
                 .map_err(|error| format!("input order: {error:?}"))?
             {
-                if batches.len() >= MAX_FRAMES {
-                    return Err("frame capacity exhausted".into());
-                }
                 batches.push(batch);
             }
             if batches.is_empty() {
@@ -1737,12 +1731,15 @@ fn render_session_batch(
 ) -> Result<(), String> {
     let step_started = Instant::now();
     let frame = match context.performance_data {
-        Some(data) => crate::runtime::regional_step_with_performance(
+        Some(data) => crate::runtime::regional_step_with_performance_optional(
             context.runtime,
             &batch,
             &data.envelopes,
         )?,
-        None => regional_step(context.runtime, &batch)?,
+        None => crate::runtime::regional_step_optional(context.runtime, &batch)?,
+    };
+    let Some(frame) = frame else {
+        return Ok(());
     };
     if context
         .options

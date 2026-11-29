@@ -9,6 +9,14 @@ use crate::params::{
     INIT_N, LOG_CAPACITY, MAX_TRACKS, OOO_WINDOW_NS, OUT_CAPACITY, RING_DEPTH, TICK_NS,
 };
 
+// Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
+pub(crate) fn checkpoint_vec<T: Clone>(source: &Vec<T>) -> Option<Vec<T>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(source.capacity()).ok()?;
+    copy.extend_from_slice(source);
+    Some(copy)
+}
+
 /// Absent value of an altitude or rate column.
 pub const NONE_I32: i32 = i32::MIN;
 /// Absent address: a measurement without an address cannot be keyed to an ADS-B track.
@@ -413,6 +421,32 @@ pub struct TrackOutput {
     pub flags: Vec<u8>,
 }
 
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn output_checkpoint(source: &TrackOutput) -> Option<TrackOutput> {
+    Some(TrackOutput {
+        capacity: source.capacity,
+        overflow: source.overflow,
+        t_ns: checkpoint_vec(&source.t_ns)?,
+        addr: checkpoint_vec(&source.addr)?,
+        ident: checkpoint_vec(&source.ident)?,
+        ident_ns: checkpoint_vec(&source.ident_ns)?,
+        ident_conflict: checkpoint_vec(&source.ident_conflict)?,
+        lat_e7: checkpoint_vec(&source.lat_e7)?,
+        lon_e7: checkpoint_vec(&source.lon_e7)?,
+        vel_east_mps: checkpoint_vec(&source.vel_east_mps)?,
+        vel_north_mps: checkpoint_vec(&source.vel_north_mps)?,
+        pos_cov_m2: checkpoint_vec(&source.pos_cov_m2)?,
+        vel_cov_m2s2: checkpoint_vec(&source.vel_cov_m2s2)?,
+        turn_rate_rps: checkpoint_vec(&source.turn_rate_rps)?,
+        alt_ft: checkpoint_vec(&source.alt_ft)?,
+        alt_var_ft2: checkpoint_vec(&source.alt_var_ft2)?,
+        vrate_fpm: checkpoint_vec(&source.vrate_fpm)?,
+        mu_h: checkpoint_vec(&source.mu_h)?,
+        mu_v: checkpoint_vec(&source.mu_v)?,
+        flags: checkpoint_vec(&source.flags)?,
+    })
+}
+
 /// One row of a [`TrackOutput`] to be pushed. Plain data (A1); A7.2: transient.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutRow {
@@ -542,6 +576,20 @@ pub struct TrackLog {
     pub updates: Vec<u32>,
     /// `END_*`.
     pub reason: Vec<u8>,
+}
+
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn log_checkpoint(source: &TrackLog) -> Option<TrackLog> {
+    Some(TrackLog {
+        capacity: source.capacity,
+        overflow: source.overflow,
+        addr: checkpoint_vec(&source.addr)?,
+        first_ns: checkpoint_vec(&source.first_ns)?,
+        confirmed_ns: checkpoint_vec(&source.confirmed_ns)?,
+        last_ns: checkpoint_vec(&source.last_ns)?,
+        updates: checkpoint_vec(&source.updates)?,
+        reason: checkpoint_vec(&source.reason)?,
+    })
 }
 
 /// A log with room for `capacity` entries.

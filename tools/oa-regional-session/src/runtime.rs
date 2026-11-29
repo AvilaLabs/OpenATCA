@@ -10,8 +10,8 @@ use crate::flight::{
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
 use crate::route::{self, RouteStore};
 use crate::session::{
-    summarize_input_batch_with_limit, FrameEvidence, ReceiptBatch, MAX_EVENTS_PER_RECEIPT,
-    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    is_phase_candidate, summarize_input_batch_with_limit, CutoffBudget, CutoffClass, FrameEvidence,
+    PreparedCutoff, ReceiptBatch, MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
@@ -349,6 +349,78 @@ pub struct RegionalRuntime {
     final_monitor: Option<ConfiguredFinalMonitor>,
     final_monitor_display: RegionalFinalMonitorFrame,
     final_monitor_marker_budget: usize,
+    phase_candidates_dropped: u64,
+}
+
+impl RegionalRuntime {
+    fn checkpoint_clone(&self) -> Result<Self, String> {
+        Ok(Self {
+            model: self.model.clone(),
+            adaptation_sha256: self.adaptation_sha256,
+            issued_manifest_sha256: self.issued_manifest_sha256,
+            flights: flight::checkpoint_clone(&self.flights)?,
+            surveillance: surveillance::checkpoint_clone(&self.surveillance)?,
+            routes: route::checkpoint_clone(&self.routes)?,
+            nam_flights: nam_flight::checkpoint_clone(&self.nam_flights)?,
+            centre: self.centre,
+            frame_sequence: self.frame_sequence,
+            failed: self.failed,
+            session_namespace: self.session_namespace,
+            quarantine_queue: self.quarantine_queue,
+            interaction: self.interaction.clone(),
+            views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
+            observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
+            next_generation: self.next_generation,
+            console_text: crate::checkpoint::clone_string(
+                &self.console_text,
+                self.console_text.capacity(),
+            )?,
+            profile: self.profile,
+            selected_mode: self.selected_mode,
+            last_automation: self.last_automation,
+            known_flights: crate::checkpoint::clone_vec(
+                &self.known_flights,
+                self.known_flights.capacity(),
+            )?,
+            final_monitor: self
+                .final_monitor
+                .as_ref()
+                .map(checkpoint_final_monitor)
+                .transpose()?,
+            final_monitor_display: checkpoint_final_monitor_frame(&self.final_monitor_display)?,
+            final_monitor_marker_budget: self.final_monitor_marker_budget,
+            phase_candidates_dropped: self.phase_candidates_dropped,
+        })
+    }
+}
+
+fn checkpoint_final_monitor(
+    source: &ConfiguredFinalMonitor,
+) -> Result<ConfiguredFinalMonitor, String> {
+    Ok(ConfiguredFinalMonitor {
+        pair: source.pair,
+        assignments: crate::checkpoint::clone_vec(
+            &source.assignments,
+            source.assignments.capacity(),
+        )?,
+        state: source.state,
+        latest_alerts: crate::checkpoint::clone_vec(
+            &source.latest_alerts,
+            source.latest_alerts.capacity(),
+        )?,
+        loss_reason: source.loss_reason,
+    })
+}
+
+fn checkpoint_final_monitor_frame(
+    source: &RegionalFinalMonitorFrame,
+) -> Result<RegionalFinalMonitorFrame, String> {
+    Ok(RegionalFinalMonitorFrame {
+        status: source.status,
+        alerts: crate::checkpoint::clone_vec(&source.alerts, source.alerts.capacity())?,
+        timing: source.timing,
+        display_stats: source.display_stats,
+    })
 }
 
 /// Versioned capacities for a single offline replay. Defaults reproduce the historic small
@@ -415,8 +487,8 @@ impl RegionalRunProfile {
         profile
     }
 
-    /// Bounded output profile for imported recorded-hour replay. Only this explicitly selected
-    /// offline profile raises the normalized receipt group to accommodate dense SFDPS cutoffs.
+    /// Bounded output profile for imported recorded-hour replay. This profile raises the selected
+    /// runtime cutoff budget for dense SFDPS groups while retaining the same classifier.
     pub const fn recorded_hour_rendered() -> Self {
         let mut profile = Self::recorded_peak_rendered();
         profile.surveillance.max_frames = crate::cli::RECORDED_HOUR_FRAMES;
@@ -539,6 +611,8 @@ pub struct FlightEvidence {
 pub struct RegionalFrame {
     pub sequence: u64,
     pub input: FrameEvidence,
+    /// Cumulative count of phase candidates discarded as unmatched or stale at the runtime.
+    pub phase_candidates_dropped: u64,
     pub surveillance: SurveillanceFrame,
     /// Parallel-runway monitor output; NotConfigured is distinct from an empty healthy result.
     pub final_monitor: RegionalFinalMonitorFrame,
@@ -565,6 +639,11 @@ pub struct RegionalFrame {
     pub controller_selection: Option<oa_display::interaction::FlightIdentity>,
     pub console_text: String,
     pub quarantine: RuntimeQuarantineReport,
+}
+
+struct ExecutedCutoff {
+    frame: Option<RegionalFrame>,
+    dropped_phase_candidates: u64,
 }
 
 /// Aggregate of full-key flight views and co-timed callsign-corroborated track joins for this
@@ -2061,6 +2140,7 @@ fn regional_new_with_source_identity_and_checkpoint(
             Vec::new(),
             None,
         ),
+        phase_candidates_dropped: 0,
     })
 }
 
@@ -2091,26 +2171,14 @@ fn execute(
     runtime: &mut RegionalRuntime,
     batch: &ReceiptBatch,
     performance: Option<&[PerformanceEnvelope]>,
-) -> Result<RegionalFrame, String> {
-    if batch
-        .events
-        .iter()
-        .filter(|event| {
-            !matches!(
-                event.kind,
-                crate::input::EventKind::Ground | crate::input::EventKind::GroundUnknown
-            )
-        })
-        .count()
-        > runtime.profile.max_events_per_receipt
-        || batch.events.iter().any(|e| {
-            e.receipt_ns != batch.receipt_ns
-                || e.input_receipt_ns < 0
-                || e.input_receipt_ns > e.receipt_ns
-                || e.source_ns > e.input_receipt_ns
-                || oa_sealed::in_sealed_window(e.input_receipt_ns)
-        })
-    {
+) -> Result<ExecutedCutoff, String> {
+    if batch.events.iter().any(|e| {
+        e.receipt_ns != batch.receipt_ns
+            || e.input_receipt_ns < 0
+            || e.input_receipt_ns > e.receipt_ns
+            || e.source_ns > e.input_receipt_ns
+            || oa_sealed::in_sealed_window(e.input_receipt_ns)
+    }) {
         return Err("malformed receipt batch".into());
     }
     if !runtime.profile.surveillance.render_scope
@@ -2121,8 +2189,8 @@ fn execute(
     {
         return Err("operator requests are unavailable in the analysis-only replay profile".into());
     }
-    let input = summarize_input_batch_with_limit(batch, runtime.profile.max_events_per_receipt)
-        .map_err(|e| format!("input accounting: {e:?}"))?;
+    let budget = CutoffBudget::for_profile(runtime.profile.max_events_per_receipt)
+        .map_err(|error| format!("cutoff budget: {error:?}"))?;
     let performance_cutoff_ms = match performance {
         Some(_) => Some(route::receipt_cutoff_ms(batch.receipt_ns)?),
         None => None,
@@ -2135,7 +2203,7 @@ fn execute(
     let processing_started = Instant::now();
     let mut quarantine_records = Vec::new();
     quarantine_records
-        .try_reserve_exact(batch.events.len())
+        .try_reserve_exact(budget.limit().min(batch.events.len()))
         .map_err(|_| "runtime quarantine output allocation refused")?;
     if runtime.final_monitor.is_some() {
         surveillance::surveillance_begin_for_monitor(&mut runtime.surveillance, batch.receipt_ns)?;
@@ -2143,10 +2211,47 @@ fn execute(
         surveillance::surveillance_begin(&mut runtime.surveillance, batch.receipt_ns)?;
     }
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
-    let mut flight_operations = Vec::with_capacity(batch.events.len());
-    let mut controller_dispatches = Vec::with_capacity(batch.events.len());
-    for (item_index, event) in batch.events.iter().enumerate() {
+    let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
+    let mut controller_dispatches = Vec::with_capacity(budget.limit().min(batch.events.len()));
+    let mut prepared =
+        PreparedCutoff::new(batch.receipt_ns, batch.source_clock_regressions, budget);
+    let source_only_phase = !batch.events.is_empty() && batch.events.iter().all(is_phase_candidate);
+    for event in &batch.events {
         let item_started = Instant::now();
+        let phase_stage = if is_phase_candidate(event) {
+            Some(surveillance::surveillance_stage_event(
+                &runtime.surveillance,
+                event,
+            ))
+        } else {
+            None
+        };
+        if let Some(Err(error)) = phase_stage {
+            return Err(format!("surveillance adapter preflight: {error:?}"));
+        }
+        let class = if matches!(event.kind, crate::input::EventKind::Position { .. }) {
+            CutoffClass::Measurement
+        } else if is_phase_candidate(event) {
+            match surveillance::phase_candidate_status(&runtime.surveillance, event)? {
+                surveillance::PhaseCandidateStatus::Applicable => CutoffClass::ApplicablePhase,
+                status => {
+                    surveillance::record_non_applicable_phase(&mut runtime.surveillance, status);
+                    CutoffClass::NonApplicablePhase
+                }
+            }
+        } else {
+            CutoffClass::Other
+        };
+        if class == CutoffClass::NonApplicablePhase {
+            prepared
+                .push(event.clone(), class)
+                .map_err(|error| format!("cutoff accounting: {error:?}"))?;
+            continue;
+        }
+        let item_index = prepared.retained().len();
+        prepared
+            .push(event.clone(), class)
+            .map_err(|error| format!("cutoff accounting: {error:?}"))?;
         let eligible = transaction_item(event);
         let order_result = flight::flight_stage_order(&runtime.flights, &order_cursor, event);
         if !eligible {
@@ -2186,8 +2291,9 @@ fn execute(
         }
 
         let route_stage = route::route_stage_event(&runtime.routes, &runtime.model, event)?;
-        let surveillance_stage =
-            surveillance::surveillance_stage_event(&runtime.surveillance, event);
+        let surveillance_stage = phase_stage.unwrap_or_else(|| {
+            surveillance::surveillance_stage_event(&runtime.surveillance, event)
+        });
         let adapter_refusal = flight::flight_stage_adapter_refusal(&runtime.flights, event);
         let mut reasons = match order_result {
             Ok(()) => 0,
@@ -2284,6 +2390,16 @@ fn execute(
             .map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);
     }
+    let dropped_phase_candidates = prepared.dropped_non_applicable_phase();
+    if source_only_phase && prepared.retained().is_empty() {
+        return Ok(ExecutedCutoff {
+            frame: None,
+            dropped_phase_candidates,
+        });
+    }
+    let prepared_batch = prepared.into_batch();
+    let input = summarize_input_batch_with_limit(&prepared_batch, budget.limit())
+        .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
     // Flight ownership presentation currently requires an explicitly selected flight. Per-flight
     // snapshots below preserve every owner; no arbitrary 'first' flight is promoted to selection.
     let configured_track_period = runtime
@@ -2586,42 +2702,58 @@ fn execute(
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
     }
     runtime.final_monitor_display = final_monitor.clone();
-    Ok(RegionalFrame {
-        sequence: runtime.frame_sequence,
-        input,
-        surveillance,
-        final_monitor,
-        automation,
-        flight_operations,
-        flights,
-        flight_data,
-        flight_data_as_of,
-        flight_data_unavailable,
-        flight_correlation,
-        flight_report: flight::flight_driver_report(&runtime.flights),
-        refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
-        controller_views: runtime.views.clone(),
-        controller_dispatches,
-        controller_outcome: oa_display::interaction::command_outcome(&runtime.interaction),
-        controller_selection_kind: oa_display::interaction::selection_kind(&runtime.interaction),
-        controller_selected_address: oa_display::interaction::selected_address(
-            &runtime.interaction,
-        ),
-        controller_selection: oa_display::interaction::selected_identity(&runtime.interaction),
-        console_text: runtime.console_text.clone(),
-        quarantine: RuntimeQuarantineReport {
-            records: quarantine_records,
-            source_stats: quarantine_stats(&runtime.quarantine_queue)?,
-        },
+    Ok(ExecutedCutoff {
+        frame: Some(RegionalFrame {
+            sequence: runtime.frame_sequence,
+            input,
+            phase_candidates_dropped: 0,
+            surveillance,
+            final_monitor,
+            automation,
+            flight_operations,
+            flights,
+            flight_data,
+            flight_data_as_of,
+            flight_data_unavailable,
+            flight_correlation,
+            flight_report: flight::flight_driver_report(&runtime.flights),
+            refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
+            controller_views: runtime.views.clone(),
+            controller_dispatches,
+            controller_outcome: oa_display::interaction::command_outcome(&runtime.interaction),
+            controller_selection_kind: oa_display::interaction::selection_kind(
+                &runtime.interaction,
+            ),
+            controller_selected_address: oa_display::interaction::selected_address(
+                &runtime.interaction,
+            ),
+            controller_selection: oa_display::interaction::selected_identity(&runtime.interaction),
+            console_text: runtime.console_text.clone(),
+            quarantine: RuntimeQuarantineReport {
+                records: quarantine_records,
+                source_stats: quarantine_stats(&runtime.quarantine_queue)?,
+            },
+        }),
+        dropped_phase_candidates,
     })
 }
 
-/// A failed partial application poisons this offline session; callers must reconstruct a fresh
-/// runtime from the admitted prefix. They cannot continue from a partly changed frame.
+/// Runs one clock/input cutoff. Source-only phase candidates return an error without advancing the
+/// frame; stream consumers should use `regional_step_optional` to handle that outcome directly.
 pub fn regional_step(
     runtime: &mut RegionalRuntime,
     batch: &ReceiptBatch,
 ) -> Result<RegionalFrame, String> {
+    regional_step_optional(runtime, batch)?
+        .ok_or_else(|| "cutoff contained only non-applicable phase candidates".into())
+}
+
+/// Runs one input cutoff, returning `None` when all phase candidates are unmatched or stale.
+/// Empty batches remain declared clock ticks and produce a frame.
+pub fn regional_step_optional(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+) -> Result<Option<RegionalFrame>, String> {
     regional_step_inner(runtime, batch, None)
 }
 
@@ -2633,6 +2765,15 @@ pub fn regional_step_with_performance(
     batch: &ReceiptBatch,
     performance: &[PerformanceEnvelope],
 ) -> Result<RegionalFrame, String> {
+    regional_step_with_performance_optional(runtime, batch, performance)?
+        .ok_or_else(|| "cutoff contained only non-applicable phase candidates".into())
+}
+
+pub fn regional_step_with_performance_optional(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+    performance: &[PerformanceEnvelope],
+) -> Result<Option<RegionalFrame>, String> {
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
@@ -2649,26 +2790,36 @@ fn regional_step_inner(
     runtime: &mut RegionalRuntime,
     batch: &ReceiptBatch,
     performance: Option<&[PerformanceEnvelope]>,
-) -> Result<RegionalFrame, String> {
+) -> Result<Option<RegionalFrame>, String> {
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
-    match execute(runtime, batch, performance) {
-        Ok(frame) => {
-            // `RegionalFrame` owns copied route/view values; no renderer or caller retains a
-            // borrow into the route store. Advancing only after the complete frame exists means
-            // failed work never reclaims history or frees current-plan storage.
+    let mut staged = runtime.checkpoint_clone()?;
+    let executed = execute(&mut staged, batch, performance)?;
+    let dropped_total = runtime
+        .phase_candidates_dropped
+        .checked_add(executed.dropped_phase_candidates)
+        .ok_or("phase candidate audit counter overflow")?;
+    match executed.frame {
+        Some(mut frame) => {
             route::advance_route_history_watermark(
-                &mut runtime.routes,
+                &mut staged.routes,
                 batch.receipt_ns / 1_000_000,
             );
-            Ok(frame)
+            staged.phase_candidates_dropped = dropped_total;
+            frame.phase_candidates_dropped = dropped_total;
+            *runtime = staged;
+            Ok(Some(frame))
         }
-        Err(error) => {
-            runtime.failed = true;
-            Err(error)
+        None => {
+            runtime.phase_candidates_dropped = dropped_total;
+            Ok(None)
         }
     }
+}
+
+pub fn regional_phase_candidates_dropped(runtime: &RegionalRuntime) -> u64 {
+    runtime.phase_candidates_dropped
 }
 
 pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
@@ -4524,11 +4675,31 @@ mod transaction_tests {
             RegionalRunProfile::recorded_peak_rendered(),
         )
         .unwrap();
+        let legacy_sequence_before = legacy.frame_sequence;
         assert_eq!(
             surveillance::tracker_drop_after_ns(&legacy.surveillance),
             oa_track::DEFAULT_CONFIG.drop_after_ns
         );
         assert!(regional_step(&mut legacy, &batch).is_err());
+        assert!(
+            !legacy.failed,
+            "rejected cutoff must leave original runtime usable"
+        );
+        assert_eq!(legacy.frame_sequence, legacy_sequence_before);
+        assert_eq!(
+            regional_step(
+                &mut legacy,
+                &ReceiptBatch {
+                    receipt_ns: receipt_ns + surveillance::SECOND_NS,
+                    source_clock_regressions: 0,
+                    events: Vec::new(),
+                }
+            )
+            .unwrap()
+            .sequence,
+            legacy_sequence_before + 1,
+            "valid continuation after rejection must use the untouched frame sequence"
+        );
 
         let mut hour = regional_new_with_profile(
             model,
@@ -4549,11 +4720,11 @@ mod transaction_tests {
         );
     }
 
-    // Mutation killed: widening FrameEvidence counters lets an unbounded phase-only group reach
-    // runtime consumers instead of refusing before a frame is committed.
+    // Mutation killed: counting unmatched phase rows against the u16 evidence ceiling poisons
+    // later safety cutoffs even though the runtime has no track to update.
     // REQ: OA-RPL-037
     #[test]
-    fn phase_only_batch_over_u16_evidence_limit_refuses_before_frame_commit() {
+    fn unmatched_phase_cutoff_over_u16_evidence_limit_is_source_only_and_does_not_poison() {
         let mut engine = runtime();
         let receipt_ns = 1_800_000_000_000_000_000;
         let before_sequence = engine.frame_sequence;
@@ -4579,9 +4750,15 @@ mod transaction_tests {
             events,
         };
 
-        assert!(regional_step(&mut engine, &batch).is_err());
-        assert!(engine.failed);
+        assert!(regional_step_optional(&mut engine, &batch)
+            .unwrap()
+            .is_none());
+        assert!(!engine.failed);
         assert_eq!(engine.frame_sequence, before_sequence);
+        assert_eq!(
+            regional_phase_candidates_dropped(&engine),
+            batch.events.len() as u64
+        );
     }
 
     // kills the mutation that rejects a native three-character ARTCC after

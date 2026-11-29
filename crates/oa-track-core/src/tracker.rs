@@ -175,6 +175,55 @@ pub struct Tracker {
     mask: usize,
 }
 
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
+    Some(Tracker {
+        cfg: t.cfg,
+        stats: t.stats,
+        log: crate::types::log_checkpoint(&t.log)?,
+        clock_ns: t.clock_ns,
+        gate: t.gate,
+        held: crate::types::checkpoint_vec(&t.held)?,
+        held_n: t.held_n,
+        newest_update_ns: t.newest_update_ns,
+        next_tick_ns: t.next_tick_ns,
+        high: t.high,
+        active: t.active,
+        key: crate::types::checkpoint_vec(&t.key)?,
+        ident: crate::types::checkpoint_vec(&t.ident)?,
+        ident_ns: crate::types::checkpoint_vec(&t.ident_ns)?,
+        ident_conflict: crate::types::checkpoint_vec(&t.ident_conflict)?,
+        state: crate::types::checkpoint_vec(&t.state)?,
+        first_ns: crate::types::checkpoint_vec(&t.first_ns)?,
+        confirmed_ns: crate::types::checkpoint_vec(&t.confirmed_ns)?,
+        last_ns: crate::types::checkpoint_vec(&t.last_ns)?,
+        disagree_until_ns: crate::types::checkpoint_vec(&t.disagree_until_ns)?,
+        expected_ns: crate::types::checkpoint_vec(&t.expected_ns)?,
+        updates: crate::types::checkpoint_vec(&t.updates)?,
+        hits: crate::types::checkpoint_vec(&t.hits)?,
+        cur: crate::types::checkpoint_vec(&t.cur)?,
+        ring_len: crate::types::checkpoint_vec(&t.ring_len)?,
+        ring_head: crate::types::checkpoint_vec(&t.ring_head)?,
+        cat: crate::types::checkpoint_vec(&t.cat)?,
+        anchor: crate::types::checkpoint_vec(&t.anchor)?,
+        ring_m: crate::types::checkpoint_vec(&t.ring_m)?,
+        mv_on: crate::types::checkpoint_vec(&t.mv_on)?,
+        mv_start_ns: crate::types::checkpoint_vec(&t.mv_start_ns)?,
+        mv_first_ns: crate::types::checkpoint_vec(&t.mv_first_ns)?,
+        mv_first_sens: crate::types::checkpoint_vec(&t.mv_first_sens)?,
+        mv_old_vote_ns: crate::types::checkpoint_vec(&t.mv_old_vote_ns)?,
+        mv_resync_until_ns: crate::types::checkpoint_vec(&t.mv_resync_until_ns)?,
+        mv_snap: crate::types::checkpoint_vec(&t.mv_snap)?,
+        snaps: crate::types::checkpoint_vec(&t.snaps)?,
+        snap_free: crate::types::checkpoint_vec(&t.snap_free)?,
+        mv_live: t.mv_live,
+        hold_on: t.hold_on,
+        free: crate::types::checkpoint_vec(&t.free)?,
+        index: crate::types::checkpoint_vec(&t.index)?,
+        mask: t.mask,
+    })
+}
+
 fn blank_filter() -> Filter {
     let m = VModel {
         x: [0.0; 2],

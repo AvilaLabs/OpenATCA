@@ -39,6 +39,35 @@ pub struct MsawState {
     pub(crate) lost_input: u64,
 }
 
+/// Copies one in-progress cycle for a caller-owned transaction while preserving every
+/// preallocated table capacity. `None` means the checkpoint allocation was refused.
+pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {
+    fn copy<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
+        if capacity < source.len() {
+            return None;
+        }
+        let mut result = Vec::new();
+        result.try_reserve_exact(capacity).ok()?;
+        result.extend(source.iter().cloned());
+        (result.capacity() >= capacity).then_some(result)
+    }
+    Some(MsawState {
+        cfg: source.cfg,
+        cidx: source.cidx.checkpoint()?,
+        plan: copy(&source.plan, source.plan.capacity())?,
+        points: copy(&source.points, source.points.capacity())?,
+        scratch: copy(&source.scratch, source.scratch.capacity())?,
+        open: copy(&source.open, source.open.capacity())?,
+        last_ns: source.last_ns,
+        started: source.started,
+        pending: source.pending,
+        pending_t: source.pending_t,
+        pending_refused: source.pending_refused,
+        totals: source.totals,
+        lost_input: source.lost_input,
+    })
+}
+
 fn pos(x: f64) -> bool {
     x.is_finite() && x > 0.0
 }

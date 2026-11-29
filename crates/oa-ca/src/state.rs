@@ -13,6 +13,14 @@ use crate::types::{
 };
 use crate::volume::volume_maxima;
 
+// Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
+fn checkpoint_vec<T: Clone>(source: &Vec<T>) -> Option<Vec<T>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(source.capacity()).ok()?;
+    copy.extend_from_slice(source);
+    Some(copy)
+}
+
 /// One pair inside the grid's reach, ordered by flat separation then by track numbers (tracks
 /// are in address order, so ties break by address): the order of the candidate table that keeps
 /// the nearest. The order of evaluation is the cycle's own (`time_to_reach` first).
@@ -71,6 +79,37 @@ pub struct CaState {
     /// Rows lost before reaching the next cycle, told by the caller.
     pub(crate) lost_input: u64,
     pub(crate) lost_input_overflow: bool,
+}
+
+/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
+pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
+    Some(CaState {
+        cfg: state.cfg,
+        look_ahead_s: state.look_ahead_s,
+        h_max_m: state.h_max_m,
+        v_max_ft: state.v_max_ft,
+        band_deg: state.band_deg,
+        lon_cells: checkpoint_vec(&state.lon_cells)?,
+        first_cell: checkpoint_vec(&state.first_cell)?,
+        cos_edge: checkpoint_vec(&state.cos_edge)?,
+        scratch: checkpoint_vec(&state.scratch)?,
+        obs: checkpoint_vec(&state.obs)?,
+        cos_lat: checkpoint_vec(&state.cos_lat)?,
+        tan_lat: checkpoint_vec(&state.tan_lat)?,
+        unit: checkpoint_vec(&state.unit)?,
+        speed: checkpoint_vec(&state.speed)?,
+        frames: checkpoint_vec(&state.frames)?,
+        keys: checkpoint_vec(&state.keys)?,
+        cands: checkpoint_vec(&state.cands)?,
+        open: checkpoint_vec(&state.open)?,
+        alt_prev: checkpoint_vec(&state.alt_prev)?,
+        alt_next: checkpoint_vec(&state.alt_next)?,
+        last_ns: state.last_ns,
+        started: state.started,
+        totals: state.totals,
+        lost_input: state.lost_input,
+        lost_input_overflow: state.lost_input_overflow,
+    })
 }
 
 const MAX_TRACKS_LIMIT: usize = 1 << 20;

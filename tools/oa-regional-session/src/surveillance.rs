@@ -191,6 +191,62 @@ pub struct Surveillance {
     tracker_drop_after_ns: i64,
 }
 
+pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
+    let mut alerts = source.alerts.clone();
+    alerts.items =
+        crate::checkpoint::clone_vec(&source.alerts.items, source.alerts.items.capacity())?;
+    let mut events = source.events.clone();
+    events.items =
+        crate::checkpoint::clone_vec(&source.events.items, source.events.items.capacity())?;
+    Ok(Surveillance {
+        tracker: oa_track::tracker_checkpoint(&source.tracker)
+            .ok_or("tracker transaction checkpoint allocation refused")?,
+        drain: oa_track::output_checkpoint(&source.drain)
+            .ok_or("tracker drain checkpoint allocation refused")?,
+        frame_snapshot: oa_track::output_checkpoint(&source.frame_snapshot)
+            .ok_or("tracker snapshot checkpoint allocation refused")?,
+        scope: oa_scope_replay::frame::replay_checkpoint(&source.scope)
+            .ok_or("scope replay checkpoint allocation refused")?,
+        ca: oa_ca::ca_checkpoint(&source.ca).ok_or("CA checkpoint allocation refused")?,
+        alerts,
+        events,
+        states: source.states.clone(),
+        inhibits: Box::new(source.inhibits.as_ref().clone()),
+        seen: source.seen,
+        down: source.down,
+        track_down: source.track_down,
+        track_measurement_seen_ns: source.track_measurement_seen_ns,
+        measurement_rejections: source.measurement_rejections,
+        previous_ns: source.previous_ns,
+        frames: source.frames,
+        completed: source.completed,
+        failed: source.failed,
+        overlay_base: source.overlay_base,
+        presentation_updates: source.presentation_updates,
+        map_labels_yielded: source.map_labels_yielded,
+        data_blocks_not_placed: source.data_blocks_not_placed,
+        priority_text_start: source.priority_text_start,
+        traffic_blocks: crate::checkpoint::clone_vec(
+            &source.traffic_blocks,
+            source.traffic_blocks.capacity(),
+        )?,
+        msaw: source
+            .msaw
+            .as_ref()
+            .map(crate::msaw_bridge::checkpoint_clone)
+            .transpose()?,
+        msaw_marker_budget: source.msaw_marker_budget,
+        baro_seen: source.baro_seen.clone(),
+        track_callsigns: source.track_callsigns.clone(),
+        ground_transitions: source.ground_transitions.clone(),
+        ground_transitions_applied: source.ground_transitions_applied,
+        ground_transitions_unmatched: source.ground_transitions_unmatched,
+        ground_transitions_stale: source.ground_transitions_stale,
+        profile: source.profile,
+        tracker_drop_after_ns: source.tracker_drop_after_ns,
+    })
+}
+
 /// Callsign carried by an accepted position observation. It may survive coast frames only while
 /// the live tracker emits the same address/source epoch within its configured drop interval.
 /// This is observation-level corroboration data, never an authentication claim.
@@ -216,6 +272,54 @@ struct GroundCausality {
     on_ground: bool,
 }
 const _: () = assert!(core::mem::size_of::<GroundCausality>() == 24);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhaseCandidateStatus {
+    Applicable,
+    Unmatched,
+    Stale,
+}
+
+/// Classifies phase evidence against the live tracker and its current causal key. This is the
+/// single consumer-side applicability decision used by cutoff admission.
+pub(crate) fn phase_candidate_status(
+    s: &Surveillance,
+    event: &NormalizedEvent,
+) -> Result<PhaseCandidateStatus, String> {
+    let address = event.identity.aircraft_address;
+    let live = tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address);
+    if !live {
+        return Ok(PhaseCandidateStatus::Unmatched);
+    }
+    let Some(evidence) = s.ground_transitions.get(&address) else {
+        return match event.kind {
+            EventKind::Ground => Err("matched track has no bounded ground-causality entry".into()),
+            EventKind::GroundUnknown => Ok(PhaseCandidateStatus::Unmatched),
+            _ => Err("phase classification received a non-phase event".into()),
+        };
+    };
+    let order = CausalOrder {
+        source_ns: event.source_ns,
+        sequence: event.sequence,
+    };
+    Ok(if order > evidence.latest {
+        PhaseCandidateStatus::Applicable
+    } else {
+        PhaseCandidateStatus::Stale
+    })
+}
+
+pub(crate) fn record_non_applicable_phase(s: &mut Surveillance, status: PhaseCandidateStatus) {
+    match status {
+        PhaseCandidateStatus::Applicable => {}
+        PhaseCandidateStatus::Unmatched => {
+            s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(1);
+        }
+        PhaseCandidateStatus::Stale => {
+            s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
+        }
+    }
+}
 
 fn prune_ground_transitions(
     ground: &mut BTreeMap<u32, GroundCausality>,

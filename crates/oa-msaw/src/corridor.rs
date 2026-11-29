@@ -31,6 +31,13 @@ impl CorridorIndex {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    pub fn checkpoint(&self) -> Option<Self> {
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(self.entries.capacity()).ok()?;
+        entries.extend(self.entries.iter().copied());
+        (entries.capacity() >= self.entries.capacity()).then_some(Self { entries })
+    }
 }
 
 /// The cells, as (south, north, west, east) inclusive, that the bounding box of the corridor

@@ -11,6 +11,7 @@
 
 pub mod args;
 pub mod chart_raster;
+mod checkpoint;
 pub mod cifp;
 pub mod coarse;
 pub mod config;

@@ -10,8 +10,110 @@ use crate::input::{EventKind, NormalizedEvent, SourceKind};
 /// in the same atomic group but do not consume this admission budget; all still count toward the
 /// session-wide event limit and batch accounting.
 pub const MAX_EVENTS_PER_RECEIPT: usize = 256;
-/// Hour-profile-only ceiling for a dense normalized receipt cutoff.
+/// Hour-profile ceiling for a dense normalized receipt cutoff.
 pub const RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT: usize = 8_192;
+
+/// One receipt cutoff's selected-input budget. Adapters transport phase candidates without
+/// deciding whether they apply; the runtime classifies them against its live state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CutoffBudget {
+    limit: usize,
+}
+
+impl CutoffBudget {
+    pub(crate) fn for_profile(limit: usize) -> Result<Self, SessionError> {
+        if matches!(
+            limit,
+            MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
+        ) {
+            Ok(Self { limit })
+        } else {
+            Err(SessionError::ReceiptGroupFull)
+        }
+    }
+
+    pub(crate) fn limit(self) -> usize {
+        self.limit
+    }
+}
+
+/// Final consumer classification for one cutoff event. Only the runtime can decide whether a
+/// phase candidate changes live-track causality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CutoffClass {
+    Measurement,
+    ApplicablePhase,
+    NonApplicablePhase,
+    Other,
+}
+
+/// The runtime's single prepared view of a cutoff. Retained events stay in their original order;
+/// non-applicable phase rows are counted and excluded before IDs and frame evidence are assigned.
+pub(crate) struct PreparedCutoff {
+    receipt_ns: i64,
+    source_clock_regressions: u64,
+    budget: CutoffBudget,
+    retained: Vec<NormalizedEvent>,
+    dropped_non_applicable_phase: u64,
+}
+
+impl PreparedCutoff {
+    pub(crate) fn new(
+        receipt_ns: i64,
+        source_clock_regressions: u64,
+        budget: CutoffBudget,
+    ) -> Self {
+        Self {
+            receipt_ns,
+            source_clock_regressions,
+            budget,
+            retained: Vec::with_capacity(budget.limit()),
+            dropped_non_applicable_phase: 0,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        event: NormalizedEvent,
+        class: CutoffClass,
+    ) -> Result<(), SessionError> {
+        if class == CutoffClass::NonApplicablePhase {
+            self.dropped_non_applicable_phase = self
+                .dropped_non_applicable_phase
+                .checked_add(1)
+                .ok_or(SessionError::EventCountOverflow)?;
+            return Ok(());
+        }
+        if self.retained.len() >= self.budget.limit() {
+            return Err(SessionError::ReceiptGroupFull);
+        }
+        self.retained
+            .try_reserve(1)
+            .map_err(|_| SessionError::EventCountOverflow)?;
+        self.retained.push(event);
+        Ok(())
+    }
+
+    pub(crate) fn retained(&self) -> &[NormalizedEvent] {
+        &self.retained
+    }
+
+    pub(crate) fn dropped_non_applicable_phase(&self) -> u64 {
+        self.dropped_non_applicable_phase
+    }
+
+    pub(crate) fn into_batch(self) -> ReceiptBatch {
+        ReceiptBatch {
+            receipt_ns: self.receipt_ns,
+            source_clock_regressions: self.source_clock_regressions,
+            events: self.retained,
+        }
+    }
+}
+
+pub(crate) fn is_phase_candidate(event: &NormalizedEvent) -> bool {
+    matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
+}
 
 /// Maximum normalized input events accepted by one invocation.
 pub const MAX_SESSION_EVENTS: usize = 100_000;
@@ -55,7 +157,6 @@ pub enum SessionError {
 /// Bounded cursor over one strictly receipt-ordered normalized timeline. A7.2: cold shell struct.
 pub struct SessionCursor {
     pending: Vec<NormalizedEvent>,
-    pending_admission_events: usize,
     receipt_ns: Option<i64>,
     prior_receipt_ns: Option<i64>,
     prior_source_ns: [Option<i64>; 5],
@@ -71,7 +172,6 @@ pub struct SessionCursor {
 pub fn session_cursor_new() -> SessionCursor {
     SessionCursor {
         pending: Vec::with_capacity(MAX_EVENTS_PER_RECEIPT),
-        pending_admission_events: 0,
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -107,7 +207,6 @@ pub fn session_cursor_new_with_profile_limits(
     }
     Ok(SessionCursor {
         pending: Vec::with_capacity(max_events_per_receipt),
-        pending_admission_events: 0,
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -194,11 +293,6 @@ pub fn push_event(
         {
             return Err(SessionError::EqualTimeOrderRegression);
         }
-        if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
-            && cursor.pending_admission_events >= cursor.max_events_per_receipt
-        {
-            return Err(SessionError::ReceiptGroupFull);
-        }
     }
     let Some(prior_source_slot) = cursor.prior_source_ns.get_mut(source_ix) else {
         return Err(SessionError::EventCountOverflow);
@@ -246,15 +340,6 @@ pub fn push_event(
         _ => None,
     };
 
-    if !same_receipt {
-        cursor.pending_admission_events = 0;
-    }
-    if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown) {
-        cursor.pending_admission_events = cursor
-            .pending_admission_events
-            .checked_add(1)
-            .ok_or(SessionError::EventCountOverflow)?;
-    }
     cursor.pending.push(event);
     cursor.receipt_ns = Some(event.receipt_ns);
     cursor.prior_receipt_ns = Some(event.receipt_ns);
@@ -282,7 +367,6 @@ pub fn flush_receipt_group(
     );
     let events = compact_profile_batch(events, cursor.max_events_per_receipt);
     cursor.receipt_ns = None;
-    cursor.pending_admission_events = 0;
     let source_clock_regressions = cursor.source_clock_regressions;
     cursor.source_clock_regressions = 0;
     cursor.closed = true;
@@ -421,37 +505,36 @@ mod profile_limit_tests {
     }
 
     #[test]
-    fn recorded_hour_receipt_cap_is_explicit_bounded_and_profile_specific() -> Result<(), String> {
+    fn cursor_transports_dense_cutoffs_to_the_runtime_budget_owner() -> Result<(), String> {
         let mut ordinary = session_cursor_new_with_limit(10_000)
             .map_err(|error| format!("ordinary cursor limit is valid: {error:?}"))?;
-        for sequence in 1..=MAX_EVENTS_PER_RECEIPT as u64 {
+        for sequence in 1..=MAX_EVENTS_PER_RECEIPT as u64 + 1 {
             push_event(&mut ordinary, same_receipt_event(sequence)).map_err(|error| {
-                format!("ordinary receipt group remains within its cap: {error:?}")
+                format!(
+                    "ordinary cursor transports the group for runtime classification: {error:?}"
+                )
             })?;
         }
-        assert!(matches!(
-            push_event(
-                &mut ordinary,
-                same_receipt_event(MAX_EVENTS_PER_RECEIPT as u64 + 1)
-            ),
-            Err(SessionError::ReceiptGroupFull)
-        ));
+        let ordinary_batch = flush_receipt_group(&mut ordinary)
+            .map_err(|error| format!("ordinary group closes: {error:?}"))?
+            .ok_or("ordinary group is retained")?;
+        assert_eq!(ordinary_batch.events.len(), MAX_EVENTS_PER_RECEIPT + 1);
 
         let mut hour =
             session_cursor_new_with_profile_limits(10_000, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
                 .map_err(|error| format!("recorded-hour cursor limit is valid: {error:?}"))?;
-        for sequence in 1..=RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT as u64 {
+        for sequence in 1..=RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT as u64 + 1 {
             push_event(&mut hour, same_receipt_event(sequence)).map_err(|error| {
-                format!("recorded-hour receipt group remains within its cap: {error:?}")
+                format!("recorded-hour cursor transports the group for runtime classification: {error:?}")
             })?;
         }
-        assert!(matches!(
-            push_event(
-                &mut hour,
-                same_receipt_event(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT as u64 + 1)
-            ),
-            Err(SessionError::ReceiptGroupFull)
-        ));
+        let hour_batch = flush_receipt_group(&mut hour)
+            .map_err(|error| format!("recorded-hour group closes: {error:?}"))?
+            .ok_or("recorded-hour group is retained")?;
+        assert_eq!(
+            hour_batch.events.len(),
+            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT + 1
+        );
         assert!(matches!(
             session_cursor_new_with_profile_limits(
                 10_000,
@@ -486,6 +569,34 @@ mod profile_limit_tests {
                 .map_err(|error| format!("test input count fits u16: {error}"))?
         );
         Ok(())
+    }
+
+    // Mutation killed: charging NON_APPLICABLE_PHASE against the shared cutoff budget.
+    #[test]
+    fn prepared_cutoff_keeps_safety_items_after_more_than_one_budget_of_noops() {
+        let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)
+            .expect("declared profile budget is valid");
+        let mut prepared = super::PreparedCutoff::new(1, 0, budget);
+        for sequence in 1..=budget.limit() * 2 {
+            let mut candidate = same_receipt_event(sequence as u64);
+            candidate.kind = EventKind::GroundUnknown;
+            prepared
+                .push(candidate, super::CutoffClass::NonApplicablePhase)
+                .expect("non-applicable phase work is counted without consuming budget");
+        }
+        for sequence in 1..=budget.limit() {
+            prepared
+                .push(
+                    same_receipt_event(sequence as u64),
+                    super::CutoffClass::Measurement,
+                )
+                .expect("measurement retains its budget slot after no-op phase candidates");
+        }
+        assert_eq!(prepared.retained().len(), budget.limit());
+        assert_eq!(
+            prepared.dropped_non_applicable_phase(),
+            (budget.limit() * 2) as u64
+        );
     }
 
     #[test]

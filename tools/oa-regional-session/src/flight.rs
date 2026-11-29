@@ -113,6 +113,25 @@ pub struct FlightDriver {
     capacity: usize,
 }
 
+pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, String> {
+    let mut table = driver.table.clone();
+    table.flights =
+        crate::checkpoint::clone_vec(&driver.table.flights, driver.table.flights.capacity())?;
+    table.free = crate::checkpoint::clone_vec(&driver.table.free, driver.table.free.capacity())?;
+    table.refusals =
+        crate::checkpoint::clone_vec(&driver.table.refusals, driver.table.refusals.capacity())?;
+    table.conflicts =
+        crate::checkpoint::clone_vec(&driver.table.conflicts, driver.table.conflicts.capacity())?;
+    table.removals =
+        crate::checkpoint::clone_vec(&driver.table.removals, driver.table.removals.capacity())?;
+    Ok(FlightDriver {
+        table,
+        stats: driver.stats,
+        last_receipt_ns: driver.last_receipt_ns,
+        capacity: driver.capacity,
+    })
+}
+
 /// Read-only ordering state for a receipt batch. Rejected items do not advance this cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlightOrderCursor {
