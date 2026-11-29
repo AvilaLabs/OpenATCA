@@ -246,8 +246,21 @@ fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32) 
     }
 }
 
-fn ground_report_is_stale(evidence: GroundCausality, order: CausalOrder) -> bool {
-    order <= evidence.latest
+fn advance_if_newer(
+    s: &mut Surveillance,
+    address: u32,
+    order: CausalOrder,
+    on_ground: bool,
+) -> bool {
+    let Some(evidence) = s.ground_transitions.get_mut(&address) else {
+        return false;
+    };
+    if order <= evidence.latest {
+        return false;
+    }
+    evidence.latest = order;
+    evidence.on_ground = on_ground;
+    true
 }
 
 fn update_position_causality(
@@ -255,11 +268,8 @@ fn update_position_causality(
     address: u32,
     order: CausalOrder,
 ) -> Result<(), String> {
-    if let Some(evidence) = s.ground_transitions.get_mut(&address) {
-        if order > evidence.latest {
-            evidence.latest = order;
-            evidence.on_ground = false;
-        }
+    if s.ground_transitions.contains_key(&address) {
+        advance_if_newer(s, address, order, false);
         return Ok(());
     }
     if !tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address) {
@@ -1119,20 +1129,13 @@ fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(
         source_ns: event.source_ns,
         sequence: event.sequence,
     };
-    let is_stale = s
-        .ground_transitions
-        .get(&address)
-        .is_none_or(|evidence| ground_report_is_stale(*evidence, order));
-    if is_stale {
+    if !s.ground_transitions.contains_key(&address) {
+        return Err("matched track has no bounded ground-causality entry".into());
+    }
+    if !advance_if_newer(s, address, order, true) {
         s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
         return Ok(());
     }
-    let evidence = s
-        .ground_transitions
-        .get_mut(&address)
-        .ok_or("matched track has no bounded ground-causality entry")?;
-    evidence.latest = order;
-    evidence.on_ground = true;
     s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
     Ok(())
 }
@@ -1143,12 +1146,7 @@ fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
         source_ns: event.source_ns,
         sequence: event.sequence,
     };
-    if let Some(evidence) = s.ground_transitions.get_mut(&address) {
-        if order > evidence.latest {
-            evidence.latest = order;
-            evidence.on_ground = false;
-        }
-    }
+    advance_if_newer(s, address, order, false);
 }
 
 fn measurement_rejected(before: TrackerStats, after: TrackerStats) -> bool {

@@ -666,6 +666,13 @@ mod tests {
         crate::runtime::regional_step(runtime, &batch).expect("grounded pair frame is valid")
     }
 
+    fn ca_pair_is_open(frame: &crate::runtime::RegionalFrame, left: u32, right: u32) -> bool {
+        frame.surveillance.ca_open.iter().any(|alert| {
+            (alert.addr_a, alert.addr_b) == (left, right)
+                || (alert.addr_a, alert.addr_b) == (right, left)
+        })
+    }
+
     fn keep_msaw_peer_healthy(
         runtime: &mut crate::runtime::RegionalRuntime,
         address: u32,
@@ -1393,7 +1400,7 @@ mod tests {
         );
     }
 
-    // Kills the surveillance-to-MSAW shell's hardcoded-airborne ground projection.
+    // Kills hardcoded-airborne MSAW projection and GroundUnknown filter/health refresh.
     // REQ: OA-REG-011
     #[test]
     fn explicit_ground_reaches_msaw_and_newer_position_is_ground_unknown() {
@@ -1436,24 +1443,56 @@ mod tests {
             .any(|alert| alert.addr == address_b && alert.start_ns == prior_target_start));
         assert!(msaw.closed.is_empty());
 
-        let mut newer_batch = receipt(4, Some(1490));
-        newer_batch.events.clear();
-        newer_batch.events.push(position_for_address(
-            4,
-            address_b,
-            Some(1490),
-            Some(-600),
-            8,
-        ));
-        let newer_position = crate::runtime::regional_step(&mut runtime, &newer_batch).unwrap();
+        let grounded_tracks = grounded.surveillance.tracks.clone();
+        let tracker_applied = grounded.surveillance.tracker_stats.applied;
+        let transport_seen = grounded.surveillance.track_transport_seen_ns;
+        let measurement_seen = grounded.surveillance.track_measurement_seen_ns;
+        let mut unknown = position_for_address(4, address_b, None, None, 8);
+        unknown.identity.flight_gufi = 0;
+        unknown.kind = crate::EventKind::GroundUnknown;
+        let newer_position = crate::runtime::regional_step(
+            &mut runtime,
+            &crate::ReceiptBatch {
+                receipt_ns: 4_000_000_000,
+                source_clock_regressions: 0,
+                events: vec![unknown],
+            },
+        )
+        .unwrap();
         let msaw = newer_position.surveillance.msaw.as_ref().unwrap();
         let stats = msaw.stats.unwrap();
         assert!(stats.ground_unknown > 0 && stats.evaluated > 0 && msaw.planned_points > 0);
+        assert_eq!(
+            newer_position.surveillance.tracker_stats.applied,
+            tracker_applied
+        );
+        assert_eq!(
+            newer_position.surveillance.track_transport_seen_ns,
+            transport_seen
+        );
+        assert_eq!(
+            newer_position.surveillance.track_measurement_seen_ns,
+            measurement_seen
+        );
+        for address in [address_a, address_b] {
+            let prior = grounded_tracks
+                .iter()
+                .find(|track| track.address == address)
+                .unwrap();
+            let current = newer_position
+                .surveillance
+                .tracks
+                .iter()
+                .find(|track| track.address == address)
+                .expect("GroundUnknown retains both accepted tracker rows");
+            assert_eq!(current.newest_source_ns, prior.newest_source_ns);
+            assert_eq!(
+                (current.lat_e7, current.lon_e7),
+                (prior.lat_e7, prior.lon_e7)
+            );
+        }
         assert_eq!(newer_position.surveillance.ca_stats.ground_excluded, 0);
-        assert!(newer_position.surveillance.ca_open.iter().any(|alert| {
-            (alert.addr_a, alert.addr_b) == (address_a, address_b)
-                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
-        }));
+        assert!(ca_pair_is_open(&newer_position, address_a, address_b));
         assert!(
             msaw.open.iter().any(|alert| alert.addr == address_b)
                 && msaw
@@ -1481,10 +1520,7 @@ mod tests {
         let tied_msaw = tied.surveillance.msaw.as_ref().unwrap();
         assert!(tied_msaw.stats.unwrap().ground_unknown > 0);
         assert_eq!(tied.surveillance.ca_stats.ground_excluded, 0);
-        assert!(tied.surveillance.ca_open.iter().any(|alert| {
-            (alert.addr_a, alert.addr_b) == (address_a, address_b)
-                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
-        }));
+        assert!(ca_pair_is_open(&tied, address_a, address_b));
 
         crate::runtime::regional_step(&mut runtime, &ground_receipt(6, &[address_a])).unwrap();
         let final_frame = keep_msaw_peer_healthy(&mut runtime, address_b);
@@ -1507,79 +1543,6 @@ mod tests {
                 && alert.start_ns == prior_start
                 && alert.end_reason == oa_msaw::END_CLEAR
         }));
-    }
-
-    // Kills ground-unknown-as-airborne, filter-rewrite, and rejected-POS-ground-retention.
-    // REQ: OA-REG-002
-    #[test]
-    fn ground_unknown_and_rejected_position_reopen_consumers_without_refresh() {
-        let address_a = 0xabc101;
-        let address_b = 0xabc102;
-        let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
-        seed_descending_pair(&mut runtime);
-        let grounded = ground_descending_pair(&mut runtime);
-        let before = grounded.surveillance.tracks.clone();
-        assert!(grounded.surveillance.ca_stats.ground_excluded > 0);
-        assert!(
-            grounded
-                .surveillance
-                .msaw
-                .as_ref()
-                .unwrap()
-                .stats
-                .unwrap()
-                .ground_excluded
-                > 0
-        );
-
-        let applied = grounded.surveillance.tracker_stats.applied;
-        let transport_seen = grounded.surveillance.track_transport_seen_ns;
-        let measurement_seen = grounded.surveillance.track_measurement_seen_ns;
-        let mut unknown = position_for_address(4, address_b, None, None, 8);
-        unknown.identity.flight_gufi = 0;
-        unknown.kind = crate::EventKind::GroundUnknown;
-        let unknown_frame = crate::runtime::regional_step(
-            &mut runtime,
-            &crate::ReceiptBatch {
-                receipt_ns: 4_000_000_000,
-                source_clock_regressions: 0,
-                events: vec![unknown],
-            },
-        )
-        .unwrap();
-        assert_eq!(unknown_frame.surveillance.tracker_stats.applied, applied);
-        assert_eq!(
-            unknown_frame.surveillance.track_transport_seen_ns,
-            transport_seen
-        );
-        assert_eq!(
-            unknown_frame.surveillance.track_measurement_seen_ns,
-            measurement_seen
-        );
-        assert_eq!(unknown_frame.surveillance.ca_stats.ground_excluded, 0);
-        assert!(unknown_frame.surveillance.ca_open.iter().any(|alert| {
-            (alert.addr_a, alert.addr_b) == (address_a, address_b)
-                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
-        }));
-        let msaw = unknown_frame.surveillance.msaw.as_ref().unwrap();
-        assert!(msaw.evaluation_attempted && msaw.stats.unwrap().ground_unknown > 0);
-        for address in [address_a, address_b] {
-            let prior = before
-                .iter()
-                .find(|track| track.address == address)
-                .unwrap();
-            let current = unknown_frame
-                .surveillance
-                .tracks
-                .iter()
-                .find(|track| track.address == address)
-                .expect("ground-unknown evidence retains each accepted tracker row");
-            assert_eq!(current.newest_source_ns, prior.newest_source_ns);
-            assert_eq!(
-                (current.lat_e7, current.lon_e7),
-                (prior.lat_e7, prior.lon_e7)
-            );
-        }
     }
 
     // Kills rejected newer POS retaining ground classification or rewriting the accepted filter.
@@ -1607,10 +1570,7 @@ mod tests {
         );
         assert_eq!(jump.surveillance.measurement_rejections, 1);
         assert_eq!(jump.surveillance.ca_stats.ground_excluded, 0);
-        assert!(jump.surveillance.ca_open.iter().any(|alert| {
-            (alert.addr_a, alert.addr_b) == (address_a, address_b)
-                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
-        }));
+        assert!(ca_pair_is_open(&jump, address_a, address_b));
         assert!(
             jump.surveillance
                 .msaw
