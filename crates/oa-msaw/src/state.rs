@@ -49,15 +49,18 @@ pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {
         let mut result = Vec::new();
         result.try_reserve_exact(capacity).ok()?;
         result.extend(source.iter().cloned());
-        (result.capacity() >= capacity).then_some(result)
+        Some(result)
     }
     Some(MsawState {
-        cfg: source.cfg.clone(),
+        cfg: config_copy(&source.cfg).ok()?,
         cidx: source.cidx.checkpoint()?,
-        plan: copy(&source.plan, source.plan.capacity())?,
-        points: copy(&source.points, source.points.capacity())?,
-        scratch: copy(&source.scratch, source.scratch.capacity())?,
-        open: copy(&source.open, source.open.capacity())?,
+        plan: copy(&source.plan, source.cfg.max_tracks)?,
+        points: copy(
+            &source.points,
+            source.cfg.max_tracks.checked_mul(source.cfg.samples)?,
+        )?,
+        scratch: copy(&source.scratch, source.cfg.max_tracks)?,
+        open: copy(&source.open, source.cfg.max_open)?,
         last_ns: source.last_ns,
         started: source.started,
         pending: source.pending,

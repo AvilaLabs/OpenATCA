@@ -20,9 +20,12 @@ pub mod traffic;
 pub mod workstation;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
-fn checkpoint_vec<T: Clone>(source: &Vec<T>) -> Option<Vec<T>> {
+fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
+    if source.len() > capacity {
+        return None;
+    }
     let mut copy = Vec::new();
-    copy.try_reserve_exact(source.capacity()).ok()?;
+    copy.try_reserve_exact(capacity).ok()?;
     copy.extend_from_slice(source);
     Some(copy)
 }

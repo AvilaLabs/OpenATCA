@@ -14,9 +14,12 @@ use crate::types::{
 use crate::volume::volume_maxima;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
-fn checkpoint_vec<T: Clone>(source: &Vec<T>) -> Option<Vec<T>> {
+fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
+    if source.len() > capacity {
+        return None;
+    }
     let mut copy = Vec::new();
-    copy.try_reserve_exact(source.capacity()).ok()?;
+    copy.try_reserve_exact(capacity).ok()?;
     copy.extend_from_slice(source);
     Some(copy)
 }
@@ -89,21 +92,21 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         h_max_m: state.h_max_m,
         v_max_ft: state.v_max_ft,
         band_deg: state.band_deg,
-        lon_cells: checkpoint_vec(&state.lon_cells)?,
-        first_cell: checkpoint_vec(&state.first_cell)?,
-        cos_edge: checkpoint_vec(&state.cos_edge)?,
-        scratch: checkpoint_vec(&state.scratch)?,
-        obs: checkpoint_vec(&state.obs)?,
-        cos_lat: checkpoint_vec(&state.cos_lat)?,
-        tan_lat: checkpoint_vec(&state.tan_lat)?,
-        unit: checkpoint_vec(&state.unit)?,
-        speed: checkpoint_vec(&state.speed)?,
-        frames: checkpoint_vec(&state.frames)?,
-        keys: checkpoint_vec(&state.keys)?,
-        cands: checkpoint_vec(&state.cands)?,
-        open: checkpoint_vec(&state.open)?,
-        alt_prev: checkpoint_vec(&state.alt_prev)?,
-        alt_next: checkpoint_vec(&state.alt_next)?,
+        lon_cells: checkpoint_vec(&state.lon_cells, state.lon_cells.len())?,
+        first_cell: checkpoint_vec(&state.first_cell, state.first_cell.len())?,
+        cos_edge: checkpoint_vec(&state.cos_edge, state.cos_edge.len())?,
+        scratch: checkpoint_vec(&state.scratch, state.cfg.max_tracks)?,
+        obs: checkpoint_vec(&state.obs, state.cfg.max_tracks)?,
+        cos_lat: checkpoint_vec(&state.cos_lat, state.cfg.max_tracks)?,
+        tan_lat: checkpoint_vec(&state.tan_lat, state.cfg.max_tracks)?,
+        unit: checkpoint_vec(&state.unit, state.cfg.max_tracks)?,
+        speed: checkpoint_vec(&state.speed, state.cfg.max_tracks)?,
+        frames: checkpoint_vec(&state.frames, state.cfg.max_tracks)?,
+        keys: checkpoint_vec(&state.keys, state.cfg.max_tracks)?,
+        cands: checkpoint_vec(&state.cands, state.cfg.max_candidates)?,
+        open: checkpoint_vec(&state.open, state.cfg.max_open)?,
+        alt_prev: checkpoint_vec(&state.alt_prev, state.cfg.max_tracks)?,
+        alt_next: checkpoint_vec(&state.alt_next, state.cfg.max_tracks)?,
         last_ns: state.last_ns,
         started: state.started,
         totals: state.totals,

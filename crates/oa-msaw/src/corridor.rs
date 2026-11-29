@@ -34,9 +34,9 @@ impl CorridorIndex {
 
     pub fn checkpoint(&self) -> Option<Self> {
         let mut entries = Vec::new();
-        entries.try_reserve_exact(self.entries.capacity()).ok()?;
+        entries.try_reserve_exact(self.entries.len()).ok()?;
         entries.extend(self.entries.iter().copied());
-        (entries.capacity() >= self.entries.capacity()).then_some(Self { entries })
+        Some(Self { entries })
     }
 }
 

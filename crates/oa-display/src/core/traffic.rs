@@ -234,26 +234,27 @@ pub struct TargetSet {
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
 pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
+    let trail_capacity = source.capacity.checked_mul(MAX_TRAIL)?;
     Some(TargetSet {
         capacity: source.capacity,
         refused_full: source.refused_full,
         refused_malformed: source.refused_malformed,
-        lat_e7: crate::core::checkpoint_vec(&source.lat_e7)?,
-        lon_e7: crate::core::checkpoint_vec(&source.lon_e7)?,
-        track_ddeg: crate::core::checkpoint_vec(&source.track_ddeg)?,
-        gs_dkt: crate::core::checkpoint_vec(&source.gs_dkt)?,
-        alt_ft: crate::core::checkpoint_vec(&source.alt_ft)?,
-        addr: crate::core::checkpoint_vec(&source.addr)?,
-        ident: crate::core::checkpoint_vec(&source.ident)?,
-        ident_age_s: crate::core::checkpoint_vec(&source.ident_age_s)?,
-        ident_state: crate::core::checkpoint_vec(&source.ident_state)?,
-        callsign: crate::core::checkpoint_vec(&source.callsign)?,
-        flags: crate::core::checkpoint_vec(&source.flags)?,
-        reacq_age_s: crate::core::checkpoint_vec(&source.reacq_age_s)?,
-        r95_m: crate::core::checkpoint_vec(&source.r95_m)?,
-        trail_len: crate::core::checkpoint_vec(&source.trail_len)?,
-        trail_lat_e7: crate::core::checkpoint_vec(&source.trail_lat_e7)?,
-        trail_lon_e7: crate::core::checkpoint_vec(&source.trail_lon_e7)?,
+        lat_e7: crate::core::checkpoint_vec(&source.lat_e7, source.capacity)?,
+        lon_e7: crate::core::checkpoint_vec(&source.lon_e7, source.capacity)?,
+        track_ddeg: crate::core::checkpoint_vec(&source.track_ddeg, source.capacity)?,
+        gs_dkt: crate::core::checkpoint_vec(&source.gs_dkt, source.capacity)?,
+        alt_ft: crate::core::checkpoint_vec(&source.alt_ft, source.capacity)?,
+        addr: crate::core::checkpoint_vec(&source.addr, source.capacity)?,
+        ident: crate::core::checkpoint_vec(&source.ident, source.capacity)?,
+        ident_age_s: crate::core::checkpoint_vec(&source.ident_age_s, source.capacity)?,
+        ident_state: crate::core::checkpoint_vec(&source.ident_state, source.capacity)?,
+        callsign: crate::core::checkpoint_vec(&source.callsign, source.capacity)?,
+        flags: crate::core::checkpoint_vec(&source.flags, source.capacity)?,
+        reacq_age_s: crate::core::checkpoint_vec(&source.reacq_age_s, source.capacity)?,
+        r95_m: crate::core::checkpoint_vec(&source.r95_m, source.capacity)?,
+        trail_len: crate::core::checkpoint_vec(&source.trail_len, source.capacity)?,
+        trail_lat_e7: crate::core::checkpoint_vec(&source.trail_lat_e7, trail_capacity)?,
+        trail_lon_e7: crate::core::checkpoint_vec(&source.trail_lon_e7, trail_capacity)?,
     })
 }
 
