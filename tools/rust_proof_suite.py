@@ -92,9 +92,12 @@ def package_graph(repo: Path) -> dict[str, dict[str, Any]]:
 
 
 def registry_packages_missing(proofs: list[dict[str, Any]], graph: dict[str, dict[str, Any]]) -> list[str]:
-    """Registered packages that are not in the workspace graph (their proofs could never be
-    selected by a change)."""
-    return sorted({p["package"] for p in proofs} - set(graph))
+    """Proof bindings whose package is absent from the current workspace graph."""
+    return sorted(
+        f"{proof['id']} ({proof['package']})"
+        for proof in proofs
+        if proof["package"] not in graph
+    )
 
 
 def unresolved_path_dependencies(graph: dict[str, dict[str, Any]]) -> list[str]:
@@ -129,19 +132,6 @@ def _package_root_for_path(path: str) -> str | None:
     if len(parts) >= 3 and parts[0] in _PACKAGE_ROOTS:
         return f"{parts[0]}/{parts[1]}/"
     return None
-
-
-def unmapped_package_paths(
-    graph: dict[str, dict[str, Any]], changed: list[str], base_directories: set[str],
-) -> list[str]:
-    """Deleted package directories from the base must not silently disappear from selection."""
-    directories = {info["dir"] for info in graph.values()}
-    unmapped = set()
-    for path in changed:
-        directory = _package_root_for_path(path)
-        if directory is not None and directory not in directories and directory in base_directories:
-            unmapped.add(directory)
-    return sorted(unmapped)
 
 
 def has_unowned_package_root_changes(
@@ -694,7 +684,11 @@ def run_suite(
             return 2
         missing = registry_packages_missing(registry["proofs"], graph)
         if missing:
-            print(f"registry packages not in the workspace: {', '.join(missing)}", file=sys.stderr)
+            print(
+                "registry proofs reference packages not in the workspace: "
+                + ", ".join(missing),
+                file=sys.stderr,
+            )
             return 2
         changed = changed_files(repo, changed_from)
         unresolved = unresolved_path_dependencies(graph)
@@ -702,10 +696,6 @@ def run_suite(
             print(f"cannot select proofs: unresolved workspace path dependencies: {', '.join(unresolved)}", file=sys.stderr)
             return 2
         base_directories = package_directories_at(repo, changed_from)
-        unmapped = unmapped_package_paths(graph, changed or [], base_directories)
-        if unmapped:
-            print(f"cannot select proofs: changed package paths are absent from HEAD: {', '.join(unmapped)}", file=sys.stderr)
-            return 2
         affected = None if changed is None or has_unowned_package_root_changes(
             graph, changed, base_directories,
         ) else affected_packages(graph, changed)

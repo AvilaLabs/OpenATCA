@@ -18,7 +18,7 @@ from rust_proof_suite import (
     NIGHTLY_OVER_SECONDS, SelectionError, affected_packages, balance_shards, changed_files,
     has_unowned_package_root_changes, load_registry, main, package_directories_at,
     package_graph, proof_target_path, registry_packages_missing, run_suite, select_proofs,
-    unmapped_package_paths, validate_registry,
+    validate_registry,
 )
 from kani_validation import LOOP_UNWIND_PRESETS
 
@@ -890,7 +890,9 @@ class SelectionHardeningTests(unittest.TestCase):
             graph = package_graph(repo)
             ghost = proof_entry()
             ghost["package"] = "oa-runway"
-            self.assertEqual(registry_packages_missing([ghost], graph), ["oa-runway"])
+            self.assertEqual(
+                registry_packages_missing([ghost], graph), ["sample-proof (oa-runway)"]
+            )
             known = proof_entry()
             known["package"] = "oa-math"
             self.assertEqual(registry_packages_missing([known], graph), [])
@@ -904,7 +906,7 @@ class SelectionHardeningTests(unittest.TestCase):
                     repo, Path(temp) / "out", Path(temp) / "t", registry, changed_from="HEAD",
                 )
             self.assertEqual(result, 2)
-            self.assertIn("oa-runway", stderr.getvalue())
+            self.assertIn("sample-proof (oa-runway)", stderr.getvalue())
 
     def test_deleted_path_dependency_refuses_instead_of_successfully_skipping_affected_proofs(self):
         # Kills current-HEAD-only ownership mapping: deletion of a helper must not become SKIPPED/0.
@@ -925,14 +927,55 @@ class SelectionHardeningTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertFalse((Path(temp) / "out").exists())
 
-    def test_unmapped_deleted_package_source_refuses_instead_of_successfully_skipping(self):
-        # Kills the old empty-affected-set success when a deleted package path has no HEAD owner.
+    def test_unbound_deleted_package_does_not_skip_an_unrelated_live_package_proof(self):
+        # Kills all-suite fallback and empty-selection success when a live package also changed.
         with tempfile.TemporaryDirectory() as temp:
             files = dict(self.BASE)
-            files["crates/b/Cargo.toml"] = manifest("oa-track")
-            repo, base = self.deleted_package_workspace(temp, files, "remove unused helper")
+            files["crates/d/Cargo.toml"] = manifest("oa-archived")
+            files["crates/d/src/lib.rs"] = "// archived package\n"
+            files["tools/kani_validation.py"] = "# fixture runner\n"
+            repo = make_workspace(temp, files)
+            base = git(repo, "rev-parse", "HEAD")
+            git(repo, "rm", "-r", "crates/d")
+            live_source = repo / "crates/c/src/lib.rs"
+            live_source.parent.mkdir(parents=True, exist_ok=True)
+            live_source.write_text("// current package changed\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "remove unbound package and change live source")
+            changed = changed_files(repo, base)
+            self.assertIn("crates/d/", package_directories_at(repo, base))
+            self.assertEqual(affected_packages(package_graph(repo), changed), {"oa-ca"})
+            live_proof = proof_entry()
+            live_proof.update(id="live-ca-proof", package="oa-ca")
+            unrelated_proof = proof_entry()
+            unrelated_proof.update(id="unrelated-track-proof", package="oa-track")
+            registry = Path(temp) / "registry.json"
+            registry.write_text(json.dumps(registry_with(live_proof, unrelated_proof)) + "\n")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            runner = mock.patch(
+                "rust_proof_suite._run_one_proof",
+                return_value={"status": "PASS", "diagnostics": []},
+            )
+            with runner as execute, redirect_stdout(stdout), redirect_stderr(stderr):
+                result = run_suite(
+                    repo, Path(temp) / "out", Path(temp) / "target", registry,
+                    changed_from=base,
+                )
+            self.assertEqual(result, 0, stderr.getvalue())
+            self.assertEqual(execute.call_count, 1, stdout.getvalue())
+            self.assertEqual(execute.call_args.args[0]["id"], "live-ca-proof")
+            report = last_stdout_report(stdout)
+            self.assertEqual(report["suite_status"], "PASS")
+            self.assertEqual(report["selected"], 1)
+            suite = json.loads((Path(report["out"]) / "suite.json").read_text())
+            self.assertEqual(suite["selection"]["shard_proof_ids"], ["live-ca-proof"])
+
+    def test_registry_binding_to_deleted_package_fails_with_proof_id(self):
+        # Kills package-only errors that fail to identify the missing proof binding, even if disabled.
+        with tempfile.TemporaryDirectory() as temp:
+            repo, base = self.deleted_package_workspace(temp, self.BASE, "remove bound package")
             proof = proof_entry()
-            proof["package"] = "oa-track"
+            proof.update(id="deleted-package-proof", package="oa-math", enabled=False)
             registry = Path(temp) / "registry.json"
             registry.write_text(json.dumps(registry_with(proof)) + "\n")
             stdout, stderr = io.StringIO(), io.StringIO()
@@ -942,7 +985,7 @@ class SelectionHardeningTests(unittest.TestCase):
                     changed_from=base,
                 )
             self.assertEqual(result, 2)
-            self.assertIn("changed package paths are absent from HEAD: crates/a/", stderr.getvalue())
+            self.assertIn("deleted-package-proof (oa-math)", stderr.getvalue())
             self.assertEqual(stdout.getvalue(), "")
 
     def test_loose_shared_rust_helper_selects_all_proofs_instead_of_skipping(self):
@@ -983,17 +1026,6 @@ class SelectionHardeningTests(unittest.TestCase):
             self.assertEqual(execute.call_count, 2, stdout.getvalue())
             self.assertEqual(report["selected"], 2)
             self.assertEqual(report["suite_status"], "PASS")
-
-    def test_deleted_cargo_package_is_still_recognized_from_base_manifest(self):
-        with tempfile.TemporaryDirectory() as temp:
-            files = dict(self.BASE)
-            files["crates/b/Cargo.toml"] = manifest("oa-track")
-            repo = make_workspace(temp, files)
-            base = remove_package_from_workspace(repo, "crates/a", "remove package")
-            graph = package_graph(repo)
-            base_dirs = package_directories_at(repo, base)
-            changed = changed_files(repo, base)
-            self.assertEqual(unmapped_package_paths(graph, changed, base_dirs), ["crates/a/"])
 
     def test_a_change_to_the_proof_inputs_selects_everything(self):
         # Historical status-file selector fixture provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1206.
