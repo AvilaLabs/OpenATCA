@@ -2237,10 +2237,6 @@ fn sort_and_validate_receipt_groups_with_quarantine(
             end += 1;
         }
         let group_len = end - start;
-        let group = out
-            .events
-            .get(start..end)
-            .ok_or(AdapterError::UnsupportedEvent)?;
         if let Some(previous) = previous_receipt {
             let gap = receipt
                 .checked_sub(previous)

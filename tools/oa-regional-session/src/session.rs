@@ -152,10 +152,6 @@ impl PreparedCutoff {
         &self.retained
     }
 
-    pub(crate) fn dropped_non_applicable_phase(&self) -> u64 {
-        self.audit.non_applicable_phase_dropped
-    }
-
     pub(crate) fn audit(&self) -> CutoffAudit {
         self.audit
     }
@@ -343,14 +339,13 @@ pub fn push_event(
     if previous_sequence.is_some_and(|prior| event.sequence <= prior) {
         return Err(SessionError::SequenceRegression);
     }
-    if cursor.receipt_ns == Some(event.receipt_ns) {
-        if cursor
+    if cursor.receipt_ns == Some(event.receipt_ns)
+        && cursor
             .pending
             .last()
             .is_some_and(|prior| event.source < prior.source)
-        {
-            return Err(SessionError::EqualTimeOrderRegression);
-        }
+    {
+        return Err(SessionError::EqualTimeOrderRegression);
     }
     let Some(prior_source_slot) = cursor.prior_source_ns.get_mut(source_ix) else {
         return Err(SessionError::EventCountOverflow);
@@ -631,16 +626,17 @@ mod profile_limit_tests {
 
     // Mutation killed: charging NON_APPLICABLE_PHASE against the shared cutoff budget.
     #[test]
-    fn prepared_cutoff_keeps_safety_items_after_more_than_one_budget_of_noops() {
+    fn prepared_cutoff_keeps_safety_items_after_more_than_one_budget_of_noops() -> Result<(), String>
+    {
         let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)
-            .expect("declared profile budget is valid");
+            .map_err(|error| format!("declared profile budget is valid: {error:?}"))?;
         let mut prepared = super::PreparedCutoff::new(1, 0, budget);
         for sequence in 1..=budget.limit() * 2 {
             let mut candidate = same_receipt_event(sequence as u64);
             candidate.kind = EventKind::GroundUnknown;
             prepared
                 .push(candidate, super::CutoffClass::NonApplicablePhase)
-                .expect("non-applicable phase work is counted without consuming budget");
+                .map_err(|error| format!("no-op phase work remains countable: {error:?}"))?;
         }
         for sequence in 1..=budget.limit() {
             prepared
@@ -648,36 +644,33 @@ mod profile_limit_tests {
                     same_receipt_event(sequence as u64),
                     super::CutoffClass::Measurement,
                 )
-                .expect("measurement retains its budget slot after no-op phase candidates");
+                .map_err(|error| format!("measurement retains its budget slot: {error:?}"))?;
         }
         prepared
             .finalize_audit()
-            .expect("scalar audit fills only unused budget after measurements");
+            .map_err(|error| format!("scalar audit fills unused budget: {error:?}"))?;
         let audit = prepared.audit();
         let unused_budget = budget.limit() - prepared.retained().len();
         assert_eq!(prepared.retained().len(), budget.limit());
         assert_eq!(
             audit.non_applicable_phase_events,
-            u64::try_from(budget.limit() * 2).expect("bounded test count fits")
+            u64::try_from(budget.limit() * 2).map_err(|error| format!("bounded count: {error}"))?
         );
         assert_eq!(
             audit.non_applicable_phase_audit_retained,
-            u64::try_from(unused_budget).expect("unused budget fits")
+            u64::try_from(unused_budget).map_err(|error| format!("unused budget: {error}"))?
         );
         assert_eq!(
             audit.non_applicable_phase_dropped,
             audit.non_applicable_phase_events
         );
-        assert_eq!(
-            prepared.dropped_non_applicable_phase(),
-            audit.non_applicable_phase_dropped
-        );
+        Ok(())
     }
 
     #[test]
-    fn unused_budget_records_noop_audit_capacity_without_retaining_rows() {
+    fn unused_budget_records_noop_audit_capacity_without_retaining_rows() -> Result<(), String> {
         let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)
-            .expect("declared profile budget is valid");
+            .map_err(|error| format!("declared profile budget is valid: {error:?}"))?;
         let mut prepared = super::PreparedCutoff::new(1, 0, budget);
         let source_only_candidates = budget.limit() * 2;
         for sequence in 1..=source_only_candidates {
@@ -685,26 +678,28 @@ mod profile_limit_tests {
             candidate.kind = EventKind::GroundUnknown;
             prepared
                 .push(candidate, super::CutoffClass::NonApplicablePhase)
-                .expect("non-applicable candidates add only scalar audit totals");
+                .map_err(|error| format!("non-applicable candidates are counted: {error:?}"))?;
         }
         prepared
             .finalize_audit()
-            .expect("available budget is assigned to audit accounting");
+            .map_err(|error| format!("available audit budget is assigned: {error:?}"))?;
         let audit = prepared.audit();
         assert!(prepared.retained().is_empty());
         assert_eq!(
             audit.non_applicable_phase_events,
-            u64::try_from(source_only_candidates).expect("bounded test count fits")
+            u64::try_from(source_only_candidates)
+                .map_err(|error| format!("bounded count: {error}"))?
         );
         assert_eq!(
             audit.non_applicable_phase_audit_retained,
             u64::try_from(budget.limit() - prepared.retained().len())
-                .expect("bounded test count fits")
+                .map_err(|error| format!("bounded count: {error}"))?
         );
         assert_eq!(
             audit.non_applicable_phase_dropped,
             audit.non_applicable_phase_events - audit.non_applicable_phase_audit_retained
         );
+        Ok(())
     }
 
     #[test]

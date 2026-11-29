@@ -7,10 +7,10 @@ use crate::runtime::{
     regional_acknowledge_quarantine_before_commit, regional_adaptation_sha256, regional_frame_spec,
     regional_new_from_issued_package_with_audit_checkpoint,
     regional_new_with_profile_and_quarantine_audit_checkpoint, regional_pixels,
-    regional_quarantine_stats, regional_step, QuarantineMaintenanceRequest, RegionalRunProfile,
+    regional_quarantine_stats, QuarantineMaintenanceRequest, RegionalRunProfile,
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
-use crate::surveillance::{SurveillanceConfig, MAX_FRAMES};
+use crate::surveillance::SurveillanceConfig;
 #[cfg(test)]
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
 use crate::{

@@ -2259,15 +2259,15 @@ fn execute(
         match class {
             Some(CutoffClass::NonApplicablePhase) => {
                 prepared
-                    .push(event.clone(), CutoffClass::NonApplicablePhase)
+                    .push(*event, CutoffClass::NonApplicablePhase)
                     .map_err(|error| format!("cutoff accounting: {error:?}"))?;
                 continue;
             }
             Some(class) => prepared
-                .push(event.clone(), class)
+                .push(*event, class)
                 .map_err(|error| format!("cutoff accounting: {error:?}"))?,
             None => prepared
-                .push_other_critical(event.clone())
+                .push_other_critical(*event)
                 .map_err(|error| format!("cutoff accounting: {error:?}"))?,
         }
         let item_index = prepared.retained().len() - 1;
