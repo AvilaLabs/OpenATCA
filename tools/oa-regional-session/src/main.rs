@@ -1184,6 +1184,7 @@ mod tests {
     }
 
     #[test]
+    // Mutation killed: restoring pre-runtime cutoff admission drops or refuses dense source rows.
     fn recorded_hour_preflight_keeps_dense_receipt_for_runtime_classification() {
         let rows = (1..=MAX_EVENTS_PER_RECEIPT + 1)
             .map(|sequence| ROW.replace("{sequence}", &sequence.to_string()))
@@ -1251,6 +1252,7 @@ mod tests {
     }
 
     #[test]
+    // Mutation killed: charging unclassified phase rows against the default semantic budget.
     fn parser_preserves_the_full_receipt_for_runtime_admission() {
         let mut input = String::from("OA-RS\t1\n");
         for sequence in 1..=MAX_EVENTS_PER_RECEIPT {

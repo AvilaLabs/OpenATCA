@@ -436,7 +436,9 @@ pub fn summarize_input_batch(batch: &ReceiptBatch) -> Result<FrameEvidence, Sess
     summarize_input_batch_with_limit(batch, MAX_EVENTS_PER_RECEIPT)
 }
 
-/// Summarizes input using a profile’s explicit receipt-group bound.
+/// Summarizes raw input rows using the selected profile. Semantic cutoff admission happens at
+/// the runtime after phase applicability is classified against live state; this helper only
+/// validates the profile and the fixed-width evidence representation.
 pub fn summarize_input_batch_with_limit(
     batch: &ReceiptBatch,
     max_events_per_receipt: usize,
@@ -444,13 +446,7 @@ pub fn summarize_input_batch_with_limit(
     if !matches!(
         max_events_per_receipt,
         MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    ) || batch
-        .events
-        .iter()
-        .filter(|event| !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown))
-        .count()
-        > max_events_per_receipt
-    {
+    ) {
         return Err(SessionError::ReceiptGroupFull);
     }
     let mut counts = [0u16; 5];
@@ -607,10 +603,17 @@ mod profile_limit_tests {
                 .map(|sequence| same_receipt_event(sequence as u64))
                 .collect(),
         };
-        assert!(matches!(
-            super::summarize_input_batch(&dense_batch),
-            Err(SessionError::ReceiptGroupFull)
-        ));
+        // Mutation killed: restoring the input-only semantic receipt cap rejects candidates
+        // before the runtime can classify non-applicable phase rows.
+        assert_eq!(
+            super::summarize_input_batch(&dense_batch)
+                .map_err(|error| format!(
+                    "raw receipt evidence fits its representation: {error:?}"
+                ))?
+                .input_events,
+            u16::try_from(dense_batch.events.len())
+                .map_err(|error| format!("test input count fits u16: {error}"))?
+        );
         assert_eq!(
             super::summarize_input_batch_with_limit(
                 &dense_batch,

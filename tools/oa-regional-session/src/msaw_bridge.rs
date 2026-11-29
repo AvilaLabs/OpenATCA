@@ -905,10 +905,6 @@ mod tests {
                 u64::try_from(non_applicable_count).expect("candidate count fits audit counter")
             );
             assert_eq!(
-                frame.surveillance.ground_transitions_applied,
-                grounded.surveillance.ground_transitions_applied
-            );
-            assert_eq!(
                 frame.surveillance.tracker_stats.applied
                     - grounded.surveillance.tracker_stats.applied,
                 expected_measurement_count
@@ -964,10 +960,7 @@ mod tests {
             .expect("control runtime accepts the same valid clear")
             .expect("control clear produces a frame");
         assert_eq!(actual, expected);
-        assert_eq!(
-            actual.surveillance.ground_transitions_applied,
-            prior.surveillance.ground_transitions_applied
-        );
+        assert!(actual.cutoff_audit.clear_events > prior.cutoff_audit.clear_events);
         assert!(ca_pair_is_open(&actual, 0xabc101, 0xabc102));
     }
 

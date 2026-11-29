@@ -3586,7 +3586,11 @@ mod tests {
 
     fn replay_adapted_events(
         events: &[NormalizedEvent],
-    ) -> (Vec<crate::runtime::RegionalFrame>, Vec<(i64, String)>) {
+    ) -> (
+        Vec<crate::runtime::RegionalFrame>,
+        Vec<i64>,
+        Vec<(i64, String)>,
+    ) {
         let normalized = serialize_recorded_events(events).expect("normalized events serialize");
         let model = crate::cli::synthetic_model().expect("synthetic replay model");
         let snapshot = oa_airspace::core::snapshot::encode(&model).expect("snapshot encodes");
@@ -3603,6 +3607,7 @@ mod tests {
         .expect("runtime accepts synthetic replay model");
         let mut cursor = crate::session::session_cursor_new();
         let mut frames = Vec::new();
+        let mut source_only_receipts = Vec::new();
         let mut refused_receipts = Vec::new();
         for line in normalized.split_terminator('\n').skip(1) {
             let event = crate::input::parse_event_line(line).expect("normalized row reparses");
@@ -3611,7 +3616,7 @@ mod tests {
             {
                 match crate::runtime::regional_step_optional(&mut runtime, &batch) {
                     Ok(Some(frame)) => frames.push(frame),
-                    Ok(None) => {}
+                    Ok(None) => source_only_receipts.push(batch.receipt_ns),
                     Err(error) => refused_receipts.push((batch.receipt_ns, error)),
                 }
             }
@@ -3621,11 +3626,11 @@ mod tests {
         {
             match crate::runtime::regional_step_optional(&mut runtime, &batch) {
                 Ok(Some(frame)) => frames.push(frame),
-                Ok(None) => {}
+                Ok(None) => source_only_receipts.push(batch.receipt_ns),
                 Err(error) => refused_receipts.push((batch.receipt_ns, error)),
             }
         }
-        (frames, refused_receipts)
+        (frames, source_only_receipts, refused_receipts)
     }
 
     // REQ: OA-MIG-415
@@ -4800,13 +4805,11 @@ mod tests {
             6
         );
 
-        let (replay, refused_receipts) = replay_adapted_events(&imported.events);
+        let (replay, source_only_receipts, refused_receipts) =
+            replay_adapted_events(&imported.events);
         assert!(refused_receipts.is_empty());
-        let after_unmatched_grounds = replay
-            .iter()
-            .find(|frame| frame.input.receipt_ns == base)
-            .expect("Ground-only source cutoff reaches runtime");
-        assert!(after_unmatched_grounds.surveillance.tracks.is_empty());
+        assert!(source_only_receipts.contains(&base));
+        assert!(!replay.iter().any(|frame| frame.input.receipt_ns == base));
         assert!(replay.last().is_some_and(|frame| {
             frame
                 .surveillance
@@ -4896,7 +4899,8 @@ mod tests {
                 && event.kind == EventKind::GroundUnknown
         }));
 
-        let (replay, refused_receipts) = replay_adapted_events(&imported.events);
+        let (replay, _source_only_receipts, refused_receipts) =
+            replay_adapted_events(&imported.events);
         assert!(replay.iter().any(|frame| {
             frame.input.receipt_ns == pair_receipt
                 && frame
