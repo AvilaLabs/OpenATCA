@@ -325,3 +325,49 @@ pub(crate) fn skip_push(l: &mut SkipLog, s: &Skipped) -> bool {
     l.items.push(*s);
     true
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod checkpoint_tests {
+    use super::*;
+    use alloc::boxed::Box;
+
+    fn config() -> MsawConfig {
+        MsawConfig {
+            max_tracks: 1,
+            max_open: 2,
+            track_budget: 1,
+            look_ahead_s: 60.0,
+            warning_s: 20.0,
+            samples: 13,
+            hysteresis_ns: 5_000_000_000,
+            terrain_clearance_ft: 500,
+            obstacle_clearance_ft: 500,
+            max_speed_mps: 400.0,
+            wide_degrade_share: 0.5,
+            approach_allowance_ft: 300,
+            approach_min_clearance_ft: 100,
+            departure_min_clearance_ft: 100,
+            velocity_uncertainty_mps: 5.0,
+            max_altitude_age_s: 12.0,
+            stale_hold_s: 30.0,
+            altitude_loss_degrade_share: 0.5,
+            terminal_lookahead_s: 15.0,
+            capture_heading_deg: 30.0,
+            corridors: Box::default(),
+        }
+    }
+
+    #[test]
+    fn msaw_checkpoint_retains_plan_sample_and_alert_reservations() {
+        let cfg = config();
+        let source = msaw_new(&cfg).expect("fixture configuration is valid");
+        let checkpoint = msaw_checkpoint(&source).expect("empty MSAW state checkpoints");
+
+        assert!(checkpoint.plan.capacity() >= cfg.max_tracks);
+        assert!(checkpoint.points.capacity() >= cfg.max_tracks * cfg.samples);
+        assert!(checkpoint.scratch.capacity() >= cfg.max_tracks);
+        assert!(checkpoint.open.capacity() >= cfg.max_open);
+        assert_eq!(checkpoint.cidx.len(), source.cidx.len());
+    }
+}

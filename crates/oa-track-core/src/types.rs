@@ -744,5 +744,81 @@ pub struct TrackerStats {
     pub nis_n: u64,
 }
 
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod checkpoint_tests {
+    use super::*;
+
+    fn output_row(time: i64, address: u32) -> OutRow {
+        OutRow {
+            t_ns: time,
+            addr: address,
+            ident: NO_IDENT,
+            ident_ns: NO_IDENT_NS,
+            ident_conflict: 0,
+            lat_e7: 41_000_000,
+            lon_e7: -87_000_000,
+            vel_east_mps: 12.0,
+            vel_north_mps: 4.0,
+            pos_cov_m2: [1.0, 0.0, 1.0],
+            vel_cov_m2s2: [2.0, 0.0, 2.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 10_000.0,
+            alt_var_ft2: 25.0,
+            vrate_fpm: 0.0,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags: 0,
+        }
+    }
+
+    fn append_log_row(log: &mut TrackLog, address: u32, time: i64) {
+        log.addr.push(address);
+        log.first_ns.push(time);
+        log.confirmed_ns.push(time);
+        log.last_ns.push(time);
+        log.updates.push(1);
+        log.reason.push(END_FLUSHED);
+    }
+
+    // Mutation: return None/default from output_checkpoint.
+    #[test]
+    fn output_checkpoint_preserves_rows_and_continues_independently() {
+        let mut source = output_new(2);
+        let first = output_row(1_000, 0x1020);
+        output_push(&mut source, &first);
+        let expected = source.clone();
+        let mut checkpoint = output_checkpoint(&source).expect("nonempty output checkpoints");
+
+        assert_eq!(checkpoint, expected);
+        assert_eq!(checkpoint.capacity, source.capacity);
+        assert!(checkpoint.addr.capacity() >= checkpoint.capacity);
+
+        let next = output_row(first.t_ns + 1, first.addr + 1);
+        output_push(&mut source, &next);
+        assert_eq!(checkpoint, expected);
+        output_push(&mut checkpoint, &next);
+        assert_eq!(checkpoint, source);
+    }
+
+    // Mutation: return None/default from log_checkpoint.
+    #[test]
+    fn log_checkpoint_preserves_rows_and_continues_independently() {
+        let mut source = log_new(2);
+        append_log_row(&mut source, 0x2030, 2_000);
+        let expected = source.clone();
+        let mut checkpoint = log_checkpoint(&source).expect("nonempty log checkpoints");
+
+        assert_eq!(checkpoint, expected);
+        assert_eq!(checkpoint.capacity, source.capacity);
+        assert!(checkpoint.addr.capacity() >= checkpoint.capacity);
+
+        append_log_row(&mut source, 0x2031, 3_000);
+        assert_eq!(checkpoint, expected);
+        append_log_row(&mut checkpoint, 0x2031, 3_000);
+        assert_eq!(checkpoint, source);
+    }
+}
+
 #[cfg(kani)]
 mod proofs;

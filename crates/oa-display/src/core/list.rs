@@ -705,4 +705,38 @@ mod tests {
         }
         assert_eq!(crate::shell::probe::list_capacities(&l), before);
     }
+
+    // Mutation: return None from list_checkpoint or change its text-capacity `>` comparison.
+    #[test]
+    fn list_checkpoint_preserves_text_at_both_capacity_boundaries() {
+        let caps = ListCaps {
+            text_bytes: 4,
+            ..caps(2)
+        };
+        let mut source = list_new(caps).unwrap();
+        push_text(&mut source, (1, 2), 3, ALIGN_LEFT, 1, 0, "abc").unwrap();
+
+        let mut checkpoint = list_checkpoint(&source).expect("shorter text fits original capacity");
+        let saved = checkpoint.clone();
+        assert_eq!(checkpoint, source);
+        assert_eq!(checkpoint.caps, source.caps);
+        assert!(checkpoint.lines.x0.capacity() >= checkpoint.caps.lines);
+        assert!(checkpoint.rects.x0.capacity() >= checkpoint.caps.rects);
+        assert!(checkpoint.circles.x.capacity() >= checkpoint.caps.circles);
+        assert!(checkpoint.polylines.start.capacity() >= checkpoint.caps.polylines);
+        assert!(checkpoint.poly_x.capacity() >= checkpoint.caps.poly_vertices);
+        assert!(checkpoint.texts.x.capacity() >= checkpoint.caps.texts);
+        assert!(checkpoint.text.capacity() >= checkpoint.caps.text_bytes);
+
+        push_text(&mut source, (4, 5), 3, ALIGN_LEFT, 1, 0, "d").unwrap();
+        assert_eq!(checkpoint, saved);
+        push_text(&mut checkpoint, (4, 5), 3, ALIGN_LEFT, 1, 0, "d").unwrap();
+        assert_eq!(checkpoint, source);
+
+        let exact = list_checkpoint(&source).expect("text at capacity is valid");
+        assert_eq!(exact, source);
+        let mut oversized = source.clone();
+        oversized.text.push('e');
+        assert!(list_checkpoint(&oversized).is_none());
+    }
 }

@@ -1058,3 +1058,25 @@ fn a_95_percent_radius_that_does_not_fit_the_list_is_clamped_and_counted() {
     );
     assert_eq!(traffic_loss(&far), 1);
 }
+
+// Mutation: replace targets_checkpoint with None; compare a real target and continue both copies.
+#[test]
+fn target_checkpoint_preserves_columns_and_continues_independently() {
+    let mut source = targets_new(2).unwrap();
+    let mut first = plain(ORD.0, ORD.1);
+    first.r95_m = 50.0;
+    targets_push(&mut source, &first).unwrap();
+    let expected = source.clone();
+    let mut checkpoint = targets_checkpoint(&source).expect("nonempty target set checkpoints");
+
+    assert_eq!(checkpoint, expected);
+    assert_eq!(targets_capacity(&checkpoint), targets_capacity(&source));
+
+    let mut next = plain(ORD.0 + 1000, ORD.1 + 1000);
+    next.addr = first.addr + 1;
+    next.r95_m = 50.0;
+    targets_push(&mut source, &next).unwrap();
+    assert_eq!(checkpoint, expected);
+    targets_push(&mut checkpoint, &next).unwrap();
+    assert_eq!(checkpoint, source);
+}

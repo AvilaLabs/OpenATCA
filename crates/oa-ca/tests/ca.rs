@@ -2110,3 +2110,29 @@ fn pairs_straddling_the_antimeridian_are_found_inside_their_reach_and_not_beyond
         }
     }
 }
+
+// Mutation: replace ca_checkpoint with None; this owning-package test also checks the clone path.
+#[test]
+fn ca_checkpoint_copies_open_state_and_continues_independently() {
+    let mut source = rig();
+    let rows = head_on(10_000.0);
+    step(&mut source, 0, &rows);
+
+    let expected_open = ca_open(&source.st).to_vec();
+    assert!(!expected_open.is_empty());
+    let expected_totals = ca_totals(&source.st);
+    let checkpoint = ca_checkpoint(&source.st).expect("open conflict state checkpoints");
+    assert_eq!(ca_open(&checkpoint), expected_open.as_slice());
+    assert_eq!(ca_totals(&checkpoint), expected_totals);
+
+    let mut resumed = rig();
+    resumed.st = checkpoint;
+    ca_note_lost_input(&mut source.st, 1);
+    let source_next = step(&mut source, 1, &rows);
+    let resumed_next = step(&mut resumed, 1, &rows);
+    assert_ne!(source_next, resumed_next);
+
+    let source_continued = step(&mut source, 2, &rows);
+    let resumed_continued = step(&mut resumed, 2, &rows);
+    assert_eq!(source_continued, resumed_continued);
+}

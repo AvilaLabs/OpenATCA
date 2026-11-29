@@ -4175,4 +4175,53 @@ mod tests {
             assert_eq!(len, n);
         }
     }
+
+    // Mutation: replace checkpoint_vec with None/empty or change its source-length capacity check.
+    #[test]
+    fn checkpoint_vec_copies_exact_and_spare_capacity_and_refuses_short_capacity() {
+        let source = [29_u32, 31];
+        let exact = crate::checkpoint_vec(&source, source.len()).expect("exact capacity is valid");
+        let spare_capacity = source.len() + 1;
+        let spare =
+            crate::checkpoint_vec(&source, spare_capacity).expect("spare capacity is valid");
+
+        assert_eq!(exact.as_slice(), source.as_slice());
+        assert_eq!(spare.as_slice(), source.as_slice());
+        assert!(exact.capacity() >= source.len());
+        assert!(spare.capacity() >= spare_capacity);
+        assert!(crate::checkpoint_vec(&source, source.len() - 1).is_none());
+    }
+
+    // Mutation: replace tracker_checkpoint with None; compare live state and continue both copies.
+    #[test]
+    fn tracker_checkpoint_preserves_live_state_and_supports_independent_continuation() {
+        let config = cfg(2, 0);
+        let mut source = tracker_new(&config).unwrap();
+        let mut initial_output = output_new(config.out_capacity);
+        tracker_update(&mut source, &at(0, 0, 100.0), &mut initial_output);
+        tracker_update(&mut source, &at(1, 0, 100.0), &mut initial_output);
+
+        let saved_live = tracker_live(&source);
+        assert!(!saved_live.is_empty());
+        let mut resumed = tracker_checkpoint(&source).expect("live tracker checkpoints");
+        assert_eq!(tracker_live(&resumed), saved_live);
+        assert_eq!(tracker_counts(&resumed), tracker_counts(&source));
+        assert_eq!(tracker_stats(&resumed), tracker_stats(&source));
+        assert_eq!(tracker_log(&resumed), tracker_log(&source));
+        assert!(resumed.key.capacity() >= source.key.len());
+
+        let later = at(2, 100, 100.0);
+        let mut source_output = output_new(config.out_capacity);
+        let mut resumed_output = output_new(config.out_capacity);
+        tracker_update(&mut source, &later, &mut source_output);
+        assert_eq!(tracker_live(&resumed), saved_live);
+        tracker_update(&mut resumed, &later, &mut resumed_output);
+
+        assert_eq!(tracker_live(&resumed), tracker_live(&source));
+        assert_eq!(tracker_counts(&resumed), tracker_counts(&source));
+        assert_eq!(tracker_stats(&resumed), tracker_stats(&source));
+        assert_eq!(source_output.t_ns, resumed_output.t_ns);
+        assert_eq!(source_output.addr, resumed_output.addr);
+        assert_eq!(source_output.flags, resumed_output.flags);
+    }
 }

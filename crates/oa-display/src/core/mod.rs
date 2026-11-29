@@ -29,3 +29,24 @@ fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
     copy.extend_from_slice(source);
     Some(copy)
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod checkpoint_tests {
+    use super::checkpoint_vec;
+
+    // Mutation: return None/empty or change the source-length `>` capacity comparison.
+    #[test]
+    fn checkpoint_vec_copies_exact_and_spare_capacity_and_refuses_short_capacity() {
+        let source = [19_u32, 23];
+        let exact = checkpoint_vec(&source, source.len()).expect("exact capacity is valid");
+        let spare_capacity = source.len() + 1;
+        let spare = checkpoint_vec(&source, spare_capacity).expect("spare capacity is valid");
+
+        assert_eq!(exact.as_slice(), source.as_slice());
+        assert_eq!(spare.as_slice(), source.as_slice());
+        assert!(exact.capacity() >= source.len());
+        assert!(spare.capacity() >= spare_capacity);
+        assert!(checkpoint_vec(&source, source.len() - 1).is_none());
+    }
+}

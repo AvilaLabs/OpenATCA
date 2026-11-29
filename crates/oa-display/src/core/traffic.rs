@@ -442,6 +442,24 @@ pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
     Ok(())
 }
 
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn target_checkpoint_retains_target_and_trail_reservations() {
+        let source = targets_new(3).unwrap();
+        let checkpoint = targets_checkpoint(&source).expect("empty target set checkpoints");
+
+        assert_eq!(checkpoint.capacity, source.capacity);
+        assert!(checkpoint.lat_e7.capacity() >= source.capacity);
+        let trail_capacity = source.capacity * MAX_TRAIL;
+        assert!(checkpoint.trail_lat_e7.capacity() >= trail_capacity);
+        assert!(checkpoint.trail_lon_e7.capacity() >= trail_capacity);
+    }
+}
+
 /// How traffic is drawn. Plain data; A7.2: cold struct (one per display).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrafficStyle {

@@ -3185,3 +3185,56 @@ fn seeded_surveillance_perturbations_preserve_terrain_warning_and_safe_control()
     assert_eq!((false_alerts, safe_cases), (0, SEEDS as usize));
     assert_eq!(warning_times.len(), SEEDS as usize);
 }
+
+// Mutation: replace msaw_checkpoint with None or its vector-copy path with None/incorrect bounds.
+#[test]
+fn msaw_checkpoint_preserves_a_full_plan_and_supports_continuation() {
+    let mut c = cfg();
+    c.max_tracks = 1;
+    c.track_budget = 1;
+    let mut source = rig(&c);
+    let mut row = tr(1, 40.0, -88.0, 0.0, 0.0, 10_000.0, 0.0);
+    row.ground_ft = 0.0;
+    cycle(&mut source, 0, &[row], &flat(FLOOR_NONE, FLOOR_NONE));
+
+    let expected_plan = msaw_planned(&source.st).to_vec();
+    assert_eq!(expected_plan.len(), c.max_tracks);
+    let expected_points = msaw_points(&source.st).to_vec();
+    let expected_totals = msaw_totals(&source.st);
+    let checkpoint = msaw_checkpoint(&source.st).expect("planned state checkpoints");
+    assert_eq!(msaw_planned(&checkpoint), expected_plan);
+    assert_eq!(msaw_points(&checkpoint), expected_points);
+    assert_eq!(msaw_totals(&checkpoint), expected_totals);
+
+    let mut resumed = rig(&c);
+    resumed.st = checkpoint;
+    let mut changed = tr(2, 40.1, -88.1, 1.0, 0.0, 9_000.0, 0.0);
+    changed.ground_ft = 0.0;
+    cycle(&mut source, S, &[changed], &flat(FLOOR_NONE, FLOOR_NONE));
+    assert_eq!(msaw_planned(&resumed.st), expected_plan);
+    assert_eq!(msaw_points(&resumed.st), expected_points);
+
+    cycle(&mut resumed, S, &[row], &flat(FLOOR_NONE, FLOOR_NONE));
+    assert_eq!(msaw_planned(&resumed.st), expected_plan);
+}
+
+// Mutation: return None/default from CorridorIndex::checkpoint.
+#[test]
+fn corridor_index_checkpoint_preserves_entries_and_queries() {
+    let mut c = cfg();
+    put_corridor(&mut c, 0, north_corridor());
+    let source = corridor_index_new(&c).unwrap();
+    assert!(!source.is_empty());
+    let corridor = &c.corridors[0];
+    let expected = source.near(corridor.thr_lat_e7, corridor.thr_lon_e7, corridor.length_m);
+    assert!(!expected.is_empty());
+
+    let checkpoint = source
+        .checkpoint()
+        .expect("nonempty corridor index checkpoints");
+    assert_eq!(checkpoint.len(), source.len());
+    assert_eq!(
+        checkpoint.near(corridor.thr_lat_e7, corridor.thr_lon_e7, corridor.length_m,),
+        expected
+    );
+}

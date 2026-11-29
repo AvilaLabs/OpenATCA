@@ -308,6 +308,72 @@ pub fn ca_totals(st: &CaState) -> CycleStats {
     st.totals
 }
 
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod checkpoint_tests {
+    use super::checkpoint_vec;
+    use crate::types::{Area, CaConfig, Volume, MAX_VOLUMES};
+
+    fn config() -> CaConfig {
+        let volume = Volume {
+            area: Area::Box {
+                lat_min_e7: -1,
+                lat_max_e7: 1,
+                lon_min_e7: -1,
+                lon_max_e7: 1,
+            },
+            alt_lo_ft: -100_000,
+            alt_hi_ft: 100_000,
+            h_m: 5_000.0,
+            v_ft: 300.0,
+        };
+        CaConfig {
+            max_tracks: 4,
+            max_open: 3,
+            max_candidates: 5,
+            look_ahead_ns: 120_000_000_000,
+            hysteresis_ns: 5_000_000_000,
+            work_budget: 100_000,
+            eval_budget: 10_000,
+            max_speed_mps: 700.0,
+            r95_cap_m: 20_000.0,
+            grid_band_m: 10_000.0,
+            default_volume: volume,
+            volumes: [volume; MAX_VOLUMES],
+            n_volumes: 0,
+        }
+    }
+
+    // Mutation: replacing the capacity `>` check with `==`, `<`, or `>=`.
+    #[test]
+    fn checkpoint_vec_copies_exact_and_spare_capacity_and_refuses_short_capacity() {
+        let source = vec![11_u32, 17];
+        let exact = checkpoint_vec(&source, source.len()).expect("exact capacity is valid");
+        let spare_capacity = source.len() + 1;
+        let spare = checkpoint_vec(&source, spare_capacity).expect("spare capacity is valid");
+
+        assert_eq!(exact.as_slice(), source.as_slice());
+        assert_eq!(spare.as_slice(), source.as_slice());
+        assert!(exact.capacity() >= source.len());
+        assert!(spare.capacity() >= spare_capacity);
+        assert!(checkpoint_vec(&source, source.len() - 1).is_none());
+    }
+
+    #[test]
+    fn ca_checkpoint_retains_table_capacities_and_values() {
+        let cfg = config();
+        let source = super::ca_new(&cfg).expect("fixture configuration is valid");
+        let checkpoint = super::ca_checkpoint(&source).expect("empty state checkpoints");
+
+        assert_eq!(checkpoint.lon_cells, source.lon_cells);
+        assert_eq!(checkpoint.first_cell, source.first_cell);
+        assert!(checkpoint.scratch.capacity() >= cfg.max_tracks);
+        assert!(checkpoint.obs.capacity() >= cfg.max_tracks);
+        assert!(checkpoint.cands.capacity() >= cfg.max_candidates);
+        assert!(checkpoint.open.capacity() >= cfg.max_open);
+    }
+}
+
 /// A log with room for `capacity` alerts, or the refusal if that much cannot be allocated.
 pub fn alert_log_new(capacity: usize) -> Result<AlertLog, &'static str> {
     Ok(AlertLog {
