@@ -2762,7 +2762,7 @@ mod tests {
                 total_decoded_bytes: decoded_bytes,
                 ..crate::recordings_reader::RecordingCounts::default()
             },
-            crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION,
+            crate::recordings::DEVELOPMENT_RECORDING_BUDGET.max_rows,
             *b"ZAU1",
         )
         .map_err(|error| {

@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_order_is_receipt_then_protocol_source_then_complete_source_tie_break() {
+    fn merge_order_is_receipt_stream_sequence_then_source_tie_break() {
         let make = |source, receipt_ns, sequence, stream_index, byte_offset| RecordedFrame {
             source,
             stream_index,
@@ -669,8 +669,8 @@ mod tests {
             vec![
                 (10, RecordingSource::Sfdps, 99, 0, 100),
                 (20, RecordingSource::Adsb, 1, 0, 36),
-                (20, RecordingSource::Adsb, 2, 1, 70),
                 (20, RecordingSource::Sfdps, 1, 0, 36),
+                (20, RecordingSource::Adsb, 2, 1, 70),
             ]
         );
     }
