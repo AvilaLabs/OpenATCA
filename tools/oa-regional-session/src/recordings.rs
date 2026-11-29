@@ -988,14 +988,12 @@ impl MergedAdapterInput<'_> {
                 archive_merge_key(frame.receipt_ns, frame.stream_index, frame.sequence, 0)
             }
             Self::AdsbRow(_, row) => row.merge_key(),
-            Self::AdsbFrame(decoded) => {
-                (archive_merge_key(
-                    decoded.frame.receipt_ns,
-                    decoded.frame.stream_index,
-                    decoded.frame.frame_sequence,
-                    0,
-                ))
-            }
+            Self::AdsbFrame(decoded) => archive_merge_key(
+                decoded.frame.receipt_ns,
+                decoded.frame.stream_index,
+                decoded.frame.frame_sequence,
+                0,
+            ),
             Self::AdsbOverflow(frame, _) => {
                 archive_merge_key(frame.receipt_ns, frame.stream_index, frame.sequence, 0)
             }
@@ -1193,6 +1191,40 @@ impl<'a> RecordedFrameAdapter<'a> {
             return Ok(());
         };
         self.adapt_frame(frame, issue_receipt_ns, frame_started)
+    }
+
+    fn process_ordered_adsb_row(
+        &mut self,
+        frame: &RecordedFrame,
+        row: DecodedAdsbRow,
+    ) -> Result<(), AdapterError> {
+        let frame_started = Instant::now();
+        let issue_receipt_ns =
+            issue_cutoff(frame.receipt_ns).map_err(|_| AdapterError::InvalidField)?;
+        let mut reports = Reports::default();
+        reports_push(&mut reports, &row.row);
+        let source_ordinals = [row.source_ordinal];
+        let mut quarantine = std::mem::take(&mut self.out.quarantine);
+        let result = adapt_adsb_rows(
+            reports,
+            &source_ordinals,
+            AdsbFrameContext {
+                frame,
+                issue_receipt_ns,
+                adsb_centre: self.adsb_centre,
+                max_events: self.max_events,
+                next_sequence: &mut self.next_surveillance_sequence,
+                quarantine_queue: &mut self.quarantine_queue,
+                quarantine: &mut quarantine,
+                conversion_started: self.conversion_started,
+                frame_started,
+                out: &mut self.out,
+                quality_cache: self.quality_cache,
+                ground_evidence: self.ground_evidence,
+            },
+        );
+        self.out.quarantine = quarantine;
+        result
     }
 
     fn account_ordered_adsb_frame(
@@ -1433,21 +1465,24 @@ impl<'a> RecordedFrameAdapter<'a> {
     }
 
     fn finish(self) -> Result<RecordedAdaptation, AdapterError> {
+        let mut out = self.out;
+        let mut quarantine_queue = self.quarantine_queue;
         finish_recorded_adaptation(
-            self.out,
-            self.quarantine_queue,
+            &mut out,
+            &mut quarantine_queue,
             self.conversion_started,
             self.receipt_group_limit,
-        )
+        )?;
+        Ok(out)
     }
 }
 
 fn finish_recorded_adaptation(
-    mut out: RecordedAdaptation,
-    mut quarantine_queue: QuarantineQueue,
+    out: &mut RecordedAdaptation,
+    quarantine_queue: &mut QuarantineQueue,
     conversion_started: Instant,
     receipt_group_limit: usize,
-) -> Result<RecordedAdaptation, AdapterError> {
+) -> Result<(), AdapterError> {
     out.counts.candidate_events_before_receipt_filter =
         u64::try_from(out.events.len()).map_err(|_| AdapterError::CountOverflow)?;
     sort_and_refuse_oversize_receipt_groups_with_quarantine(
@@ -1459,14 +1494,14 @@ fn finish_recorded_adaptation(
     out.counts.events_emitted =
         u64::try_from(out.events.len()).map_err(|_| AdapterError::CountOverflow)?;
     out.quarantine_stats = [
-        oa_quarantine::source_stats(quarantine_queue, InputSource::FlightData)
+        oa_quarantine::source_stats(&*quarantine_queue, InputSource::FlightData)
             .map_err(|_| AdapterError::WorkBudget)?,
-        oa_quarantine::source_stats(quarantine_queue, InputSource::Surveillance)
+        oa_quarantine::source_stats(&*quarantine_queue, InputSource::Surveillance)
             .map_err(|_| AdapterError::WorkBudget)?,
-        oa_quarantine::source_stats(quarantine_queue, InputSource::Adaptation)
+        oa_quarantine::source_stats(&*quarantine_queue, InputSource::Adaptation)
             .map_err(|_| AdapterError::WorkBudget)?,
     ];
-    Ok(out)
+    Ok(())
 }
 
 /// Decode one archive ADS-B message into bounded copied rows retaining original row ordinals.
@@ -1657,7 +1692,8 @@ pub(crate) fn adapt_ordered_adsb_row(
     let mut next_sequence = sequence_starts[0];
     let mut reports = Reports::default();
     reports_push(&mut reports, &row.row);
-    adapt_adsb_rows(
+    let mut quarantine = std::mem::take(&mut out.quarantine);
+    let result = adapt_adsb_rows(
         reports,
         core::slice::from_ref(&row.source_ordinal),
         AdsbFrameContext {
@@ -1667,24 +1703,26 @@ pub(crate) fn adapt_ordered_adsb_row(
             max_events,
             next_sequence: &mut next_sequence,
             quarantine_queue: &mut quarantine_queue,
-            quarantine: &mut out.quarantine,
+            quarantine: &mut quarantine,
             conversion_started,
             frame_started,
             out: &mut out,
             quality_cache,
             ground_evidence,
         },
-    )?;
-    let adapted = finish_recorded_adaptation(
-        out,
-        quarantine_queue,
+    );
+    out.quarantine = quarantine;
+    result?;
+    finish_recorded_adaptation(
+        &mut out,
+        &mut quarantine_queue,
         conversion_started,
         receipt_group_limit,
     )?;
     if frame.byte_offset >= (1u64 << (64 - QUARANTINE_ITEM_SHIFT)) {
         return Err(AdapterError::WorkBudget);
     }
-    Ok(adapted)
+    Ok(out)
 }
 
 struct AdsbFrameContext<'a> {
