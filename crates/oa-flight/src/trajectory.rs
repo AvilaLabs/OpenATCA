@@ -1020,9 +1020,9 @@ fn validate_route_constraints(
     clearance_supported: bool,
 ) -> Result<bool, TrajectoryIssueError> {
     let mut unsupported_route_constraint = false;
-    let mut validated_route_points = 0usize;
-    for p in input.points.iter().skip(active_index) {
-        validated_route_points += 1;
+    for (index, p) in input.points.iter().skip(active_index).enumerate() {
+        // Admission bounds the route to MAX_ROUTE_POINTS before this scan.
+        let validated_route_points = index + 1;
         if !reserved_zero(&p.reserved) {
             return Err(TrajectoryIssueError::RouteRefusal {
                 refusal: Refusal::InvalidReservedFields,
@@ -2267,7 +2267,7 @@ fn validate_vertical_input(
     if performance.source_ms > performance.available_ms {
         return Err(VerticalProfileFailure {
             refusal: Refusal::InvalidPerformance,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
@@ -2319,7 +2319,7 @@ fn validate_vertical_clearance(
         if !reserved_zero(&clearance.reserved) {
             return Err(VerticalProfileFailure {
                 refusal: Refusal::InvalidReservedFields,
-                assumption: assumption,
+                assumption,
                 unavailable_performance: false,
             });
         }
@@ -2331,7 +2331,7 @@ fn validate_vertical_clearance(
                 {
                     return Err(VerticalProfileFailure {
                         refusal: Refusal::InfeasibleAltitudeWindow,
-                        assumption: assumption,
+                        assumption,
                         unavailable_performance: false,
                     });
                 }
@@ -2346,7 +2346,7 @@ fn validate_vertical_clearance(
                 {
                     return Err(VerticalProfileFailure {
                         refusal: Refusal::InfeasibleAltitudeWindow,
-                        assumption: assumption,
+                        assumption,
                         unavailable_performance: false,
                     });
                 }
@@ -2386,7 +2386,7 @@ fn prepare_vertical_route(
             } else {
                 first_horizon.refusal
             },
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
@@ -2403,14 +2403,14 @@ fn prepare_vertical_route(
     if !baseline_degradation {
         return Err(VerticalProfileFailure {
             refusal: first_horizon.refusal,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
     let Some(cursor) = input.route_cursor else {
         return Err(VerticalProfileFailure {
             refusal: Refusal::ActiveLegUnknown,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     };
@@ -2429,14 +2429,14 @@ fn prepare_vertical_route(
             } else {
                 Refusal::AmbiguousActiveLeg
             },
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
     let Some(first) = start_index else {
         return Err(VerticalProfileFailure {
             refusal: Refusal::ActiveLegUnknown,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     };
@@ -2446,21 +2446,21 @@ fn prepare_vertical_route(
     {
         return Err(VerticalProfileFailure {
             refusal: Refusal::NoAltitude,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
     if performance.max_groundspeed_mmps < input.track.groundspeed_mmps {
         return Err(VerticalProfileFailure {
             refusal: Refusal::InvalidPerformance,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     }
     let Some(initial_altitude) = foot_to_microfeet(input.track.altitude_ft) else {
         return Err(VerticalProfileFailure {
             refusal: Refusal::AltitudeOverflow,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     };
@@ -2468,7 +2468,7 @@ fn prepare_vertical_route(
     let Some((clearance_low, clearance_high)) = altitude_band(input.clearance) else {
         return Err(VerticalProfileFailure {
             refusal: Refusal::AltitudeOverflow,
-            assumption: assumption,
+            assumption,
             unavailable_performance: false,
         });
     };
