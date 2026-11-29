@@ -127,24 +127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-ca-run"
-version = "0.0.1"
-dependencies = [
- "oa-adapt",
- "oa-adsb",
- "oa-airspace",
- "oa-bench",
- "oa-ca",
- "oa-encounter-run",
- "oa-feed",
- "oa-safety",
- "oa-sealed",
- "oa-sha256",
- "oa-track",
- "oa-track-tools",
-]
-
-[[package]]
 name = "oa-certification"
 version = "0.0.1"
 dependencies = [
@@ -157,26 +139,6 @@ dependencies = [
  "oa-sha256",
  "oa-techops",
  "oa-track",
-]
-
-[[package]]
-name = "oa-compass"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-asterix",
- "oa-bench",
- "oa-build-info",
- "oa-feed",
- "oa-ieee",
- "oa-json",
- "oa-math",
- "oa-replay",
- "oa-sealed",
- "oa-sensorsim",
- "oa-track",
- "oa-track-tools",
- "oa-truth",
 ]
 
 [[package]]
@@ -469,20 +431,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-perf"
-version = "0.0.1"
-dependencies = [
- "oa-geo",
- "oa-math",
- "oa-runway",
- "oa-sealed",
- "oa-sensorsim",
- "oa-track",
- "oa-track-tools",
- "oa-truth",
-]
-
-[[package]]
 name = "oa-quarantine"
 version = "0.0.1"
 dependencies = [
@@ -519,9 +467,11 @@ dependencies = [
  "oa-safety",
  "oa-scope-replay",
  "oa-sealed",
+ "oa-sensorsim",
  "oa-sha256",
  "oa-tiff",
  "oa-track",
+ "oa-truth",
  "oa-xml",
  "oa-zip",
 ]
@@ -543,15 +493,6 @@ dependencies = [
  "oa-time-window",
  "oa-xml",
  "oa-zip",
-]
-
-[[package]]
-name = "oa-replay-diff"
-version = "0.0.1"
-dependencies = [
- "oa-sealed",
- "oa-time-window",
- "oa-track",
 ]
 
 [[package]]
