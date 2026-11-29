@@ -8,14 +8,6 @@ pub use oa_regional_session::msaw_bridge::guard::{
 pub(crate) mod tests {
     use super::*;
 
-    mod shared_guard {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/oa-sealed/src/test_support/sealed_guard.rs"
-        ));
-    }
-    pub(crate) use shared_guard::guard;
-
     // REQ: OA-MSAW-031
     #[test]
     fn the_clip_loader_refuses_a_sealed_path_in_a_form_the_tool_maps_to_exit_2() {
