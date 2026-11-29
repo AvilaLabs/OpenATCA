@@ -3718,11 +3718,11 @@ raw bytes. The decisions where the specification leaves room are listed in the `
 - **OA-AST-018** Six-bit characters code A to Z, space and 0 to 9 and nothing else (six octets of zero in an
   identification are the one exception, see OA-AST-026); a latitude of exactly
   +-90 degrees is accepted and one count more is refused.
-- **OA-AST-019** A CAT021 record built from an `oa-adsb` row (position, address, NACp, NIC, SIL, MOPS version,
+- **OA-AST-019** HISTORICAL SOURCE ONLY: [historical tools/oa-compass/tests/asterix_adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L241) preserves this test assertion with no current-code credit. A CAT021 record built from an `oa-adsb` row (position, address, NACp, NIC, SIL, MOPS version,
   Mode 3/A, callsign, altitudes, ground vector, vertical rate) round-trips, with every quantised field within
   half its LSB: position 9 mm (1e-7 degree after conversion), flight level 12.5 ft, geometric height
   3.125 ft, speed 0.11 kt, track 0.0028 degree, vertical rate 3.1 ft/min.
-- **OA-AST-020** On real adsb.lol rows (skipped when `OPENATCA_DATA` is absent) the same round trip holds
+- **OA-AST-020** HISTORICAL SOURCE ONLY: [historical tools/oa-compass/tests/asterix_adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L241) preserves this test assertion with no current-code credit. On real adsb.lol rows (skipped when `OPENATCA_DATA` is absent) the same round trip holds
   for tens of thousands of rows within the same bounds.
 - **OA-AST-021** A refusal renders as text naming the category, the record, the data item (and subitem) and
   the byte, and leaves out the parts that do not apply.
@@ -3845,17 +3845,17 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   (including `nac_p`) are refused.
 - **OA-SIM-048** Per-report noise is seeded, independent per row, and per axis of standard deviation
   `hypot(noise_sigma_m, noise_bound_frac * row bound)`.
-- **OA-AST-022** The test-side pcap reader (`tests/common/pcap.rs`) returns the UDP payload of every packet of a
+- **OA-AST-022** HISTORICAL SOURCE ONLY: [historical tools/oa-compass/tests/asterix_captures.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L246) preserves this test assertion with no current-code credit. The test-side pcap reader (`tests/common/pcap.rs`) returns the UDP payload of every packet of a
   libpcap file (little or big endian, microsecond or nanosecond magic) over Ethernet II and IPv4 without
   fragmentation, trims Ethernet padding by the IP length, and refuses with a typed error a bad magic or
   version, a link type other than Ethernet, a truncated file or packet, a packet cut by the snaplen, a captured
   length over 262 144, an Ethernet type other than IPv4, a bad IP header or length, a fragment, a protocol
   other than UDP and a bad UDP length.
-- **OA-AST-023** On real captures from another organisation's system (skipped when `OPENATCA_DATA` is absent):
+- **OA-AST-023** HISTORICAL SOURCE ONLY: [historical tools/oa-compass/tests/asterix_captures.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L246) preserves this test assertion with no current-code credit. On real captures from another organisation's system (skipped when `OPENATCA_DATA` is absent):
   every block of CAT021, CAT048 and CAT062 in the eight sample files decodes (none refused except the
   pre-standard file of OA-AST-028), re-encodes to the same bytes, and the blocks of categories 001, 002, 034
   and 065 are counted by category with their framing checked; the counts per file are pinned.
-- **OA-AST-024** On the same files our decoded values agree with the upstream decoder's expected output: block
+- **OA-AST-024** HISTORICAL SOURCE ONLY: [historical tools/oa-compass/tests/asterix_captures.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L246) preserves this test assertion with no current-code credit. On the same files our decoded values agree with the upstream decoder's expected output: block
   category and length, record bytes, every item's bytes and identity, and the CAT048 and CAT062 field values
   (position, time, Mode 3/A, flight level, address, identification, track number, plot characteristics,
   track status, velocity, ages, altitudes), with zero differences; the container times of the GPS file
