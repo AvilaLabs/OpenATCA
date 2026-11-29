@@ -2563,7 +2563,7 @@ mod tests {
             vec![false, true, false]
         );
         assert!(matches!(
-            events.get(0).map(|event| event.kind),
+            events.first().map(|event| event.kind),
             Some(crate::input::EventKind::Ground)
         ));
         assert!(matches!(
