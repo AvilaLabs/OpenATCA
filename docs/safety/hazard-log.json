@@ -7313,7 +7313,7 @@
       "id": "OA-SEAL-005",
       "function": "sealed_data_access_control",
       "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
-      "register_clause": "Every retained recording reader refuses a sealed input or output path with a nonzero exit, a rule-naming message, and no output written: oa-compass, oa-encounter, oa-track-run, oa-track-fusion and oa-replay-diff. Removed comparison and study shells are historical source only."
+      "register_clause": "Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a rule-naming message, and no output written: oa-compass, oa-track-run, oa-track-fusion, oa-replay-diff and validate_candidate.py. Removed comparison and study shells are historical source only."
     },
     {
       "id": "OA-SEAL-006",
@@ -23327,6 +23327,5 @@
       "rationale": "Engineering safety candidate: overflow in pointer distance can trap the demo engine or select a wrong target. Widened deltas and pick-radius bounds precede squaring; regression exercises extreme i32 inputs and an actual valid target."
     }
   ],
-  "unresolved_requirement_assessments": [],
-  "counts_are_derived_by": "Historical source generator: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L401"
+  "unresolved_requirement_assessments": []
 }

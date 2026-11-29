@@ -1604,8 +1604,7 @@ fn the_command_line_renders_a_snapshot_to_a_ppm_whose_hash_it_reports() {
     assert!(said.contains("boundaries") && said.contains("time     build"));
 }
 
-// REQ: OA-DSP-022
-// REQ: OA-DSP-035
+// REQ: OA-DSP-022, OA-DSP-035
 #[test]
 fn oa_scope_binary_renders_and_refuses_malformed_cli_input() {
     let snapshot = tmp("built-oa-scope.snapshot");

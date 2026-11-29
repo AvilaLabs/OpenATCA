@@ -6838,8 +6838,8 @@ configuration with no default; the crate's tests use synthetic values.
   arguments.
 - **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
   the checker is a usage error.
-- **OA-SEAL-005** Every retained recording reader refuses a sealed input or output path with a nonzero exit, a message that
-  names the rule, and nothing written: oa-compass, oa-encounter, oa-track-run, oa-track-fusion and oa-replay-diff.
+- **OA-SEAL-005** Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a message that
+  names the rule, and nothing written: oa-compass, oa-track-run, oa-track-fusion, oa-replay-diff and validate_candidate.py.
   Removed comparison and study shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)).
 - **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
   sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
@@ -6943,13 +6943,13 @@ configuration with no default; the crate's tests use synthetic values.
   `from` instant of the widened window (the listed start less 15 minutes) and one at the last nanosecond before its `to`
   (the listed end plus 15 minutes) are dropped; one at `from - 1 ns` and one at `to` are kept. Every
   tool built on them prints `sealed-window rows dropped: N` (also when N is 0) and, where it writes a report or README,
-  records the line there: oa-bench (report note), oa-compass (README), oa-encounter (summary); oa-replay print it.
+  records the line there: oa-bench (report note), oa-compass (README); oa-replay prints it.
   The message loaders do the same by frame and by record: `oa_bench::input::load_with` (SFDPS, TBFM, TFMS; frames by receive
   time, and a document with a message whose own time is in the window even when its frame was received outside it (the keys of
   the list below, which the decoders read; the loader has no key list of its own); `Loaded::sealed_window_dropped`, `Counts::sealed_window_dropped`),
   the `oa-replay` pipeline (documents by the times of their messages, and an ADS-B frame by its rows, each dropped whole;
   `Pipeline::sealed_window_dropped`), `oa-feed replay` (frames;
-  `Report::sealed_window_dropped`). The count combines dropped frames and records for these message readers. `oa-flight` (`oa-flight-sfdps`: frames by receive time from the merge, rows by their own time; a run stopped early by `--to` does not count the frames dropped before the stop), the SFDPS join of `oa-encounter` (added to the clip's count), and `oa-scope-replay` (clip
+  `Report::sealed_window_dropped`). The count combines dropped frames and records for these message readers. `oa-flight` (`oa-flight-sfdps`: frames by receive time from the merge, rows by their own time; a run stopped early by `--to` does not count the frames dropped before the stop), and `oa-scope-replay` (clip
   frames by receive time, and a frame with a row in the window dropped whole and in no decode counter, through
   `oa_adsb::reports_extend_unsealed` on a per-frame scratch), the
   `oa-replay` pipeline's ADS-B frames (whole frame, by any row's time; the frame is in no error, frame, message, byte or `fed`
