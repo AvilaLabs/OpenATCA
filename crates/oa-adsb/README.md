@@ -1,18 +1,17 @@
 # ADS-B tools
 
-`oa-adsb` reads and writes ADS-B history clips. The `surface_counts` example is an offline,
-counts-only-by-default diagnostic for a verified private archive manifest; it does not classify
-runway or taxiway occupancy and is not a runtime safety product.
+`oa-adsb` reads and writes ADS-B history clips. The archived `surface_counts` example was an
+offline, counts-only-by-default diagnostic for a verified private archive manifest; it did not
+classify runway or taxiway occupancy and was not a runtime safety product. Its historical source
+is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L6).
 
-## Optional private position export
+## Historical private position export
 
-The existing invocation remains count-only:
+The following behavior describes the archived example, not a current product capability.
 
-```text
-cargo run --release -p oa-adsb --example surface_counts -- <private.complete> <private-counts.txt> <source-commit>
-```
+The historical invocation was count-only; the example is not built from the product workspace.
 
-To opt in to a raw observation export, append `--position-csv <private-path>`. The CSV contains
+In that historical example, `--position-csv <private-path>` opted in to raw observation export. The CSV contained
 transponder addresses and precise positions, so keep it private. It includes every valid-position
 observation accepted by the archive filter's manifest bbox and UTC window, regardless of ground
 flag. The fixed header is:

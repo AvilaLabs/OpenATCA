@@ -3,7 +3,8 @@
 Parser for the FAA's STDDS (SWIM Terminal Data Distribution System) messages, as received
 through SCDS and recorded by `oa-feed`. It is a shell-class crate, like its siblings `oa-fixm` and
 `oa-tbfm`: every function depends only on the parsed document and the bytes it came from, with
-no I/O and no clock (RULESET B1, B2). The crate's only I/O is its example.
+no I/O and no clock (RULESET B1, B2). The former `stdds_summary` example is historical evidence;
+its source is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L81).
 
 ## What it reads
 
@@ -37,12 +38,8 @@ before then. [historical source: `tools/oa-stdds-ref`](https://github.com/AvilaL
 - Unknown elements are counted, never fatal (`stats`).
 - No floating point is used: every value is a scaled integer.
 
-## Example
+## Historical example behavior
 
-```
-cargo run -p oa-stdds --example stdds_summary -- FILE.oaf[.gz]
-```
-
-This prints per-kind counts, parse errors and per-field presence for a recorded feed. It prints
-no position, identity, time or other message value: real STDDS data is reported as counts only.
-Paths into the sealed hold-out data are refused (`oa-sealed`).
+The removed example printed per-kind counts, parse errors and per-field presence for a recorded
+feed. It printed no position, identity, time or other message value. This command is not available
+from the product workspace; sealed hold-out paths remain refused by `oa-sealed`.

@@ -147,7 +147,10 @@ What these numbers do and do not show:
 | Display scene generation | not measured |
 | Quiet machine (no other jobs) | not measured |
 
-## Commands
+## Historical commands
+
+The commands below are the archived M9 evidence procedure and are not runnable from the current
+product workspace. The moved `nas_hour` example source is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L426).
 
 Data directory `D=$OPENATCA_DATA/derived/nas-hour-20261119`,
 archive `R=$OPENATCA_DATA/raw/adsblol/2026.11.19`,

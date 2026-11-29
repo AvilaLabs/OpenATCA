@@ -5,7 +5,7 @@ in OpenATCA's OAF format. It runs the clip through the OpenATCA tracker and expo
 steps, track updates, and input and tracker health to the calling application.
 
 For ASTERIX CAT021, CAT048 and CAT062 encoding and decoding, use the `oa-asterix` crate.
-The OpenATCA Developer Kit includes both libraries and the replay example.
+The OpenATCA Developer Kit includes both libraries.
 
 ## Add the dependency
 
@@ -25,15 +25,8 @@ For a Git dependency, pin a revision that contains the crate on the repository y
 openatca-core = { git = "https://github.com/AvilaLabs/OpenATCA.git", rev = "<revision>" }
 ```
 
-Run the example from the workspace root.
-
-```sh
-cargo run -p openatca-core --example replay
-```
-
-Without arguments, the example uses a [synthetic recording](tests/fixtures/README.md) with two
-aircraft and a ten-second gap in one aircraft's reports. To replay your own ADS-B clip, add
-`-- path/to/clip.oaf` to the command.
+The standalone replay example has been removed from the product workspace. The API below describes
+library use.
 
 ## Replay a clip
 

@@ -243,13 +243,11 @@ Eligible legs are ranked by position RMS; `outliers-summary.csv` records each de
 exclusion count. The existing 230 m per-flight value is a diagnostic threshold on these
 correlated split-reference errors, not an independent physical-truth acceptance result.
 
-For individual cases, `cargo run --release -p oa-track --example prediction_trace -- --adsb
-<clip.oaf> --out <new-directory> --addr 0xA00001` writes measurement decisions and output states
-for the selected full address. Repeat `--addr` for more addresses. All aircraft in the original
-set-A input still drive the tracker; address selection only filters diagnostic serialization.
-Truth is queried after output is produced and never enters the tracker. Ambiguous frame stamps
-and unavailable input context remain explicitly unknown. The optional `--start-ns` and
-`--end-ns` bounds limit exported rows, not tracker input or warmup.
+The archived `prediction_trace` evidence tool wrote measurement decisions and output states for
+selected addresses. All aircraft in the original set-A input still drove the tracker; address
+selection only filtered diagnostic serialization. Truth was queried after output and never entered
+the tracker. Ambiguous frame stamps and unavailable input context remained explicitly unknown. Its
+source is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L96); it is not a current product command.
 
 ## 8. Code
 
