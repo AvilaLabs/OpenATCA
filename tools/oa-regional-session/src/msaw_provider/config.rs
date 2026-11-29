@@ -376,12 +376,26 @@ fn request(v: &str) -> Result<RequestSpec, String> {
 }
 
 /// Parses the configuration text, and checks it with the core's own check.
+struct ParsedConfig<'a> {
+    kv: BTreeMap<&'a str, &'a str>,
+    vfr_codes: Vec<u16>,
+    procs: Vec<&'a str>,
+    airports: Vec<&'a str>,
+    inhibits: Vec<&'a str>,
+    requests: Vec<&'a str>,
+    areas: Vec<&'a str>,
+}
+
 pub fn parse_config(text: &str) -> Result<Settings, String> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(format!(
             "the configuration is longer than {MAX_TEXT_BYTES} bytes"
         ));
     }
+    build_settings(parse_entries(text)?)
+}
+
+fn parse_entries(text: &str) -> Result<ParsedConfig<'_>, String> {
     let mut kv: BTreeMap<&str, &str> = BTreeMap::new();
     let mut vfr_codes: Vec<u16> = vec![1200];
     let (mut procs, mut airports, mut inhibits, mut requests, mut areas) = (
@@ -428,11 +442,6 @@ pub fn parse_config(text: &str) -> Result<Settings, String> {
             }
         }
     }
-    let get = |k: &str| -> Result<&str, String> {
-        kv.get(k)
-            .copied()
-            .ok_or_else(|| format!("the configuration has no `{k}`"))
-    };
     if procs.len() > MAX_CORRIDORS {
         return Err(format!("more than {MAX_CORRIDORS} corridors"));
     }
@@ -445,6 +454,32 @@ pub fn parse_config(text: &str) -> Result<Settings, String> {
             "more than {MAX_LINES} cifp_airport, msaw_request or inhibit lines"
         ));
     }
+    Ok(ParsedConfig {
+        kv,
+        vfr_codes,
+        procs,
+        airports,
+        inhibits,
+        requests,
+        areas,
+    })
+}
+
+fn build_settings(parsed: ParsedConfig<'_>) -> Result<Settings, String> {
+    let ParsedConfig {
+        kv,
+        vfr_codes,
+        procs,
+        airports,
+        inhibits,
+        requests,
+        areas,
+    } = parsed;
+    let get = |k: &str| -> Result<&str, String> {
+        kv.get(k)
+            .copied()
+            .ok_or_else(|| format!("the configuration has no `{k}`"))
+    };
     let list = procs
         .iter()
         .map(|v| corridor(v))

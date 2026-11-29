@@ -610,11 +610,15 @@ pub fn parse_manifest(text: &str) -> Manifest {
                 _ => match segs.iter().position(|s| is_dep_table(s)) {
                     Some(i) if i + 1 == segs.len() => Sec::DepTable(
                         false,
-                        matches!(segs[i], "dependencies" | "build-dependencies"),
+                        segs.get(i).is_some_and(|segment| {
+                            matches!(*segment, "dependencies" | "build-dependencies")
+                        }),
                     ),
                     Some(i) if i + 2 == segs.len() => {
                         let name = segs.get(i + 1).copied().unwrap_or("").to_string();
-                        let runtime = matches!(segs[i], "dependencies" | "build-dependencies");
+                        let runtime = segs.get(i).is_some_and(|segment| {
+                            matches!(*segment, "dependencies" | "build-dependencies")
+                        });
                         with_dep(&mut m.deps, &name, |d| d.runtime |= runtime);
                         Sec::DepNamed(name, false, runtime)
                     }
