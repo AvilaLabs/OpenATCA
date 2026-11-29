@@ -6,7 +6,6 @@
     "repo": "usnistgov/oscal-content",
     "release": "v1.5.0",
     "commit": "78650f02ad9321bb7b817846f8fbd4f2bcd620de",
-    "path": "nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_HIGH-baseline-resolved-profile_catalog.json",
     "url": "https://raw.githubusercontent.com/usnistgov/oscal-content/78650f02ad9321bb7b817846f8fbd4f2bcd620de/nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_HIGH-baseline-resolved-profile_catalog.json",
     "sha256": "e2c1a3dbc1d003ce2aea7e70f64527b17fea3a032b972a5fcb8645d1a75f9ed0",
     "bytes": 4637935,

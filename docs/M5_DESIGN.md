@@ -132,15 +132,12 @@ DCA (AIR-26-02, findings 63 to 66, A-26-37). It also gives every nuisance alert 
 Public output is aggregated, with the LADD list and the observer-network privacy rules applied
 (NODE_NETWORK §10). This record can be built before the alerts, from tracks alone.
 
-Built as `oa-encounter` (`tools/oa-encounter/README.md`). On the development hour (ZAU, 13 November
-2026, 18:00Z) it found 2,501 encounters. 1,559 were on the surface and 439 involved a coasting or
-uncertain track. Of the 503 airborne encounters between healthy tracks, 57 were aircraft on levels
-1,000 ft apart, inside the volume only through 25 ft altitude steps. The other 446 had none in the
-closest class, and the 28 in the next class were light aircraft in traffic patterns at
-general-aviation fields. 145 of the airborne encounters near 1,000 ft involve a climb or descent.
-Telling a level-off 1,000 ft from another aircraft from a climb that does not stop needs the
-cleared altitude, which comes with flight data (M4). Until then they stay in the record as
-converging.
+The retained encounter core and evaluator library provide classification and caller-supplied
+replay building blocks; see [the current library boundary](../tools/oa-encounter/README.md).
+This release does not provide the former report-producing executable. Its
+[historical tools/oa-encounter/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L461)
+is source history, not current executable or result evidence. Earlier development counts are
+not credited here because an exact producing run and input binding is not supplied.
 
 ## 6. Evaluation
 

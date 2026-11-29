@@ -157,7 +157,7 @@ structured method for issuing them. Ours:
 
 - The toolchain is pinned (`rust-toolchain.toml`, 1.89.0); `Cargo.lock` is committed; the build
   runs offline.
-- The historical `validation/portability-drill-v1.json` report records a 23-frame digest match and names run source commit
+- The [historical `validation/portability-drill-v1.json` report](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201) records a 23-frame digest match and names run source commit
   [`4793f3d615aef89f2d7d67e324c2fd83b2719afa`](https://github.com/AvilaLabs/OpenATCA/commit/4793f3d615aef89f2d7d67e324c2fd83b2719afa). Its source-snapshot locator is [indexed separately](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201); `64c44e7` is the retrieval snapshot, not the run source SHA. The separate [format-j2 Evidence package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json) contains no run output and marks run-input hashes unknown, so the historical record is not qualified by that package. No current-release route exists.
 - Each release states the commit, toolchain and build host, so a third party can repeat the
   build and compare digests with the release attachments.

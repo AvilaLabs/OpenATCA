@@ -23,7 +23,7 @@ executed in this worktree.
 
 The coordinator's build wrapper must provide `OA_DEMO_SCENARIO_ASSET`,
 `OA_DEMO_SCENARIO_ASSET_SHA256`, and `OA_F2_SOURCE_COMMIT`, then record the actual source commit,
-asset SHA-256 and WASM SHA-256 in `demo/site/engine/build.json`. A source commit string alone is
+asset SHA-256 and WASM SHA-256 in the generated `build.json` file in the site’s engine output directory. A source commit string alone is
 not proof of a clean tree; the wrapper must separately verify the frozen checkout before/after
 build. The 32-bit target requires the complete Rust engine/display closure to pass the assigned
 WASM width audit before the build is eligible for use.
