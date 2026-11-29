@@ -29,9 +29,9 @@
 //! Bounds ([`Limits`], defaults below): input bytes, nesting depth, string bytes, node count.
 //! Exceeding one returns an error naming it and the byte offset; nothing is truncated.
 //!
-//! Choices for the JSONTestSuite `i_` (implementation-defined) cases are listed in
-//! `tools/oa-compass/tests/json_suite.rs` is a historical corpus test at train61 source. Its recorded-corpus inputs used `oa-sealed`; the
-//! synthetic parser tests remain under this crate. Cold, offline code: A7.2
+//! The optional JSONTestSuite corpus reader is historical evidence in the pinned
+//! oa-compass source package (OA-JSON-008 in REQUIREMENTS.md). Synthetic parser
+//! tests remain under this crate. Cold, offline code: A7.2
 //! applies to the document and limit records; the node columns are one row per value.
 
 mod parse;

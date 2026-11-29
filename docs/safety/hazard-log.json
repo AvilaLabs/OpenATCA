@@ -453,7 +453,6 @@
     "OA-JSON-005",
     "OA-JSON-006",
     "OA-JSON-007",
-    "OA-JSON-008",
     "OA-JSON-009",
     "OA-JSON-010",
     "OA-L23-001",
@@ -8693,6 +8692,12 @@
       "function": "retired_oa_ca_run_shell",
       "rationale": "Historical source-only clause for the retired run shell; it provides no current safety or product verification credit.",
       "register_clause": "OA-CA-031 remains in REQUIREMENTS.md as HISTORICAL SOURCE ONLY; current coverage belongs to retained oa-ca core clauses where applicable."
+    },
+    {
+      "id": "OA-JSON-008",
+      "function": "historical_evidence",
+      "rationale": "HISTORICAL SOURCE ONLY: the optional corpus reader moved to the pinned oa-compass source package; no current-code verification credit.",
+      "register_clause": "- **OA-JSON-008** HISTORICAL SOURCE ONLY: the JSONTestSuite `i_` choice catalogue and corpus\n  reader are preserved in [historical tools/oa-compass/tests/json_suite.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L54).\n  This is source provenance, with no current-code corpus-verification credit. Retained parser\n  behavior is covered by OA-JSON-001 through OA-JSON-007 and OA-JSON-009 through OA-JSON-010."
     }
   ],
   "unclassified_requirement_policy": {
@@ -14554,7 +14559,6 @@
         "OA-JSON-005",
         "OA-JSON-006",
         "OA-JSON-007",
-        "OA-JSON-008",
         "OA-JSON-009",
         "OA-JSON-010"
       ],
@@ -19559,12 +19563,6 @@
       "function": "structured_weather_and_trajectory_input",
       "hazard_id": "HZ-STRUCTURED-INPUT-001",
       "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Nothing recurses: a million nested arrays parse (with the depth limit raised) and are walked without overflowing the stack, and the default depth limit refuses them."
-    },
-    {
-      "id": "OA-JSON-008",
-      "function": "structured_weather_and_trajectory_input",
-      "hazard_id": "HZ-STRUCTURED-INPUT-001",
-      "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: For each of the 35 JSONTestSuite `i_` cases the outcome is the documented choice in the test table (out-of-range numbers accepted as text with `as_f64` finite or not; lone surrogates, invalid UTF-8, a byte-order mark and 500-deep nesting refused); a case added to the suite without a documented choice fails the test."
     },
     {
       "id": "OA-JSON-009",
