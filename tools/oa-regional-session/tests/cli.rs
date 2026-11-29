@@ -216,7 +216,9 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
     fs::write(&input, startup_weather_fixture_input()).expect("write input");
     fs::write(
         root.join("config.cfg"),
-        include_str!("../../oa-msaw/testdata/dev.cfg"),
+        include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("alert_log_capacity = 262144", "alert_log_capacity = 128")
+            .replace("skip_log_capacity = 262144", "skip_log_capacity = 128"),
     )
     .expect("write public development MSAW config");
     fs::write(
