@@ -729,16 +729,10 @@ fn quarantine_source(event: &crate::input::NormalizedEvent) -> Result<InputSourc
 fn runtime_item_id(
     batch_ordinal: u64,
     item_index: usize,
-    receipt_limit: usize,
+    budget: CutoffBudget,
 ) -> Result<u64, String> {
     let index = u64::try_from(item_index).map_err(|_| "quarantine item index overflow")?;
-    if !matches!(
-        receipt_limit,
-        MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    ) {
-        return Err("quarantine batch/item identity overflow".into());
-    }
-    let stride = u64::try_from(receipt_limit).map_err(|_| "quarantine item index overflow")?;
+    let stride = u64::try_from(budget.limit()).map_err(|_| "quarantine item index overflow")?;
     if index >= stride || batch_ordinal == 0 {
         return Err("quarantine batch/item identity overflow".into());
     }
@@ -955,7 +949,7 @@ fn runtime_item_outcome(
         identity: InputIdentity {
             source: input_source,
             source_instance: runtime.session_namespace,
-            item_id: runtime_item_id(batch_ordinal, item_index, runtime.cutoff_budget.limit())?,
+            item_id: runtime_item_id(batch_ordinal, item_index, runtime.cutoff_budget)?,
         },
         refusal_reasons: ReasonFlags(reasons),
         clock_domain_id: QUARANTINE_CLOCK_DOMAIN_ID,
@@ -3138,21 +3132,20 @@ mod transaction_tests {
     #[test]
     fn recorded_hour_quarantine_ids_cover_the_dense_batch_without_aliasing() {
         let limit = RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
-        let first = runtime_item_id(1, 0, limit).unwrap();
-        let last = runtime_item_id(1, limit - 1, limit).unwrap();
-        let next = runtime_item_id(2, 0, limit).unwrap();
+        let budget = CutoffBudget::for_profile(limit).unwrap();
+        let default_budget = CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT).unwrap();
+        let first = runtime_item_id(1, 0, budget).unwrap();
+        let last = runtime_item_id(1, limit - 1, budget).unwrap();
+        let next = runtime_item_id(2, 0, budget).unwrap();
         assert_eq!(first, 8192);
         assert_eq!(last, 16383);
         assert_eq!(next, 16384);
         assert!(first < last && last < next);
-        assert_eq!(
-            runtime_item_id(1, 255, MAX_EVENTS_PER_RECEIPT).unwrap(),
-            511
-        );
-        assert!(runtime_item_id(1, 256, MAX_EVENTS_PER_RECEIPT).is_err());
-        assert!(runtime_item_id(1, limit, limit).is_err());
-        assert!(runtime_item_id(u64::MAX, 0, limit).is_err());
-        assert!(runtime_item_id(0, 0, limit).is_err());
+        assert_eq!(runtime_item_id(1, 255, default_budget).unwrap(), 511);
+        assert!(runtime_item_id(1, 256, default_budget).is_err());
+        assert!(runtime_item_id(1, limit, budget).is_err());
+        assert!(runtime_item_id(u64::MAX, 0, budget).is_err());
+        assert!(runtime_item_id(0, 0, budget).is_err());
     }
 
     fn intern(model: &mut Model, text: &str) -> oa_airspace::core::model::StrIx {
