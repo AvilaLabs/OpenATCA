@@ -4369,6 +4369,277 @@ mod tests {
         Ok(())
     }
 
+    struct RawGroundScenario {
+        frames: Vec<crate::recordings_reader::RecordedFrame>,
+        cutoffs: [i64; 7],
+        addresses: Vec<u32>,
+        pair: [u32; 2],
+        blocked_receipt: i64,
+        ground_receipt: i64,
+        clear_receipt: i64,
+    }
+
+    fn raw_ground_scenario(seed: u8) -> Result<RawGroundScenario, String> {
+        let base = 1_800_000_000_000_000_000i64;
+        let lag_ns = i64::from(seed + 1) * 10_000_000;
+        let pair = [
+            0x123450 + u32::from(seed) * 2,
+            0x123451 + u32::from(seed) * 2,
+        ];
+        let stream = seed % 3;
+        let version = if seed % 2 == 0 { 1 } else { 2 };
+        let frame = |sequence: u64, receipt_ns: i64, rows: &[oa_adsb::Row]| {
+            crate::recordings::test_support::adsb_frame(
+                version,
+                stream,
+                sequence,
+                receipt_ns,
+                (version == 2).then_some(sequence),
+                sequence.saturating_mul(16_384),
+                rows,
+            )
+        };
+        let position_rows = |receipt_ns: i64| {
+            let mut rows = pair.map(|address| {
+                let mut row = crate::recordings::test_support::valid_adsb_row(
+                    receipt_ns - lag_ns,
+                    address,
+                    410_000_000,
+                    -870_000_000,
+                );
+                row.gs_dkt = 194;
+                row
+            });
+            if seed % 2 != 0 {
+                rows.reverse();
+            }
+            rows
+        };
+        let ground_receipt = base + 4 * SECOND_NS;
+        let blocked_receipt = ground_receipt + SECOND_NS;
+        let clear_receipt = blocked_receipt + SECOND_NS;
+        let ground_addresses = (0..32u32)
+            .map(|index| 0x200000 + (index * 17 + u32::from(seed)) % 32)
+            .collect::<Vec<_>>();
+        let mut addresses = ground_addresses.clone();
+        addresses.extend(pair);
+        let grounds = ground_addresses
+            .iter()
+            .copied()
+            .map(|address| oa_adsb::Row {
+                flags: oa_adsb::F_GROUND,
+                baro_alt_ft: oa_adsb::NONE_I32,
+                ..crate::recordings::test_support::valid_adsb_row(base - lag_ns, address, 0, 0)
+            })
+            .collect::<Vec<_>>();
+        let mut overfull = (0..crate::session::MAX_EVENTS_PER_RECEIPT)
+            .map(|offset| {
+                let address = 0x300000 + u32::try_from(offset).map_err(|_| "address overflow")?;
+                addresses.push(address);
+                Ok(crate::recordings::test_support::valid_adsb_row(
+                    blocked_receipt - lag_ns,
+                    address,
+                    410_000_000,
+                    -870_000_000,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let position_a = crate::recordings::test_support::valid_adsb_row(
+            blocked_receipt - lag_ns,
+            pair[0],
+            410_000_000,
+            -870_000_000,
+        );
+        if seed % 2 == 0 {
+            overfull.insert(0, position_a);
+        } else {
+            overfull.push(position_a);
+        }
+        let mut clear_a = oa_adsb::Row {
+            baro_alt_ft: -2_500,
+            ..crate::recordings::test_support::valid_adsb_row(
+                clear_receipt - lag_ns,
+                pair[0],
+                410_000_000,
+                -870_000_000,
+            )
+        };
+        clear_a.gs_dkt = 194;
+        let frames = vec![
+            frame(1, base, &grounds)?,
+            frame(2, base + SECOND_NS, &position_rows(base + SECOND_NS))?,
+            frame(
+                3,
+                base + 2 * SECOND_NS,
+                &position_rows(base + 2 * SECOND_NS),
+            )?,
+            frame(
+                4,
+                base + 3 * SECOND_NS,
+                &position_rows(base + 3 * SECOND_NS),
+            )?,
+            frame(
+                5,
+                ground_receipt,
+                &[oa_adsb::Row {
+                    flags: oa_adsb::F_GROUND,
+                    baro_alt_ft: oa_adsb::NONE_I32,
+                    ..crate::recordings::test_support::valid_adsb_row(
+                        ground_receipt - lag_ns,
+                        pair[0],
+                        0,
+                        0,
+                    )
+                }],
+            )?,
+            frame(6, blocked_receipt, &overfull)?,
+            frame(
+                7,
+                clear_receipt,
+                &[clear_a, position_rows(clear_receipt)[1]],
+            )?,
+        ];
+        Ok(RawGroundScenario {
+            frames,
+            cutoffs: [
+                base,
+                base + SECOND_NS,
+                base + 2 * SECOND_NS,
+                base + 3 * SECOND_NS,
+                ground_receipt,
+                blocked_receipt,
+                clear_receipt,
+            ],
+            addresses,
+            pair,
+            blocked_receipt,
+            ground_receipt,
+            clear_receipt,
+        })
+    }
+
+    // Mutations killed: importer mirror capacity suppressing new POS after unmatched Ground, and
+    // importer phase advancement surviving a 257-row cutoff that the runtime refuses atomically.
+    // Independent expected phase state is derived from the raw scenario, then checked against the
+    // real surveillance consumer after archive adaptation, wire round-trip, and receipt grouping.
+    // REQ: OA-RPL-037
+    #[test]
+    fn generated_ground_phase_matches_consumer_oracle_across_raw_import_cutoffs(
+    ) -> Result<(), String> {
+        use std::collections::BTreeSet;
+
+        for seed in 0..3u8 {
+            let scenario = raw_ground_scenario(seed)?;
+            let decoded_bytes = scenario.frames.iter().try_fold(0u64, |sum, frame| {
+                let bytes =
+                    u64::try_from(frame.payload.len()).map_err(|_| "fixture bytes overflow")?;
+                sum.checked_add(bytes).ok_or("fixture byte sum overflow")
+            })?;
+            let imported = crate::recordings::adapt_recorded_frames(
+                &scenario.frames,
+                crate::recordings_reader::RecordingCounts {
+                    total_frames: u64::try_from(scenario.frames.len())
+                        .map_err(|_| "frame count overflow")?,
+                    total_decoded_bytes: decoded_bytes,
+                    ..crate::recordings_reader::RecordingCounts::default()
+                },
+                crate::recordings::DEVELOPMENT_RECORDING_BUDGET.max_rows,
+                *b"ZAU1",
+            )
+            .map_err(|error| format!("archive importer refused fixture: {error:?}"))?;
+            assert_eq!(
+                imported
+                    .events
+                    .iter()
+                    .filter(|event| event.kind == EventKind::Ground)
+                    .count(),
+                33
+            );
+            assert_eq!(imported.counts.receipt_group_events_refused, 257);
+            assert!(!imported
+                .events
+                .iter()
+                .any(|event| { event.receipt_ns == scenario.blocked_receipt }));
+            assert!(imported.events.iter().any(|event| {
+                event.receipt_ns == scenario.clear_receipt
+                    && event.identity.aircraft_address == scenario.pair[0]
+                    && event.kind == EventKind::GroundUnknown
+            }));
+
+            let wire = crate::recordings::serialize_recorded_events(&imported.events)
+                .map_err(|error| format!("archive output refused: {error:?}"))?;
+            let mut cursor = crate::session::session_cursor_new();
+            let mut batches = Vec::new();
+            for line in wire.split_terminator('\n').skip(1) {
+                let event = crate::input::parse_event_line(line)
+                    .map_err(|error| format!("normalized row refused: {error:?}"))?;
+                if let Some(batch) = crate::session::push_event(&mut cursor, event)
+                    .map_err(|error| format!("normalized prefix refused: {error:?}"))?
+                {
+                    batches.push(batch);
+                }
+            }
+            if let Some(batch) = crate::session::flush_receipt_group(&mut cursor)
+                .map_err(|error| format!("normalized final group refused: {error:?}"))?
+            {
+                batches.push(batch);
+            }
+
+            let mut consumer = new_surveillance();
+            let mut expected_ground = BTreeSet::new();
+            for (cutoff_index, cutoff) in scenario.cutoffs.into_iter().enumerate() {
+                if cutoff == scenario.ground_receipt {
+                    expected_ground.insert(scenario.pair[0]);
+                } else if cutoff == scenario.clear_receipt {
+                    expected_ground.remove(&scenario.pair[0]);
+                }
+                let batch = batches.iter().find(|batch| batch.receipt_ns == cutoff);
+                if cutoff == scenario.blocked_receipt {
+                    assert!(batch.is_none(), "refused raw cutoff is not delivered");
+                } else {
+                    let batch = batch.ok_or("admitted raw cutoff is missing")?;
+                    surveillance_begin(&mut consumer, cutoff)?;
+                    for event in &batch.events {
+                        surveillance_event(&mut consumer, event)?;
+                    }
+                    let frame = surveillance_finish(&mut consumer, None)?;
+                    if cutoff_index == 0 {
+                        assert_eq!(frame.ground_transitions_unmatched, 32);
+                        assert!(frame.tracks.is_empty());
+                    }
+                    if cutoff_index == 3 {
+                        assert!(frame.ca_open.iter().any(|alert| {
+                            (alert.addr_a, alert.addr_b) == (scenario.pair[0], scenario.pair[1])
+                        }));
+                    }
+                    if cutoff == scenario.ground_receipt {
+                        assert!(frame.ca_open.iter().all(|alert| {
+                            (alert.addr_a, alert.addr_b) != (scenario.pair[0], scenario.pair[1])
+                        }));
+                    }
+                    if cutoff == scenario.clear_receipt {
+                        assert!(frame.ca_open.iter().any(|alert| {
+                            (alert.addr_a, alert.addr_b) == (scenario.pair[0], scenario.pair[1])
+                        }));
+                    }
+                }
+                for address in scenario.addresses.iter().copied() {
+                    let expected = if expected_ground.contains(&address) {
+                        oa_ca::ON_GROUND
+                    } else {
+                        oa_ca::GROUND_UNKNOWN
+                    };
+                    assert_eq!(
+                        ground_state_for_track(&consumer.ground_transitions, address),
+                        expected,
+                        "seed {seed} cutoff {cutoff} address {address:06X}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Kills stale/unmatched GROUND clearing an explicit TRACK-down state or refreshing liveness.
     // REQ: OA-REG-002
     #[test]

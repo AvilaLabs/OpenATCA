@@ -74,8 +74,12 @@ formatting and is reproducible for a fixed executable, not a general wire API.
 
 The development envelope is explicit: 32 retained flight records and 32 simultaneous tracks; 512 admitted frames;
 whole-second positive receipt cutoffs separated by at most 60 seconds; 100,000 input events;
-256 events per receipt; 256 retained route revisions and 256 cursors across the session; 16 MiB
+256 measurement/flight events per receipt; 256 retained route revisions and 256 cursors across the session; 16 MiB
 normalized input; 768 bytes per row; 256 bytes per filed route/cursor text; 64 MiB adaptation.
+GROUND and GROUND_UNKNOWN evidence stays in the same atomic receipt group but does not use the
+measurement/flight budget. Every event still counts toward the session input bound, and checked
+16-bit frame/source totals refuse overflow before a frame commits. The recorded-hour profile's
+8,192-event measurement/flight budget uses the same phase-evidence accounting.
 Capacity and work exhaustion refuse explicitly. Offline shell allocation is permitted; this
 composition makes no real-time allocation or deadline qualification claim.
 

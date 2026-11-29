@@ -2092,7 +2092,17 @@ fn execute(
     batch: &ReceiptBatch,
     performance: Option<&[PerformanceEnvelope]>,
 ) -> Result<RegionalFrame, String> {
-    if batch.events.len() > runtime.profile.max_events_per_receipt
+    if batch
+        .events
+        .iter()
+        .filter(|event| {
+            !matches!(
+                event.kind,
+                crate::input::EventKind::Ground | crate::input::EventKind::GroundUnknown
+            )
+        })
+        .count()
+        > runtime.profile.max_events_per_receipt
         || batch.events.iter().any(|e| {
             e.receipt_ns != batch.receipt_ns
                 || e.input_receipt_ns < 0
@@ -4537,6 +4547,41 @@ mod transaction_tests {
             frame.input.input_events as usize,
             MAX_EVENTS_PER_RECEIPT + 1
         );
+    }
+
+    // Mutation killed: widening FrameEvidence counters lets an unbounded phase-only group reach
+    // runtime consumers instead of refusing before a frame is committed.
+    // REQ: OA-RPL-037
+    #[test]
+    fn phase_only_batch_over_u16_evidence_limit_refuses_before_frame_commit() {
+        let mut engine = runtime();
+        let receipt_ns = 1_800_000_000_000_000_000;
+        let before_sequence = engine.frame_sequence;
+        let events = (1..=u64::from(u16::MAX) + 1)
+            .map(|sequence| NormalizedEvent {
+                receipt_ns,
+                input_receipt_ns: receipt_ns,
+                source_ns: receipt_ns,
+                sequence,
+                source_message_id: None,
+                source: SourceKind::Surveillance,
+                identity: Identity {
+                    flight_gufi: 0,
+                    aircraft_address: 0x00ab_cdef,
+                },
+                centre: *b"ZAU1",
+                kind: EventKind::GroundUnknown,
+            })
+            .collect();
+        let batch = ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        };
+
+        assert!(regional_step(&mut engine, &batch).is_err());
+        assert!(engine.failed);
+        assert_eq!(engine.frame_sequence, before_sequence);
     }
 
     // kills the mutation that rejects a native three-character ARTCC after

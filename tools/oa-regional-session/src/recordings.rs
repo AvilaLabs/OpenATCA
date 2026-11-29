@@ -193,6 +193,7 @@ pub struct RecordedAdapterCounts {
     pub adsb_rows_over_capacity: u64,
     pub adsb_rows_dropped: u64,
     pub adsb_ground_excluded: u64,
+    /// Unknown-ground rows rejected before publication because their address is not usable.
     pub adsb_unknown_ground_refused: u64,
     /// Decoded source flag byte frequencies, including excluded ground/unknown rows.
     pub adsb_native_flag_values: [u64; 256],
@@ -446,161 +447,7 @@ pub(crate) struct OrderedAdsbRowContext<'a> {
     pub(crate) centre: [u8; 4],
     pub(crate) max_events: usize,
     pub(crate) sequence_starts: [u64; 2],
-    pub(crate) receipt_group_limit: usize,
     pub(crate) quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
-    pub(crate) ground_evidence: &'a mut GroundEvidenceSet,
-}
-
-type AdsbPhaseKey = (i64, i64, u8, u64, usize);
-
-#[derive(Clone, Copy)]
-struct AdsbPhaseRecord {
-    address: u32,
-    key: AdsbPhaseKey,
-    ground: bool,
-}
-
-pub(crate) struct GroundEvidenceSet {
-    records: Vec<AdsbPhaseRecord>,
-    limit: usize,
-    drop_after_ns: i64,
-    source_watermark_ns: i64,
-}
-
-impl GroundEvidenceSet {
-    pub(crate) fn for_receipt_limit(receipt_group_limit: usize) -> Result<Self, AdapterError> {
-        let profile = match receipt_group_limit {
-            crate::session::MAX_EVENTS_PER_RECEIPT => crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
-            crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT => {
-                crate::runtime::RegionalRunProfile::recorded_peak()
-            }
-            _ => return Err(AdapterError::WorkBudget),
-        };
-        let limit = profile.surveillance.max_tracks;
-        let drop_after_ns = match profile.surveillance.tracker_timing {
-            crate::surveillance::TrackerTimingProfile::DefaultV1 => {
-                oa_track::DEFAULT_CONFIG.drop_after_ns
-            }
-            crate::surveillance::TrackerTimingProfile::ArchivedFixed10_30_120V1 => {
-                crate::surveillance::RECORDED_HOUR_DROP_AFTER_NS
-            }
-        };
-        let mut records = Vec::new();
-        records
-            .try_reserve_exact(limit)
-            .map_err(|_| AdapterError::AllocationRefused)?;
-        Ok(Self {
-            records,
-            limit,
-            drop_after_ns,
-            source_watermark_ns: 0,
-        })
-    }
-
-    fn index(&self, address: u32) -> Result<usize, usize> {
-        self.records
-            .binary_search_by_key(&address, |record| record.address)
-    }
-
-    fn is_newer_ground(&self, address: u32, key: AdsbPhaseKey) -> bool {
-        let now_source_ns = self.source_watermark_ns.max(key.0);
-        self.index(address)
-            .ok()
-            .and_then(|index| self.records.get(index))
-            .is_some_and(|record| {
-                record.ground
-                    && !phase_record_expired(record, now_source_ns, self.drop_after_ns)
-                    && key > record.key
-            })
-    }
-
-    fn has_live(&self, address: u32, source_ns: i64) -> bool {
-        let now_source_ns = self.source_watermark_ns.max(source_ns);
-        self.index(address)
-            .ok()
-            .and_then(|index| self.records.get(index))
-            .is_some_and(|record| !phase_record_expired(record, now_source_ns, self.drop_after_ns))
-    }
-
-    fn key_expired(&self, key: AdsbPhaseKey) -> bool {
-        let now_source_ns = self.source_watermark_ns.max(key.0);
-        now_source_ns
-            .checked_sub(key.0)
-            .is_some_and(|age| age > self.drop_after_ns)
-    }
-
-    fn can_accept(&self, address: u32, key: AdsbPhaseKey, require_newer: bool) -> bool {
-        let now_source_ns = self.source_watermark_ns.max(key.0);
-        if let Ok(index) = self.index(address) {
-            if let Some(record) = self.records.get(index) {
-                if !phase_record_expired(record, now_source_ns, self.drop_after_ns) {
-                    return !require_newer || key > record.key;
-                }
-            }
-        }
-        let live = self
-            .records
-            .iter()
-            .filter(|record| !phase_record_expired(record, now_source_ns, self.drop_after_ns))
-            .count();
-        live < self.limit
-    }
-
-    fn advance(&mut self, address: u32, key: AdsbPhaseKey, ground: bool) -> bool {
-        self.expire_through(key.0);
-        if phase_record_expired(
-            &AdsbPhaseRecord {
-                address,
-                key,
-                ground,
-            },
-            self.source_watermark_ns,
-            self.drop_after_ns,
-        ) {
-            return true;
-        }
-        match self.index(address) {
-            Ok(index) => {
-                let Some(record) = self.records.get_mut(index) else {
-                    return false;
-                };
-                if key <= record.key {
-                    return true;
-                }
-                *record = AdsbPhaseRecord {
-                    address,
-                    key,
-                    ground,
-                };
-                true
-            }
-            Err(index) if self.records.len() < self.limit => {
-                self.records.insert(
-                    index,
-                    AdsbPhaseRecord {
-                        address,
-                        key,
-                        ground,
-                    },
-                );
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn expire_through(&mut self, source_ns: i64) {
-        self.source_watermark_ns = self.source_watermark_ns.max(source_ns);
-        let watermark = self.source_watermark_ns;
-        self.records
-            .retain(|record| !phase_record_expired(record, watermark, self.drop_after_ns));
-    }
-}
-
-fn phase_record_expired(record: &AdsbPhaseRecord, now_source_ns: i64, drop_after_ns: i64) -> bool {
-    now_source_ns
-        .checked_sub(record.key.0)
-        .is_some_and(|age| age > drop_after_ns)
 }
 
 /// A manual-handling record linked to a bounded raw source item, never a copied payload.
@@ -952,7 +799,6 @@ pub(crate) fn adapt_recorded_frames_with_sequence_starts_and_quality_limit(
         return Err(AdapterError::WorkBudget);
     }
     validate_recorded_adaptation_input(frames, recording_counts, max_events, &adsb_centre)?;
-    let mut ground_evidence = GroundEvidenceSet::for_receipt_limit(receipt_group_limit)?;
     let mut adapter = RecordedFrameAdapter::new(
         recording_counts,
         max_events,
@@ -960,7 +806,6 @@ pub(crate) fn adapt_recorded_frames_with_sequence_starts_and_quality_limit(
         sequence_starts,
         receipt_group_limit,
         quality_cache,
-        &mut ground_evidence,
     )?;
     adapt_merged_inputs(frames, &mut adapter)?;
     adapter.finish()
@@ -1134,7 +979,6 @@ struct RecordedFrameAdapter<'a> {
     conversion_started: Instant,
     receipt_group_limit: usize,
     quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
-    ground_evidence: &'a mut GroundEvidenceSet,
 }
 
 impl<'a> RecordedFrameAdapter<'a> {
@@ -1145,7 +989,6 @@ impl<'a> RecordedFrameAdapter<'a> {
         sequence_starts: [u64; 2],
         receipt_group_limit: usize,
         quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
-        ground_evidence: &'a mut GroundEvidenceSet,
     ) -> Result<Self, AdapterError> {
         let mut out = RecordedAdaptation {
             events: Vec::new(),
@@ -1173,7 +1016,6 @@ impl<'a> RecordedFrameAdapter<'a> {
             conversion_started: Instant::now(),
             receipt_group_limit,
             quality_cache,
-            ground_evidence,
         })
     }
 
@@ -1212,7 +1054,6 @@ impl<'a> RecordedFrameAdapter<'a> {
                 frame_started,
                 out: &mut self.out,
                 quality_cache: self.quality_cache,
-                ground_evidence: self.ground_evidence,
             },
         );
         self.out.quarantine = quarantine;
@@ -1346,7 +1187,10 @@ impl<'a> RecordedFrameAdapter<'a> {
                 return Ok(None);
             }
         };
-        if self.out.events.len() >= self.max_events {
+        if frame.source != RecordingSource::Adsb
+            && self.out.events.len() >= self.max_events
+            && regular_event_count(&self.out.events) >= self.max_events
+        {
             self.out.counts.unprocessed_frames =
                 self.out.counts.unprocessed_frames.saturating_add(1);
             self.quarantine_frame(
@@ -1404,7 +1248,6 @@ impl<'a> RecordedFrameAdapter<'a> {
                         frame_started,
                         out: &mut self.out,
                         quality_cache: self.quality_cache,
-                        ground_evidence: self.ground_evidence,
                     },
                 );
                 self.out.quarantine = quarantine;
@@ -1631,9 +1474,7 @@ pub(crate) fn adapt_ordered_adsb_row(
         centre,
         max_events,
         sequence_starts,
-        receipt_group_limit,
         quality_cache,
-        ground_evidence,
     } = context;
     let _ = u32::try_from(row.source_ordinal).map_err(|_| AdapterError::WorkBudget)?;
     adsb_row_locator(row.source_ordinal)?;
@@ -1650,11 +1491,6 @@ pub(crate) fn adapt_ordered_adsb_row(
         total_decoded_bytes: payload_bytes,
         ..RecordingCounts::default()
     };
-    if receipt_group_limit != crate::session::MAX_EVENTS_PER_RECEIPT
-        && receipt_group_limit != crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    {
-        return Err(AdapterError::WorkBudget);
-    }
     let max_events = max_events.min(1);
     if max_events == 0 {
         return Err(AdapterError::ZeroCapacity);
@@ -1700,7 +1536,6 @@ pub(crate) fn adapt_ordered_adsb_row(
             frame_started,
             out: &mut out,
             quality_cache,
-            ground_evidence,
         },
     );
     out.quarantine = quarantine;
@@ -1709,7 +1544,7 @@ pub(crate) fn adapt_ordered_adsb_row(
         &mut out,
         &mut quarantine_queue,
         conversion_started,
-        receipt_group_limit,
+        crate::session::MAX_EVENTS_PER_RECEIPT,
     )?;
     if frame.byte_offset >= (1u64 << (64 - QUARANTINE_ITEM_SHIFT)) {
         return Err(AdapterError::WorkBudget);
@@ -1729,7 +1564,6 @@ struct AdsbFrameContext<'a> {
     frame_started: Instant,
     out: &'a mut RecordedAdaptation,
     quality_cache: &'a mut oa_track::adsb::AdsbQualityCache,
-    ground_evidence: &'a mut GroundEvidenceSet,
 }
 
 fn adapt_adsb_frame(
@@ -1943,17 +1777,7 @@ fn admit_adsb_reports(
                     }
                 }
                 AdsGroundClass::Unknown => {
-                    if ground_unknown_row_identity_is_usable(&row)
-                        && context.ground_evidence.is_newer_ground(
-                            row.icao,
-                            adsb_phase_key(
-                                context.frame,
-                                row.time_ns,
-                                context.frame.sequence,
-                                ordinal,
-                            ),
-                        )
-                    {
+                    if ground_unknown_row_identity_is_usable(&row) {
                         AdsbRowOutput::GroundUnknown
                     } else {
                         context.out.counts.adsb_unknown_ground_refused = context
@@ -2049,29 +1873,13 @@ fn publish_adsb_measurement(
     {
         context.out.counts.invalid_position_rows =
             context.out.counts.invalid_position_rows.saturating_add(1);
-        if context.ground_evidence.is_newer_ground(
-            source_row.icao,
-            adsb_phase_key(
-                context.frame,
-                source_row.time_ns,
-                context.frame.sequence,
-                source_ordinal,
-            ),
-        ) {
-            return publish_adsb_state(
-                context,
-                source_row,
-                source_ordinal,
-                issue_receipt_ns,
-                EventKind::GroundUnknown,
-            );
-        }
-        context.out.counts.adsb_unknown_ground_refused = context
-            .out
-            .counts
-            .adsb_unknown_ground_refused
-            .saturating_add(1);
-        return Ok(());
+        return publish_adsb_state(
+            context,
+            source_row,
+            source_ordinal,
+            issue_receipt_ns,
+            EventKind::GroundUnknown,
+        );
     }
     let Some(mut event) = adapted.events.into_iter().next() else {
         context.out.counts.invalid_position_rows =
@@ -2123,18 +1931,6 @@ fn commit_adsb_event(
 ) -> Result<(), AdapterError> {
     let locator = adsb_row_locator(source_ordinal)?;
     let address = event.identity.aircraft_address;
-    let phase_key = adsb_phase_key(
-        context.frame,
-        event.source_ns,
-        context.frame.sequence,
-        source_ordinal,
-    );
-    let phase = match event.kind {
-        EventKind::Position { .. } => Some(false),
-        EventKind::Ground => Some(true),
-        EventKind::GroundUnknown => Some(false),
-        _ => None,
-    };
     if event.source != SourceKind::Surveillance
         || event.identity.flight_gufi != 0
         || address == 0
@@ -2146,43 +1942,19 @@ fn commit_adsb_event(
         || event.source_ns < 0
         || event.source_ns > event.input_receipt_ns
         || event.input_receipt_ns > event.receipt_ns
-        || phase.is_none()
+        || !matches!(
+            event.kind,
+            EventKind::Position { .. } | EventKind::Ground | EventKind::GroundUnknown
+        )
     {
         context.out.counts.invalid_position_rows =
             context.out.counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
     }
-    let phase_ground = phase == Some(true);
-    if event.kind == EventKind::GroundUnknown
-        && !context.ground_evidence.is_newer_ground(address, phase_key)
+    if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
+        && context.out.events.len() >= context.max_events
+        && regular_event_count(&context.out.events) >= context.max_events
     {
-        context.out.counts.adsb_unknown_ground_refused = context
-            .out
-            .counts
-            .adsb_unknown_ground_refused
-            .saturating_add(1);
-        return Ok(());
-    }
-    if event.kind == EventKind::Ground && context.ground_evidence.key_expired(phase_key) {
-        return Ok(());
-    }
-    if !context
-        .ground_evidence
-        .can_accept(address, phase_key, event.kind == EventKind::Ground)
-    {
-        if event.kind == EventKind::Ground
-            && context.ground_evidence.has_live(address, event.source_ns)
-        {
-            return Ok(());
-        }
-        context.out.counts.output_capacity_refusals = context
-            .out
-            .counts
-            .output_capacity_refusals
-            .saturating_add(1);
-        return quarantine_adsb_row(context, locator, REASON_RESOURCE_LIMIT);
-    }
-    if context.out.events.len() >= context.max_events {
         context.out.counts.output_capacity_refusals = context
             .out
             .counts
@@ -2227,16 +1999,15 @@ fn commit_adsb_event(
         native_flags: u32::from(row.flags),
         native_source: [row.source, 0],
     });
-    if !context
-        .ground_evidence
-        .advance(address, phase_key, phase_ground)
-    {
-        context.out.events.pop();
-        context.out.provenance.pop();
-        return Err(AdapterError::WorkBudget);
-    }
     *context.next_sequence = next;
     Ok(())
+}
+
+fn regular_event_count(events: &[NormalizedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown))
+        .count()
 }
 
 /// OAF1 headers bound rows from below; OAF2 filters rows after the header. Preserve that raw
@@ -2245,22 +2016,7 @@ fn adsb_raw_admission_receipt(frame: &RecordedFrame, source_ns: i64) -> i64 {
     frame.receipt_ns.max(source_ns)
 }
 
-fn adsb_phase_key(
-    frame: &RecordedFrame,
-    source_ns: i64,
-    frame_sequence: u64,
-    ordinal: usize,
-) -> AdsbPhaseKey {
-    (
-        source_ns,
-        adsb_raw_admission_receipt(frame, source_ns),
-        frame.stream_index,
-        frame_sequence,
-        ordinal,
-    )
-}
-
-// Callers only pass decoded rows, whose time/position/flag fields were range-checked by the ADS-B decoder.
+// Decoded rows have already passed the ADS-B position and address domain checks.
 fn ground_unknown_row_identity_is_usable(row: &oa_adsb::Row) -> bool {
     row.icao != 0 && row.icao <= 0x00ff_ffff && !oa_adsb::is_reserved_address(row.icao)
 }
@@ -2328,16 +2084,7 @@ fn adapt_adsb_rows(
             // The decoder admits only rows with a readable, in-range position. A tracker-quality
             // refusal can still clear ground evidence for this valid raw observation, but it does
             // not admit the row to tracking.
-            row.output = if ground_unknown_row_identity_is_usable(&row.row)
-                && context.ground_evidence.is_newer_ground(
-                    row.row.icao,
-                    adsb_phase_key(
-                        context.frame,
-                        row.row.time_ns,
-                        row.frame_sequence,
-                        row.source_ordinal,
-                    ),
-                ) {
+            row.output = if ground_unknown_row_identity_is_usable(&row.row) {
                 AdsbRowOutput::GroundUnknown
             } else {
                 AdsbRowOutput::Discarded
@@ -2558,7 +2305,12 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
             end += 1;
         }
         let group_len = end - start;
-        if group_len > receipt_group_limit {
+        let group = out
+            .events
+            .get(start..end)
+            .ok_or(AdapterError::UnsupportedEvent)?;
+        let admitted_group_len = regular_event_count(group);
+        if admitted_group_len > receipt_group_limit {
             out.counts.receipt_groups_over_capacity =
                 out.counts.receipt_groups_over_capacity.saturating_add(1);
             out.counts.receipt_group_events_refused = out
@@ -2573,7 +2325,7 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
                 REASON_RESOURCE_LIMIT,
                 clock_origin,
             )?;
-        } else if accepted_groups >= MAX_FRAMES {
+        } else if admitted_group_len > 0 && accepted_groups >= MAX_FRAMES {
             out.counts.receipt_groups_over_frame_capacity = out
                 .counts
                 .receipt_groups_over_frame_capacity
@@ -2618,7 +2370,7 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
                 write = write
                     .checked_add(group_len)
                     .ok_or(AdapterError::CountOverflow)?;
-                accepted_groups += 1;
+                accepted_groups += usize::from(admitted_group_len > 0);
                 previous_receipt = Some(receipt);
             }
         } else {
@@ -2630,7 +2382,7 @@ fn sort_and_refuse_oversize_receipt_groups_with_quarantine(
             write = write
                 .checked_add(group_len)
                 .ok_or(AdapterError::CountOverflow)?;
-            accepted_groups += 1;
+            accepted_groups += usize::from(admitted_group_len > 0);
             previous_receipt = Some(receipt);
         }
         start = end;
@@ -2916,9 +2668,7 @@ fn adapt_sfdps_frame(
             )?;
             continue;
         }
-        if out
-            .events
-            .len()
+        if regular_event_count(&out.events)
             .checked_add(ops.len())
             .is_none_or(|wanted| wanted > max_events)
         {
@@ -3908,6 +3658,76 @@ mod tests {
     use super::*;
     use oa_adsb::encode_payload;
 
+    fn phase_fixture_frame(sequence: u64, receipt_ns: i64, rows: &[oa_adsb::Row]) -> RecordedFrame {
+        test_support::adsb_frame(
+            2,
+            0,
+            sequence,
+            receipt_ns,
+            Some(sequence),
+            sequence.saturating_mul(16_384),
+            rows,
+        )
+        .expect("phase fixture frame encodes")
+    }
+
+    fn adapt_phase_fixture(frames: &[RecordedFrame]) -> RecordedAdaptation {
+        let decoded_bytes = frames
+            .iter()
+            .map(|frame| u64::try_from(frame.payload.len()).expect("fixture byte count fits"))
+            .sum();
+        adapt_recorded_frames(
+            frames,
+            RecordingCounts {
+                total_frames: u64::try_from(frames.len()).expect("fixture frame count fits"),
+                total_decoded_bytes: decoded_bytes,
+                ..RecordingCounts::default()
+            },
+            DEVELOPMENT_RECORDING_BUDGET.max_rows,
+            *b"ZAU1",
+        )
+        .expect("bounded raw archive rows adapt")
+    }
+
+    fn replay_adapted_events(events: &[NormalizedEvent]) -> Vec<crate::runtime::RegionalFrame> {
+        let normalized = serialize_recorded_events(events).expect("normalized events serialize");
+        let model = crate::cli::synthetic_model().expect("synthetic replay model");
+        let snapshot = oa_airspace::core::snapshot::encode(&model).expect("snapshot encodes");
+        let mut runtime = crate::runtime::regional_new(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+        )
+        .expect("runtime accepts synthetic replay model");
+        let mut cursor = crate::session::session_cursor_new();
+        let mut frames = Vec::new();
+        for line in normalized.split_terminator('\n').skip(1) {
+            let event = crate::input::parse_event_line(line).expect("normalized row reparses");
+            if let Some(batch) = crate::session::push_event(&mut cursor, event)
+                .expect("normalized prefix remains ordered")
+            {
+                frames.push(
+                    crate::runtime::regional_step(&mut runtime, &batch)
+                        .expect("runtime accepts batch"),
+                );
+            }
+        }
+        if let Some(batch) =
+            crate::session::flush_receipt_group(&mut cursor).expect("final normalized group closes")
+        {
+            frames.push(
+                crate::runtime::regional_step(&mut runtime, &batch)
+                    .expect("runtime accepts final batch"),
+            );
+        }
+        frames
+    }
+
     // REQ: OA-MIG-415
     #[test]
     fn ordered_adsb_decoder_preserves_oaf1_rows_older_than_receipt_header() {
@@ -4033,10 +3853,6 @@ mod tests {
     fn one_row_adapter_does_not_initialize_sfdps_state() {
         // Mutation killed: allocate the SFDPS XML parser and decoder for an ADS-B-only row.
         let mut quality_cache = oa_track::adsb::AdsbQualityCache::default();
-        let mut ground_evidence = GroundEvidenceSet::for_receipt_limit(
-            crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
-        )
-        .unwrap();
         let adapter = RecordedFrameAdapter::new(
             RecordingCounts::default(),
             1,
@@ -4044,7 +3860,6 @@ mod tests {
             [0, 0],
             crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
             &mut quality_cache,
-            &mut ground_evidence,
         )
         .unwrap();
         assert!(adapter.parser.is_none() && adapter.sfdps_decoder.is_none());
@@ -4064,7 +3879,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(7, 10, 0x1122), (6, 10, 0x3344)]
         );
-        assert_eq!(serialize_positions(&got.events).unwrap(), "OA-RS\t1\nv1\t20\t10\t7\tSURVEILLANCE\t00000000000000000000000000001122\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\nv1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\n");
+        assert_eq!(
+            serialize_positions(&got.events).unwrap(),
+            "OA-RS\t1\nv1\t20\t10\t7\tSURVEILLANCE\t00000000000000000000000000001122\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\nv1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\n"
+        );
     }
 
     #[test]
@@ -4630,7 +4448,13 @@ mod tests {
             gzip: false,
         };
         let manifest = serialize_provenance(&[event], &[origin], &[stream]).unwrap();
-        assert_eq!(manifest, format!("OA-RS-PROVENANCE\t1\nSTREAM\t1\tSFDPS\t{}\t80\t80\t0\nEVENT\t0\tFLIGHT\t3\tSFDPS\t1\t42\t1234567890\t1234\t9\t88\t02\t5\t7\t00000012\t5452\n", "ab".repeat(32)));
+        assert_eq!(
+            manifest,
+            format!(
+                "OA-RS-PROVENANCE\t1\nSTREAM\t1\tSFDPS\t{}\t80\t80\t0\nEVENT\t0\tFLIGHT\t3\tSFDPS\t1\t42\t1234567890\t1234\t9\t88\t02\t5\t7\t00000012\t5452\n",
+                "ab".repeat(32)
+            )
+        );
     }
 
     #[test]
@@ -4851,8 +4675,12 @@ mod tests {
             4,
             *b"ZAU1",
         )
-        .expect("valid unseeded row is processed without a phase transition");
-        assert!(unseeded_result.events.is_empty());
+        .expect("valid unseeded row remains a clearing-evidence candidate");
+        assert_eq!(unseeded_result.events.len(), 1);
+        assert_eq!(
+            unseeded_result.events.first().map(|event| event.kind),
+            Some(EventKind::GroundUnknown)
+        );
 
         let mut malformed_position = missing_baro;
         malformed_position.lat_e7 = 910_000_000;
@@ -4861,11 +4689,10 @@ mod tests {
         assert_eq!(rejected_position.quarantine.len(), 1);
     }
 
-    // Kills an unbounded phase ledger, eviction before drop age, and failure to refill just
-    // after the selected legacy max_tracks entries expire.
+    // The importer emits source evidence without shadowing runtime-owned phase capacity.
     // REQ: OA-RPL-037
     #[test]
-    fn ground_phase_capacity_refuses_live_overflow_and_refills_after_expiry() {
+    fn ground_phase_candidates_do_not_use_an_importer_side_capacity() {
         const LEGACY_PROFILE_TRACKS: usize = 32;
         let base = 1_893_456_780_000_000_000i64;
         let drop_after = oa_track::DEFAULT_CONFIG.drop_after_ns;
@@ -4962,38 +4789,30 @@ mod tests {
             DEVELOPMENT_RECORDING_BUDGET.max_rows,
             *b"ZAU1",
         )
-        .expect("bounded phase ledger accepts the bounded input");
+        .expect("bounded source evidence reaches the runtime consumer");
 
         assert_eq!(
-            got.counts.output_capacity_refusals, 2,
+            got.counts.output_capacity_refusals, 0,
             "capacity quarantine provenance: {:?}",
             got.quarantine
         );
-        assert_eq!(
-            got.quarantine.len(),
-            2,
-            "capacity quarantine provenance: {:?}",
-            got.quarantine
+        assert!(
+            got.quarantine.is_empty(),
+            "no importer phase ledger may refuse a candidate"
         );
-        assert!(got
-            .quarantine
-            .iter()
-            .all(|item| item.event.reasons.0 == REASON_RESOURCE_LIMIT));
         let emitted_grounds = got
             .events
             .iter()
             .filter(|event| event.kind == EventKind::Ground)
             .collect::<Vec<_>>();
-        assert_eq!(emitted_grounds.len(), LEGACY_PROFILE_TRACKS + 1);
-        assert!(emitted_grounds
-            .iter()
-            .any(|event| event.identity.aircraft_address == candidate));
+        assert_eq!(emitted_grounds.len(), LEGACY_PROFILE_TRACKS + 4);
         assert_eq!(
             emitted_grounds
                 .iter()
-                .find(|event| event.identity.aircraft_address == candidate)
-                .map(|event| event.source_ns),
-            Some(after_expiry)
+                .filter(|event| event.identity.aircraft_address == candidate)
+                .map(|event| event.source_ns)
+                .collect::<Vec<_>>(),
+            vec![position_time + half_life + 1, exact_expiry, after_expiry]
         );
         assert_eq!(
             got.events
@@ -5010,6 +4829,191 @@ mod tests {
         assert!(got.events.iter().any(|event| {
             event.identity.aircraft_address == 0x100000
                 && matches!(event.kind, EventKind::Position { .. })
+        }));
+    }
+
+    // Mutation killed: restore the importer-side phase mirror's fixed table and it refuses both
+    // newly observed aircraft after unrelated Ground rows fill that table.
+    // REQ: OA-RPL-037
+    #[test]
+    fn imported_positions_after_unmatched_ground_rows_reach_runtime_ca() {
+        let base = 1_800_000_000_000_000_000i64;
+        let pair = [0x123456, 0x123457];
+        let grounds = (0..32u32)
+            .map(|index| oa_adsb::Row {
+                flags: F_GROUND,
+                baro_alt_ft: NONE_I32,
+                ..test_support::valid_adsb_row(base, 0x200000 + index, 0, 0)
+            })
+            .collect::<Vec<_>>();
+        let position_rows = |time_ns| {
+            pair.map(|address| {
+                let mut row =
+                    test_support::valid_adsb_row(time_ns, address, 410_000_000, -870_000_000);
+                // Match the accepted direct-consumer fixture's 10 m/s motion so the
+                // intentionally repeated positions stay within its update gate.
+                row.gs_dkt = 194;
+                row
+            })
+        };
+        let frames = vec![
+            phase_fixture_frame(1, base, &grounds),
+            phase_fixture_frame(
+                2,
+                base + crate::surveillance::SECOND_NS,
+                &position_rows(base + crate::surveillance::SECOND_NS),
+            ),
+            phase_fixture_frame(
+                3,
+                base + 2 * crate::surveillance::SECOND_NS,
+                &position_rows(base + 2 * crate::surveillance::SECOND_NS),
+            ),
+            phase_fixture_frame(
+                4,
+                base + 3 * crate::surveillance::SECOND_NS,
+                &position_rows(base + 3 * crate::surveillance::SECOND_NS),
+            ),
+        ];
+        let imported = adapt_phase_fixture(&frames);
+        assert_eq!(
+            imported
+                .events
+                .iter()
+                .filter(|event| event.kind == EventKind::Ground)
+                .count(),
+            grounds.len()
+        );
+        assert_eq!(
+            imported
+                .events
+                .iter()
+                .filter(|event| matches!(event.kind, EventKind::Position { .. }))
+                .count(),
+            6
+        );
+
+        let replay = replay_adapted_events(&imported.events);
+        let after_unmatched_grounds = replay
+            .iter()
+            .find(|frame| frame.input.receipt_ns == base)
+            .expect("Ground-only source cutoff reaches runtime");
+        assert!(after_unmatched_grounds.surveillance.tracks.is_empty());
+        assert!(replay.last().is_some_and(|frame| {
+            frame
+                .surveillance
+                .ca_open
+                .iter()
+                .any(|alert| (alert.addr_a, alert.addr_b) == (pair[0], pair[1]))
+        }));
+    }
+
+    // Mutation killed: an over-capacity POS receipt clears an importer phase mirror before the
+    // runtime atomically refuses it, suppressing the later real GroundUnknown clearing event.
+    // REQ: OA-RPL-037
+    #[test]
+    fn imported_refused_position_cutoff_does_not_hide_later_ground_unknown_ca_clear() {
+        let base = 1_800_000_000_000_000_000i64;
+        let pair = [0x123456, 0x123457];
+        let ground_time = base + 3 * crate::surveillance::SECOND_NS;
+        let blocked_receipt = ground_time + crate::surveillance::SECOND_NS;
+        let clear_receipt = blocked_receipt + crate::surveillance::SECOND_NS;
+        let position_rows = |time_ns| {
+            pair.map(|address| {
+                let mut row =
+                    test_support::valid_adsb_row(time_ns, address, 410_000_000, -870_000_000);
+                row.gs_dkt = 194;
+                row
+            })
+        };
+        let ground_a = oa_adsb::Row {
+            flags: F_GROUND,
+            baro_alt_ft: NONE_I32,
+            ..test_support::valid_adsb_row(ground_time, pair[0], 0, 0)
+        };
+        let pair_receipt = base + 2 * crate::surveillance::SECOND_NS;
+        let mut overfull = Vec::with_capacity(crate::session::MAX_EVENTS_PER_RECEIPT + 1);
+        overfull.push(test_support::valid_adsb_row(
+            blocked_receipt,
+            pair[0],
+            410_000_000,
+            -870_000_000,
+        ));
+        overfull.extend((0..crate::session::MAX_EVENTS_PER_RECEIPT).map(|offset| {
+            test_support::valid_adsb_row(
+                blocked_receipt,
+                0x300000 + u32::try_from(offset).expect("bounded test address"),
+                410_000_000,
+                -870_000_000,
+            )
+        }));
+        let mut horizontal_only_a = oa_adsb::Row {
+            baro_alt_ft: -2_500,
+            ..test_support::valid_adsb_row(clear_receipt, pair[0], 410_000_000, -870_000_000)
+        };
+        horizontal_only_a.gs_dkt = 194;
+        let frames = vec![
+            phase_fixture_frame(1, base, &position_rows(base)),
+            phase_fixture_frame(
+                2,
+                base + crate::surveillance::SECOND_NS,
+                &position_rows(base + crate::surveillance::SECOND_NS),
+            ),
+            phase_fixture_frame(
+                3,
+                base + 2 * crate::surveillance::SECOND_NS,
+                &position_rows(base + 2 * crate::surveillance::SECOND_NS),
+            ),
+            phase_fixture_frame(4, ground_time, &[ground_a]),
+            phase_fixture_frame(5, blocked_receipt, &overfull),
+            phase_fixture_frame(
+                6,
+                clear_receipt,
+                &[horizontal_only_a, position_rows(clear_receipt)[1]],
+            ),
+        ];
+        let imported = adapt_phase_fixture(&frames);
+        assert_eq!(
+            imported.counts.receipt_group_events_refused,
+            u64::try_from(overfull.len()).expect("fixture row count fits")
+        );
+        assert!(!imported
+            .events
+            .iter()
+            .any(|event| event.receipt_ns == blocked_receipt));
+        assert!(imported.events.iter().any(|event| {
+            event.receipt_ns == clear_receipt
+                && event.identity.aircraft_address == pair[0]
+                && event.kind == EventKind::GroundUnknown
+        }));
+
+        let replay = replay_adapted_events(&imported.events);
+        assert!(replay.iter().any(|frame| {
+            frame.input.receipt_ns == pair_receipt
+                && frame
+                    .surveillance
+                    .ca_open
+                    .iter()
+                    .any(|alert| (alert.addr_a, alert.addr_b) == (pair[0], pair[1]))
+        }));
+        let after_ground = replay
+            .iter()
+            .find(|frame| frame.input.receipt_ns == ground_time)
+            .expect("the admitted Ground cutoff reaches runtime");
+        assert!(after_ground
+            .surveillance
+            .ca_open
+            .iter()
+            .all(|alert| { (alert.addr_a, alert.addr_b) != (pair[0], pair[1]) }));
+        assert!(!replay
+            .iter()
+            .any(|frame| frame.input.receipt_ns == blocked_receipt));
+        assert!(replay.iter().any(|frame| {
+            frame.input.receipt_ns == clear_receipt
+                && frame
+                    .surveillance
+                    .ca_open
+                    .iter()
+                    .any(|alert| (alert.addr_a, alert.addr_b) == (pair[0], pair[1]))
         }));
     }
 

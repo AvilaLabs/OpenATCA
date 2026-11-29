@@ -4,10 +4,11 @@
 //! later event is not applied until the previous group is returned, so every consumer sees only
 //! the admitted prefix. Older source timestamps are retained for downstream stale-data rules.
 
-use crate::input::{NormalizedEvent, SourceKind};
+use crate::input::{EventKind, NormalizedEvent, SourceKind};
 
-/// Maximum events sharing one receipt timestamp. Reaching the bound refuses the next row and
-/// reports it; no event is silently replaced or dropped (RULESET C2, C7, E6).
+/// Maximum measurement/flight events sharing one receipt timestamp. Ground evidence events remain
+/// in the same atomic group but do not consume this admission budget; all still count toward the
+/// session-wide event limit and batch accounting.
 pub const MAX_EVENTS_PER_RECEIPT: usize = 256;
 /// Hour-profile-only ceiling for a dense normalized receipt cutoff.
 pub const RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT: usize = 8_192;
@@ -54,6 +55,7 @@ pub enum SessionError {
 /// Bounded cursor over one strictly receipt-ordered normalized timeline. A7.2: cold shell struct.
 pub struct SessionCursor {
     pending: Vec<NormalizedEvent>,
+    pending_admission_events: usize,
     receipt_ns: Option<i64>,
     prior_receipt_ns: Option<i64>,
     prior_source_ns: [Option<i64>; 5],
@@ -69,6 +71,7 @@ pub struct SessionCursor {
 pub fn session_cursor_new() -> SessionCursor {
     SessionCursor {
         pending: Vec::with_capacity(MAX_EVENTS_PER_RECEIPT),
+        pending_admission_events: 0,
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -104,6 +107,7 @@ pub fn session_cursor_new_with_profile_limits(
     }
     Ok(SessionCursor {
         pending: Vec::with_capacity(max_events_per_receipt),
+        pending_admission_events: 0,
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -190,7 +194,9 @@ pub fn push_event(
         {
             return Err(SessionError::EqualTimeOrderRegression);
         }
-        if cursor.pending.len() >= cursor.max_events_per_receipt {
+        if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
+            && cursor.pending_admission_events >= cursor.max_events_per_receipt
+        {
             return Err(SessionError::ReceiptGroupFull);
         }
     }
@@ -240,6 +246,15 @@ pub fn push_event(
         _ => None,
     };
 
+    if !same_receipt {
+        cursor.pending_admission_events = 0;
+    }
+    if !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown) {
+        cursor.pending_admission_events = cursor
+            .pending_admission_events
+            .checked_add(1)
+            .ok_or(SessionError::EventCountOverflow)?;
+    }
     cursor.pending.push(event);
     cursor.receipt_ns = Some(event.receipt_ns);
     cursor.prior_receipt_ns = Some(event.receipt_ns);
@@ -267,6 +282,7 @@ pub fn flush_receipt_group(
     );
     let events = compact_profile_batch(events, cursor.max_events_per_receipt);
     cursor.receipt_ns = None;
+    cursor.pending_admission_events = 0;
     let source_clock_regressions = cursor.source_clock_regressions;
     cursor.source_clock_regressions = 0;
     cursor.closed = true;
@@ -291,7 +307,12 @@ pub fn summarize_input_batch_with_limit(
     if !matches!(
         max_events_per_receipt,
         MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    ) || batch.events.len() > max_events_per_receipt
+    ) || batch
+        .events
+        .iter()
+        .filter(|event| !matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown))
+        .count()
+        > max_events_per_receipt
     {
         return Err(SessionError::ReceiptGroupFull);
     }
@@ -461,9 +482,31 @@ mod profile_limit_tests {
             )
             .map_err(|error| format!("recorded-hour batch fits its declared event cap: {error:?}"))?
             .input_events,
-            (MAX_EVENTS_PER_RECEIPT + 1) as u16
+            u16::try_from(MAX_EVENTS_PER_RECEIPT + 1)
+                .map_err(|error| format!("test input count fits u16: {error}"))?
         );
         Ok(())
+    }
+
+    #[test]
+    fn phase_candidates_refuse_when_frame_evidence_count_exceeds_u16() {
+        let receipt_ns = 1_800_000_000_000_000_000;
+        let events = (1..=u64::from(u16::MAX) + 1)
+            .map(|sequence| {
+                let mut event = same_receipt_event(sequence);
+                event.kind = EventKind::GroundUnknown;
+                event
+            })
+            .collect();
+        let batch = super::ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        };
+        assert_eq!(
+            super::summarize_input_batch_with_limit(&batch, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT),
+            Err(SessionError::EventCountOverflow)
+        );
     }
 
     #[test]

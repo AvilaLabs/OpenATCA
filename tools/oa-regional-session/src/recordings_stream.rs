@@ -1143,7 +1143,6 @@ struct NormalizedStreamState<F> {
     pending_adsb_arrival_order: u64,
     normalized_sequences: [u64; 5],
     quality_cache: oa_track::adsb::AdsbQualityCache,
-    ground_evidence: crate::recordings::GroundEvidenceSet,
     counts: NormalizedAdapterCounts,
     visit: F,
 }
@@ -1169,9 +1168,6 @@ where
         pending_heap
             .try_reserve(receipt_group_limit)
             .map_err(|_| "normalized watermark queue allocation refused")?;
-        let ground_evidence =
-            crate::recordings::GroundEvidenceSet::for_receipt_limit(receipt_group_limit)
-                .map_err(|_| "ground evidence capacity refused")?;
         Ok(Self {
             receive_window_ns,
             centre,
@@ -1185,7 +1181,6 @@ where
             pending_adsb_arrival_order: 0,
             normalized_sequences: [0; 5],
             quality_cache: oa_track::adsb::AdsbQualityCache::default(),
-            ground_evidence,
             counts: NormalizedAdapterCounts::default(),
             visit,
         })
@@ -1193,11 +1188,10 @@ where
 
     fn process_frame(&mut self, frame: RecordedFrame) -> Result<(), String> {
         let archive_adsb = frame.source == RecordingSource::Adsb;
-        if !archive_adsb {
-            // The next merged frame is a receipt barrier for shared ADS-B quality state.
-            // Release strictly older rows before another source can advance its receipt group.
-            self.flush_adsb_rows(frame.receipt_ns)?;
-        }
+        // A new frame header is a strict receipt barrier. Drain all earlier ADS-B rows and
+        // normalized cutoffs before this frame can contribute quality or phase candidates.
+        self.flush_adsb_rows(frame.receipt_ns)?;
+        self.flush_to(frame.receipt_ns)?;
         let decoded_archive = if archive_adsb {
             match crate::recordings::decode_ordered_adsb_frame(&frame) {
                 Ok(decoded) => Some(decoded),
@@ -1552,9 +1546,7 @@ where
                     centre: self.centre,
                     max_events: 100_000,
                     sequence_starts: self.sequence_starts,
-                    receipt_group_limit: self.receipt_group_limit,
                     quality_cache: &mut self.quality_cache,
-                    ground_evidence: &mut self.ground_evidence,
                 },
             )
             .map_err(|error| format!("ordered ADS-B row refused: {error:?}"))?;
@@ -1693,7 +1685,16 @@ fn flush_watermarked_groups(
                 .ok_or("normalized watermark queue lost an event")?;
             group.push((entry.event, entry.provenance));
         }
-        if group.len() > receipt_group_limit {
+        let admitted_count = group
+            .iter()
+            .filter(|(event, _)| {
+                !matches!(
+                    event.kind,
+                    crate::input::EventKind::Ground | crate::input::EventKind::GroundUnknown
+                )
+            })
+            .count();
+        if admitted_count > receipt_group_limit {
             record_oversized_receipt_group(counts, group)?;
             group.clear();
         } else {
@@ -1929,6 +1930,99 @@ mod tests {
             Ok(())
         })?;
         Ok(events)
+    }
+
+    // Kills reverting the strict earlier-header preflush: the full old queue must drain before
+    // the next frame contributes its first decoded report.
+    // REQ: OA-RPL-037
+    #[test]
+    fn next_archive_header_drains_full_earlier_row_queue_before_admission() -> Result<(), String> {
+        let base = 1_893_456_780_000_000_000i64;
+        let window_start = base + 100;
+        let old_row = crate::recordings::test_support::valid_adsb_row(
+            base + 50,
+            0x123456,
+            410_000_000,
+            -870_000_000,
+        );
+        let old_frame =
+            crate::recordings::test_support::adsb_frame(1, 0, 1, base + 50, None, 0, &[old_row])
+                .map_err(|error| format!("old queue seed frame refused: {error}"))?;
+        let decoded = crate::recordings::decode_ordered_adsb_frame(&old_frame)
+            .map_err(|error| format!("old queue seed row refused: {error:?}"))?;
+        let (_, _, _, decoded_rows) = decoded.into_parts();
+        let queued_row = *decoded_rows
+            .first()
+            .ok_or("old queue seed did not decode a report")?;
+        let frame_key = (
+            queued_row.stream_index(),
+            queued_row.frame_sequence(),
+            queued_row.byte_offset(),
+        );
+        let mut state = super::NormalizedStreamState::new(
+            Some((window_start, window_start + 1_000_000_000)),
+            *b"ZAU1",
+            crate::session::MAX_EVENTS_PER_RECEIPT,
+            |_, _| Ok(()),
+        )?;
+        state
+            .pending_adsb_rows
+            .try_reserve(super::MAX_PENDING_NORMALIZED_EVENTS)
+            .map_err(|_| "full queue allocation refused")?;
+        assert!(state
+            .pending_adsb_frames
+            .insert(
+                frame_key,
+                super::PendingAdsbFrameCounts {
+                    remaining_rows: super::MAX_PENDING_NORMALIZED_EVENTS,
+                    candidate_events: 0,
+                },
+            )
+            .is_none());
+        for order in 0..super::MAX_PENDING_NORMALIZED_EVENTS {
+            state
+                .pending_adsb_rows
+                .push(std::cmp::Reverse(super::PendingAdsbReport {
+                    row: queued_row,
+                    arrival_order: u64::try_from(order)
+                        .map_err(|_| "synthetic arrival ordinal overflow")?,
+                }));
+        }
+        assert_eq!(
+            state.pending_adsb_rows.len(),
+            super::MAX_PENDING_NORMALIZED_EVENTS
+        );
+
+        let next_source_ns = window_start + 1;
+        let next_row = crate::recordings::test_support::valid_adsb_row(
+            next_source_ns,
+            0x123457,
+            410_000_000,
+            -870_000_000,
+        );
+        let next_frame = crate::recordings::test_support::adsb_frame(
+            1,
+            0,
+            2,
+            next_source_ns,
+            None,
+            16_384,
+            &[next_row],
+        )
+        .map_err(|error| format!("next frame refused: {error}"))?;
+        state.process_frame(next_frame)?;
+
+        assert_eq!(state.pending_adsb_rows.len(), 1);
+        assert_eq!(state.pending_adsb_frames.len(), 1);
+        assert!(state.pending_adsb_frames.contains_key(&(0, 2, 16_384)));
+        assert_eq!(
+            state
+                .pending_adsb_rows
+                .peek()
+                .map(|queued| queued.0.row.frame_sequence()),
+            Some(2)
+        );
+        Ok(())
     }
 
     fn write_adsb_row(
@@ -2542,21 +2636,31 @@ mod tests {
                 .iter()
                 .map(|event| event.source_ns)
                 .collect::<Vec<_>>(),
-            vec![base, base + 100_000_000, base + 2_100_000_000]
+            vec![
+                base,
+                base + 100_000_000,
+                base + 1_100_000_000,
+                base + 2_100_000_000
+            ]
         );
         assert_eq!(
             events
                 .iter()
                 .map(|event| event.receipt_ns)
                 .collect::<Vec<_>>(),
-            vec![base, base + 1_000_000_000, base + 3_000_000_000]
+            vec![
+                base,
+                base + 1_000_000_000,
+                base + 2_000_000_000,
+                base + 3_000_000_000
+            ]
         );
         assert_eq!(
             events
                 .iter()
                 .map(|event| event.kind == crate::input::EventKind::GroundUnknown)
                 .collect::<Vec<_>>(),
-            vec![false, true, false]
+            vec![false, true, true, false]
         );
         assert!(matches!(
             events.first().map(|event| event.kind),
@@ -2568,6 +2672,10 @@ mod tests {
         ));
         assert!(matches!(
             events.get(2).map(|event| event.kind),
+            Some(crate::input::EventKind::GroundUnknown)
+        ));
+        assert!(matches!(
+            events.get(3).map(|event| event.kind),
             Some(crate::input::EventKind::Position { .. })
         ));
         Ok(())
@@ -3037,7 +3145,7 @@ mod tests {
         Ok(())
     }
 
-    // Kills charging receipt-group capacity for no-op horizontal rows that publish no phase event.
+    // Kills charging receipt-group measurement capacity for horizontal clearing candidates.
     // REQ: OA-RPL-037
     #[test]
     fn no_op_horizontal_rows_do_not_consume_the_256_event_cutoff() -> Result<(), Box<dyn Error>> {
@@ -3081,19 +3189,48 @@ mod tests {
         })?;
         let _ = fs::remove_file(path);
         assert_eq!(summary.source_counts[0].adsb_rows_in, 257);
-        assert_eq!(summary.normalized_events, 2);
+        assert_eq!(summary.normalized_events, 257);
         assert_eq!(summary.quarantine_rows, 0);
-        assert_eq!(events.len(), 2);
-        assert!(events
-            .iter()
-            .all(|event| matches!(event.kind, crate::input::EventKind::Position { .. })));
+        assert_eq!(events.len(), 257);
         assert_eq!(
             events
                 .iter()
+                .filter(|event| event.kind == crate::input::EventKind::GroundUnknown)
+                .count(),
+            255
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.kind, crate::input::EventKind::Position { .. }))
+                .count(),
+            2
+        );
+        assert!(events
+            .iter()
+            .filter(|event| matches!(event.kind, crate::input::EventKind::Position { .. }))
+            .all(|event| event.identity.aircraft_address == 0xABC001
+                || event.identity.aircraft_address == 0xABC002));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.kind, crate::input::EventKind::Position { .. }))
                 .map(|event| event.identity.aircraft_address)
                 .collect::<Vec<_>>(),
             vec![0xABC001, 0xABC002]
         );
+        let mut cursor = crate::session::session_cursor_new();
+        for event in events {
+            crate::session::push_event(&mut cursor, event).map_err(|error| {
+                std::io::Error::other(format!("phase row consumed POS budget: {error:?}"))
+            })?;
+        }
+        let batch = crate::session::flush_receipt_group(&mut cursor)
+            .map_err(|error| std::io::Error::other(format!("receipt group refused: {error:?}")))?
+            .ok_or_else(|| std::io::Error::other("receipt group missing"))?;
+        crate::session::summarize_input_batch(&batch).map_err(|error| {
+            std::io::Error::other(format!("measurement admission refused: {error:?}"))
+        })?;
         Ok(())
     }
 
