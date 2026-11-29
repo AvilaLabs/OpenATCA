@@ -10,13 +10,13 @@ use crate::runtime::{
     regional_quarantine_stats, QuarantineMaintenanceRequest, RegionalRunProfile,
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
+use crate::session::{session_cursor_new_with_budget, CutoffBudget};
 use crate::surveillance::SurveillanceConfig;
 #[cfg(test)]
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
 use crate::{
-    flush_receipt_group, parse_event_line, push_event, session_cursor_new_with_profile_limits,
-    session_total_events, ReceiptBatch, SessionCursor, MAX_EVENTS_PER_RECEIPT,
-    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    flush_receipt_group, parse_event_line, push_event, session_total_events, ReceiptBatch,
+    SessionCursor, MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
 use oa_airspace::core::model::{self, Model};
 use std::fs::{self, OpenOptions};
@@ -440,9 +440,9 @@ fn validate_recorded_hour_input(
     text: &str,
     window: RecordedHourWindow,
     max_events: usize,
-    max_events_per_receipt: usize,
+    budget: CutoffBudget,
 ) -> Result<RecordedHourInputCounts, String> {
-    let mut cursor = session_cursor_new_with_profile_limits(max_events, max_events_per_receipt)
+    let mut cursor = session_cursor_new_with_budget(max_events, budget)
         .map_err(|error| format!("session profile event capacity: {error:?}"))?;
     let mut counts = RecordedHourInputCounts::default();
     for row in text.lines().skip(1).filter(|line| !line.is_empty()) {
@@ -494,9 +494,9 @@ impl<'a> RecordedHourTickStream<'a> {
         text: &'a str,
         window: RecordedHourWindow,
         max_events: usize,
-        max_events_per_receipt: usize,
+        budget: CutoffBudget,
     ) -> Result<Self, String> {
-        let cursor = session_cursor_new_with_profile_limits(max_events, max_events_per_receipt)
+        let cursor = session_cursor_new_with_budget(max_events, budget)
             .map_err(|error| format!("session profile event capacity: {error:?}"))?;
         Ok(Self {
             rows: text.lines().skip(1),
@@ -1136,6 +1136,23 @@ impl SessionBatchSource<'_> {
     }
 }
 
+impl SessionBatchSource<'_> {
+    fn first_actual_or_declared_receipt_ns(
+        &self,
+        runtime: &crate::runtime::RegionalRuntime,
+        fallback_receipt_ns: i64,
+    ) -> Result<i64, String> {
+        match self {
+            Self::Legacy(batches) => Ok(crate::runtime::first_actual_frame_receipt_ns(
+                runtime,
+                batches.as_slice(),
+            )?
+            .unwrap_or(fallback_receipt_ns)),
+            Self::RecordedHour(_) => Ok(fallback_receipt_ns),
+        }
+    }
+}
+
 struct SessionAdmission<'a> {
     batches: SessionBatchSource<'a>,
     frame_count: usize,
@@ -1398,24 +1415,18 @@ fn admit_session_input<'a>(
     profile: RegionalRunProfile,
     receipt_group_limit: usize,
 ) -> Result<SessionAdmission<'a>, String> {
+    let budget = CutoffBudget::for_profile(receipt_group_limit)
+        .map_err(|error| format!("session cutoff budget: {error:?}"))?;
     let text = std::str::from_utf8(request.bytes).map_err(|_| "input not UTF-8")?;
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
     }
     let (batches, frame_count, admitted_event_total, warmup_event_total, first_receipt_ns) =
         if let Some(window) = request.options.recorded_hour {
-            let counts = validate_recorded_hour_input(
-                text,
-                window,
-                profile.max_total_events,
-                receipt_group_limit,
-            )?;
-            let batches = RecordedHourTickStream::new(
-                text,
-                window,
-                profile.max_total_events,
-                receipt_group_limit,
-            )?;
+            let counts =
+                validate_recorded_hour_input(text, window, profile.max_total_events, budget)?;
+            let batches =
+                RecordedHourTickStream::new(text, window, profile.max_total_events, budget)?;
             (
                 SessionBatchSource::RecordedHour(Box::new(batches)),
                 window.frame_count(),
@@ -1424,11 +1435,8 @@ fn admit_session_input<'a>(
                 window.replay_start_ns() + crate::surveillance::SECOND_NS,
             )
         } else {
-            let mut cursor = session_cursor_new_with_profile_limits(
-                profile.max_total_events,
-                receipt_group_limit,
-            )
-            .map_err(|error| format!("session profile event capacity: {error:?}"))?;
+            let mut cursor = session_cursor_new_with_budget(profile.max_total_events, budget)
+                .map_err(|error| format!("session profile event capacity: {error:?}"))?;
             let mut batches = Vec::new();
             for row in text.lines().skip(1).filter(|line| !line.is_empty()) {
                 let event = parse_event_line(row).map_err(|error| format!("input: {error:?}"))?;
@@ -1469,7 +1477,7 @@ fn admit_session_input<'a>(
 fn load_session_auxiliary(
     request: &SessionRequest<'_>,
     runtime: &mut crate::runtime::RegionalRuntime,
-    first_receipt_ns: i64,
+    first_render_receipt_ns: i64,
 ) -> Result<SessionAuxiliary, String> {
     let performance_data = request
         .performance
@@ -1489,7 +1497,7 @@ fn load_session_auxiliary(
         }
         MsawSource::Manifest(path) => {
             let (data, manifest_sha) =
-                crate::msaw_bridge::load_msaw_manifest(path, first_receipt_ns / 1_000_000)?;
+                crate::msaw_bridge::load_msaw_manifest(path, first_render_receipt_ns / 1_000_000)?;
             let evidence = format!(
                 "OA_REGIONAL_MSAW_DATA\t1\nprovenance\n{:#?}\nsettings\n{:#?}\nlimits\n{:#?}\n",
                 data.provenance,
@@ -2112,8 +2120,10 @@ pub fn run_session_with_options_and_quarantine_release(
     let receipt_group_limit = validate_session_request(&request)?;
     let mut setup = prepare_session_runtime(&request)?;
     let admission = admit_session_input(&request, setup.profile, receipt_group_limit)?;
-    let auxiliary =
-        load_session_auxiliary(&request, &mut setup.runtime, admission.first_receipt_ns)?;
+    let first_render_receipt_ns = admission
+        .batches
+        .first_actual_or_declared_receipt_ns(&setup.runtime, admission.first_receipt_ns)?;
+    let auxiliary = load_session_auxiliary(&request, &mut setup.runtime, first_render_receipt_ns)?;
     let output = initialize_session_output(
         &request,
         &setup,
@@ -2812,7 +2822,8 @@ mod recorded_hour_tests {
             &input,
             window,
             regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered).max_total_events,
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+            CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
+                .expect("recorded-hour cutoff budget"),
         )
         .expect("stream cursor");
         let mut streamed = Vec::new();
@@ -2910,7 +2921,8 @@ mod recorded_hour_tests {
             &input,
             window,
             regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered).max_total_events,
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+            CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
+                .expect("recorded-hour cutoff budget"),
         )
         .expect("full warmup and display preflight");
         let expected_warmup_events = plan_events
@@ -2941,7 +2953,8 @@ mod recorded_hour_tests {
             &input,
             window,
             DEFAULT_REGIONAL_RUN_PROFILE.max_total_events,
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+            CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
+                .expect("recorded-hour cutoff budget"),
         )
         .expect("bounded warmup stream");
         let mut warmup_frames = 0usize;

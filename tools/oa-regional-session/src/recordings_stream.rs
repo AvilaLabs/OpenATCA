@@ -1209,9 +1209,6 @@ where
                 }
             }
             for row in rows {
-                if self.pending_adsb_rows.len() >= MAX_PENDING_NORMALIZED_EVENTS {
-                    return Err("ADS-B report watermark queue capacity exceeded".into());
-                }
                 self.pending_adsb_rows
                     .try_reserve(1)
                     .map_err(|_| "ADS-B report watermark queue allocation refused")?;

@@ -10,7 +10,7 @@ use crate::flight::{
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
 use crate::route::{self, RouteStore};
 use crate::session::{
-    is_phase_candidate, summarize_input_batch_with_limit, CutoffAudit, CutoffBudget, CutoffClass,
+    is_phase_candidate, summarize_input_batch_with_budget, CutoffAudit, CutoffBudget, CutoffClass,
     FrameEvidence, PreparedCutoff, ReceiptBatch, MAX_EVENTS_PER_RECEIPT,
     RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
@@ -344,6 +344,7 @@ pub struct RegionalRuntime {
     next_generation: u32,
     console_text: String,
     profile: RegionalRunProfile,
+    cutoff_budget: CutoffBudget,
     selected_mode: RegionalAutomationMode,
     last_automation: RegionalAutomationStatus,
     known_flights: Vec<KnownFlight>,
@@ -386,6 +387,7 @@ impl RegionalRuntime {
                 self.console_text.capacity(),
             )?,
             profile: self.profile,
+            cutoff_budget: self.cutoff_budget,
             selected_mode: self.selected_mode,
             last_automation: self.last_automation,
             known_flights: crate::checkpoint::clone_vec(
@@ -953,11 +955,7 @@ fn runtime_item_outcome(
         identity: InputIdentity {
             source: input_source,
             source_instance: runtime.session_namespace,
-            item_id: runtime_item_id(
-                batch_ordinal,
-                item_index,
-                runtime.profile.max_events_per_receipt,
-            )?,
+            item_id: runtime_item_id(batch_ordinal, item_index, runtime.cutoff_budget.limit())?,
         },
         refusal_reasons: ReasonFlags(reasons),
         clock_domain_id: QUARANTINE_CLOCK_DOMAIN_ID,
@@ -2080,15 +2078,13 @@ fn regional_new_with_source_identity_and_checkpoint(
         || profile.max_flight_log_entries > MAX_DRIVER_LOG_ENTRIES
         || profile.max_total_events == 0
         || profile.max_total_events > crate::session::MAX_RECORDED_PROFILE_EVENTS
-        || !matches!(
-            profile.max_events_per_receipt,
-            MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-        )
         || (profile.surveillance.render_scope
             && profile.max_flights > profile.surveillance.max_tracks)
     {
         return Err("regional profile exceeds fixed runtime bounds".into());
     }
+    let cutoff_budget = CutoffBudget::for_profile(profile.max_events_per_receipt)
+        .map_err(|error| format!("regional cutoff budget: {error:?}"))?;
     let encoded_model = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("runtime model fingerprint encode: {error:?}"))?;
     let adaptation_sha256 = oa_sha256::sha256(&encoded_model);
@@ -2138,6 +2134,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         next_generation: 0,
         console_text: String::with_capacity(MAX_OPERATOR_CONSOLE_BYTES),
         profile,
+        cutoff_budget,
         selected_mode: RegionalAutomationMode::Surveillance,
         last_automation: RegionalAutomationStatus {
             selected: RegionalAutomationMode::Surveillance,
@@ -2204,8 +2201,7 @@ fn execute(
     {
         return Err("operator requests are unavailable in the analysis-only replay profile".into());
     }
-    let budget = CutoffBudget::for_profile(runtime.profile.max_events_per_receipt)
-        .map_err(|error| format!("cutoff budget: {error:?}"))?;
+    let budget = runtime.cutoff_budget;
     let performance_cutoff_ms = match performance {
         Some(_) => Some(route::receipt_cutoff_ms(batch.receipt_ns)?),
         None => None,
@@ -2443,6 +2439,9 @@ fn execute(
         commit_flight_key(runtime, pending_flight_key, event, flight_outcome)?;
         flight_operations.push(flight_outcome);
         route::route_commit_stage(&mut runtime.routes, route_stage);
+        // Classification above is needed for cutoff budgeting and audit. Keep the consumer-side
+        // recheck because surveillance_event is also a standalone public boundary; preflight
+        // classification must not weaken validation at the state mutation point.
         surveillance::surveillance_event(&mut runtime.surveillance, event)
             .map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);
@@ -2458,7 +2457,7 @@ fn execute(
         begin_surveillance_frame(runtime, batch.receipt_ns)?;
     }
     let prepared_batch = prepared.into_batch();
-    let input = summarize_input_batch_with_limit(&prepared_batch, budget.limit())
+    let input = summarize_input_batch_with_budget(&prepared_batch, budget)
         .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
     // Flight ownership presentation currently requires an explicitly selected flight. Per-flight
     // snapshots below preserve every owner; no arbitrary 'first' flight is promoted to selection.
@@ -2826,6 +2825,21 @@ pub fn regional_step_optional(
     batch: &ReceiptBatch,
 ) -> Result<Option<RegionalFrame>, String> {
     regional_step_inner(runtime, batch, None)
+}
+
+/// Finds the first cutoff that publishes a frame without changing the supplied runtime. This is
+/// used only to admit startup sources against the same cutoff the session will render.
+pub(crate) fn first_actual_frame_receipt_ns(
+    runtime: &RegionalRuntime,
+    batches: &[ReceiptBatch],
+) -> Result<Option<i64>, String> {
+    let mut preview = runtime.checkpoint_clone()?;
+    for batch in batches {
+        if regional_step_optional(&mut preview, batch)?.is_some() {
+            return Ok(Some(batch.receipt_ns));
+        }
+    }
+    Ok(None)
 }
 
 /// Opt in to vertical reachability for this receipt using only the caller-supplied, full-key

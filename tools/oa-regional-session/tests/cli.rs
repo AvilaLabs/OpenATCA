@@ -197,6 +197,99 @@ fn explicit_synthetic_msaw_evaluates_warning_and_closes_evidence() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
+// Mutation killed: startup weather must be checked against the first cutoff that actually
+// publishes, not an earlier unmatched ground candidate that produces no frame.
+// REQ: OA-REG-012
+#[test]
+fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "oa-regional-msaw-cutoff-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("isolated directory");
+    let input = root.join("session.tsv");
+    let mut source = String::from("OA-RS\t1\n");
+    writeln!(
+        source,
+        "{}",
+        cli_synthetic_event(
+            0,
+            1,
+            "00000000000000000000000000000000",
+            "ABC103",
+            "GROUND_UNKNOWN",
+        )
+    )
+    .expect("append unmatched ground candidate at T minus one second");
+    writeln!(
+        source,
+        "{}",
+        cli_synthetic_event(
+            1_000_000_000,
+            3,
+            "00000000000000000000000000000000",
+            "ABC104",
+            "POS\t410000000\t-870000000\t100\t0\t0\t0",
+        )
+    )
+    .expect("append low-altitude target at the first rendered cutoff");
+    for line in include_str!("../examples/synthetic-session.tsv")
+        .lines()
+        .skip(1)
+    {
+        writeln!(source, "{}", adjust_cli_alert_trajectory(line)).expect("append session event");
+    }
+    fs::write(&input, source).expect("write input");
+    fs::write(
+        root.join("config.cfg"),
+        include_str!("../../oa-msaw/testdata/dev.cfg"),
+    )
+    .expect("write public development MSAW config");
+    fs::write(
+        root.join("metar.json"),
+        r#"[{"icaoId":"KMNM","receiptTime":"1970-01-01T00:00:00.500Z","obsTime":0,"reportTime":"1970-01-01T00:00:00.500Z","temp":6.1,"dewp":-0.6,"wdir":330,"wspd":9,"visib":"10+","altim":1023.8,"slp":1024.3,"qcField":14,"metarType":"METAR","rawOb":"METAR KMNM 010000Z AUTO 33009KT 10SM CLR 06/M01 A3023 RMK AO2","lat":45.126,"lon":-87.639,"elev":188,"name":"Menominee","cover":"CLR","clouds":[],"fltCat":"VFR"}]"#,
+    )
+    .expect("write public synthetic METAR");
+    let msaw_inputs = root.join("msaw-inputs.tsv");
+    fs::write(
+        &msaw_inputs,
+        "OA-MSAW-INPUTS\t1\nCONFIG\tconfig.cfg\nMETAR\t500\tmetar.json\n",
+    )
+    .expect("write startup manifest with METAR received between candidate and frame");
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable)
+        .expect("install standalone test binary");
+    let output = root.join("out");
+    let result = Command::new(&executable)
+        .args(["run", "--synthetic-model", "--msaw-inputs"])
+        .arg(&msaw_inputs)
+        .arg("--input")
+        .arg(&input)
+        .arg("--out")
+        .arg(&output)
+        .output()
+        .expect("run first-frame weather admission case");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let first_frame = fs::read_to_string(output.join("frame-0001.txt"))
+        .expect("first actual frame follows unmatched phase cutoff");
+    assert!(first_frame.contains("receipt_ns: 1000000000"));
+    assert!(first_frame.contains("msaw: Some("));
+    assert!(first_frame.contains("stats: Some("));
+    assert!(first_frame.contains("warning_ns: Some(1000000000)"));
+    let manifest = fs::read_to_string(output.join("manifest.tsv")).expect("manifest");
+    assert!(manifest.contains("msaw_data_sha256\t"));
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 // Mutation killed: removing the source callsign observation or one-time flight identity prevents
 // the CLI consumer from producing the route-backed trajectory evidence asserted below.
 // REQ: OA-REG-004, OA-REG-005, OA-REG-008

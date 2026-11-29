@@ -123,9 +123,6 @@ impl PreparedCutoff {
         if self.retained.len() >= self.budget.limit() {
             return Err(SessionError::ReceiptGroupFull);
         }
-        self.retained
-            .try_reserve(1)
-            .map_err(|_| SessionError::EventCountOverflow)?;
         self.retained.push(event);
         Ok(())
     }
@@ -218,14 +215,17 @@ pub struct SessionCursor {
     source_clock_regressions: u64,
     total_events: u64,
     max_events: usize,
-    max_events_per_receipt: usize,
+    budget: CutoffBudget,
     closed: bool,
 }
 
 /// Constructs the bounded shell cursor; allocation occurs at initialization (RULESET C6).
 pub fn session_cursor_new() -> SessionCursor {
+    let budget = CutoffBudget {
+        limit: MAX_EVENTS_PER_RECEIPT,
+    };
     SessionCursor {
-        pending: Vec::with_capacity(MAX_EVENTS_PER_RECEIPT),
+        pending: Vec::with_capacity(budget.limit()),
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -233,7 +233,7 @@ pub fn session_cursor_new() -> SessionCursor {
         source_clock_regressions: 0,
         total_events: 0,
         max_events: MAX_SESSION_EVENTS,
-        max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+        budget,
         closed: false,
     }
 }
@@ -250,17 +250,19 @@ pub fn session_cursor_new_with_profile_limits(
     max_events: usize,
     max_events_per_receipt: usize,
 ) -> Result<SessionCursor, SessionError> {
+    let budget = CutoffBudget::for_profile(max_events_per_receipt)?;
+    session_cursor_new_with_budget(max_events, budget)
+}
+
+pub(crate) fn session_cursor_new_with_budget(
+    max_events: usize,
+    budget: CutoffBudget,
+) -> Result<SessionCursor, SessionError> {
     if max_events == 0 || max_events > MAX_RECORDED_PROFILE_EVENTS {
         return Err(SessionError::SessionFull);
     }
-    if !matches!(
-        max_events_per_receipt,
-        MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    ) {
-        return Err(SessionError::ReceiptGroupFull);
-    }
     Ok(SessionCursor {
-        pending: Vec::with_capacity(max_events_per_receipt),
+        pending: Vec::with_capacity(budget.limit()),
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -268,7 +270,7 @@ pub fn session_cursor_new_with_profile_limits(
         source_clock_regressions: 0,
         total_events: 0,
         max_events,
-        max_events_per_receipt,
+        budget,
         closed: false,
     })
 }
@@ -290,9 +292,9 @@ fn source_index(source: SourceKind) -> usize {
 
 fn compact_profile_batch(
     events: Vec<NormalizedEvent>,
-    max_events_per_receipt: usize,
+    budget: CutoffBudget,
 ) -> Vec<NormalizedEvent> {
-    if max_events_per_receipt == RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT {
+    if budget.limit() == RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT {
         events.into_boxed_slice().into_vec()
     } else {
         events
@@ -378,9 +380,9 @@ pub fn push_event(
         Some(current) if event.receipt_ns > current => {
             let events = core::mem::replace(
                 &mut cursor.pending,
-                Vec::with_capacity(cursor.max_events_per_receipt),
+                Vec::with_capacity(cursor.budget.limit()),
             );
-            let events = compact_profile_batch(events, cursor.max_events_per_receipt);
+            let events = compact_profile_batch(events, cursor.budget);
             let source_clock_regressions = cursor.source_clock_regressions;
             cursor.source_clock_regressions = 0;
             Some(ReceiptBatch {
@@ -416,9 +418,9 @@ pub fn flush_receipt_group(
     };
     let events = core::mem::replace(
         &mut cursor.pending,
-        Vec::with_capacity(cursor.max_events_per_receipt),
+        Vec::with_capacity(cursor.budget.limit()),
     );
-    let events = compact_profile_batch(events, cursor.max_events_per_receipt);
+    let events = compact_profile_batch(events, cursor.budget);
     cursor.receipt_ns = None;
     let source_clock_regressions = cursor.source_clock_regressions;
     cursor.source_clock_regressions = 0;
@@ -443,12 +445,14 @@ pub fn summarize_input_batch_with_limit(
     batch: &ReceiptBatch,
     max_events_per_receipt: usize,
 ) -> Result<FrameEvidence, SessionError> {
-    if !matches!(
-        max_events_per_receipt,
-        MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    ) {
-        return Err(SessionError::ReceiptGroupFull);
-    }
+    let budget = CutoffBudget::for_profile(max_events_per_receipt)?;
+    summarize_input_batch_with_budget(batch, budget)
+}
+
+pub(crate) fn summarize_input_batch_with_budget(
+    batch: &ReceiptBatch,
+    _budget: CutoffBudget,
+) -> Result<FrameEvidence, SessionError> {
     let mut counts = [0u16; 5];
     for event in &batch.events {
         let ix = source_index(event.source);

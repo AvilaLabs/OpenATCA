@@ -124,12 +124,6 @@ pub struct RegionalMsaw {
 }
 
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
-    let mut alerts = service.alerts.clone();
-    alerts.items =
-        crate::checkpoint::clone_vec(&service.alerts.items, service.alerts.items.capacity())?;
-    let mut skips = service.skips.clone();
-    skips.items =
-        crate::checkpoint::clone_vec(&service.skips.items, service.skips.items.capacity())?;
     Ok(RegionalMsaw {
         state: oa_msaw::msaw_checkpoint(&service.state)
             .ok_or("MSAW state checkpoint allocation refused")?,
@@ -148,8 +142,22 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
             .ok_or("MSAW QNH checkpoint allocation refused")?,
         synthetic: service.synthetic,
         provenance_sha256: service.provenance_sha256,
-        alerts,
-        skips,
+        alerts: AlertLog {
+            capacity: service.alerts.capacity,
+            overflow: service.alerts.overflow,
+            items: crate::checkpoint::clone_vec(
+                &service.alerts.items,
+                service.alerts.items.capacity(),
+            )?,
+        },
+        skips: SkipLog {
+            capacity: service.skips.capacity,
+            overflow: service.skips.overflow,
+            items: crate::checkpoint::clone_vec(
+                &service.skips.items,
+                service.skips.items.capacity(),
+            )?,
+        },
         rows: crate::checkpoint::clone_vec(&service.rows, service.rows.capacity())?,
         samples: crate::checkpoint::clone_vec(&service.samples, service.samples.capacity())?,
         last_ns: service.last_ns,

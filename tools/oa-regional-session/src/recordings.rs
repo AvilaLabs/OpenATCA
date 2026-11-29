@@ -1908,11 +1908,7 @@ fn commit_adsb_event(
             .counts
             .output_capacity_refusals
             .saturating_add(1);
-        return quarantine_adsb_row(
-            context,
-            adsb_row_locator(source_ordinal)?,
-            REASON_RESOURCE_LIMIT,
-        );
+        return quarantine_adsb_row(context, locator, REASON_RESOURCE_LIMIT);
     }
     let next = context
         .next_sequence
@@ -3540,6 +3536,143 @@ pub(crate) mod test_support {
         bytes.truncate(written);
         Ok(bytes)
     }
+
+    pub(crate) struct RawGroundScenario {
+        pub(crate) frames: Vec<crate::recordings_reader::RecordedFrame>,
+        pub(crate) cutoffs: [i64; 7],
+        pub(crate) addresses: Vec<u32>,
+        pub(crate) ground_rows: usize,
+        pub(crate) pair: [u32; 2],
+        pub(crate) blocked_receipt: i64,
+        pub(crate) ground_receipt: i64,
+        pub(crate) clear_receipt: i64,
+    }
+
+    pub(crate) fn raw_ground_scenario(seed: u8) -> Result<RawGroundScenario, String> {
+        let base = 1_800_000_000_000_000_000i64;
+        let lag_ns = i64::from(seed + 1) * 10_000_000;
+        let pair = [
+            0x123450 + u32::from(seed) * 2,
+            0x123451 + u32::from(seed) * 2,
+        ];
+        let stream = seed % 3;
+        let version = if seed % 2 == 0 { 1 } else { 2 };
+        let frame = |sequence: u64, receipt_ns: i64, rows: &[oa_adsb::Row]| {
+            adsb_frame(
+                version,
+                stream,
+                sequence,
+                receipt_ns,
+                (version == 2).then_some(sequence),
+                sequence.saturating_mul(16_384),
+                rows,
+            )
+        };
+        let position_rows = |receipt_ns: i64| {
+            let mut rows = pair.map(|address| {
+                let mut row =
+                    valid_adsb_row(receipt_ns - lag_ns, address, 410_000_000, -870_000_000);
+                row.gs_dkt = 194;
+                row
+            });
+            if seed % 2 != 0 {
+                rows.reverse();
+            }
+            rows
+        };
+        let ground_receipt = base + 4 * crate::surveillance::SECOND_NS;
+        let blocked_receipt = ground_receipt + crate::surveillance::SECOND_NS;
+        let clear_receipt = blocked_receipt + crate::surveillance::SECOND_NS;
+        let ground_addresses = (0..32u32)
+            .map(|index| 0x200000 + (index * 17 + u32::from(seed)) % 32)
+            .collect::<Vec<_>>();
+        let mut addresses = ground_addresses.clone();
+        addresses.extend(pair);
+        let grounds = ground_addresses
+            .iter()
+            .copied()
+            .map(|address| oa_adsb::Row {
+                flags: oa_adsb::F_GROUND,
+                baro_alt_ft: oa_adsb::NONE_I32,
+                ..valid_adsb_row(base - lag_ns, address, 0, 0)
+            })
+            .collect::<Vec<_>>();
+        let mut overfull = (0..crate::session::MAX_EVENTS_PER_RECEIPT)
+            .map(|offset| {
+                let address = 0x300000 + u32::try_from(offset).map_err(|_| "address overflow")?;
+                addresses.push(address);
+                Ok(valid_adsb_row(
+                    blocked_receipt - lag_ns,
+                    address,
+                    410_000_000,
+                    -870_000_000,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let position_a =
+            valid_adsb_row(blocked_receipt - lag_ns, pair[0], 410_000_000, -870_000_000);
+        if seed % 2 == 0 {
+            overfull.insert(0, position_a);
+        } else {
+            overfull.push(position_a);
+        }
+        let mut clear_a = oa_adsb::Row {
+            baro_alt_ft: -2_500,
+            ..valid_adsb_row(clear_receipt - lag_ns, pair[0], 410_000_000, -870_000_000)
+        };
+        clear_a.gs_dkt = 194;
+        let frames = vec![
+            frame(1, base, &grounds)?,
+            frame(
+                2,
+                base + crate::surveillance::SECOND_NS,
+                &position_rows(base + crate::surveillance::SECOND_NS),
+            )?,
+            frame(
+                3,
+                base + 2 * crate::surveillance::SECOND_NS,
+                &position_rows(base + 2 * crate::surveillance::SECOND_NS),
+            )?,
+            frame(
+                4,
+                base + 3 * crate::surveillance::SECOND_NS,
+                &position_rows(base + 3 * crate::surveillance::SECOND_NS),
+            )?,
+            frame(
+                5,
+                ground_receipt,
+                &[oa_adsb::Row {
+                    flags: oa_adsb::F_GROUND,
+                    baro_alt_ft: oa_adsb::NONE_I32,
+                    ..valid_adsb_row(ground_receipt - lag_ns, pair[0], 0, 0)
+                }],
+            )?,
+            frame(6, blocked_receipt, &overfull)?,
+            frame(
+                7,
+                clear_receipt,
+                &[clear_a, position_rows(clear_receipt)[1]],
+            )?,
+        ];
+        Ok(RawGroundScenario {
+            frames,
+            cutoffs: [
+                base,
+                base + crate::surveillance::SECOND_NS,
+                base + 2 * crate::surveillance::SECOND_NS,
+                base + 3 * crate::surveillance::SECOND_NS,
+                ground_receipt,
+                blocked_receipt,
+                clear_receipt,
+            ],
+            addresses,
+            ground_rows: ground_addresses.len(),
+            pair,
+            blocked_receipt,
+            ground_receipt,
+            clear_receipt,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -3552,19 +3685,6 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use oa_adsb::encode_payload;
-
-    fn phase_fixture_frame(sequence: u64, receipt_ns: i64, rows: &[oa_adsb::Row]) -> RecordedFrame {
-        test_support::adsb_frame(
-            2,
-            0,
-            sequence,
-            receipt_ns,
-            Some(sequence),
-            sequence.saturating_mul(16_384),
-            rows,
-        )
-        .expect("phase fixture frame encodes")
-    }
 
     fn adapt_phase_fixture(frames: &[RecordedFrame]) -> RecordedAdaptation {
         let decoded_bytes = frames
@@ -4750,51 +4870,21 @@ mod tests {
     // REQ: OA-RPL-037
     #[test]
     fn imported_positions_after_unmatched_ground_rows_reach_runtime_ca() {
-        let base = 1_800_000_000_000_000_000i64;
-        let pair = [0x123456, 0x123457];
-        let grounds = (0..32u32)
-            .map(|index| oa_adsb::Row {
-                flags: F_GROUND,
-                baro_alt_ft: NONE_I32,
-                ..test_support::valid_adsb_row(base, 0x200000 + index, 0, 0)
-            })
-            .collect::<Vec<_>>();
-        let position_rows = |time_ns| {
-            pair.map(|address| {
-                let mut row =
-                    test_support::valid_adsb_row(time_ns, address, 410_000_000, -870_000_000);
-                // Match the accepted direct-consumer fixture's 10 m/s motion so the
-                // intentionally repeated positions stay within its update gate.
-                row.gs_dkt = 194;
-                row
-            })
-        };
-        let frames = vec![
-            phase_fixture_frame(1, base, &grounds),
-            phase_fixture_frame(
-                2,
-                base + crate::surveillance::SECOND_NS,
-                &position_rows(base + crate::surveillance::SECOND_NS),
-            ),
-            phase_fixture_frame(
-                3,
-                base + 2 * crate::surveillance::SECOND_NS,
-                &position_rows(base + 2 * crate::surveillance::SECOND_NS),
-            ),
-            phase_fixture_frame(
-                4,
-                base + 3 * crate::surveillance::SECOND_NS,
-                &position_rows(base + 3 * crate::surveillance::SECOND_NS),
-            ),
-        ];
-        let imported = adapt_phase_fixture(&frames);
+        let scenario = test_support::raw_ground_scenario(0).expect("bounded shared phase fixture");
+        let base = scenario.cutoffs[0];
+        let pair = scenario.pair;
+        let initial_frames = scenario
+            .frames
+            .get(..4)
+            .expect("shared fixture has its four admission frames");
+        let imported = adapt_phase_fixture(initial_frames);
         assert_eq!(
             imported
                 .events
                 .iter()
                 .filter(|event| event.kind == EventKind::Ground)
                 .count(),
-            grounds.len()
+            scenario.ground_rows
         );
         assert_eq!(
             imported
@@ -4824,66 +4914,13 @@ mod tests {
     // REQ: OA-RPL-037
     #[test]
     fn imported_refused_position_cutoff_does_not_hide_later_ground_unknown_ca_clear() {
-        let base = 1_800_000_000_000_000_000i64;
-        let pair = [0x123456, 0x123457];
-        let ground_time = base + 3 * crate::surveillance::SECOND_NS;
-        let blocked_receipt = ground_time + crate::surveillance::SECOND_NS;
-        let clear_receipt = blocked_receipt + crate::surveillance::SECOND_NS;
-        let position_rows = |time_ns| {
-            pair.map(|address| {
-                let mut row =
-                    test_support::valid_adsb_row(time_ns, address, 410_000_000, -870_000_000);
-                row.gs_dkt = 194;
-                row
-            })
-        };
-        let ground_a = oa_adsb::Row {
-            flags: F_GROUND,
-            baro_alt_ft: NONE_I32,
-            ..test_support::valid_adsb_row(ground_time, pair[0], 0, 0)
-        };
-        let pair_receipt = base + 2 * crate::surveillance::SECOND_NS;
-        let mut overfull = Vec::with_capacity(crate::session::MAX_EVENTS_PER_RECEIPT + 1);
-        overfull.push(test_support::valid_adsb_row(
-            blocked_receipt,
-            pair[0],
-            410_000_000,
-            -870_000_000,
-        ));
-        overfull.extend((0..crate::session::MAX_EVENTS_PER_RECEIPT).map(|offset| {
-            test_support::valid_adsb_row(
-                blocked_receipt,
-                0x300000 + u32::try_from(offset).expect("bounded test address"),
-                410_000_000,
-                -870_000_000,
-            )
-        }));
-        let mut horizontal_only_a = oa_adsb::Row {
-            baro_alt_ft: -2_500,
-            ..test_support::valid_adsb_row(clear_receipt, pair[0], 410_000_000, -870_000_000)
-        };
-        horizontal_only_a.gs_dkt = 194;
-        let frames = vec![
-            phase_fixture_frame(1, base, &position_rows(base)),
-            phase_fixture_frame(
-                2,
-                base + crate::surveillance::SECOND_NS,
-                &position_rows(base + crate::surveillance::SECOND_NS),
-            ),
-            phase_fixture_frame(
-                3,
-                base + 2 * crate::surveillance::SECOND_NS,
-                &position_rows(base + 2 * crate::surveillance::SECOND_NS),
-            ),
-            phase_fixture_frame(4, ground_time, &[ground_a]),
-            phase_fixture_frame(5, blocked_receipt, &overfull),
-            phase_fixture_frame(
-                6,
-                clear_receipt,
-                &[horizontal_only_a, position_rows(clear_receipt)[1]],
-            ),
-        ];
-        let imported = adapt_phase_fixture(&frames);
+        let scenario = test_support::raw_ground_scenario(1).expect("bounded OAF2 phase fixture");
+        let pair = scenario.pair;
+        let pair_receipt = scenario.cutoffs[2];
+        let blocked_receipt = scenario.blocked_receipt;
+        let ground_time = scenario.ground_receipt;
+        let clear_receipt = scenario.clear_receipt;
+        let imported = adapt_phase_fixture(&scenario.frames);
         assert!(imported.counts.receipt_group_events_refused < imported.recording.total_frames);
         assert_eq!(
             imported
@@ -4891,7 +4928,7 @@ mod tests {
                 .iter()
                 .filter(|event| event.receipt_ns == blocked_receipt)
                 .count(),
-            overfull.len()
+            crate::session::MAX_EVENTS_PER_RECEIPT + 1
         );
         assert!(imported.events.iter().any(|event| {
             event.receipt_ns == clear_receipt
