@@ -10911,6 +10911,16 @@
           "requirement_id": "OA-DEMO-002",
           "file": "crates/oa-demo-engine/src/core/mod.rs",
           "test_name": "extreme_pointer_coordinates_miss_without_overflow_and_normal_pick_still_selects"
+        },
+        {
+          "requirement_id": "OA-DSP-022",
+          "file": "crates/oa-display/tests/scene.rs",
+          "test_name": "oa_scope_binary_renders_and_refuses_malformed_cli_input"
+        },
+        {
+          "requirement_id": "OA-DSP-035",
+          "file": "crates/oa-display/tests/scene.rs",
+          "test_name": "oa_scope_binary_renders_and_refuses_malformed_cli_input"
         }
       ],
       "proof_refs": []

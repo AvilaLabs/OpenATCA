@@ -1605,6 +1605,67 @@ fn the_command_line_renders_a_snapshot_to_a_ppm_whose_hash_it_reports() {
 }
 
 // REQ: OA-DSP-022
+// REQ: OA-DSP-035
+#[test]
+fn oa_scope_binary_renders_and_refuses_malformed_cli_input() {
+    let snapshot = tmp("built-oa-scope.snapshot");
+    let ppm = tmp("built-oa-scope.ppm");
+    std::fs::write(&snapshot, encode(&model(Tail::Border)).unwrap()).unwrap();
+    let snapshot_path = snapshot.to_str().unwrap();
+    let ppm_path = ppm.to_str().unwrap();
+    let run_binary = |argv: &[&str]| {
+        // seal-allow: execute the package's built binary on this test's synthetic snapshot and temp output.
+        std::process::Command::new(env!("CARGO_BIN_EXE_oa-scope"))
+            .args(argv)
+            .output()
+            .expect("run test-owned oa-scope invocation")
+    };
+    let valid = [
+        "render",
+        "--snapshot",
+        snapshot_path,
+        "--centre",
+        "41.9786,-87.9048",
+        "--range-nm",
+        "60",
+        "--size",
+        "800x600",
+        "--out",
+        ppm_path,
+        "--hash",
+    ];
+    let rendered = run_binary(&valid);
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    // seal-allow: read back only the PPM created by this test in its target temp directory.
+    let bytes = std::fs::read(&ppm).unwrap();
+    let header = b"P6\n800 600\n255\n";
+    assert!(bytes.starts_with(header));
+    assert_eq!(bytes.len(), header.len() + 800 * 600 * 3);
+    assert!(String::from_utf8_lossy(&rendered.stdout).contains("sha256"));
+
+    let malformed = [
+        "render",
+        "--snapshot",
+        snapshot_path,
+        "--centre",
+        "NaN,-87.9048",
+        "--range-nm",
+        "60",
+        "--size",
+        "800x600",
+        "--out",
+        ppm_path,
+    ];
+    let refused = run_binary(&malformed);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--centre"));
+}
+
+// REQ: OA-DSP-022
 #[test]
 fn bad_command_lines_are_usage_errors_that_name_the_problem() {
     let ok = [
