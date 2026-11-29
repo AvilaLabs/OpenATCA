@@ -124,6 +124,8 @@ jobs:
       - name: Format
         run: cargo +1.89.0 fmt --all --check
       - name: Lint
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}
         run: |
           set -euo pipefail
           diagnostics="$RUNNER_TEMP/clippy-b6.jsonl"
@@ -195,8 +197,8 @@ jobs:
           if len(source) != 40 or any(c not in "0123456789abcdef" for c in source) or subprocess.run(["git", "merge-base", "--is-ancestor", source, "HEAD"]).returncode:
               raise SystemExit("B6 baseline is not bound to this source history")
           for actual, ceiling in ((counts, expected), (wasm_counts, wasm_expected)):
-              if any(row[c] > ceiling[name][c] for name, row in actual.items() for c in codes):
-                  raise SystemExit("B6 ratchet count increased")
+              if actual != ceiling:
+                  raise SystemExit("B6 measured counts must equal the committed baseline")
           if prior_path.stat().st_size:
               prior_crates, prior_wasm = validate(json.loads(prior_path.read_text()))
               for current, previous in ((expected, prior_crates), (wasm_expected, prior_wasm)):
