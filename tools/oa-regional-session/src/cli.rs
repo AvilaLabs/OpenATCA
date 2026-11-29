@@ -1187,7 +1187,7 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     processed_warmup_frames: usize,
 }
 
-fn validate_session_request(request: &SessionRequest<'_>) -> Result<usize, String> {
+fn validate_session_request(request: &SessionRequest<'_>) -> Result<(), String> {
     let selected_profile = request.options.profile;
     let input_limit = if selected_profile == RegionalCliProfile::RecordedHourRendered {
         crate::recordings_cli::MAX_RECORDED_HOUR_BYTES
@@ -1217,11 +1217,7 @@ fn validate_session_request(request: &SessionRequest<'_>) -> Result<usize, Strin
         }
     }
     oa_sealed::refuse(request.output)?;
-    Ok(if request.options.recorded_hour.is_some() {
-        RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-    } else {
-        MAX_EVENTS_PER_RECEIPT
-    })
+    Ok(())
 }
 
 fn session_profile_and_config(
@@ -1413,10 +1409,8 @@ fn prepare_session_runtime(request: &SessionRequest<'_>) -> Result<SessionRuntim
 fn admit_session_input<'a>(
     request: &SessionRequest<'a>,
     profile: RegionalRunProfile,
-    receipt_group_limit: usize,
+    budget: CutoffBudget,
 ) -> Result<SessionAdmission<'a>, String> {
-    let budget = CutoffBudget::for_profile(receipt_group_limit)
-        .map_err(|error| format!("session cutoff budget: {error:?}"))?;
     let text = std::str::from_utf8(request.bytes).map_err(|_| "input not UTF-8")?;
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
@@ -1524,11 +1518,10 @@ fn initialize_session_output(
     setup: &SessionRuntimeSetup,
     admission: &SessionAdmission<'_>,
     auxiliary: &SessionAuxiliary,
-    receipt_group_limit: usize,
+    budget: CutoffBudget,
 ) -> Result<SessionOutput, String> {
     fs::create_dir(request.output).map_err(|error| format!("create new output: {error}"))?;
-    let settings =
-        build_session_settings(request, setup, admission, auxiliary, receipt_group_limit)?;
+    let settings = build_session_settings(request, setup, admission, auxiliary, budget)?;
     write_new(&request.output.join("settings.tsv"), settings.as_bytes())?;
     write_session_input_evidence(request, setup, auxiliary, settings)
 }
@@ -1538,7 +1531,7 @@ fn build_session_settings(
     setup: &SessionRuntimeSetup,
     admission: &SessionAdmission<'_>,
     auxiliary: &SessionAuxiliary,
-    receipt_group_limit: usize,
+    budget: CutoffBudget,
 ) -> Result<String, String> {
     let source = request.source;
     let safety = request.safety;
@@ -1554,16 +1547,18 @@ fn build_session_settings(
     let mut settings = match options.profile {
         // Keep the historical default configuration; append the selected view metadata below.
         RegionalCliProfile::Default => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            budget.limit(),
             source.evidence_label()
         ),
         RegionalCliProfile::RecordedPeakRendered => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             regional_cli_profile_id(options.profile),
             profile.surveillance.max_tracks,
             profile.max_flights,
             profile.surveillance.max_frames,
             profile.max_total_events,
+            budget.limit(),
             profile.surveillance.max_drain_rows,
             profile.surveillance.max_baro_evidence,
             profile.surveillance.max_open_alerts,
@@ -1603,7 +1598,7 @@ fn build_session_settings(
                 .end_ns,
             profile.surveillance.max_frames,
             profile.max_total_events,
-            receipt_group_limit,
+            budget.limit(),
             profile.surveillance.max_drain_rows,
             profile.surveillance.max_baro_evidence,
             profile.surveillance.max_open_alerts,
@@ -2117,20 +2112,15 @@ pub fn run_session_with_options_and_quarantine_release(
         options,
         quarantine_release,
     };
-    let receipt_group_limit = validate_session_request(&request)?;
+    validate_session_request(&request)?;
     let mut setup = prepare_session_runtime(&request)?;
-    let admission = admit_session_input(&request, setup.profile, receipt_group_limit)?;
+    let budget = crate::runtime::regional_cutoff_budget(&setup.runtime);
+    let admission = admit_session_input(&request, setup.profile, budget)?;
     let first_render_receipt_ns = admission
         .batches
         .first_actual_or_declared_receipt_ns(&setup.runtime, admission.first_receipt_ns)?;
     let auxiliary = load_session_auxiliary(&request, &mut setup.runtime, first_render_receipt_ns)?;
-    let output = initialize_session_output(
-        &request,
-        &setup,
-        &admission,
-        &auxiliary,
-        receipt_group_limit,
-    )?;
+    let output = initialize_session_output(&request, &setup, &admission, &auxiliary, budget)?;
     let rendered = render_session_frames(
         &mut setup,
         admission,
@@ -3193,6 +3183,14 @@ mod recorded_hour_tests {
         assert!(image.starts_with(expected_header.as_bytes()));
         let settings =
             std::fs::read_to_string(output.join("settings.tsv")).expect("review settings");
+        let expected_budget = CutoffBudget::for_profile(
+            regional_cli_runtime_profile(RegionalCliProfile::Default).max_events_per_receipt,
+        )
+        .expect("default profile cutoff budget");
+        assert!(settings.contains(&format!(
+            "max_events_per_receipt\t{}\n",
+            expected_budget.limit()
+        )));
         assert!(settings.contains(&format!(
             "review_view\t{}\n",
             RegionalReviewView::OrdCentered.id()
@@ -3301,6 +3299,15 @@ mod recorded_hour_tests {
         }
         let settings = std::fs::read_to_string(output.join("settings.tsv"))
             .expect("published replay window settings");
+        let expected_budget = CutoffBudget::for_profile(
+            regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered)
+                .max_events_per_receipt,
+        )
+        .expect("recorded-hour profile cutoff budget");
+        assert!(settings.contains(&format!(
+            "max_events_per_receipt\t{}\n",
+            expected_budget.limit()
+        )));
         let warmup_events = events
             .iter()
             .filter(|event| event.receipt_ns <= window.start_ns)

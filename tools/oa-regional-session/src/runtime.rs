@@ -2944,6 +2944,10 @@ pub fn regional_last_cutoff_audit(runtime: &RegionalRuntime) -> CutoffAudit {
     runtime.last_cutoff_audit
 }
 
+pub(crate) fn regional_cutoff_budget(runtime: &RegionalRuntime) -> CutoffBudget {
+    runtime.cutoff_budget
+}
+
 pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
     if runtime.failed {
         return Err("no publishable frame after session failure".into());
@@ -4806,6 +4810,10 @@ mod transaction_tests {
             RegionalRunProfile::recorded_peak_rendered(),
         )
         .unwrap();
+        assert_eq!(
+            regional_cutoff_budget(&legacy),
+            CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT).unwrap()
+        );
         let legacy_sequence_before = legacy.frame_sequence;
         assert_eq!(
             surveillance::tracker_drop_after_ns(&legacy.surveillance),
@@ -4840,6 +4848,10 @@ mod transaction_tests {
             RegionalRunProfile::recorded_hour_rendered(),
         )
         .unwrap();
+        assert_eq!(
+            regional_cutoff_budget(&hour),
+            CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT).unwrap()
+        );
         assert_eq!(
             surveillance::tracker_drop_after_ns(&hour.surveillance),
             oa_track::DEFAULT_CONFIG.drop_after_ns
