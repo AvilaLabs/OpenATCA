@@ -34,8 +34,8 @@ specification alone.
 
 ## 3. Moving out: the portability drill
 
-There is no current-release J2 export, import, or cold-replay route. The former portability
-recipe and its recorded result are historical source evidence in the pinned
+There is no current-release J2 export, import, or cold-replay route. The last verified recipe
+and its recorded result are historical evidence for product source `64c44e7` in the
 [pinned Evidence package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json). The original implementation is indexed in the
 [pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406). Neither link describes a current product command or promises a runnable current-release drill.
 
@@ -72,10 +72,12 @@ this repository.
 
 ## 6. Leaving, step by step
 
-1. Run the portability export for every setup in operation and verify its digests.
-2. Hand the export, the repository at the operated release, the toolchain archive and the
-   provenance record to the successor.
-3. The successor runs the portability drill and confirms identical digests before taking over.
+1. A current-release product route is needed to export each operated setup and verify its digests;
+   this release does not provide it.
+2. Once that route exists, hand the export, the repository at the operated release, the toolchain
+   archive and the provenance record to the successor.
+3. A current-release import and cold-replay route must verify identical digests before hand-over;
+   the historical receipt does not verify a current release.
 4. If the successor replaces OpenATCA with a different system, the facility migrates through
    `docs/migration/TRANSITION_PROCEDURE.md`, with OpenATCA as the system kept hot behind the new
    one.
