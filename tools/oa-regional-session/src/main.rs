@@ -1184,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_hour_preflight_accepts_dense_receipt_and_default_refuses_it() {
+    fn recorded_hour_preflight_keeps_dense_receipt_for_runtime_classification() {
         let rows = (1..=MAX_EVENTS_PER_RECEIPT + 1)
             .map(|sequence| ROW.replace("{sequence}", &sequence.to_string()))
             .collect::<Vec<_>>()
@@ -1195,7 +1195,7 @@ mod tests {
             MAX_RECORDED_PROFILE_EVENTS,
             RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
         )
-        .expect("hour preflight uses the explicit larger receipt bound");
+        .expect("the source cursor preserves dense receipts for runtime classification");
         assert_eq!(hour.len(), 1);
         assert_eq!(
             hour.first()
@@ -1204,21 +1204,16 @@ mod tests {
             MAX_EVENTS_PER_RECEIPT + 1
         );
 
+        let default = parse_input_with_profile_limits(
+            input.as_bytes(),
+            MAX_RECORDED_PROFILE_EVENTS,
+            MAX_EVENTS_PER_RECEIPT,
+        )
+        .expect("parser admission does not classify the receipt against live runtime state");
+        assert_eq!(default.len(), hour.len());
         assert_eq!(
-            ordering_accounting(
-                parse_input_with_profile_limits(
-                    input.as_bytes(),
-                    MAX_RECORDED_PROFILE_EVENTS,
-                    MAX_EVENTS_PER_RECEIPT,
-                ),
-                "receipt group capacity reached"
-            ),
-            RowAccounting {
-                admitted: MAX_EVENTS_PER_RECEIPT as u64,
-                refused: 1,
-                unexamined: 0,
-                denominator: (MAX_EVENTS_PER_RECEIPT + 1) as u64,
-            }
+            default.first().expect("dense default frame").input_events as usize,
+            hour.first().expect("dense recorded frame").input_events as usize
         );
     }
 
@@ -1256,27 +1251,25 @@ mod tests {
     }
 
     #[test]
-    fn receipt_group_limit_counts_the_refusal_and_unexamined_suffix() {
+    fn parser_preserves_the_full_receipt_for_runtime_admission() {
         let mut input = String::from("OA-RS\t1\n");
-        for sequence in 1..=256 {
+        for sequence in 1..=MAX_EVENTS_PER_RECEIPT {
             input.push_str(&ROW.replace("{sequence}", &sequence.to_string()));
             input.push('\n');
         }
-        input.push_str(&ROW.replace("{sequence}", "257"));
+        input.push_str(&ROW.replace("{sequence}", &(MAX_EVENTS_PER_RECEIPT + 1).to_string()));
         input.push('\n');
-        input.push_str(&ROW.replace("{sequence}", "258"));
+        input.push_str(&ROW.replace("{sequence}", &(MAX_EVENTS_PER_RECEIPT + 2).to_string()));
         input.push('\n');
+        let frames = parse_input(input.as_bytes())
+            .expect("runtime owns critical-event classification and capacity refusal");
+        assert_eq!(frames.len(), 1);
         assert_eq!(
-            ordering_accounting(
-                parse_input(input.as_bytes()),
-                "receipt group capacity reached"
-            ),
-            RowAccounting {
-                admitted: 256,
-                refused: 1,
-                unexamined: 1,
-                denominator: 258,
-            }
+            frames
+                .first()
+                .expect("one dense receipt frame")
+                .input_events as usize,
+            MAX_EVENTS_PER_RECEIPT + 2
         );
     }
 }

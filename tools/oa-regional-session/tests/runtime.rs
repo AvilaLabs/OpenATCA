@@ -11,7 +11,7 @@ use oa_regional_session::runtime::{
     MAX_PERFORMANCE_ENVELOPES,
 };
 use oa_regional_session::surveillance::SurveillanceConfig;
-use oa_regional_session::{parse_event_line, ReceiptBatch};
+use oa_regional_session::{parse_event_line, ReceiptBatch, MAX_EVENTS_PER_RECEIPT};
 
 const SECOND: i64 = 1_000_000_000;
 const ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
@@ -1054,9 +1054,11 @@ fn replayed_prefix_is_identical_and_future_amendments_do_not_change_it() {
     assert_eq!(before, independently_reconstructed);
 }
 
+// Mutation killed: poisoning the runtime after a rejected frame, or partially committing it,
+// makes the next valid frame differ from an independently reconstructed continuation.
 // REQ: OA-REG-006
 #[test]
-fn route_plan_mismatch_blocks_old_route_and_failed_frame_requires_reconstruction() {
+fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continuation() {
     let mut engine = runtime();
     confirmed(&mut engine);
     let changed = ReceiptBatch {
@@ -1078,6 +1080,9 @@ fn route_plan_mismatch_blocks_old_route_and_failed_frame_requires_reconstruction
         "route plan change must refuse without matching full-key route evidence: {}",
         frame.flights[0].refusal
     );
+    let mut independent = runtime();
+    confirmed(&mut independent);
+    assert_eq!(regional_step(&mut independent, &changed).unwrap(), frame);
     let invalid = ReceiptBatch {
         receipt_ns: 3 * SECOND,
         source_clock_regressions: 0,
@@ -1086,11 +1091,67 @@ fn route_plan_mismatch_blocks_old_route_and_failed_frame_requires_reconstruction
     assert!(regional_step(&mut engine, &invalid).is_err());
     let next = ReceiptBatch {
         receipt_ns: 4 * SECOND,
-        ..invalid
+        source_clock_regressions: 0,
+        events: vec![row(
+            4 * SECOND,
+            9,
+            "SURVEILLANCE",
+            1,
+            0xabc101,
+            "FEED\tDOWN\t1",
+        )],
     };
-    assert!(regional_step(&mut engine, &next)
-        .unwrap_err()
-        .contains("reconstruct"));
+    let recovered = regional_step(&mut engine, &next).expect("valid continuation after refusal");
+    let expected = regional_step(&mut independent, &next).expect("independent valid continuation");
+    assert_eq!(recovered, expected);
+    assert!(recovered.surveillance.surveillance_withheld);
+}
+
+// Mutation killed: enforcing the default critical receipt limit only during parser admission,
+// or allowing an over-limit runtime cutoff to commit before refusing it.
+// REQ: OA-REG-019
+#[test]
+fn default_runtime_refuses_overfull_critical_cutoff_and_keeps_valid_continuation() {
+    let mut engine = runtime();
+    confirmed(&mut engine);
+    let mut independent = runtime();
+    confirmed(&mut independent);
+    let overfull = ReceiptBatch {
+        receipt_ns: 3 * SECOND,
+        source_clock_regressions: 0,
+        events: (1..=MAX_EVENTS_PER_RECEIPT + 1)
+            .map(|sequence| {
+                row(
+                    3 * SECOND,
+                    sequence as u64,
+                    "SURVEILLANCE",
+                    1,
+                    0xabc101,
+                    "FEED\tUP\t1",
+                )
+            })
+            .collect(),
+    };
+    let refusal = regional_step(&mut engine, &overfull).unwrap_err();
+    assert!(refusal.contains("ReceiptGroupFull"), "{refusal}");
+    let continuation = ReceiptBatch {
+        receipt_ns: 4 * SECOND,
+        source_clock_regressions: 0,
+        events: vec![row(
+            4 * SECOND,
+            u64::try_from(MAX_EVENTS_PER_RECEIPT + 2).expect("sequence fits u64"),
+            "SURVEILLANCE",
+            1,
+            0xabc101,
+            "FEED\tDOWN\t1",
+        )],
+    };
+    let after_refusal = regional_step(&mut engine, &continuation)
+        .expect("runtime continues after refusing the overfull cutoff");
+    let independent_frame = regional_step(&mut independent, &continuation)
+        .expect("independent runtime accepts the same valid continuation");
+    assert_eq!(after_refusal, independent_frame);
+    assert!(after_refusal.surveillance.surveillance_withheld);
 }
 
 // REQ: OA-REG-007
