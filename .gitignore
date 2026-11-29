@@ -14,3 +14,6 @@ DEFECTS.md
 
 # CI/release artifacts generated from the hazard and requirement registers.
 /docs/safety/generated/
+
+# Pinned historical source manifests used by the existing documentation check.
+/.evidence-manifests/
