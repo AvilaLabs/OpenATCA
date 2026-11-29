@@ -9897,9 +9897,7 @@
           "file": "crates/oa-ca/src/solve.rs",
           "proof_name": "vertical_span_is_finite_and_ordered_for_bounded_inputs"
         }
-      ],
-      "rationale": "Engineering safety candidate for the retained conflict-alert core; command-shell and evidence-run procedures are historical and receive no current product credit.",
-      "register_clause": "Historical source only: the former oa-ca-run command dropped sealed-window rows and printed the drop count; that shell is retired in train61 and this clause is not a current product capability."
+      ]
     },
     {
       "id": "HZ-COORDINATION-001",
