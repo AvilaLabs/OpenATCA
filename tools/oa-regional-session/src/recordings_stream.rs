@@ -153,14 +153,13 @@ struct PendingAdsbReport {
 }
 
 impl PendingAdsbReport {
-    fn key(&self) -> (i64, u64, usize, u8, u64, i64, u64) {
+    fn key(&self) -> (i64, u8, u64, usize, u64) {
+        let (receipt_ns, stream_index, frame_sequence, ordinal) = self.row.merge_key();
         (
-            self.row.source_time_ns(),
-            self.row.frame_sequence(),
-            self.row.source_ordinal(),
-            self.row.stream_index(),
-            self.row.byte_offset(),
-            self.row.frame_receipt_ns(),
+            receipt_ns,
+            stream_index,
+            frame_sequence,
+            ordinal,
             self.arrival_order,
         )
     }
@@ -835,12 +834,12 @@ impl<'a> OafStream<'a> {
 fn sort_key(frame: &RecordedFrame) -> (i64, u8, u64, u8, u64) {
     (
         frame.receipt_ns,
+        frame.stream_index,
+        frame.sequence,
         match frame.source {
             RecordingSource::Adsb => 0,
             RecordingSource::Sfdps => 1,
         },
-        frame.sequence,
-        frame.stream_index,
         frame.byte_offset,
     )
 }
@@ -1144,6 +1143,7 @@ struct NormalizedStreamState<F> {
     pending_adsb_arrival_order: u64,
     normalized_sequences: [u64; 5],
     quality_cache: oa_track::adsb::AdsbQualityCache,
+    ground_evidence: crate::recordings::GroundEvidenceSet,
     counts: NormalizedAdapterCounts,
     visit: F,
 }
@@ -1169,6 +1169,9 @@ where
         pending_heap
             .try_reserve(receipt_group_limit)
             .map_err(|_| "normalized watermark queue allocation refused")?;
+        let ground_evidence =
+            crate::recordings::GroundEvidenceSet::for_receipt_limit(receipt_group_limit)
+                .map_err(|_| "ground evidence capacity refused")?;
         Ok(Self {
             receive_window_ns,
             centre,
@@ -1182,6 +1185,7 @@ where
             pending_adsb_arrival_order: 0,
             normalized_sequences: [0; 5],
             quality_cache: oa_track::adsb::AdsbQualityCache::default(),
+            ground_evidence,
             counts: NormalizedAdapterCounts::default(),
             visit,
         })
@@ -1190,9 +1194,8 @@ where
     fn process_frame(&mut self, frame: RecordedFrame) -> Result<(), String> {
         let archive_adsb = frame.source == RecordingSource::Adsb;
         if !archive_adsb {
-            // The merged frame header is still a lower bound on future OAF1 ADS-B headers.
-            // Release older archive rows before a SFDPS/OAF2 frame can mutate shared quality
-            // state or cause normalized receipt groups to flush past them.
+            // The next merged frame is a receipt barrier for shared ADS-B quality state.
+            // Release strictly older rows before another source can advance its receipt group.
             self.flush_adsb_rows(frame.receipt_ns)?;
         }
         let decoded_archive = if archive_adsb {
@@ -1448,8 +1451,8 @@ where
             RecordingSource::Adsb => 0,
             RecordingSource::Sfdps => 1,
         };
-        let archive_adsb = frame.source == RecordingSource::Adsb;
-        self.queue_events(source_index, archive_adsb, events)
+        let archive_adsb_window = frame.source == RecordingSource::Adsb && frame.mono_ns.is_none();
+        self.queue_events(source_index, archive_adsb_window, events)
     }
 
     fn queue_events(
@@ -1534,15 +1537,15 @@ where
         while self
             .pending_adsb_rows
             .peek()
-            // Keep equality pending: another OAF1 frame may start at the same report time,
-            // and must participate in the deterministic tie ordering before adaptation.
-            .is_some_and(|Reverse(pending)| pending.row.source_time_ns() < watermark_ns)
+            // Keep equality pending so every stream at this receipt can join the merge first.
+            .is_some_and(|Reverse(pending)| pending.row.admission_receipt_ns() < watermark_ns)
         {
             let Reverse(pending) = self
                 .pending_adsb_rows
                 .pop()
                 .ok_or("ADS-B report watermark queue lost its head")?;
             let frame_key = pending.frame_key();
+            let archive_adsb_window = pending.row.is_oaf1();
             let adapted = crate::recordings::adapt_ordered_adsb_row(
                 crate::recordings::OrderedAdsbRowContext {
                     row: pending.row,
@@ -1551,11 +1554,16 @@ where
                     sequence_starts: self.sequence_starts,
                     receipt_group_limit: self.receipt_group_limit,
                     quality_cache: &mut self.quality_cache,
+                    ground_evidence: &mut self.ground_evidence,
                 },
             )
             .map_err(|error| format!("ordered ADS-B row refused: {error:?}"))?;
             self.accumulate_ordered_adsb_row(&adapted, frame_key)?;
-            self.queue_events(0, true, adapted.events.into_iter().zip(adapted.provenance))?;
+            self.queue_events(
+                0,
+                archive_adsb_window,
+                adapted.events.into_iter().zip(adapted.provenance),
+            )?;
         }
         Ok(())
     }
