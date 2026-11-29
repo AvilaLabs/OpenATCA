@@ -165,6 +165,9 @@ pub enum EventKind {
     },
     /// Explicit source report that this address is on the ground; it carries no position.
     Ground,
+    /// Admissible ordinary-position evidence without usable geometry for a tracker update.
+    /// It clears older positive ground evidence but does not assert airborne or touch the filter.
+    GroundUnknown,
     Flight(FlightOperation),
     Operator(OperatorCommand),
     Route {
@@ -543,6 +546,7 @@ fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputE
     let kind = match kind_name {
         "POS" if parts.len() == 15 || parts.len() == 17 => parse_position(parts)?,
         "GROUND" if parts.len() == 9 => EventKind::Ground,
+        "GROUND_UNKNOWN" if parts.len() == 9 => EventKind::GroundUnknown,
         "FLIGHT" => parse_flight(parts)?,
         "COMMAND" if parts.len() == 14 || parts.len() == 15 => {
             use oa_display::interaction::Intent;
@@ -633,6 +637,7 @@ fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputE
 /// Position rows have 15 legacy fields, or 17 fields with a source callsign extension; the event type selects the remaining fields:
 /// `v1<TAB>receipt_ns<TAB>source_ns<TAB>sequence<TAB>source<TAB>gufi_hex<TAB>address_hex<TAB>centre<TAB>kind...`.
 /// Position rows append `lat<TAB>lon<TAB>alt-or--<TAB>east-mmps<TAB>north-mmps<TAB>vertical-rate-or--`, then optionally `CALLSIGN<TAB>value`;
+/// `GROUND` and `GROUND_UNKNOWN` rows carry no payload after the kind token;
 /// flight and route payloads use the field counts checked below. Recorded rows may append
 /// `RAWRECEIPT<TAB>ns` to preserve an exact source receipt distinct from the issue cutoff.
 pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
@@ -688,20 +693,23 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     let centre = alphanumeric_field::<4>(centre_text)?;
     // ADS-B carries an aircraft address, not a GUFI. Preserve explicit absence instead of
     // requiring a normalizer to manufacture a flight identity for raw surveillance.
-    if flight_gufi == 0 && !matches!(kind_name, "POS" | "GROUND" | "FEED") {
+    if flight_gufi == 0 && !matches!(kind_name, "POS" | "GROUND" | "GROUND_UNKNOWN" | "FEED") {
         return Err(InputError::EmptyIdentity);
     }
-    if kind_name == "GROUND" && flight_gufi != 0 {
+    if matches!(kind_name, "GROUND" | "GROUND_UNKNOWN") && flight_gufi != 0 {
         return Err(InputError::EmptyIdentity);
     }
     let address_required = matches!(
         kind_name,
-        "POS" | "GROUND" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
+        "POS" | "GROUND" | "GROUND_UNKNOWN" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
     ) || (kind_name == "FLIGHT" && part(&parts, 9)? == "ADDRESS");
     if aircraft_address == 0 && address_required {
         return Err(InputError::EmptyIdentity);
     }
     if aircraft_address > 0x01ff_ffff {
+        return Err(InputError::AddressOutOfRange);
+    }
+    if matches!(kind_name, "GROUND" | "GROUND_UNKNOWN") && aircraft_address > 0x00ff_ffff {
         return Err(InputError::AddressOutOfRange);
     }
     if receipt_ns < 0 || input_receipt_ns < 0 || source_ns < 0 {
@@ -714,7 +722,7 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
         return Err(InputError::SourceAfterReceipt);
     }
     let expected_source = match kind_name {
-        "POS" | "GROUND" => Some(SourceKind::Surveillance),
+        "POS" | "GROUND" | "GROUND_UNKNOWN" => Some(SourceKind::Surveillance),
         "FLIGHT" | "COMMAND" => Some(SourceKind::Flight),
         "ROUTE" | "FILED_ROUTE" | "CURSOR" => Some(SourceKind::Route),
         _ => None,
@@ -876,6 +884,32 @@ mod tests {
         assert!(parse_event_line(&associated).is_err());
         let missing_address = line.replace("ABCDEF", "000000");
         assert!(parse_event_line(&missing_address).is_err());
+        let wrong_source = line.replacen("SURVEILLANCE", "FLIGHT", 1);
+        assert!(parse_event_line(&wrong_source).is_err());
+        let wide_address = line.replace("ABCDEF", "1000000");
+        assert_eq!(
+            parse_event_line(&wide_address),
+            Err(crate::input::InputError::AddressOutOfRange)
+        );
+    }
+
+    #[test]
+    fn ground_unknown_row_round_trips_without_an_airborne_or_filter_claim() {
+        let line = "v1\t3000000000\t2000000000\t10\tSURVEILLANCE\t00000000000000000000000000000000\tABCDEF\tZAU\tGROUND_UNKNOWN";
+        let event = parse_event_line(line).unwrap();
+        assert_eq!(event.identity.flight_gufi, 0);
+        assert_eq!(event.identity.aircraft_address, 0xabcdef);
+        assert_eq!(event.kind, crate::input::EventKind::GroundUnknown);
+        let serialized = serialize_recorded_events(&[event]).unwrap();
+        let row = serialized.lines().nth(1).unwrap();
+        assert!(row.ends_with("\tGROUND_UNKNOWN"));
+        assert_eq!(parse_event_line(row).unwrap(), event);
+
+        let associated = line.replace(
+            "00000000000000000000000000000000",
+            "00000000000000000000000000000001",
+        );
+        assert!(parse_event_line(&associated).is_err());
         let wrong_source = line.replacen("SURVEILLANCE", "FLIGHT", 1);
         assert!(parse_event_line(&wrong_source).is_err());
     }

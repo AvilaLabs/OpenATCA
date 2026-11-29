@@ -153,14 +153,14 @@ struct PendingAdsbReport {
 }
 
 impl PendingAdsbReport {
-    fn key(&self) -> (i64, i64, u8, u64, u64, usize, u64) {
+    fn key(&self) -> (i64, u64, usize, u8, u64, i64, u64) {
         (
             self.row.source_time_ns(),
-            self.row.frame_receipt_ns(),
-            self.row.stream_index(),
             self.row.frame_sequence(),
-            self.row.byte_offset(),
             self.row.source_ordinal(),
+            self.row.stream_index(),
+            self.row.byte_offset(),
+            self.row.frame_receipt_ns(),
             self.arrival_order,
         )
     }
@@ -1188,7 +1188,7 @@ where
     }
 
     fn process_frame(&mut self, frame: RecordedFrame) -> Result<(), String> {
-        let archive_adsb = frame.source == RecordingSource::Adsb && frame.mono_ns.is_none();
+        let archive_adsb = frame.source == RecordingSource::Adsb;
         if !archive_adsb {
             // The merged frame header is still a lower bound on future OAF1 ADS-B headers.
             // Release older archive rows before a SFDPS/OAF2 frame can mutate shared quality
@@ -1198,11 +1198,7 @@ where
         let decoded_archive = if archive_adsb {
             match crate::recordings::decode_ordered_adsb_frame(&frame) {
                 Ok(decoded) => Some(decoded),
-                Err(crate::recordings::AdapterError::ArchiveHeaderLowerBound) => {
-                    return Err("ordered ADS-B frame violates its header lower bound".into());
-                }
-                // Preserve the legacy quarantine path for malformed rows and frames. Only a
-                // validated OAF1 header-bound violation forbids source-time watermarking.
+                // Preserve the legacy quarantine path for malformed rows and frames.
                 Err(crate::recordings::AdapterError::InvalidField) => {
                     self.flush_adsb_rows(frame.receipt_ns)?;
                     None
@@ -1452,7 +1448,7 @@ where
             RecordingSource::Adsb => 0,
             RecordingSource::Sfdps => 1,
         };
-        let archive_adsb = frame.source == RecordingSource::Adsb && frame.mono_ns.is_none();
+        let archive_adsb = frame.source == RecordingSource::Adsb;
         self.queue_events(source_index, archive_adsb, events)
     }
 
@@ -1929,6 +1925,66 @@ mod tests {
             &payload,
         )
         .ok_or_else(|| std::io::Error::other("synthetic OAF encode failed"))?;
+        frame.truncate(encoded);
+        file.write_all(&frame)?;
+        Ok(())
+    }
+
+    fn write_adsb_rows_with_header(
+        file: &mut std::fs::File,
+        sequence: u64,
+        header_ns: i64,
+        rows: &[&oa_adsb::Row],
+    ) -> Result<(), Box<dyn Error>> {
+        let mut reports = oa_adsb::Reports::default();
+        for row in rows {
+            oa_adsb::reports_push(&mut reports, row);
+        }
+        let mut payload = Vec::new();
+        oa_adsb::encode_payload(&mut payload, &reports, 0, rows.len())
+            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
+        let mut frame = vec![0u8; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
+        let encoded = oa_feed::encode_frame(
+            &mut frame,
+            oa_feed::Kind::Message as u8,
+            oa_feed::FLAG_BYTES,
+            sequence,
+            header_ns,
+            header_ns / 1_000_000,
+            &payload,
+        )
+        .ok_or_else(|| std::io::Error::other("synthetic OAF1 encode failed"))?;
+        frame.truncate(encoded);
+        file.write_all(&frame)?;
+        Ok(())
+    }
+
+    fn write_adsb_oaf2_rows(
+        file: &mut std::fs::File,
+        sequence: u64,
+        header_ns: i64,
+        mono_ns: u64,
+        rows: &[&oa_adsb::Row],
+    ) -> Result<(), Box<dyn Error>> {
+        let mut reports = oa_adsb::Reports::default();
+        for row in rows {
+            oa_adsb::reports_push(&mut reports, row);
+        }
+        let mut payload = Vec::new();
+        oa_adsb::encode_payload(&mut payload, &reports, 0, rows.len())
+            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
+        let mut frame = vec![0u8; oa_feed::HEADER_LEN_V2 + payload.len() + oa_feed::TRAILER_LEN];
+        let encoded = oa_feed::encode_frame_mono(
+            &mut frame,
+            oa_feed::Kind::Message as u8,
+            oa_feed::FLAG_BYTES,
+            sequence,
+            header_ns,
+            header_ns / 1_000_000,
+            mono_ns,
+            &payload,
+        )
+        .ok_or_else(|| std::io::Error::other("synthetic OAF2 encode failed"))?;
         frame.truncate(encoded);
         file.write_all(&frame)?;
         Ok(())
@@ -2465,15 +2521,195 @@ mod tests {
                 .iter()
                 .map(|event| event.source_ns)
                 .collect::<Vec<_>>(),
-            vec![base + 2_100_000_000]
+            vec![
+                base + 100_000_000,
+                base + 1_100_000_000,
+                base + 2_100_000_000,
+            ]
         );
-        assert!(events
-            .iter()
-            .all(|event| event.receipt_ns != base + 2_000_000_000));
-        let first_event = events
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.receipt_ns)
+                .collect::<Vec<_>>(),
+            vec![
+                base + 1_000_000_000,
+                base + 2_000_000_000,
+                base + 3_000_000_000
+            ]
+        );
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.kind == crate::input::EventKind::GroundUnknown)
+                .collect::<Vec<_>>(),
+            vec![true, true, false]
+        );
+        assert!(matches!(
+            events.get(2).map(|event| event.kind),
+            Some(crate::input::EventKind::Position { .. })
+        ));
+        Ok(())
+    }
+
+    // Kills watermark arrival order overriding the single cross-format source/sequence/ordinal key.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf1_ground_then_equal_time_oaf2_position_uses_frame_sequence_order(
+    ) -> Result<(), Box<dyn Error>> {
+        use super::stream_normalized_events;
+        use std::fs::OpenOptions;
+
+        let path = temporary_path("oaf1_ground_oaf2_position_tie")?;
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let mut ground = crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        ground.flags |= oa_adsb::F_GROUND;
+        ground.baro_alt_ft = oa_adsb::NONE_I32;
+        let mut position = crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        position.callsign = *b"LATER001";
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        write_adsb_rows_with_header(&mut file, 1, source_ns - 1_000_000_000, &[&ground])?;
+        write_adsb_oaf2_rows(&mut file, 2, source_ns, 20, &[&position])?;
+        file.sync_all()?;
+        drop(file);
+
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut observed = Vec::new();
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+            observed.push((event, provenance));
+            Ok(())
+        });
+        let _ = fs::remove_file(&path);
+        let summary = result?;
+
+        assert_eq!(summary.normalized_events, 2);
+        assert_eq!(observed.len(), 2);
+        let (first_event, first_provenance) = observed
             .first()
-            .ok_or_else(|| std::io::Error::other("quality fixture emitted no event"))?;
-        assert_eq!(first_event.receipt_ns, base + 3_000_000_000);
+            .ok_or_else(|| std::io::Error::other("first merged event is missing"))?;
+        let (second_event, second_provenance) = observed
+            .get(1)
+            .ok_or_else(|| std::io::Error::other("later merged event is missing"))?;
+        assert_eq!(first_event.kind, crate::input::EventKind::Ground);
+        assert!(matches!(
+            second_event.kind,
+            crate::input::EventKind::Position {
+                track_callsign: Some(callsign),
+                ..
+            } if callsign == *b"LATER001"
+        ));
+        assert_eq!(
+            observed
+                .iter()
+                .map(|(event, _)| event.sequence)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(first_provenance.frame_sequence, 1);
+        assert_eq!(second_provenance.frame_sequence, 2);
+        assert_eq!(first_event.source_ns, source_ns);
+        assert_eq!(second_event.source_ns, source_ns);
+        let normalized_events: Vec<_> = observed.iter().map(|(event, _)| *event).collect();
+        assert_session_receipt_roundtrip(
+            &normalized_events,
+            &[(source_ns, source_ns, 0), (source_ns, source_ns, 1)],
+        )?;
+        Ok(())
+    }
+
+    // Kills admitting OAF2 GROUND rows sealed at either raw-source boundary or stopping later frames.
+    // REQ: OA-RPL-037
+    #[test]
+    fn sealed_oaf2_ground_is_quarantined_and_later_position_continues() -> Result<(), Box<dyn Error>>
+    {
+        use super::stream_normalized_events;
+        use std::fs::OpenOptions;
+
+        let path = temporary_path("sealed_oaf2_ground_continues")?;
+        let sealed = oa_sealed::Sealed::production()
+            .windows()
+            .first()
+            .ok_or_else(|| std::io::Error::other("production sealed window exists"))?;
+        let source_ns = sealed.from_ns + 1;
+        let first_header_ns = sealed.to_ns + 1_000_000_000;
+        let later_ns = first_header_ns;
+        let mut ground = crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        ground.flags |= oa_adsb::F_GROUND;
+        ground.baro_alt_ft = oa_adsb::NONE_I32;
+        let mut upper_sealed_ground = ground;
+        upper_sealed_ground.time_ns = sealed.to_ns - 1;
+        upper_sealed_ground.callsign = *b"UPPER001";
+        let mut stale = crate::recordings::test_support::valid_adsb_row(
+            later_ns,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        stale.flags |= oa_adsb::F_STALE;
+        stale.callsign = *b"STALE001";
+        let mut position = stale;
+        position.flags &= !oa_adsb::F_STALE;
+        position.callsign = *b"NEXT0001";
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        write_adsb_oaf2_rows(
+            &mut file,
+            1,
+            first_header_ns,
+            1,
+            &[&ground, &upper_sealed_ground, &stale, &position],
+        )?;
+        file.sync_all()?;
+        drop(file);
+
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut events = Vec::new();
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+            events.push((event, provenance));
+            Ok(())
+        });
+        let _ = fs::remove_file(&path);
+        let summary = result?;
+
+        assert_eq!(summary.normalized_events, 1);
+        assert_eq!(summary.quarantine_rows, 3);
+        assert_eq!(events.len(), 1);
+        let (event, provenance) = events
+            .first()
+            .ok_or_else(|| std::io::Error::other("healthy post-compaction position is missing"))?;
+        let crate::input::EventKind::Position { track_callsign, .. } = event.kind else {
+            return Err(std::io::Error::other("healthy row did not remain a position").into());
+        };
+        assert_eq!(track_callsign, Some(*b"NEXT0001"));
+        assert_eq!(event.source_ns, later_ns);
+        assert_eq!(provenance.emitted_item_ordinal, 3);
+        assert_eq!(provenance.frame_sequence, 1);
         Ok(())
     }
 

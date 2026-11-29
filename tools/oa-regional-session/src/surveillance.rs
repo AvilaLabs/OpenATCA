@@ -916,7 +916,9 @@ pub fn surveillance_stage_event(
         return Err(SurveillanceStageError::WrongReceiptOrTimestamp);
     }
     let source_matches = match event.kind {
-        EventKind::Position { .. } | EventKind::Ground => event.source == SourceKind::Surveillance,
+        EventKind::Position { .. } | EventKind::Ground | EventKind::GroundUnknown => {
+            event.source == SourceKind::Surveillance
+        }
         EventKind::Flight(_) | EventKind::Operator(_) => event.source == SourceKind::Flight,
         EventKind::Route { .. } | EventKind::FiledRoute { .. } | EventKind::ActiveCursor { .. } => {
             event.source == SourceKind::Route
@@ -926,11 +928,14 @@ pub fn surveillance_stage_event(
     if !source_matches {
         return Err(SurveillanceStageError::WrongSourceKind);
     }
-    if matches!(event.kind, EventKind::Ground) {
+    if matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown) {
         let address = event.identity.aircraft_address;
         if event.identity.flight_gufi != 0 || address == 0 || address > 0x00ff_ffff {
             return Err(SurveillanceStageError::InvalidPosition);
         }
+    }
+    if matches!(event.kind, EventKind::Ground) {
+        let address = event.identity.aircraft_address;
         if !s.ground_transitions.contains_key(&address)
             && s.ground_transitions.len() >= s.profile.max_tracks
             && tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address)
@@ -1088,6 +1093,11 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
         EventKind::Ground => {
             apply_ground_event(s, event)?;
         }
+        EventKind::GroundUnknown => {
+            // This report has valid source order but no geometry fit for the tracker. It may
+            // clear older positive ground evidence only; it is not a health or filter update.
+            apply_ground_unknown_event(s, event);
+        }
         EventKind::Operator(_) => {}
         _ => {
             let index = source_index(event.source);
@@ -1125,6 +1135,20 @@ fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(
     evidence.on_ground = true;
     s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
     Ok(())
+}
+
+fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
+    let address = event.identity.aircraft_address;
+    let order = CausalOrder {
+        source_ns: event.source_ns,
+        sequence: event.sequence,
+    };
+    if let Some(evidence) = s.ground_transitions.get_mut(&address) {
+        if order > evidence.latest {
+            evidence.latest = order;
+            evidence.on_ground = false;
+        }
+    }
 }
 
 fn measurement_rejected(before: TrackerStats, after: TrackerStats) -> bool {
@@ -4128,6 +4152,25 @@ mod tests {
         }
     }
 
+    fn seed_confirmed_tracks(
+        s: &mut Surveillance,
+        addresses: &[u32],
+    ) -> Result<SurveillanceFrame, String> {
+        let mut sequence = 0u64;
+        let mut latest = None;
+        for time in [SECOND_NS, 2 * SECOND_NS] {
+            surveillance_begin(s, time)?;
+            for address in addresses.iter().copied() {
+                sequence = sequence.checked_add(1).ok_or("sequence overflow")?;
+                let mut event = position(time, time, address, sequence);
+                event.identity.flight_gufi = u128::from(address);
+                surveillance_event(s, &event)?;
+            }
+            latest = Some(surveillance_finish(s, None)?);
+        }
+        latest.ok_or_else(|| "confirmed-track fixture produced no frame".into())
+    }
+
     fn ground(receipt_ns: i64, source_ns: i64, address: u32, sequence: u64) -> NormalizedEvent {
         NormalizedEvent {
             receipt_ns,
@@ -4165,80 +4208,8 @@ mod tests {
         }
     }
 
-    // Kills projecting an ordinary POS with no positive ground classification as airborne.
-    // REQ: OA-REG-002
-    #[test]
-    fn ordinary_position_pair_is_ground_unknown_and_remains_ca_eligible() -> Result<(), String> {
-        let mut s = new_surveillance();
-        let addresses = [0x123456, 0x123457];
-        let [addr_a, addr_b] = addresses;
-        let mut sequence = 0u64;
-        let mut latest = None;
-        for time in [SECOND_NS, 2 * SECOND_NS] {
-            surveillance_begin(&mut s, time)?;
-            for address in addresses {
-                sequence = sequence.checked_add(1).ok_or("sequence overflow")?;
-                let mut event = position(time, time, address, sequence);
-                event.identity.flight_gufi = u128::from(address);
-                surveillance_event(&mut s, &event)?;
-            }
-            latest = Some(surveillance_finish(&mut s, None)?);
-        }
-        let frame = latest.ok_or("pair fixture produced no frame")?;
-        for address in addresses {
-            assert!(frame.tracks.iter().any(|track| track.address == address));
-            assert_eq!(
-                ground_state_for_track(&s.ground_transitions, address),
-                oa_ca::GROUND_UNKNOWN
-            );
-        }
-        assert!(frame
-            .ca_open
-            .iter()
-            .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
-        Ok(())
-    }
-
-    // Kills a hardcoded-airborne CA row after an explicit ground report.
-    // REQ: OA-REG-002
-    #[test]
-    fn explicit_ground_excludes_pair_and_closes_existing_ca_alert() -> Result<(), String> {
-        let mut s = new_surveillance();
-        let addresses = [0x123456, 0x123457];
-        let [addr_a, addr_b] = addresses;
-        let mut sequence = 0u64;
-        for time in [SECOND_NS, 2 * SECOND_NS] {
-            surveillance_begin(&mut s, time)?;
-            for address in addresses {
-                sequence = sequence.checked_add(1).ok_or("sequence overflow")?;
-                let mut event = position(time, time, address, sequence);
-                event.identity.flight_gufi = u128::from(address);
-                surveillance_event(&mut s, &event)?;
-            }
-            let frame = surveillance_finish(&mut s, None)?;
-            if time == 2 * SECOND_NS {
-                assert!(frame
-                    .ca_open
-                    .iter()
-                    .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
-            }
-        }
-        let ground_time = 3 * SECOND_NS;
-        surveillance_begin(&mut s, ground_time)?;
-        surveillance_event(&mut s, &ground(ground_time, ground_time, addr_a, 9))?;
-        let frame = surveillance_finish(&mut s, None)?;
-        assert!(!frame
-            .ca_open
-            .iter()
-            .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
-        assert!(frame
-            .ca_closed
-            .iter()
-            .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
-        Ok(())
-    }
-
-    // Kills timestamp-only ordering and clearing ground on a tracker refilter. A source-newer
+    // Kills defaulting ground to airborne, timestamp-only ordering, and clearing ground on
+    // tracker refilter. A source-newer
     // ordinary POS clears GROUND, while an older late replay cannot roll the order back.
     // REQ: OA-REG-002
     #[test]
@@ -4247,23 +4218,11 @@ mod tests {
         let mut s = new_surveillance();
         let addresses = [0x123456, 0x123457];
         let [addr_a, addr_b] = addresses;
-        let mut sequence = 0u64;
-        for time in [SECOND_NS, 2 * SECOND_NS] {
-            surveillance_begin(&mut s, time)?;
-            for address in addresses {
-                sequence = sequence.checked_add(1).ok_or("sequence overflow")?;
-                let mut event = position(time, time, address, sequence);
-                event.identity.flight_gufi = u128::from(address);
-                surveillance_event(&mut s, &event)?;
-            }
-            let frame = surveillance_finish(&mut s, None)?;
-            if time == 2 * SECOND_NS {
-                assert!(frame
-                    .ca_open
-                    .iter()
-                    .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
-            }
-        }
+        let frame = seed_confirmed_tracks(&mut s, &addresses)?;
+        assert!(frame
+            .ca_open
+            .iter()
+            .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
 
         let receipt_ns = 3 * SECOND_NS;
         let ground_newer_ns = receipt_ns - 100_000_000;
@@ -4277,6 +4236,10 @@ mod tests {
         surveillance_event(&mut s, &between)?;
         let grounded = surveillance_finish(&mut s, None)?;
         assert_eq!(grounded.ground_transitions_stale, 1);
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, addr_a),
+            oa_ca::ON_GROUND
+        );
         assert_eq!(
             grounded
                 .tracks
@@ -4336,86 +4299,6 @@ mod tests {
         Ok(())
     }
 
-    // Kills discarding accepted ground evidence and verifies late ground cannot roll state back.
-    // REQ: OA-REG-002
-    #[test]
-    fn ground_coast_and_later_position_use_ground_and_unknown_states() -> Result<(), String> {
-        let mut s = new_surveillance();
-        let address = 0x123456;
-        let first = SECOND_NS;
-        surveillance_begin(&mut s, first)?;
-        surveillance_event(&mut s, &position(first, first, address, 1))?;
-        surveillance_finish(&mut s, None)?;
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address),
-            oa_ca::GROUND_UNKNOWN
-        );
-        assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, address),
-            oa_msaw::GROUND_UNKNOWN
-        );
-
-        let tied = 2 * SECOND_NS;
-        surveillance_begin(&mut s, tied)?;
-        surveillance_event(&mut s, &position(tied, tied, address, 2))?;
-        surveillance_event(&mut s, &ground(tied, tied, address, 3))?;
-        let frame = surveillance_finish(&mut s, None)?;
-        assert_eq!(frame.ground_transitions_applied, 1);
-        assert!(s.ground_transitions.get(&address).is_some_and(|state| {
-            state.on_ground
-                && state.latest
-                    == (CausalOrder {
-                        source_ns: tied,
-                        sequence: 3,
-                    })
-        }));
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address),
-            oa_ca::ON_GROUND
-        );
-        assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, address),
-            oa_msaw::ON_GROUND
-        );
-
-        let later = 3 * SECOND_NS;
-        surveillance_begin(&mut s, later)?;
-        surveillance_finish(&mut s, None)?;
-        assert!(s.ground_transitions.contains_key(&address));
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address),
-            oa_ca::ON_GROUND
-        );
-
-        let newer_position = 4 * SECOND_NS;
-        surveillance_begin(&mut s, newer_position)?;
-        surveillance_event(
-            &mut s,
-            &position(newer_position, newer_position, address, 4),
-        )?;
-        surveillance_finish(&mut s, None)?;
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address),
-            oa_ca::GROUND_UNKNOWN
-        );
-
-        let late_ground = 5 * SECOND_NS;
-        surveillance_begin(&mut s, late_ground)?;
-        surveillance_event(&mut s, &ground(late_ground, tied, address, 5))?;
-        let frame = surveillance_finish(&mut s, None)?;
-        assert_eq!(frame.ground_transitions_stale, 1);
-        assert!(s.ground_transitions.contains_key(&address));
-
-        let orphan = 0x123457;
-        let orphan_receipt = 6 * SECOND_NS;
-        surveillance_begin(&mut s, orphan_receipt)?;
-        surveillance_event(&mut s, &ground(orphan_receipt, orphan_receipt, orphan, 6))?;
-        let frame = surveillance_finish(&mut s, None)?;
-        assert_eq!(frame.ground_transitions_unmatched, 1);
-        assert!(!s.ground_transitions.contains_key(&orphan));
-        Ok(())
-    }
-
     // Kills timestamp-only ties: receipt sequence breaks equal source-time POS/GROUND ties.
     // REQ: OA-REG-002
     #[test]
@@ -4423,25 +4306,10 @@ mod tests {
         let mut s = new_surveillance();
         let [pos_then_ground, ground_then_pos, newer_source, exact_tie] =
             [0x123456, 0x123457, 0x123458, 0x123459];
-        surveillance_begin(&mut s, SECOND_NS)?;
-        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, pos_then_ground, 1))?;
-        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, ground_then_pos, 2))?;
-        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, newer_source, 3))?;
-        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, exact_tie, 4))?;
-        surveillance_finish(&mut s, None)?;
-
-        // A second accepted report confirms every address before GROUND is matched.
-        let confirmed = 2 * SECOND_NS;
-        surveillance_begin(&mut s, confirmed)?;
-        for (address, sequence) in [
-            (pos_then_ground, 5),
-            (ground_then_pos, 6),
-            (newer_source, 7),
-            (exact_tie, 8),
-        ] {
-            surveillance_event(&mut s, &position(confirmed, confirmed, address, sequence))?;
-        }
-        surveillance_finish(&mut s, None)?;
+        seed_confirmed_tracks(
+            &mut s,
+            &[pos_then_ground, ground_then_pos, newer_source, exact_tie],
+        )?;
 
         let tied = 3 * SECOND_NS;
         surveillance_begin(&mut s, tied)?;
@@ -4456,44 +4324,36 @@ mod tests {
 
         assert_eq!(frame.ground_transitions_applied, 3);
         assert_eq!(frame.ground_transitions_stale, 1);
-        assert!(s
-            .ground_transitions
-            .get(&pos_then_ground)
-            .is_some_and(|state| state.on_ground && state.latest.sequence == 11));
-        assert!(s
-            .ground_transitions
-            .get(&ground_then_pos)
-            .is_some_and(|state| !state.on_ground && state.latest.sequence == 13));
-        assert!(s
-            .ground_transitions
-            .get(&exact_tie)
-            .is_some_and(|state| !state.on_ground && state.latest.sequence == 16));
+        for (address, order, on_ground) in [
+            (pos_then_ground, 11, true),
+            (ground_then_pos, 13, false),
+            (exact_tie, 16, false),
+        ] {
+            assert!(s.ground_transitions.get(&address).is_some_and(|state| {
+                state.on_ground == on_ground && state.latest.sequence == order
+            }));
+            let expected = if on_ground {
+                (oa_ca::ON_GROUND, oa_msaw::ON_GROUND)
+            } else {
+                (oa_ca::GROUND_UNKNOWN, oa_msaw::GROUND_UNKNOWN)
+            };
+            assert_eq!(
+                (
+                    ground_state_for_track(&s.ground_transitions, address),
+                    ground_state_for_msaw(&s.ground_transitions, address),
+                ),
+                expected
+            );
+        }
+
+        let coast = 4 * SECOND_NS;
+        surveillance_begin(&mut s, coast)?;
+        surveillance_finish(&mut s, None)?;
         assert_eq!(
             ground_state_for_track(&s.ground_transitions, pos_then_ground),
             oa_ca::ON_GROUND
         );
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, ground_then_pos),
-            oa_ca::GROUND_UNKNOWN
-        );
-        assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, pos_then_ground),
-            oa_msaw::ON_GROUND
-        );
-        assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, ground_then_pos),
-            oa_msaw::GROUND_UNKNOWN
-        );
-        assert_eq!(
-            ground_state_for_track(&s.ground_transitions, exact_tie),
-            oa_ca::GROUND_UNKNOWN
-        );
-        assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, exact_tie),
-            oa_msaw::GROUND_UNKNOWN
-        );
-
-        let later_source_time = 4 * SECOND_NS;
+        let later_source_time = 5 * SECOND_NS;
         surveillance_begin(&mut s, later_source_time)?;
         surveillance_event(
             &mut s,
@@ -4517,14 +4377,8 @@ mod tests {
     fn stale_and_unmatched_ground_do_not_restore_lost_track_feed() -> Result<(), String> {
         let mut s = new_surveillance();
         let address = 0x123456;
-        let first = SECOND_NS;
-        surveillance_begin(&mut s, first)?;
-        surveillance_event(&mut s, &position(first, first, address, 1))?;
-        surveillance_finish(&mut s, None)?;
+        seed_confirmed_tracks(&mut s, &[address])?;
         let latest = 2 * SECOND_NS;
-        surveillance_begin(&mut s, latest)?;
-        surveillance_event(&mut s, &position(latest, latest, address, 2))?;
-        surveillance_finish(&mut s, None)?;
 
         let lost_at = 3 * SECOND_NS;
         surveillance_begin(&mut s, lost_at)?;
@@ -4570,6 +4424,14 @@ mod tests {
         s.ground_transitions
             .insert(0x100002, GroundCausality::default());
         assert_eq!(s.ground_transitions.len(), profile.max_tracks);
+        surveillance_begin(&mut s, SECOND_NS)?;
+        let mut unmatched = position(SECOND_NS, SECOND_NS, 0x100099, 1);
+        unmatched.identity.flight_gufi = 0;
+        unmatched.kind = EventKind::GroundUnknown;
+        surveillance_stage_event(&s, &unmatched).map_err(|error| error.message().to_owned())?;
+        surveillance_event(&mut s, &unmatched)?;
+        assert_eq!(s.ground_transitions.len(), profile.max_tracks);
+        assert!(!s.ground_transitions.contains_key(&0x100099));
         prune_ground_transitions(&mut s.ground_transitions, &BTreeMap::new());
         assert!(s.ground_transitions.is_empty());
         s.ground_transitions

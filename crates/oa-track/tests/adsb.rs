@@ -10,8 +10,8 @@ use oa_adsb::{
     reports_push, Reports, Row, F_ALT_GEOM, F_STALE, NONE_I32, NONE_U16, NONE_U8, ROW_EMPTY,
 };
 use oa_track::adsb::{
-    adsb_measurements, adsb_measurements_with_cache, check_adsb_config, AdsbConfig,
-    AdsbQualityCache,
+    adsb_measurements, adsb_measurements_with_cache, adsb_measurements_with_cache_indexed,
+    check_adsb_config, AdsbConfig, AdsbQualityCache,
 };
 use oa_track::params::{NACV_BOUND_VEL_SIGMA_MPS, NACV_VEL_SIGMA_MPS};
 use oa_track::{M_ALT_GEOMETRIC, M_HAS_VEL};
@@ -88,6 +88,45 @@ fn measurement_noise_comes_from_nacp_and_nacv() {
                 < 0.01 * (bound / S95).powi(2) + 1e-3
         );
     }
+}
+
+// Kills dropping the input row index during quality filtering and rejoining on duplicate geometry.
+// REQ: OA-TRK-018
+#[test]
+fn indexed_measurements_keep_the_surviving_duplicate_row_identity() {
+    let mut stale = row(10, 0xABCDEF, 41.9, -88.3);
+    stale.flags |= F_STALE;
+    let mut ground_without_quality = row(10, 0xABCDEF, 41.9, -88.3);
+    ground_without_quality.flags |= oa_adsb::F_GROUND;
+    ground_without_quality.nac_p = NONE_U8;
+    ground_without_quality.nic = NONE_U8;
+    ground_without_quality.sil = NONE_U8;
+    ground_without_quality.version = NONE_U8;
+    ground_without_quality.nac_v = NONE_U8;
+    let good = row(10, 0xABCDEF, 41.9, -88.3);
+    let mut quality = AdsbQualityCache::default();
+
+    let (indexed, stats) = adsb_measurements_with_cache_indexed(
+        &reports(&[stale, ground_without_quality, good]),
+        &AdsbConfig::default(),
+        &mut quality,
+    );
+
+    assert_eq!(
+        indexed.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        vec![2]
+    );
+    let (index, measurement) = indexed.first().expect("fresh duplicate is emitted");
+    assert_eq!(*index, 2);
+    assert_eq!(measurement.addr, good.icao);
+    assert_eq!(measurement.toa_ns, good.time_ns);
+    assert_eq!(
+        (measurement.lat_e7, measurement.lon_e7),
+        (good.lat_e7, good.lon_e7)
+    );
+    assert_ne!(measurement.flags & M_HAS_VEL, 0);
+    assert_eq!(stats.removed[oa_truth::REM_STALE], 1);
+    assert_eq!(stats.removed[oa_truth::REM_NO_QUALITY], 1);
 }
 
 // REQ: OA-TRK-019

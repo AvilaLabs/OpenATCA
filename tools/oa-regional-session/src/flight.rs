@@ -623,7 +623,9 @@ fn validate_flight_event(
         return Err(FlightDriverError::InvalidTimestamp);
     }
     let expected_source = match event.kind {
-        EventKind::Position { .. } | EventKind::Ground => Some(SourceKind::Surveillance),
+        EventKind::Position { .. } | EventKind::Ground | EventKind::GroundUnknown => {
+            Some(SourceKind::Surveillance)
+        }
         EventKind::Flight(_) | EventKind::Operator(_) => Some(SourceKind::Flight),
         EventKind::Route { .. } | EventKind::FiledRoute { .. } | EventKind::ActiveCursor { .. } => {
             Some(SourceKind::Route)

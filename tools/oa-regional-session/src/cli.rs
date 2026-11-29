@@ -30,7 +30,7 @@ const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_SESSION_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SESSION_SETTINGS_BYTES: usize = 64 * 1024;
-const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tfinal_markers_omitted\tca_ground_excluded\tca_ground_closed\tground_transitions_applied\tground_transitions_stale\tground_transitions_unmatched\n";
+const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tfinal_markers_omitted\tca_ground_excluded\tca_ground_closed\tmsaw_ground_excluded\tground_transitions_applied\tground_transitions_stale\tground_transitions_unmatched\n";
 pub const RECORDED_HOUR_FRAMES: usize = 3_600;
 const RECORDED_HOUR_NS: i64 = RECORDED_HOUR_FRAMES as i64 * crate::surveillance::SECOND_NS;
 const WARMUP_MAX_NS: i64 = crate::recordings_cli::RECORDED_HOUR_MAX_WARMUP_NS;
@@ -748,11 +748,20 @@ fn recorded_hour_ground_audit(
     row: String,
     frame: &crate::surveillance::SurveillanceFrame,
 ) -> String {
+    let msaw_ground_excluded = frame
+        .msaw
+        .as_ref()
+        .and_then(|msaw| msaw.stats.as_ref())
+        .map_or_else(
+            || "UNAVAILABLE".to_owned(),
+            |stats| stats.ground_excluded.to_string(),
+        );
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         row.trim_end_matches('\n'),
         frame.ca_stats.ground_excluded,
         frame.ca_stats.ground_closed,
+        msaw_ground_excluded,
         frame.ground_transitions_applied,
         frame.ground_transitions_stale,
         frame.ground_transitions_unmatched,
@@ -760,7 +769,7 @@ fn recorded_hour_ground_audit(
 }
 
 fn recorded_hour_compact_frame_report(row: &str) -> Result<String, String> {
-    const FIELDS: [(&str, usize); 41] = [
+    const FIELDS: [(&str, usize); 42] = [
         ("sequence", 0),
         ("receipt_ns", 1),
         ("source_min_ns", 2),
@@ -799,9 +808,10 @@ fn recorded_hour_compact_frame_report(row: &str) -> Result<String, String> {
         ("final_markers_omitted", 37),
         ("ca_ground_excluded", 38),
         ("ca_ground_closed", 39),
-        ("ground_transitions_applied", 40),
-        ("ground_transitions_stale", 41),
-        ("ground_transitions_unmatched", 42),
+        ("msaw_ground_excluded", 40),
+        ("ground_transitions_applied", 41),
+        ("ground_transitions_stale", 42),
+        ("ground_transitions_unmatched", 43),
     ];
     let values = row.trim_end_matches('\n').split('\t').collect::<Vec<_>>();
     let mut report = String::from("OA_REGIONAL_FRAME_COMPACT\t1\n");
@@ -2449,6 +2459,11 @@ mod recorded_hour_tests {
     #[test]
     fn recorded_hour_ground_audit_keeps_each_cycle_count_distinct() {
         let mut runtime = synthetic_hour_runtime();
+        let service =
+            crate::msaw_bridge::regional_msaw_synthetic_for_profile(16, RECORDED_HOUR_FRAMES)
+                .expect("bounded synthetic MSAW service");
+        crate::runtime::regional_attach_msaw(&mut runtime, service)
+            .expect("synthetic MSAW service fits the recorded-hour profile");
         let batch = ReceiptBatch {
             receipt_ns: 1_800_000_000_000_000_000,
             source_clock_regressions: 0,
@@ -2457,6 +2472,13 @@ mod recorded_hour_tests {
         let mut frame = regional_step(&mut runtime, &batch).expect("synthetic empty frame");
         frame.surveillance.ca_stats.ground_excluded = 9;
         frame.surveillance.ca_stats.ground_closed = 4;
+        frame
+            .surveillance
+            .msaw
+            .as_mut()
+            .and_then(|msaw| msaw.stats.as_mut())
+            .expect("MSAW cycle stats are present")
+            .ground_excluded = 7;
         frame.surveillance.ground_transitions_applied = 3;
         frame.surveillance.ground_transitions_stale = 2;
         frame.surveillance.ground_transitions_unmatched = 1;
@@ -2465,6 +2487,7 @@ mod recorded_hour_tests {
         for field in [
             "ca_ground_excluded\t9\n",
             "ca_ground_closed\t4\n",
+            "msaw_ground_excluded\t7\n",
             "ground_transitions_applied\t3\n",
             "ground_transitions_stale\t2\n",
             "ground_transitions_unmatched\t1\n",
@@ -2472,9 +2495,14 @@ mod recorded_hour_tests {
             assert!(report.contains(field), "missing {field}");
         }
         assert!(RECORDED_HOUR_FRAME_COLUMNS.ends_with(concat!(
-            "ca_ground_excluded\tca_ground_closed\tground_transitions_applied\t",
+            "ca_ground_excluded\tca_ground_closed\tmsaw_ground_excluded\t",
+            "ground_transitions_applied\t",
             "ground_transitions_stale\tground_transitions_unmatched\n"
         )));
+        let mut unavailable = frame.surveillance.clone();
+        unavailable.msaw = None;
+        let unavailable_row = recorded_hour_ground_audit(String::new(), &unavailable);
+        assert!(unavailable_row.contains("\tUNAVAILABLE\t"));
     }
 
     // Mutation killed: retaining all parsed receipt groups or shifting an

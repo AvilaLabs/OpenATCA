@@ -605,6 +605,7 @@ fn transaction_item(event: &crate::input::NormalizedEvent) -> bool {
     match event.kind {
         crate::input::EventKind::Position { .. }
         | crate::input::EventKind::Ground
+        | crate::input::EventKind::GroundUnknown
         | crate::input::EventKind::Flight(_)
         | crate::input::EventKind::FiledRoute { .. }
         | crate::input::EventKind::ActiveCursor { .. } => true,

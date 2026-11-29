@@ -29,6 +29,11 @@ use oa_truth::{
     nacp_epu_m, quality_check, QualityState, TruthConfig, DEFAULT_CONFIG, REMOVE_KINDS, SIGMA95,
 };
 
+/// Canonical removal-reason index for a source report carrying the stale flag.
+pub const REM_STALE: usize = oa_truth::REM_STALE;
+/// Canonical removal-reason index for a report with a non-ADS-B source selector.
+pub const REM_SOURCE: usize = oa_truth::REM_SOURCE;
+
 use crate::params::{BARO_QUANT_FT, DEFAULT_NACV, NACV_VEL_SIGMA_MPS, POS_SIGMA_SCALE, VEL_LAG_S};
 use crate::types::{Measurement, M_ALT_GEOMETRIC, M_HAS_VEL, NONE_I32 as NONE_ALT, NO_IDENT};
 
@@ -252,6 +257,24 @@ pub fn adsb_measurements_with_cache(
     cfg: &AdsbConfig,
     quality: &mut AdsbQualityCache,
 ) -> (Vec<Measurement>, AdsbStats) {
+    let (indexed, stats) = adsb_measurements_with_cache_indexed(reports, cfg, quality);
+    (
+        indexed
+            .into_iter()
+            .map(|(_, measurement)| measurement)
+            .collect(),
+        stats,
+    )
+}
+
+/// Like [`adsb_measurements_with_cache`], retaining each measurement's exact input row index.
+/// The index is assigned before quality filtering so callers can preserve source provenance
+/// without matching emitted geometry back to duplicate rows.
+pub fn adsb_measurements_with_cache_indexed(
+    reports: &Reports,
+    cfg: &AdsbConfig,
+    quality: &mut AdsbQualityCache,
+) -> (Vec<(usize, Measurement)>, AdsbStats) {
     let n = reports_len(reports);
     let mut order: Vec<(i64, u32)> = Vec::with_capacity(n);
     for (i, &t) in reports.time_ns.iter().enumerate() {
@@ -357,7 +380,7 @@ pub fn adsb_measurements_with_cache(
             m.flags |= M_ALT_GEOMETRIC;
         }
         stats.passed += 1;
-        out.push(m);
+        out.push((i as usize, m));
     }
     (out, stats)
 }

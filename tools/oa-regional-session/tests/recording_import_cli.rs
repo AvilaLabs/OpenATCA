@@ -296,9 +296,11 @@ fn assert_imported_archive_rows(
         "{counts}"
     );
     assert!(counts.contains("adsb_rows_dropped: 1"), "{counts}");
-    assert!(counts.contains("quarantine_records\t3"), "{counts}");
+    // Missing altitude remains a normalized ground-unknown clear; only the malformed ADS-B row
+    // and refused flight row require manual handling.
+    assert!(counts.contains("quarantine_records\t2"), "{counts}");
     assert!(
-        counts.contains("manual_handling_required\t3\tstatus=REVIEW_REQUIRED"),
+        counts.contains("manual_handling_required\t2\tstatus=REVIEW_REQUIRED"),
         "{counts}"
     );
     assert!(counts.contains("sfdps_rows_refused: 1"), "{counts}");
@@ -314,18 +316,18 @@ fn assert_imported_archive_rows(
     };
     assert!(
         quarantine.contains(&format!(
-            "ITEM\tSURVEILLANCE\t0\t3\t{final_frame_offset}\t2\t{}\t64\t1\t",
-            item_id(2)
-        )),
-        "{quarantine}"
-    );
-    assert!(
-        quarantine.contains(&format!(
             "ITEM\tSURVEILLANCE\t0\t3\t{final_frame_offset}\t3\t{}\t64\t1\t",
             item_id(3)
         )),
         "{quarantine}"
     );
+    let ground_unknown = normalized
+        .lines()
+        .find(|line| line.contains("\tGROUND_UNKNOWN\t"))
+        .expect("missing-altitude ordinary row emits a ground-unknown event");
+    let unknown_event = oa_regional_session::input::parse_event_line(ground_unknown).unwrap();
+    assert_eq!(unknown_event.identity.aircraft_address, 0xABCDEF);
+    assert_eq!(unknown_event.source_ns, header_ns + 400_000_000);
     assert!(
         quarantine.contains("ITEM\tFLIGHT\t1\t1\t0\t2\t2\t"),
         "{quarantine}"

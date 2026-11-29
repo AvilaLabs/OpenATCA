@@ -422,7 +422,10 @@ pub fn summary_text(i: &SummaryInput) -> String {
         ("pairs evaluated", t.evaluated),
         ("pairs not evaluated", t.not_evaluated),
         ("  of them, projection failed", t.eval_failed),
-        ("pairs left out: both on the ground", t.ground_excluded),
+        (
+            "pairs left out: either endpoint on the ground",
+            t.ground_excluded,
+        ),
         ("pairs found beyond their reach", t.beyond_reach),
         (
             "pairs tested horizontally only (altitude unknown)",

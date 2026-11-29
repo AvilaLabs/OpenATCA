@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oa_ca::{
-    Alert, AltLost, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_GROUND_CLOSED, AF_ONE_GROUND,
-    AF_RADAR_ONLY, AIRBORNE,
+    Alert, AltLost, CaConfig, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_GROUND_CLOSED,
+    AF_ONE_GROUND, AF_RADAR_ONLY, AIRBORNE,
 };
 use oa_ca_run::args::parse;
 use oa_ca_run::config::parse_config;
@@ -317,27 +317,47 @@ fn alert(a: u32, b: u32, start_s: i64, flags: u16, ground: u8, current: u32) -> 
     }
 }
 
-// REQ: OA-CA-011, OA-CA-015, OA-CA-016, OA-CA-025
-#[test]
-fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_shortfalls() {
-    let s = parse_config(DEV_CFG).unwrap();
-    let list = vec![
-        alert(0xABCDEF, 0x123456, 3700, AF_COAST, 0, 0),
-        alert(0x00AAAA, 0x00BBBB, 100, 0, 0, 3),
-        alert(0x00CCCC, 0x00DDDD, 100, AF_ALT_UNKNOWN, 0, 0),
-        alert(
-            0x00EEEE,
-            0x00FFFF,
-            40_000,
-            AF_ONE_GROUND | AF_ALT_UNKNOWN | AF_GROUND_CLOSED,
-            1,
-            0,
-        ),
-    ];
-    let mut rev = list.clone();
-    rev.reverse();
-    let csv = alerts_csv(&list);
-    assert_eq!(csv, alerts_csv(&rev));
+fn summary_for(
+    cfg: &CaConfig,
+    alerts: &[Alert],
+    events: &[AltLost],
+    totals: CycleStats,
+    cycles: &BTreeMap<String, u64>,
+    log_overflow: u64,
+    tracker_capacity_refused: u64,
+) -> String {
+    summary_text(&SummaryInput {
+        cfg,
+        alerts,
+        events,
+        totals,
+        net_cycles: cycles,
+        log_overflow,
+        event_overflow: 0,
+        tracker_overflow: 0,
+        tracker_capacity_refused,
+        measurements: 10,
+        tick_rows: 20,
+        rows_skipped: 0,
+        cycles_both: 0,
+        final_net: "RUNNING",
+        clip_name: "clip.oaf",
+        clip_sha256: &"0".repeat(64),
+        sealed_window_dropped: 0,
+        config_name: "dev.cfg",
+        config_sha256: &"2".repeat(64),
+        scope: "test",
+        alerts_sha256: &"1".repeat(64),
+        adaptation_manifest_sha256: None,
+        adaptation_version: None,
+    })
+}
+
+fn assert_alert_csv_and_event_order(list: &[Alert], events: &[AltLost]) {
+    let mut reversed = list.to_vec();
+    reversed.reverse();
+    let csv = alerts_csv(list);
+    assert_eq!(csv, alerts_csv(&reversed));
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines.len(), 5);
     assert!(lines[1].starts_with("0000AAAA,0000BBBB,100.000"));
@@ -345,102 +365,82 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
     assert!(lines[2].contains(",ALT_UNKNOWN,alt_unknown,"));
     assert!(lines[3].contains(",DEGRADED_TRACK,coast,"));
     assert!(lines[4].contains(",GROUND,alt_unknown|one_ground|ground_closed,"));
-    let ev = vec![
-        AltLost {
-            t_ns: 5_000_000_000,
-            addr: 0xABCDEF,
-            last_alt_ft: 9000.0,
-            lat_e7: 411_234_567,
-            lon_e7: -881_234_567,
-            flags: 0,
-            ground: 1,
-        },
-        AltLost {
-            t_ns: 2_000_000_000,
-            addr: 0x1,
-            last_alt_ft: 100.0,
-            lat_e7: 0,
-            lon_e7: 0,
-            flags: 0,
-            ground: 2,
-        },
-    ];
-    let e = events_csv(&ev);
-    assert!(e.lines().nth(1).unwrap().starts_with("2.000,00000001,100,"));
-    assert!(e.lines().nth(1).unwrap().ends_with(",1"));
-    let mut cycles = BTreeMap::new();
-    cycles.insert("RUNNING".to_string(), 3598u64);
-    cycles.insert("DEGRADED: BUDGET EXCEEDED".to_string(), 2u64);
-    let input = |l: &[Alert], t: CycleStats, log_overflow: u64, capacity_refused: u64| {
-        summary_text(&SummaryInput {
-            cfg: &s.ca,
-            alerts: l,
-            events: &ev,
-            totals: t,
-            net_cycles: &cycles,
-            log_overflow,
-            event_overflow: 0,
-            tracker_overflow: 0,
-            tracker_capacity_refused: capacity_refused,
-            measurements: 10,
-            tick_rows: 20,
-            rows_skipped: 0,
-            cycles_both: 0,
-            final_net: "RUNNING",
-            clip_name: "clip.oaf",
-            clip_sha256: &"0".repeat(64),
-            sealed_window_dropped: 0,
-            config_name: "dev.cfg",
-            config_sha256: &"2".repeat(64),
-            scope: "test",
-            alerts_sha256: &"1".repeat(64),
-            adaptation_manifest_sha256: None,
-            adaptation_version: None,
-        })
-    };
-    let ok = CycleStats {
-        cycles: 3600,
-        ..CycleStats::default()
-    };
-    let t = input(&list, ok, 0, 0);
-    assert_eq!(t, input(&rev, ok, 0, 0));
+    let csv = events_csv(events);
+    assert!(csv
+        .lines()
+        .nth(1)
+        .unwrap()
+        .starts_with("2.000,00000001,100,"));
+    assert!(csv.lines().nth(1).unwrap().ends_with(",1"));
+}
+
+fn assert_summary_baseline(
+    config: &CaConfig,
+    list: &[Alert],
+    reversed: &[Alert],
+    events: &[AltLost],
+    cycles: &BTreeMap<String, u64>,
+    ok: CycleStats,
+) {
+    let summary = summary_for(config, list, events, ok, cycles, 0, 0);
+    assert_eq!(
+        summary,
+        summary_for(config, reversed, events, ok, cycles, 0, 0)
+    );
     for hidden in [
         "ABCDEF", "123456", "AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "FFFF",
     ] {
-        assert!(!t.to_uppercase().contains(hidden), "{hidden}");
+        assert!(!summary.to_uppercase().contains(hidden), "{hidden}");
     }
-    assert!(t.contains("alerts: 4"));
-    assert!(t.contains("  AIRBORNE: 1  [") && t.contains("  ALT_UNKNOWN: 1  ["));
-    assert!(t.contains("  GROUND: 1  [") && t.contains("  DEGRADED_TRACK: 1  ["));
-    assert!(t.contains("  alt_unknown: 2\n  coast: 1\n"));
-    assert!(t.contains("  one_ground: 1\n"));
-    assert!(t.contains("were current (inside both minima) at some cycle: 1"));
-    assert!(t.contains("  1970-01-01 00:00Z: 2\n  1970-01-01 01:00Z: 1\n  1970-01-01 11:00Z: 1\n"));
-    assert!(t.contains("  RUNNING: 3598\n") && t.contains("  DEGRADED: BUDGET EXCEEDED: 2\n"));
-    assert!(t.contains("altitude lost (a track that had an altitude and lost it): 2 (on the ground when lost: 1, not: 1)"));
-    assert!(t.contains("net state: complete"));
-    let overflow = input(
+    assert!(summary.contains("alerts: 4"));
+    assert!(summary.contains("pairs left out: either endpoint on the ground: 0"));
+    assert!(!summary.contains("pairs left out: both on the ground"));
+    let one_endpoint_ground = summary_for(
+        config,
         &[],
+        events,
         CycleStats {
-            count_overflow: true,
+            ground_excluded: 1,
             ..ok
         },
+        cycles,
         0,
         0,
     );
-    assert!(overflow.contains("net state: DEGRADED"));
-    assert!(overflow.contains("lifetime counter overflow (totals incomplete): 1"));
-    assert!(t.contains(
+    assert!(one_endpoint_ground.contains("pairs left out: either endpoint on the ground: 1"));
+    assert!(!one_endpoint_ground.contains("pairs left out: both on the ground"));
+    assert!(summary.contains("  AIRBORNE: 1  [") && summary.contains("  ALT_UNKNOWN: 1  ["));
+    assert!(summary.contains("  GROUND: 1  [") && summary.contains("  DEGRADED_TRACK: 1  ["));
+    assert!(summary.contains("  alt_unknown: 2\n  coast: 1\n"));
+    assert!(summary.contains("  one_ground: 1\n"));
+    assert!(summary.contains("were current (inside both minima) at some cycle: 1"));
+    assert!(summary
+        .contains("  1970-01-01 00:00Z: 2\n  1970-01-01 01:00Z: 1\n  1970-01-01 11:00Z: 1\n"));
+    assert!(
+        summary.contains("  RUNNING: 3598\n")
+            && summary.contains("  DEGRADED: BUDGET EXCEEDED: 2\n")
+    );
+    assert!(summary.contains("altitude lost (a track that had an altitude and lost it): 2 (on the ground when lost: 1, not: 1)"));
+    assert!(summary.contains("net state: complete"));
+    assert!(summary.contains(
         "bad-row reason counts below overlap; they are subsets of bad rows and must not be added"
     ));
-    assert!(t.contains("look-ahead 120 s, hysteresis 10 s;"));
-    assert!(t.contains("net state after the end of the run (alerts ended last included): RUNNING"));
-    assert!(t.contains("pairs tested horizontally only (vertical rate unknown): 0"));
-    assert!(t.contains("default volume: horizontal 5.00 NM, vertical 1000 ft"));
-    assert!(t.contains("volume 1: box lat 41.4000 to 42.4000, lon -88.4000 to -87.4000, -2000 to 17999 ft, horizontal 3.00 NM"));
-    assert!(t.contains(&format!("alerts.csv sha256 {}", "1".repeat(64))));
-    // Every shortfall makes the net DEGRADED and is printed with its count.
-    for (what, tot) in [
+    assert!(summary.contains("look-ahead 120 s, hysteresis 10 s;"));
+    assert!(summary
+        .contains("net state after the end of the run (alerts ended last included): RUNNING"));
+    assert!(summary.contains("pairs tested horizontally only (vertical rate unknown): 0"));
+    assert!(summary.contains("default volume: horizontal 5.00 NM, vertical 1000 ft"));
+    assert!(summary.contains("volume 1: box lat 41.4000 to 42.4000, lon -88.4000 to -87.4000, -2000 to 17999 ft, horizontal 3.00 NM"));
+    assert!(summary.contains(&format!("alerts.csv sha256 {}", "1".repeat(64))));
+}
+
+fn assert_summary_shortfalls(
+    config: &CaConfig,
+    events: &[AltLost],
+    cycles: &BTreeMap<String, u64>,
+    ok: CycleStats,
+) {
+    for (expected, totals) in [
         (
             "pairs not evaluated: 3",
             CycleStats {
@@ -513,32 +513,52 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
             },
         ),
     ] {
-        let t = input(&[], tot, 0, 0);
-        assert!(t.contains("net state: DEGRADED"), "{what}");
-        assert!(t.contains(what), "{what}");
+        let summary = summary_for(config, &[], events, totals, cycles, 0, 0);
+        assert!(summary.contains("net state: DEGRADED"), "{expected}");
+        assert!(summary.contains(expected), "{expected}");
     }
-    let bad_rows = input(
+    let bad_rows = summary_for(
+        config,
         &[],
+        events,
         CycleStats {
             rows_bad: 1,
             rows_bad_lat: 1,
             rows_bad_speed: 1,
             ..ok
         },
+        cycles,
         0,
         0,
     );
     assert!(bad_rows.contains("rows with a bad position, speed, altitude or rate: 1"));
     assert!(bad_rows.contains("bad latitude (overlapping reason subset): 1"));
     assert!(bad_rows.contains("speed over configured maximum (overlapping reason subset): 1"));
-    let t = input(&[], ok, 2, 0);
-    assert!(t.contains("net state: DEGRADED") && t.contains("alerts lost to a full log: 2"));
-    let capacity_loss = input(&[], ok, 0, 2);
+    let overflow = summary_for(
+        config,
+        &[],
+        events,
+        CycleStats {
+            count_overflow: true,
+            ..ok
+        },
+        cycles,
+        0,
+        0,
+    );
+    assert!(overflow.contains("net state: DEGRADED"));
+    assert!(overflow.contains("lifetime counter overflow (totals incomplete): 1"));
+    let log_overflow = summary_for(config, &[], events, ok, cycles, 2, 0);
+    assert!(log_overflow.contains("net state: DEGRADED"));
+    assert!(log_overflow.contains("alerts lost to a full log: 2"));
+    let capacity_loss = summary_for(config, &[], events, ok, cycles, 0, 2);
     assert!(capacity_loss.contains("net state: DEGRADED"));
     assert!(
         capacity_loss.contains("valid tracker measurements refused for lack of a track slot: 2")
     );
-    // Names.
+}
+
+fn assert_report_name_mappings() {
     assert_eq!(flags_text(AF_COAST | AF_RADAR_ONLY), "coast|radar_only");
     assert_eq!(flags_text(AF_GROUND_CLOSED), "ground_closed");
     assert_eq!(flags_text(0), "");
@@ -553,6 +573,58 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
         }),
         "UNAVAILABLE: SURVEILLANCE LOST"
     );
+}
+
+// REQ: OA-CA-011, OA-CA-015, OA-CA-016, OA-CA-025
+#[test]
+fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_shortfalls() {
+    let config = parse_config(DEV_CFG).unwrap();
+    let list = vec![
+        alert(0xABCDEF, 0x123456, 3700, AF_COAST, 0, 0),
+        alert(0x00AAAA, 0x00BBBB, 100, 0, 0, 3),
+        alert(0x00CCCC, 0x00DDDD, 100, AF_ALT_UNKNOWN, 0, 0),
+        alert(
+            0x00EEEE,
+            0x00FFFF,
+            40_000,
+            AF_ONE_GROUND | AF_ALT_UNKNOWN | AF_GROUND_CLOSED,
+            1,
+            0,
+        ),
+    ];
+    let mut reversed = list.clone();
+    reversed.reverse();
+    let events = vec![
+        AltLost {
+            t_ns: 5_000_000_000,
+            addr: 0xABCDEF,
+            last_alt_ft: 9000.0,
+            lat_e7: 411_234_567,
+            lon_e7: -881_234_567,
+            flags: 0,
+            ground: 1,
+        },
+        AltLost {
+            t_ns: 2_000_000_000,
+            addr: 0x1,
+            last_alt_ft: 100.0,
+            lat_e7: 0,
+            lon_e7: 0,
+            flags: 0,
+            ground: 2,
+        },
+    ];
+    let mut cycles = BTreeMap::new();
+    cycles.insert("RUNNING".to_string(), 3598u64);
+    cycles.insert("DEGRADED: BUDGET EXCEEDED".to_string(), 2u64);
+    let ok = CycleStats {
+        cycles: 3600,
+        ..CycleStats::default()
+    };
+    assert_alert_csv_and_event_order(&list, &events);
+    assert_summary_baseline(&config.ca, &list, &reversed, &events, &cycles, ok);
+    assert_summary_shortfalls(&config.ca, &events, &cycles, ok);
+    assert_report_name_mappings();
 }
 
 fn meas(t_s: i64, addr: u32, x_m: f64, y_m: f64, ve: f32, alt: i32) -> Measurement {
