@@ -140,7 +140,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         spec: source.spec,
         buf: {
             let mut buf = Vec::new();
-            buf.try_reserve_exact(source.buf.capacity()).ok()?;
+            buf.try_reserve_exact(source.buf.len()).ok()?;
             buf.extend_from_slice(&source.buf);
             buf
         },
