@@ -15,7 +15,7 @@ pub(crate) fn clone_map<K, V: Clone>(source: &HashMap<K, V>) -> Option<HashMap<K
 where
     K: Clone + Eq + Hash,
 {
-    clone_map_with(source, Clone::clone)
+    clone_map_with(source, |value| Some(value.clone()))
 }
 
 pub(crate) fn clone_map_with<K, V>(

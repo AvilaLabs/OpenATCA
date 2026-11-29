@@ -144,8 +144,16 @@ impl Qnh {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let mut station_table = Vec::new();
+        station_table
+            .try_reserve_exact(self.stations.capacity())
+            .ok()?;
+        if station_table.capacity() < self.stations.capacity() {
+            return None;
+        }
+        station_table.extend(stations);
         Some(Self {
-            stations: crate::checkpoint::clone_vec(&stations, self.stations.capacity())?,
+            stations: station_table,
             radius_m: self.radius_m,
             max_age_s: self.max_age_s,
             cache: crate::checkpoint::clone_map(&self.cache)?,

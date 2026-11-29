@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use oa_dof::Dof;
 use oa_msaw::{
-    corridor_hit_for, corridor_hit_ft, Area, Corridor, FloorSample, MsawConfig, SamplePoint,
-    CK_APPROACH, CK_DEPARTURE, FLOOR_NONE,
+    corridor_hit_for, corridor_hit_ft, Corridor, FloorSample, MsawConfig, SamplePoint, CK_APPROACH,
+    CK_DEPARTURE, FLOOR_NONE,
 };
 use oa_mva::Model;
 use oa_sealed::Sealed;
@@ -554,24 +554,21 @@ impl Floors {
                 &self.terrain_hashes,
                 self.terrain_hashes.capacity(),
             )?,
-            obstacles: self
-                .obstacles
-                .as_ref()
-                .map(ObstacleIndex::checkpoint)
-                .transpose()?,
-            chart: self
-                .chart
-                .as_ref()
-                .map(ChartRaster::checkpoint)
-                .transpose()?,
+            obstacles: match &self.obstacles {
+                Some(index) => Some(index.checkpoint()?),
+                None => None,
+            },
+            chart: match &self.chart {
+                Some(chart) => Some(chart.checkpoint()?),
+                None => None,
+            },
             areas: crate::checkpoint::clone_vec(&areas, self.areas.capacity())?,
             airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())?,
             corridors: self.corridors.clone(),
-            cidx: self
-                .cidx
-                .as_ref()
-                .map(oa_msaw::CorridorIndex::checkpoint)
-                .transpose()?,
+            cidx: match &self.cidx {
+                Some(index) => Some(index.checkpoint()?),
+                None => None,
+            },
             stats: self.stats,
         })
     }
