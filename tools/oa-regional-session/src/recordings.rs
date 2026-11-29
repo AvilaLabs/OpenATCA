@@ -4956,7 +4956,12 @@ mod tests {
             "capacity quarantine provenance: {:?}",
             got.quarantine
         );
-        assert_eq!(got.quarantine.len(), 2);
+        assert_eq!(
+            got.quarantine.len(),
+            2,
+            "capacity quarantine provenance: {:?}",
+            got.quarantine
+        );
         assert!(got
             .quarantine
             .iter()
