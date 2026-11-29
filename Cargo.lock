@@ -758,7 +758,6 @@ name = "openatca-core"
 version = "0.1.0"
 dependencies = [
  "oa-track",
- "oa-track-tools",
  "oa-truth",
 ]
 
