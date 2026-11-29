@@ -1040,13 +1040,11 @@ fn surveillance_stage_event_at_cutoff(
     }
     let receipt_state_invalid = if require_active_frame {
         s.completed || Some(event.receipt_ns) != s.previous_ns
+    } else if s.completed {
+        s.previous_ns
+            .is_some_and(|previous| event.receipt_ns <= previous)
     } else {
-        if s.completed {
-            s.previous_ns
-                .is_some_and(|previous| event.receipt_ns <= previous)
-        } else {
-            Some(event.receipt_ns) != s.previous_ns
-        }
+        Some(event.receipt_ns) != s.previous_ns
     };
     if receipt_state_invalid
         || event.receipt_ns < 0
