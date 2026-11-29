@@ -2052,6 +2052,7 @@ pub fn run_session_with_options_and_quarantine_release(
 mod recorded_hour_tests {
     use super::*;
     use crate::input::{EventKind, FlightOperation as EventFlightOperation, Identity, SourceKind};
+    use crate::runtime::regional_step;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static WARMUP_OUTPUT_TEST_ID: AtomicU64 = AtomicU64::new(0);
