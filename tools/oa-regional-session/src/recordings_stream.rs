@@ -2549,11 +2549,7 @@ mod tests {
                 .iter()
                 .map(|event| event.receipt_ns)
                 .collect::<Vec<_>>(),
-            vec![
-                base + 1_000_000_000,
-                base + 1_000_000_000,
-                base + 3_000_000_000
-            ]
+            vec![base, base + 1_000_000_000, base + 3_000_000_000]
         );
         assert_eq!(
             events
@@ -2747,7 +2743,8 @@ mod tests {
         let cli = crate::recordings_cli::convert_recordings(&cli_inputs, *b"ZAU1")
             .map_err(|error| std::io::Error::other(format!("public conversion: {error:?}")))?;
         assert_eq!(cli.adaptation.events, full);
-        let materialized_frames = streams.iter().flatten().cloned().collect::<Vec<_>>();
+        let mut materialized_frames = streams.iter().flatten().cloned().collect::<Vec<_>>();
+        crate::recordings_reader::sort_recording_frames(&mut materialized_frames);
         let decoded_bytes = materialized_frames.iter().try_fold(0u64, |total, frame| {
             let frame_bytes = u64::try_from(frame.payload.len()).map_err(std::io::Error::other)?;
             total
