@@ -4810,10 +4810,6 @@ mod transaction_tests {
             RegionalRunProfile::recorded_peak_rendered(),
         )
         .unwrap();
-        assert_eq!(
-            regional_cutoff_budget(&legacy),
-            CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT).unwrap()
-        );
         let legacy_sequence_before = legacy.frame_sequence;
         assert_eq!(
             surveillance::tracker_drop_after_ns(&legacy.surveillance),
@@ -4848,10 +4844,6 @@ mod transaction_tests {
             RegionalRunProfile::recorded_hour_rendered(),
         )
         .unwrap();
-        assert_eq!(
-            regional_cutoff_budget(&hour),
-            CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT).unwrap()
-        );
         assert_eq!(
             surveillance::tracker_drop_after_ns(&hour.surveillance),
             oa_track::DEFAULT_CONFIG.drop_after_ns

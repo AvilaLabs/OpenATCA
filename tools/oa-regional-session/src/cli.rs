@@ -2266,6 +2266,69 @@ mod recorded_hour_tests {
         }
     }
 
+    // Mutation killed: publishing a profile-derived capacity instead of the runtime's validated
+    // cutoff budget would make the recorded settings disagree with the budget used for admission.
+    #[test]
+    fn published_settings_match_the_runtime_cutoff_budget() {
+        let start = 1_800_000_000_000_000_000i64;
+        let second = crate::surveillance::SECOND_NS;
+        let window = RecordedHourWindow::new(start, start + 60 * second)
+            .expect("valid recorded-hour window");
+        let source = ModelSource::Synthetic;
+        let safety = MsawSource::Disabled;
+
+        for profile in [
+            RegionalCliProfile::Default,
+            RegionalCliProfile::RecordedHourRendered,
+        ] {
+            let options = RegionalSessionOptions {
+                profile,
+                recorded_hour: (profile == RegionalCliProfile::RecordedHourRendered)
+                    .then_some(window),
+                review_view: None,
+            };
+            let input_event = event(start + second, 1);
+            let bytes = crate::recordings::serialize_recorded_events(&[input_event])
+                .expect("synthetic normalized settings input");
+            let output = std::env::temp_dir().join(format!(
+                "oa-regional-settings-budget-{}-{}",
+                std::process::id(),
+                REVIEW_OUTPUT_TEST_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&output);
+            let request = SessionRequest {
+                bytes: bytes.as_bytes(),
+                output: &output,
+                source: &source,
+                safety: &safety,
+                performance: None,
+                options,
+                quarantine_release: None,
+            };
+
+            validate_session_request(&request).expect("valid session request");
+            let setup = prepare_session_runtime(&request).expect("prepared session runtime");
+            let budget = crate::runtime::regional_cutoff_budget(&setup.runtime);
+            let admission = admit_session_input(&request, setup.profile, budget)
+                .expect("input admitted with runtime budget");
+            let auxiliary = SessionAuxiliary {
+                performance_data: None,
+                safety_data: None,
+                safety_manifest_sha: None,
+            };
+            initialize_session_output(&request, &setup, &admission, &auxiliary, budget)
+                .expect("published session settings");
+
+            let settings = std::fs::read_to_string(output.join("settings.tsv"))
+                .expect("published settings file");
+            assert!(settings.contains(&format!(
+                "max_events_per_receipt\t{}\n",
+                crate::runtime::regional_cutoff_budget(&setup.runtime).limit()
+            )));
+            std::fs::remove_dir_all(output).expect("remove synthetic output tree");
+        }
+    }
+
     fn flight_event(
         receipt_ns: i64,
         sequence: u64,
@@ -3183,14 +3246,6 @@ mod recorded_hour_tests {
         assert!(image.starts_with(expected_header.as_bytes()));
         let settings =
             std::fs::read_to_string(output.join("settings.tsv")).expect("review settings");
-        let expected_budget = CutoffBudget::for_profile(
-            regional_cli_runtime_profile(RegionalCliProfile::Default).max_events_per_receipt,
-        )
-        .expect("default profile cutoff budget");
-        assert!(settings.contains(&format!(
-            "max_events_per_receipt\t{}\n",
-            expected_budget.limit()
-        )));
         assert!(settings.contains(&format!(
             "review_view\t{}\n",
             RegionalReviewView::OrdCentered.id()
@@ -3299,15 +3354,6 @@ mod recorded_hour_tests {
         }
         let settings = std::fs::read_to_string(output.join("settings.tsv"))
             .expect("published replay window settings");
-        let expected_budget = CutoffBudget::for_profile(
-            regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered)
-                .max_events_per_receipt,
-        )
-        .expect("recorded-hour profile cutoff budget");
-        assert!(settings.contains(&format!(
-            "max_events_per_receipt\t{}\n",
-            expected_budget.limit()
-        )));
         let warmup_events = events
             .iter()
             .filter(|event| event.receipt_ns <= window.start_ns)
