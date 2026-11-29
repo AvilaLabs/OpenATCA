@@ -953,6 +953,8 @@ mod tests {
         clear.identity.flight_gufi = 0;
         clear.kind = crate::EventKind::GroundUnknown;
         let clear_batch = cursor_batch(vec![clear]);
+        let expected_clear_count = u64::try_from(clear_batch.events.len())
+            .expect("bounded clear fixture count fits audit counter");
         let actual = crate::runtime::regional_step_optional(&mut aborted, &clear_batch)
             .expect("rollback leaves the original runtime usable")
             .expect("applicable clear produces the continuation frame");
@@ -960,7 +962,7 @@ mod tests {
             .expect("control runtime accepts the same valid clear")
             .expect("control clear produces a frame");
         assert_eq!(actual, expected);
-        assert!(actual.cutoff_audit.clear_events > prior.cutoff_audit.clear_events);
+        assert_eq!(actual.cutoff_audit.clear_events, expected_clear_count);
         assert!(ca_pair_is_open(&actual, 0xabc101, 0xabc102));
     }
 

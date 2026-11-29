@@ -84,15 +84,34 @@ fn public_cursor_rejects_negative_and_future_source_times() {
 }
 
 #[test]
-fn public_batch_summary_rejects_more_than_the_receipt_cap() {
+// Mutation killed: retaining semantic cutoff admission in the input-only summary.
+fn public_batch_summary_accounts_raw_rows_before_runtime_classification() {
     let event = parse_event_line(&row(1_000, "ADAPTATION", 1, 900)).expect("valid row");
     let batch = ReceiptBatch {
         receipt_ns: 1_000,
         source_clock_regressions: 0,
         events: vec![event; MAX_EVENTS_PER_RECEIPT + 1],
     };
+    let evidence = summarize_input_batch(&batch)
+        .expect("input accounting preserves candidates for runtime classification");
+    assert_eq!(
+        evidence.input_events,
+        u16::try_from(batch.events.len()).expect("fixture count fits the evidence field")
+    );
+}
+
+#[test]
+// Mutation killed: accepting raw receipt totals that cannot fit the public fixed-width evidence.
+fn public_batch_summary_refuses_counts_outside_its_evidence_width() {
+    let event = parse_event_line(&row(1_000, "ADAPTATION", 1, 900)).expect("valid row");
+    let events = vec![event; usize::from(u16::MAX) + 1];
+    let batch = ReceiptBatch {
+        receipt_ns: 1_000,
+        source_clock_regressions: 0,
+        events,
+    };
     assert_eq!(
         summarize_input_batch(&batch),
-        Err(SessionError::ReceiptGroupFull)
+        Err(SessionError::EventCountOverflow)
     );
 }
