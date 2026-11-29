@@ -7306,7 +7306,7 @@
       "id": "OA-SEAL-005",
       "function": "sealed_data_access_control",
       "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
-      "register_clause": "Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a rule-naming message, and no output written: `oa-track-run` and `oa-track-fusion`. The former `oa-compass`, `oa-replay-diff`, and candidate-validator checks are historical at train61 source https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8 and do not describe current commands."
+      "register_clause": "Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a rule-naming message, and no output written: `oa-track-run` and `oa-track-fusion`. The former oa-compass, oa-replay-diff, and candidate-validator checks are historical source only: https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1; https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1; https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120. They do not describe current commands."
     },
     {
       "id": "OA-SEAL-006",
@@ -7354,7 +7354,7 @@
       "id": "OA-SEAL-013",
       "function": "sealed_data_access_control",
       "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
-      "register_clause": "Every retained library function that takes a path and opens it for reading opens through the guard: `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The `oa-replay-diff` file readers are historical at train61 source https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff."
+      "register_clause": "Every retained library function that takes a path and opens it for reading opens through the guard: `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The `oa-replay-diff` file readers are historical at train61 source https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1."
     },
     {
       "id": "OA-SEAL-014",

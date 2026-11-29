@@ -4687,7 +4687,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 
 ## Historical speed and capacity harness (oa-perf)
 
-HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf). The commands and tests are not part of the current product and receive no current-code credit.
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1). The commands and tests are not part of the current product and receive no current-code credit.
 
 - **OA-PRF-001** HISTORICAL SOURCE ONLY: Percentiles are by the nearest-rank rule (the 99.9th of 1,000 values is the 999th),
   with weights (a call that processed n inputs counts n times) and in a fixed-bin histogram whose
@@ -5170,7 +5170,7 @@ HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the 
 
 ## Historical release replay comparison (oa-track canonical output)
 
-HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff). The commands and tests are not part of the current product and receive no current-code credit.
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1). The commands and tests are not part of the current product and receive no current-code credit.
 - **OA-TRK-360** A tracker output row has one canonical byte form of 96 bytes: track address, time,
   position, velocity, turn rate, altitude terms, position and velocity covariance terms, model
   probabilities, flags, source-observed Mode 3/A code, its source time and same-time conflict state,
@@ -5217,7 +5217,7 @@ HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the 
 
 ## Historical COMPASS export (oa-compass)
 
-HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass). The commands and tests are not part of the current product and receive no current-code credit.
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1). The commands and tests are not part of the current product and receive no current-code credit.
 
 A tool crate (`tools/oa-compass`, class `split`) that writes one recorded UTC day of OpenATCA tracker output
 and of ERAM tracks as raw ASTERIX CAT062 Ed 1.21 for OpenATS COMPASS. The conversion of a row to the values of
@@ -5872,7 +5872,7 @@ scope.
   The tracker's rows and every pushed row are checked again at the push. Records the clip loader itself drops
   as undecodable are not reports and cannot be checked. The count of rows and frames the readers dropped in a
   sealed window is given on every exit of the run, a refusal in the pre-scan or a failure after it included.
-  The former `oa-compass slice` export check is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass); it is not a current command.
+  The former `oa-compass slice` export check is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1); it is not a current command.
 ## Shadow comparator (oa-shadow)
 
 A tool crate ([historical source: `tools/oa-shadow`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L686), class `shell`) that runs OpenATCA's tracker beside ERAM's published track
@@ -6836,8 +6836,7 @@ configuration with no default; the crate's tests use synthetic values.
 - **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
   the checker is a usage error.
 - **OA-SEAL-005** Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a message that
-  names the rule, and nothing written: `oa-track-run` and `oa-track-fusion`. The former `oa-compass`, `oa-replay-diff`,
-  and candidate-validator checks are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8); they do not describe current commands.
+  names the rule, and nothing written: `oa-track-run` and `oa-track-fusion`. The former [oa-compass](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1), [oa-replay-diff](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1), and [candidate-validator test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120) checks are historical source only; they do not describe current commands.
 - **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
   sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
   that does not exist, and a listed target that uses the guard all fail the test. In the `src/` and `examples/` of every
@@ -6930,7 +6929,7 @@ configuration with no default; the crate's tests use synthetic values.
   the path, the same in both guards. Tests: a self-link, two self-links, a sibling link, a deep tree, a missing root and
   the sort order (Rust and Python).
 - **OA-SEAL-013** Every library function that takes a path and opens it for reading opens it through the guard: `oa_zip::read_archive_file`,
-  `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The former `oa-replay-diff` readers are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff).
+  `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The former `oa-replay-diff` readers are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1).
 - **OA-SEAL-014** The readers drop every row or frame whose time falls in a sealed window (OA-SEAL-011) and count it:
   `oa_bench::input::load_adsb` (a frame with a row in the window is dropped whole and its rows counted;
   `AdsbClip::sealed_window_dropped`) and `for_each_adsb_frame` (a frame with a row in the
@@ -6940,7 +6939,7 @@ configuration with no default; the crate's tests use synthetic values.
   `from` instant of the widened window (the listed start less 15 minutes) and one at the last nanosecond before its `to`
   (the listed end plus 15 minutes) are dropped; one at `from - 1 ns` and one at `to` are kept. Every
   tool built on them prints `sealed-window rows dropped: N` (also when N is 0) and, where it writes a report or README,
-  records the line there: oa-bench (report note); oa-replay prints it. The former `oa-compass` README behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass).
+  records the line there: oa-bench (report note); oa-replay prints it. The former `oa-compass` README behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1).
   The message loaders do the same by frame and by record: `oa_bench::input::load_with` (SFDPS, TBFM, TFMS; frames by receive
   time, and a document with a message whose own time is in the window even when its frame was received outside it (the keys of
   the list below, which the decoders read; the loader has no key list of its own); `Loaded::sealed_window_dropped`, `Counts::sealed_window_dropped`),
@@ -7006,7 +7005,7 @@ configuration with no default; the crate's tests use synthetic values.
   the receive time of their frame. Retained integration tests assert the FIXM, TBFM, TFMS and NOTAM window stats, `oa-replay` flow rows, and `oa-bench` tables. `oa-scope-replay` prints its line on every exit, an empty window included, and its decoder `records` and
   `kept` counts are after the window filter. A row or record with no time of its own is kept, backstopped by the receive time of its frame where
   the reader has one: SFDPS rows without a timestamp, TBFM/TFMS rows without a message time, a TAIS record without
-  `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). The former `oa-compass slice` export/readback behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass). The printed line is
+  `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). The former `oa-compass slice` export/readback behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1). The printed line is
   printed once per run, by an `oa_sealed::DropReport` that retained tools make at the top of the run and add each reader's
   count to as the reader returns; the line is printed when the report is dropped, so every exit that comes back through
   `main` prints it: a `?` error, `--hours`, a stop at `--to` (which adds the merge's own count of frames dropped before the

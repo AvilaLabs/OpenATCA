@@ -61,4 +61,4 @@ depend on the machine's maths library. No other operating system or architecture
 
 ## Historical performance research
 
-The former `oa-perf` package and its radar investigation are historical source at [train61](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf). Their reports do not bind an exact run-source SHA and input package, so no historical numeric result is presented here as current product evidence.
+The former `oa-perf` package and its radar investigation are historical source at [train61](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1). Their reports do not bind an exact run-source SHA and input package, so no historical numeric result is presented here as current product evidence.

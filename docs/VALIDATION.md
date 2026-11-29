@@ -1,6 +1,6 @@
 # Historical candidate validation protocol
 
-Historical source at [train59](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/validate_candidate.py) documents an acceptance gate for a bounded research benchmark, covering recorded Chicago Center traffic, the scoring harness and the surveillance tracker. The validator, its tests and its CI step were retired with the historical evaluator; this file is not a current runnable procedure. It does not establish operational
+Historical validator source ([manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L126)) and its [test source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120) at b333 document an acceptance gate for a bounded research benchmark, covering recorded Chicago Center traffic, the scoring harness and the surveillance tracker. The validator, its tests and its CI step were retired with the historical evaluator; this file is not a current runnable procedure. It does not establish operational
 readiness, certification, absolute accuracy or whole-NAS capacity. The milestone criteria in
 [SCOPE.md](../SCOPE.md) remain in force.
 

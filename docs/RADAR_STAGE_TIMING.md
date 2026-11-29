@@ -1,6 +1,6 @@
 # Historical radar stress shell-stage timing scope
 
-The former oa-perf stage-timing option is historical source at [train59](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf). It is not a current product command; this page records its old output scope. The flag is opt-in, restricted to `one`, and leaves the default timing path and replay inputs unchanged. The per-second CSV adds `fusion_advance_wall_ms` and `shell_output_row_accounting_wall_ms`; the KV/text output gives measured-window distributions and their scopes.
+The former oa-perf stage-timing option is historical source at [train59](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1). It is not a current product command; this page records its old output scope. The flag is opt-in, restricted to `one`, and leaves the default timing path and replay inputs unchanged. The per-second CSV adds `fusion_advance_wall_ms` and `shell_output_row_accounting_wall_ms`; the KV/text output gives measured-window distributions and their scopes.
 
 ## What these times mean
 
