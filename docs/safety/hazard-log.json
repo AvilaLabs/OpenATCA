@@ -9538,8 +9538,8 @@
           "locator": "shared route walk, bounded profile offsets and sampled trajectory outputs"
         },
         {
-          "document": "Historical source only: tools/oa-perf/tests/parallel_final.rs at train59 product source b33323b10572e3ac36c64d1d054a6e8a179acaa8",
-          "locator": "Synthetic radar-scan to tracker-output to final-monitor integration fixture; historical provenance only, not current verification."
+          "document": "tools/oa-regional-session/tests/parallel_final.rs",
+          "locator": "Retained synthetic radar-scan to tracker-output to final-monitor integration tests: synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning; jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap; exact_4_8s_radial_reports_track_a_blunder_without_degradation."
         },
         {
           "document": "Historical source provenance only; source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde, evidence tree commit 4e95a3642771666f6bd4278108445830dbdbbffd; not current verification",
@@ -9681,6 +9681,26 @@
           "requirement_id": "OA-RWY-015",
           "file": "crates/oa-display/tests/alert_markers.rs",
           "test_name": "final_monitor_hook_renders_caution_warning_and_degraded_status"
+        },
+        {
+          "requirement_id": "OA-RWY-015",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning"
+        },
+        {
+          "requirement_id": "OA-RWY-016",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning"
+        },
+        {
+          "requirement_id": "OA-RWY-017",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap"
+        },
+        {
+          "requirement_id": "OA-RWY-017",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "exact_4_8s_radial_reports_track_a_blunder_without_degradation"
         },
         {
           "requirement_id": "OA-RWY-016",

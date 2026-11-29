@@ -7626,7 +7626,11 @@ FAA value.
   entry within the configured lookahead is a caution; a track remaining on its own course is clear. The default
   cadence is 1.2 s and default caution horizon is 10 s. These are this monitor's engineering policy. Tested by
   `on_course_clear`, `drift_caution_then_warning`, `configured_runtime_warning_reaches_frame_and_raster_consumer`,
-  and `configured_runtime_withholds_stale_and_unusable_prediction_alerts`.
+  `configured_runtime_withholds_stale_and_unusable_prediction_alerts`, and the retained end-to-end
+  tracker-to-final-monitor cadence cases `synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning`,
+  `jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap`, and
+  `exact_4_8s_radial_reports_track_a_blunder_without_degradation` in
+  `tools/oa-regional-session/tests/parallel_final.rs`.
 - **OA-RWY-016** Prediction evaluation consumes bounded tracker-prediction columns, validates them as a complete
   set before output mutation, and identifies alerts by stable runway/end and track identifiers. When geographic
   positions are projected into the airport plane, true east/north velocity is converted through that projection's
@@ -7646,10 +7650,14 @@ FAA value.
   `finite_extreme_pair_and_prediction_values_refuse_without_false_clear_or_mutation`,
   `nonfinite_pair_uncertainty_limit_refuses_atomically_at_update`,
   `excessive_lookahead_cannot_saturate_a_caller_visible_entry_time` and
-  `track_and_output_caps_refuse_atomically`.
+  `track_and_output_caps_refuse_atomically`. The same three integration cases in
+  `tools/oa-regional-session/tests/parallel_final.rs` feed tracker output into this monitor.
 - **OA-RWY-017** A prediction report at least 4.8 s old sets the degraded output flag; the 4.8 s value is a
   development threshold, not a statement of facility adaptation. Tested by `stale_prediction_sets_degraded` and
-  `configured_runtime_clears_stale_warning_and_recovers_on_fresh_source`.
+  `configured_runtime_clears_stale_warning_and_recovers_on_fresh_source`, and the 4.8 s integration
+  cases `jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap` and
+  `exact_4_8s_radial_reports_track_a_blunder_without_degradation` in
+  `tools/oa-regional-session/tests/parallel_final.rs`.
 - **OA-RWY-018** A parallel-final pair below its configured minimum separation is refused before evaluation.
   Tested by `close_parallel_finals_are_refused`.
 - **OA-RWY-019** A track beyond either longitudinal end of the final-monitor segment is not warned for NTZ overlap,
