@@ -3384,6 +3384,10 @@ fn ascii_trimmed(bytes: &[u8]) -> Result<String, AdapterError> {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::RecordedFrame;
+    use crate::recordings_reader::RecordingSource;
+    use oa_adsb::{encode_payload, reports_push, Reports};
+
     /// Valid ordinary ADS-B fields shared by unit-test row fixtures.
     pub(crate) fn valid_adsb_row(
         time_ns: i64,
@@ -3408,6 +3412,80 @@ pub(crate) mod test_support {
             source: 0,
             ..oa_adsb::ROW_EMPTY
         }
+    }
+
+    /// Build one encoded-row fixture. Row vector order is the source ordinal order retained by
+    /// the decoder; the frame metadata parameters remain explicit for cross-stream tests.
+    pub(crate) fn adsb_frame(
+        version: u8,
+        stream_index: u8,
+        sequence: u64,
+        receipt_ns: i64,
+        mono_ns: Option<u64>,
+        byte_offset: u64,
+        rows: &[oa_adsb::Row],
+    ) -> Result<RecordedFrame, String> {
+        match (version, mono_ns) {
+            (1, None) | (2, Some(_)) => {}
+            _ => return Err("synthetic ADS-B frame version/clock mismatch".into()),
+        }
+        if rows.is_empty() {
+            return Err("synthetic ADS-B frame needs at least one row".into());
+        }
+        let mut reports = Reports::default();
+        for row in rows {
+            reports_push(&mut reports, row);
+        }
+        let mut payload = Vec::new();
+        encode_payload(&mut payload, &reports, 0, rows.len())
+            .map_err(|_| "synthetic ADS-B payload encode failed")?;
+        Ok(RecordedFrame {
+            source: RecordingSource::Adsb,
+            stream_index,
+            receipt_ns,
+            sequence,
+            jms_timestamp_ms: receipt_ns / 1_000_000,
+            mono_ns,
+            oaf_flags: oa_feed::FLAG_BYTES,
+            byte_offset,
+            skipped_before: 0,
+            kind: oa_feed::Kind::Message,
+            payload,
+        })
+    }
+
+    /// Serialize a fixture using its OAF1/OAF2 clock fields without changing row order.
+    pub(crate) fn encode_adsb_frame(frame: &RecordedFrame) -> Result<Vec<u8>, String> {
+        let header_len = if frame.mono_ns.is_some() {
+            oa_feed::HEADER_LEN_V2
+        } else {
+            oa_feed::HEADER_LEN
+        };
+        let mut bytes = vec![0u8; header_len + frame.payload.len() + oa_feed::TRAILER_LEN];
+        let written = match frame.mono_ns {
+            Some(mono_ns) => oa_feed::encode_frame_mono(
+                &mut bytes,
+                frame.kind as u8,
+                frame.oaf_flags,
+                frame.sequence,
+                frame.receipt_ns,
+                frame.jms_timestamp_ms,
+                mono_ns,
+                &frame.payload,
+            ),
+            None => oa_feed::encode_frame(
+                &mut bytes,
+                frame.kind as u8,
+                frame.oaf_flags,
+                frame.sequence,
+                frame.receipt_ns,
+                frame.jms_timestamp_ms,
+                &frame.payload,
+            ),
+        }
+        .ok_or_else(|| "synthetic OAF frame encode failed".to_owned())?;
+        bytes.truncate(written);
+        Ok(bytes)
     }
 }
 
@@ -4161,23 +4239,8 @@ mod tests {
             baro_alt_ft: NONE_I32,
             ..test_support::valid_adsb_row(raw_receipt_ns, 0xABCDEF, 0, 0)
         };
-        let mut reports = Reports::default();
-        reports_push(&mut reports, &source);
-        let mut payload = Vec::new();
-        encode_payload(&mut payload, &reports, 0, 1).expect("one ground source row encodes");
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns: raw_receipt_ns,
-            sequence: 1,
-            jms_timestamp_ms: raw_receipt_ns / 1_000_000,
-            mono_ns: None,
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
+        let frame = test_support::adsb_frame(1, 0, 1, raw_receipt_ns, None, 0, &[source])
+            .expect("one ground source row encodes");
         let adapted = adapt_recorded_frames(
             core::slice::from_ref(&frame),
             RecordingCounts {
@@ -4237,24 +4300,9 @@ mod tests {
         let mut source = test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0);
         source.flags |= F_GROUND | F_STALE;
         source.baro_alt_ft = NONE_I32;
-        let mut reports = Reports::default();
-        reports_push(&mut reports, &source);
-        let mut payload = Vec::new();
-        encode_payload(&mut payload, &reports, 0, 1).expect("stale ground row encodes");
         let receipt_ns = source_ns + 500_000_000;
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns,
-            sequence: 1,
-            jms_timestamp_ms: receipt_ns / 1_000_000,
-            mono_ns: Some(1),
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
+        let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &[source])
+            .expect("stale ground row encodes");
 
         let adapted = adapt_recorded_frames(
             core::slice::from_ref(&frame),
@@ -4284,23 +4332,21 @@ mod tests {
     fn ordinary_rows_without_measurements_emit_ground_unknown_only_for_valid_positions() {
         let source_ns = 1_893_456_780_000_000_000i64;
         let adapt_row = |source: oa_adsb::Row| {
-            let mut reports = Reports::default();
-            reports_push(&mut reports, &source);
-            let mut payload = Vec::new();
-            encode_payload(&mut payload, &reports, 0, 1).expect("one source row encodes");
-            let frame = RecordedFrame {
-                source: RecordingSource::Adsb,
-                stream_index: 0,
-                receipt_ns: source_ns,
-                sequence: 1,
-                jms_timestamp_ms: source_ns / 1_000_000,
-                mono_ns: None,
-                oaf_flags: oa_feed::FLAG_BYTES,
-                byte_offset: 0,
-                skipped_before: 0,
-                kind: oa_feed::Kind::Message,
-                payload,
-            };
+            let has_valid_position = source.icao != 0
+                && (-900_000_000..=900_000_000).contains(&source.lat_e7)
+                && (-1_800_000_000..=1_800_000_000).contains(&source.lon_e7);
+            let mut rows = Vec::with_capacity(2);
+            if has_valid_position {
+                rows.push(oa_adsb::Row {
+                    flags: F_GROUND,
+                    baro_alt_ft: NONE_I32,
+                    ..test_support::valid_adsb_row(source_ns - 1, source.icao, 0, 0)
+                });
+            }
+            rows.push(source);
+            let receipt_ns = rows.first().map_or(source_ns, |row| row.time_ns);
+            let frame = test_support::adsb_frame(1, 0, 1, receipt_ns, None, 0, &rows)
+                .expect("source rows encode");
             let recording_counts = RecordingCounts {
                 total_decoded_bytes: u64::try_from(frame.payload.len())
                     .expect("fixture payload length fits"),
@@ -4314,6 +4360,10 @@ mod tests {
             test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         missing_baro.baro_alt_ft = NONE_I32;
         missing_baro.geom_alt_ft = 12_000;
+        let unusable_present_baro = oa_adsb::Row {
+            baro_alt_ft: -2_500,
+            ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000)
+        };
         let mut missing_velocity =
             test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         missing_velocity.gs_dkt = oa_adsb::NONE_U16;
@@ -4331,18 +4381,35 @@ mod tests {
 
         for source in [
             missing_baro,
+            unusable_present_baro,
             missing_velocity,
             quality_rejected,
             non_adsb_source,
         ] {
             let adapted = adapt_row(source);
-            assert_eq!(adapted.events.len(), 1);
-            assert_eq!(adapted.events[0].kind, EventKind::GroundUnknown);
-            assert_eq!(adapted.events[0].identity.aircraft_address, source.icao);
-            assert_eq!(adapted.events[0].source_ns, source_ns);
-            assert_eq!(adapted.events[0].input_receipt_ns, source_ns);
-            assert_eq!(adapted.provenance[0].emitted_item_ordinal, 0);
-            assert_eq!(adapted.provenance[0].native_source, [source.source, 0]);
+            assert_eq!(adapted.events.len(), 2);
+            assert_eq!(
+                adapted.events.first().map(|event| event.kind),
+                Some(EventKind::Ground)
+            );
+            let unknown = adapted
+                .events
+                .get(1)
+                .expect("ground-unknown transition exists");
+            let provenance = adapted
+                .provenance
+                .get(1)
+                .expect("ground-unknown provenance exists");
+            assert_eq!(unknown.kind, EventKind::GroundUnknown);
+            assert_eq!(unknown.identity.aircraft_address, source.icao);
+            assert_eq!(unknown.source_ns, source_ns);
+            assert_eq!(unknown.input_receipt_ns, source_ns);
+            assert_eq!(provenance.emitted_item_ordinal, 1);
+            assert_eq!(provenance.native_source, [source.source, 0]);
+            if source.baro_alt_ft == -2_500 {
+                assert!(adapted.quarantine.is_empty());
+                assert_eq!(adapted.counts.adsb_unknown_ground_refused, 0);
+            }
             if source.source == mlat_source {
                 assert_eq!(
                     adapted.counts.adsb_quality_removed[oa_track::adsb::REM_SOURCE],
@@ -4359,11 +4426,151 @@ mod tests {
         let rejected_identity = adapt_row(no_identity);
         assert!(rejected_identity.events.is_empty());
 
+        let unseeded = test_support::adsb_frame(1, 0, 1, source_ns, None, 0, &[missing_baro])
+            .expect("unseeded horizontal fixture encodes");
+        let unseeded_result = adapt_recorded_frames(
+            core::slice::from_ref(&unseeded),
+            RecordingCounts {
+                total_decoded_bytes: u64::try_from(unseeded.payload.len())
+                    .expect("fixture payload size fits"),
+                ..RecordingCounts::default()
+            },
+            4,
+            *b"ZAU1",
+        )
+        .expect("valid unseeded row is processed without a phase transition");
+        assert!(unseeded_result.events.is_empty());
+
         let mut malformed_position = missing_baro;
         malformed_position.lat_e7 = 910_000_000;
         let rejected_position = adapt_row(malformed_position);
         assert!(rejected_position.events.is_empty());
         assert_eq!(rejected_position.quarantine.len(), 1);
+    }
+
+    // Kills an unbounded phase ledger, eviction before drop age, and failure to refill just
+    // after the selected legacy max_tracks entries expire.
+    // REQ: OA-RPL-037
+    #[test]
+    fn ground_phase_capacity_refuses_live_overflow_and_refills_after_expiry() {
+        const LEGACY_PROFILE_TRACKS: usize = 32;
+        let base = 1_893_456_780_000_000_000i64;
+        let drop_after = oa_track::DROP_AFTER_NS;
+        let half_life = drop_after / 2;
+        let position_time = base
+            .checked_add(half_life)
+            .expect("position time remains in epoch");
+        let make_ground = |time_ns, address| oa_adsb::Row {
+            flags: F_GROUND,
+            baro_alt_ft: NONE_I32,
+            ..test_support::valid_adsb_row(time_ns, address, 0, 0)
+        };
+        let make_frame = |version, sequence, receipt_ns, mono_ns, rows: &[oa_adsb::Row]| {
+            test_support::adsb_frame(
+                version,
+                0,
+                sequence,
+                receipt_ns,
+                mono_ns,
+                sequence.saturating_mul(128),
+                rows,
+            )
+            .expect("phase-ledger frame encodes")
+        };
+        let grounds = (0..LEGACY_PROFILE_TRACKS)
+            .map(|index| {
+                make_ground(
+                    position_time,
+                    0x100000 + u32::try_from(index).expect("phase address fits"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let candidate = 0x200000;
+        let position =
+            test_support::valid_adsb_row(position_time, 0x100000, 419_000_000, -873_000_000);
+        let stale_ground = make_ground(position_time - 1, 0x100000);
+        let exact_expiry = position_time
+            .checked_add(drop_after)
+            .expect("expiry time remains in epoch");
+        let after_expiry = exact_expiry
+            .checked_add(1)
+            .expect("post-expiry time remains in epoch");
+        let frames = vec![
+            make_frame(1, 1, position_time, None, &grounds),
+            make_frame(1, 2, position_time, None, &[position]),
+            make_frame(2, 3, position_time + 1, Some(3), &[stale_ground]),
+            make_frame(
+                1,
+                4,
+                position_time + 2,
+                None,
+                &[make_ground(position_time + 2, candidate)],
+            ),
+            make_frame(
+                1,
+                5,
+                exact_expiry,
+                None,
+                &[make_ground(exact_expiry, candidate)],
+            ),
+            make_frame(
+                1,
+                6,
+                after_expiry,
+                None,
+                &[make_ground(after_expiry, candidate)],
+            ),
+        ];
+        let decoded_bytes = frames
+            .iter()
+            .map(|frame| u64::try_from(frame.payload.len()).expect("fixture bytes fit"))
+            .sum::<u64>();
+        let got = adapt_recorded_frames(
+            &frames,
+            RecordingCounts {
+                total_frames: u64::try_from(frames.len()).expect("frame count fits"),
+                total_bytes: decoded_bytes,
+                total_decoded_bytes: decoded_bytes,
+                ..RecordingCounts::default()
+            },
+            DEVELOPMENT_RECORDING_BUDGET.max_rows,
+            *b"ZAU1",
+        )
+        .expect("bounded phase ledger accepts the bounded input");
+
+        assert_eq!(got.counts.output_capacity_refusals, 2);
+        assert_eq!(got.quarantine.len(), 2);
+        assert!(got
+            .quarantine
+            .iter()
+            .all(|item| item.event.reasons.0 == REASON_RESOURCE_LIMIT));
+        let emitted_grounds = got
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::Ground)
+            .collect::<Vec<_>>();
+        assert_eq!(emitted_grounds.len(), LEGACY_PROFILE_TRACKS + 1);
+        assert!(emitted_grounds
+            .iter()
+            .any(|event| event.identity.aircraft_address == candidate));
+        assert_eq!(
+            emitted_grounds
+                .iter()
+                .find(|event| event.identity.aircraft_address == candidate)
+                .map(|event| event.source_ns),
+            Some(after_expiry)
+        );
+        assert_eq!(
+            got.events
+                .iter()
+                .filter(|event| matches!(event.kind, EventKind::Position { .. }))
+                .count(),
+            1
+        );
+        assert!(got.events.iter().any(|event| {
+            event.identity.aircraft_address == 0x100000
+                && matches!(event.kind, EventKind::Position { .. })
+        }));
     }
 
     // Kills bypassing the source-time sealed-window check for OAF2 GROUND publication.
@@ -4381,23 +4588,8 @@ mod tests {
             baro_alt_ft: NONE_I32,
             ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0)
         };
-        let mut reports = Reports::default();
-        reports_push(&mut reports, &source);
-        let mut payload = Vec::new();
-        encode_payload(&mut payload, &reports, 0, 1).expect("sealed ground row encodes");
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns,
-            sequence: 1,
-            jms_timestamp_ms: receipt_ns / 1_000_000,
-            mono_ns: Some(1),
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
+        let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &[source])
+            .expect("sealed ground row encodes");
 
         let adapted = adapt_recorded_frames(
             core::slice::from_ref(&frame),
@@ -4433,24 +4625,9 @@ mod tests {
             baro_alt_ft: NONE_I32,
             ..test_support::valid_adsb_row(header_ns + 200_000_000, 0xABCDEF, 0, 0)
         };
-        let mut reports = Reports::default();
-        reports_push(&mut reports, &older_position);
-        reports_push(&mut reports, &later_ground);
-        let mut payload = Vec::new();
-        encode_payload(&mut payload, &reports, 0, 2).expect("two source rows encode");
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns: header_ns,
-            sequence: 1,
-            jms_timestamp_ms: header_ns / 1_000_000,
-            mono_ns: None,
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
+        let frame =
+            test_support::adsb_frame(1, 0, 1, header_ns, None, 0, &[older_position, later_ground])
+                .expect("two source rows encode");
         let adapted = adapt_recorded_frames(
             core::slice::from_ref(&frame),
             RecordingCounts {
@@ -4505,25 +4682,8 @@ mod tests {
             } else {
                 [position, ground]
             };
-            let mut reports = Reports::default();
-            for row in &ordered_rows {
-                reports_push(&mut reports, row);
-            }
-            let mut payload = Vec::new();
-            encode_payload(&mut payload, &reports, 0, 2).expect("two source rows encode");
-            let frame = RecordedFrame {
-                source: RecordingSource::Adsb,
-                stream_index: 0,
-                receipt_ns,
-                sequence: 1,
-                jms_timestamp_ms: receipt_ns / 1_000_000,
-                mono_ns: Some(1),
-                oaf_flags: oa_feed::FLAG_BYTES,
-                byte_offset: 0,
-                skipped_before: 0,
-                kind: oa_feed::Kind::Message,
-                payload,
-            };
+            let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &ordered_rows)
+                .expect("two source rows encode");
             let adapted = adapt_recorded_frames(
                 core::slice::from_ref(&frame),
                 RecordingCounts {
@@ -4602,26 +4762,9 @@ mod tests {
         let mut good = test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         good.callsign = *b"GOOD0001";
         let rows = [stale, ground, good];
-        let mut reports = Reports::default();
-        for row in &rows {
-            reports_push(&mut reports, row);
-        }
-        let mut payload = Vec::new();
-        encode_payload(&mut payload, &reports, 0, rows.len()).expect("three rows encode");
         let receipt_ns = source_ns + 500_000_000;
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns,
-            sequence: 7,
-            jms_timestamp_ms: receipt_ns / 1_000_000,
-            mono_ns: Some(7),
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
+        let frame = test_support::adsb_frame(2, 0, 7, receipt_ns, Some(7), 0, &rows)
+            .expect("three rows encode");
 
         let adapted = adapt_recorded_frames(
             core::slice::from_ref(&frame),
@@ -4680,26 +4823,8 @@ mod tests {
                 )
             },
         ];
-        let mut decoded = Reports::default();
-        for report in &reports {
-            reports_push(&mut decoded, report);
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &decoded, 0, reports.len())
+        let frame = test_support::adsb_frame(1, 0, 0, base_ns + 900_000_000, None, 0, &reports)
             .expect("synthetic ADS-B rows encode");
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns: base_ns + 900_000_000,
-            sequence: 0,
-            jms_timestamp_ms: (base_ns + 900_000_000) / 1_000_000,
-            mono_ns: None,
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
         let got = adapt_recorded_frames(
             core::slice::from_ref(&frame),
             RecordingCounts {
@@ -4769,32 +4894,15 @@ mod tests {
     #[test]
     fn adsb_frame_first_report_time_does_not_reject_later_rows() {
         let base_ns = 1_893_456_780_000_000_000i64;
-        let mut reports = Reports::default();
-        for (time_ns, icao, lat_e7) in [
+        let reports = [
             (base_ns + 950_000_000, 0xABCDEF, 419_000_000),
             (base_ns + 1_050_000_000, 0x123456, 420_000_000),
-        ] {
-            reports_push(
-                &mut reports,
-                &test_support::valid_adsb_row(time_ns, icao, lat_e7, -873_000_000),
-            );
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &reports, 0, reports_len(&reports))
+        ]
+        .map(|(time_ns, icao, lat_e7)| {
+            test_support::valid_adsb_row(time_ns, icao, lat_e7, -873_000_000)
+        });
+        let frame = test_support::adsb_frame(1, 0, 0, base_ns + 950_000_000, None, 0, &reports)
             .expect("synthetic ADS-B rows encode");
-        let frame = RecordedFrame {
-            source: RecordingSource::Adsb,
-            stream_index: 0,
-            receipt_ns: base_ns + 950_000_000,
-            sequence: 0,
-            jms_timestamp_ms: (base_ns + 950_000_000) / 1_000_000,
-            mono_ns: None,
-            oaf_flags: oa_feed::FLAG_BYTES,
-            byte_offset: 0,
-            skipped_before: 0,
-            kind: oa_feed::Kind::Message,
-            payload,
-        };
         let got = adapt_recorded_frames(
             core::slice::from_ref(&frame),
             RecordingCounts {
@@ -4871,24 +4979,16 @@ mod tests {
         carried.version = oa_adsb::NONE_U8;
         carried.nac_v = oa_adsb::NONE_U8;
         let make_frame = |sequence, receipt_ns, mono_ns, row: oa_adsb::Row| {
-            let mut reports = Reports::default();
-            reports_push(&mut reports, &row);
-            let mut payload = Vec::new();
-            oa_adsb::encode_payload(&mut payload, &reports, 0, 1)
-                .expect("synthetic ADS-B row encodes");
-            RecordedFrame {
-                source: RecordingSource::Adsb,
-                stream_index: 0,
-                receipt_ns,
+            test_support::adsb_frame(
+                2,
+                0,
                 sequence,
-                jms_timestamp_ms: receipt_ns / 1_000_000,
-                mono_ns: Some(mono_ns),
-                oaf_flags: 0,
-                byte_offset: sequence * 128,
-                skipped_before: 0,
-                kind: oa_feed::Kind::Message,
-                payload,
-            }
+                receipt_ns,
+                Some(mono_ns),
+                sequence * 128,
+                &[row],
+            )
+            .expect("synthetic OAF2 row encodes")
         };
         let future_frame = make_frame(1, base_ns + 500_000_000, 1, future);
         let earlier_frame = make_frame(2, base_ns + 1_000_000_000, 2, earlier);

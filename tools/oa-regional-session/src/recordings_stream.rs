@@ -1868,27 +1868,58 @@ mod tests {
             419_000_000,
             -873_000_000,
         );
-        let mut reports = oa_adsb::Reports::default();
-        for _ in 0..report_count {
-            oa_adsb::reports_push(&mut reports, &row);
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &reports, 0, report_count)
-            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
-        let mut frame = vec![0u8; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
-        let encoded = oa_feed::encode_frame(
-            &mut frame,
-            oa_feed::Kind::Message as u8,
-            oa_feed::FLAG_BYTES,
-            sequence,
-            receive_ns,
-            receive_ns / 1_000_000,
-            &payload,
-        )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF encode failed"))?;
-        frame.truncate(encoded);
-        file.write_all(&frame)?;
+        let rows = vec![row; report_count];
+        let frame =
+            crate::recordings::test_support::adsb_frame(1, 0, sequence, receive_ns, None, 0, &rows)
+                .map_err(std::io::Error::other)?;
+        write_adsb_fixture(file, &frame)?;
         Ok(())
+    }
+
+    fn write_adsb_fixture(
+        file: &mut std::fs::File,
+        frame: &RecordedFrame,
+    ) -> Result<(), Box<dyn Error>> {
+        let bytes = crate::recordings::test_support::encode_adsb_frame(frame)
+            .map_err(std::io::Error::other)?;
+        file.write_all(&bytes)?;
+        Ok(())
+    }
+
+    fn write_adsb_fixture_stream(
+        path: &PathBuf,
+        frames: &[RecordedFrame],
+    ) -> Result<(), Box<dyn Error>> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        for frame in frames {
+            write_adsb_fixture(&mut file, frame)?;
+        }
+        file.sync_all()?;
+        Ok(())
+    }
+
+    fn normalized_fixture(
+        path: &PathBuf,
+    ) -> Result<Vec<crate::input::NormalizedEvent>, Box<dyn Error>> {
+        normalized_fixtures(std::slice::from_ref(path))
+    }
+
+    fn normalized_fixtures(
+        paths: &[PathBuf],
+    ) -> Result<Vec<crate::input::NormalizedEvent>, Box<dyn Error>> {
+        let inputs = paths
+            .iter()
+            .map(|path| StreamInput {
+                source: RecordingSource::Adsb,
+                path: path.clone(),
+            })
+            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+            events.push(event);
+            Ok(())
+        })?;
+        Ok(events)
     }
 
     fn write_adsb_row(
@@ -1896,7 +1927,7 @@ mod tests {
         sequence: u64,
         row: &oa_adsb::Row,
     ) -> Result<(), Box<dyn Error>> {
-        write_adsb_rows(file, sequence, &[row])
+        write_adsb_rows_with_header(file, 1, sequence, row.time_ns, None, &[row])
     }
 
     fn write_adsb_rows(
@@ -1907,56 +1938,23 @@ mod tests {
         let first = rows
             .first()
             .ok_or_else(|| std::io::Error::other("synthetic ADS-B frame needs a report"))?;
-        let mut reports = oa_adsb::Reports::default();
-        for row in rows {
-            oa_adsb::reports_push(&mut reports, row);
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &reports, 0, rows.len())
-            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
-        let mut frame = vec![0u8; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
-        let encoded = oa_feed::encode_frame(
-            &mut frame,
-            oa_feed::Kind::Message as u8,
-            oa_feed::FLAG_BYTES,
-            sequence,
-            first.time_ns,
-            first.time_ns / 1_000_000,
-            &payload,
-        )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF encode failed"))?;
-        frame.truncate(encoded);
-        file.write_all(&frame)?;
-        Ok(())
+        write_adsb_rows_with_header(file, 1, sequence, first.time_ns, None, rows)
     }
 
     fn write_adsb_rows_with_header(
         file: &mut std::fs::File,
+        version: u8,
         sequence: u64,
         header_ns: i64,
+        mono_ns: Option<u64>,
         rows: &[&oa_adsb::Row],
     ) -> Result<(), Box<dyn Error>> {
-        let mut reports = oa_adsb::Reports::default();
-        for row in rows {
-            oa_adsb::reports_push(&mut reports, row);
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &reports, 0, rows.len())
-            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
-        let mut frame = vec![0u8; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
-        let encoded = oa_feed::encode_frame(
-            &mut frame,
-            oa_feed::Kind::Message as u8,
-            oa_feed::FLAG_BYTES,
-            sequence,
-            header_ns,
-            header_ns / 1_000_000,
-            &payload,
+        let rows = rows.iter().map(|row| **row).collect::<Vec<_>>();
+        let fixture = crate::recordings::test_support::adsb_frame(
+            version, 0, sequence, header_ns, mono_ns, 0, &rows,
         )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF1 encode failed"))?;
-        frame.truncate(encoded);
-        file.write_all(&frame)?;
-        Ok(())
+        .map_err(std::io::Error::other)?;
+        write_adsb_fixture(file, &fixture)
     }
 
     fn write_adsb_oaf2_rows(
@@ -1966,28 +1964,7 @@ mod tests {
         mono_ns: u64,
         rows: &[&oa_adsb::Row],
     ) -> Result<(), Box<dyn Error>> {
-        let mut reports = oa_adsb::Reports::default();
-        for row in rows {
-            oa_adsb::reports_push(&mut reports, row);
-        }
-        let mut payload = Vec::new();
-        oa_adsb::encode_payload(&mut payload, &reports, 0, rows.len())
-            .map_err(|_| std::io::Error::other("synthetic ADS-B encode failed"))?;
-        let mut frame = vec![0u8; oa_feed::HEADER_LEN_V2 + payload.len() + oa_feed::TRAILER_LEN];
-        let encoded = oa_feed::encode_frame_mono(
-            &mut frame,
-            oa_feed::Kind::Message as u8,
-            oa_feed::FLAG_BYTES,
-            sequence,
-            header_ns,
-            header_ns / 1_000_000,
-            mono_ns,
-            &payload,
-        )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF2 encode failed"))?;
-        frame.truncate(encoded);
-        file.write_all(&frame)?;
-        Ok(())
+        write_adsb_rows_with_header(file, 2, sequence, header_ns, Some(mono_ns), rows)
     }
 
     fn assert_session_receipt_roundtrip(
@@ -2266,8 +2243,12 @@ mod tests {
         Ok(())
     }
 
+    // Kills assigning normalized sequence numbers before overlapping OAF1 rows cross the global
+    // header watermark; the existing session roundtrip verifies the resulting order.
+    // REQ: OA-RPL-037
     #[test]
-    fn archive_issue_groups_wait_for_global_header_watermark() -> Result<(), Box<dyn Error>> {
+    fn oaf1_nonwindow_interleaving_publishes_monotone_final_sequences() -> Result<(), Box<dyn Error>>
+    {
         use super::stream_normalized_events;
         use std::fs::OpenOptions;
 
@@ -2552,6 +2533,502 @@ mod tests {
         Ok(())
     }
 
+    fn fixed_seed_multistream_corpus(
+        base: i64,
+    ) -> Result<
+        (
+            [Vec<crate::recordings_reader::RecordedFrame>; 3],
+            [Vec<i64>; 3],
+        ),
+        Box<dyn Error>,
+    > {
+        let mut ground = crate::recordings::test_support::valid_adsb_row(base, 0xABCDEF, 0, 0);
+        ground.flags |= oa_adsb::F_GROUND;
+        ground.baro_alt_ft = oa_adsb::NONE_I32;
+        let mut no_quality = crate::recordings::test_support::valid_adsb_row(
+            base + 1_100_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        no_quality.nic = oa_adsb::NONE_U8;
+        no_quality.nac_p = oa_adsb::NONE_U8;
+        no_quality.nac_v = oa_adsb::NONE_U8;
+        no_quality.sil = oa_adsb::NONE_U8;
+        no_quality.version = oa_adsb::NONE_U8;
+        let mut late_quality = crate::recordings::test_support::valid_adsb_row(
+            base + 900_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        late_quality.callsign = *b"LATEQUAL";
+        let first_stream = vec![
+            crate::recordings::test_support::adsb_frame(2, 0, 1, base, Some(1), 100, &[ground])
+                .map_err(std::io::Error::other)?,
+            crate::recordings::test_support::adsb_frame(
+                2,
+                0,
+                2,
+                base + 1_100_000_000,
+                Some(2),
+                200,
+                &[no_quality],
+            )
+            .map_err(std::io::Error::other)?,
+            crate::recordings::test_support::adsb_frame(
+                2,
+                0,
+                3,
+                base + 2_100_000_000,
+                Some(3),
+                300,
+                &[late_quality],
+            )
+            .map_err(std::io::Error::other)?,
+        ];
+
+        let mut equal_ground =
+            crate::recordings::test_support::valid_adsb_row(base + 700_000_000, 0x123456, 0, 0);
+        equal_ground.flags |= oa_adsb::F_GROUND;
+        equal_ground.baro_alt_ft = oa_adsb::NONE_I32;
+        equal_ground.callsign = *b"GROUNDED";
+        let mut equal_position = crate::recordings::test_support::valid_adsb_row(
+            base + 700_000_000,
+            0x123456,
+            420_000_000,
+            -873_000_000,
+        );
+        equal_position.callsign = *b"POSITION";
+        let mut equal_filler = crate::recordings::test_support::valid_adsb_row(
+            base + 700_000_000,
+            0x654321,
+            421_000_000,
+            -873_000_000,
+        );
+        equal_filler.callsign = *b"FILLER01";
+        let stale = oa_adsb::Row {
+            flags: oa_adsb::F_STALE,
+            time_ns: base + 600_000_000,
+            callsign: *b"STALE123",
+            ..equal_position
+        };
+        let second_stream = vec![
+            crate::recordings::test_support::adsb_frame(
+                1,
+                1,
+                1,
+                base + 600_000_000,
+                None,
+                400,
+                &[equal_filler, equal_ground],
+            )
+            .map_err(std::io::Error::other)?,
+            crate::recordings::test_support::adsb_frame(
+                2,
+                1,
+                2,
+                base + 700_000_000,
+                Some(4),
+                500,
+                &[stale],
+            )
+            .map_err(std::io::Error::other)?,
+        ];
+        let third_stream = vec![crate::recordings::test_support::adsb_frame(
+            2,
+            2,
+            1,
+            base + 700_000_000,
+            Some(5),
+            600,
+            &[equal_position],
+        )
+        .map_err(std::io::Error::other)?];
+        let streams = [first_stream, second_stream, third_stream];
+        // OAF1 receipt is max(header, row source); OAF2 receipt is its frame header.
+        let raw_receipts = [
+            vec![base, base + 1_100_000_000, base + 2_100_000_000],
+            vec![base + 700_000_000, base + 700_000_000],
+            vec![base + 700_000_000],
+        ];
+
+        Ok((streams, raw_receipts))
+    }
+
+    fn assert_prefix_stable_for_order(
+        base: i64,
+        seed: usize,
+        order: [usize; 3],
+    ) -> Result<(), Box<dyn Error>> {
+        let (corpus_streams, corpus_receipts) = fixed_seed_multistream_corpus(base)?;
+        let mut streams = Vec::new();
+        let mut raw_receipts = Vec::new();
+        for (stream_id, corpus_id) in order.into_iter().enumerate() {
+            let mut frames = corpus_streams
+                .get(corpus_id)
+                .ok_or_else(|| std::io::Error::other("fixed stream seed is invalid"))?
+                .clone();
+            for frame in &mut frames {
+                frame.stream_index = u8::try_from(stream_id)?;
+            }
+            streams.push(frames);
+            raw_receipts.push(
+                corpus_receipts
+                    .get(corpus_id)
+                    .ok_or_else(|| std::io::Error::other("fixed receipt seed is invalid"))?
+                    .clone(),
+            );
+        }
+        let full_paths = [
+            temporary_path(&format!("prefix_{seed}_full_0"))?,
+            temporary_path(&format!("prefix_{seed}_full_1"))?,
+            temporary_path(&format!("prefix_{seed}_full_2"))?,
+        ];
+        for (path, frames) in full_paths.iter().zip(&streams) {
+            write_adsb_fixture_stream(path, frames)?;
+        }
+        let full = normalized_fixtures(&full_paths)?;
+        let cli_inputs = full_paths
+            .iter()
+            .map(|path| crate::recordings_reader::RecordingInput {
+                source: RecordingSource::Adsb,
+                path: path.clone(),
+            })
+            .collect::<Vec<_>>();
+        let cli = crate::recordings_cli::convert_recordings(&cli_inputs, *b"ZAU1")
+            .map_err(|error| std::io::Error::other(format!("public conversion: {error:?}")))?;
+        assert_eq!(cli.adaptation.events, full);
+        let materialized_frames = streams.iter().flatten().cloned().collect::<Vec<_>>();
+        let decoded_bytes = materialized_frames
+            .iter()
+            .map(|frame| u64::try_from(frame.payload.len()).expect("fixture bytes fit"))
+            .sum::<u64>();
+        let materialized = crate::recordings::adapt_recorded_frames(
+            &materialized_frames,
+            crate::recordings::RecordingCounts {
+                total_frames: u64::try_from(materialized_frames.len())?,
+                total_bytes: decoded_bytes,
+                total_decoded_bytes: decoded_bytes,
+                ..crate::recordings::RecordingCounts::default()
+            },
+            crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION,
+            *b"ZAU1",
+        )
+        .map_err(|error| {
+            std::io::Error::other(format!("materialized ADS-B adaptation: {error:?}"))
+        })?;
+        assert_eq!(
+            materialized.events, full,
+            "materialized path diverged for seed {seed}"
+        );
+        let mut cutoffs = raw_receipts.iter().flatten().copied().collect::<Vec<_>>();
+        cutoffs.push(base + 600_000_000); // OAF1 header precedes the first row's raw receipt.
+        cutoffs.sort_unstable();
+        cutoffs.dedup();
+
+        for (cutoff_index, cutoff) in cutoffs.into_iter().enumerate() {
+            let prefix_paths = [
+                temporary_path(&format!("prefix_{seed}_{cutoff_index}_0"))?,
+                temporary_path(&format!("prefix_{seed}_{cutoff_index}_1"))?,
+                temporary_path(&format!("prefix_{seed}_{cutoff_index}_2"))?,
+            ];
+            for ((path, frames), receipts) in prefix_paths.iter().zip(&streams).zip(&raw_receipts) {
+                let received = frames
+                    .iter()
+                    .zip(receipts)
+                    .filter_map(|(frame, raw_receipt_ns)| {
+                        (*raw_receipt_ns <= cutoff).then(|| frame.clone())
+                    })
+                    .collect::<Vec<_>>();
+                write_adsb_fixture_stream(path, &received)?;
+            }
+            let prefix = normalized_fixtures(&prefix_paths)?;
+            let full_prefix = full
+                .iter()
+                .filter(|event| event.input_receipt_ns <= cutoff)
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                full_prefix, prefix,
+                "fixed-seed raw-receipt prefix diverged at seed {seed}, cutoff {cutoff}"
+            );
+            for path in prefix_paths {
+                let _ = fs::remove_file(path);
+            }
+        }
+        for path in full_paths {
+            let _ = fs::remove_file(path);
+        }
+        assert!(full
+            .iter()
+            .any(|event| event.kind == crate::input::EventKind::GroundUnknown));
+        assert!(full.iter().any(|event| matches!(
+            event.kind,
+            crate::input::EventKind::Position { track_callsign: Some(callsign), .. }
+                if callsign == *b"POSITION"
+        )));
+        if seed == 0 {
+            let target = full
+                .iter()
+                .filter(|event| event.identity.aircraft_address == 0x123456)
+                .map(|event| event.kind)
+                .collect::<Vec<_>>();
+            assert_eq!(target.len(), 2);
+            assert!(matches!(
+                target.first(),
+                Some(crate::input::EventKind::Ground)
+            ));
+            assert!(matches!(
+                target.get(1),
+                Some(crate::input::EventKind::Position { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    // Kills state mutation by later-received source-older quality and any merge that is not
+    // prefix-stable across the same public streaming adapter.
+    // REQ: OA-RPL-037
+    #[test]
+    fn fixed_seed_multistream_replay_is_prefix_stable_by_raw_receipt() -> Result<(), Box<dyn Error>>
+    {
+        let base = 1_893_456_780_000_000_000i64;
+        for (seed, order) in [[0, 1, 2], [1, 0, 2], [2, 1, 0]].into_iter().enumerate() {
+            assert_prefix_stable_for_order(base, seed, order)?;
+        }
+        Ok(())
+    }
+
+    // Kills a later-received, source-older OAF2 quality row qualifying an earlier horizontal row.
+    // REQ: OA-RPL-037
+    #[test]
+    fn later_oaf2_quality_cannot_qualify_an_earlier_received_position() -> Result<(), Box<dyn Error>>
+    {
+        let path = temporary_path("oaf2_quality_receipt_barrier")?;
+        let prefix_path = temporary_path("oaf2_quality_receipt_prefix")?;
+        let base = 1_893_456_780_000_000_000i64;
+        let mut ground = crate::recordings::test_support::valid_adsb_row(base, 0xABCDEF, 0, 0);
+        ground.flags |= oa_adsb::F_GROUND;
+        ground.baro_alt_ft = oa_adsb::NONE_I32;
+        let mut horizontal = crate::recordings::test_support::valid_adsb_row(
+            base + 1_100_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        horizontal.nic = oa_adsb::NONE_U8;
+        horizontal.nac_p = oa_adsb::NONE_U8;
+        horizontal.nac_v = oa_adsb::NONE_U8;
+        horizontal.sil = oa_adsb::NONE_U8;
+        horizontal.version = oa_adsb::NONE_U8;
+        let late_quality = crate::recordings::test_support::valid_adsb_row(
+            base + 900_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        let frames = vec![
+            crate::recordings::test_support::adsb_frame(2, 0, 1, base, Some(1), 0, &[ground])
+                .map_err(std::io::Error::other)?,
+            crate::recordings::test_support::adsb_frame(
+                2,
+                0,
+                2,
+                base + 1_100_000_000,
+                Some(2),
+                100,
+                &[horizontal],
+            )
+            .map_err(std::io::Error::other)?,
+            crate::recordings::test_support::adsb_frame(
+                2,
+                0,
+                3,
+                base + 2_100_000_000,
+                Some(3),
+                200,
+                &[late_quality],
+            )
+            .map_err(std::io::Error::other)?,
+        ];
+        write_adsb_fixture_stream(&path, &frames)?;
+        write_adsb_fixture_stream(&prefix_path, &frames[..2])?;
+        let full = normalized_fixture(&path)?;
+        let prefix = normalized_fixture(&prefix_path)?;
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(prefix_path);
+        assert_eq!(full, prefix);
+        assert_eq!(full.len(), 2);
+        assert!(matches!(
+            full.first().map(|event| event.kind),
+            Some(crate::input::EventKind::Ground)
+        ));
+        assert!(matches!(
+            full.get(1).map(|event| event.kind),
+            Some(crate::input::EventKind::GroundUnknown)
+        ));
+        Ok(())
+    }
+
+    // Kills rebuilding a received prefix with changed source ordinals for a multirow OAF1 frame.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf1_received_row_prefix_preserves_original_frame_ordinal() -> Result<(), Box<dyn Error>> {
+        let full_path = temporary_path("oaf1_row_prefix_full")?;
+        let prefix_path = temporary_path("oaf1_row_prefix_cut")?;
+        let base = 1_893_456_780_000_000_000i64;
+        let first = crate::recordings::test_support::valid_adsb_row(
+            base,
+            0xABC001,
+            419_000_000,
+            -873_000_000,
+        );
+        let later = crate::recordings::test_support::valid_adsb_row(
+            base + 1_100_000_000,
+            0xABC002,
+            420_000_000,
+            -873_000_000,
+        );
+        let full_frame =
+            crate::recordings::test_support::adsb_frame(1, 0, 1, base, None, 0, &[first, later])
+                .map_err(std::io::Error::other)?;
+        let prefix_frame =
+            crate::recordings::test_support::adsb_frame(1, 0, 1, base, None, 0, &[first])
+                .map_err(std::io::Error::other)?;
+        write_adsb_fixture_stream(&full_path, &[full_frame])?;
+        write_adsb_fixture_stream(&prefix_path, &[prefix_frame])?;
+        let mut full = Vec::new();
+        let mut prefix = Vec::new();
+        for (path, output) in [(&full_path, &mut full), (&prefix_path, &mut prefix)] {
+            let inputs = [StreamInput {
+                source: RecordingSource::Adsb,
+                path: path.clone(),
+            }];
+            super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, origin| {
+                output.push((event, origin.emitted_item_ordinal));
+                Ok(())
+            })?;
+        }
+        let _ = fs::remove_file(full_path);
+        let _ = fs::remove_file(prefix_path);
+        assert_eq!(full.len(), 2);
+        assert_eq!(prefix.len(), 1);
+        assert_eq!(full.first(), prefix.first());
+        assert_eq!(full.get(1).map(|(_, ordinal)| *ordinal), Some(1));
+        assert_eq!(prefix.first().map(|(_, ordinal)| *ordinal), Some(0));
+        Ok(())
+    }
+
+    // Kills source-time windowing of OAF2 rows; the receipt is inside this requested window.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf2_window_uses_receipt_when_source_precedes_start() -> Result<(), Box<dyn Error>> {
+        let path = temporary_path("oaf2_window_receipt")?;
+        let start = 1_893_456_780_000_000_000i64;
+        let end = start + 4_000_000_000;
+        let row = crate::recordings::test_support::valid_adsb_row(
+            start - 100_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        let frame = crate::recordings::test_support::adsb_frame(
+            2,
+            0,
+            1,
+            start + 100_000_000,
+            Some(1),
+            0,
+            &[row],
+        )
+        .map_err(std::io::Error::other)?;
+        write_adsb_fixture_stream(&path, &[frame])?;
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut events = Vec::new();
+        let summary =
+            super::stream_normalized_events(&inputs, Some((start, end)), *b"ZAU1", |event, _| {
+                events.push(event);
+                Ok(())
+            })?;
+        let _ = fs::remove_file(path);
+        assert_eq!(summary.normalized_events, 1);
+        assert_eq!(events.len(), 1);
+        let event = events
+            .first()
+            .ok_or_else(|| std::io::Error::other("received-window event is missing"))?;
+        assert_eq!(event.source_ns, start - 100_000_000);
+        assert_eq!(event.input_receipt_ns, start + 100_000_000);
+        assert!(matches!(
+            event.kind,
+            crate::input::EventKind::Position { .. }
+        ));
+        Ok(())
+    }
+
+    // Kills charging receipt-group capacity for no-op horizontal rows that publish no phase event.
+    // REQ: OA-RPL-037
+    #[test]
+    fn no_op_horizontal_rows_do_not_consume_the_256_event_cutoff() -> Result<(), Box<dyn Error>> {
+        let path = temporary_path("crowded_noop_receipt")?;
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let mut rows = (1..=255)
+            .map(|icao| oa_adsb::Row {
+                baro_alt_ft: oa_adsb::NONE_I32,
+                ..crate::recordings::test_support::valid_adsb_row(
+                    source_ns,
+                    0x100000 + icao,
+                    419_000_000,
+                    -873_000_000,
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.push(crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABC001,
+            420_000_000,
+            -873_000_000,
+        ));
+        rows.push(crate::recordings::test_support::valid_adsb_row(
+            source_ns,
+            0xABC002,
+            421_000_000,
+            -873_000_000,
+        ));
+        let frame =
+            crate::recordings::test_support::adsb_frame(2, 0, 1, source_ns, Some(1), 0, &rows)
+                .map_err(std::io::Error::other)?;
+        write_adsb_fixture_stream(&path, &[frame])?;
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut events = Vec::new();
+        let summary = super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+            events.push(event);
+            Ok(())
+        })?;
+        let _ = fs::remove_file(path);
+        assert_eq!(summary.source_counts[0].adsb_rows_in, 257);
+        assert_eq!(summary.normalized_events, 2);
+        assert_eq!(summary.quarantine_rows, 0);
+        assert_eq!(events.len(), 2);
+        assert!(events
+            .iter()
+            .all(|event| matches!(event.kind, crate::input::EventKind::Position { .. })));
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.identity.aircraft_address)
+                .collect::<Vec<_>>(),
+            vec![0xABC001, 0xABC002]
+        );
+        Ok(())
+    }
+
     // Kills watermark arrival order overriding the single cross-format source/sequence/ordinal key.
     // REQ: OA-RPL-037
     #[test]
@@ -2581,7 +3058,7 @@ mod tests {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        write_adsb_rows_with_header(&mut file, 1, source_ns - 1_000_000_000, &[&ground])?;
+        write_adsb_rows_with_header(&mut file, 1, 1, source_ns - 1_000_000_000, None, &[&ground])?;
         write_adsb_oaf2_rows(&mut file, 2, source_ns, 20, &[&position])?;
         file.sync_all()?;
         drop(file);
