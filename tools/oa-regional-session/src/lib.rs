@@ -20,6 +20,7 @@ pub mod migration_g3;
 pub mod migration_shadow;
 pub mod migration_snapshot;
 pub mod msaw_bridge;
+mod msaw_provider;
 pub mod nam_flight;
 pub mod nam_handoff;
 pub mod operator;

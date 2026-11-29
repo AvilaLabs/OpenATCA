@@ -8645,7 +8645,7 @@
       "id": "OA-TRC-266",
       "function": "workspace_static_boundary_verification",
       "rationale": "This verifies repository dependency boundaries at build time and does not change runtime safety decisions.",
-      "register_clause": "The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent F1 approval reference, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package."
+      "register_clause": "The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent F1 approval reference, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package. The oa-trace class check also refuses normal or build dependencies from the seven facility product roots to oa-bench, *-run or *-tools packages; dev-only edges and analyst-to-analyst edges are unchanged."
     },
     {
       "id": "OA-STD-024",

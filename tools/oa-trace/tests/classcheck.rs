@@ -455,6 +455,39 @@ fn the_cargo_toml_reader_finds_name_class_dependencies_and_members() {
     );
 }
 
+// REQ: OA-TRC-266. Mutation killed: omit runtime-edge refusal or include dev-only edges.
+#[test]
+fn product_root_policy_distinguishes_runtime_dev_and_analyst_edges() {
+    let cases = [
+        ("normal", "oa-regional-session", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("adapt", "oa-adapt", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("certification", "oa-certification", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("demo", "oa-demo-wasm", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("display", "oa-display", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("scope", "oa-scope-replay", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("ffi", "openatca-core-ffi", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("build", "oa-regional-session", "[build-dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("target", "oa-regional-session", "[target.'cfg(unix)'.dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, true),
+        ("inherited", "oa-regional-session", "[dependencies]\nedge.workspace = true\n", Some("[workspace.dependencies]\nedge = { package = \"oa-bench\", path = \"crates/fx-b\" }\n"), true),
+        ("dev", "oa-regional-session", "[dev-dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, false),
+        ("analyst", "oa-msaw-run", "[dependencies]\nedge = { package = \"oa-bench\", path = \"../fx-b\" }\n", None, false),
+    ];
+    for (tag, package, deps, workspace_deps, should_fail) in cases {
+        let ws = facility_dependency_ws(tag, package, deps, workspace_deps);
+        assert_eq!(ws.failures().is_empty(), !should_fail);
+    }
+}
+
+fn facility_dependency_ws(tag: &str, package: &str, deps: &str, workspace_deps: Option<&str>) -> Ws {
+    let ws = Ws::named(tag, package, "shell", &[]);
+    if let Some(root_deps) = workspace_deps {
+        ws.put("Cargo.toml", &format!("[workspace]\nmembers = [\"crates/fx-a\", \"crates/fx-b\"]\n{root_deps}"));
+    }
+    ws.put("crates/fx-a/Cargo.toml", &format!("[package]\nname = \"{package}\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n\n{deps}"));
+    ws.put("crates/fx-b/Cargo.toml", "[package]\nname = \"oa-bench\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n");
+    ws
+}
+
 // ---------------------------------------------------------------------------------------------
 // Negative fixtures: one workspace per bypass the review found, each must fail.
 

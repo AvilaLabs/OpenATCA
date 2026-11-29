@@ -1498,7 +1498,7 @@ fn load_session_auxiliary(
                 "OA_REGIONAL_MSAW_DATA\t1\nprovenance\n{:#?}\nsettings\n{:#?}\nlimits\n{:#?}\n",
                 data.provenance,
                 data.settings,
-                oa_msaw_run::regional::RegionalDataLimits::default()
+                crate::msaw_provider::regional::RegionalDataLimits::default()
             );
             if evidence.len() > 2 * 1024 * 1024 {
                 return Err("MSAW startup evidence exceeds 2 MiB".into());

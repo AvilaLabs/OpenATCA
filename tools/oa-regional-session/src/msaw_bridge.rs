@@ -6,10 +6,12 @@ use oa_msaw::{
     skip_log_clear, skip_log_new, Alert, AlertLog, CycleStats, FloorSample, MsawState, MsawTrack,
     SkipLog, Skipped, FLOOR_NONE, F_COLD_CORRECTED, F_COLD_HIGH, F_COLD_UNKNOWN, F_QNH_MISSING,
 };
-use oa_msaw_run::config::Settings;
-use oa_msaw_run::floors::Floors;
-use oa_msaw_run::qnh::Qnh;
-use oa_msaw_run::regional::RegionalData;
+pub use crate::msaw_provider::{chart_raster, coarse, config, floors, guard, qnh, regional};
+use crate::msaw_provider::config as config_module;
+use config::Settings;
+use floors::Floors;
+use qnh::Qnh;
+use regional::RegionalData;
 use oa_safety::inhibit::InhibitTable;
 use oa_safety::net::{NetReport, StateTable};
 use std::path::{Path, PathBuf};
@@ -24,7 +26,7 @@ const MAX_REGIONAL_MSAW_OPEN: usize = 4096;
 /// Explicit, bounded startup manifest. Observation time is never substituted for a METAR
 /// file's actual receipt time. Relative paths resolve beside this manifest.
 pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, [u8; 32]), String> {
-    use oa_msaw_run::regional::{
+    use crate::msaw_provider::regional::{
         load_regional_data, MetarSource, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
     };
     let bytes = crate::cli::read_guarded(path, 64 * 1024)?;
@@ -315,7 +317,7 @@ fn regional_msaw_synthetic_with_limits(
     let config = format!(
         "look_ahead_s=60\nwarning_s=20\nsamples=13\nhysteresis_s=3\ngtm_clearance_ft=500\nobstacle_clearance_ft=500\nmax_tracks={max_tracks}\nmax_open={max_open}\ntrack_budget={max_rows}\nmax_speed_mps=400\nwide_degrade_share=0.2\nnet_stale_limit_s=10\nnet_future_horizon_s=0\nalert_log_capacity=64\nskip_log_capacity=4096\ninhibit_max_duration_s=3600\ninhibit_max_start_ahead_s=0\ninhibit_max_extent_deg=2\napproach_half_width_nm=1\napproach_allowance_ft=100\napproach_min_clearance_ft=100\ndeparture_min_clearance_ft=100\nvelocity_uncertainty_mps=0\nmax_altitude_age_s=5\nstale_hold_s=30\naltitude_loss_degrade_share=0\nterminal_lookahead_s=60\ncapture_heading_deg=10\nno_qnh_allowance_ft=100\nmetar_radius_nm=50\nmetar_max_age_s=3600\nairport_area_nm=5\nairport_area_ceiling_ft_agl=3000\nairport_area_clearance_ft=200\n"
     );
-    let settings = oa_msaw_run::config::parse_config(&config)?;
+    let settings = config_module::parse_config(&config)?;
     let mut qnh = Qnh::from_stations(vec![(41.0, -87.0, vec![(0, 1013.25)])], 50.0, 3600);
     qnh.set_station_weather(0, 0.0, vec![15.0]);
     let mut provenance = b"OA_REGIONAL_SYNTHETIC_MSAW_V1\nflat=500ft\nbox=40,42,-88,-86\nstation=41,-87,0,1013.25,15\n".to_vec();
@@ -1144,7 +1146,7 @@ mod tests {
     }
 
     fn development_provider_data() -> (RegionalData, PathBuf) {
-        use oa_msaw_run::regional::{
+        use crate::msaw_provider::regional::{
             load_regional_data, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
         };
 
@@ -1199,7 +1201,7 @@ mod tests {
                     vertical_cs: None,
                 }],
             },
-            Some(oa_msaw_run::floors::ObstacleIndex::from_points(
+            Some(floors::ObstacleIndex::from_points(
                 std::iter::empty::<(i32, i32, i32)>(),
             )),
             None,

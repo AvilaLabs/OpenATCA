@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 const FFI_PACKAGE: &str = "openatca-core-ffi";
 const FFI_PACKAGE_DIR: &str = "crates/openatca-core-ffi";
+const PRODUCT_ROOT_PACKAGES: &[&str] = &["oa-adapt", "oa-certification", "oa-demo-wasm", "oa-display", "oa-regional-session", "oa-scope-replay", "openatca-core-ffi"];
 const FFI_EXPORTS: &[&str] = &[
     "oa_asterix_decode_block",
     "oa_geo_wgs84_inverse",
@@ -371,6 +372,8 @@ pub struct Dep {
     pub path: Option<String>,
     /// `workspace = true`: the entry is the root `[workspace.dependencies]` one of that key.
     pub workspace: bool,
+    /// True when a normal or build table declares this key, not only a dev table.
+    pub runtime: bool,
 }
 
 /// What the check needs from one Cargo.toml.
@@ -564,8 +567,8 @@ pub fn parse_manifest(text: &str) -> Manifest {
         Lints,
         LintsRust,
         LintsClippy,
-        DepTable(bool),
-        DepNamed(String, bool),
+        DepTable(bool, bool),
+        DepNamed(String, bool, bool),
     }
     let mut m = Manifest::default();
     let mut sec = Sec::Other;
@@ -590,18 +593,22 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     m.bin_paths.push(String::new());
                     Sec::Bin
                 }
-                ["workspace", "dependencies"] => Sec::DepTable(true),
+                ["workspace", "dependencies"] => Sec::DepTable(true, false),
                 ["workspace", "dependencies", name] => {
                     with_dep(&mut m.ws_deps, name, |_| {});
-                    Sec::DepNamed((*name).to_string(), true)
+                    Sec::DepNamed((*name).to_string(), true, false)
                 }
                 ["workspace", ..] => Sec::Other,
                 _ => match segs.iter().position(|s| is_dep_table(s)) {
-                    Some(i) if i + 1 == segs.len() => Sec::DepTable(false),
+                    Some(i) if i + 1 == segs.len() => Sec::DepTable(
+                        false,
+                        matches!(segs[i], "dependencies" | "build-dependencies"),
+                    ),
                     Some(i) if i + 2 == segs.len() => {
                         let name = segs.get(i + 1).copied().unwrap_or("").to_string();
-                        with_dep(&mut m.deps, &name, |_| {});
-                        Sec::DepNamed(name, false)
+                        let runtime = matches!(segs[i], "dependencies" | "build-dependencies");
+                        with_dep(&mut m.deps, &name, |d| d.runtime |= runtime);
+                        Sec::DepNamed(name, false, runtime)
                     }
                     _ => Sec::Other,
                 },
@@ -637,16 +644,19 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     *last = unquote(value).unwrap_or_else(|| value.to_string());
                 }
             }
-            Sec::DepNamed(name, ws) => {
+            Sec::DepNamed(name, ws, runtime) => {
                 let deps = if *ws { &mut m.ws_deps } else { &mut m.deps };
-                with_dep(deps, name, |d| match key {
-                    "path" => d.path = unquote(value),
-                    "package" => d.package = unquote(value),
-                    "workspace" => d.workspace = value == "true",
-                    _ => {}
+                with_dep(deps, name, |d| {
+                    d.runtime |= !*ws && *runtime;
+                    match key {
+                        "path" => d.path = unquote(value),
+                        "package" => d.package = unquote(value),
+                        "workspace" => d.workspace = value == "true",
+                        _ => {}
+                    }
                 });
             }
-            Sec::DepTable(ws) => {
+            Sec::DepTable(ws, runtime) => {
                 let parts = split_outside_quotes(key, '.');
                 let name = parts
                     .first()
@@ -654,17 +664,20 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     .unwrap_or_default();
                 let sub = parts.get(1).map(|p| p.trim());
                 let deps = if *ws { &mut m.ws_deps } else { &mut m.deps };
-                with_dep(deps, &name, |d| match sub {
-                    Some("path") => d.path = unquote(value),
-                    Some("package") => d.package = unquote(value),
-                    Some("workspace") => d.workspace = value == "true",
-                    Some(_) => {}
-                    None if value.starts_with('{') => {
-                        d.path = inline_str(value, "path").or(d.path.take());
-                        d.package = inline_str(value, "package").or(d.package.take());
-                        d.workspace |= inline_true(value, "workspace");
+                with_dep(deps, &name, |d| {
+                    d.runtime |= !*ws && *runtime;
+                    match sub {
+                        Some("path") => d.path = unquote(value),
+                        Some("package") => d.package = unquote(value),
+                        Some("workspace") => d.workspace = value == "true",
+                        Some(_) => {}
+                        None if value.starts_with('{') => {
+                            d.path = inline_str(value, "path").or(d.path.take());
+                            d.package = inline_str(value, "package").or(d.package.take());
+                            d.workspace |= inline_true(value, "workspace");
+                        }
+                        None => {}
                     }
-                    None => {}
                 });
             }
             _ => {}
@@ -2714,6 +2727,9 @@ fn check_inner(
         private: &seals.private,
     };
     for m in &members {
+        if PRODUCT_ROOT_PACKAGES.contains(&m.name.as_str()) {
+            check_product_root_dependencies(m, &view, &mut rep.failures);
+        }
         if matches!(m.class, Class::Core | Class::Split) {
             check_member(root, m, &view, &mut cbs, &mut rep.failures);
         }
@@ -3820,6 +3836,30 @@ fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) 
             }
         }
     }
+}
+
+fn check_product_root_dependencies(m: &Member, w: &Workspace<'_>, fails: &mut Vec<String>) {
+    for dependency in m.man.deps.iter().filter(|dep| dep.runtime) {
+        let stated_name = dependency
+            .package
+            .as_deref()
+            .unwrap_or(dependency.key.as_str());
+        let target = resolve_dep(dependency, &m.rel_dir, w.ws_deps, w.by_dir, w.classes).ok();
+        if forbidden_product_dependency(stated_name)
+            || target
+                .as_deref()
+                .is_some_and(forbidden_product_dependency)
+        {
+            fails.push(format!(
+                "{}: F1: product runtime dependency `{}` resolves to a forbidden tool package",
+                m.name, dependency.key
+            ));
+        }
+    }
+}
+
+fn forbidden_product_dependency(name: &str) -> bool {
+    name == "oa-bench" || name.ends_with("-run") || name.ends_with("-tools")
 }
 
 fn check_member(

@@ -40,11 +40,15 @@ oa-sha256 = { path = "../../crates/oa-sha256" }
 oa-adapt = { path = "../oa-adapt" }
 # Check every input/output path and every source/receipt timestamp before admission.
 oa-sealed = { path = "../../crates/oa-sealed" }
-# F1: Connor explicitly approved these runtime links on 2026-11-24 (nine-link question).
 # Execute the existing terrain-warning core on the same regional observation epoch.
 oa-msaw = { path = "../../crates/oa-msaw" }
-# Bounded terrain/obstacle/received-weather loading and datum correction, reused without a new parser.
-oa-msaw-run = { path = "../oa-msaw" }
+# Existing MSAW configuration and METAR parser.
+oa-awc = { path = "../../crates/oa-awc" }
+# Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.
+oa-dof = { path = "../../crates/oa-dof" }
+oa-math = { path = "../../crates/oa-math" }
+oa-mva = { path = "../../crates/oa-mva" }
+oa-tiff = { path = "../../crates/oa-tiff" }
 # F1: approved ninth internal runtime link (2026-11-24); the isolated A0 Linux
 # presentation shell owns direct KMS/VT and evdev access for operated recorded replay.
 oa-display-present = { path = "../../crates/oa-display-present" }
@@ -94,4 +98,3 @@ path = "src/bin/regional-console.rs"
 # F1a: construct the WGS84 ellipsoid for the real traffic-renderer declutter regression.
 oa-geo = { path = "../../crates/oa-geo" }
 # F1a: construct a valid in-memory terrain grid for the provider open-table refusal regression.
-oa-tiff = { path = "../../crates/oa-tiff" }

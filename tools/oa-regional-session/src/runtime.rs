@@ -3032,7 +3032,7 @@ pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32
 
 pub fn regional_enable_msaw(
     runtime: &mut RegionalRuntime,
-    data: oa_msaw_run::regional::RegionalData,
+    data: crate::msaw_provider::regional::RegionalData,
 ) -> Result<(), String> {
     let service = crate::msaw_bridge::regional_msaw_new_for_profile(
         data,
