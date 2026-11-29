@@ -199,31 +199,6 @@ fn quality_fields_are_carried_over_the_whole_sequence_before_the_split() {
     assert_eq!((st.passed, st.removed[3]), (1, 1));
 }
 
-// REQ: OA-TRK-025
-#[test]
-fn the_scoring_configuration_comes_from_the_measured_intervals() {
-    let mut r = Reports::default();
-    // 10 s apart for one aircraft, 40 s for another.
-    for k in 0..20 {
-        reports_push(&mut r, &base_row(0x300001, f64::from(k) * 10.0));
-    }
-    for k in 0..4 {
-        reports_push(&mut r, &base_row(0x300002, f64::from(k) * 40.0));
-    }
-    let (m, _) = adsb_measurements(&r, &AdsbConfig::default());
-    let iv = interval_stats(&m).unwrap();
-    assert_eq!(
-        (iv.n, iv.p50_ns, iv.p90_ns),
-        (22, 10_000_000_000, 40_000_000_000)
-    );
-    let c = scoring_config(&DEFAULT_CONFIG, &iv);
-    assert_eq!(c.expected_interval_ns, 10_000_000_000);
-    assert_eq!(c.init_interval_ns, 40_000_000_000);
-    assert_eq!(c.drop_after_ns, SCORE_DROP_AFTER_NS);
-    assert_eq!(c.drop_after_ns, 120_000_000_000);
-    assert!(interval_stats(&[]).is_none());
-}
-
 // REQ: OA-TRK-026
 #[test]
 fn turns_are_classified_by_transversal_acceleration() {

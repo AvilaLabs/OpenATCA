@@ -14,6 +14,7 @@ use oa_track::adsb::{
     check_adsb_config, AdsbConfig, AdsbQualityCache,
 };
 use oa_track::params::{NACV_BOUND_VEL_SIGMA_MPS, NACV_VEL_SIGMA_MPS};
+use oa_track::scoring::{interval_stats, scoring_config, IntervalStats, SCORE_DROP_AFTER_NS};
 use oa_track::{M_ALT_GEOMETRIC, M_HAS_VEL};
 use oa_truth::{build_truth, DEFAULT_CONFIG, REMOVE_NAMES};
 
@@ -432,4 +433,80 @@ fn the_velocity_noise_comes_from_the_configured_table_by_nacv() {
             (0, 1, 0)
         );
     }
+}
+
+// REQ: OA-TRK-025
+#[test]
+fn the_scoring_configuration_comes_from_the_measured_intervals() {
+    let mut r = Reports::default();
+    // 10 s apart for one aircraft, 40 s for another.
+    for k in 0..20 {
+        reports_push(&mut r, &row(k * 10, 0x300001, 41.9, -88.3));
+    }
+    for k in 0..4 {
+        reports_push(&mut r, &row(k * 40, 0x300002, 41.9, -88.3));
+    }
+    let (m, _) = adsb_measurements(&r, &AdsbConfig::default());
+    let iv = interval_stats(&m).unwrap();
+    assert_eq!(
+        (iv.n, iv.p50_ns, iv.p90_ns, iv.p99_ns),
+        (22, 10_000_000_000, 40_000_000_000, 40_000_000_000)
+    );
+    let c = scoring_config(&oa_track::DEFAULT_CONFIG, &iv);
+    assert_eq!(c.expected_interval_ns, 10_000_000_000);
+    assert_eq!(c.init_interval_ns, 40_000_000_000);
+    assert_eq!(c.drop_after_ns, SCORE_DROP_AFTER_NS);
+    assert_eq!(c.drop_after_ns, 120_000_000_000);
+    assert!(interval_stats(&[]).is_none());
+}
+
+// REQ: OA-TRK-253
+#[test]
+fn interval_stats_survives_extreme_times() {
+    let (m, _) = adsb_measurements(&reports(&[row(0, 1, 41.9, -88.3)]), &AdsbConfig::default());
+    let first = m[0];
+    let extremes = [
+        oa_track::Measurement {
+            toa_ns: i64::MIN,
+            ..first
+        },
+        oa_track::Measurement {
+            toa_ns: i64::MAX,
+            ..first
+        },
+    ];
+    assert!(interval_stats(&extremes).is_none());
+}
+
+// REQ: OA-TRK-025
+#[test]
+fn interval_limits_and_scoring_floors_are_exact() {
+    let mut r = Reports::default();
+    for t in [0, 0, 120, 241] {
+        reports_push(&mut r, &row(t, 1, 41.9, -88.3));
+    }
+    let (m, _) = adsb_measurements(&r, &AdsbConfig::default());
+    assert_eq!(
+        interval_stats(&m),
+        Some(IntervalStats {
+            n: 1,
+            p50_ns: 120_000_000_000,
+            p90_ns: 120_000_000_000,
+            p99_ns: 120_000_000_000,
+        })
+    );
+    let c = scoring_config(
+        &oa_track::DEFAULT_CONFIG,
+        &IntervalStats {
+            n: 1,
+            p50_ns: 0,
+            p90_ns: -1,
+            p99_ns: 0,
+        },
+    );
+    assert_eq!(
+        (c.expected_interval_ns, c.init_interval_ns),
+        (1_000_000_000, 1_000_000_000)
+    );
+    assert_eq!(c.out_capacity, 1 << 20);
 }

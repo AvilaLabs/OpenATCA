@@ -19,7 +19,6 @@ use oa_track_tools::fusion_score::{
     EPOCH_NS, V_OURS_NOREG,
 };
 use oa_track_tools::fusion_world::base_trajs;
-use oa_track_tools::score::interval_stats;
 
 fn small_world() -> BuiltTruth {
     let d = oa_track_tools::fusion_score::site_def(Kind::Terminal);
@@ -201,13 +200,6 @@ fn synthetic_truth_refuses_times_that_overflow_and_bad_origin() {
     for (la, lo) in [(f64::NAN, -87.0), (41.0, f64::INFINITY), (95.0, 0.0)] {
         assert!(build_synthetic_truth(la, lo, EPOCH_NS, &[traj(100.0)]).is_err());
     }
-}
-
-// REQ: OA-TRK-253
-#[test]
-fn interval_stats_survives_extreme_times() {
-    let m = [meas(1, i64::MIN), meas(1, i64::MAX)];
-    assert!(interval_stats(&m).is_none());
 }
 
 // REQ: OA-TRK-253
