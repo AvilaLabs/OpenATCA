@@ -9736,16 +9736,6 @@
           "test_name": "synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning"
         },
         {
-          "requirement_id": "OA-RWY-017",
-          "file": "tools/oa-regional-session/tests/parallel_final.rs",
-          "test_name": "jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap"
-        },
-        {
-          "requirement_id": "OA-RWY-017",
-          "file": "tools/oa-regional-session/tests/parallel_final.rs",
-          "test_name": "exact_4_8s_radial_reports_track_a_blunder_without_degradation"
-        },
-        {
           "requirement_id": "OA-RWY-016",
           "file": "crates/oa-runway/src/final_monitor.rs",
           "test_name": "thirty_degree_blunder_caution_within_prediction"
@@ -14534,6 +14524,16 @@
           "requirement_id": "OA-L23-001",
           "file": "crates/oa-techops/src/monitor.rs",
           "test_name": "monitor_states_and_stale_clock_become_unknown"
+        },
+        {
+          "requirement_id": "OA-RWY-017",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap"
+        },
+        {
+          "requirement_id": "OA-RWY-017",
+          "file": "tools/oa-regional-session/tests/parallel_final.rs",
+          "test_name": "exact_4_8s_radial_reports_track_a_blunder_without_degradation"
         }
       ],
       "proof_refs": []
