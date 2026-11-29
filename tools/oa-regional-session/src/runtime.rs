@@ -2187,7 +2187,8 @@ fn execute(
     performance: Option<&[PerformanceEnvelope]>,
 ) -> Result<ExecutedCutoff, String> {
     if batch.events.iter().any(|e| {
-        e.receipt_ns != batch.receipt_ns
+        batch.receipt_ns <= 0
+            || e.receipt_ns != batch.receipt_ns
             || e.input_receipt_ns < 0
             || e.input_receipt_ns > e.receipt_ns
             || e.source_ns > e.input_receipt_ns
@@ -2219,21 +2220,19 @@ fn execute(
     quarantine_records
         .try_reserve_exact(budget.limit().min(batch.events.len()))
         .map_err(|_| "runtime quarantine output allocation refused")?;
-    if runtime.final_monitor.is_some() {
-        surveillance::surveillance_begin_for_monitor(&mut runtime.surveillance, batch.receipt_ns)?;
-    } else {
-        surveillance::surveillance_begin(&mut runtime.surveillance, batch.receipt_ns)?;
-    }
+    let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
     let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
     let mut controller_dispatches = Vec::with_capacity(budget.limit().min(batch.events.len()));
     let mut prepared =
         PreparedCutoff::new(batch.receipt_ns, batch.source_clock_regressions, budget);
     let source_only_phase = !batch.events.is_empty() && batch.events.iter().all(is_phase_candidate);
+    let mut pending_unmatched_phases = 0u64;
+    let mut pending_stale_phases = 0u64;
     for event in &batch.events {
         let item_started = Instant::now();
         let phase_stage = if is_phase_candidate(event) {
-            Some(surveillance::surveillance_stage_event(
+            Some(surveillance::surveillance_stage_unbegun_event(
                 &runtime.surveillance,
                 event,
             ))
@@ -2243,21 +2242,46 @@ fn execute(
         if let Some(Err(error)) = phase_stage {
             return Err(format!("surveillance adapter preflight: {error:?}"));
         }
-        let class = if matches!(event.kind, crate::input::EventKind::Position { .. }) {
-            Some(CutoffClass::Measurement)
-        } else if is_phase_candidate(event) {
-            match surveillance::phase_candidate_status(&runtime.surveillance, event)? {
-                surveillance::PhaseCandidateStatus::Applicable => Some(CutoffClass::Clear),
-                status => {
-                    surveillance::record_non_applicable_phase(&mut runtime.surveillance, status);
-                    Some(CutoffClass::NonApplicablePhase)
+        let (class, phase_status) =
+            if matches!(event.kind, crate::input::EventKind::Position { .. }) {
+                (Some(CutoffClass::Measurement), None)
+            } else if is_phase_candidate(event) {
+                match surveillance::phase_candidate_status(&runtime.surveillance, event)? {
+                    surveillance::PhaseCandidateStatus::Applicable => {
+                        (Some(CutoffClass::Clear), None)
+                    }
+                    status => (Some(CutoffClass::NonApplicablePhase), Some(status)),
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                (None, None)
+            };
         match class {
             Some(CutoffClass::NonApplicablePhase) => {
+                let status =
+                    phase_status.ok_or("non-applicable phase classification is missing")?;
+                if frame_started {
+                    surveillance::record_non_applicable_phase_count(
+                        &mut runtime.surveillance,
+                        status,
+                        1,
+                    );
+                } else {
+                    match status {
+                        surveillance::PhaseCandidateStatus::Unmatched => {
+                            pending_unmatched_phases = pending_unmatched_phases
+                                .checked_add(1)
+                                .ok_or("unmatched phase audit count overflow")?;
+                        }
+                        surveillance::PhaseCandidateStatus::Stale => {
+                            pending_stale_phases = pending_stale_phases
+                                .checked_add(1)
+                                .ok_or("stale phase audit count overflow")?;
+                        }
+                        surveillance::PhaseCandidateStatus::Applicable => {
+                            return Err("applicable phase was classified as non-applicable".into());
+                        }
+                    }
+                }
                 prepared
                     .push(*event, CutoffClass::NonApplicablePhase)
                     .map_err(|error| format!("cutoff accounting: {error:?}"))?;
@@ -2269,6 +2293,20 @@ fn execute(
             None => prepared
                 .push_other_critical(*event)
                 .map_err(|error| format!("cutoff accounting: {error:?}"))?,
+        }
+        if !frame_started {
+            begin_surveillance_frame(runtime, batch.receipt_ns)?;
+            frame_started = true;
+            surveillance::record_non_applicable_phase_count(
+                &mut runtime.surveillance,
+                surveillance::PhaseCandidateStatus::Unmatched,
+                pending_unmatched_phases,
+            );
+            surveillance::record_non_applicable_phase_count(
+                &mut runtime.surveillance,
+                surveillance::PhaseCandidateStatus::Stale,
+                pending_stale_phases,
+            );
         }
         let item_index = prepared.retained().len() - 1;
         let eligible = transaction_item(event);
@@ -2415,6 +2453,9 @@ fn execute(
     let audit = prepared.audit();
     if source_only_phase && prepared.retained().is_empty() {
         return Ok(ExecutedCutoff { frame: None, audit });
+    }
+    if !frame_started {
+        begin_surveillance_frame(runtime, batch.receipt_ns)?;
     }
     let prepared_batch = prepared.into_batch();
     let input = summarize_input_batch_with_limit(&prepared_batch, budget.limit())
@@ -2756,6 +2797,14 @@ fn execute(
         }),
         audit,
     })
+}
+
+fn begin_surveillance_frame(runtime: &mut RegionalRuntime, receipt_ns: i64) -> Result<(), String> {
+    if runtime.final_monitor.is_some() {
+        surveillance::surveillance_begin_for_monitor(&mut runtime.surveillance, receipt_ns)
+    } else {
+        surveillance::surveillance_begin(&mut runtime.surveillance, receipt_ns)
+    }
 }
 
 /// Runs one clock/input cutoff. Source-only phase candidates return an error without advancing the
@@ -3810,9 +3859,11 @@ mod transaction_tests {
         assert_ne!(order, flight::flight_order_cursor(&engine.flights));
     }
 
+    // Mutation killed: a required route-refusal fence capacity error poisons the runtime and
+    // prevents the next valid frame from continuing.
     // REQ: OA-REG-018
     #[test]
-    fn required_route_refusal_fence_capacity_failure_poisons_runtime() {
+    fn required_route_refusal_fence_capacity_failure_is_atomic() {
         let mut engine = runtime();
         let key = oa_legacy_traj::core::trajectory::FlightKey {
             gufi: 1_u128.to_be_bytes(),
@@ -3841,13 +3892,21 @@ mod transaction_tests {
             events: vec![event],
         };
 
+        let sequence_before = engine.frame_sequence;
+        let route_refusals_before = engine.routes.route_refusals.len();
         assert!(regional_step(&mut engine, &batch)
             .unwrap_err()
             .contains("capacity"));
-        assert!(engine.failed);
-        assert!(regional_step(&mut engine, &batch)
-            .unwrap_err()
-            .contains("reconstruct"));
+        assert!(!engine.failed);
+        assert_eq!(engine.frame_sequence, sequence_before);
+        assert_eq!(engine.routes.route_refusals.len(), route_refusals_before);
+        let continuation = ReceiptBatch {
+            receipt_ns: 3_000_000_000,
+            source_clock_regressions: 0,
+            events: Vec::new(),
+        };
+        let frame = regional_step(&mut engine, &continuation).unwrap();
+        assert_eq!(frame.sequence, sequence_before + 1);
     }
 
     #[test]
@@ -4850,6 +4909,52 @@ mod transaction_tests {
             totals_before
         );
         assert_eq!(regional_last_cutoff_audit(&compatibility), audit_before);
+    }
+
+    // Mutation killed: beginning a rendered frame before deciding that an unmatched phase-only
+    // cutoff has no applicable consumer state.
+    // REQ: OA-RPL-037
+    #[test]
+    fn unmatched_off_grid_phase_cutoff_does_not_advance_frame_clock() {
+        let mut engine = runtime();
+        let base_ns = 1_800_000_000_000_000_000_i64;
+        let first = ReceiptBatch {
+            receipt_ns: base_ns + 9 * surveillance::SECOND_NS,
+            source_clock_regressions: 0,
+            events: Vec::new(),
+        };
+        let first_frame = regional_step(&mut engine, &first).unwrap();
+        let off_grid_ns = base_ns + 9 * surveillance::SECOND_NS + 500_000_000;
+        let unmatched = ReceiptBatch {
+            receipt_ns: off_grid_ns,
+            source_clock_regressions: 0,
+            events: vec![NormalizedEvent {
+                receipt_ns: off_grid_ns,
+                input_receipt_ns: off_grid_ns,
+                source_ns: off_grid_ns,
+                sequence: 1,
+                source_message_id: None,
+                source: SourceKind::Surveillance,
+                identity: Identity {
+                    flight_gufi: 0,
+                    aircraft_address: 0x00ab_cdef,
+                },
+                centre: *b"ZAU1",
+                kind: EventKind::GroundUnknown,
+            }],
+        };
+        assert!(regional_step_optional(&mut engine, &unmatched)
+            .unwrap()
+            .is_none());
+        assert_eq!(engine.frame_sequence, first_frame.sequence);
+
+        let continuation = ReceiptBatch {
+            receipt_ns: base_ns + 10 * surveillance::SECOND_NS,
+            source_clock_regressions: 0,
+            events: Vec::new(),
+        };
+        let next = regional_step(&mut engine, &continuation).unwrap();
+        assert_eq!(next.sequence, first_frame.sequence + 1);
     }
 
     // kills the mutation that rejects a native three-character ARTCC after

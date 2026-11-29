@@ -3584,7 +3584,9 @@ mod tests {
         .expect("bounded raw archive rows adapt")
     }
 
-    fn replay_adapted_events(events: &[NormalizedEvent]) -> Vec<crate::runtime::RegionalFrame> {
+    fn replay_adapted_events(
+        events: &[NormalizedEvent],
+    ) -> (Vec<crate::runtime::RegionalFrame>, Vec<(i64, String)>) {
         let normalized = serialize_recorded_events(events).expect("normalized events serialize");
         let model = crate::cli::synthetic_model().expect("synthetic replay model");
         let snapshot = oa_airspace::core::snapshot::encode(&model).expect("snapshot encodes");
@@ -3601,26 +3603,29 @@ mod tests {
         .expect("runtime accepts synthetic replay model");
         let mut cursor = crate::session::session_cursor_new();
         let mut frames = Vec::new();
+        let mut refused_receipts = Vec::new();
         for line in normalized.split_terminator('\n').skip(1) {
             let event = crate::input::parse_event_line(line).expect("normalized row reparses");
             if let Some(batch) = crate::session::push_event(&mut cursor, event)
                 .expect("normalized prefix remains ordered")
             {
-                frames.push(
-                    crate::runtime::regional_step(&mut runtime, &batch)
-                        .expect("runtime accepts batch"),
-                );
+                match crate::runtime::regional_step_optional(&mut runtime, &batch) {
+                    Ok(Some(frame)) => frames.push(frame),
+                    Ok(None) => {}
+                    Err(error) => refused_receipts.push((batch.receipt_ns, error)),
+                }
             }
         }
         if let Some(batch) =
             crate::session::flush_receipt_group(&mut cursor).expect("final normalized group closes")
         {
-            frames.push(
-                crate::runtime::regional_step(&mut runtime, &batch)
-                    .expect("runtime accepts final batch"),
-            );
+            match crate::runtime::regional_step_optional(&mut runtime, &batch) {
+                Ok(Some(frame)) => frames.push(frame),
+                Ok(None) => {}
+                Err(error) => refused_receipts.push((batch.receipt_ns, error)),
+            }
         }
-        frames
+        (frames, refused_receipts)
     }
 
     // REQ: OA-MIG-415
@@ -4795,7 +4800,8 @@ mod tests {
             6
         );
 
-        let replay = replay_adapted_events(&imported.events);
+        let (replay, refused_receipts) = replay_adapted_events(&imported.events);
+        assert!(refused_receipts.is_empty());
         let after_unmatched_grounds = replay
             .iter()
             .find(|frame| frame.input.receipt_ns == base)
@@ -4810,8 +4816,8 @@ mod tests {
         }));
     }
 
-    // Mutation killed: an over-capacity POS receipt clears an importer phase mirror before the
-    // runtime atomically refuses it, suppressing the later real GroundUnknown clearing event.
+    // Mutation killed: an over-capacity POS receipt is silently erased during import instead of
+    // being refused atomically by the runtime, suppressing the later GroundUnknown clear.
     // REQ: OA-RPL-037
     #[test]
     fn imported_refused_position_cutoff_does_not_hide_later_ground_unknown_ca_clear() {
@@ -4875,21 +4881,22 @@ mod tests {
             ),
         ];
         let imported = adapt_phase_fixture(&frames);
+        assert!(imported.counts.receipt_group_events_refused < imported.recording.total_frames);
         assert_eq!(
-            imported.counts.receipt_group_events_refused,
-            u64::try_from(overfull.len()).expect("fixture row count fits")
+            imported
+                .events
+                .iter()
+                .filter(|event| event.receipt_ns == blocked_receipt)
+                .count(),
+            overfull.len()
         );
-        assert!(!imported
-            .events
-            .iter()
-            .any(|event| event.receipt_ns == blocked_receipt));
         assert!(imported.events.iter().any(|event| {
             event.receipt_ns == clear_receipt
                 && event.identity.aircraft_address == pair[0]
                 && event.kind == EventKind::GroundUnknown
         }));
 
-        let replay = replay_adapted_events(&imported.events);
+        let (replay, refused_receipts) = replay_adapted_events(&imported.events);
         assert!(replay.iter().any(|frame| {
             frame.input.receipt_ns == pair_receipt
                 && frame
@@ -4907,9 +4914,12 @@ mod tests {
             .ca_open
             .iter()
             .all(|alert| { (alert.addr_a, alert.addr_b) != (pair[0], pair[1]) }));
-        assert!(!replay
+        assert!(refused_receipts.iter().any(|(receipt_ns, error)| {
+            *receipt_ns == blocked_receipt && error.contains("ReceiptGroupFull")
+        }));
+        assert!(refused_receipts
             .iter()
-            .any(|frame| frame.input.receipt_ns == blocked_receipt));
+            .all(|(receipt_ns, _)| *receipt_ns == blocked_receipt));
         assert!(replay.iter().any(|frame| {
             frame.input.receipt_ns == clear_receipt
                 && frame
@@ -5534,10 +5544,10 @@ mod tests {
         );
     }
 
-    #[test]
     // Mutation killed: importer-side size refusal discards safety items before runtime can
     // classify the whole cutoff against live state.
     // REQ: OA-RPL-037
+    #[test]
     fn importer_transports_oversized_cutoff_for_single_runtime_classification() {
         let mut output = RecordedAdaptation {
             events: Vec::new(),

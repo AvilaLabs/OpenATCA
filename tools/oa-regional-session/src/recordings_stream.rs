@@ -3540,10 +3540,10 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    // Mutation killed: the streaming adapter rejects a cutoff before the stateful runtime
+    // Mutation killed: the streaming adapter discards a cutoff before the stateful runtime
     // can classify phase candidates and preserve safety events.
     // REQ: OA-RPL-037
+    #[test]
     fn normalized_stream_transports_oversized_adsb_receipt_group_to_runtime(
     ) -> Result<(), Box<dyn Error>> {
         use super::stream_normalized_events;

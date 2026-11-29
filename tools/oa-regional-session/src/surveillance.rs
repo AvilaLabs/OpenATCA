@@ -309,14 +309,18 @@ pub(crate) fn phase_candidate_status(
     })
 }
 
-pub(crate) fn record_non_applicable_phase(s: &mut Surveillance, status: PhaseCandidateStatus) {
+pub(crate) fn record_non_applicable_phase_count(
+    s: &mut Surveillance,
+    status: PhaseCandidateStatus,
+    count: u64,
+) {
     match status {
         PhaseCandidateStatus::Applicable => {}
         PhaseCandidateStatus::Unmatched => {
-            s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(1);
+            s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(count);
         }
         PhaseCandidateStatus::Stale => {
-            s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
+            s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(count);
         }
     }
 }
@@ -1010,6 +1014,21 @@ pub fn surveillance_stage_event(
     s: &Surveillance,
     event: &NormalizedEvent,
 ) -> Result<(), SurveillanceStageError> {
+    surveillance_stage_event_at_cutoff(s, event, true)
+}
+
+pub(crate) fn surveillance_stage_unbegun_event(
+    s: &Surveillance,
+    event: &NormalizedEvent,
+) -> Result<(), SurveillanceStageError> {
+    surveillance_stage_event_at_cutoff(s, event, false)
+}
+
+fn surveillance_stage_event_at_cutoff(
+    s: &Surveillance,
+    event: &NormalizedEvent,
+    require_active_frame: bool,
+) -> Result<(), SurveillanceStageError> {
     if s.failed {
         return Err(SurveillanceStageError::FailedSession);
     }
@@ -1019,8 +1038,17 @@ pub fn surveillance_stage_event(
     {
         return Err(SurveillanceStageError::SealedTimestamp);
     }
-    if s.completed
-        || Some(event.receipt_ns) != s.previous_ns
+    let receipt_state_invalid = if require_active_frame {
+        s.completed || Some(event.receipt_ns) != s.previous_ns
+    } else {
+        if s.completed {
+            s.previous_ns
+                .is_some_and(|previous| event.receipt_ns <= previous)
+        } else {
+            Some(event.receipt_ns) != s.previous_ns
+        }
+    };
+    if receipt_state_invalid
         || event.receipt_ns < 0
         || event.input_receipt_ns < 0
         || event.input_receipt_ns > event.receipt_ns
@@ -4659,11 +4687,15 @@ mod tests {
                     .count(),
                 33
             );
-            assert_eq!(imported.counts.receipt_group_events_refused, 257);
-            assert!(!imported
-                .events
-                .iter()
-                .any(|event| { event.receipt_ns == scenario.blocked_receipt }));
+            assert!(imported.counts.receipt_group_events_refused < imported.recording.total_frames);
+            assert_eq!(
+                imported
+                    .events
+                    .iter()
+                    .filter(|event| event.receipt_ns == scenario.blocked_receipt)
+                    .count(),
+                crate::session::MAX_EVENTS_PER_RECEIPT + 1
+            );
             assert!(imported.events.iter().any(|event| {
                 event.receipt_ns == scenario.clear_receipt
                     && event.identity.aircraft_address == scenario.pair[0]
@@ -4699,7 +4731,14 @@ mod tests {
                 }
                 let batch = batches.iter().find(|batch| batch.receipt_ns == cutoff);
                 if cutoff == scenario.blocked_receipt {
-                    assert!(batch.is_none(), "refused raw cutoff is not delivered");
+                    let transported =
+                        batch.ok_or("over-budget raw cutoff was dropped by importer")?;
+                    assert_eq!(
+                        transported.events.len(),
+                        crate::session::MAX_EVENTS_PER_RECEIPT + 1
+                    );
+                    // This low-level surveillance oracle only receives admitted runtime cutoffs;
+                    // the full regional consumer separately proves atomic refusal of this batch.
                 } else {
                     let batch = batch.ok_or("admitted raw cutoff is missing")?;
                     surveillance_begin(&mut consumer, cutoff)?;
