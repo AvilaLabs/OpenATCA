@@ -705,6 +705,272 @@ mod tests {
         crate::runtime::regional_step(runtime, &batch).expect("grounded pair frame is valid")
     }
 
+    // Mutation killed: charging source-only unmatched phases against the rendered frame ceiling
+    // prevents the later valid measurement pair from reaching the actual runtime consumer.
+    // REQ: OA-RPL-037
+    #[test]
+    fn more_than_frame_limit_of_source_only_cutoffs_preserves_later_alert_pair() {
+        let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
+        let source_only_cutoffs = crate::surveillance::MAX_FRAMES + 1;
+        let totals_before = crate::runtime::regional_phase_candidate_totals(&runtime);
+        let mut last_source_only_rows = 0_u64;
+        for index in 0..source_only_cutoffs {
+            let second = i64::try_from(index + 1).expect("bounded source-only cutoff ordinal");
+            let receipt_ns = second * 1_000_000_000;
+            let sequence = u64::try_from(index + 1).expect("bounded source-only sequence");
+            let mut unmatched = position_for_address(second, 0xabc103, None, None, sequence);
+            unmatched.identity.flight_gufi = 0;
+            unmatched.kind = crate::EventKind::GroundUnknown;
+            let batch = crate::ReceiptBatch {
+                receipt_ns,
+                source_clock_regressions: 0,
+                events: vec![unmatched],
+            };
+            last_source_only_rows =
+                u64::try_from(batch.events.len()).expect("small test batch count fits");
+            assert!(crate::runtime::regional_step_optional(&mut runtime, &batch)
+                .expect("source-only cutoff is classified transactionally")
+                .is_none());
+        }
+        let totals_after = crate::runtime::regional_phase_candidate_totals(&runtime);
+        let last_audit = crate::runtime::regional_last_cutoff_audit(&runtime);
+        let expected_last_audit_retained = last_source_only_rows
+            .min(u64::try_from(crate::session::MAX_EVENTS_PER_RECEIPT).unwrap());
+        assert_eq!(
+            last_audit.non_applicable_phase_events,
+            last_source_only_rows
+        );
+        assert_eq!(
+            last_audit.non_applicable_phase_audit_retained,
+            expected_last_audit_retained
+        );
+        assert_eq!(
+            last_audit.non_applicable_phase_dropped,
+            last_source_only_rows - expected_last_audit_retained
+        );
+        let expected_source_only_total =
+            u64::try_from(source_only_cutoffs).unwrap() * last_source_only_rows;
+        assert_eq!(
+            totals_after.total - totals_before.total,
+            expected_source_only_total
+        );
+        assert_eq!(
+            totals_after.audit_retained - totals_before.audit_retained,
+            expected_source_only_total
+                - u64::try_from(source_only_cutoffs).unwrap()
+                    * (last_source_only_rows - expected_last_audit_retained)
+        );
+        assert_eq!(
+            totals_after.dropped - totals_before.dropped,
+            u64::try_from(source_only_cutoffs).unwrap()
+                * (last_source_only_rows - expected_last_audit_retained)
+        );
+
+        let first_second = i64::try_from(source_only_cutoffs + 1)
+            .expect("following pair receipt remains representable");
+        let first_sequence = u64::try_from(source_only_cutoffs + 1)
+            .expect("following pair sequence remains representable");
+        let first_receipt_ns = first_second * 1_000_000_000;
+        let first_pair = crate::ReceiptBatch {
+            receipt_ns: first_receipt_ns,
+            source_clock_regressions: 0,
+            events: vec![
+                position_for_address(
+                    first_second,
+                    0xabc101,
+                    Some(1500),
+                    Some(-600),
+                    first_sequence,
+                ),
+                position_for_address(
+                    first_second,
+                    0xabc102,
+                    Some(1500),
+                    Some(-600),
+                    first_sequence + 1,
+                ),
+            ],
+        };
+        assert!(
+            crate::runtime::regional_step_optional(&mut runtime, &first_pair)
+                .expect("first measurement pair cutoff is accepted")
+                .is_some()
+        );
+        let next_second = first_second + 1;
+        let next_sequence = first_sequence + 2;
+        let next_receipt_ns = next_second * 1_000_000_000;
+        let second_pair = crate::ReceiptBatch {
+            receipt_ns: next_receipt_ns,
+            source_clock_regressions: 0,
+            events: vec![
+                position_for_address(next_second, 0xabc101, Some(1490), Some(-600), next_sequence),
+                position_for_address(
+                    next_second,
+                    0xabc102,
+                    Some(1490),
+                    Some(-600),
+                    next_sequence + 1,
+                ),
+            ],
+        };
+        let frame = crate::runtime::regional_step_optional(&mut runtime, &second_pair)
+            .expect("second measurement pair cutoff is accepted")
+            .expect("a measurement cutoff produces a frame");
+        assert!(ca_pair_is_open(&frame, 0xabc101, 0xabc102));
+        assert_eq!(frame.phase_candidates_dropped, totals_after.dropped);
+    }
+
+    // Mutation killed: unmatched phase rows consume the safety cutoff budget or shift the IDs of
+    // a live alert pair and its applicable GroundUnknown clear.
+    // REQ: OA-RPL-037
+    #[test]
+    fn cutoff_budget_ignores_nonapplicable_rows_around_alert_pair_and_valid_clear() {
+        let limit = crate::session::MAX_EVENTS_PER_RECEIPT;
+        let candidate_counts = [limit, limit + 1, limit * 2];
+        for non_applicable_count in candidate_counts {
+            let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
+            seed_descending_pair(&mut runtime);
+            let grounded = ground_descending_pair(&mut runtime);
+            assert!(ca_pair_is_open(&grounded, 0xabc101, 0xabc102));
+
+            let receipt_ns = 4_000_000_000;
+            let mut events = Vec::with_capacity(non_applicable_count + 3);
+            let first_candidate_sequence = 8_u64;
+            for offset in 0..non_applicable_count {
+                let sequence = first_candidate_sequence
+                    + u64::try_from(offset).expect("bounded phase-candidate offset");
+                let mut unmatched = position_for_address(4, 0xabc103, None, None, sequence);
+                unmatched.identity.flight_gufi = 0;
+                unmatched.kind = crate::EventKind::GroundUnknown;
+                events.push(unmatched);
+            }
+            let safety_sequence = first_candidate_sequence
+                + u64::try_from(non_applicable_count).expect("bounded candidate group");
+            let measurements = vec![
+                position_for_address(4, 0xabc101, Some(1490), Some(-600), safety_sequence),
+                position_for_address(4, 0xabc102, Some(1490), Some(-600), safety_sequence + 1),
+            ];
+            let mut clear = position_for_address(4, 0xabc102, None, None, safety_sequence + 2);
+            clear.identity.flight_gufi = 0;
+            clear.kind = crate::EventKind::GroundUnknown;
+            let applicable_clears = vec![clear];
+            let retained_safety_events = measurements.len() + applicable_clears.len();
+            let expected_measurement_count =
+                u64::try_from(measurements.len()).expect("fixture count fits audit counter");
+            let expected_clear_count =
+                u64::try_from(applicable_clears.len()).expect("fixture count fits audit counter");
+            events.extend(measurements);
+            events.extend(applicable_clears);
+            let frame = crate::runtime::regional_step_optional(
+                &mut runtime,
+                &crate::ReceiptBatch {
+                    receipt_ns,
+                    source_clock_regressions: 0,
+                    events,
+                },
+            )
+            .expect("bounded mixed cutoff classification succeeds")
+            .expect("measurements and applicable clear produce a frame");
+
+            assert_eq!(frame.input.input_events as usize, retained_safety_events);
+            assert_eq!(
+                frame.cutoff_audit.measurement_events,
+                expected_measurement_count
+            );
+            assert_eq!(frame.cutoff_audit.clear_events, expected_clear_count);
+            assert_eq!(
+                frame.cutoff_audit.non_applicable_phase_events,
+                u64::try_from(non_applicable_count).expect("candidate count fits audit counter")
+            );
+            let unused_slots = limit - retained_safety_events;
+            let expected_audit_retained = non_applicable_count.min(unused_slots);
+            assert_eq!(
+                frame.cutoff_audit.non_applicable_phase_audit_retained,
+                u64::try_from(expected_audit_retained).expect("audit slots fit counter")
+            );
+            assert_eq!(
+                frame.cutoff_audit.non_applicable_phase_dropped,
+                u64::try_from(non_applicable_count - expected_audit_retained)
+                    .expect("dropped count fits counter")
+            );
+            assert_eq!(
+                frame.phase_candidates_dropped,
+                u64::try_from(non_applicable_count - expected_audit_retained)
+                    .expect("dropped candidate count fits audit counter")
+            );
+            assert_eq!(
+                frame.surveillance.ground_transitions_unmatched,
+                u64::try_from(non_applicable_count).expect("candidate count fits audit counter")
+            );
+            assert_eq!(
+                frame.surveillance.ground_transitions_applied,
+                grounded.surveillance.ground_transitions_applied
+            );
+            assert!(ca_pair_is_open(&frame, 0xabc101, 0xabc102));
+        }
+    }
+
+    // Mutation killed: a cutoff refusal after earlier POS mutations leaves partial tracker,
+    // causality, or alert state visible to the next valid clear frame.
+    // REQ: OA-RPL-037
+    #[test]
+    fn late_cutoff_refusal_rolls_back_alert_state_before_valid_clear_continuation() {
+        let mut aborted = regional(regional_msaw_synthetic(32).unwrap());
+        let mut control = regional(regional_msaw_synthetic(32).unwrap());
+        seed_descending_pair(&mut aborted);
+        seed_descending_pair(&mut control);
+        let prior = ground_descending_pair(&mut aborted);
+        let control_prior = ground_descending_pair(&mut control);
+        assert!(ca_pair_is_open(&prior, 0xabc101, 0xabc102));
+        assert!(ca_pair_is_open(&control_prior, 0xabc101, 0xabc102));
+
+        let receipt_ns = 4_000_000_000;
+        let limit = crate::session::MAX_EVENTS_PER_RECEIPT;
+        let first_sequence = 8_u64;
+        let events = (0..=limit)
+            .map(|offset| {
+                let sequence = first_sequence
+                    + u64::try_from(offset).expect("bounded over-budget position offset");
+                position_for_address(4, 0xabc102, Some(1490), Some(-600), sequence)
+            })
+            .collect();
+        let oversized = crate::ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        };
+        let error = crate::runtime::regional_step_optional(&mut aborted, &oversized)
+            .expect_err("one row beyond the shared cutoff budget is refused");
+        assert!(error.contains("ReceiptGroupFull"));
+        assert_eq!(
+            crate::runtime::regional_phase_candidates_dropped(&aborted),
+            crate::runtime::regional_phase_candidates_dropped(&control)
+        );
+
+        let clear_sequence =
+            first_sequence + u64::try_from(limit + 1).expect("bounded clear sequence");
+        let mut clear = position_for_address(4, 0xabc102, None, None, clear_sequence);
+        clear.identity.flight_gufi = 0;
+        clear.kind = crate::EventKind::GroundUnknown;
+        let clear_batch = crate::ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events: vec![clear],
+        };
+        let actual = crate::runtime::regional_step_optional(&mut aborted, &clear_batch)
+            .expect("rollback leaves the original runtime usable")
+            .expect("applicable clear produces the continuation frame");
+        let expected = crate::runtime::regional_step_optional(&mut control, &clear_batch)
+            .expect("control runtime accepts the same valid clear")
+            .expect("control clear produces a frame");
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual.surveillance.ground_transitions_applied,
+            prior.surveillance.ground_transitions_applied
+        );
+        assert!(ca_pair_is_open(&actual, 0xabc101, 0xabc102));
+    }
+
     fn ca_pair_is_open(frame: &crate::runtime::RegionalFrame, left: u32, right: u32) -> bool {
         frame.surveillance.ca_open.iter().any(|alert| {
             (alert.addr_a, alert.addr_b) == (left, right)

@@ -6,9 +6,8 @@
 
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 
-/// Maximum measurement/flight events sharing one receipt timestamp. Ground evidence events remain
-/// in the same atomic group but do not consume this admission budget; all still count toward the
-/// session-wide event limit and batch accounting.
+/// Shared critical-event limit for a receipt cutoff. Ground rows are classified by the runtime
+/// against live state before they enter the critical-event budget.
 pub const MAX_EVENTS_PER_RECEIPT: usize = 256;
 /// Hour-profile ceiling for a dense normalized receipt cutoff.
 pub const RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT: usize = 8_192;
@@ -42,19 +41,28 @@ impl CutoffBudget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CutoffClass {
     Measurement,
-    ApplicablePhase,
+    Clear,
     NonApplicablePhase,
-    Other,
 }
 
-/// The runtime's single prepared view of a cutoff. Retained events stay in their original order;
-/// non-applicable phase rows are counted and excluded before IDs and frame evidence are assigned.
+/// Scalar accounting for the runtime's final classification of one receipt cutoff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CutoffAudit {
+    pub measurement_events: u64,
+    pub clear_events: u64,
+    pub non_applicable_phase_events: u64,
+    pub non_applicable_phase_audit_retained: u64,
+    pub non_applicable_phase_dropped: u64,
+}
+
+/// The runtime's single prepared view of a cutoff. Critical events stay in input order; unused
+/// budget is available to scalar no-op audit accounting, which never assigns transaction IDs.
 pub(crate) struct PreparedCutoff {
     receipt_ns: i64,
     source_clock_regressions: u64,
     budget: CutoffBudget,
     retained: Vec<NormalizedEvent>,
-    dropped_non_applicable_phase: u64,
+    audit: CutoffAudit,
 }
 
 impl PreparedCutoff {
@@ -68,7 +76,7 @@ impl PreparedCutoff {
             source_clock_regressions,
             budget,
             retained: Vec::with_capacity(budget.limit()),
-            dropped_non_applicable_phase: 0,
+            audit: CutoffAudit::default(),
         }
     }
 
@@ -77,13 +85,41 @@ impl PreparedCutoff {
         event: NormalizedEvent,
         class: CutoffClass,
     ) -> Result<(), SessionError> {
-        if class == CutoffClass::NonApplicablePhase {
-            self.dropped_non_applicable_phase = self
-                .dropped_non_applicable_phase
-                .checked_add(1)
-                .ok_or(SessionError::EventCountOverflow)?;
-            return Ok(());
+        match class {
+            CutoffClass::Measurement => {
+                self.audit.measurement_events = self
+                    .audit
+                    .measurement_events
+                    .checked_add(1)
+                    .ok_or(SessionError::EventCountOverflow)?;
+            }
+            CutoffClass::Clear => {
+                self.audit.clear_events = self
+                    .audit
+                    .clear_events
+                    .checked_add(1)
+                    .ok_or(SessionError::EventCountOverflow)?;
+            }
+            CutoffClass::NonApplicablePhase => {
+                self.audit.non_applicable_phase_events = self
+                    .audit
+                    .non_applicable_phase_events
+                    .checked_add(1)
+                    .ok_or(SessionError::EventCountOverflow)?;
+                return Ok(());
+            }
         }
+        self.push_critical(event)
+    }
+
+    pub(crate) fn push_other_critical(
+        &mut self,
+        event: NormalizedEvent,
+    ) -> Result<(), SessionError> {
+        self.push_critical(event)
+    }
+
+    fn push_critical(&mut self, event: NormalizedEvent) -> Result<(), SessionError> {
         if self.retained.len() >= self.budget.limit() {
             return Err(SessionError::ReceiptGroupFull);
         }
@@ -94,12 +130,34 @@ impl PreparedCutoff {
         Ok(())
     }
 
+    pub(crate) fn finalize_audit(&mut self) -> Result<(), SessionError> {
+        let unused = self
+            .budget
+            .limit()
+            .checked_sub(self.retained.len())
+            .ok_or(SessionError::ReceiptGroupFull)?;
+        self.audit.non_applicable_phase_audit_retained = self
+            .audit
+            .non_applicable_phase_events
+            .min(u64::try_from(unused).map_err(|_| SessionError::EventCountOverflow)?);
+        self.audit.non_applicable_phase_dropped = self
+            .audit
+            .non_applicable_phase_events
+            .checked_sub(self.audit.non_applicable_phase_audit_retained)
+            .ok_or(SessionError::EventCountOverflow)?;
+        Ok(())
+    }
+
     pub(crate) fn retained(&self) -> &[NormalizedEvent] {
         &self.retained
     }
 
     pub(crate) fn dropped_non_applicable_phase(&self) -> u64 {
-        self.dropped_non_applicable_phase
+        self.audit.non_applicable_phase_dropped
+    }
+
+    pub(crate) fn audit(&self) -> CutoffAudit {
+        self.audit
     }
 
     pub(crate) fn into_batch(self) -> ReceiptBatch {
@@ -592,10 +650,60 @@ mod profile_limit_tests {
                 )
                 .expect("measurement retains its budget slot after no-op phase candidates");
         }
+        prepared
+            .finalize_audit()
+            .expect("scalar audit fills only unused budget after measurements");
+        let audit = prepared.audit();
+        let unused_budget = budget.limit() - prepared.retained().len();
         assert_eq!(prepared.retained().len(), budget.limit());
         assert_eq!(
+            audit.non_applicable_phase_events,
+            u64::try_from(budget.limit() * 2).expect("bounded test count fits")
+        );
+        assert_eq!(
+            audit.non_applicable_phase_audit_retained,
+            u64::try_from(unused_budget).expect("unused budget fits")
+        );
+        assert_eq!(
+            audit.non_applicable_phase_dropped,
+            audit.non_applicable_phase_events
+        );
+        assert_eq!(
             prepared.dropped_non_applicable_phase(),
-            (budget.limit() * 2) as u64
+            audit.non_applicable_phase_dropped
+        );
+    }
+
+    #[test]
+    fn unused_budget_records_noop_audit_capacity_without_retaining_rows() {
+        let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)
+            .expect("declared profile budget is valid");
+        let mut prepared = super::PreparedCutoff::new(1, 0, budget);
+        let source_only_candidates = budget.limit() * 2;
+        for sequence in 1..=source_only_candidates {
+            let mut candidate = same_receipt_event(sequence as u64);
+            candidate.kind = EventKind::GroundUnknown;
+            prepared
+                .push(candidate, super::CutoffClass::NonApplicablePhase)
+                .expect("non-applicable candidates add only scalar audit totals");
+        }
+        prepared
+            .finalize_audit()
+            .expect("available budget is assigned to audit accounting");
+        let audit = prepared.audit();
+        assert!(prepared.retained().is_empty());
+        assert_eq!(
+            audit.non_applicable_phase_events,
+            u64::try_from(source_only_candidates).expect("bounded test count fits")
+        );
+        assert_eq!(
+            audit.non_applicable_phase_audit_retained,
+            u64::try_from(budget.limit() - prepared.retained().len())
+                .expect("bounded test count fits")
+        );
+        assert_eq!(
+            audit.non_applicable_phase_dropped,
+            audit.non_applicable_phase_events - audit.non_applicable_phase_audit_retained
         );
     }
 

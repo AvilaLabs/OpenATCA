@@ -10,8 +10,9 @@ use crate::flight::{
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
 use crate::route::{self, RouteStore};
 use crate::session::{
-    is_phase_candidate, summarize_input_batch_with_limit, CutoffBudget, CutoffClass, FrameEvidence,
-    PreparedCutoff, ReceiptBatch, MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    is_phase_candidate, summarize_input_batch_with_limit, CutoffAudit, CutoffBudget, CutoffClass,
+    FrameEvidence, PreparedCutoff, ReceiptBatch, MAX_EVENTS_PER_RECEIPT,
+    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
@@ -349,7 +350,16 @@ pub struct RegionalRuntime {
     final_monitor: Option<ConfiguredFinalMonitor>,
     final_monitor_display: RegionalFinalMonitorFrame,
     final_monitor_marker_budget: usize,
-    phase_candidates_dropped: u64,
+    phase_candidate_totals: PhaseCandidateTotals,
+    last_cutoff_audit: CutoffAudit,
+}
+
+/// Cumulative scalar totals for unmatched or stale phase candidates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhaseCandidateTotals {
+    pub total: u64,
+    pub audit_retained: u64,
+    pub dropped: u64,
 }
 
 impl RegionalRuntime {
@@ -389,7 +399,8 @@ impl RegionalRuntime {
                 .transpose()?,
             final_monitor_display: checkpoint_final_monitor_frame(&self.final_monitor_display)?,
             final_monitor_marker_budget: self.final_monitor_marker_budget,
-            phase_candidates_dropped: self.phase_candidates_dropped,
+            phase_candidate_totals: self.phase_candidate_totals,
+            last_cutoff_audit: self.last_cutoff_audit,
         })
     }
 }
@@ -613,6 +624,8 @@ pub struct RegionalFrame {
     pub input: FrameEvidence,
     /// Cumulative count of phase candidates discarded as unmatched or stale at the runtime.
     pub phase_candidates_dropped: u64,
+    /// Per-cutoff scalar evidence from the runtime's final classification.
+    pub cutoff_audit: CutoffAudit,
     pub surveillance: SurveillanceFrame,
     /// Parallel-runway monitor output; NotConfigured is distinct from an empty healthy result.
     pub final_monitor: RegionalFinalMonitorFrame,
@@ -643,7 +656,7 @@ pub struct RegionalFrame {
 
 struct ExecutedCutoff {
     frame: Option<RegionalFrame>,
-    dropped_phase_candidates: u64,
+    audit: CutoffAudit,
 }
 
 /// Aggregate of full-key flight views and co-timed callsign-corroborated track joins for this
@@ -2140,7 +2153,8 @@ fn regional_new_with_source_identity_and_checkpoint(
             Vec::new(),
             None,
         ),
-        phase_candidates_dropped: 0,
+        phase_candidate_totals: PhaseCandidateTotals::default(),
+        last_cutoff_audit: CutoffAudit::default(),
     })
 }
 
@@ -2230,28 +2244,33 @@ fn execute(
             return Err(format!("surveillance adapter preflight: {error:?}"));
         }
         let class = if matches!(event.kind, crate::input::EventKind::Position { .. }) {
-            CutoffClass::Measurement
+            Some(CutoffClass::Measurement)
         } else if is_phase_candidate(event) {
             match surveillance::phase_candidate_status(&runtime.surveillance, event)? {
-                surveillance::PhaseCandidateStatus::Applicable => CutoffClass::ApplicablePhase,
+                surveillance::PhaseCandidateStatus::Applicable => Some(CutoffClass::Clear),
                 status => {
                     surveillance::record_non_applicable_phase(&mut runtime.surveillance, status);
-                    CutoffClass::NonApplicablePhase
+                    Some(CutoffClass::NonApplicablePhase)
                 }
             }
         } else {
-            CutoffClass::Other
+            None
         };
-        if class == CutoffClass::NonApplicablePhase {
-            prepared
+        match class {
+            Some(CutoffClass::NonApplicablePhase) => {
+                prepared
+                    .push(event.clone(), CutoffClass::NonApplicablePhase)
+                    .map_err(|error| format!("cutoff accounting: {error:?}"))?;
+                continue;
+            }
+            Some(class) => prepared
                 .push(event.clone(), class)
-                .map_err(|error| format!("cutoff accounting: {error:?}"))?;
-            continue;
+                .map_err(|error| format!("cutoff accounting: {error:?}"))?,
+            None => prepared
+                .push_other_critical(event.clone())
+                .map_err(|error| format!("cutoff accounting: {error:?}"))?,
         }
-        let item_index = prepared.retained().len();
-        prepared
-            .push(event.clone(), class)
-            .map_err(|error| format!("cutoff accounting: {error:?}"))?;
+        let item_index = prepared.retained().len() - 1;
         let eligible = transaction_item(event);
         let order_result = flight::flight_stage_order(&runtime.flights, &order_cursor, event);
         if !eligible {
@@ -2390,12 +2409,12 @@ fn execute(
             .map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);
     }
-    let dropped_phase_candidates = prepared.dropped_non_applicable_phase();
+    prepared
+        .finalize_audit()
+        .map_err(|error| format!("cutoff audit accounting: {error:?}"))?;
+    let audit = prepared.audit();
     if source_only_phase && prepared.retained().is_empty() {
-        return Ok(ExecutedCutoff {
-            frame: None,
-            dropped_phase_candidates,
-        });
+        return Ok(ExecutedCutoff { frame: None, audit });
     }
     let prepared_batch = prepared.into_batch();
     let input = summarize_input_batch_with_limit(&prepared_batch, budget.limit())
@@ -2707,6 +2726,7 @@ fn execute(
             sequence: runtime.frame_sequence,
             input,
             phase_candidates_dropped: 0,
+            cutoff_audit: audit,
             surveillance,
             final_monitor,
             automation,
@@ -2734,7 +2754,7 @@ fn execute(
                 source_stats: quarantine_stats(&runtime.quarantine_queue)?,
             },
         }),
-        dropped_phase_candidates,
+        audit,
     })
 }
 
@@ -2744,8 +2764,10 @@ pub fn regional_step(
     runtime: &mut RegionalRuntime,
     batch: &ReceiptBatch,
 ) -> Result<RegionalFrame, String> {
-    regional_step_optional(runtime, batch)?
-        .ok_or_else(|| "cutoff contained only non-applicable phase candidates".into())
+    let prior_totals = runtime.phase_candidate_totals;
+    let prior_audit = runtime.last_cutoff_audit;
+    let result = regional_step_optional(runtime, batch);
+    require_published_frame(runtime, prior_totals, prior_audit, result)
 }
 
 /// Runs one input cutoff, returning `None` when all phase candidates are unmatched or stale.
@@ -2765,8 +2787,26 @@ pub fn regional_step_with_performance(
     batch: &ReceiptBatch,
     performance: &[PerformanceEnvelope],
 ) -> Result<RegionalFrame, String> {
-    regional_step_with_performance_optional(runtime, batch, performance)?
-        .ok_or_else(|| "cutoff contained only non-applicable phase candidates".into())
+    let prior_totals = runtime.phase_candidate_totals;
+    let prior_audit = runtime.last_cutoff_audit;
+    let result = regional_step_with_performance_optional(runtime, batch, performance);
+    require_published_frame(runtime, prior_totals, prior_audit, result)
+}
+
+fn require_published_frame(
+    runtime: &mut RegionalRuntime,
+    prior_totals: PhaseCandidateTotals,
+    prior_audit: CutoffAudit,
+    result: Result<Option<RegionalFrame>, String>,
+) -> Result<RegionalFrame, String> {
+    match result? {
+        Some(frame) => Ok(frame),
+        None => {
+            runtime.phase_candidate_totals = prior_totals;
+            runtime.last_cutoff_audit = prior_audit;
+            Err("cutoff contained only non-applicable phase candidates".into())
+        }
+    }
 }
 
 pub fn regional_step_with_performance_optional(
@@ -2796,30 +2836,55 @@ fn regional_step_inner(
     }
     let mut staged = runtime.checkpoint_clone()?;
     let executed = execute(&mut staged, batch, performance)?;
-    let dropped_total = runtime
-        .phase_candidates_dropped
-        .checked_add(executed.dropped_phase_candidates)
-        .ok_or("phase candidate audit counter overflow")?;
+    let totals = PhaseCandidateTotals {
+        total: runtime
+            .phase_candidate_totals
+            .total
+            .checked_add(executed.audit.non_applicable_phase_events)
+            .ok_or("phase candidate total counter overflow")?,
+        audit_retained: runtime
+            .phase_candidate_totals
+            .audit_retained
+            .checked_add(executed.audit.non_applicable_phase_audit_retained)
+            .ok_or("phase candidate audit-retained counter overflow")?,
+        dropped: runtime
+            .phase_candidate_totals
+            .dropped
+            .checked_add(executed.audit.non_applicable_phase_dropped)
+            .ok_or("phase candidate dropped counter overflow")?,
+    };
     match executed.frame {
         Some(mut frame) => {
             route::advance_route_history_watermark(
                 &mut staged.routes,
                 batch.receipt_ns / 1_000_000,
             );
-            staged.phase_candidates_dropped = dropped_total;
-            frame.phase_candidates_dropped = dropped_total;
+            staged.phase_candidate_totals = totals;
+            staged.last_cutoff_audit = executed.audit;
+            frame.phase_candidates_dropped = totals.dropped;
+            frame.cutoff_audit = executed.audit;
             *runtime = staged;
             Ok(Some(frame))
         }
         None => {
-            runtime.phase_candidates_dropped = dropped_total;
+            runtime.phase_candidate_totals = totals;
+            runtime.last_cutoff_audit = executed.audit;
             Ok(None)
         }
     }
 }
 
 pub fn regional_phase_candidates_dropped(runtime: &RegionalRuntime) -> u64 {
-    runtime.phase_candidates_dropped
+    runtime.phase_candidate_totals.dropped
+}
+
+pub fn regional_phase_candidate_totals(runtime: &RegionalRuntime) -> PhaseCandidateTotals {
+    runtime.phase_candidate_totals
+}
+
+/// Returns scalar classification counts for the latest cutoff, including source-only cutoffs.
+pub fn regional_last_cutoff_audit(runtime: &RegionalRuntime) -> CutoffAudit {
+    runtime.last_cutoff_audit
 }
 
 pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
@@ -4721,7 +4786,7 @@ mod transaction_tests {
     }
 
     // Mutation killed: counting unmatched phase rows against the u16 evidence ceiling poisons
-    // later safety cutoffs even though the runtime has no track to update.
+    // later safety cutoffs, or mutates the compatibility runtime when it returns an error.
     // REQ: OA-RPL-037
     #[test]
     fn unmatched_phase_cutoff_over_u16_evidence_limit_is_source_only_and_does_not_poison() {
@@ -4749,6 +4814,10 @@ mod transaction_tests {
             source_clock_regressions: 0,
             events,
         };
+        let candidate_count = u64::try_from(batch.events.len()).unwrap();
+        let audit_capacity = candidate_count.min(
+            u64::try_from(MAX_EVENTS_PER_RECEIPT).expect("cutoff capacity fits audit counter"),
+        );
 
         assert!(regional_step_optional(&mut engine, &batch)
             .unwrap()
@@ -4756,9 +4825,31 @@ mod transaction_tests {
         assert!(!engine.failed);
         assert_eq!(engine.frame_sequence, before_sequence);
         assert_eq!(
-            regional_phase_candidates_dropped(&engine),
-            batch.events.len() as u64
+            regional_last_cutoff_audit(&engine).non_applicable_phase_events,
+            candidate_count
         );
+        assert_eq!(
+            regional_last_cutoff_audit(&engine).non_applicable_phase_audit_retained,
+            audit_capacity
+        );
+        assert_eq!(
+            regional_last_cutoff_audit(&engine).non_applicable_phase_dropped,
+            candidate_count - audit_capacity
+        );
+        assert_eq!(
+            regional_phase_candidates_dropped(&engine),
+            candidate_count - audit_capacity
+        );
+
+        let mut compatibility = runtime();
+        let totals_before = regional_phase_candidate_totals(&compatibility);
+        let audit_before = regional_last_cutoff_audit(&compatibility);
+        assert!(regional_step(&mut compatibility, &batch).is_err());
+        assert_eq!(
+            regional_phase_candidate_totals(&compatibility),
+            totals_before
+        );
+        assert_eq!(regional_last_cutoff_audit(&compatibility), audit_before);
     }
 
     // kills the mutation that rejects a native three-character ARTCC after

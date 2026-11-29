@@ -39,13 +39,14 @@ pub use input::{
     NormalizedEvent, RouteFixInput, SourceKind, MAX_EVENT_LINE_BYTES,
 };
 pub use runtime::{
-    regional_new_with_profile, regional_profile_limits, RegionalRunProfile,
+    regional_last_cutoff_audit, regional_new_with_profile, regional_phase_candidate_totals,
+    regional_profile_limits, PhaseCandidateTotals, RegionalRunProfile,
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
 pub use session::{
     flush_receipt_group, push_event, session_cursor_new, session_cursor_new_with_limit,
     session_cursor_new_with_profile_limits, session_total_events, summarize_input_batch,
-    summarize_input_batch_with_limit, FrameEvidence, ReceiptBatch, SessionCursor, SessionError,
-    MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
+    summarize_input_batch_with_limit, CutoffAudit, FrameEvidence, ReceiptBatch, SessionCursor,
+    SessionError, MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
     RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };

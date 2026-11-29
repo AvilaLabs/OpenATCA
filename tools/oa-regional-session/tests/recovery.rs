@@ -387,7 +387,7 @@ fn acknowledge(worker: &mut Worker, generation: u64, sequence: u64) {
 // Mutation killed: routing a source-only phase cutoff through the frame API aborts replay and
 // prevents later input from continuing after SKIPPED; co-timed source identity/callsign evidence
 // also remains part of the recovered replay frame oracle.
-// REQ: OA-REG-010
+// REQ: OA-REG-010, OA-RPL-037
 #[test]
 fn integrated_runtime_recomputes_retained_prefix_across_process_death() {
     let batches = batches();
