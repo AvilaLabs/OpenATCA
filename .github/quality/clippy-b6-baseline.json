@@ -38,14 +38,14 @@
     "oa-iwxxm": {"too_many_lines":5,"too_many_arguments":0},
     "oa-j2k": {"too_many_lines":2,"too_many_arguments":0},
     "oa-json": {"too_many_lines":0,"too_many_arguments":0},
-    "oa-legacy-traj": {"too_many_lines":8,"too_many_arguments":1},
+    "oa-legacy-traj": {"too_many_lines":5,"too_many_arguments":1},
     "oa-math": {"too_many_lines":0,"too_many_arguments":0},
     "oa-migration": {"too_many_lines":1,"too_many_arguments":0},
     "oa-migration-shadow": {"too_many_lines":1,"too_many_arguments":0},
     "oa-migration-switch": {"too_many_lines":0,"too_many_arguments":0},
     "oa-modes": {"too_many_lines":0,"too_many_arguments":0},
     "oa-msaw": {"too_many_lines":1,"too_many_arguments":0},
-    "oa-msaw-run": {"too_many_lines":7,"too_many_arguments":0},
+    "oa-msaw-run": {"too_many_lines":5,"too_many_arguments":0},
     "oa-mva": {"too_many_lines":3,"too_many_arguments":0},
     "oa-nam": {"too_many_lines":0,"too_many_arguments":0},
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
@@ -80,6 +80,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":175,"too_many_arguments":40},
+  "totals": {"too_many_lines":170,"too_many_arguments":40},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }
