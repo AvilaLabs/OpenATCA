@@ -1,7 +1,7 @@
 {
   "schema": "openatca-clippy-b6-baseline-v1",
   "measured_source_commit": "9c557400b633d3e6d6322168176f3531a7f1ff29",
-  "measurement_status": "exact workspace native Clippy:170 long-function/40 argument diagnostics; source-bound spare qualification",
+  "measurement_status": "unmeasured source-only adjustment; pending combined-train Clippy",
   "crates": {
     "oa-adapt": {"too_many_lines":4,"too_many_arguments":3},
     "oa-adsb": {"too_many_lines":1,"too_many_arguments":0},
@@ -16,9 +16,7 @@
     "oa-bench": {"too_many_lines":9,"too_many_arguments":2},
     "oa-build-info": {"too_many_lines":0,"too_many_arguments":0},
     "oa-ca": {"too_many_lines":1,"too_many_arguments":0},
-    "oa-ca-run": {"too_many_lines":1,"too_many_arguments":0},
     "oa-certification": {"too_many_lines":5,"too_many_arguments":0},
-    "oa-compass": {"too_many_lines":4,"too_many_arguments":0},
     "oa-csv": {"too_many_lines":0,"too_many_arguments":0},
     "oa-deflate": {"too_many_lines":0,"too_many_arguments":0},
     "oa-demo-engine": {"too_many_lines":2,"too_many_arguments":0},
@@ -51,11 +49,9 @@
     "oa-nam": {"too_many_lines":0,"too_many_arguments":0},
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
     "oa-notam": {"too_many_lines":4,"too_many_arguments":0},
-    "oa-perf": {"too_many_lines":6,"too_many_arguments":0},
     "oa-quarantine": {"too_many_lines":0,"too_many_arguments":0},
     "oa-regional-session": {"too_many_lines":23,"too_many_arguments":7},
     "oa-replay": {"too_many_lines":2,"too_many_arguments":0},
-    "oa-replay-diff": {"too_many_lines":0,"too_many_arguments":0},
     "oa-runway": {"too_many_lines":0,"too_many_arguments":0},
     "oa-safety": {"too_many_lines":0,"too_many_arguments":0},
     "oa-scope-replay": {"too_many_lines":7,"too_many_arguments":1},
@@ -81,6 +77,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":170,"too_many_arguments":40},
+  "totals": {"too_many_lines":159,"too_many_arguments":40},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }
