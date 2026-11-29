@@ -14,14 +14,6 @@
 use crate::core::palette::PALETTE_LEN;
 use std::fmt;
 
-// Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
-pub(crate) fn checkpoint_vec<T: Clone>(source: &Vec<T>) -> Option<Vec<T>> {
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(source.capacity()).ok()?;
-    copy.extend_from_slice(source);
-    Some(copy)
-}
-
 /// Most rows any one table of a display list may be given. A table of 2^24 rows of 4-byte
 /// values is 64 MB and a full list stays near 1 GB; the real ZAU model asks for a small fraction
 /// of this, so a request above it is a malformed or hostile model, not a map.
@@ -195,47 +187,47 @@ pub fn list_checkpoint(source: &DisplayList) -> Option<DisplayList> {
     Some(DisplayList {
         caps: source.caps,
         lines: Lines {
-            x0: checkpoint_vec(&source.lines.x0)?,
-            y0: checkpoint_vec(&source.lines.y0)?,
-            x1: checkpoint_vec(&source.lines.x1)?,
-            y1: checkpoint_vec(&source.lines.y1)?,
-            colour: checkpoint_vec(&source.lines.colour)?,
-            layer: checkpoint_vec(&source.lines.layer)?,
-            width: checkpoint_vec(&source.lines.width)?,
+            x0: crate::core::checkpoint_vec(&source.lines.x0)?,
+            y0: crate::core::checkpoint_vec(&source.lines.y0)?,
+            x1: crate::core::checkpoint_vec(&source.lines.x1)?,
+            y1: crate::core::checkpoint_vec(&source.lines.y1)?,
+            colour: crate::core::checkpoint_vec(&source.lines.colour)?,
+            layer: crate::core::checkpoint_vec(&source.lines.layer)?,
+            width: crate::core::checkpoint_vec(&source.lines.width)?,
         },
         rects: Rects {
-            x0: checkpoint_vec(&source.rects.x0)?,
-            y0: checkpoint_vec(&source.rects.y0)?,
-            x1: checkpoint_vec(&source.rects.x1)?,
-            y1: checkpoint_vec(&source.rects.y1)?,
-            colour: checkpoint_vec(&source.rects.colour)?,
-            layer: checkpoint_vec(&source.rects.layer)?,
+            x0: crate::core::checkpoint_vec(&source.rects.x0)?,
+            y0: crate::core::checkpoint_vec(&source.rects.y0)?,
+            x1: crate::core::checkpoint_vec(&source.rects.x1)?,
+            y1: crate::core::checkpoint_vec(&source.rects.y1)?,
+            colour: crate::core::checkpoint_vec(&source.rects.colour)?,
+            layer: crate::core::checkpoint_vec(&source.rects.layer)?,
         },
         circles: Circles {
-            x: checkpoint_vec(&source.circles.x)?,
-            y: checkpoint_vec(&source.circles.y)?,
-            r: checkpoint_vec(&source.circles.r)?,
-            colour: checkpoint_vec(&source.circles.colour)?,
-            layer: checkpoint_vec(&source.circles.layer)?,
+            x: crate::core::checkpoint_vec(&source.circles.x)?,
+            y: crate::core::checkpoint_vec(&source.circles.y)?,
+            r: crate::core::checkpoint_vec(&source.circles.r)?,
+            colour: crate::core::checkpoint_vec(&source.circles.colour)?,
+            layer: crate::core::checkpoint_vec(&source.circles.layer)?,
         },
         polylines: Polylines {
-            start: checkpoint_vec(&source.polylines.start)?,
-            len: checkpoint_vec(&source.polylines.len)?,
-            colour: checkpoint_vec(&source.polylines.colour)?,
-            layer: checkpoint_vec(&source.polylines.layer)?,
-            width: checkpoint_vec(&source.polylines.width)?,
+            start: crate::core::checkpoint_vec(&source.polylines.start)?,
+            len: crate::core::checkpoint_vec(&source.polylines.len)?,
+            colour: crate::core::checkpoint_vec(&source.polylines.colour)?,
+            layer: crate::core::checkpoint_vec(&source.polylines.layer)?,
+            width: crate::core::checkpoint_vec(&source.polylines.width)?,
         },
-        poly_x: checkpoint_vec(&source.poly_x)?,
-        poly_y: checkpoint_vec(&source.poly_y)?,
+        poly_x: crate::core::checkpoint_vec(&source.poly_x)?,
+        poly_y: crate::core::checkpoint_vec(&source.poly_y)?,
         texts: Texts {
-            x: checkpoint_vec(&source.texts.x)?,
-            y: checkpoint_vec(&source.texts.y)?,
-            size: checkpoint_vec(&source.texts.size)?,
-            align: checkpoint_vec(&source.texts.align)?,
-            start: checkpoint_vec(&source.texts.start)?,
-            len: checkpoint_vec(&source.texts.len)?,
-            colour: checkpoint_vec(&source.texts.colour)?,
-            layer: checkpoint_vec(&source.texts.layer)?,
+            x: crate::core::checkpoint_vec(&source.texts.x)?,
+            y: crate::core::checkpoint_vec(&source.texts.y)?,
+            size: crate::core::checkpoint_vec(&source.texts.size)?,
+            align: crate::core::checkpoint_vec(&source.texts.align)?,
+            start: crate::core::checkpoint_vec(&source.texts.start)?,
+            len: crate::core::checkpoint_vec(&source.texts.len)?,
+            colour: crate::core::checkpoint_vec(&source.texts.colour)?,
+            layer: crate::core::checkpoint_vec(&source.texts.layer)?,
         },
         text: {
             let mut text = String::new();
