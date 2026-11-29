@@ -3,8 +3,8 @@
 
 use oa_geo::aeqd::{frame_new, project, try_frame_from_true_velocity_at};
 use oa_safety::inhibit::{
-    alert_control_suppress, inhibit_suppress_pair, inhibit_terminal_suppress_pair, AlertCandidate,
-    InhibitTable, TerminalEndpoint, TerminalPairCandidate, CONTROL_LOOKUP_WORK_MAX,
+    alert_control_suppress, inhibit_suppress_pair, AlertCandidate, InhibitTable,
+    CONTROL_LOOKUP_WORK_MAX,
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
@@ -13,9 +13,9 @@ use crate::solve::{predict, Prediction, Vertical};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
-    AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN, AF_SUPPRESSED,
-    AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED, F_RADAR_ONLY, F_UNCERTAIN,
-    MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
+    AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
+    AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
+    F_RADAR_ONLY, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
 };
 use crate::volume::volume_minima;
 
@@ -33,136 +33,6 @@ pub struct CycleOut {
     /// Rows or values left out or altered: bad, duplicate, above 85 degrees of latitude, with a
     /// radius held to the cap, or lost before reaching the cycle.
     pub input_short: u64,
-}
-
-/// Maximum corrected-altitude entries admitted by the terminal-control side channel.
-pub const CA_TERMINAL_ALTITUDE_CAP: usize = 8192;
-
-/// Corrected terminal altitude tied to one exact address and position/source timestamp. The
-/// constructor rejects malformed values; callers cannot construct an unchecked record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
-pub struct TerminalAltitude {
-    addr: u32,
-    lat_e7: i32,
-    lon_e7: i32,
-    altitude_ft: i32,
-    source_ns: i64,
-}
-
-// Budget: one corrected position/time snapshot per admitted terminal endpoint (8192 maximum).
-const _: () = assert!(core::mem::size_of::<TerminalAltitude>() == 24);
-
-impl TerminalAltitude {
-    pub fn new(
-        addr: u32,
-        lat_e7: i32,
-        lon_e7: i32,
-        altitude_ft: i32,
-        source_ns: i64,
-    ) -> Result<Self, &'static str> {
-        if addr == 0
-            || !(-900_000_000..=900_000_000).contains(&lat_e7)
-            || !(-1_800_000_000..=1_800_000_000).contains(&lon_e7)
-            || !(-100_000..=100_000).contains(&altitude_ft)
-            || source_ns < 0
-        {
-            return Err("invalid terminal altitude observation");
-        }
-        Ok(Self {
-            addr,
-            lat_e7,
-            lon_e7,
-            altitude_ft,
-            source_ns,
-        })
-    }
-}
-
-/// Cycle-local inhibition inputs. Only this context can carry corrected endpoint altitudes to
-/// terminal controls; ordinary CA detector rows keep their original altitude unchanged.
-// A7.2: cold struct, size guard waived (one borrowed invocation context, never stored per track).
-pub struct CaCycleInhibits<'a> {
-    table: &'a mut InhibitTable,
-    terminal_altitudes: &'a [TerminalAltitude],
-    max_terminal_source_age_ns: i64,
-    source_valid: bool,
-}
-
-impl<'a> CaCycleInhibits<'a> {
-    fn area_only(table: &'a mut InhibitTable) -> Self {
-        Self {
-            table,
-            terminal_altitudes: &[],
-            max_terminal_source_age_ns: 0,
-            source_valid: true,
-        }
-    }
-
-    pub fn new(
-        table: &'a mut InhibitTable,
-        terminal_altitudes: &'a [TerminalAltitude],
-        max_terminal_source_age_ns: i64,
-    ) -> Result<Self, &'static str> {
-        if max_terminal_source_age_ns < 0
-            || terminal_altitudes.len() > CA_TERMINAL_ALTITUDE_CAP
-            || terminal_altitudes.windows(2).any(|rows| {
-                rows.first()
-                    .zip(rows.get(1))
-                    .is_none_or(|(a, b)| a.addr >= b.addr)
-            })
-        {
-            return Err("terminal altitude table is invalid or over capacity");
-        }
-        Ok(Self {
-            table,
-            terminal_altitudes,
-            max_terminal_source_age_ns,
-            source_valid: true,
-        })
-    }
-
-    fn valid_at(&self, time_ns: i64) -> bool {
-        self.terminal_altitudes
-            .iter()
-            .all(|row| row.source_ns <= time_ns)
-    }
-}
-
-fn terminal_pair(
-    context: &CaCycleInhibits<'_>,
-    alert: AlertCandidate,
-    a: &CaTrack,
-    b: &CaTrack,
-) -> Option<TerminalPairCandidate> {
-    let endpoint = |track: &CaTrack| {
-        if track.flags & (F_COAST | F_UNCERTAIN | F_IDENTITY_UNCONFIRMED) != 0 {
-            return None;
-        }
-        let lat_e7 = oa_ieee::round(track.lat_deg * 1.0e7) as i32;
-        let lon_e7 = oa_ieee::round(track.lon_deg * 1.0e7) as i32;
-        let row = context
-            .terminal_altitudes
-            .binary_search_by_key(&track.addr, |value| value.addr)
-            .ok()
-            .and_then(|index| context.terminal_altitudes.get(index))?;
-        if row.lat_e7 != lat_e7 || row.lon_e7 != lon_e7 {
-            return None;
-        }
-        Some(TerminalEndpoint {
-            addr: track.addr,
-            lat_e7,
-            lon_e7,
-            corrected_alt_ft: Some(row.altitude_ft),
-            source_ns: row.source_ns,
-        })
-    };
-    Some(TerminalPairCandidate {
-        alert,
-        endpoint_a: endpoint(a)?,
-        endpoint_b: endpoint(b)?,
-        max_source_age_ns: context.max_terminal_source_age_ns,
-    })
 }
 
 fn add_count(total: &mut u64, increment: u64, overflowed: &mut bool) {
@@ -241,6 +111,7 @@ fn add(t: &mut CycleStats, s: &CycleStats) {
     );
     add_count(&mut t.opened, s.opened, &mut overflowed);
     add_count(&mut t.closed, s.closed, &mut overflowed);
+    add_count(&mut t.ground_closed, s.ground_closed, &mut overflowed);
     add_count(&mut t.open_dropped, s.open_dropped, &mut overflowed);
     add_count(&mut t.alt_lost, s.alt_lost, &mut overflowed);
     add_count(&mut t.alt_lost_dropped, s.alt_lost_dropped, &mut overflowed);
@@ -465,7 +336,7 @@ fn evaluate(
     j: usize,
     t_ns: i64,
     stats: &mut CycleStats,
-    inhibits: &mut Option<&mut CaCycleInhibits<'_>>,
+    inhibits: &mut Option<&mut InhibitTable>,
 ) -> bool {
     let (Some(oi), Some(oj), Some(fi)) = (
         st.obs.get(i).copied(),
@@ -566,11 +437,11 @@ fn evaluate(
         flags,
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
     };
-    if let Some(context) = inhibits.as_deref_mut() {
+    if let Some(table) = inhibits.as_deref_mut() {
         let key = pair_key(oi.addr, oj.addr);
         let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
         let alert_start_ns = existing.map_or(t_ns, |a| a.start_ns);
-        let overflow_before = oa_safety::inhibit::suppressed_overflow(context.table);
+        let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
         let altitude = alt_known.then_some(oa_ieee::round(mid_alt) as i32);
         let candidate = AlertCandidate {
             net: NetId::ConflictAlert,
@@ -583,23 +454,15 @@ fn evaluate(
             now_ns: t_ns,
             control_work_budget: CONTROL_LOOKUP_WORK_MAX,
         };
-        let area_controls = inhibit_suppress_pair(context.table, &candidate);
+        let area_controls = inhibit_suppress_pair(table, &candidate);
         let mut controlled = area_controls.count > 0;
-        match alert_control_suppress(context.table, &candidate) {
+        match alert_control_suppress(table, &candidate) {
             Ok(controlled_by_pair_or_group) => controlled |= controlled_by_pair_or_group,
             Err(_) => {
                 stats.control_lookup_refused += 1;
             }
         }
-        if !controlled && context.source_valid {
-            if let Some(pair) = terminal_pair(context, candidate, &oi, &oj) {
-                match inhibit_terminal_suppress_pair(context.table, &pair) {
-                    Ok(suppressed) => controlled |= suppressed,
-                    Err(_) => stats.control_lookup_refused += 1,
-                }
-            }
-        }
-        let overflow_after = oa_safety::inhibit::suppressed_overflow(context.table);
+        let overflow_after = oa_safety::inhibit::suppressed_overflow(table);
         stats.suppressions_dropped = stats
             .suppressions_dropped
             .saturating_add(overflow_after.saturating_sub(overflow_before));
@@ -851,26 +714,7 @@ pub fn ca_cycle_with_inhibits(
     net: &mut StateTable,
     inhibits: &mut InhibitTable,
 ) -> CycleOut {
-    let mut context = CaCycleInhibits::area_only(inhibits);
-    ca_cycle_inner(st, t_ns, rows, alerts, events, net, Some(&mut context))
-}
-
-/// Conflict-alert cycle with both ordinary inhibitions and checked corrected-altitude input for
-/// runway-derived terminal controls. Invalid future source times disable terminal eligibility for
-/// this cycle and are counted; detector rows and ordinary suppression behavior still run.
-pub fn ca_cycle_with_terminal_inhibits(
-    st: &mut CaState,
-    t_ns: i64,
-    rows: &[CaTrack],
-    alerts: &mut AlertLog,
-    events: &mut EventLog,
-    net: &mut StateTable,
-    mut inhibits: CaCycleInhibits<'_>,
-) -> CycleOut {
-    if !inhibits.valid_at(t_ns) {
-        inhibits.source_valid = false;
-    }
-    ca_cycle_inner(st, t_ns, rows, alerts, events, net, Some(&mut inhibits))
+    ca_cycle_inner(st, t_ns, rows, alerts, events, net, Some(inhibits))
 }
 
 fn ca_cycle_inner(
@@ -880,15 +724,9 @@ fn ca_cycle_inner(
     alerts: &mut AlertLog,
     events: &mut EventLog,
     net: &mut StateTable,
-    mut inhibits: Option<&mut CaCycleInhibits<'_>>,
+    mut inhibits: Option<&mut InhibitTable>,
 ) -> CycleOut {
     let mut stats = CycleStats::default();
-    if inhibits
-        .as_ref()
-        .is_some_and(|context| !context.source_valid)
-    {
-        stats.control_lookup_refused = 1;
-    }
     if st.started && t_ns <= st.last_ns {
         stats.out_of_order = 1;
         let report = NetReport::Unavailable {
@@ -987,6 +825,8 @@ fn ca_cycle_inner(
             || ground_reported(observed_tracks, open.addr_b);
         if is_ground_reported {
             open.end_ns = t_ns;
+            open.flags |= AF_GROUND_CLOSED;
+            stats.ground_closed += 1;
         }
         if is_ground_reported || t_ns.saturating_sub(open.end_ns) >= hyst {
             if !alert_push(alerts, open) {
@@ -1100,20 +940,24 @@ mod lifetime_stats_tests {
         let mut totals = CycleStats {
             cycles: 12,
             opened: 5,
+            ground_closed: 4,
             rows_lost_upstream: 2,
             ..CycleStats::default()
         };
         let cycle = CycleStats {
             cycles: 1,
             opened: 2,
+            ground_closed: 2,
             rows_lost_upstream: 3,
             ..CycleStats::default()
         };
+        let expected_ground_closed = totals.ground_closed + cycle.ground_closed;
 
         add(&mut totals, &cycle);
 
         assert_eq!(totals.cycles, 13);
         assert_eq!(totals.opened, 7);
+        assert_eq!(totals.ground_closed, expected_ground_closed);
         assert_eq!(totals.rows_lost_upstream, 5);
         assert!(!totals.count_overflow);
     }
@@ -1124,12 +968,14 @@ mod lifetime_stats_tests {
         let mut totals = CycleStats {
             cycles: u64::MAX,
             rows_bad: u64::MAX,
+            ground_closed: u64::MAX,
             rows_lost_upstream: u64::MAX,
             ..CycleStats::default()
         };
         let cycle = CycleStats {
             cycles: 1,
             rows_bad: 1,
+            ground_closed: 1,
             rows_lost_upstream: 1,
             ..CycleStats::default()
         };
@@ -1138,6 +984,7 @@ mod lifetime_stats_tests {
 
         assert_eq!(totals.cycles, u64::MAX);
         assert_eq!(totals.rows_bad, u64::MAX);
+        assert_eq!(totals.ground_closed, u64::MAX);
         assert_eq!(totals.rows_lost_upstream, u64::MAX);
         assert!(totals.count_overflow);
         assert_eq!(

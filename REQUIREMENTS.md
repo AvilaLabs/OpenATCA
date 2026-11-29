@@ -430,12 +430,6 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
   encodings and package component sets remain unchanged. Issuance returns its digest only after read-back
   verifies the exact preset body, component set, manifest pin and facility. Digests establish byte integrity,
   not issuer authentication or operational approval.
-- **OA-ADAPT-007** Manifest v5 preserves v1–v4 package formats and requires the existing PVER component plus a
-  versioned, checksummed terminal-profile component; the CA preset remains optional. Verification binds each
-  present component's identity, length and digest. Before normal runtime installation, each terminal runway end
-  must resolve to exactly one threshold in the same verified snapshot. Missing, damaged, misbound or ambiguous
-  terminal data is refused without partial installation. This checks synthetic package consistency, not issuer
-  authentication, facility approval or operational suitability.
 
 ### Synthetic performance verification and certification evidence (oa-certification)
 
@@ -6107,11 +6101,6 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   acknowledgement of that instance. A full receipt log counts the lost entry while suppression
   still applies and degrades the net. Acknowledgement does not resolve or close the detected
   conflict, and cannot carry to a later alert instance.
-- **OA-SAF-024** Terminal suppression controls are bounded, validated runway-derived footprints with a finite
-  half-open time interval and vertical band. A pair is eligible only when both endpoints have current-position,
-  fresh accepted barometric-altitude evidence corrected using a current local QNH setting at the CA cycle time;
-  missing or ineligible evidence leaves the conflict visible. Suppression records the exact alert instance and
-  does not close detector state. These checks do not establish facility approval or operational suitability.
 - **OA-DSP-067** A newest track update dated after now is never fresh: the banner says `PICTURE TIME
   INCONSISTENT`.
 - **OA-DSP-068** Any loss in the safety record (event log overflow, suppressions lost, expired
@@ -6265,9 +6254,11 @@ configuration with no default; the crate's tests use synthetic values.
   speed over the bound, a non-finite value or an altitude or rate out of range are refused, all counted. The
   summary also reports overlapping bad-row reason counts for latitude, longitude, velocity components,
   speed, altitude and vertical rate; these subsets are not additional rejected rows and must not be summed.
-- **OA-CA-016** A pair with either aircraft explicitly on the ground is left out and counted, and
-  any already-open alert for that pair closes at the current cycle. Unknown ground state remains
-  eligible; an ordinary position observation never establishes airborne state.
+- **OA-CA-016** An explicit current GROUND report on either endpoint excludes the pair and is counted.
+  A previously open alert ends with the ground-exclusion close reason, counted in that cycle's audit.
+  Unknown ground state remains eligible. The regional consumer accepts GROUND only after the last
+  ordinary position in source-time/receipt-sequence order; any later ordinary position clears it,
+  including a geometry-rejected position that does not alter the tracker filter.
 - **OA-CA-017** A pair with both altitudes known and a vertical rate unknown on either track is tested
   horizontally only (the rate is not assumed level), counted, and its alert carries `RATE_UNKNOWN`.
 - **OA-CA-018** Proved (Kani, bounded): for every relative position, velocity, limit and look-ahead within the
@@ -6407,10 +6398,6 @@ configuration with no default; the crate's tests use synthetic values.
   core parser, applies its typed volumes and policy before `ca_check`, and records the loaded manifest digest
   and adaptation version in run output. Missing, corrupt, wrong-facility or unsupported preset components
   refuse the run before detector processing.
-- **OA-CA-037** Terminal inhibition is applied only at CA presentation through a checked endpoint-altitude
-  sidecar bound to the exact alert instance. Missing, stale, future, unknown or otherwise ineligible endpoint
-  evidence leaves the alert presented. The inhibition does not change CA detector inputs, thresholds, math or
-  open-alert identity.
 
 ## SWIM STDDS terminal data (oa-stdds)
 
@@ -7683,11 +7670,6 @@ FAA value.
   `invalid_late_row_and_duplicate_identity_leave_output_unchanged`,
   `malformed_and_over_capacity_inputs_refuse_before_mutation`,
   `maximum_capacities_fit_checked_work_budget` and `candidate_path_ids_must_be_strictly_increasing`.
-- **OA-RWY-025** The bounded `OA-TERMINAL-1` profile defines airport/runway-end identity, a derived footprint,
-  vertical band and finite half-open time window. The runtime derives that footprint only from the matching unique
-  runway thresholds in the same verified snapshot. Duplicate, malformed, unmatched or ambiguous profile data is
-  refused before controls are installed. The geometry and runtime fixtures are synthetic and do not establish
-  facility approval or operational suitability.
 
 ## Feed damage check (historical `oa-feed-gaps` source; P-006 section 6 and P-007)
 

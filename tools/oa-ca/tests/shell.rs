@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oa_ca::{
-    Alert, AltLost, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_ONE_GROUND, AF_RADAR_ONLY, AIRBORNE,
+    Alert, AltLost, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_GROUND_CLOSED, AF_ONE_GROUND,
+    AF_RADAR_ONLY, AIRBORNE,
 };
 use oa_ca_run::args::parse;
 use oa_ca_run::config::parse_config;
@@ -316,7 +317,7 @@ fn alert(a: u32, b: u32, start_s: i64, flags: u16, ground: u8, current: u32) -> 
     }
 }
 
-// REQ: OA-CA-011, OA-CA-015, OA-CA-025
+// REQ: OA-CA-011, OA-CA-015, OA-CA-016, OA-CA-025
 #[test]
 fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_shortfalls() {
     let s = parse_config(DEV_CFG).unwrap();
@@ -328,7 +329,7 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
             0x00EEEE,
             0x00FFFF,
             40_000,
-            AF_ONE_GROUND | AF_ALT_UNKNOWN,
+            AF_ONE_GROUND | AF_ALT_UNKNOWN | AF_GROUND_CLOSED,
             1,
             0,
         ),
@@ -343,7 +344,7 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
     assert!(csv.contains("00ABCDEF,00123456"));
     assert!(lines[2].contains(",ALT_UNKNOWN,alt_unknown,"));
     assert!(lines[3].contains(",DEGRADED_TRACK,coast,"));
-    assert!(lines[4].contains(",GROUND,alt_unknown|one_ground,"));
+    assert!(lines[4].contains(",GROUND,alt_unknown|one_ground|ground_closed,"));
     let ev = vec![
         AltLost {
             t_ns: 5_000_000_000,
@@ -539,6 +540,7 @@ fn the_files_are_deterministic_and_the_summary_counts_flags_hours_states_and_sho
     );
     // Names.
     assert_eq!(flags_text(AF_COAST | AF_RADAR_ONLY), "coast|radar_only");
+    assert_eq!(flags_text(AF_GROUND_CLOSED), "ground_closed");
     assert_eq!(flags_text(0), "");
     assert_eq!(
         CONTEXT_NAMES[context_of(&alert(1, 2, 0, 0, 0, 0))],

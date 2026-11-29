@@ -42,6 +42,8 @@ pub const AF_RATE_UNKNOWN: u16 = 64;
 /// The current alert instance is intentionally hidden by an explicit suppression or inhibition.
 /// Unlike diagnostic flags, this bit follows the current state and is cleared when suppression ends.
 pub const AF_SUPPRESSED: u16 = 128;
+/// Set only on a finished alert-log entry when either endpoint's explicit ground report ended it.
+pub const AF_GROUND_CLOSED: u16 = 256;
 
 /// The vertical limit is widened by this for each aircraft of a pair whose track is coasting or
 /// uncertain, feet: its altitude is then older or less sure than a reported one (M5 rule 4,
@@ -179,7 +181,8 @@ pub struct Alert {
     pub ticks_conflict: u32,
     pub ticks_current: u32,
     pub ticks_unevaluated: u32,
-    /// Diagnostic [`AF_`] bits seen during the alert plus the current [`AF_SUPPRESSED`] state.
+    /// Diagnostic [`AF_`] bits seen during the alert plus current suppression or final-log close
+    /// reason.
     pub flags: u16,
     /// 1 if either aircraft was on the ground at the peak cycle, else 0.
     pub ground_either: u8,
@@ -273,7 +276,7 @@ pub struct CycleStats {
     pub not_evaluated: u64,
     /// Of `not_evaluated`: pairs whose projection or velocity conversion failed.
     pub eval_failed: u64,
-    /// Pairs left out because both were on the ground (a surface matter, not conflict alert).
+    /// Candidate pairs left out because either endpoint was explicitly on the ground.
     pub ground_excluded: u64,
     /// Evaluated pairs found farther apart than they can close in the look-ahead.
     pub beyond_reach: u64,
@@ -289,6 +292,8 @@ pub struct CycleStats {
     pub control_lookup_refused: u64,
     pub opened: u64,
     pub closed: u64,
+    /// Of `closed`, alerts retired because at least one endpoint was explicitly on the ground.
+    pub ground_closed: u64,
     /// Alerts not opened because the open table was full.
     pub open_dropped: u64,
     /// Altitude losses raised; and those the event log could not hold.
@@ -311,5 +316,6 @@ pub struct CycleStats {
 }
 
 // A7.1: add one explicit aggregate-overflow flag (8 bytes including alignment, 320 -> 328) so
-// lifetime counter saturation cannot be reported as a complete run.
-const _: () = assert!(core::mem::size_of::<CycleStats>() == 328);
+// lifetime counter saturation cannot be reported as a complete run. The per-cycle ground-close
+// count adds another eight bytes to this bounded aggregate.
+const _: () = assert!(core::mem::size_of::<CycleStats>() == 336);

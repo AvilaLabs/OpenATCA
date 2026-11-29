@@ -134,45 +134,6 @@ pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
     service.settings.msaw.max_open
 }
 
-impl RegionalMsaw {
-    /// Return an altitude on the admitted local altimeter datum. Terminal inhibition is only
-    /// eligible when the report has a current in-radius setting; the ordinary MSAW fallback is
-    /// deliberately not used here.
-    pub(crate) fn terminal_datum_ft(
-        &mut self,
-        lat_deg: f64,
-        lon_deg: f64,
-        cutoff_ns: i64,
-        pressure_alt_ft: f64,
-    ) -> Option<i32> {
-        if cutoff_ns < 0
-            || !lat_deg.is_finite()
-            || lat_deg.abs() > oa_msaw::MAX_ABS_LAT_DEG
-            || !lon_deg.is_finite()
-            || lon_deg.abs() > 180.0
-            || !pressure_alt_ft.is_finite()
-            || pressure_alt_ft.abs() > oa_msaw::MAX_ABS_ALT_FT
-        {
-            return None;
-        }
-        let time_s = cutoff_ns.div_euclid(1_000_000_000);
-        // Terminal suppression requires a current station setting. In particular, it must not
-        // inherit MSAW's historical/cold fallback or its no-QNH allowance.
-        self.qnh.setting_hpa(lat_deg, lon_deg, time_s)?;
-        let (corrected_ft, missing) =
-            self.qnh
-                .datum_ft(lat_deg, lon_deg, time_s, pressure_alt_ft, 0);
-        if missing || !corrected_ft.is_finite() || corrected_ft.abs() > oa_msaw::MAX_ABS_ALT_FT {
-            return None;
-        }
-        let rounded = oa_ieee::round(corrected_ft);
-        if rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
-            return None;
-        }
-        Some(rounded as i32)
-    }
-}
-
 // A3/C6: bounded cold frame evidence; all rows are copied before the core logs are drained.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionalMsawFrame {
@@ -590,29 +551,6 @@ mod tests {
         }
     }
 
-    // REQ: OA-SAF-024
-    #[test]
-    fn terminal_altitude_requires_a_current_local_setting_without_msa_fallback() {
-        let mut service = regional_msaw_synthetic(32).unwrap();
-        assert!(
-            service
-                .terminal_datum_ft(41.0, -87.0, 2_000_000_000, 1000.0)
-                .is_some(),
-            "current admitted setting supports correction"
-        );
-
-        assert_eq!(
-            service.terminal_datum_ft(41.0, -87.0, 7_200_000_000_000, 1000.0),
-            None,
-            "historical fallback must not qualify terminal inhibition"
-        );
-        assert_eq!(
-            service.terminal_datum_ft(41.0, -85.5, 2_000_000_000, 1000.0),
-            None,
-            "a station outside the admitted radius must not qualify terminal inhibition"
-        );
-    }
-
     // REQ: OA-REG-011
     #[test]
     fn actual_msaw_uses_datum_altitude_and_escalates_a_known_descent() {
@@ -755,6 +693,24 @@ mod tests {
         event
     }
 
+    fn far_position_for_address(
+        second: i64,
+        address: u32,
+        sequence: u64,
+    ) -> crate::NormalizedEvent {
+        let mut event = position_for_address(second, address, Some(1480), Some(-600), sequence);
+        if let crate::EventKind::Position {
+            latitude_e7,
+            longitude_e7,
+            ..
+        } = &mut event.kind
+        {
+            *latitude_e7 = 0;
+            *longitude_e7 = 0;
+        }
+        event
+    }
+
     fn ground_receipt(second: i64, addresses: &[u32]) -> crate::ReceiptBatch {
         let mut batch = receipt(second, None);
         batch.events.clear();
@@ -773,6 +729,30 @@ mod tests {
             batch.events.push(event);
         }
         batch
+    }
+
+    fn adsb_row_frame(
+        receipt_ns: i64,
+        sequence: u64,
+        row: oa_adsb::Row,
+    ) -> crate::recordings_reader::RecordedFrame {
+        let mut reports = oa_adsb::Reports::default();
+        oa_adsb::reports_push(&mut reports, &row);
+        let mut payload = Vec::new();
+        oa_adsb::encode_payload(&mut payload, &reports, 0, 1).unwrap();
+        crate::recordings_reader::RecordedFrame {
+            source: crate::recordings_reader::RecordingSource::Adsb,
+            stream_index: 0,
+            receipt_ns,
+            sequence,
+            jms_timestamp_ms: receipt_ns / 1_000_000,
+            mono_ns: None,
+            oaf_flags: oa_feed::FLAG_BYTES,
+            byte_offset: sequence * 128,
+            skipped_before: 0,
+            kind: oa_feed::Kind::Message,
+            payload,
+        }
     }
 
     fn pair_receipt(second: i64, descending_altitude_ft: i32) -> crate::ReceiptBatch {
@@ -1372,7 +1352,6 @@ mod tests {
         let address_a = 0xabc101;
         let address_b = 0xabc102;
         let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
-
         let mut first_pair = pair_receipt(1, 1500);
         first_pair.events[1] = position_for_address(1, address_b, Some(1500), Some(-600), 2);
         crate::runtime::regional_step(&mut runtime, &first_pair).unwrap();
@@ -1392,8 +1371,15 @@ mod tests {
             .find(|alert| alert.addr == address_b)
             .expect("second descending synthetic track opened an MSAW alert")
             .start_ns;
-
-        let mut surface_batch = ground_receipt(3, &[address_a]);
+        let mut surface_batch = receipt(3, Some(1490));
+        surface_batch.events.clear();
+        surface_batch.events.push(position_for_address(
+            3,
+            address_a,
+            Some(1490),
+            Some(-600),
+            5,
+        ));
         surface_batch.events.push(position_for_address(
             3,
             address_b,
@@ -1402,13 +1388,17 @@ mod tests {
             6,
         ));
         let mut target_ground = position_for_address(3, address_b, None, None, 7);
+        target_ground.identity.flight_gufi = 0;
         target_ground.kind = crate::EventKind::Ground;
         surface_batch.events.push(target_ground);
         let grounded = crate::runtime::regional_step(&mut runtime, &surface_batch).unwrap();
         let msaw = grounded.surveillance.msaw.as_ref().unwrap();
         let stats = msaw.stats.unwrap();
-        assert!(msaw.evaluation_attempted);
-        assert!(stats.ground_excluded > 0);
+        assert!(
+            msaw.evaluation_attempted
+                && stats.ground_excluded > 0
+                && grounded.surveillance.ca_stats.ground_excluded > 0
+        );
         assert!(msaw
             .skipped
             .iter()
@@ -1423,38 +1413,303 @@ mod tests {
             .any(|alert| alert.addr == address_b && alert.start_ns == prior_target_start));
         assert!(msaw.closed.is_empty());
 
-        // A later ordinary position has no positive off-ground bit: MSAW sees UNKNOWN and
-        // evaluates it. The exact core contract retains the prior alert during hysteresis because
-        // ground exclusion in msaw_plan does not call lose_protection.
         let mut newer_batch = receipt(4, Some(1490));
         newer_batch.events.clear();
         newer_batch.events.push(position_for_address(
             4,
             address_b,
-            Some(1480),
+            Some(1490),
             Some(-600),
             8,
         ));
         let newer_position = crate::runtime::regional_step(&mut runtime, &newer_batch).unwrap();
         let msaw = newer_position.surveillance.msaw.as_ref().unwrap();
         let stats = msaw.stats.unwrap();
-        assert!(stats.ground_unknown > 0);
-        assert!(stats.evaluated > 0);
-        assert!(msaw.planned_points > 0);
-        assert!(msaw.open.iter().any(|alert| alert.addr == address_b));
-        assert!(msaw
-            .open
-            .iter()
-            .any(|alert| { alert.addr == address_a && alert.start_ns == prior_start }));
+        assert!(stats.ground_unknown > 0 && stats.evaluated > 0 && msaw.planned_points > 0);
+        assert_eq!(newer_position.surveillance.ca_stats.ground_excluded, 0);
+        assert!(newer_position.surveillance.ca_open.iter().any(|alert| {
+            (alert.addr_a, alert.addr_b) == (address_a, address_b)
+                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
+        }));
+        assert!(
+            msaw.open.iter().any(|alert| alert.addr == address_b)
+                && msaw
+                    .open
+                    .iter()
+                    .any(|alert| alert.addr == address_a && alert.start_ns == prior_start)
+        );
+
+        let mut reverse_tie = ground_receipt(5, &[address_b]);
+        reverse_tie.events.push(position_for_address(
+            5,
+            address_b,
+            Some(1480),
+            Some(-600),
+            10,
+        ));
+        reverse_tie.events.push(position_for_address(
+            5,
+            address_a,
+            Some(1480),
+            Some(-600),
+            11,
+        ));
+        let tied = crate::runtime::regional_step(&mut runtime, &reverse_tie).unwrap();
+        let tied_msaw = tied.surveillance.msaw.as_ref().unwrap();
+        assert!(tied_msaw.stats.unwrap().ground_unknown > 0);
+        assert_eq!(tied.surveillance.ca_stats.ground_excluded, 0);
+        assert!(tied.surveillance.ca_open.iter().any(|alert| {
+            (alert.addr_a, alert.addr_b) == (address_a, address_b)
+                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
+        }));
 
         let after_hysteresis =
             crate::runtime::regional_step(&mut runtime, &ground_receipt(6, &[address_a])).unwrap();
-        let msaw = after_hysteresis.surveillance.msaw.as_ref().unwrap();
-        assert!(!msaw.open.iter().any(|alert| alert.addr == address_a));
+        let mut final_frame = after_hysteresis;
+        for (second, sequence) in [(7, 12), (8, 13), (9, 14)] {
+            let mut healthy_peer = receipt(second, Some(1480));
+            healthy_peer.events = vec![position_for_address(
+                second,
+                address_b,
+                Some(1480),
+                Some(-600),
+                sequence,
+            )];
+            final_frame = crate::runtime::regional_step(&mut runtime, &healthy_peer).unwrap();
+        }
+        assert!(final_frame.surveillance.ca_stats.ground_excluded > 0);
+        let msaw = final_frame.surveillance.msaw.as_ref().unwrap();
+        assert!(
+            !msaw.open.iter().any(|alert| alert.addr == address_a),
+            "address A remained open: report={:?}, stats={:?}, tracker={:?}, ground={:?}",
+            msaw.report,
+            msaw.stats,
+            final_frame.surveillance.tracker_stats,
+            (
+                final_frame.surveillance.ground_transitions_applied,
+                final_frame.surveillance.ground_transitions_stale,
+                final_frame.surveillance.ground_transitions_unmatched,
+            ),
+        );
         assert!(msaw.closed.iter().any(|alert| {
             alert.addr == address_a
                 && alert.start_ns == prior_start
                 && alert.end_reason == oa_msaw::END_CLEAR
+        }));
+    }
+
+    // A geometry-rejected POS clears ground classification without changing the accepted filter.
+    // REQ: OA-REG-002
+    #[test]
+    fn rejected_newer_position_clears_ground_without_rewriting_filter() {
+        let address_a = 0xabc101;
+        let address_b = 0xabc102;
+        let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
+        let mut first_pair = pair_receipt(1, 1500);
+        first_pair.events[1] = position_for_address(1, address_b, Some(1500), Some(-600), 2);
+        crate::runtime::regional_step(&mut runtime, &first_pair).unwrap();
+        let mut descending_pair = pair_receipt(2, 1490);
+        descending_pair.events[1] = position_for_address(2, address_b, Some(1490), Some(-600), 4);
+        let airborne = crate::runtime::regional_step(&mut runtime, &descending_pair).unwrap();
+
+        let mut surface = receipt(3, Some(1490));
+        surface.events = vec![
+            position_for_address(3, address_a, Some(1490), Some(-600), 5),
+            position_for_address(3, address_b, Some(1490), Some(-600), 6),
+        ];
+        let mut target_ground = position_for_address(3, address_b, None, None, 7);
+        target_ground.identity.flight_gufi = 0;
+        target_ground.kind = crate::EventKind::Ground;
+        surface.events.push(target_ground);
+        let grounded = crate::runtime::regional_step(&mut runtime, &surface).unwrap();
+        let before = *grounded
+            .surveillance
+            .tracks
+            .iter()
+            .find(|track| track.address == address_b)
+            .expect("grounded target retains its accepted tracker row");
+        assert!(grounded.surveillance.ca_stats.ground_excluded > 0);
+
+        let mut jump = receipt(4, Some(1490));
+        jump.events = vec![far_position_for_address(4, address_b, 8)];
+        let rejected = crate::runtime::regional_step(&mut runtime, &jump).unwrap();
+        assert!(
+            rejected.surveillance.tracker_stats.jump_rejected
+                > grounded.surveillance.tracker_stats.jump_rejected
+        );
+        assert_eq!(rejected.surveillance.measurement_rejections, 1);
+        assert_eq!(rejected.surveillance.ca_stats.ground_excluded, 0);
+        assert!(rejected.surveillance.ca_open.iter().any(|alert| {
+            (alert.addr_a, alert.addr_b) == (address_a, address_b)
+                || (alert.addr_a, alert.addr_b) == (address_b, address_a)
+        }));
+        assert!(
+            rejected
+                .surveillance
+                .msaw
+                .as_ref()
+                .unwrap()
+                .stats
+                .unwrap()
+                .ground_unknown
+                > 0
+        );
+        let after = rejected
+            .surveillance
+            .tracks
+            .iter()
+            .find(|track| track.address == address_b)
+            .expect("rejected POS leaves the accepted tracker row present");
+        assert_eq!(after.newest_source_ns, before.newest_source_ns);
+        assert_eq!((after.lat_e7, after.lon_e7), (before.lat_e7, before.lon_e7));
+        assert!(airborne
+            .surveillance
+            .tracks
+            .iter()
+            .any(|track| track.address == address_b));
+    }
+
+    // Kills treating address/flight identity as the ground epoch: an ordinary admitted ADS-B
+    // source-1 row supersedes a prior source-0 ground row through the normalized consumer.
+    // REQ: OA-REG-011
+    #[test]
+    fn later_adsb_source_position_supersedes_ground_through_normalized_consumers() {
+        let base_ns = 1_893_456_780_000_000_000i64;
+        let address = 0xabc101;
+        let first = crate::recordings::test_support::valid_adsb_row(
+            base_ns,
+            address,
+            410_000_000,
+            -870_000_000,
+        );
+        let first = oa_adsb::Row {
+            baro_alt_ft: 1_490,
+            gs_dkt: 0,
+            vrate_fpm: -600,
+            ..first
+        };
+        let second_position = oa_adsb::Row {
+            time_ns: base_ns + 1_000_000_000,
+            ..first
+        };
+        let grounded = oa_adsb::Row {
+            time_ns: base_ns + 2_000_000_000,
+            source: 0,
+            flags: oa_adsb::F_GROUND,
+            baro_alt_ft: oa_adsb::NONE_I32,
+            ..first
+        };
+        let later_source_position = oa_adsb::Row {
+            time_ns: base_ns + 2_000_000_000,
+            source: 1,
+            ..first
+        };
+        let mut frames = [
+            adsb_row_frame(base_ns, 1, first),
+            adsb_row_frame(base_ns + 1_000_000_000, 2, second_position),
+            adsb_row_frame(base_ns + 2_000_000_000, 3, grounded),
+            adsb_row_frame(base_ns + 3_000_000_000, 4, later_source_position),
+        ];
+        for (frame, mono_ns) in frames.iter_mut().zip([1, 2, 3, 4]) {
+            frame.mono_ns = Some(mono_ns);
+        }
+        let total_bytes = frames
+            .iter()
+            .map(|frame| frame.payload.len())
+            .sum::<usize>();
+        let adapted = crate::recordings::adapt_recorded_frames(
+            &frames,
+            crate::recordings_reader::RecordingCounts {
+                total_decoded_bytes: u64::try_from(total_bytes).unwrap(),
+                ..crate::recordings_reader::RecordingCounts::default()
+            },
+            8,
+            *b"ZAU1",
+        )
+        .unwrap();
+        let ground_index = adapted
+            .events
+            .iter()
+            .position(|event| event.kind == crate::EventKind::Ground)
+            .unwrap();
+        let later_source_index = adapted
+            .events
+            .iter()
+            .position(|event| {
+                matches!(event.kind, crate::EventKind::Position { .. })
+                    && event.source_ns == base_ns + 2_000_000_000
+            })
+            .unwrap();
+        assert_eq!(adapted.provenance[ground_index].native_source[0], 0);
+        assert_eq!(adapted.provenance[later_source_index].native_source[0], 1);
+        assert_eq!(
+            adapted.events[ground_index].source_ns,
+            adapted.events[later_source_index].source_ns
+        );
+        assert!(
+            adapted.events[ground_index].receipt_ns < adapted.events[later_source_index].receipt_ns
+        );
+        assert!(
+            adapted.events[ground_index].sequence < adapted.events[later_source_index].sequence
+        );
+
+        let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
+        let mut last = None;
+        let mut ground_frame = None;
+        for receipt_ns in [
+            base_ns,
+            base_ns + 1_000_000_000,
+            base_ns + 2_000_000_000,
+            base_ns + 3_000_000_000,
+        ] {
+            let events = adapted
+                .events
+                .iter()
+                .copied()
+                .filter(|event| event.receipt_ns == receipt_ns)
+                .collect();
+            let frame = crate::runtime::regional_step(
+                &mut runtime,
+                &crate::ReceiptBatch {
+                    receipt_ns,
+                    source_clock_regressions: 0,
+                    events,
+                },
+            )
+            .unwrap();
+            if receipt_ns == base_ns + 2_000_000_000 {
+                ground_frame = Some(frame);
+            } else {
+                last = Some(frame);
+            }
+        }
+        let ground = ground_frame.unwrap();
+        assert_eq!(ground.surveillance.ground_transitions_applied, 1);
+        assert!(
+            ground
+                .surveillance
+                .msaw
+                .as_ref()
+                .unwrap()
+                .stats
+                .unwrap()
+                .ground_excluded
+                > 0
+        );
+        let frame = last.unwrap();
+        let stats = frame.surveillance.msaw.as_ref().unwrap().stats.unwrap();
+        assert!(
+            stats.ground_unknown > 0,
+            "later source event did not clear ground: stats={stats:?} events={:?} provenance={:?} tracks={:?} tracker={:?} ground={:?}",
+            adapted.events,
+            adapted.provenance,
+            frame.surveillance.tracks,
+            frame.surveillance.tracker_stats,
+            frame.surveillance.ca_stats,
+        );
+        assert_eq!(stats.ground_excluded, 0);
+        assert!(frame.surveillance.tracks.iter().any(|track| {
+            track.address == address && track.newest_source_ns == base_ns + 2_000_000_000
         }));
     }
 

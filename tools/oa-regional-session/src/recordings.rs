@@ -1500,6 +1500,36 @@ struct AdsbSourceCursor {
     represented: Vec<bool>,
 }
 
+// A7.2: cold, bounded publish plan; decoded frame rows cap its POS/GROUND entries, with checked
+// capacity derived from emitted measurements plus admitted ground rows.
+enum AdsbPublication {
+    Position {
+        measurement: oa_track::Measurement,
+        row: oa_adsb::Row,
+        source_ordinal: usize,
+    },
+    Ground {
+        row: oa_adsb::Row,
+        source_ordinal: usize,
+    },
+}
+
+impl AdsbPublication {
+    fn source_order_key(&self) -> (i64, usize) {
+        match self {
+            Self::Position {
+                measurement,
+                source_ordinal,
+                ..
+            } => (measurement.toa_ns, *source_ordinal),
+            Self::Ground {
+                row,
+                source_ordinal,
+            } => (row.time_ns, *source_ordinal),
+        }
+    }
+}
+
 fn adsb_row_locator(ordinal: usize) -> Result<u32, AdapterError> {
     u32::try_from(ordinal)
         .ok()
@@ -1688,7 +1718,7 @@ fn publish_adsb_measurement(
         context.issue_receipt_ns
     } else {
         match issue_cutoff(measurement.toa_ns) {
-            Ok(cutoff) => cutoff,
+            Ok(cutoff) => cutoff.max(context.issue_receipt_ns),
             Err(refusal) => {
                 record_cutoff_refusal(counts, refusal);
                 counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
@@ -1722,15 +1752,12 @@ fn publish_adsb_measurement(
     counts.adsb_unknown_gufi_positions = counts
         .adsb_unknown_gufi_positions
         .saturating_add(adapted.counts.unknown_identity);
-    let Some(event) = adapted
-        .events
-        .into_iter()
-        .next()
-        .map(|event| attach_adsb_callsign(event, source_row.callsign))
-    else {
+    let Some(mut event) = adapted.events.into_iter().next() else {
         counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
     };
+    event.input_receipt_ns = adsb_raw_admission_receipt(context.frame, measurement.toa_ns);
+    let event = attach_adsb_callsign(event, source_row.callsign);
     let next = context
         .next_sequence
         .checked_add(1)
@@ -1785,7 +1812,7 @@ fn publish_adsb_ground(
         context.issue_receipt_ns
     } else {
         match issue_cutoff(row.time_ns) {
-            Ok(cutoff) => cutoff,
+            Ok(cutoff) => cutoff.max(context.issue_receipt_ns),
             Err(refusal) => {
                 record_cutoff_refusal(counts, refusal);
                 counts.invalid_position_rows = counts.invalid_position_rows.saturating_add(1);
@@ -1809,7 +1836,7 @@ fn publish_adsb_ground(
         .map_err(|_| AdapterError::AllocationRefused)?;
     context.out.events.push(NormalizedEvent {
         receipt_ns,
-        input_receipt_ns: context.frame.receipt_ns,
+        input_receipt_ns: adsb_raw_admission_receipt(context.frame, row.time_ns),
         source_ns: row.time_ns,
         sequence: *context.next_sequence,
         source_message_id: None,
@@ -1839,6 +1866,12 @@ fn publish_adsb_ground(
     });
     *context.next_sequence = next;
     Ok(())
+}
+
+/// OAF1 headers bound rows from below; OAF2 filters rows after the header. Preserve that raw
+/// per-row admission clock separately from the issue cutoff and frame-level provenance.
+fn adsb_raw_admission_receipt(frame: &RecordedFrame, source_ns: i64) -> i64 {
+    frame.receipt_ns.max(source_ns)
 }
 
 fn adapt_adsb_rows(
@@ -1873,6 +1906,14 @@ fn adapt_adsb_rows(
         .saturating_add(stats.quality_state_order_refused);
     // Same source-time/index order as the tracker, retaining original source ordinals.
     let mut cursor = adsb_source_cursor(&admitted.reports)?;
+    let publication_capacity = measurements
+        .len()
+        .checked_add(reports_len(&admitted.ground_reports))
+        .ok_or(AdapterError::CountOverflow)?;
+    let mut publications = Vec::new();
+    publications
+        .try_reserve_exact(publication_capacity)
+        .map_err(|_| AdapterError::AllocationRefused)?;
     for measurement in measurements {
         if let Some((row, index)) = match_adsb_source(&mut cursor, &admitted.reports, &measurement)?
         {
@@ -1880,7 +1921,11 @@ fn adapt_adsb_rows(
                 .source_ordinals
                 .get(index)
                 .ok_or(AdapterError::WorkBudget)?;
-            publish_adsb_measurement(&mut context, &measurement, row, ordinal)?;
+            publications.push(AdsbPublication::Position {
+                measurement,
+                row,
+                source_ordinal: ordinal,
+            });
         } else {
             context.out.counts.invalid_position_rows =
                 context.out.counts.invalid_position_rows.saturating_add(1);
@@ -1905,7 +1950,24 @@ fn adapt_adsb_rows(
             .ground_source_ordinals
             .get(index)
             .ok_or(AdapterError::WorkBudget)?;
-        publish_adsb_ground(&mut context, row, source_ordinal)?;
+        publications.push(AdsbPublication::Ground {
+            row,
+            source_ordinal,
+        });
+    }
+    publications.sort_unstable_by_key(AdsbPublication::source_order_key);
+    for publication in publications {
+        match publication {
+            AdsbPublication::Position {
+                measurement,
+                row,
+                source_ordinal,
+            } => publish_adsb_measurement(&mut context, &measurement, row, source_ordinal)?,
+            AdsbPublication::Ground {
+                row,
+                source_ordinal,
+            } => publish_adsb_ground(&mut context, row, source_ordinal)?,
+        }
     }
     Ok(())
 }
@@ -4329,6 +4391,175 @@ mod tests {
             crate::input::parse_event_line(row),
             Err(crate::input::InputError::SealedTimestamp)
         );
+    }
+
+    // Kills using only the older row's issue cutoff instead of the later frame-header cutoff.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf1_issue_receipt_covers_older_and_after_header_rows() {
+        let header_ns = 1_893_456_780_250_100_000i64;
+        let older_position = test_support::valid_adsb_row(
+            header_ns - 1_250_100_000,
+            0x123456,
+            419_000_000,
+            -873_000_000,
+        );
+        let later_ground = oa_adsb::Row {
+            flags: F_GROUND,
+            baro_alt_ft: NONE_I32,
+            ..test_support::valid_adsb_row(header_ns + 200_000_000, 0xABCDEF, 0, 0)
+        };
+        let mut reports = Reports::default();
+        reports_push(&mut reports, &older_position);
+        reports_push(&mut reports, &later_ground);
+        let mut payload = Vec::new();
+        encode_payload(&mut payload, &reports, 0, 2).expect("two source rows encode");
+        let frame = RecordedFrame {
+            source: RecordingSource::Adsb,
+            stream_index: 0,
+            receipt_ns: header_ns,
+            sequence: 1,
+            jms_timestamp_ms: header_ns / 1_000_000,
+            mono_ns: None,
+            oaf_flags: oa_feed::FLAG_BYTES,
+            byte_offset: 0,
+            skipped_before: 0,
+            kind: oa_feed::Kind::Message,
+            payload,
+        };
+        let adapted = adapt_recorded_frames(
+            core::slice::from_ref(&frame),
+            RecordingCounts {
+                total_decoded_bytes: u64::try_from(frame.payload.len()).expect("payload length"),
+                ..RecordingCounts::default()
+            },
+            4,
+            *b"ZAU1",
+        )
+        .expect("row issue cutoffs cover the original frame clock");
+
+        let expected_cutoff = header_ns - header_ns % 1_000_000_000 + 1_000_000_000;
+        assert_eq!(adapted.events.len(), 2);
+        assert_eq!(adapted.events[0].source_ns, older_position.time_ns);
+        assert_eq!(adapted.events[0].input_receipt_ns, header_ns);
+        assert_eq!(adapted.events[0].receipt_ns, expected_cutoff);
+        assert_eq!(adapted.events[1].source_ns, later_ground.time_ns);
+        assert_eq!(adapted.events[1].input_receipt_ns, later_ground.time_ns);
+        assert_eq!(adapted.events[1].receipt_ns, expected_cutoff);
+        assert!(adapted
+            .provenance
+            .iter()
+            .all(|origin| origin.input_receipt_ns == header_ns));
+
+        let serialized = serialize_recorded_events(&adapted.events)
+            .expect("older POS and after-header GROUND rows serialize");
+        let reparsed = serialized
+            .lines()
+            .skip(1)
+            .map(crate::input::parse_event_line)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("older POS and after-header GROUND rows parse");
+        assert_eq!(reparsed, adapted.events);
+    }
+
+    // Kills publishing all POS rows before equal-time GROUND rows, regardless of source ordinal.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf2_equal_time_ground_and_position_follow_source_ordinal() {
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let receipt_ns = source_ns + 500_000_000;
+        for ground_first in [true, false] {
+            let position =
+                test_support::valid_adsb_row(source_ns, 0x123456, 419_000_000, -873_000_000);
+            let ground = oa_adsb::Row {
+                flags: F_GROUND,
+                baro_alt_ft: NONE_I32,
+                ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0)
+            };
+            let ordered_rows = if ground_first {
+                [ground, position]
+            } else {
+                [position, ground]
+            };
+            let mut reports = Reports::default();
+            for row in &ordered_rows {
+                reports_push(&mut reports, row);
+            }
+            let mut payload = Vec::new();
+            encode_payload(&mut payload, &reports, 0, 2).expect("two source rows encode");
+            let frame = RecordedFrame {
+                source: RecordingSource::Adsb,
+                stream_index: 0,
+                receipt_ns,
+                sequence: 1,
+                jms_timestamp_ms: receipt_ns / 1_000_000,
+                mono_ns: Some(1),
+                oaf_flags: oa_feed::FLAG_BYTES,
+                byte_offset: 0,
+                skipped_before: 0,
+                kind: oa_feed::Kind::Message,
+                payload,
+            };
+            let adapted = adapt_recorded_frames(
+                core::slice::from_ref(&frame),
+                RecordingCounts {
+                    total_decoded_bytes: u64::try_from(frame.payload.len())
+                        .expect("payload length"),
+                    ..RecordingCounts::default()
+                },
+                4,
+                *b"ZAU1",
+            )
+            .expect("OAF2 rows adapt");
+
+            assert_eq!(adapted.events.len(), 2);
+            assert_eq!(
+                adapted
+                    .provenance
+                    .iter()
+                    .map(|origin| origin.emitted_item_ordinal)
+                    .collect::<Vec<_>>(),
+                vec![0, 1]
+            );
+            assert_eq!(
+                adapted
+                    .events
+                    .iter()
+                    .map(|event| event.sequence)
+                    .collect::<Vec<_>>(),
+                vec![0, 1]
+            );
+            assert_eq!(
+                matches!(adapted.events[0].kind, EventKind::Ground),
+                ground_first
+            );
+            assert_eq!(
+                matches!(adapted.events[1].kind, EventKind::Ground),
+                !ground_first
+            );
+
+            let mut cursor = crate::session::session_cursor_new();
+            for event in adapted.events.iter().copied() {
+                assert!(crate::session::push_event(&mut cursor, event)
+                    .expect("ordered normalized event is admitted")
+                    .is_none());
+            }
+            let batch = crate::session::flush_receipt_group(&mut cursor)
+                .expect("ordered receipt group closes")
+                .expect("two events form a receipt group");
+            assert_eq!(
+                batch
+                    .events
+                    .iter()
+                    .map(|event| event.sequence)
+                    .collect::<Vec<_>>(),
+                vec![0, 1]
+            );
+            assert_eq!(
+                matches!(batch.events[0].kind, EventKind::Ground),
+                ground_first
+            );
+        }
     }
 
     #[test]

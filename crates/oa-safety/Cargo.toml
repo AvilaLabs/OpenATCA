@@ -9,10 +9,5 @@ authors.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-# F1a / Steer97: the safety inhibition owner stores and queries only runway-derived footprints;
-# runway has no dependency back on this crate.
-oa-runway = { path = "../oa-runway" }
-
 [package.metadata.openatca]
 class = "core"

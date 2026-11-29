@@ -30,7 +30,7 @@ const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_SESSION_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SESSION_SETTINGS_BYTES: usize = 64 * 1024;
-const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tfinal_markers_omitted\n";
+const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tfinal_markers_omitted\tca_ground_excluded\tca_ground_closed\tground_transitions_applied\tground_transitions_stale\tground_transitions_unmatched\n";
 pub const RECORDED_HOUR_FRAMES: usize = 3_600;
 const RECORDED_HOUR_NS: i64 = RECORDED_HOUR_FRAMES as i64 * crate::surveillance::SECOND_NS;
 const WARMUP_MAX_NS: i64 = crate::recordings_cli::RECORDED_HOUR_MAX_WARMUP_NS;
@@ -732,7 +732,7 @@ fn recorded_hour_frame_row(
             .map_or(0, |stats| stats.omitted),
     );
     (
-        row,
+        recorded_hour_ground_audit(row, &frame.surveillance),
         RecordedHourSummary {
             tracks_total: tracks as u64,
             tracks_peak: tracks,
@@ -744,8 +744,23 @@ fn recorded_hour_frame_row(
     )
 }
 
+fn recorded_hour_ground_audit(
+    row: String,
+    frame: &crate::surveillance::SurveillanceFrame,
+) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\n",
+        row.trim_end_matches('\n'),
+        frame.ca_stats.ground_excluded,
+        frame.ca_stats.ground_closed,
+        frame.ground_transitions_applied,
+        frame.ground_transitions_stale,
+        frame.ground_transitions_unmatched,
+    )
+}
+
 fn recorded_hour_compact_frame_report(row: &str) -> Result<String, String> {
-    const FIELDS: [(&str, usize); 36] = [
+    const FIELDS: [(&str, usize); 41] = [
         ("sequence", 0),
         ("receipt_ns", 1),
         ("source_min_ns", 2),
@@ -782,6 +797,11 @@ fn recorded_hour_compact_frame_report(row: &str) -> Result<String, String> {
         ("symbol_only_targets", 35),
         ("msaw_markers_omitted", 36),
         ("final_markers_omitted", 37),
+        ("ca_ground_excluded", 38),
+        ("ca_ground_closed", 39),
+        ("ground_transitions_applied", 40),
+        ("ground_transitions_stale", 41),
+        ("ground_transitions_unmatched", 42),
     ];
     let values = row.trim_end_matches('\n').split('\t').collect::<Vec<_>>();
     let mut report = String::from("OA_REGIONAL_FRAME_COMPACT\t1\n");
@@ -2422,6 +2442,39 @@ mod recorded_hour_tests {
             report,
             recorded_hour_compact_frame_report(&row).expect("repeatable compact format")
         );
+    }
+
+    // Kills omission, zeroing, or swapping of any ground-audit field in the frame writer.
+    // REQ: OA-CA-016, OA-REG-019
+    #[test]
+    fn recorded_hour_ground_audit_keeps_each_cycle_count_distinct() {
+        let mut runtime = synthetic_hour_runtime();
+        let batch = ReceiptBatch {
+            receipt_ns: 1_800_000_000_000_000_000,
+            source_clock_regressions: 0,
+            events: Vec::new(),
+        };
+        let mut frame = regional_step(&mut runtime, &batch).expect("synthetic empty frame");
+        frame.surveillance.ca_stats.ground_excluded = 9;
+        frame.surveillance.ca_stats.ground_closed = 4;
+        frame.surveillance.ground_transitions_applied = 3;
+        frame.surveillance.ground_transitions_stale = 2;
+        frame.surveillance.ground_transitions_unmatched = 1;
+        let (row, _) = recorded_hour_frame_row(&frame, &batch, 0, 0, &[0; 32]);
+        let report = recorded_hour_compact_frame_report(&row).expect("ground cycle audit");
+        for field in [
+            "ca_ground_excluded\t9\n",
+            "ca_ground_closed\t4\n",
+            "ground_transitions_applied\t3\n",
+            "ground_transitions_stale\t2\n",
+            "ground_transitions_unmatched\t1\n",
+        ] {
+            assert!(report.contains(field), "missing {field}");
+        }
+        assert!(RECORDED_HOUR_FRAME_COLUMNS.ends_with(concat!(
+            "ca_ground_excluded\tca_ground_closed\tground_transitions_applied\t",
+            "ground_transitions_stale\tground_transitions_unmatched\n"
+        )));
     }
 
     // Mutation killed: retaining all parsed receipt groups or shifting an

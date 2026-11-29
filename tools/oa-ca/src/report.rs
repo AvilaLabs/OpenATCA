@@ -5,15 +5,16 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use oa_ca::{
-    Alert, AltLost, CaConfig, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_IDENTITY_UNCONFIRMED,
-    AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN, AF_SUPPRESSED, AF_UNCERTAIN, ON_GROUND,
+    Alert, AltLost, CaConfig, CycleStats, AF_ALT_UNKNOWN, AF_COAST, AF_GROUND_CLOSED,
+    AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN, AF_SUPPRESSED,
+    AF_UNCERTAIN, ON_GROUND,
 };
 use oa_safety::net::{reason_text, NetState};
 
 const NM: f64 = 1852.0;
 
 /// The flag bits of an alert with their names, in the order the summary lists them.
-pub const FLAG_NAMES: [(u16, &str); 8] = [
+pub const FLAG_NAMES: [(u16, &str); 9] = [
     (AF_ALT_UNKNOWN, "alt_unknown"),
     (AF_COAST, "coast"),
     (AF_UNCERTAIN, "uncertain"),
@@ -22,6 +23,7 @@ pub const FLAG_NAMES: [(u16, &str); 8] = [
     (AF_ONE_GROUND, "one_ground"),
     (AF_RATE_UNKNOWN, "rate_unknown"),
     (AF_SUPPRESSED, "suppressed"),
+    (AF_GROUND_CLOSED, "ground_closed"),
 ];
 
 /// The names of the bits of `f` joined by `|`; empty if none.

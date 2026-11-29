@@ -2,11 +2,11 @@
 //! the issue tick feeds both conflict alert and scope; intended routes never suppress CA.
 
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
-use oa_airspace::core::model::{point_kind, str_at, Model};
+use oa_airspace::core::model::Model;
 use oa_ca::{
-    alert_log_clear, alert_log_new, ca_cycle_with_terminal_inhibits, ca_new, ca_open,
-    event_log_clear, event_log_new, Area, CaConfig, CaCycleInhibits, CaTrack, TerminalAltitude,
-    Volume, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, MAX_VOLUMES,
+    alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, event_log_clear,
+    event_log_new, Area, CaConfig, CaTrack, Volume, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN,
+    MAX_VOLUMES,
 };
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
@@ -16,10 +16,7 @@ use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK};
-use oa_safety::inhibit::{
-    inhibit_terminal_add, inhibit_terminal_clear, inhibit_terminal_count, inhibits_new,
-    InhibitTable,
-};
+use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_table_new, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
@@ -186,145 +183,12 @@ pub struct Surveillance {
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, i64>,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
-    ground_transitions: BTreeMap<u32, i64>,
+    ground_transitions: BTreeMap<u32, GroundCausality>,
     ground_transitions_applied: u64,
     ground_transitions_unmatched: u64,
     ground_transitions_stale: u64,
     profile: SurveillanceProfile,
     tracker_drop_after_ns: i64,
-}
-
-/// Bind a verified terminal component to the exact threshold rows in its verified snapshot.
-/// Construction is all-or-empty: malformed model references never leave a partial inhibition set.
-pub(crate) fn install_terminal_profile(
-    surveillance: &mut Surveillance,
-    model: &Model,
-    profile: &oa_runway::terminal::TerminalProfile,
-) -> Result<(), String> {
-    let mut footprints = Vec::with_capacity(oa_runway::terminal::TERMINAL_RULE_CAP);
-    for rule in profile.rules() {
-        let rule = rule.map_err(|_| "terminal profile text is invalid".to_owned())?;
-        let mut endpoints = [None, None];
-        for (slot, name) in [&rule.end_a, &rule.end_b].into_iter().enumerate() {
-            let mut matches = model
-                .points
-                .kind
-                .iter()
-                .enumerate()
-                .filter(|(index, kind)| {
-                    **kind == point_kind::THRESHOLD
-                        && model
-                            .points
-                            .ident
-                            .get(*index)
-                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(name))
-                        && model
-                            .points
-                            .scope
-                            .get(*index)
-                            .is_some_and(|ix| str_at(&model.strings, *ix) == Some(rule.airport))
-                });
-            let (index, _) = matches.next().ok_or_else(|| {
-                "terminal runway threshold is absent from verified model".to_owned()
-            })?;
-            if matches.next().is_some() {
-                return Err("terminal runway threshold is ambiguous in verified model".into());
-            }
-            let lat = model
-                .points
-                .lat
-                .get(index)
-                .copied()
-                .ok_or("terminal threshold latitude is absent")?;
-            let lon = model
-                .points
-                .lon
-                .get(index)
-                .copied()
-                .ok_or("terminal threshold longitude is absent")?;
-            let endpoint = endpoints
-                .get_mut(slot)
-                .ok_or("terminal endpoint slot is invalid")?;
-            *endpoint = Some(oa_runway::plane::Geo {
-                lat_deg: f64::from(lat) / 1.0e7,
-                lon_deg: f64::from(lon) / 1.0e7,
-            });
-        }
-        let [Some(a), Some(b)] = endpoints else {
-            return Err("terminal threshold pair is incomplete".into());
-        };
-        let footprint = profile
-            .derive_footprint(rule.airport, rule.end_a, rule.end_b, a, b)
-            .ok_or("terminal runway footprint cannot be derived")?;
-        if footprints.len() >= oa_runway::terminal::TERMINAL_RULE_CAP {
-            return Err("terminal profile exceeds runtime rule capacity".into());
-        }
-        footprints.push(footprint);
-    }
-    inhibit_terminal_clear(&mut surveillance.inhibits);
-    for footprint in footprints {
-        if let Err(error) = inhibit_terminal_add(&mut surveillance.inhibits, footprint) {
-            inhibit_terminal_clear(&mut surveillance.inhibits);
-            return Err(format!("terminal control installation refused: {error:?}"));
-        }
-    }
-    Ok(())
-}
-
-fn terminal_altitudes_for_cycle(
-    surveillance: &mut Surveillance,
-    time_ns: i64,
-    tracks: &[ObservedTrack],
-    flags: &[u8],
-    ca_rows: &[CaTrack],
-) -> Result<Vec<TerminalAltitude>, String> {
-    if inhibit_terminal_count(&surveillance.inhibits) == 0 || surveillance.msaw.is_none() {
-        return Ok(Vec::new());
-    }
-    if tracks.len() != flags.len() || tracks.len() != ca_rows.len() {
-        return Err("terminal inhibition rows lost track alignment".into());
-    }
-    let mut result = Vec::with_capacity(tracks.len());
-    let service = surveillance
-        .msaw
-        .as_mut()
-        .ok_or("terminal inhibition requires configured METAR service")?;
-    for ((track, flags), ca_row) in tracks.iter().zip(flags).zip(ca_rows) {
-        if *flags & (O_COAST | O_UNCERTAIN | O_IDENTITY_UNCONFIRMED) != 0 || *flags & O_HAS_ALT == 0
-        {
-            continue;
-        }
-        let Some(source_ns) = surveillance.baro_seen.get(&track.address).copied() else {
-            continue;
-        };
-        let Some(age_ns) = time_ns.checked_sub(source_ns) else {
-            continue;
-        };
-        if age_ns < 0 || age_ns > surveillance.tracker_drop_after_ns {
-            continue;
-        }
-        let Some(corrected_altitude_ft) = service.terminal_datum_ft(
-            f64::from(track.lat_e7) / 1.0e7,
-            f64::from(track.lon_e7) / 1.0e7,
-            time_ns,
-            f64::from(ca_row.alt_ft),
-        ) else {
-            continue;
-        };
-        let row = TerminalAltitude::new(
-            track.address,
-            track.lat_e7,
-            track.lon_e7,
-            corrected_altitude_ft,
-            source_ns,
-        )
-        .map_err(|_| "terminal altitude row is invalid")?;
-        result.push(row);
-    }
-    if result.len() > oa_ca::CA_TERMINAL_ALTITUDE_CAP {
-        return Err("terminal altitude row capacity exceeded".into());
-    }
-    Ok(result)
 }
 
 /// Callsign carried by an accepted position observation. It may survive coast frames only while
@@ -336,34 +200,91 @@ pub(crate) struct TrackCallsignEvidence {
     pub source_ns: i64,
 }
 
-fn prune_ground_transitions(ground: &mut BTreeMap<u32, i64>, live: &BTreeMap<u32, i64>) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct CausalOrder {
+    // NormalizedEvent.sequence is shared by all POS/GROUND events in Surveillance source order.
+    source_ns: i64,
+    sequence: u64,
+}
+const _: () = assert!(core::mem::size_of::<CausalOrder>() == 16);
+
+/// One entry per live address. It replaces the prior eight-byte ground timestamp with a
+/// 24-byte latest-order/flag value, adding at most 16 bytes per configured live-track slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GroundCausality {
+    latest: CausalOrder,
+    on_ground: bool,
+}
+const _: () = assert!(core::mem::size_of::<GroundCausality>() == 24);
+
+fn prune_ground_transitions(
+    ground: &mut BTreeMap<u32, GroundCausality>,
+    live: &BTreeMap<u32, i64>,
+) {
     ground.retain(|address, _| live.contains_key(address));
 }
 
-fn ground_state_for_track(ground: &BTreeMap<u32, i64>, address: u32, newest_source_ns: i64) -> u8 {
-    match ground.get(&address) {
-        Some(ground_ns) if *ground_ns >= newest_source_ns => oa_ca::ON_GROUND,
-        _ => oa_ca::GROUND_UNKNOWN,
+fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> bool {
+    ground
+        .get(&address)
+        .is_some_and(|evidence| evidence.on_ground)
+}
+
+fn ground_state_for_track(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> u8 {
+    if ground_is_current(ground, address) {
+        oa_ca::ON_GROUND
+    } else {
+        oa_ca::GROUND_UNKNOWN
     }
 }
 
-fn ground_state_for_msaw(ground: &BTreeMap<u32, i64>, address: u32, newest_source_ns: i64) -> u8 {
-    match ground.get(&address) {
-        Some(ground_ns) if *ground_ns >= newest_source_ns => oa_msaw::ON_GROUND,
-        _ => oa_msaw::GROUND_UNKNOWN,
+fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> u8 {
+    if ground_is_current(ground, address) {
+        oa_msaw::ON_GROUND
+    } else {
+        oa_msaw::GROUND_UNKNOWN
     }
 }
 
-fn ground_report_is_stale(
-    ground: &BTreeMap<u32, i64>,
+fn ground_report_is_stale(evidence: GroundCausality, order: CausalOrder) -> bool {
+    order <= evidence.latest
+}
+
+fn update_position_causality(
+    s: &mut Surveillance,
     address: u32,
-    source_ns: i64,
-    latest_track_source_ns: i64,
-) -> bool {
-    source_ns < latest_track_source_ns
-        || ground
-            .get(&address)
-            .is_some_and(|prior_ground_ns| source_ns < *prior_ground_ns)
+    order: CausalOrder,
+) -> Result<(), String> {
+    if let Some(evidence) = s.ground_transitions.get_mut(&address) {
+        if order > evidence.latest {
+            evidence.latest = order;
+            evidence.on_ground = false;
+        }
+        return Ok(());
+    }
+    if !tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address) {
+        return Ok(());
+    }
+    if s.ground_transitions.len() >= s.profile.max_tracks {
+        let live: BTreeMap<_, _> = tracker_live_iter(&s.tracker)
+            .take(s.profile.max_tracks.saturating_add(1))
+            .collect();
+        if live.len() > s.profile.max_tracks {
+            return Err("tracker live identity budget exceeded".into());
+        }
+        prune_ground_transitions(&mut s.ground_transitions, &live);
+    }
+    if s.ground_transitions.len() >= s.profile.max_tracks {
+        return Err("ground causality capacity exhausted".into());
+    }
+    s.ground_transitions.insert(
+        address,
+        GroundCausality {
+            latest: order,
+            on_ground: false,
+        },
+    );
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,7 +380,6 @@ struct ProductCycleContext<'a, 'policy> {
     include_surveillance: bool,
     track_health_period_ns: i64,
     tracks: &'a [ObservedTrack],
-    flags: &'a [u8],
     ca_rows: &'a [CaTrack],
     msaw_rows: &'a [oa_msaw::MsawTrack],
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
@@ -1049,13 +969,11 @@ pub fn surveillance_stage_event(
 
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
-    let index = source_index(event.source);
-    let seen = s.seen.get_mut(index).ok_or("source index")?;
-    let down = s.down.get_mut(index).ok_or("source index")?;
     match event.kind {
         EventKind::FeedState { available, .. } => {
-            *down = !available;
-            *seen = Some(event.receipt_ns);
+            let index = source_index(event.source);
+            *s.down.get_mut(index).ok_or("source index")? = !available;
+            *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             if event.source == SourceKind::Surveillance {
                 s.track_down = !available;
             }
@@ -1069,8 +987,9 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             vertical_rate_fpm,
             track_callsign,
         } => {
-            *seen = Some(event.receipt_ns);
-            *down = false;
+            let index = source_index(event.source);
+            *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
+            *s.down.get_mut(index).ok_or("source index")? = false;
             let before = *tracker_stats(&s.tracker);
             tracker_update(
                 &mut s.tracker,
@@ -1111,9 +1030,15 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             {
                 s.baro_seen.remove(&event.identity.aircraft_address);
                 s.track_callsigns.remove(&event.identity.aircraft_address);
-                s.ground_transitions
-                    .remove(&event.identity.aircraft_address);
             }
+            update_position_causality(
+                s,
+                event.identity.aircraft_address,
+                CausalOrder {
+                    source_ns: event.source_ns,
+                    sequence: event.sequence,
+                },
+            )?;
             if measurement_rejected(before, after) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
             } else if after.applied > before.applied
@@ -1161,40 +1086,44 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             }
         }
         EventKind::Ground => {
-            *seen = Some(event.receipt_ns);
-            *down = false;
-            s.track_down = false;
-            let address = event.identity.aircraft_address;
-            let newest = tracker_live_iter(&s.tracker).find_map(|(live_address, source_ns)| {
-                (live_address == address).then_some(source_ns)
-            });
-            match newest {
-                None => {
-                    s.ground_transitions_unmatched =
-                        s.ground_transitions_unmatched.saturating_add(1);
-                }
-                Some(newest_source_ns)
-                    if ground_report_is_stale(
-                        &s.ground_transitions,
-                        address,
-                        event.source_ns,
-                        newest_source_ns,
-                    ) =>
-                {
-                    s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
-                }
-                Some(_) => {
-                    s.ground_transitions.insert(address, event.source_ns);
-                    s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
-                }
-            }
+            apply_ground_event(s, event)?;
         }
         EventKind::Operator(_) => {}
         _ => {
-            *seen = Some(event.receipt_ns);
-            *down = false;
+            let index = source_index(event.source);
+            *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
+            *s.down.get_mut(index).ok_or("source index")? = false;
         }
     }
+    Ok(())
+}
+
+fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
+    let address = event.identity.aircraft_address;
+    let matched = tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address);
+    if !matched {
+        s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(1);
+        return Ok(());
+    }
+    let order = CausalOrder {
+        source_ns: event.source_ns,
+        sequence: event.sequence,
+    };
+    let is_stale = s
+        .ground_transitions
+        .get(&address)
+        .is_none_or(|evidence| ground_report_is_stale(*evidence, order));
+    if is_stale {
+        s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
+        return Ok(());
+    }
+    let evidence = s
+        .ground_transitions
+        .get_mut(&address)
+        .ok_or("matched track has no bounded ground-causality entry")?;
+    evidence.latest = order;
+    evidence.on_ground = true;
+    s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
     Ok(())
 }
 
@@ -1671,10 +1600,10 @@ fn append_current_track_row(
             f32::NAN
         },
         flags: ca_flags,
-        ground: ground_state_for_track(&s.ground_transitions, address, source_ns),
+        ground: ground_state_for_track(&s.ground_transitions, address),
     });
     if s.msaw.is_some() {
-        append_msaw_track(s, time_ns, address, source_ns, row, radius, prepared)?;
+        append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
     append(&mut prepared.snapshot, row)
 }
@@ -1683,7 +1612,6 @@ fn append_msaw_track(
     s: &Surveillance,
     time_ns: i64,
     address: u32,
-    source_ns: i64,
     row: OutRow,
     radius: f64,
     prepared: &mut PreparedFrameRows,
@@ -1742,7 +1670,7 @@ fn append_msaw_track(
             f32::NAN
         },
         flags: msaw_flags,
-        ground: ground_state_for_msaw(&s.ground_transitions, address, source_ns),
+        ground: ground_state_for_msaw(&s.ground_transitions, address),
         alt_age_s: age_s,
         alt_change_10s_ft: f32::NAN,
         ground_ft: f32::NAN,
@@ -1789,28 +1717,14 @@ fn run_frame_products(
         )?),
         None => None,
     };
-    let terminal_altitudes = terminal_altitudes_for_cycle(
-        s,
-        context.time_ns,
-        context.tracks,
-        context.flags,
-        context.ca_rows,
-    )?;
-    let max_terminal_source_age_ns = s.tracker_drop_after_ns;
-    let terminal_inhibits = CaCycleInhibits::new(
-        &mut s.inhibits,
-        &terminal_altitudes,
-        max_terminal_source_age_ns,
-    )
-    .map_err(|_| "terminal inhibition sidecar refused its bounded row set")?;
-    let ca = ca_cycle_with_terminal_inhibits(
+    let ca = ca_cycle_with_inhibits(
         &mut s.ca,
         context.time_ns,
         context.ca_rows,
         &mut s.alerts,
         &mut s.events,
         &mut s.states,
-        terminal_inhibits,
+        &mut s.inhibits,
     );
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
@@ -2184,7 +2098,6 @@ fn surveillance_finish_with_policy(
             include_surveillance,
             track_health_period_ns,
             tracks: &tracks,
-            flags: &flags,
             ca_rows: &ca_rows,
             msaw_rows: &msaw_rows,
             policy_for_track,
@@ -3518,141 +3431,6 @@ mod tests {
         model
     }
 
-    fn append_test_threshold(model: &mut Model, name: &str, lat: i32, lon: i32) {
-        let interned = |model: &mut Model, value: &str| {
-            let index = model::StrIx::new(
-                u32::try_from(model.strings.offsets.len().saturating_sub(1)).unwrap_or(u32::MAX),
-            );
-            model.strings.text.push_str(value);
-            model
-                .strings
-                .offsets
-                .push(u32::try_from(model.strings.text.len()).unwrap_or(u32::MAX));
-            index
-        };
-        let ident = interned(model, name);
-        let scope = interned(model, "KXYZ");
-        model.points.kind.push(model::point_kind::THRESHOLD);
-        model.points.lat.push(lat);
-        model.points.lon.push(lon);
-        model.points.elev_ft.push(model::ELEV_NONE);
-        model.points.ident.push(ident);
-        model.points.alt_ident.push(model::StrIx::NONE);
-        model.points.region.push(model::StrIx::NONE);
-        model.points.scope.push(scope);
-        model.points.name.push(model::StrIx::NONE);
-    }
-
-    // REQ: OA-RWY-025
-    #[test]
-    fn terminal_profile_binds_unique_verified_thresholds_before_installation() {
-        let profile = oa_runway::terminal::TerminalProfile::parse(
-            b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t1000000000\t2000000000\tRWY OPS\tSUPERVISOR\n",
-        )
-        .expect("synthetic versioned runway profile");
-        let mut model = test_model();
-        model.points = model::Points::default();
-        model.strings = model::StrTable::default();
-        append_test_threshold(&mut model, "09", 410_000_000, -870_050_000);
-        append_test_threshold(&mut model, "27", 410_000_000, -869_950_000);
-        let mut surveillance = surveillance_new(
-            model.clone(),
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 10.0,
-            },
-        )
-        .expect("synthetic surveillance");
-        install_terminal_profile(&mut surveillance, &model, &profile)
-            .expect("both unique runway ends bind");
-        let expected = profile.rules().count();
-        assert_eq!(inhibit_terminal_count(&surveillance.inhibits), expected);
-
-        append_test_threshold(&mut model, "09", 400_000_000, -750_000_000);
-        assert!(install_terminal_profile(&mut surveillance, &model, &profile).is_err());
-        assert_eq!(inhibit_terminal_count(&surveillance.inhibits), expected);
-    }
-
-    // REQ: OA-SAF-024
-    #[test]
-    fn terminal_altitude_sidecar_rejects_old_altitude_after_fresh_position() {
-        let profile = oa_runway::terminal::TerminalProfile::parse(
-            b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t1000000000\t2000000000\tRWY OPS\tSUPERVISOR\n",
-        )
-        .expect("synthetic versioned runway profile");
-        let mut model = test_model();
-        append_test_threshold(&mut model, "09", 400_000_000, -750_000_000);
-        append_test_threshold(&mut model, "27", 400_000_000, -749_900_000);
-        let mut surveillance = surveillance_new(
-            model.clone(),
-            SurveillanceConfig {
-                centre_lat_e7: 400_000_000,
-                centre_lon_e7: -750_000_000,
-                range_nm: 10.0,
-            },
-        )
-        .expect("synthetic surveillance");
-        install_terminal_profile(&mut surveillance, &model, &profile)
-            .expect("both unique runway ends bind");
-        surveillance.msaw = Some(
-            crate::msaw_bridge::regional_msaw_synthetic_for_profile(32, 1)
-                .expect("synthetic current-setting provider"),
-        );
-        let address = 0x00ab_cdef;
-        let time_ns = 200 * SECOND_NS;
-        let track = ObservedTrack {
-            state_ns: time_ns,
-            newest_source_ns: time_ns,
-            address,
-            lat_e7: 410_000_000,
-            lon_e7: -870_000_000,
-            altitude_ft: 1000,
-            vertical_rate_fpm: 0,
-            east_mmps: 0,
-            north_mmps: 0,
-            r95_mm: 0,
-        };
-        let ca_row = CaTrack {
-            lat_deg: f64::from(track.lat_e7) / 1e7,
-            lon_deg: f64::from(track.lon_e7) / 1e7,
-            addr: address,
-            vel_east_mps: 0.0,
-            vel_north_mps: 0.0,
-            r95_m: 0.0,
-            alt_ft: 1000.0,
-            vrate_fpm: 0.0,
-            flags: 0,
-            ground: AIRBORNE,
-        };
-        let track_rows = [track];
-        let track_flags = [O_HAS_ALT];
-        let ca_rows = [ca_row];
-        surveillance.baro_seen.insert(address, time_ns - SECOND_NS);
-        let fresh = terminal_altitudes_for_cycle(
-            &mut surveillance,
-            time_ns,
-            &track_rows,
-            &track_flags,
-            &ca_rows,
-        )
-        .expect("fresh accepted altitude is eligible for conversion");
-        assert_eq!(fresh.len(), track_rows.len());
-
-        let old_altitude_ns = time_ns - surveillance.tracker_drop_after_ns - 1;
-        surveillance.baro_seen.insert(address, old_altitude_ns);
-        // The position epoch remains at the current frame; only accepted altitude evidence ages.
-        let no_old_altitude = terminal_altitudes_for_cycle(
-            &mut surveillance,
-            time_ns,
-            &track_rows,
-            &track_flags,
-            &ca_rows,
-        )
-        .expect("stale altitude is a noneligible input, not a runtime failure");
-        assert!(no_old_altitude.is_empty());
-    }
-
     fn review_map_model() -> Model {
         use oa_airspace::core::model::{
             boundary_source, edge_interp, level, point_kind, proc_kind, stratum, time_code,
@@ -4367,6 +4145,26 @@ mod tests {
         }
     }
 
+    fn track_feed_state(receipt_ns: i64, available: bool, sequence: u64) -> NormalizedEvent {
+        NormalizedEvent {
+            receipt_ns,
+            input_receipt_ns: receipt_ns,
+            source_ns: receipt_ns,
+            sequence,
+            source_message_id: None,
+            source: SourceKind::Surveillance,
+            identity: crate::input::Identity {
+                flight_gufi: 0,
+                aircraft_address: 0,
+            },
+            centre: *b"TEST",
+            kind: EventKind::FeedState {
+                available,
+                reason: 1,
+            },
+        }
+    }
+
     // Kills projecting an ordinary POS with no positive ground classification as airborne.
     // REQ: OA-REG-002
     #[test]
@@ -4388,14 +4186,9 @@ mod tests {
         }
         let frame = latest.ok_or("pair fixture produced no frame")?;
         for address in addresses {
-            let source_ns = frame
-                .tracks
-                .iter()
-                .find(|track| track.address == address)
-                .map(|track| track.newest_source_ns)
-                .ok_or("position pair track missing")?;
+            assert!(frame.tracks.iter().any(|track| track.address == address));
             assert_eq!(
-                ground_state_for_track(&s.ground_transitions, address, source_ns),
+                ground_state_for_track(&s.ground_transitions, address),
                 oa_ca::GROUND_UNKNOWN
             );
         }
@@ -4445,7 +4238,8 @@ mod tests {
         Ok(())
     }
 
-    // Kills regressing retained ground evidence when a later, but still stale, report arrives.
+    // Kills timestamp-only ordering and clearing ground on a tracker refilter. A source-newer
+    // ordinary POS clears GROUND, while an older late replay cannot roll the order back.
     // REQ: OA-REG-002
     #[test]
     fn later_ground_timestamp_survives_stale_ground_and_controls_ca_consumer() -> Result<(), String>
@@ -4500,10 +4294,24 @@ mod tests {
             .iter()
             .any(|alert| { (alert.addr_a, alert.addr_b) == (addr_a, addr_b) }));
 
-        let later_receipt_ns = 4 * SECOND_NS;
+        // This late replay is older than the accepted GROUND order. A tracker refilter must not
+        // erase causal ground state merely because it rebuilds the positional filter.
+        let replay_receipt_ns = 4 * SECOND_NS;
+        surveillance_begin(&mut s, replay_receipt_ns)?;
+        let mut late_position = position(replay_receipt_ns, SECOND_NS + SECOND_NS / 2, addr_a, 8);
+        late_position.identity.flight_gufi = u128::from(addr_a);
+        surveillance_event(&mut s, &late_position)?;
+        let replayed = surveillance_finish(&mut s, None)?;
+        assert!(replayed.tracker_stats.refiltered > grounded.tracker_stats.refiltered);
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, addr_a),
+            oa_ca::ON_GROUND
+        );
+
+        let later_receipt_ns = 5 * SECOND_NS;
         let later_source_ns = later_receipt_ns - 100_000_000;
         surveillance_begin(&mut s, later_receipt_ns)?;
-        for (sequence, address) in [(8, addr_a), (9, addr_b)] {
+        for (sequence, address) in [(9, addr_a), (10, addr_b)] {
             let mut event = position(later_receipt_ns, later_source_ns, address, sequence);
             event.identity.flight_gufi = u128::from(address);
             surveillance_event(&mut s, &event)?;
@@ -4518,7 +4326,7 @@ mod tests {
             Some(later_source_ns)
         );
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, addr_a, later_source_ns),
+            ground_state_for_track(&s.ground_transitions, addr_a),
             oa_ca::GROUND_UNKNOWN
         );
         assert!(resumed
@@ -4539,11 +4347,11 @@ mod tests {
         surveillance_event(&mut s, &position(first, first, address, 1))?;
         surveillance_finish(&mut s, None)?;
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address, first),
+            ground_state_for_track(&s.ground_transitions, address),
             oa_ca::GROUND_UNKNOWN
         );
         assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, address, first),
+            ground_state_for_msaw(&s.ground_transitions, address),
             oa_msaw::GROUND_UNKNOWN
         );
 
@@ -4553,16 +4361,20 @@ mod tests {
         surveillance_event(&mut s, &ground(tied, tied, address, 3))?;
         let frame = surveillance_finish(&mut s, None)?;
         assert_eq!(frame.ground_transitions_applied, 1);
-        assert!(s
-            .ground_transitions
-            .get(&address)
-            .is_some_and(|at| *at == tied));
+        assert!(s.ground_transitions.get(&address).is_some_and(|state| {
+            state.on_ground
+                && state.latest
+                    == (CausalOrder {
+                        source_ns: tied,
+                        sequence: 3,
+                    })
+        }));
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address, tied),
+            ground_state_for_track(&s.ground_transitions, address),
             oa_ca::ON_GROUND
         );
         assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, address, tied),
+            ground_state_for_msaw(&s.ground_transitions, address),
             oa_msaw::ON_GROUND
         );
 
@@ -4571,7 +4383,7 @@ mod tests {
         surveillance_finish(&mut s, None)?;
         assert!(s.ground_transitions.contains_key(&address));
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address, tied),
+            ground_state_for_track(&s.ground_transitions, address),
             oa_ca::ON_GROUND
         );
 
@@ -4583,7 +4395,7 @@ mod tests {
         )?;
         surveillance_finish(&mut s, None)?;
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, address, newer_position),
+            ground_state_for_track(&s.ground_transitions, address),
             oa_ca::GROUND_UNKNOWN
         );
 
@@ -4604,6 +4416,147 @@ mod tests {
         Ok(())
     }
 
+    // Kills timestamp-only ties: receipt sequence breaks equal source-time POS/GROUND ties.
+    // REQ: OA-REG-002
+    #[test]
+    fn same_source_time_ground_order_follows_normalized_sequence() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let [pos_then_ground, ground_then_pos, newer_source, exact_tie] =
+            [0x123456, 0x123457, 0x123458, 0x123459];
+        surveillance_begin(&mut s, SECOND_NS)?;
+        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, pos_then_ground, 1))?;
+        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, ground_then_pos, 2))?;
+        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, newer_source, 3))?;
+        surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, exact_tie, 4))?;
+        surveillance_finish(&mut s, None)?;
+
+        // A second accepted report confirms every address before GROUND is matched.
+        let confirmed = 2 * SECOND_NS;
+        surveillance_begin(&mut s, confirmed)?;
+        for (address, sequence) in [
+            (pos_then_ground, 5),
+            (ground_then_pos, 6),
+            (newer_source, 7),
+            (exact_tie, 8),
+        ] {
+            surveillance_event(&mut s, &position(confirmed, confirmed, address, sequence))?;
+        }
+        surveillance_finish(&mut s, None)?;
+
+        let tied = 3 * SECOND_NS;
+        surveillance_begin(&mut s, tied)?;
+        surveillance_event(&mut s, &position(tied, tied, pos_then_ground, 10))?;
+        surveillance_event(&mut s, &ground(tied, tied, pos_then_ground, 11))?;
+        surveillance_event(&mut s, &ground(tied, tied, ground_then_pos, 12))?;
+        surveillance_event(&mut s, &position(tied, tied, ground_then_pos, 13))?;
+        surveillance_event(&mut s, &ground(tied, tied, newer_source, 14))?;
+        surveillance_event(&mut s, &position(tied, tied, exact_tie, 16))?;
+        surveillance_event(&mut s, &ground(tied, tied, exact_tie, 16))?;
+        let frame = surveillance_finish(&mut s, None)?;
+
+        assert_eq!(frame.ground_transitions_applied, 3);
+        assert_eq!(frame.ground_transitions_stale, 1);
+        assert!(s
+            .ground_transitions
+            .get(&pos_then_ground)
+            .is_some_and(|state| state.on_ground && state.latest.sequence == 11));
+        assert!(s
+            .ground_transitions
+            .get(&ground_then_pos)
+            .is_some_and(|state| !state.on_ground && state.latest.sequence == 13));
+        assert!(s
+            .ground_transitions
+            .get(&exact_tie)
+            .is_some_and(|state| !state.on_ground && state.latest.sequence == 16));
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, pos_then_ground),
+            oa_ca::ON_GROUND
+        );
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, ground_then_pos),
+            oa_ca::GROUND_UNKNOWN
+        );
+        assert_eq!(
+            ground_state_for_msaw(&s.ground_transitions, pos_then_ground),
+            oa_msaw::ON_GROUND
+        );
+        assert_eq!(
+            ground_state_for_msaw(&s.ground_transitions, ground_then_pos),
+            oa_msaw::GROUND_UNKNOWN
+        );
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, exact_tie),
+            oa_ca::GROUND_UNKNOWN
+        );
+        assert_eq!(
+            ground_state_for_msaw(&s.ground_transitions, exact_tie),
+            oa_msaw::GROUND_UNKNOWN
+        );
+
+        let later_source_time = 4 * SECOND_NS;
+        surveillance_begin(&mut s, later_source_time)?;
+        surveillance_event(
+            &mut s,
+            &position(later_source_time, later_source_time, newer_source, 17),
+        )?;
+        surveillance_finish(&mut s, None)?;
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, newer_source),
+            oa_ca::GROUND_UNKNOWN
+        );
+        assert_eq!(
+            ground_state_for_msaw(&s.ground_transitions, newer_source),
+            oa_msaw::GROUND_UNKNOWN
+        );
+        Ok(())
+    }
+
+    // Kills stale/unmatched GROUND clearing an explicit TRACK-down state or refreshing liveness.
+    // REQ: OA-REG-002
+    #[test]
+    fn stale_and_unmatched_ground_do_not_restore_lost_track_feed() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let address = 0x123456;
+        let first = SECOND_NS;
+        surveillance_begin(&mut s, first)?;
+        surveillance_event(&mut s, &position(first, first, address, 1))?;
+        surveillance_finish(&mut s, None)?;
+        let latest = 2 * SECOND_NS;
+        surveillance_begin(&mut s, latest)?;
+        surveillance_event(&mut s, &position(latest, latest, address, 2))?;
+        surveillance_finish(&mut s, None)?;
+
+        let lost_at = 3 * SECOND_NS;
+        surveillance_begin(&mut s, lost_at)?;
+        surveillance_event(&mut s, &track_feed_state(lost_at, false, 3))?;
+        surveillance_event(&mut s, &ground(lost_at, latest - 1, address, 4))?;
+        let stale = surveillance_finish(&mut s, None)?;
+        assert_eq!(stale.ground_transitions_stale, 1);
+        assert!(s.track_down);
+        assert!(s.down[0]);
+        assert_eq!(s.seen[0], Some(lost_at));
+        assert_eq!(s.track_measurement_seen_ns, Some(latest));
+        assert!(matches!(
+            feed_statuses_with_track_period(&s, lost_at, 1_000_000_000)?[0].state,
+            FeedState::Lost { .. }
+        ));
+
+        let unmatched_at = 4 * SECOND_NS;
+        surveillance_begin(&mut s, unmatched_at)?;
+        surveillance_event(&mut s, &ground(unmatched_at, unmatched_at, address + 1, 5))?;
+        let unmatched = surveillance_finish(&mut s, None)?;
+        assert_eq!(unmatched.ground_transitions_unmatched, 1);
+        assert!(s.track_down);
+        assert!(s.down[0]);
+        assert_eq!(s.seen[0], Some(lost_at));
+        assert_eq!(s.track_measurement_seen_ns, Some(latest));
+        assert!(matches!(
+            feed_statuses_with_track_period(&s, unmatched_at, 1_000_000_000)?[0].state,
+            FeedState::Lost { .. }
+        ));
+        Ok(())
+    }
+
     // Kills a non-reclaiming ground table: expired identities free capacity for refill.
     // REQ: OA-REG-002
     #[test]
@@ -4612,13 +4565,17 @@ mod tests {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.max_tracks = 2;
         let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
-        s.ground_transitions.insert(0x100001, SECOND_NS);
-        s.ground_transitions.insert(0x100002, SECOND_NS);
+        s.ground_transitions
+            .insert(0x100001, GroundCausality::default());
+        s.ground_transitions
+            .insert(0x100002, GroundCausality::default());
         assert_eq!(s.ground_transitions.len(), profile.max_tracks);
         prune_ground_transitions(&mut s.ground_transitions, &BTreeMap::new());
         assert!(s.ground_transitions.is_empty());
-        s.ground_transitions.insert(0x100003, SECOND_NS);
-        s.ground_transitions.insert(0x100004, SECOND_NS);
+        s.ground_transitions
+            .insert(0x100003, GroundCausality::default());
+        s.ground_transitions
+            .insert(0x100004, GroundCausality::default());
         assert_eq!(s.ground_transitions.len(), profile.max_tracks);
         Ok(())
     }

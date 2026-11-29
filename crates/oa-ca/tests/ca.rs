@@ -13,8 +13,8 @@ use oa_ca::solve::*;
 use oa_ca::*;
 use oa_geo::aeqd::{frame_new, unproject};
 use oa_safety::inhibit::{
-    inhibit_config_none, inhibit_create, inhibit_terminal_add, inhibits_new, pair_suppress_create,
-    suppressed_log, InhibitConfig, InhibitRequest,
+    inhibit_config_none, inhibit_create, inhibits_new, pair_suppress_create, suppressed_log,
+    InhibitConfig, InhibitRequest,
 };
 use oa_safety::net::{
     net_status, state_table_new, NetId, NetReport, NetState, Reason, StateTable, NET_COUNT,
@@ -760,118 +760,6 @@ fn pair_suppression_keeps_the_detected_conflict_and_reveals_the_same_alert_after
     assert_eq!(visible.stats.suppressed, 0);
     assert_eq!(ca_open_len(&st), 1);
     assert_eq!(ca_open(&st)[0].start_ns, 0);
-    assert_eq!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
-}
-
-// REQ: OA-CA-037, OA-SAF-024
-#[test]
-fn terminal_suppression_uses_both_corrected_altitudes_at_the_presenter_boundary() {
-    let mut st = ca_new(&cfg()).unwrap();
-    let mut alerts = alert_log_new(16).unwrap();
-    let mut events = event_log_new(16).unwrap();
-    let mut net = state_table_new(30 * S, 5 * S).unwrap();
-    let mut inhibits = inhibits_new();
-    let profile = oa_runway::terminal::TerminalProfile::parse(
-        b"OA-TERMINAL-1\nRUNWAY\t1\tKXYZ\t09\t27\t250\t100\t300\t500\t1800\t0\t20000000000\tRWY OPS\tSUPERVISOR\n",
-    )
-    .unwrap();
-    let footprint = profile
-        .derive_footprint(
-            "KXYZ",
-            "09",
-            "27",
-            oa_runway::plane::Geo {
-                lat_deg: 41.5,
-                lon_deg: -88.005,
-            },
-            oa_runway::plane::Geo {
-                lat_deg: 41.5,
-                lon_deg: -87.995,
-            },
-        )
-        .unwrap();
-    inhibit_terminal_add(&mut inhibits, footprint).unwrap();
-    let rows = [
-        CaTrack {
-            lat_deg: 41.5,
-            lon_deg: -88.0005,
-            addr: 1,
-            vel_east_mps: 100.0,
-            vel_north_mps: 0.0,
-            r95_m: 0.0,
-            alt_ft: 10_000.0,
-            vrate_fpm: 0.0,
-            flags: 0,
-            ground: AIRBORNE,
-        },
-        CaTrack {
-            lat_deg: 41.5,
-            lon_deg: -87.9995,
-            addr: 2,
-            vel_east_mps: -100.0,
-            vel_north_mps: 0.0,
-            r95_m: 0.0,
-            alt_ft: 10_000.0,
-            vrate_fpm: 0.0,
-            flags: 0,
-            ground: AIRBORNE,
-        },
-    ];
-    let corrected = [
-        TerminalAltitude::new(1, 415_000_000, -880_005_000, 1000, S).unwrap(),
-        TerminalAltitude::new(2, 415_000_000, -879_995_000, 1500, S).unwrap(),
-    ];
-    let context = CaCycleInhibits::new(&mut inhibits, &corrected, 0).unwrap();
-    let hidden = ca_cycle_with_terminal_inhibits(
-        &mut st,
-        S,
-        &rows,
-        &mut alerts,
-        &mut events,
-        &mut net,
-        context,
-    );
-    assert_eq!(hidden.stats.suppressed, 1);
-    assert_eq!(
-        ca_open_len(&st),
-        1,
-        "terminal suppression preserves detector state"
-    );
-    assert_eq!(
-        ca_open(&st)[0].alt_ft,
-        10_000.0,
-        "detector altitude remains unchanged"
-    );
-    assert_ne!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
-    let receipt = suppressed_log(&inhibits).last().unwrap();
-    assert_eq!(
-        (
-            receipt.addr_a,
-            receipt.addr_b,
-            receipt.alert_start_ns,
-            receipt.inhibition_id,
-            receipt.source
-        ),
-        (1, 2, S, 1, 3)
-    );
-
-    let outside_band = [
-        corrected[0],
-        TerminalAltitude::new(2, 415_000_000, -879_995_000, 1801, 2 * S).unwrap(),
-    ];
-    let context = CaCycleInhibits::new(&mut inhibits, &outside_band, 0).unwrap();
-    let visible = ca_cycle_with_terminal_inhibits(
-        &mut st,
-        2 * S,
-        &rows,
-        &mut alerts,
-        &mut events,
-        &mut net,
-        context,
-    );
-    assert_eq!(visible.stats.suppressed, 0);
-    assert_eq!(ca_open_len(&st), 1);
-    assert_eq!(ca_open(&st)[0].start_ns, S);
     assert_eq!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
 }
 
@@ -1679,33 +1567,100 @@ fn bad_row_reasons_are_counted_independently_and_may_overlap() {
     assert_eq!(ca_totals(&r.st).rows_bad_vrate, 2);
 }
 
+// Kills reverting the one-endpoint candidate check to a both-endpoints check.
 // REQ: OA-CA-016
 #[test]
-fn any_explicit_ground_report_excludes_the_pair_and_closes_prior_alerts() {
+fn one_ground_endpoint_excludes_a_candidate_pair() {
     let mut r = rig();
     let mut p = still(1, 0.0, 0.0, 500.0);
-    p[0].ground = ON_GROUND;
     p[1].ground = ON_GROUND;
+    let expected_pair_count = p.len() * p.len().saturating_sub(1) / 2;
+    let prior_open_count = ca_open_len(&r.st);
     let out = step(&mut r, 0, &p);
-    assert_eq!((out.stats.ground_excluded, ca_open_len(&r.st)), (1, 0));
+    assert_eq!(out.stats.ground_excluded, expected_pair_count as u64);
+    assert_eq!(out.stats.closed, prior_open_count as u64);
+    assert_eq!(out.stats.ground_closed, prior_open_count as u64);
+    assert_eq!(ca_open_len(&r.st), prior_open_count);
     assert_eq!(out.report, NetReport::Running);
     let mut r = rig();
-    let p = head_on(10_000.0);
-    step(&mut r, 0, &p);
-    assert!(ca_open_len(&r.st) > 0);
-    let mut grounded = p;
-    grounded[0].ground = ON_GROUND;
-    let out = step(&mut r, 1, &grounded);
-    assert_eq!(ca_open_len(&r.st), 0);
-    assert!(out.stats.ground_excluded > 0);
-    assert_eq!(out.stats.closed, 1);
-
-    let mut r = rig();
     let mut uncertain_ground = head_on(10_000.0);
-    uncertain_ground[0].ground = GROUND_UNKNOWN;
+    uncertain_ground[1].ground = GROUND_UNKNOWN;
     let out = step(&mut r, 0, &uncertain_ground);
     assert_eq!(out.stats.ground_excluded, 0);
     assert!(ca_open_len(&r.st) > 0);
+}
+
+// Kills generic-close logging and duplicate close-reason entries for a B-only ground transition.
+// REQ: OA-CA-016
+#[test]
+fn one_ground_endpoint_closes_and_logs_the_open_instance_with_reason_once() {
+    let mut r = rig();
+    let p = head_on(10_000.0);
+    step(&mut r, 0, &p);
+    let original = ca_open(&r.st)
+        .first()
+        .copied()
+        .expect("open conflict instance");
+    let open_count = ca_open_len(&r.st);
+    let alert_log_count = r.alerts.items.len();
+    assert!(open_count > 0);
+    let mut grounded = p;
+    grounded[1].ground = ON_GROUND;
+    let close_time_s = 1;
+    let out = step(&mut r, close_time_s, &grounded);
+    assert_eq!(
+        ca_open_len(&r.st),
+        open_count.saturating_sub(out.stats.closed as usize)
+    );
+    assert!(out.stats.ground_excluded > 0);
+    assert_eq!(out.stats.closed, open_count as u64);
+    assert_eq!(out.stats.ground_closed, open_count as u64);
+    assert_eq!(ca_totals(&r.st).ground_closed, open_count as u64);
+    let closed_entries = r
+        .alerts
+        .items
+        .get(alert_log_count..)
+        .expect("new alert log range");
+    assert_eq!(closed_entries.len(), open_count);
+    let closed = closed_entries
+        .first()
+        .copied()
+        .expect("closed alert log entry");
+    assert_eq!(
+        (closed.addr_a, closed.addr_b, closed.start_ns, closed.end_ns),
+        (
+            original.addr_a,
+            original.addr_b,
+            original.start_ns,
+            close_time_s * S
+        )
+    );
+    assert_ne!(original.flags & AF_GROUND_CLOSED, AF_GROUND_CLOSED);
+    assert_eq!(closed.flags & AF_GROUND_CLOSED, AF_GROUND_CLOSED);
+
+    let open_before_next = ca_open_len(&r.st);
+    let next = step(&mut r, close_time_s + 1, &grounded);
+    assert_eq!(next.stats.closed, open_before_next as u64);
+    assert_eq!(next.stats.ground_closed, open_before_next as u64);
+    assert_eq!(r.alerts.items.len(), alert_log_count + open_count);
+
+    alert_log_clear(&mut r.alerts);
+    assert!(r.alerts.items.is_empty());
+    assert_eq!(r.alerts.overflow, 0);
+    step(&mut r, close_time_s + 2, &p);
+    let reopened = ca_open(&r.st).first().copied().expect("new alert instance");
+    assert!(reopened.start_ns > original.start_ns);
+    assert_ne!(reopened.flags & AF_GROUND_CLOSED, AF_GROUND_CLOSED);
+    let finishing = ca_open_len(&r.st);
+    assert_eq!(
+        ca_finish(&mut r.st, &mut r.alerts, &mut r.net),
+        finishing as u64
+    );
+    assert!(r
+        .alerts
+        .items
+        .iter()
+        .all(|alert| alert.flags & AF_GROUND_CLOSED != AF_GROUND_CLOSED));
 }
 
 // REQ: OA-CA-017

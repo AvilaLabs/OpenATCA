@@ -402,7 +402,7 @@ pub fn run_package(args: &[String], out: &mut dyn Write) -> Result<(), CliError>
     Ok(())
 }
 
-/// `issue`: create a bounded v2–v5 manifest after verifying the prior pin.
+/// `issue`: create a bounded v2, v3, or v4 manifest after verifying the prior pin.
 pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     const FIELDS: [&str; 19] = [
         "--snapshot",
@@ -425,9 +425,9 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         "--audit-role",
         "--audit-time-ns",
     ];
-    if args.len() < FIELDS.len() * 2 || args.len() > (FIELDS.len() + 3) * 2 || args.len() % 2 != 0 {
+    if args.len() < FIELDS.len() * 2 || args.len() > (FIELDS.len() + 2) * 2 || args.len() % 2 != 0 {
         return Err(CliError::Usage(
-            "issue requires nineteen mandatory flag/value pairs and optional --ca-preset/--pver-catalog/--terminal-profile pairs".into(),
+            "issue requires nineteen mandatory flag/value pairs and optional --ca-preset/--pver-catalog pairs".into(),
         ));
     }
     if args
@@ -444,11 +444,7 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         let value = pair
             .get(1)
             .ok_or_else(|| CliError::Usage("missing issue value".into()))?;
-        if !FIELDS.contains(&flag.as_str())
-            && flag != "--ca-preset"
-            && flag != "--pver-catalog"
-            && flag != "--terminal-profile"
-        {
+        if !FIELDS.contains(&flag.as_str()) && flag != "--ca-preset" && flag != "--pver-catalog" {
             return Err(CliError::Usage(format!("unknown issue argument {flag:?}")));
         }
         if value.is_empty() || value.starts_with("--") {
@@ -500,21 +496,6 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             )
         })
         .transpose()?;
-    let terminal_profile = values
-        .get("--terminal-profile")
-        .map(|path| {
-            read_bounded_file(
-                Path::new(path),
-                crate::manifest::MAX_TERMINAL_PROFILE_BYTES,
-                "terminal suppression profile",
-            )
-        })
-        .transpose()?;
-    if terminal_profile.is_some() && pver_catalog.is_none() {
-        return Err(CliError::Usage(
-            "--terminal-profile requires --pver-catalog for v5 issuance".into(),
-        ));
-    }
     let audit_principal = get("--audit-principal")?
         .parse::<u64>()
         .map_err(|_| CliError::Usage("--audit-principal must be a positive numeric ID".into()))?;
@@ -585,26 +566,7 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         .map_err(|refusal| failed("adaptation audit path", refusal))?;
     let (next_audit, (version, digest)) =
         match oa_audit_log::shell::append_before_commit(&log_path, expected, event, || {
-            if let (Some(catalog), Some(terminal)) = (&pver_catalog, &terminal_profile) {
-                crate::manifest::issue_new_package_with_terminal_profile(
-                    &output_root,
-                    crate::manifest::TerminalPackageIssue {
-                        snapshot_bytes: &snapshot_bytes,
-                        pver_catalog: catalog,
-                        terminal_profile: terminal,
-                        ca_preset: ca_preset.as_deref(),
-                        release,
-                        facility,
-                        change_ref,
-                        previous_root: &previous_root,
-                        previous_manifest_sha256: previous_pin,
-                        change_class,
-                        issuer_principal_id: issuer,
-                        approver_principal_id: approver,
-                        reason,
-                    },
-                )
-            } else if let Some(catalog) = &pver_catalog {
+            if let Some(catalog) = &pver_catalog {
                 crate::manifest::issue_new_package_with_pver_catalog(
                     &output_root,
                     &snapshot_bytes,

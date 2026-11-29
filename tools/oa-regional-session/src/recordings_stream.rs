@@ -2319,6 +2319,94 @@ mod tests {
         Ok(())
     }
 
+    // Kills aborting normalized import when an OAF1 row follows its lower-bound header and
+    // substituting the rounded issue cutoff for the per-row raw admission clock.
+    // REQ: OA-RPL-037
+    #[test]
+    fn oaf1_header_lower_bound_ground_row_imports_and_keeps_header_provenance(
+    ) -> Result<(), Box<dyn Error>> {
+        use super::stream_normalized_events;
+        use std::fs::OpenOptions;
+
+        let path = temporary_path("oaf1_ground_after_header")?;
+        let header_ns = 1_893_456_780_000_000_000i64;
+        let position = crate::recordings::test_support::valid_adsb_row(
+            header_ns,
+            0x123456,
+            419_000_000,
+            -873_000_000,
+        );
+        let ground = oa_adsb::Row {
+            flags: oa_adsb::F_GROUND,
+            baro_alt_ft: oa_adsb::NONE_I32,
+            ..crate::recordings::test_support::valid_adsb_row(
+                header_ns + 200_000_000,
+                0xABCDEF,
+                0,
+                0,
+            )
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        write_adsb_rows(&mut file, 1, &[&position, &ground])?;
+        file.sync_all()?;
+        drop(file);
+
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut observed = Vec::new();
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+            observed.push((event, provenance));
+            Ok(())
+        });
+        let _ = fs::remove_file(&path);
+        let summary = result?;
+
+        assert_eq!(summary.normalized_events, 2);
+        assert_eq!(observed.len(), 2);
+        let first = observed
+            .first()
+            .ok_or_else(|| std::io::Error::other("first normalized row is missing"))?;
+        let second = observed
+            .get(1)
+            .ok_or_else(|| std::io::Error::other("second normalized row is missing"))?;
+        assert_eq!(first.0.source_ns, header_ns);
+        assert_eq!(first.0.input_receipt_ns, header_ns);
+        assert_eq!(first.0.sequence, 0);
+        assert!(matches!(
+            first.0.kind,
+            crate::input::EventKind::Position { .. }
+        ));
+        assert_eq!(first.1.input_receipt_ns, header_ns);
+        assert_eq!(first.1.emitted_item_ordinal, 0);
+        assert_eq!(second.0.source_ns, header_ns + 200_000_000);
+        assert_eq!(second.0.input_receipt_ns, header_ns + 200_000_000);
+        assert_eq!(second.0.sequence, 1);
+        assert_eq!(second.0.kind, crate::input::EventKind::Ground);
+        assert_eq!(second.1.input_receipt_ns, header_ns);
+        assert_eq!(second.1.emitted_item_ordinal, 1);
+
+        let events: Vec<_> = observed.iter().map(|(event, _)| *event).collect();
+        let serialized =
+            crate::recordings::serialize_recorded_events(&events).map_err(|error| {
+                std::io::Error::other(format!("serialize imported ADS-B rows: {error:?}"))
+            })?;
+        let reparsed = serialized
+            .lines()
+            .skip(1)
+            .map(crate::input::parse_event_line)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| {
+                std::io::Error::other(format!("parse imported ADS-B rows: {error:?}"))
+            })?;
+        assert_eq!(reparsed, events);
+        Ok(())
+    }
+
     #[test]
     fn archive_quality_uses_report_order_across_overlapping_frames() -> Result<(), Box<dyn Error>> {
         use super::stream_normalized_events;
