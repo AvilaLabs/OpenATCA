@@ -6,9 +6,8 @@ use std::path::{Component, Path};
 
 use super::hazard_trace::{parse_document, JsonValue};
 
-const ACCREDITATION_TOOL_COUNT: usize = 4;
+const ACCREDITATION_TOOL_COUNT: usize = 3;
 const RECORDS: [&str; ACCREDITATION_TOOL_COUNT] = [
-    "docs/assurance/accreditation/oa-perf.md",
     "docs/assurance/accreditation/oa-replay.md",
     "docs/assurance/accreditation/oa-sensorsim.md",
     "docs/assurance/accreditation/p002-scorer.md",
@@ -16,8 +15,7 @@ const RECORDS: [&str; ACCREDITATION_TOOL_COUNT] = [
 const RECORD_DIRECTORY: &str = "docs/assurance/accreditation";
 const RECORD_INDEX: &str = "INDEX.md";
 const MAX_RECORD_DIRECTORY_ENTRIES: usize = 64;
-// The largest checked-in record is 5,509 bytes. 16 KiB leaves room for future citations while
-// bounding each of the four fixed records before allocating its text buffer.
+// 16 KiB leaves room for future citations while bounding each of the three fixed records.
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 // The largest file currently cited by these records/control-map entries is 280,584 bytes.
 // 1 MiB gives that source about 3.7x headroom without letting a citation trigger an unbounded
@@ -856,7 +854,7 @@ mod tests {
     }
 
     fn records(root: &std::path::Path, reference: &str) {
-        for name in ["oa-perf", "oa-replay", "oa-sensorsim", "p002-scorer"] {
+        for name in ["oa-replay", "oa-sensorsim", "p002-scorer"] {
             fs::write(
                 root.join(format!("docs/assurance/accreditation/{name}.md")),
                 format!("- Test: `{reference}`\n"),
@@ -872,7 +870,7 @@ mod tests {
         fs::write(root.join(RECORDS[0]), vec![b'x'; MAX_RECORD_BYTES + 1]).unwrap();
         let errors = check(&root);
         assert!(errors.iter().any(|error| {
-            error.contains("oa-perf.md: cannot read bounded UTF-8 record")
+            error.contains(&format!("{}: cannot read bounded UTF-8 record", RECORDS[0]))
                 && error.contains("exceeds 16384 byte limit")
         }));
         let _ = fs::remove_dir_all(root);
@@ -1058,11 +1056,7 @@ mod tests {
     fn every_record_needs_at_least_one_citation() {
         let root = scratch();
         records(&root, "tests/example.rs::works");
-        fs::write(
-            root.join("docs/assurance/accreditation/oa-perf.md"),
-            "No citation.\n",
-        )
-        .unwrap();
+        fs::write(root.join(RECORDS[0]), "No citation.\n").unwrap();
         fs::create_dir_all(root.join("tests")).unwrap();
         fs::write(root.join("tests/example.rs"), "#[test]\nfn works() {}\n").unwrap();
         assert_eq!(check(&root).len(), 1);
@@ -1075,7 +1069,7 @@ mod tests {
         assert!(check(&root).is_empty(), "{:?}", check(&root));
 
         let mut duplicate_tool_mutant = RECORDS;
-        duplicate_tool_mutant[3] = RECORDS[0];
+        duplicate_tool_mutant[2] = RECORDS[0];
         let errors = check_record_inventory(&root, &duplicate_tool_mutant);
         assert!(errors.iter().any(|error| error.contains("duplicate path")));
         assert!(errors

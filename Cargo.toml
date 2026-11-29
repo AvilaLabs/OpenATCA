@@ -76,10 +76,6 @@ members = [
     "tools/oa-encounter",
     "tools/oa-legacy-traj",
     "tools/oa-msaw",
-    "tools/oa-ca",
-    "tools/oa-compass",
-    "tools/oa-perf",
-    "tools/oa-replay-diff",
     "tools/oa-trace",
 ]
 

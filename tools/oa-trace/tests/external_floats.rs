@@ -76,11 +76,6 @@ const ALLOW: &[Allow] = &[
         reason: "worst-position report coordinates are rejected unless finite and within latitude/longitude bounds before scaling or integer conversion; invalid rows are counted",
     },
     Allow {
-        file: "tools/oa-ca/src/config.rs",
-        needle: ".parse()",
-        reason: "configuration numeric values pass through finite(), which rejects NaN and infinities before returning them",
-    },
-    Allow {
         file: "tools/oa-legacy-traj/src/shell/places.rs",
         needle: "lat.parse()",
         reason: "latitude and longitude are range-checked immediately after parsing; NaN and infinities fail the inclusive coordinate bounds",
@@ -104,11 +99,6 @@ const ALLOW: &[Allow] = &[
         file: "tools/oa-msaw/src/run.rs",
         needle: "f.get(11)?.parse().ok()?",
         reason: "reads the current process's own integer CPU tick fields from /proc/self/stat; the parsed sum is checked finite before conversion to seconds",
-    },
-    Allow {
-        file: "tools/oa-perf/src/stats.rs",
-        needle: "self.get(k)?.parse().ok()",
-        reason: "reads this tool's own generated KV report; `nan` is an intentional missing-value sentinel consumed by fmt_f, not an outside measurement",
     },
     Allow {
         file: "tools/oa-legacy-traj/src/shell/args.rs",
@@ -227,19 +217,9 @@ const ALLOW: &[Allow] = &[
         reason: "bit-exact round trip of a value this program wrote to its own spill file (NaN marks an absent altitude)",
     },
     Allow {
-        file: "tools/oa-compass/src/shell/radar.rs",
-        needle: ".parse::<f64>()",
-        reason: "the CLI finite-only parser rejects parse errors and non-finite radar site coordinates/height",
-    },
-    Allow {
         file: "crates/oa-ca/src/preset.rs",
         needle: "s.parse::<f64>()",
         reason: "parse_f64 immediately rejects parse errors and non-finite preset minima",
-    },
-    Allow {
-        file: "tools/oa-replay-diff/src/diff.rs",
-        needle: "f32::from_bits(word(x)?)",
-        reason: "decodes canonical-row f32 bytes; field_delta checks both values finite before arithmetic and reports nonfinite values explicitly",
     },
 ];
 

@@ -4685,41 +4685,43 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   no NaN reaches a migrated sort; a sort that does see NaN uses the canonical ordering rather than the NaN
   sign (OA-TRC-260 keeps raw float-order and sign methods out of non-test workspace sources).
 
-## Speed and capacity harness (oa-perf)
+## Historical speed and capacity harness (oa-perf)
 
-- **OA-PRF-001** Percentiles are by the nearest-rank rule (the 99.9th of 1,000 values is the 999th),
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf). The commands and tests are not part of the current product and receive no current-code credit.
+
+- **OA-PRF-001** HISTORICAL SOURCE ONLY: Percentiles are by the nearest-rank rule (the 99.9th of 1,000 values is the 999th),
   with weights (a call that processed n inputs counts n times) and in a fixed-bin histogram whose
   maximum, mean and count are exact; a key=value file round-trips.
-- **OA-PRF-002** The synthetic traffic is a pure function of its seed and the second asked for: the
+- **OA-PRF-002** HISTORICAL SOURCE ONLY: The synthetic traffic is a pure function of its seed and the second asked for: the
   same seed gives the same aircraft, ADS-B reports and plots, another seed does not; one ADS-B report
   per equipped aircraft per second; plots at the scan rates of the radars (12 s en-route, 4.8 s
   terminal), in time order, inside the second asked for, and valid for the tracker.
-- **OA-PRF-003** A capacity run feeds the traffic to the fusion layer one second at a time, times each
+- **OA-PRF-003** HISTORICAL SOURCE ONLY: A capacity run feeds the traffic to the fusion layer one second at a time, times each
   advance, and reports the time per second of traffic, the per-advance distribution, every capacity
   counter, the data age of the rows, the input-to-effect delay and the memory; two runs of one
   configuration count the same things.
-- **OA-PRF-004** A run that overfills the tracker is refused and counted, not stopped: the refusal
+- **OA-PRF-004** HISTORICAL SOURCE ONLY: A run that overfills the tracker is refused and counted, not stopped: the refusal
   counters move and the buffers are the same at the end as at the start.
-- **OA-PRF-005** Memory is read from `/proc/self/status` (`VmHWM`, `VmRSS`) in kilobytes.
-- **OA-PRF-006** A latency pass offers every input of a time-ordered feed to the fusion layer and
+- **OA-PRF-005** HISTORICAL SOURCE ONLY: Memory is read from `/proc/self/status` (`VmHWM`, `VmRSS`) in kilobytes.
+- **OA-PRF-006** HISTORICAL SOURCE ONLY: A latency pass offers every input of a time-ordered feed to the fusion layer and
   advances it to the input's time, timing each call; it reports the time of every call, of the calls
   that processed inputs and of those shared over the inputs they processed, and the tracker alone is
   timed per report.
-- **OA-PRF-007** The command line refuses unknown commands, flags and values, and the overload
+- **OA-PRF-007** HISTORICAL SOURCE ONLY: The command line refuses unknown commands, flags and values, and the overload
   comparison reads the counters of the knee run and the overload run.
-- **OA-PRF-008** Every plot of the synthetic traffic is where its aircraft is at the time the plot
+- **OA-PRF-008** HISTORICAL SOURCE ONLY: Every plot of the synthetic traffic is where its aircraft is at the time the plot
   carries, to within the plot noise; a revolution in which the aircraft crosses the beam's starting
   azimuth and the crossing cannot be solved gives no plot.
-- **OA-PRF-009** A capacity run passes (`keeps_up`, and the strict knee with it) only if every
+- **OA-PRF-009** HISTORICAL SOURCE ONLY: A capacity run passes (`keeps_up`, and the strict knee with it) only if every
   measured second's advance took under 1 s of wall time and every loss-of-work counter (`loss_counters`:
   refusals, overflows, capped or ungated association work, full tables and buffers, late and dropped
   inputs, output rows lost) is zero over the measured window; a run that is fast but loses work is
   reported as lost work, not a pass. The mean and 99th percentile are reported, not tested. Every
   counter of the fusion and tracker statistics is listed as loss or as not loss.
-- **OA-PRF-010** The command line refuses a `--max-wall` that is not a positive finite number, an
+- **OA-PRF-010** HISTORICAL SOURCE ONLY: The command line refuses a `--max-wall` that is not a positive finite number, an
   `--adsb-frac` outside 0 to 1, and traffic times (`--warmup`, `--duration`, `--clip-secs`) whose
   sum overflows or passes the time range the layer accepts, each with a message naming the flag.
-- **OA-PRF-011** Every aircraft of the synthetic traffic is inside its box at every second of the fed
+- **OA-PRF-011** HISTORICAL SOURCE ONLY: Every aircraft of the synthetic traffic is inside its box at every second of the fed
   interval (warm-up plus measurement, up to the traffic's horizon): a track that would leave the box flies
   the reverse heading, and one that would still leave flies straight to a point from which it turns at the
   standard rate (3 degrees per second) onto a circle that fits in the box and circles there. Velocity is
@@ -4727,16 +4729,16 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   stress layout every aircraft is in the coverage of every radar throughout, no plot is lost to leaving it,
   and no aircraft makes a manoeuvre a real aircraft could not fly. Deterministic per seed.
 
-- **OA-PRF-012** A capacity run independently counts unique generated truth aircraft offered during
+- **OA-PRF-012** HISTORICAL SOURCE ONLY: A capacity run independently counts unique generated truth aircraft offered during
   measurement, using ADS-B addresses and radar scoring labels in the shell only. All configured
   aircraft must appear and unknown labels must be zero; repeated sightings count once. Tracker
   hypothesis count is diagnostic and does not establish input load or distinct aircraft identity.
-- **OA-PRF-013** `oa-perf one --radar-no-altitude` removes Mode C altitude from every generated
+- **OA-PRF-013** HISTORICAL SOURCE ONLY: `oa-perf one --radar-no-altitude` removes Mode C altitude from every generated
   anonymous radar plot in the measured window, after an unchanged warm-up. It reports the start
   second and exact number removed. The radar schedule, plot count and truth labels remain unchanged,
   so a control and degraded run with the same seed exercise identical aircraft and plot times.
 
-- **OA-PRF-014** Radar conversion refusals retain fixed-size reason counters for every conversion
+- **OA-PRF-014** HISTORICAL SOURCE ONLY: Radar conversion refusals retain fixed-size reason counters for every conversion
   stage, distinguishing missing height, invalid plot, unreachable altitude and numerical geometry
   failures. These diagnostic subsets preserve existing aggregate loss totals and do not double-count
   loss or change qualification acceptance thresholds.
@@ -5166,7 +5168,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   unmatched-response actions produce no flight operation. The adapter keeps no second
   message-number cursor and does not replace NAM timeout or acknowledgement behavior.
 
-## Release replay comparison (oa-track canonical output, oa-replay-diff)
+## Historical release replay comparison (oa-track canonical output)
+
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff). The commands and tests are not part of the current product and receive no current-code credit.
 - **OA-TRK-360** A tracker output row has one canonical byte form of 96 bytes: track address, time,
   position, velocity, turn rate, altitude terms, position and velocity covariance terms, model
   probabilities, flags, source-observed Mode 3/A code, its source time and same-time conflict state,
@@ -5187,131 +5191,133 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   absent Mode 3/A fields unavailable; they never derive code zero. With neither flag the run does
   what it did before and writes nothing more.
 - **OA-TRK-363** Two runs of the tracker on the same input write byte-identical digest and rows files.
-- **OA-RDF-001** `oa-replay-diff` calls two digests identical only when every line, chain hash
+- **OA-RDF-001** HISTORICAL SOURCE ONLY: `oa-replay-diff` calls two digests identical only when every line, chain hash
   included, is equal; otherwise it reports the first differing second, the number of differing
   seconds (a second whose rows differ in hash or count, or that only one run has) and how many seconds
   only one run has.
-- **OA-RDF-002** A malformed digest file (wrong field count, a number or hash that does not parse,
+- **OA-RDF-002** HISTORICAL SOURCE ONLY: A malformed digest file (wrong field count, a number or hash that does not parse,
   seconds not strictly increasing) is an error naming the line, and the tool exits 2.
-- **OA-RDF-003** Given both rows files, for each differing second the tool reports the rows added,
+- **OA-RDF-003** HISTORICAL SOURCE ONLY: Given both rows files, for each differing second the tool reports the rows added,
   removed and changed (rows matched by track address, time, tick flag and order among equals), the
   tracks affected, the changed rows by class (position, velocity, covariance, flags, model,
   identity), the
   largest absolute difference of every field over finite values, the count of changed non-finite
   values, and the flag bits that differ; a second whose rows are equal and only reordered is reported
   as reordered. Totals follow, and a `key=value` summary.
-- **OA-RDF-004** With an expect file naming the declared classes (`position`, `velocity`,
+- **OA-RDF-004** HISTORICAL SOURCE ONLY: With an expect file naming the declared classes (`position`, `velocity`,
   `covariance`, `flags`, `model`, `identity`, `added`, `removed`, `order`), a difference is accepted (exit 0) only
   if every class present is declared; an undeclared class, or an expect file without rows files to
   tell the classes, is a failure (exit 1 or 2), and an unknown class name is an error.
-- **OA-RDF-005** A rows file with a wrong magic, unsupported version or version-mismatched row size, truncated, not grouped by
+- **OA-RDF-005** HISTORICAL SOURCE ONLY: A rows file with a wrong magic, unsupported version or version-mismatched row size, truncated, not grouped by
   ascending second, or whose row counts disagree with its digest file is an error (exit 2), never a
   comparison.
 - **OA-RDF-006** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) accepts only commit hashes or refs of the repository,
   refuses a working-tree or option-like spec, builds each commit in its own clean detached worktree,
   one build at a time, and records both commits and the clip's SHA-256 in its report. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 83, 109)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
 
-## COMPASS export (oa-compass)
+## Historical COMPASS export (oa-compass)
+
+HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the accepted product source revision](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass). The commands and tests are not part of the current product and receive no current-code credit.
 
 A tool crate (`tools/oa-compass`, class `split`) that writes one recorded UTC day of OpenATCA tracker output
 and of ERAM tracks as raw ASTERIX CAT062 Ed 1.21 for OpenATS COMPASS. The conversion of a row to the values of
 a record is core (`src/core`); the encoder glue, the files and the binary are shell. CAT021 export is not in
 scope.
 
-- **OA-CMP-001** A tracker tick row becomes the values of one record in the LSBs of the specification: position
+- **OA-CMP-001** HISTORICAL SOURCE ONLY: A tracker tick row becomes the values of one record in the LSBs of the specification: position
   in counts of 180/2^25 degree (I062/105), velocity in 0.25 m/s east and north (I062/185), barometric altitude in
   1/4 FL (I062/135, no QNH correction), vertical rate in 6.25 ft/min (I062/220), time in 1/128 s since midnight
   UTC (I062/070), each rounded to nearest. An ERAM sample becomes position, time, velocity (0.1 kt to 0.25 m/s)
   and the reported altitude as a measured flight level (I062/136).
-- **OA-CMP-002** The time of a row is rounded to 1/128 s and the UTC day is that of the rounded time: a row within
+- **OA-CMP-002** HISTORICAL SOURCE ONLY: The time of a row is rounded to 1/128 s and the UTC day is that of the rounded time: a row within
   1/256 s before midnight is on the next day with time of day 0, never at 24:00:00. A date is checked against the
   calendar (leap years, month lengths) and the day count and its inverse agree.
-- **OA-CMP-003** A value a row does not have, or that does not fit its item (not a number, outside -15 FL to 1500 FL,
+- **OA-CMP-003** HISTORICAL SOURCE ONLY: A value a row does not have, or that does not fit its item (not a number, outside -15 FL to 1500 FL,
   outside the 16-bit velocity or climb range), is left out of the record, never replaced by zero or clipped, and is
   named in the row's notes; the shell counts each note per system and day and the README lists the counts. A row
   whose latitude or longitude is out of range, or whose time does not convert, is refused and counted, not written.
-- **OA-CMP-004** I062/500 subfield 3 (APW) of an OpenATCA row is the standard deviation of the position in
+- **OA-CMP-004** HISTORICAL SOURCE ONLY: I062/500 subfield 3 (APW) of an OpenATCA row is the standard deviation of the position in
   latitude and in longitude from the position covariance: `sqrt(nn)` and `sqrt(ee)` metres over the WGS-84
   meridian radius and over the prime vertical radius times the cosine of the latitude, in counts of 180/2^25
   degree, rounded to nearest; a component of 0 counts is raised to 1 and one past 65 535 is the maximum, each
   noted; a covariance that is negative or not a number leaves the item out. ERAM rows carry no I500 and say so.
-- **OA-CMP-005** I062/080 has CNF 0 (confirmed) and SIM, SPI, MON, MRH, SRC at 0; a coasting row adds the three
+- **OA-CMP-005** HISTORICAL SOURCE ONLY: I062/080 has CNF 0 (confirmed) and SIM, SPI, MON, MRH, SRC at 0; a coasting row adds the three
   extents with CST (bit 8 of the third) set and an OpenATCA radar-disagrees row sets AFF (bit 4 of the first).
   The row flags `O_UNCERTAIN` and `O_REACQUIRED`, which CAT062 has no field for, are not encoded and are counted.
-- **OA-CMP-006** I062/380 carries the target address only for a 24-bit Mode S address (a track keyed by a radar
+- **OA-CMP-006** HISTORICAL SOURCE ONLY: I062/380 carries the target address only for a 24-bit Mode S address (a track keyed by a radar
   handle or a non-ICAO address has none, noted) and, for ERAM, the callsign as an identification only if every
   character is `A-Z`, `0-9` or space (NUL padding becomes spaces); no other character is changed or dropped.
   I060, I200, I290 and I295 are never written, and counted as omitted on every row.
-- **OA-CMP-007** Encoding then decoding with the `oa-asterix` decoder gives records equal to those encoded, for
+- **OA-CMP-007** HISTORICAL SOURCE ONLY: Encoding then decoding with the `oa-asterix` decoder gives records equal to those encoded, for
   generated rows of both systems and for the tick rows of the tracker run on a slice of a real recording (skipped
   when the recording is absent); the decoded position differs from the source position by at most 27 units of
   1e-7 degree.
-- **OA-CMP-008** A data block holds at most 256 records, a record is at most 49 octets (every item present), so a
+- **OA-CMP-008** HISTORICAL SOURCE ONLY: A data block holds at most 256 records, a record is at most 49 octets (every item present), so a
   block is at most 12 547 octets, under the 65 535 a LEN holds; the encoder refuses a block over it.
-- **OA-CMP-009** A file holds one UTC day. Without `--split-days` a row on another day than the one asked for
+- **OA-CMP-009** HISTORICAL SOURCE ONLY: A file holds one UTC day. Without `--split-days` a row on another day than the one asked for
   refuses the export (E5) and no file is left behind; with it, one directory per day holds `openatca.ast`,
   `eram.ast`, `data_sources.json` and `README.txt`, and no file holds a row of another day.
-- **OA-CMP-010** Track numbers (I062/040) are assigned per file in order of first appearance, from 1, one per key and
+- **OA-CMP-010** HISTORICAL SOURCE ONLY: Track numbers (I062/040) are assigned per file in order of first appearance, from 1, one per key and
   stable over the file; more than 65 535 distinct keys in a file is a refusal, not a wrap.
-- **OA-CMP-011** Records in a file are in non-decreasing I070; a record earlier than the one before it is refused.
-- **OA-CMP-012** ERAM samples are sorted by position time, flight and input order; a sample with the same flight,
+- **OA-CMP-011** HISTORICAL SOURCE ONLY: Records in a file are in non-decreasing I070; a record earlier than the one before it is refused.
+- **OA-CMP-012** HISTORICAL SOURCE ONLY: ERAM samples are sorted by position time, flight and input order; a sample with the same flight,
   position time and content as an earlier one is dropped and counted, one with different content is kept and
   counted as a conflict, and a sample whose flight is not in the flight table is counted and not written.
-- **OA-CMP-013** Every finished file is read back from disk with the decoder and must hold exactly the records and
+- **OA-CMP-013** HISTORICAL SOURCE ONLY: Every finished file is read back from disk with the decoder and must hold exactly the records and
   octets written, with the right data source and time order; a truncated or altered file fails the export.
-- **OA-CMP-014** `data_sources.json` is `{"content_type":"data_sources","content_version":"0.2","data_sources":[...]}`
+- **OA-CMP-014** HISTORICAL SOURCE ONLY: `data_sources.json` is `{"content_type":"data_sources","content_version":"0.2","data_sources":[...]}`
   with one `Tracker` entry per system, OpenATCA (SAC 255, SIC 11) and ERAM (SAC 255, SIC 12), and one `ADSB` entry, ADS-B (SAC 255, SIC 13), which parses as JSON.
   The SAC is a test pair of this export, stated as such in the documentation and the README.
-- **OA-CMP-015** The README states the UTC date to give at import, the SAC/SIC of each system, the items of each
+- **OA-CMP-015** HISTORICAL SOURCE ONLY: The README states the UTC date to give at import, the SAC/SIC of each system, the items of each
   file with the rows that carry them, the rows written, every omission and note by reason with its count, the
   inputs, the I500 conversion and the encoder build.
-- **OA-CMP-016** The tracker run behind the OpenATCA file is the scorer's: set A of the split, the scoring
+- **OA-CMP-016** HISTORICAL SOURCE ONLY: The tracker run behind the OpenATCA file is the scorer's: set A of the split, the scoring
   configuration, one tick row per second per confirmed track; update rows are not exported and are counted; a
   run that lost rows to a full output table is refused.
-- **OA-CMP-017** Every count the SFDPS ingest keeps of what it saw and dropped (documents, refusals, rows without
+- **OA-CMP-017** HISTORICAL SOURCE ONLY: Every count the SFDPS ingest keeps of what it saw and dropped (documents, refusals, rows without
   a GUFI or position time or position column, rows past the document table, field errors, coast and altitude
   counts) is printed in the README's ERAM block with its reason, and the export is refused if the flight table or
   the track-sample table overflowed (rows were lost). Counters saturate, and an index that does not fit a
   `u32` is a refusal, not a truncation.
-- **OA-CMP-018** `--inputs all` (default) offers the OpenATCA tracker's adapter every ADS-B report of the clip, `--inputs split`
+- **OA-CMP-018** HISTORICAL SOURCE ONLY: `--inputs all` (default) offers the OpenATCA tracker's adapter every ADS-B report of the clip, `--inputs split`
   only set A of the scorer's split; the README states the mode, whether the two files are like-for-like, and, for
   `split`, that a reference built from set A would be leaked truth. I062/080 MON is 1 for OpenATCA (ADS-B only) and
   0 for ERAM; the README says why. ERAM altitude, whose reference the feed does not state, is I136 at or above
   18 000 ft and I135 with QNH = 1 below, stated in the README as an inference. A valid rate of climb is exported
   on a row without an altitude and counted; a longitude of +180 degrees is written as -180 and counted.
-- **OA-CMP-019** One ADS-B report converts to the counts of CAT021 Ed 2.4's items exactly as the item definitions
+- **OA-CMP-019** HISTORICAL SOURCE ONLY: One ADS-B report converts to the counts of CAT021 Ed 2.4's items exactly as the item definitions
   give them: I073 (1/128 s), I131 (180/2^30 degrees), I080, I145 (1/4 FL), I140 (6.25 ft), I155 or I157
   (6.25 ft/min, by the report's rate flag), I160 (2^-14 NM/s, 360/2^16 degrees), I170, I020, I090, I210 and
   I040 (ATP, GBS, CL 2); a full report (every I090 field known) notes only what the source never has.
-- **OA-CMP-020** What a report lacks, or has outside the range of its item (FL -15 to 1500, height -1500 to
+- **OA-CMP-020** HISTORICAL SOURCE ONLY: What a report lacks, or has outside the range of its item (FL -15 to 1500, height -1500 to
   150 000 ft, vertical rate 15 bits, a track of 360 degrees, a character outside A-Z 0-9 space, an emitter
   category without an I020 code, MOPS version 3), is left out of the record and counted by item and reason;
   nothing is clipped.
-- **OA-CMP-021** A non-ICAO address is written with ATP 3, a ground report sets GBS and has no flight level, a
+- **OA-CMP-021** HISTORICAL SOURCE ONLY: A non-ICAO address is written with ATP 3, a ground report sets GBS and has no flight level, a
   field that does not fit its bits counts as unknown, a callsign padded with NUL is the callsign padded with
   spaces (a NUL inside it is refused), and the emitter categories map to the I020 codes.
-- **OA-CMP-022** A position beyond 90 or 180 degrees refuses the report; +180 degrees is written as -180 and
+- **OA-CMP-022** HISTORICAL SOURCE ONLY: A position beyond 90 or 180 degrees refuses the report; +180 degrees is written as -180 and
   counted; the position error is at most 1 unit of 1e-7 degree; a time within 1/256 s before midnight belongs
   to the next day.
-- **OA-CMP-023** `adsb.ast` decodes with the Ed 2.4 decoder to the values converted; every block is decoded
+- **OA-CMP-023** HISTORICAL SOURCE ONLY: `adsb.ast` decodes with the Ed 2.4 decoder to the values converted; every block is decoded
   again before it is written and the file is read back from disk; reports are written in time order, and stale
   positions and source types that are not ADS-B are left out and counted. The README reconciles the reports
   offered with stale, not ADS-B, written and refused ("reconciles" or "DOES NOT RECONCILE").
-- **OA-CMP-024** A report earlier than the one before it, or on another UTC day than the requested one, refuses
+- **OA-CMP-024** HISTORICAL SOURCE ONLY: A report earlier than the one before it, or on another UTC day than the requested one, refuses
   the export unless days are split, which writes one directory per day.
-- **OA-CMP-025** `--inputs all` runs the clip through `oa_track::score::split_reports_with` (the scorer's split
+- **OA-CMP-025** HISTORICAL SOURCE ONLY: `--inputs all` runs the clip through `oa_track::score::split_reports_with` (the scorer's split
   function) with the halving off: copies removed, every conflicting report kept (rule stated), counts printed in
   the README; the same reports are offered to the tracker's adapter and to `adsb.ast`; the tracker uses the subset
   that passes its quality gates (OA-CMP-028).
-- **OA-CMP-026** `data_sources.json` lists the ADS-B source (SAC 255, SIC 13, DSType "ADSB", a string of the COMPASS manual's set); the README states
+- **OA-CMP-026** HISTORICAL SOURCE ONLY: `data_sources.json` lists the ADS-B source (SAC 255, SIC 13, DSType "ADSB", a string of the COMPASS manual's set); the README states
   the Ed 2.4 format, how each value was made, every omission with its count, and that a reference built from
   `adsb.ast` is not independent of OpenATCA's inputs (UK-008) and that ERAM also uses ADS-B.
-- **OA-CMP-027** `oa-compass slice --in DIR --from HH:MM:SS --to HH:MM:SS --out DIR2` reads each `.ast` file with
+- **OA-CMP-027** HISTORICAL SOURCE ONLY: `oa-compass slice --in DIR --from HH:MM:SS --to HH:MM:SS --out DIR2` reads each `.ast` file with
   the decoder (CAT062 Ed 1.21, CAT021 Ed 2.4), keeps the records with I070 or I073 in [from, to), writes them
   again unchanged in verified blocks, reads each file back, copies `data_sources.json` and writes a README with
   the window, the source directory and the records in and kept per file; a window across midnight or empty, a
   category other than 21 and 62, and a damaged file are refused, leaving no partial file.
-- **OA-CMP-028** I021/090 is in every ADS-B record (Ed 2.4 5.2.16, Encoding Rule: "This item shall be present in every
+- **OA-CMP-028** HISTORICAL SOURCE ONLY: I021/090 is in every ADS-B record (Ed 2.4 5.2.16, Encoding Rule: "This item shall be present in every
   ASTERIX record. Extensions are sent only if at least 1 bit is set to 1", quoted from the specification text used). Its primary subfield is always written: an
   unknown NACv or NIC is the MOPS code 0 (unknown), each counted; NIC is readsb's value written as NUCp/NIC, and
   under MOPS version 2 it is written unchanged with the mapping UNVERIFIED and each row counted; for version 0
@@ -5334,57 +5340,57 @@ scope.
   specification. I160 is omitted on a ground report and counted; the README states that adsb.ast is a superset
   of what the tracker was fed, with the tracker adapter's removals per reason, and keeps the independence
   statement (UK-008).
-- **OA-CMP-029** The three data sources are SAC 255 with SIC 11 (OpenATCA), 12 (ERAM) and 13 (ADS-B), one constant
+- **OA-CMP-029** HISTORICAL SOURCE ONLY: The three data sources are SAC 255 with SIC 11 (OpenATCA), 12 (ERAM) and 13 (ADS-B), one constant
   each; 255/1 is left free because COMPASS writes its reference there, and the README says so.
-- **OA-CMP-030** The export refuses an `--out` that exists and is not empty (the same rule as `slice`), before
+- **OA-CMP-030** HISTORICAL SOURCE ONLY: The export refuses an `--out` that exists and is not empty (the same rule as `slice`), before
   anything is written. The README lists exactly the files this run wrote into its directory, and its title,
   import instruction, data-source entries and system paragraphs follow which systems were exported (OpenATCA,
   ERAM, ADS-B): an ERAM-only run's README does not mention `openatca.ast`.
-- **OA-CMP-031** The position error limit is enforced: when a decoded position differs from its source by more
+- **OA-CMP-031** HISTORICAL SOURCE ONLY: The position error limit is enforced: when a decoded position differs from its source by more
   than `MAX_POSITION_ERROR_E7` (27 for CAT062, 1 for CAT021) the export fails with a verification error and no file
   is committed.
-- **OA-CMP-032** Every README claim about the rows is backed by code: the tracker's `O_IDENTITY_UNCONFIRMED` rows
+- **OA-CMP-032** HISTORICAL SOURCE ONLY: Every README claim about the rows is backed by code: the tracker's `O_IDENTITY_UNCONFIRMED` rows
   are counted and written with CNF = 0 (the flag means an unconfirmed identity, not a tentative track, and the
   README says so); MON = 0 and CNF = 0 for ERAM are stated as assumptions ("not in the feed") and counted as a
   note on every ERAM row; each system's README section states the nature of its rows and the measured interval
   between consecutive rows of one track (median, 90th percentile, longest, pairs), computed by code; ERAM track
   numbers are the export's own (one per flight) and the flights per address are counted.
-- **OA-CMP-033** The commit the README names is embedded at build time (`build.rs`, `git -C` the crate's own
+- **OA-CMP-033** HISTORICAL SOURCE ONLY: The commit the README names is embedded at build time (`build.rs`, `git -C` the crate's own
   directory, with a note if tracked files are modified), `unknown` only if git is unavailable at build.
-- **OA-CMP-034** The main export commits like `slice`: every file (data, `data_sources.json`, README) is written as
+- **OA-CMP-034** HISTORICAL SOURCE ONLY: The main export commits like `slice`: every file (data, `data_sources.json`, README) is written as
   `.partial`, all are renamed in one pass, and on any error every file this run created is removed.
-- **OA-CMP-035** Every ERAM flight with an address is checked against the ADS-B reports of the same address
+- **OA-CMP-035** HISTORICAL SOURCE ONLY: Every ERAM flight with an address is checked against the ADS-B reports of the same address
   (nearest report within 10 s, at least 10 pairs, median distance over 25 km contradicts; the rule and its reason
   are in the README); the check is report-only by default (`--eram-contradicted-address keep`: the address ERAM
   published is written, a contradicting flight is counted and listed with its evidence); with `drop` the
   contradicting flight is written without I380 address and the README says the file was altered and lists the
   flights; a flight with too few pairs is counted as not checked in both modes.
-- **OA-CMP-036** `--openatca-rows ticks|updates` (default `ticks`, unchanged) selects the tracker's one-second tick
+- **OA-CMP-036** HISTORICAL SOURCE ONLY: `--openatca-rows ticks|updates` (default `ticks`, unchanged) selects the tracker's one-second tick
   rows or its update rows (one per applied report, at the report's time, earlier-than-written rows counted and
   left out); the README states the mode prominently and counts the rows of the other kind.
-- **OA-CMP-037** The README states that OpenATCA publishes a calculated altitude (I135) and no measured flight level
+- **OA-CMP-037** HISTORICAL SOURCE ONLY: The README states that OpenATCA publishes a calculated altitude (I135) and no measured flight level
   (I136), so COMPASS's "Mode C Present" does not apply to it.
-- **OA-CMP-038** The address-check counts are exact: a non-ICAO address (above 0xFFFFFF) is its own outcome,
+- **OA-CMP-038** HISTORICAL SOURCE ONLY: The address-check counts are exact: a non-ICAO address (above 0xFFFFFF) is its own outcome,
   samples refused for position or time are not paired, copies and same-time conflicting samples are reduced to
   the first before pairing, agree + not checked + contradicts + non-ICAO equals the flights with an address (or
   the run fails), the arithmetic is checked, and the median is the lower middle value, as in `stats`.
-- **OA-CMP-039** The nearest-report search pairs a sample with the nearest report in time (the earlier when equally
+- **OA-CMP-039** HISTORICAL SOURCE ONLY: The nearest-report search pairs a sample with the nearest report in time (the earlier when equally
   near) within 10 s inclusive, and a median over 25.0 km (not 25.0 km itself) contradicts.
-- **OA-CMP-040** The row counters (ticks, updates, coasting, uncertain, reacquired, unconfirmed identity) and the
+- **OA-CMP-040** HISTORICAL SOURCE ONLY: The row counters (ticks, updates, coasting, uncertain, reacquired, unconfirmed identity) and the
   time of the last update row change only for rows that were written; a refused row is counted under refused
   only; written + refused equals offered. In updates mode each batch is taken in time order.
-- **OA-CMP-041** The export and `slice` are all-or-nothing for directories too: `--out` is created only after the
+- **OA-CMP-041** HISTORICAL SOURCE ONLY: The export and `slice` are all-or-nothing for directories too: `--out` is created only after the
   refusal checks, every level a run creates is recorded, and on any error each is removed, deepest first, with
   `remove_dir` only.
-- **OA-CMP-042** An `--out` that holds only `.partial` files is refused with a message that an earlier run was
+- **OA-CMP-042** HISTORICAL SOURCE ONLY: An `--out` that holds only `.partial` files is refused with a message that an earlier run was
   interrupted and names the files; they are not removed.
-- **OA-CMP-043** An interval histogram with no pairs is stated as "no consecutive rows of one track (0 pairs)", not
+- **OA-CMP-043** HISTORICAL SOURCE ONLY: An interval histogram with no pairs is stated as "no consecutive rows of one track (0 pairs)", not
   as zeros.
-- **OA-CMP-044** The position error limit is tested at the limit plus one for CAT062 and CAT021, a scale error
+- **OA-CMP-044** HISTORICAL SOURCE ONLY: The position error limit is tested at the limit plus one for CAT062 and CAT021, a scale error
   fails the whole run with nothing left in `--out`, and a failure after the first partial (ERAM load, ADS-B
   export) leaves nothing.
-- **OA-CMP-045** `slice` refuses a source directory whose `README.txt` is missing or unreadable.
-- **OA-CMP-046** The build commit's modified flag follows the tracked files of the trees the crate is built from
+- **OA-CMP-045** HISTORICAL SOURCE ONLY: `slice` refuses a source directory whose `README.txt` is missing or unreadable.
+- **OA-CMP-046** HISTORICAL SOURCE ONLY: The build commit's modified flag follows the tracked files of the trees the crate is built from
   (the build script reruns on the git index and on those trees).
 
 - **OA-TRK-370** The canonical row layout is tied to the spill column table at compile time: the
@@ -5406,30 +5412,30 @@ scope.
   number is a failure for the share and is left out of the sign test; samples left out of a metric's
   common set for a non-finite value are counted per system apart from samples not in all three; aircraft with no usable time fit are
   counted per system with their samples and are scored unfitted (offset 0), and the output says so.
-- **OA-RDF-007** A digest is accepted only with the `v2` header as its first line and with every
+- **OA-RDF-007** HISTORICAL SOURCE ONLY: A digest is accepted only with the `v2` header as its first line and with every
   chain hash equal to the chain recomputed from the line and the lines before it; a line that fails
   is named. A `v1` digest is refused (there is no legacy path), and so is a blank line before the
   header.
-- **OA-RDF-008** A digest or expect file over its size limit, a second with no rows or over 2^20
+- **OA-RDF-008** HISTORICAL SOURCE ONLY: A digest or expect file over its size limit, a second with no rows or over 2^20
   rows, and row counts that overflow are errors (exit 2), never a panic; a failing standard output
   (a closed pipe) is exit 2 with a message.
-- **OA-RDF-009** Rows with the same address, time and tick flag in one second are ambiguous
+- **OA-RDF-009** HISTORICAL SOURCE ONLY: Rows with the same address, time and tick flag in one second are ambiguous
   pairings: they are counted per second and in total (`ambiguous_pairs`) and are a class that a
   declared difference must name (`ambiguous`). Rows left over with the same address and time but
   another tick flag are one changed row (class `flags`), not a removal and an addition.
-- **OA-RDF-010** `order` is read from the matched rows alone, whatever else differs, so a declared
+- **OA-RDF-010** HISTORICAL SOURCE ONLY: `order` is read from the matched rows alone, whatever else differs, so a declared
   class next to an undeclared reorder fails the expectation.
-- **OA-RDF-011** Digests that differ only in a chain hash are different (exit 1, `chain_only`),
+- **OA-RDF-011** HISTORICAL SOURCE ONLY: Digests that differ only in a chain hash are different (exit 1, `chain_only`),
   and no declaration makes them pass.
-- **OA-RDF-012** A rows file is used only after the hash and count of every one of its seconds are
+- **OA-RDF-012** HISTORICAL SOURCE ONLY: A rows file is used only after the hash and count of every one of its seconds are
   recomputed and found equal to its digest line, no digest second is missing from it and none is in
   it that the digest lacks; the first bad second is named and the exit is 2.
-- **OA-RDF-013** A rows file whose header count differs from its digest's total, that has bytes after
+- **OA-RDF-013** HISTORICAL SOURCE ONLY: A rows file whose header count differs from its digest's total, that has bytes after
   its last row, or that ends early is an error (exit 2).
 - **OA-RDF-014** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_overlay_apply.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L961) applies the overlay patch only to files whose blob
   is the patch's preimage, at zero fuzz, checks the postimage blobs, and records the sha256 of the
   patch and of every patched file; any mismatch is a refusal (exit 2). Historical evidence source: [tools/test_replay_compare.py (historical test source lines 190, 201, 229, 255)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
-- **OA-RDF-015** The overlay patch creates `canon.rs` and `canon_spill.rs` byte for byte as they are in
+- **OA-RDF-015** HISTORICAL SOURCE ONLY: The overlay patch creates `canon.rs` and `canon_spill.rs` byte for byte as they are in
   `crates/oa-track/src/`, so an old commit writes the digest line, second hash, chain and end line
   of the tree. Reading the spill columns back turns every NaN among the `f32` fields into the one
   canonical NaN, so rows are canonical whatever bits the old commit spilled.
@@ -5440,17 +5446,17 @@ scope.
   is not read), and `--config build.rustflags=[]` is given; its report states what the caller's
   four flag variables held, that they were cleared, and the toolchain. Flags in a
   `.cargo/config.toml` of the tree under test are not neutralised. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 344, 533, 688)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
-- **OA-RDF-017** A digest ends with `end <seconds> <rows> <chain>` (format v2), which the reader
+- **OA-RDF-017** HISTORICAL SOURCE ONLY: A digest ends with `end <seconds> <rows> <chain>` (format v2), which the reader
   recomputes from the lines before it and requires, compared field by field on single spaces (tabs,
   repeated or trailing spaces are refused); a digest cut at a line boundary, an end line that
   disagrees, or text after it is an error.
-- **OA-RDF-018** Two digests that both have no seconds are exit 2 ("no seconds to compare"), not
+- **OA-RDF-018** HISTORICAL SOURCE ONLY: Two digests that both have no seconds are exit 2 ("no seconds to compare"), not
   identical.
-- **OA-RDF-019** When both rows files are given they are verified against their digests whether or
+- **OA-RDF-019** HISTORICAL SOURCE ONLY: When both rows files are given they are verified against their digests whether or
   not the digests are identical, and the summary says `rows_known=true`.
-- **OA-RDF-020** A second the digests call different but whose rows do not differ, or a differing
+- **OA-RDF-020** HISTORICAL SOURCE ONLY: A second the digests call different but whose rows do not differ, or a differing
   second that was not diffed, is an inconsistency: exit 2, never a pass.
-- **OA-RDF-021** An option given twice is a usage error (exit 2).
+- **OA-RDF-021** HISTORICAL SOURCE ONLY: An option given twice is a usage error (exit 2).
 - **OA-RDF-022** HISTORICAL SOURCE ONLY: [historical source: `tools/replay_compare.sh`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L951) runs cargo and rustc under `env -i` with only PATH, HOME,
   RUSTUP_HOME, CARGO_HOME, TMPDIR, an empty `CARGO_ENCODED_RUSTFLAGS` and the two variables it
   sets, with `--config build.rustflags=[]`;
@@ -5703,7 +5709,7 @@ scope.
   `--digest`) or an unknown header is exit 2. It runs both `oa-track-run` calls in the same
   `env -i` environment as the builds, and records the diff tool's build commit and whether that
   tree was clean in the report and in `summary.txt`. Historical evidence source: [tools/test_replay_compare.py (historical test source lines 667, 678)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1066).
-- **OA-RDF-025** Replay witness comparison accepts two guarded regular files containing only
+- **OA-RDF-025** HISTORICAL SOURCE ONLY: Replay witness comparison accepts two guarded regular files containing only
   the versioned settings, complete ordered-input, and final-state lines. Each file is limited
   to 4 KiB. Positive frame counts and zero refusal counters are required. The verdict checks
   settings first, then admitted frame count and ordered-input digest, then final-state digest.
@@ -5830,7 +5836,7 @@ scope.
   The retained `oa-track-tools` package provides the `oa-track-run` and `oa-track-fusion` executables.
   Earlier examples and study-specific shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)); the reusable tracker API remains the current product boundary.
 
-- **OA-CMP-047** The sealed hold-out day (2026-11-19, one named constant) is never exported: `--date` of it is
+- **OA-CMP-047** HISTORICAL SOURCE ONLY: The sealed hold-out day (2026-11-19, one named constant) is never exported: `--date` of it is
   refused in every date syntax. Any input path the shared sealed list refuses (`oa-sealed`, OA-SEAL-001), and every file the run opens
   (each file of the feed directory, the ADS-B clip, each file and the README of a `slice` source), is checked
   as given and after resolving links and opened through the shared guard; a path that cannot be resolved is
@@ -5839,7 +5845,7 @@ scope.
   day, or has no readable date line. Limits: a hard link, copy, rename or bind mount of a sealed file has no
   sealed component in its path and is not detectable by path, which is why OA-CMP-051 exists. A flag value that
   starts with `--` is a missing value and a repeated flag is an error.
-- **OA-CMP-048** A track restart gets a new I062/040 number, from the tracker's own end events and not from gaps
+- **OA-CMP-048** HISTORICAL SOURCE ONLY: A track restart gets a new I062/040 number, from the tracker's own end events and not from gaps
   between exported rows: a confirmed track instance the tracker dropped is logged with its last applied update;
   a row of that address later than that time plus the drop age (`oa_track::score::SCORE_DROP_AFTER_NS`) is of a
   later instance, exact to the nanosecond, in ticks and updates mode, also when both instances' rows are in one
@@ -5853,24 +5859,20 @@ scope.
   before the tracker, so a step back is not reachable through `run_job`). The row
   pair that spans a restart is left out of the interval statistics, and the README counts restarts. ERAM rows use
   one track number per flight.
-- **OA-CMP-049** Track numbers are one per (key, segment), allocated in order of first appearance, refused when
+- **OA-CMP-049** HISTORICAL SOURCE ONLY: Track numbers are one per (key, segment), allocated in order of first appearance, refused when
   the 16-bit space (65 535 numbers, restarts included) is exhausted; the README gives track segments, keys, keys
   with more than one segment and the numbers used of the 65 535 available.
-- **OA-CMP-050** I062/185 Vx and Vy are the true east and north velocity at the target (the frame of the CAT062
+- **OA-CMP-050** HISTORICAL SOURCE ONLY: I062/185 Vx and Vy are the true east and north velocity at the target (the frame of the CAT062
   specification and of COMPASS); the README names the frame for OpenATCA only. For ERAM the README says the frame
   is as the feed gives it and not verified. Each sentence is printed only when its system is present.
-- **OA-CMP-051** Before any directory or file is created and before the tracker runs, every raw input time (every
+- **OA-CMP-051** HISTORICAL SOURCE ONLY: Before any directory or file is created and before the tracker runs, every raw input time (every
   ADS-B report of the clip including stale and other-source ones, every ERAM sample including unknown-flight,
   duplicate and refused ones) is checked: one on the sealed day by its raw time or once rounded to 1/128 s (the
   day the export would file it under) refuses the run, naming the system and the count, with nothing created.
   The tracker's rows and every pushed row are checked again at the push. Records the clip loader itself drops
   as undecodable are not reports and cannot be checked. The count of rows and frames the readers dropped in a
   sealed window is given on every exit of the run, a refusal in the pre-scan or a failure after it included.
-  `oa-compass slice` reads the day from the source README (none, or one that does not parse, is a refusal),
-  computes each record's absolute time from that day and its time of day, tests it against the sealed day and the
-  sealed windows and, in a file whose time of day goes back (midnight wrapped), on the day after as well; if any
-  record of any file could be sealed the whole slice is refused with a non-zero exit, and the drop line is
-  printed on every exit.
+  The former `oa-compass slice` export check is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass); it is not a current command.
 ## Shadow comparator (oa-shadow)
 
 A tool crate ([historical source: `tools/oa-shadow`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L686), class `shell`) that runs OpenATCA's tracker beside ERAM's published track
@@ -6269,20 +6271,20 @@ configuration with no default; the crate's tests use synthetic values.
 - **OA-CA-021** Proved (Kani, bounded): an unknown altitude never removes a conflict: whenever a pair is in
   conflict with the altitude known it is in conflict with it unknown, starting no later and no less current.
   (Kani proof `ca-unknown-altitude`.)
-- **OA-CA-022** The tool's arguments are strict, and it exits 2, before opening or creating anything, for an
+- **OA-CA-022** HISTORICAL SOURCE ONLY: The tool's arguments are strict, and it exits 2, before opening or creating anything, for an
   input, configuration or output path that is, is inside, or resolves into a sealed 2026-11-19 recording.
-- **OA-CA-023** The configuration file has no defaults: every key is required, an unknown or repeated key, a
+- **OA-CA-023** HISTORICAL SOURCE ONLY: The configuration file has no defaults: every key is required, an unknown or repeated key, a
   value that is not a finite number, a malformed volume (box or polygon) and a value the core refuses are
   errors naming the value.
-- **OA-CA-024** A track's 95 % radius is the square root of the chi-square quantile (2 degrees of freedom, 95
+- **OA-CA-024** HISTORICAL SOURCE ONLY: A track's 95 % radius is the square root of the chi-square quantile (2 degrees of freedom, 95
   %) times the larger eigenvalue of its position covariance; an unusable covariance gives NaN.
-- **OA-CA-025** The tool writes `alerts.csv`, `altitude_lost.csv` and `summary.txt` deterministically, sorted
+- **OA-CA-025** HISTORICAL SOURCE ONLY: The tool writes `alerts.csv`, `altitude_lost.csv` and `summary.txt` deterministically, sorted
   by start time; the summary has the alerts by context, by flag, per hour, the net-state cycles by state, the
   altitude losses, every shortfall with its count and a degraded state when any is non-zero and the digest of
   `alerts.csv`, and contains no aircraft address. Each file is written to a temporary name, flushed and
   renamed, `summary.txt` last, and the output files of an earlier run are removed before the run starts, so
   a failed run leaves none.
-- **OA-CA-026** A pair converging through the tracker gives one alert that repeats exactly, with no shortfall
+- **OA-CA-026** HISTORICAL SOURCE ONLY: A pair converging through the tracker gives one alert that repeats exactly, with no shortfall
   and every cycle running; the same crossing a volume apart vertically gives none.
 - **OA-CA-027** The conflict decision (both intervals together) agrees with a brute-force scan of sampled times
   within 1 m (1 ft vertically) over tens of thousands of pseudo-random pairs: every pair with a sampled time
@@ -6332,18 +6334,18 @@ configuration with no default; the crate's tests use synthetic values.
     other library contract; the crate no longer calls `hypot`.
   - Beyond about 1e154 m the square overflows to infinity, far outside the bound the configuration check
     enforces (OA-CA-013).
-- **OA-CA-030** The tool uses the shared sealed-path guard (`oa-sealed`) for every path: the clip, the
+- **OA-CA-030** HISTORICAL SOURCE ONLY: The tool uses the shared sealed-path guard (`oa-sealed`) for every path: the clip, the
   configuration and the output directory are checked as given and after links before anything is opened or
   created, and the configuration is opened, then verified as the file opened (a link swapped between check
   and open is refused). A sealed directory, a sealed ADS-B day, a link into sealed data and a link swapped
   after the check are each refused, with the path named; a refusal exits 2. The clip is read by the guarded
   `oa_bench::input::load_adsb`.
-- **OA-CA-031** The tool drops the clip rows whose time is in a sealed window (the reader's own rule,
+- **OA-CA-031** HISTORICAL SOURCE ONLY: The tool drops the clip rows whose time is in a sealed window (the reader's own rule,
   OA-SEAL-014) and prints `sealed-window rows dropped: N` once on standard error on every exit that comes back
   through `main`, a usage error, a refusal and a failed run included (with N the count, 0 when nothing was
   read), through `oa_sealed::DropReport`; the count is also a line of `summary.txt`. A failure while the clip
   is being read still reports the rows dropped up to that point.
-- **OA-CA-032** HISTORICAL SOURCE ONLY: The example `nas_hour` (`tools/oa-ca/examples`) is the M9 national-hour measurement. `census` counts
+- **OA-CA-032** HISTORICAL SOURCE ONLY: The former `nas_hour` example is identified by the source-only manifest at [line 426](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L426); b333 has no such example target, and this source locator is not run evidence. `census` counted
   the distinct airborne addresses (a barometric altitude, not on the ground) and the trace rows of each UTC
   hour of a clip, and the peak minute of each hour, and prints no address. `track` and `ca` feed every
   measurement of the clip to the tracker (and, for `ca`, the one-second rows to conflict alert), measure only
@@ -6356,7 +6358,7 @@ configuration with no default; the crate's tests use synthetic values.
   The whole-hour real-time factor is available only when input passes framing and seal checks and an
   accepted measurement is offered in each second of the hour. Observed and expected seconds are printed
   with the input-integrity status. A sealed path is refused and `--start` is required. It scores nothing
-  and changes neither the tracker nor conflict alert (`tests/nas_hour.rs`).
+  and changes neither the tracker nor conflict alert. The former test source locator is in the accepted train59 source manifest at [line 431](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L431); it is not a current b333 target or a run-result binding.
 - **OA-CA-033** The prefilter never rejects a pair that the exact test would accept, at any latitude
   up to 85 degrees, in either hemisphere and across the antimeridian. Each pair is judged on its own
   radius and latitudes, so one fast or uncertain track no longer limits the latitude of every other
@@ -6834,8 +6836,8 @@ configuration with no default; the crate's tests use synthetic values.
 - **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
   the checker is a usage error.
 - **OA-SEAL-005** Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a message that
-  names the rule, and nothing written: oa-compass, oa-track-run, oa-track-fusion, oa-replay-diff and validate_candidate.py.
-  Removed comparison and study shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)).
+  names the rule, and nothing written: `oa-track-run` and `oa-track-fusion`. The former `oa-compass`, `oa-replay-diff`,
+  and candidate-validator checks are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8); they do not describe current commands.
 - **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
   sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
   that does not exist, and a listed target that uses the guard all fail the test. In the `src/` and `examples/` of every
@@ -6928,7 +6930,7 @@ configuration with no default; the crate's tests use synthetic values.
   the path, the same in both guards. Tests: a self-link, two self-links, a sibling link, a deep tree, a missing root and
   the sort order (Rust and Python).
 - **OA-SEAL-013** Every library function that takes a path and opens it for reading opens it through the guard: `oa_zip::read_archive_file`,
-  `oa_nasr::open`, `oa_dof::read_file`, `oa_tiff::read_file` and the `oa-replay-diff` file readers; a sealed path is an I/O error that names OA-SEAL-001.
+  `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The former `oa-replay-diff` readers are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff).
 - **OA-SEAL-014** The readers drop every row or frame whose time falls in a sealed window (OA-SEAL-011) and count it:
   `oa_bench::input::load_adsb` (a frame with a row in the window is dropped whole and its rows counted;
   `AdsbClip::sealed_window_dropped`) and `for_each_adsb_frame` (a frame with a row in the
@@ -6938,7 +6940,7 @@ configuration with no default; the crate's tests use synthetic values.
   `from` instant of the widened window (the listed start less 15 minutes) and one at the last nanosecond before its `to`
   (the listed end plus 15 minutes) are dropped; one at `from - 1 ns` and one at `to` are kept. Every
   tool built on them prints `sealed-window rows dropped: N` (also when N is 0) and, where it writes a report or README,
-  records the line there: oa-bench (report note), oa-compass (README); oa-replay prints it.
+  records the line there: oa-bench (report note); oa-replay prints it. The former `oa-compass` README behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass).
   The message loaders do the same by frame and by record: `oa_bench::input::load_with` (SFDPS, TBFM, TFMS; frames by receive
   time, and a document with a message whose own time is in the window even when its frame was received outside it (the keys of
   the list below, which the decoders read; the loader has no key list of its own); `Loaded::sealed_window_dropped`, `Counts::sealed_window_dropped`),
@@ -7004,9 +7006,8 @@ configuration with no default; the crate's tests use synthetic values.
   the receive time of their frame. Retained integration tests assert the FIXM, TBFM, TFMS and NOTAM window stats, `oa-replay` flow rows, and `oa-bench` tables. `oa-scope-replay` prints its line on every exit, an empty window included, and its decoder `records` and
   `kept` counts are after the window filter. A row or record with no time of its own is kept, backstopped by the receive time of its frame where
   the reader has one: SFDPS rows without a timestamp, TBFM/TFMS rows without a message time, a TAIS record without
-  `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). `oa-compass slice` reads the `.ast`
-  files of an export, which carry only a time of day, and relies on the export, which never writes sealed rows; The printed line is
-  printed once per run, by an `oa_sealed::DropReport` that the tool makes at the top of its run and adds each reader's
+  `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). The former `oa-compass slice` export/readback behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-compass). The printed line is
+  printed once per run, by an `oa_sealed::DropReport` that retained tools make at the top of the run and add each reader's
   count to as the reader returns; the line is printed when the report is dropped, so every exit that comes back through
   `main` prints it: a `?` error, `--hours`, a stop at `--to` (which adds the merge's own count of frames dropped before the
   stop), a refusal and a failed read. No tool calls `process::exit` after reading has started. The count is the sum of the

@@ -139,17 +139,15 @@ pub use harden::{
 /// be a subset of [`UNSPLIT_ALLOWED`] and only shrinks.
 pub const ALLOWLIST: &str = "tools/oa-trace/unsplit-allowlist.txt";
 
-/// The twelve crates that were unsplit on 2026-11-19 (RULESET B9). A crate may leave this list
-/// by being split or reclassified; no crate may join it. Only a reviewed change to this array
-/// can change it.
-pub const UNSPLIT_ALLOWED: [&str; 12] = [
+/// Initial 12-crate baseline on 2026-11-19 (RULESET B9). The present list is a subset; crates may
+/// leave by being split, moved, or reclassified, and no crate may join it.
+pub const UNSPLIT_ALLOWED: [&str; 11] = [
     "oa-airspace",
     "oa-bench",
     "oa-display",
     "oa-feed",
     "oa-nam",
     "oa-replay",
-    "oa-replay-diff",
     "oa-scope-replay",
     "oa-sha256",
     "oa-track",

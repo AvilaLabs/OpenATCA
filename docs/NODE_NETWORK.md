@@ -161,9 +161,7 @@ ordered logical feed stream kinds and count. Supplying `--verify-settings <setti
 either witness mode checks this precondition before opening a recording. A mismatch withholds
 the summary. The same logical streams keep their settings digest when paths, read chunk size
 or output controls change. Verify build identity and witness provenance separately.
-The offline `oa-replay-diff --compare-witness-files` command compares the three metadata
-lines of two complete witnesses. It checks settings and ordered input before comparing the
-final state. The inputs are described in [the comparison tool README](../tools/oa-replay-diff/README.md).
+The former `oa-replay-diff --compare-witness-files` command is historical source at [train61](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-replay-diff); the current product does not provide that analyst command.
 
 The opt-in offline `oa-replay --verify-prefix <frames> <input-sha256> <state-sha256>` gate accepts
 only when both digests match at the exact admitted-frame boundary. Supply the frame count and
@@ -209,7 +207,7 @@ What follows depends on whose machine it is.
 
 - **Another facility's machine, or an observer's.** Nothing changes for this facility. The owner
   receives the evidence: which machine, since which checkpoint, and which tracks and fields
-  differ, from the replay comparison (`oa-replay-diff`).
+  differ, from the historical replay comparison package; no current command is claimed.
 - **The machine feeding this facility's controllers.** Its picture is in doubt from the first
   failed comparison. Four things happen:
   1. **The controllers see the state, not a diagnosis.** A persistent indication that cannot be

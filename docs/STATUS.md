@@ -57,19 +57,8 @@ depend on the machine's maths library. No other operating system or architecture
 | Identity from positive evidence (E7) | Anonymous radar candidates remain separate source-local hypotheses and carry an unconfirmed-identity flag. Proximity and Mode A do not establish duplicate aircraft identity. Input addresses cannot claim the reserved local-key namespace. |
 | Arithmetic on untrusted values is checked before use (E8) | Not uniform; being made checkable with clippy's arithmetic and cast lints on the input-handling crates. |
 | Deterministic replay (B6) | Tested on one platform; see above. |
-| Measurements that cannot flatter the result (G6) | Capacity claims now fail on any lost work and on any second over budget. Benchmark definitions are in [BENCHMARKS.md](BENCHMARKS.md); each change to a metric is a reviewed change. |
+| Measurements that cannot flatter the result (G6) | Historical `oa-perf` acceptance rules failed runs on any lost work or a second over budget; no current product capacity claim is made. See the archived methods in [BENCHMARKS.md](BENCHMARKS.md). |
 
-## Performance numbers
+## Historical performance research
 
-The [2026-11-23 radar investigation](RADAR_CAPACITY_2026-11-23.md) closes the coverage lane with
-62,002/62,002 anonymous gate traversals complete in one 8,192-aircraft stress case, versus
-16,089/62,002 on `ce7d4b1`. It remains a failed capacity case: 8/15 measured seconds exceed 1 s,
-the peak is 1.545 s, and missing-height losses remain nonzero. The linked report retains the
-full counters and timing sequence, including identity errors and the limits of this evidence.
-
-The capacity figures come from `tools/oa-perf`: synthetic traffic, a laptop (Intel i3-N305), no
-flight-plan processing. A run passes only if every measured second finishes within real time and no
-work is lost (no refused plot, capped batch, overflow or refusal of any kind). They show where the
-tracker breaks under load; they are not a like-for-like comparison with a fielded system.
-Measured input coverage verifies the offered aircraft count independently; reported track counts
-are hypotheses and may include unresolved duplicates.
+The former `oa-perf` package and its radar investigation are historical source at [train61](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf). Their reports do not bind an exact run-source SHA and input package, so no historical numeric result is presented here as current product evidence.

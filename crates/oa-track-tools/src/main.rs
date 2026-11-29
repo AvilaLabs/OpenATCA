@@ -16,7 +16,7 @@
 //! tracker core and the latency replay only (no truth, no scoring, no files but `core.txt`), to
 //! measure the tracker's own memory and speed apart from the scoring harness. `--digest` writes
 //! the per-second digest of the output rows and `--rows` the canonical rows themselves
-//! (`oa_track::canon`), for `oa-replay-diff`; without them nothing else changes. `--realtime` is the M9 interim marker's measurement: every
+//! (`oa_track::canon`), for the historical `oa-replay-diff` tool; without them nothing else changes. `--realtime` is the M9 interim marker's measurement: every
 //! report goes to the tracker (no split, no scoring) and each update is timed, per second of traffic;
 //! `--with-output` also writes the rows to column files, as a display or feed would need;
 //! `--max-tracks` sets the track table (the default is the per-region size).

@@ -1,7 +1,6 @@
-# Candidate validation
+# Historical candidate validation protocol
 
-This is the acceptance gate for a bounded research benchmark, covering recorded Chicago Center
-traffic, the scoring harness and the surveillance tracker. It does not establish operational
+Historical source at [train59](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/validate_candidate.py) documents an acceptance gate for a bounded research benchmark, covering recorded Chicago Center traffic, the scoring harness and the surveillance tracker. The validator, its tests and its CI step were retired with the historical evaluator; this file is not a current runnable procedure. It does not establish operational
 readiness, certification, absolute accuracy or whole-NAS capacity. The milestone criteria in
 [SCOPE.md](../SCOPE.md) remain in force.
 
@@ -39,80 +38,9 @@ release readiness stays false while a mandatory claim is failed, not run or open
 software regression gate permits publishing corrected prototype source; it does not close the
 benchmark acceptance gate.
 
-## Running
+## Historical runner source
 
-From a clean checkout, with Rust 1.89.0 available:
-
-```text
-python3 tools/test_validate_candidate.py
-python3 tools/test_allocator_validation.py
-python3 tools/validate_candidate.py --repo /path/to/checkout \
-  --revision FULL_COMMIT_SHA --target-dir /path/to/build-cache \
-  --out /path/to/new-evidence-directory \
-  --reference-env /path/to/explicit-reference-paths.json --clip /path/to/clip.oaf
-```
-
-The runner uses only Python's standard library. It runs builds and checks sequentially with one
-Cargo build job, captures command output, and records evidence in `run.json`. `--target-dir` is a
-cache root outside the checkout; the runner derives `checkouts/<sha256-of-resolved-checkout-path>`
-under it for all Cargo builds, allocator artifacts, and binary checks. Different checkout paths
-therefore never share build artifacts, while repeated runs of the same resolved checkout may reuse
-them. A symlink alias resolves to the same checkout namespace. The evidence directory must be new
-and outside the checkout. Reference paths are explicit; no recording directory is discovered. A
-missing clip is NOT_RUN. The full data suites can skip when their reference paths are absent, so a
-test-suite pass must be read with its recorded data manifest.
-Manual comparisons also use a separate `CARGO_TARGET_DIR` for each checkout: a shared directory
-can reuse a test executable from a different worktree.
-
-The fixed capacity cases are stress layout, seed 41, three radars (`e,t,t`), 60 measured seconds:
-1,200 and 2,400 aircraft with half ADS-B, and 1,200 radar-only aircraft. The first two warm up for
-60 seconds, the radar-only case for 120. The negative control has 1,200 aircraft and only 40
-track slots. Each actual per-second row and every required loss counter are checked independently
-of the tool's headline verdict. These are measured cases, not a NAS-wide capacity claim.
-
-The runner also invokes `tools/check_allocations.py`. This separately builds the excluded
-`validation/oa-alloc-check` package, checks its isolation, runs its tests, and requires both a
-zero-allocation normal run and a detected injected allocation. The scoped fixtures include the
-default 4,096-track tracker capacity, small output/log overflow and reuse, and clock-gate hold,
-forward confirmation and recovery, plus one `MAX_BUCKET_PLOTS` overload with counted loss and
-subsequent existing-track recovery, and full ADS-B and plot pending queues with counted overflow,
-drain and recovery. It also runs the real CA cycle and shared-predictor probe, active SUA probe,
-runway final monitor and ARV with synthetic normal, degraded and explicit bounded-input or
-output-capacity cases. A source-backed route ledger requires positive runtime evidence and
-injected-allocation detection in each armed window. The tracker fixture exercises history-ring
-wrap, late replay and late-ring retention refusal. Fusion association-work/pair, candidate, record
-and registration-history boundaries remain outside this scope. See the package's [scope and
-fixtures](../validation/oa-alloc-check/README.md). A missing route, control or fingerprint fails
-this scoped check. Its narrow unsafe-code exception is recorded in RULESET A0; product crates
-retain their unsafe-code prohibition.
-
-Each synthetic accuracy CSV metric row has an adjacent `<section>|samples` row with the same
-label. Its nine integer columns are position, speed and heading counts, each in
-`all, straight, turn` order. Eligible classes must be nonempty; the position all-count must match
-the metric row's `n`. These counts describe emitted, matched samples for that variant. For the
-fixed radar-only terminal case, the frozen `9536ef8` baseline's turning-speed counts differ
-across variants (10, 35 and 71); the nonlinear turn predictor retains the original 71 and adds
-four. Their unmatched RMS values alone do not establish comparative superiority. Common-sample
-diagnostics do not replace the acceptance cohort or its unchanged target.
-
-Each base-study variant also reports a `<section>|loss` row with named counts for
-`tracker.numerical_refused`, `fusion.prediction_refused` and `tracker.rows_unrepresentable`.
-These counts cover the whole run, once per world, independently of score subsets. The synthetic
-accuracy gate requires all three counts to be present and zero for every eligible run. Historical
-tables without these rows provide no evidence for these loss counts.
-The gate's eligible rows are the all-aircraft `b` radar-only runs and `b`/`c` mixed-sensor runs.
-Other variants and score subsets retain their reported target misses; passing this scope does
-not establish that every subset meets every published study bar.
-
-The input-load check requires every configured aircraft to appear in the measured inputs, using
-ADS-B addresses and radar truth labels in the shell. Repeated sightings count once and unknown
-labels fail the check. Confirmed track count is diagnostic: anonymous hypotheses can duplicate
-one aircraft, so it cannot establish input load or distinct-aircraft coverage. This replaces the
-earlier exact-track-count proxy; it does not change the traffic, timing or zero-loss thresholds.
-
-Exit 1 means an executed check failed. Exit 2 means checks completed with mandatory claims still
-open or not run. Exit 0 is reserved for an accepted scope with all mandatory claims closed;
-the currently unverified claims cannot be overridden with a command-line flag.
+The former validator and acceptance-oracle test are retained only in source history. The accepted train59 source tree contains their exact files; the test suite is not invoked as a current product gate. No current candidate evaluator command is provided here.
 
 ## Candidate changes
 

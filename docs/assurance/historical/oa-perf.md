@@ -1,11 +1,12 @@
-# Performance harness capability
+# Historical performance harness source record
 
-**Status:** Proposal, under review.
-**Accreditation authority:** External; independent accreditation is pending.
+**Status:** Historical source record; not a current accreditation entry.
+**Source:** [oa-perf at train59](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf).
+**Run status:** Historical measurements require their own run-source and input bindings; this file grants no current product credit.
 
 ## Intended use and boundary
 
-`oa-perf` in `tools/oa-perf` and the `oa-track` fusion layer is proposed for controlled engineering
+The former oa-perf package and the oa-track fusion layer were used for controlled engineering
 measurements of specified synthetic workloads, bounded clip latency, work counters, memory use,
 and explicitly instrumented timing boundaries. It is not evidence of national capacity, a live
 facility deadline, radar accuracy, field availability, or production suitability.

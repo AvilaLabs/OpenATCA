@@ -1,4 +1,6 @@
-# Benchmarks: how "best in class" is measured
+# Historical benchmark methods and reports
+
+Historical source note: oa-perf command examples and benchmark results below are archived research material, not current product commands or current capability evidence. The former package source is at [train59](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf); the source move does not bind any run inputs or outputs. For results without a recorded run-source SHA and input binding, both are UNKNOWN; such figures are historical notes, not current product evidence.
 
 Status: first pass, 2026-11-14. SCOPE §3a sets the standard: every function must beat the state
 of the art. This file says what that means in numbers, where each number comes from, and which

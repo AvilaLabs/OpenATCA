@@ -1,6 +1,8 @@
-# Radar coverage investigation closure, 2026-11-23
+# Historical radar coverage investigation, 2026-11-23
 
-The polar candidate index completes the required anonymous-plot gate traversal in the measured
+Historical exploratory report only. It used the former oa-perf package ([train59 source](https://github.com/AvilaLabs/OpenATCA/tree/b33323b10572e3ac36c64d1d054a6e8a179acaa8/tools/oa-perf)). Run-source SHA: UNKNOWN. Input package digest: UNKNOWN. The report records a baseline commit and binary digest, but not the exact instrumented working-tree source; these figures have no current product credit and are not a reproducible run package.
+
+The polar candidate index completes the anonymous-plot gate traversal in the measured
 8,192-aircraft case. This is a prototype source improvement, not a passing capacity qualification.
 Strict real-time performance, missing-height evidence and identity quality remain open.
 

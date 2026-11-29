@@ -212,8 +212,6 @@ jobs:
           print("\n".join(rows))
           with summary.open("a") as output: output.write("\n### Clippy size ratchet diagnostics\n\n" + "\n".join(rows) + "\n")
           PY
-      - name: Candidate evaluator tests
-        run: python3 tools/test_validate_candidate.py
       - name: Python wheel backend tests
         run: python3 -m unittest discover -s python/tests -v
       - name: Python release gate and wheel verification tests
