@@ -96,7 +96,7 @@ const ALLOW: &[Allow] = &[
         reason: "duration values pass through seconds(), which rejects nonfinite and negative values before use",
     },
     Allow {
-        file: "tools/oa-msaw/src/config.rs",
+        file: "tools/oa-regional-session/src/msaw_provider/config.rs",
         needle: ".parse()",
         reason: "configuration numeric values pass through finite(), which rejects NaN and infinities before returning them",
     },
