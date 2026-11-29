@@ -16,8 +16,10 @@ use crate::surveillance::SurveillanceConfig;
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
 use crate::{
     flush_receipt_group, parse_event_line, push_event, session_total_events, ReceiptBatch,
-    SessionCursor, MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    SessionCursor,
 };
+#[cfg(test)]
+use crate::{MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT};
 use oa_airspace::core::model::{self, Model};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
