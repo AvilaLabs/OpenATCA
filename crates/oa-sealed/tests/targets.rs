@@ -253,7 +253,7 @@ fn implicit_target_discovery_keeps_rust_entries_and_excludes_neighboring_data() 
 #[test]
 fn every_bin_and_example_target_uses_the_guard_or_is_exempt_with_a_reason() {
     let all = targets();
-    assert!(all.len() > 20, "found only {} targets", all.len());
+    assert_eq!(all.len(), 20, "review the current guarded target inventory");
     let exempt = exempt();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
@@ -339,7 +339,9 @@ const ALLOW: &str = "seal-allow:";
 // Synthetic guard fixtures: seven parser subprocess, fixture enumeration/open and fixture-link sites.
 // STDDS reference publication: four generated-report reads, output enumeration, and two
 // synthetic preservation checks; these are included in the exact live scanner count below.
-const ALLOW_COUNT: usize = 165;
+// Train61 source removal: CA shell2, COMPASS production6 + tests13, PERF4.
+// Exactly25 annotated sites disappear; no retained read or allowance changes.
+const ALLOW_COUNT: usize = 140;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.
