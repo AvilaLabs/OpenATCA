@@ -112,9 +112,7 @@ fn main() {
     let embedded = out_dir.join("scenario.oasd");
     fs::write(&embedded, &bytes)
         .unwrap_or_else(|_| fail("could not stage the verified scenario asset for embedding"));
-    let generated = format!(
-        "pub const ASSET_SHA256: [u8; 32] = {expected:?};\npub const SOURCE_COMMIT: &str = {source_commit:?};\n"
-    );
+    let generated = format!("pub const ASSET_SHA256: [u8; 32] = {expected:?};\n");
     fs::write(out_dir.join("asset_binding.rs"), generated)
         .unwrap_or_else(|_| fail("could not write the scenario asset hash binding"));
     println!("cargo:rerun-if-changed={asset_path_text}");

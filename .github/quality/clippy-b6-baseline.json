@@ -80,5 +80,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":176,"too_many_arguments":40}
+  "totals": {"too_many_lines":176,"too_many_arguments":40},
+  "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }
