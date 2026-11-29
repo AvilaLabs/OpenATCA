@@ -395,14 +395,6 @@ impl DecodedAdsbRow {
         self.frame.mono_ns.is_none()
     }
 
-    pub(crate) fn source_time_ns(&self) -> i64 {
-        self.row.time_ns
-    }
-
-    pub(crate) fn source_ordinal(&self) -> usize {
-        self.source_ordinal
-    }
-
     pub(crate) fn frame_sequence(&self) -> u64 {
         self.frame.frame_sequence
     }
@@ -3972,8 +3964,8 @@ mod tests {
         assert_eq!(dropped, expected_dropped_ordinals);
         assert!(!regressions);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].source_time_ns(), row.time_ns);
-        assert_eq!(rows[0].source_ordinal(), expected_valid_ordinal);
+        assert_eq!(rows[0].row.time_ns, row.time_ns);
+        assert_eq!(rows[0].merge_key().3, expected_valid_ordinal);
         assert_eq!(
             drop_summary.counts.adsb_rows_in,
             u64::try_from(source_rows.len()).expect("fixture count fits")
@@ -4020,8 +4012,8 @@ mod tests {
             .expect("OAF1 receipt later than source remains an admissible raw clock");
         let (_, _, _, older_rows) = decoded.into_parts();
         assert_eq!(older_rows.len(), 1);
-        assert_eq!(older_rows[0].source_time_ns(), row.time_ns);
-        assert_eq!(older_rows[0].source_ordinal(), expected_valid_ordinal);
+        assert_eq!(older_rows[0].row.time_ns, row.time_ns);
+        assert_eq!(older_rows[0].merge_key().3, expected_valid_ordinal);
     }
 
     fn row(id: RecordedIdentity, seq: u64) -> RecordedPosition {
