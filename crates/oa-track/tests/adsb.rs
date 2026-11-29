@@ -481,11 +481,12 @@ fn interval_stats_survives_extreme_times() {
 // REQ: OA-TRK-025
 #[test]
 fn interval_limits_and_scoring_floors_are_exact() {
-    let mut r = Reports::default();
-    for t in [0, 0, 120, 241] {
-        reports_push(&mut r, &row(t, 1, 41.9, -88.3));
-    }
-    let (m, _) = adsb_measurements(&r, &AdsbConfig::default());
+    let (one, _) = adsb_measurements(&reports(&[row(0, 1, 41.9, -88.3)]), &AdsbConfig::default());
+    let first = one[0];
+    let m = [0, 0, 120, 241].map(|seconds| oa_track::Measurement {
+        toa_ns: seconds * 1_000_000_000,
+        ..first
+    });
     assert_eq!(
         interval_stats(&m),
         Some(IntervalStats {
