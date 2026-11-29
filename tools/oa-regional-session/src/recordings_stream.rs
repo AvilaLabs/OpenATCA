@@ -2459,6 +2459,7 @@ mod tests {
         use std::fs::OpenOptions;
 
         let path = temporary_path("adsb_quality_source_order")?;
+        let prefix_path = temporary_path("adsb_quality_source_order_prefix")?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2479,6 +2480,9 @@ mod tests {
             row
         };
         let first = without_quality(base + 100_000_000);
+        let mut ground = without_quality(base);
+        ground.flags |= oa_adsb::F_GROUND;
+        ground.baro_alt_ft = oa_adsb::NONE_I32;
         let future_quality = oa_adsb::Row {
             time_ns: base + 2_100_000_000,
             nic: 8,
@@ -2489,10 +2493,19 @@ mod tests {
             ..first
         };
         let middle = without_quality(base + 1_100_000_000);
-        write_adsb_rows(&mut file, 1, &[&first, &future_quality])?;
+        write_adsb_rows(&mut file, 1, &[&ground, &first, &future_quality])?;
         write_adsb_row(&mut file, 2, &middle)?;
         file.sync_all()?;
         drop(file);
+
+        let mut prefix_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&prefix_path)?;
+        write_adsb_rows(&mut prefix_file, 1, &[&ground, &first])?;
+        write_adsb_row(&mut prefix_file, 2, &middle)?;
+        prefix_file.sync_all()?;
+        drop(prefix_file);
 
         let inputs = [StreamInput {
             source: RecordingSource::Adsb,
@@ -2503,19 +2516,33 @@ mod tests {
             events.push(event);
             Ok(())
         });
+        let prefix_inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: prefix_path.clone(),
+        }];
+        let mut prefix_events = Vec::new();
+        let prefix_result = stream_normalized_events(&prefix_inputs, None, *b"ZAU1", |event, _| {
+            prefix_events.push(event);
+            Ok(())
+        });
         let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&prefix_path);
         let summary = result?;
+        let _prefix_summary = prefix_result?;
         assert_eq!(summary.normalized_events, events.len() as u64);
+        let cutoff = base + 2_000_000_000;
+        let received_prefix: Vec<_> = events
+            .iter()
+            .filter(|event| event.receipt_ns <= cutoff)
+            .copied()
+            .collect();
+        assert_eq!(received_prefix, prefix_events);
         assert_eq!(
             events
                 .iter()
                 .map(|event| event.source_ns)
                 .collect::<Vec<_>>(),
-            vec![
-                base + 100_000_000,
-                base + 1_100_000_000,
-                base + 2_100_000_000,
-            ]
+            vec![base, base + 100_000_000, base + 2_100_000_000]
         );
         assert_eq!(
             events
@@ -2524,7 +2551,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 base + 1_000_000_000,
-                base + 2_000_000_000,
+                base + 1_000_000_000,
                 base + 3_000_000_000
             ]
         );
@@ -2533,8 +2560,16 @@ mod tests {
                 .iter()
                 .map(|event| event.kind == crate::input::EventKind::GroundUnknown)
                 .collect::<Vec<_>>(),
-            vec![true, true, false]
+            vec![false, true, false]
         );
+        assert!(matches!(
+            events.get(0).map(|event| event.kind),
+            Some(crate::input::EventKind::Ground)
+        ));
+        assert!(matches!(
+            events.get(1).map(|event| event.kind),
+            Some(crate::input::EventKind::GroundUnknown)
+        ));
         assert!(matches!(
             events.get(2).map(|event| event.kind),
             Some(crate::input::EventKind::Position { .. })
@@ -2875,16 +2910,26 @@ mod tests {
         let prefix = normalized_fixture(&prefix_path)?;
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(prefix_path);
-        assert_eq!(full, prefix);
-        assert_eq!(full.len(), 2);
+        let cutoff = base + 2_000_000_000;
+        let received_prefix: Vec<_> = full
+            .iter()
+            .filter(|event| event.receipt_ns <= cutoff)
+            .copied()
+            .collect();
+        assert_eq!(received_prefix, prefix);
+        assert_eq!(prefix.len(), 2);
         assert!(matches!(
-            full.first().map(|event| event.kind),
+            prefix.first().map(|event| event.kind),
             Some(crate::input::EventKind::Ground)
         ));
         assert!(matches!(
-            full.get(1).map(|event| event.kind),
+            prefix.get(1).map(|event| event.kind),
             Some(crate::input::EventKind::GroundUnknown)
         ));
+        assert!(full.iter().any(|event| {
+            event.receipt_ns > cutoff
+                && matches!(event.kind, crate::input::EventKind::Position { .. })
+        }));
         Ok(())
     }
 
@@ -2942,6 +2987,7 @@ mod tests {
     #[test]
     fn oaf2_window_uses_receipt_when_source_precedes_start() -> Result<(), Box<dyn Error>> {
         let path = temporary_path("oaf2_window_receipt")?;
+        let sfdps_path = temporary_path("oaf2_window_receipt_sfdps")?;
         let start = 1_893_456_780_000_000_000i64;
         let end = start + 4_000_000_000;
         let row = crate::recordings::test_support::valid_adsb_row(
@@ -2961,10 +3007,17 @@ mod tests {
         )
         .map_err(std::io::Error::other)?;
         write_adsb_fixture_stream(&path, &[frame])?;
-        let inputs = [StreamInput {
-            source: RecordingSource::Adsb,
-            path: path.clone(),
-        }];
+        write_kind_frames(&sfdps_path, &[(oa_feed::Kind::Status, start)])?;
+        let inputs = [
+            StreamInput {
+                source: RecordingSource::Adsb,
+                path: path.clone(),
+            },
+            StreamInput {
+                source: RecordingSource::Sfdps,
+                path: sfdps_path.clone(),
+            },
+        ];
         let mut events = Vec::new();
         let summary =
             super::stream_normalized_events(&inputs, Some((start, end)), *b"ZAU1", |event, _| {
@@ -2972,6 +3025,7 @@ mod tests {
                 Ok(())
             })?;
         let _ = fs::remove_file(path);
+        let _ = fs::remove_file(sfdps_path);
         assert_eq!(summary.normalized_events, 1);
         assert_eq!(events.len(), 1);
         let event = events

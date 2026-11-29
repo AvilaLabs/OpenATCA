@@ -5215,7 +5215,7 @@ mod tests {
     }
 
     #[test]
-    fn adsb_rows_with_mixed_aircraft_times_keep_sorted_events_and_source_ordinals() {
+    fn adsb_rows_with_mixed_aircraft_times_keep_receipt_order_and_source_ordinals() {
         let base_ns = 1_893_456_780_000_000_000i64;
         let reports = [
             oa_adsb::Row {
@@ -5258,7 +5258,7 @@ mod tests {
                 .iter()
                 .map(|event| event.source_ns)
                 .collect::<Vec<_>>(),
-            vec![base_ns + 100_000_000, base_ns + 900_000_000],
+            vec![base_ns + 900_000_000, base_ns + 100_000_000],
             "adapter counters: {:?}",
             got.counts
         );
@@ -5267,7 +5267,7 @@ mod tests {
                 .iter()
                 .map(|origin| origin.emitted_item_ordinal)
                 .collect::<Vec<_>>(),
-            vec![1, 0]
+            vec![0, 1]
         );
         assert_eq!(
             got.events
@@ -5275,7 +5275,7 @@ mod tests {
                 .zip(&got.provenance)
                 .map(|(event, origin)| (event.source_ns, origin.emitted_item_ordinal))
                 .collect::<Vec<_>>(),
-            vec![(base_ns + 100_000_000, 1), (base_ns + 900_000_000, 0)]
+            vec![(base_ns + 900_000_000, 0), (base_ns + 100_000_000, 1)]
         );
         assert_eq!(got.counts.adsb_source_time_regressions, 1);
         assert_eq!(got.counts.adsb_rows_order_refused, 0);
@@ -5284,14 +5284,14 @@ mod tests {
         let EventKind::Position {
             track_callsign: early_callsign,
             ..
-        } = got.events[0].kind
+        } = got.events[1].kind
         else {
             panic!("ADS-B adapter emitted a non-position event");
         };
         let EventKind::Position {
             track_callsign: late_callsign,
             ..
-        } = got.events[1].kind
+        } = got.events[0].kind
         else {
             panic!("ADS-B adapter emitted a non-position event");
         };
