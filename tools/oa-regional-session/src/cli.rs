@@ -581,6 +581,11 @@ struct RecordedHourSummary {
     msaw_episode_onsets: u64,
     msaw_caution_onsets: u64,
     msaw_warning_onsets: u64,
+    cutoff_measurement_events_peak: u64,
+    cutoff_clear_events_peak: u64,
+    cutoff_non_applicable_phase_events_peak: u64,
+    cutoff_non_applicable_phase_audit_retained_peak: u64,
+    cutoff_non_applicable_phase_dropped_peak: u64,
 }
 
 fn event_source_bounds(events: &[NormalizedEvent]) -> (Option<i64>, Option<i64>) {
@@ -740,6 +745,15 @@ fn recorded_hour_frame_row(
             msaw_episode_onsets: msaw_episode_onsets as u64,
             msaw_caution_onsets: msaw_caution_onsets as u64,
             msaw_warning_onsets: msaw_warning_onsets as u64,
+            cutoff_measurement_events_peak: frame.cutoff_audit.measurement_events,
+            cutoff_clear_events_peak: frame.cutoff_audit.clear_events,
+            cutoff_non_applicable_phase_events_peak: frame.cutoff_audit.non_applicable_phase_events,
+            cutoff_non_applicable_phase_audit_retained_peak: frame
+                .cutoff_audit
+                .non_applicable_phase_audit_retained,
+            cutoff_non_applicable_phase_dropped_peak: frame
+                .cutoff_audit
+                .non_applicable_phase_dropped,
         },
     )
 }
@@ -1728,20 +1742,53 @@ fn render_session_frames<'runtime, 'input, 'data>(
     })
 }
 
+fn run_session_cutoff(
+    context: &mut SessionFrameContext<'_, '_, '_>,
+    batch: &ReceiptBatch,
+) -> Result<Option<crate::runtime::RegionalFrame>, String> {
+    let frame = match context.performance_data {
+        Some(data) => crate::runtime::regional_step_with_performance_optional(
+            context.runtime,
+            batch,
+            &data.envelopes,
+        )?,
+        None => crate::runtime::regional_step_optional(context.runtime, batch)?,
+    };
+    match frame {
+        Some(frame) => {
+            if context.options.recorded_hour.is_some() {
+                merge_cutoff_audit_peaks(&mut context.hour_summary, frame.cutoff_audit);
+            }
+            Ok(Some(frame))
+        }
+        None => {
+            if context.options.recorded_hour.is_none() {
+                return Ok(None);
+            }
+            let source_only_audit = crate::runtime::regional_last_cutoff_audit(context.runtime);
+            merge_cutoff_audit_peaks(&mut context.hour_summary, source_only_audit);
+            let declared_tick = empty_receipt_batch(batch.receipt_ns);
+            let frame = match context.performance_data {
+                Some(data) => crate::runtime::regional_step_with_performance_optional(
+                    context.runtime,
+                    &declared_tick,
+                    &data.envelopes,
+                )?,
+                None => crate::runtime::regional_step_optional(context.runtime, &declared_tick)?,
+            };
+            frame
+                .ok_or_else(|| "declared recorded-hour tick did not produce a frame".to_owned())
+                .map(Some)
+        }
+    }
+}
+
 fn render_session_batch(
     context: &mut SessionFrameContext<'_, '_, '_>,
     batch: ReceiptBatch,
 ) -> Result<(), String> {
     let step_started = Instant::now();
-    let frame = match context.performance_data {
-        Some(data) => crate::runtime::regional_step_with_performance_optional(
-            context.runtime,
-            &batch,
-            &data.envelopes,
-        )?,
-        None => crate::runtime::regional_step_optional(context.runtime, &batch)?,
-    };
-    let Some(frame) = frame else {
+    let Some(frame) = run_session_cutoff(context, &batch)? else {
         return Ok(());
     };
     if context
@@ -1825,6 +1872,37 @@ fn add_hour_summary(total: &mut RecordedHourSummary, current: RecordedHourSummar
     total.msaw_warning_onsets = total
         .msaw_warning_onsets
         .saturating_add(current.msaw_warning_onsets);
+    total.cutoff_measurement_events_peak = total
+        .cutoff_measurement_events_peak
+        .max(current.cutoff_measurement_events_peak);
+    total.cutoff_clear_events_peak = total
+        .cutoff_clear_events_peak
+        .max(current.cutoff_clear_events_peak);
+    total.cutoff_non_applicable_phase_events_peak = total
+        .cutoff_non_applicable_phase_events_peak
+        .max(current.cutoff_non_applicable_phase_events_peak);
+    total.cutoff_non_applicable_phase_audit_retained_peak = total
+        .cutoff_non_applicable_phase_audit_retained_peak
+        .max(current.cutoff_non_applicable_phase_audit_retained_peak);
+    total.cutoff_non_applicable_phase_dropped_peak = total
+        .cutoff_non_applicable_phase_dropped_peak
+        .max(current.cutoff_non_applicable_phase_dropped_peak);
+}
+
+fn merge_cutoff_audit_peaks(total: &mut RecordedHourSummary, audit: crate::session::CutoffAudit) {
+    total.cutoff_measurement_events_peak = total
+        .cutoff_measurement_events_peak
+        .max(audit.measurement_events);
+    total.cutoff_clear_events_peak = total.cutoff_clear_events_peak.max(audit.clear_events);
+    total.cutoff_non_applicable_phase_events_peak = total
+        .cutoff_non_applicable_phase_events_peak
+        .max(audit.non_applicable_phase_events);
+    total.cutoff_non_applicable_phase_audit_retained_peak = total
+        .cutoff_non_applicable_phase_audit_retained_peak
+        .max(audit.non_applicable_phase_audit_retained);
+    total.cutoff_non_applicable_phase_dropped_peak = total
+        .cutoff_non_applicable_phase_dropped_peak
+        .max(audit.non_applicable_phase_dropped);
 }
 
 fn append_frame_manifest(
@@ -1873,7 +1951,7 @@ fn write_recorded_hour_outputs(
         return Err("recorded-hour output did not contain its declared frame steps".into());
     }
     let summary = format!(
-        "OA_REGIONAL_HOUR_SUMMARY\t1\nframes\t{}\nadmitted_input_events\t{}\ntracks_mean_milli\t{}\ntracks_peak\t{}\nca_episode_onsets\t{}\nmsaw_episode_onsets\t{}\nmsaw_caution_transition_onsets\t{}\nmsaw_warning_transition_onsets\t{}\nsource_time_domain\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\n",
+        "OA_REGIONAL_HOUR_SUMMARY\t1\nframes\t{}\nadmitted_input_events\t{}\ntracks_mean_milli\t{}\ntracks_peak\t{}\nca_episode_onsets\t{}\nmsaw_episode_onsets\t{}\nmsaw_caution_transition_onsets\t{}\nmsaw_warning_transition_onsets\t{}\ncutoff_measurement_events_peak\t{}\ncutoff_clear_events_peak\t{}\ncutoff_non_applicable_phase_events_peak\t{}\ncutoff_non_applicable_phase_audit_retained_peak\t{}\ncutoff_non_applicable_phase_dropped_peak\t{}\nsource_time_domain\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\n",
         context.frame_count,
         context.admitted_event_total,
         context.hour_summary.tracks_total.saturating_mul(1000) / context.frame_count as u64,
@@ -1882,6 +1960,13 @@ fn write_recorded_hour_outputs(
         context.hour_summary.msaw_episode_onsets,
         context.hour_summary.msaw_caution_onsets,
         context.hour_summary.msaw_warning_onsets,
+        context.hour_summary.cutoff_measurement_events_peak,
+        context.hour_summary.cutoff_clear_events_peak,
+        context.hour_summary.cutoff_non_applicable_phase_events_peak,
+        context
+            .hour_summary
+            .cutoff_non_applicable_phase_audit_retained_peak,
+        context.hour_summary.cutoff_non_applicable_phase_dropped_peak,
         window.start_ns,
         window.end_ns,
         window.start_ns,
@@ -2455,7 +2540,7 @@ mod recorded_hour_tests {
         );
     }
 
-    // Kills omission, zeroing, or swapping of any ground-audit field in the frame writer.
+    // Kills omission, zeroing, or swapping of ground-cycle and classified-cutoff summary fields.
     // REQ: OA-CA-016, OA-REG-019
     #[test]
     fn recorded_hour_ground_audit_keeps_each_cycle_count_distinct() {
@@ -2483,7 +2568,49 @@ mod recorded_hour_tests {
         frame.surveillance.ground_transitions_applied = 3;
         frame.surveillance.ground_transitions_stale = 2;
         frame.surveillance.ground_transitions_unmatched = 1;
-        let (row, _) = recorded_hour_frame_row(&frame, &batch, 0, 0, &[0; 32]);
+        let cutoff_audit = crate::session::CutoffAudit {
+            measurement_events: 5,
+            clear_events: 3,
+            non_applicable_phase_events: 11,
+            non_applicable_phase_audit_retained: 4,
+            non_applicable_phase_dropped: 7,
+        };
+        frame.cutoff_audit = cutoff_audit;
+        let (row, current_summary) = recorded_hour_frame_row(&frame, &batch, 0, 0, &[0; 32]);
+        let mut summary = RecordedHourSummary::default();
+        add_hour_summary(&mut summary, current_summary);
+        add_hour_summary(
+            &mut summary,
+            RecordedHourSummary {
+                cutoff_measurement_events_peak: cutoff_audit.measurement_events / 2,
+                cutoff_clear_events_peak: cutoff_audit.clear_events / 2,
+                cutoff_non_applicable_phase_events_peak: cutoff_audit.non_applicable_phase_events
+                    / 2,
+                cutoff_non_applicable_phase_audit_retained_peak: cutoff_audit
+                    .non_applicable_phase_audit_retained
+                    / 2,
+                cutoff_non_applicable_phase_dropped_peak: cutoff_audit.non_applicable_phase_dropped
+                    / 2,
+                ..RecordedHourSummary::default()
+            },
+        );
+        assert_eq!(
+            summary.cutoff_measurement_events_peak,
+            cutoff_audit.measurement_events
+        );
+        assert_eq!(summary.cutoff_clear_events_peak, cutoff_audit.clear_events);
+        assert_eq!(
+            summary.cutoff_non_applicable_phase_events_peak,
+            cutoff_audit.non_applicable_phase_events
+        );
+        assert_eq!(
+            summary.cutoff_non_applicable_phase_audit_retained_peak,
+            cutoff_audit.non_applicable_phase_audit_retained
+        );
+        assert_eq!(
+            summary.cutoff_non_applicable_phase_dropped_peak,
+            cutoff_audit.non_applicable_phase_dropped
+        );
         let report = recorded_hour_compact_frame_report(&row).expect("ground cycle audit");
         let dropped_field = format!(
             "phase_candidates_dropped\t{}\n",
@@ -2511,6 +2638,148 @@ mod recorded_hour_tests {
         let unavailable_row =
             recorded_hour_ground_audit(String::new(), &unavailable, frame.phase_candidates_dropped);
         assert!(unavailable_row.contains("\tUNAVAILABLE\t"));
+    }
+
+    // Mutation killed: a source-only cutoff skips its scheduled hour tick and loses its audit
+    // maximum when the runtime's last-cutoff summary is replaced by the empty tick.
+    // REQ: OA-REG-019
+    #[test]
+    fn recorded_hour_source_only_cutoff_preserves_tick_and_audit_peak() -> Result<(), String> {
+        let start = 1_800_000_000_000_000_000_i64;
+        let tick_ns = start + crate::surveillance::SECOND_NS;
+        let window = RecordedHourWindow::new(start, tick_ns)?;
+        let output_id = WARMUP_OUTPUT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let output = std::env::temp_dir().join(format!("oa-hour-audit-{output_id}"));
+        std::fs::create_dir(&output)
+            .map_err(|error| format!("create temporary hour output: {error}"))?;
+        let mut runtime = synthetic_hour_runtime();
+        let baseline = regional_step(&mut runtime, &empty_receipt_batch(start))
+            .map_err(|error| format!("baseline tick: {error}"))?;
+        let batch = ReceiptBatch {
+            receipt_ns: tick_ns,
+            source_clock_regressions: 0,
+            events: vec![NormalizedEvent {
+                receipt_ns: tick_ns,
+                input_receipt_ns: tick_ns,
+                source_ns: tick_ns,
+                sequence: 1,
+                source_message_id: None,
+                source: crate::input::SourceKind::Surveillance,
+                identity: crate::input::Identity {
+                    flight_gufi: 0,
+                    aircraft_address: 0x00ab_cdef,
+                },
+                centre: *b"ZAU1",
+                kind: crate::input::EventKind::GroundUnknown,
+            }],
+        };
+        let source_rows = u64::try_from(batch.events.len())
+            .map_err(|error| format!("bounded source row count: {error}"))?;
+        let mut context = SessionFrameContext {
+            runtime: &mut runtime,
+            batches: SessionBatchSource::Legacy(Vec::new().into_iter()),
+            performance_data: None,
+            output: &output,
+            options: RegionalSessionOptions {
+                profile: RegionalCliProfile::RecordedHourRendered,
+                recorded_hour: Some(window),
+                review_view: None,
+            },
+            manifest: String::new(),
+            frame_count: window.frame_count(),
+            admitted_event_total: source_rows,
+            hour_rows: Some(String::new()),
+            hour_summary: RecordedHourSummary::default(),
+            processed_frames: 0,
+            processed_warmup_frames: 0,
+        };
+        let frame = run_session_cutoff(&mut context, &batch)?
+            .ok_or("recorded-hour source-only cutoff did not retain its scheduled tick")?;
+        assert_eq!(frame.sequence, baseline.sequence + 1);
+        assert!(frame
+            .input
+            .source_events
+            .iter()
+            .all(|count| *count == u16::default()));
+        assert_eq!(
+            frame.input.input_events,
+            frame.input.source_events.iter().copied().sum()
+        );
+        assert_eq!(
+            context.hour_summary.cutoff_non_applicable_phase_events_peak,
+            source_rows
+        );
+        let expected_measurement_events = u64::try_from(
+            batch
+                .events
+                .iter()
+                .filter(|event| matches!(event.kind, crate::input::EventKind::Position { .. }))
+                .count(),
+        )
+        .map_err(|error| format!("bounded measurement count: {error}"))?;
+        assert_eq!(
+            context.hour_summary.cutoff_measurement_events_peak,
+            expected_measurement_events
+        );
+        assert_eq!(
+            context.hour_summary.cutoff_clear_events_peak,
+            u64::default()
+        );
+        assert_eq!(
+            context
+                .hour_summary
+                .cutoff_non_applicable_phase_audit_retained_peak,
+            source_rows.min(
+                u64::try_from(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
+                    .map_err(|error| format!("cutoff budget: {error}"))?
+            )
+        );
+        assert_eq!(
+            context
+                .hour_summary
+                .cutoff_non_applicable_phase_dropped_peak,
+            source_rows.saturating_sub(
+                context
+                    .hour_summary
+                    .cutoff_non_applicable_phase_audit_retained_peak
+            )
+        );
+        context.processed_frames = context
+            .processed_frames
+            .checked_add(1)
+            .ok_or("test frame count overflow")?;
+        write_recorded_hour_outputs(&mut context)?;
+        let report = std::fs::read_to_string(output.join("hour-summary.tsv"))
+            .map_err(|error| format!("read temporary hour summary: {error}"))?;
+        for (field, expected) in [
+            (
+                "cutoff_measurement_events_peak",
+                expected_measurement_events,
+            ),
+            ("cutoff_clear_events_peak", u64::default()),
+            ("cutoff_non_applicable_phase_events_peak", source_rows),
+            (
+                "cutoff_non_applicable_phase_audit_retained_peak",
+                context
+                    .hour_summary
+                    .cutoff_non_applicable_phase_audit_retained_peak,
+            ),
+            (
+                "cutoff_non_applicable_phase_dropped_peak",
+                context
+                    .hour_summary
+                    .cutoff_non_applicable_phase_dropped_peak,
+            ),
+        ] {
+            let expected_line = format!("{field}\t{expected}");
+            assert!(report.lines().any(|line| line == expected_line.as_str()));
+        }
+        assert!(context
+            .manifest
+            .contains("hour_summary\thour-summary.tsv\t"));
+        std::fs::remove_dir_all(output)
+            .map_err(|error| format!("remove temporary hour output: {error}"))?;
+        Ok(())
     }
 
     // Mutation killed: retaining all parsed receipt groups or shifting an

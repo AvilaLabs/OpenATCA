@@ -728,7 +728,6 @@ mod tests {
         let mut last_source_only_rows = 0_u64;
         for index in 0..source_only_cutoffs {
             let second = i64::try_from(index + 1).expect("bounded source-only cutoff ordinal");
-            let receipt_ns = second * 1_000_000_000;
             let sequence = u64::try_from(index + 1).expect("bounded source-only sequence");
             let mut unmatched = position_for_address(second, 0xabc103, None, None, sequence);
             unmatched.identity.flight_gufi = 0;
@@ -912,7 +911,7 @@ mod tests {
             assert_eq!(
                 frame.surveillance.tracker_stats.applied
                     - grounded.surveillance.tracker_stats.applied,
-                u64::try_from(measurements.len()).expect("measurement fixture count fits")
+                expected_measurement_count
             );
             assert!(ca_pair_is_open(&frame, 0xabc101, 0xabc102));
         }
@@ -934,7 +933,6 @@ mod tests {
         assert!(!ca_pair_is_open(&prior, 0xabc101, 0xabc102));
         assert!(!ca_pair_is_open(&control_prior, 0xabc101, 0xabc102));
 
-        let receipt_ns = 4_000_000_000;
         let limit = crate::session::MAX_EVENTS_PER_RECEIPT;
         let first_sequence = 8_u64;
         let events = (0..=limit)
