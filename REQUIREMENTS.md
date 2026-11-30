@@ -3503,11 +3503,9 @@ synthetic world only. Tests use hand-made fixtures; the real-sample test reads
   matching counts), and fix and airport names against the airspace model. Two accepted spellings of one
   identifier (case, padding) never score differently.
   Historical source tests: [historical crates/oa-bench/tests/events.rs (removed test lines 716, 741, 757)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L191); [historical crates/oa-bench/tests/wire.rs (removed test lines 570)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L296).
-- **OA-BENCH-091** The extraction counts list what the decoders refused: SFDPS messages rejected by reason and
-  field errors in kept rows by field, TBFM flights and TFMS messages refused for a field by field index and by
-  reason, each with its total. The arrival assigned-altitude rescan also breaks unsupported FIXM roots down into
-  absent roots, other local names and `MessageCollection` roots with a non-NAS namespace, without reporting raw
-  names or namespace values. A row or field that did not reach scoring is in one of the counts.
+- **OA-BENCH-091** The retained FIXM root classifier returns bounded categories for no root, an unsupported local name, a `MessageCollection` with a non-NAS namespace, and the supported NAS `MessageCollection`; it does not retain raw root names or namespace values. Current verification: `unsupported_fixm_roots_have_bounded_categories_without_retaining_names` (`crates/oa-fixm/tests/decode.rs:1690-1740`).
+  HISTORICAL SOURCE ONLY (no current-code verification credit): The removed `oa-bench` extraction counts for SFDPS, TBFM and TFMS refusals, field errors and the assigned-altitude rescan counts were extraction/report accounting; the retained decoder-classification test does not verify those counters or their propagation into scoring. Historical source: [historical crates/oa-bench/tests/extract.rs (removed extractor tests lines 371-490, 546-634)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L196).
+
 - **OA-BENCH-092** HISTORICAL SOURCE ONLY (no current-code verification credit): An input file is bounded. A `.msg` file longer than the replay parser's document limit plus
   64 KiB, by its length or because it grows while read, is not kept: it is read to its end through a fixed
   buffer and refused as a document (OA-BENCH-102). The airspace snapshot is read with a cap against the
@@ -4169,10 +4167,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-026** HISTORICAL SOURCE ONLY (no current-code verification credit): Straight and turning are separated as in ESASSP Vol 1 4.2.14: transversal acceleration
   (speed times heading rate over a 6 s span of truth) above 1.5 m/s^2 is a turn; heading wraps at north.
   Historical source tests: [historical crates/oa-track-tools/tests/score.rs (removed test lines 204)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L416).
-- **OA-TRK-027** On a synthetic clip with known truth (a straight, a turning and an accelerating aircraft),
-  the split, tracker, truth from the other half and the unchanged metrics run end to end: every track is
-  confirmed 4 s after its first report, the position error is under 25 m RMS on both the one-second output
-  and the report-time rows, both classes are populated and T5 of the output is one second.
+- **OA-TRK-027** The retained tracker resynchronization path emits exactly one current report-time row: it carries the resynchronization report time and address, uses the filter state initialized from that report, increments the resynchronization count once, and is not duplicated by a later tick. Current verification: `confirmed_in_order_resync_emits_only_its_current_report_row` (`crates/oa-track-core/src/tracker.rs:3097-3159`).
+  HISTORICAL SOURCE ONLY (no current-code verification credit): The former synthetic-clip scoring acceptance thresholds—four-second confirmation, under-25-metre RMS position error, both classes populated, and one-second T5—were checked by the removed end-to-end scoring test. Historical source: [historical crates/oa-track-tools/tests/score.rs (removed scorer test lines 270-312)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L416).
+
 - **OA-TRK-028** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-track-run --adsb <clip.oaf> --out <dir>` writes `report.txt`, `report.csv`,
   `tracks.csv` and `esassp.csv`, each scored number labelled as on thinned input and not an ESASSP exit
   result, byte-identical output digest across runs; usage errors exit 2 and an unreadable clip exits 1.
@@ -5321,12 +5318,9 @@ HISTORICAL SOURCE ONLY: This section documents retired research tooling at [the 
   SHA-256 of the chain hash before it (32 zero bytes at the start), the second, its digest and its row
   count. A change to one second changes that second's digest and every chain hash from it on, and
   leaves the digests of the other seconds unchanged.
-- **OA-TRK-362** `oa-track-run --digest <file>` writes the digest as text lines
-  `second chain_hash second_hash rows` after one `#` header line, and `--rows <file>` writes the
-  canonical rows, grouped by ascending second (each second in emission order), behind a v2 binary
-  header (magic, version, row size, row count). Readers also accept v1/85-byte rows and mark their
-  absent Mode 3/A fields unavailable; they never derive code zero. With neither flag the run does
-  what it did before and writes nothing more.
+- **OA-TRK-362** The retained `write_canon` serializer writes the digest and canonical row files for a spilled run when output paths are supplied: the test verifies the digest header and rows, terminal digest, binary header, and rows grouped by ascending second while preserving emission order within each second. Current verification: `the_files_of_a_spilled_run_hold_the_digest_and_the_rows_grouped_by_second` (`crates/oa-track/tests/canon.rs:189-230`).
+  HISTORICAL SOURCE ONLY (no current-code verification credit): The former `oa-track-run` `--digest` and `--rows` command-line options and the default run's no-extra-output behavior are retired CLI behavior, separate from the retained serializer API. Historical source: [historical crates/oa-track-tools/src/main.rs (former CLI parsing lines 65, 89-98)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381).
+
 - **OA-TRK-363** Two runs of the tracker on the same input write byte-identical digest and rows files.
 - **OA-RDF-001** HISTORICAL SOURCE ONLY: `oa-replay-diff` calls two digests identical only when every line, chain hash
   included, is equal; otherwise it reports the first differing second, the number of differing
@@ -7613,8 +7607,9 @@ FAA value.
   run, and inhibitions.csv shows the inhibition with its end time, reason, author and what it hid; once it
   ends the alert comes and its expiry is recorded.
   Historical source tests: [historical tools/oa-msaw/tests/shell.rs (removed test lines 929)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L756).
-- **OA-MSAW-039** With no terrain coverage the tool reports degraded input and issues no alerts for
-  the uncovered points. The tool counts and lists tracks without altitude and tracks over budget.
+- **OA-MSAW-039** In the retained resilience case, a temporary terrain gap during an active warning produces `InputMissing` degraded status, preserves the warning, and returns to `Running` after coverage recovers without reopening or replacing that warning. Current verification: `resilience_terrain_gap_during_active_warning_recovers_with_clean_control` (`crates/oa-msaw/tests/msaw.rs:1790-1854`).
+  HISTORICAL SOURCE ONLY (no current-code verification credit): The removed shell test's broader no-coverage behavior and its listing/counting of tracks without altitude or over budget are historical shell-output behavior. Historical source: [historical tools/oa-msaw/tests/shell.rs (removed shell test lines 979-1040)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L756).
+
 - **OA-MSAW-040** HISTORICAL SOURCE ONLY (no current-code verification credit): The files are deterministic and the summary names no aircraft.
   Historical source tests: [historical tools/oa-msaw/tests/shell.rs (removed test lines 1079)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-047** HISTORICAL SOURCE ONLY (no current-code verification credit): Terrain is reduced once per tile to a grid of 0.002-degree cells and looked up from it; a
@@ -7649,9 +7644,9 @@ FAA value.
   alerted, so the SFDPS lag never suppresses an alert; the VFR tracks are evaluated, written to `advisory.csv` and
   counted by reason.
   Historical source tests: [historical tools/oa-msaw/tests/eligibility.rs (removed test lines 34, 95)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L726).
-- **OA-MSAW-057** A track predicted below the chart altitude and not below its alert floor is written to
-  `below_mva.csv` and counted per hour; it is no alert, and a missing chart sector is counted in the summary only
-  and is no shortfall of the net.
+- **OA-MSAW-057** The retained evaluator places a below-chart, above-alert-floor track in the in-memory `BelowMva` skip list, increments the below-MVA count, issues no violation, and leaves the net running; it does not classify a no-chart point as below-MVA, while a terrain-floor violation still alerts. Current verification: `below_the_chart_but_above_the_alert_floor_is_listed_and_counted_and_never_an_alert` (`crates/oa-msaw/tests/msaw.rs:1634-1675`).
+  HISTORICAL SOURCE ONLY (no current-code verification credit): Writing `below_mva.csv`, publishing its per-hour report count, and listing it among the run's output files were former shell-output behavior. Historical source: [historical tools/oa-msaw/src/run.rs (former CSV producer lines 1407-1408, 1435, 1485)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L711); [historical tools/oa-msaw/tests/outputs.rs (removed output-file test lines 138-150)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L741).
+
 - **OA-MSAW-058** The clearance above terrain outside the corridors is `gtm_clearance_ft` (a development value),
   or that of a `gtm_clearance` box or polygon file holding the point (the highest wins); corridors keep their own.
 - **OA-MSAW-059** Within `airport_area_nm` of an airport with a CIFP approach, below `airport_area_ceiling_ft_agl`,

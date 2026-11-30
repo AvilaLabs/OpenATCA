@@ -2295,8 +2295,8 @@
     {
       "id": "OA-BENCH-091",
       "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The extraction counts list what the decoders refused: SFDPS messages rejected by reason and field errors in kept rows by field, TBFM flights and TFMS messages refused for a field by field index and by reason, each with its total. The arrival assigned-altitude rescan also breaks unsupported FIXM roots down into absent roots, other local names and `MessageCollection` roots with a non-NAS namespace, without reporting raw names or namespace values. A row or field that did not reach scoring is in one of the counts."
+      "rationale": "The retained test is FIXM decoder root classification, while the removed SFDPS/TBFM/TFMS rejection counters and assigned-altitude rescan are extraction/report accounting. These data-quality counts do not select operational tracks or alerts; only the decoder classification remains currently verified.",
+      "register_clause": "The retained FIXM decoder classifies no root, other local root names, a MessageCollection with a non-NAS namespace, and the supported NAS MessageCollection with bounded categories and without retaining raw names or namespaces. Historical source only: the removed oa-bench extraction counts for SFDPS, TBFM and TFMS refusals and field errors, plus assigned-altitude rescan counts; the retained decoder test does not verify those counters or their propagation into scoring."
     },
     {
       "id": "OA-BENCH-092",
@@ -6447,7 +6447,7 @@
     {
       "id": "OA-SEAL-005",
       "function": "sealed_data_access_control",
-      "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function. Historical source only: removed `oa-track-run` and `oa-track-fusion` implementation/test sources at [historical crates/oa-track-tools/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381), [historical crates/oa-track-tools/src/fusion_main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L361) and [historical crates/oa-track-tools/tests/sealed_tracker_tools.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L421). The former oa-compass, oa-replay-diff and candidate-validator checks remain historical sources only. Former oa-compass, oa-replay-diff and candidate-validator checks are historical sources only: [historical oa-compass package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1), [historical oa-replay-diff package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1) and [historical candidate-validator test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120).",
+      "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function. Historical source only: removed `oa-track-run` and `oa-track-fusion` implementation/test sources at [historical crates/oa-track-tools/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381), [historical crates/oa-track-tools/src/fusion_main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L361) and [historical crates/oa-track-tools/tests/sealed_tracker_tools.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L421). The former oa-compass, oa-replay-diff and candidate-validator checks remain historical sources only. Former oa-compass, oa-replay-diff and candidate-validator checks are historical sources only: [historical oa-compass package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1), [historical oa-replay-diff package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1) and [historical candidate-validator test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120).",
       "register_clause": "The retained `oa-replay` CLI rejects an input path or listed link into sealed data with a nonzero status and an error naming OA-SEAL-001 (`crates/oa-replay/tests/sealed.rs::the_program_exits_2_for_a_link_into_sealed_data`). The retained `oa-flight-sfdps` CLI refuses a sealed recording directory with exit 2 and a `sealed` error (`crates/oa-flight-sfdps/tests/cli.rs::a_sealed_recording_directory_is_refused_with_exit_2`)."
     },
     {
@@ -8019,8 +8019,8 @@
     {
       "id": "OA-TRK-027",
       "function": "offline_tracker_metrics_and_bench_adapter",
-      "rationale": "This clause specifies measurement, scoring, benchmark, or CLI behavior for saved tracker runs; it does not select live operational tracks or alerts.",
-      "register_clause": "On a synthetic clip with known truth (a straight, a turning and an accelerating aircraft), the split, tracker, truth from the other half and the unchanged metrics run end to end: every track is confirmed 4 s after its first report, the position error is under 25 m RMS on both the one-second output and the report-time rows, both classes are populated and T5 of the output is one second."
+      "rationale": "Offline scoring and its acceptance thresholds do not select operational tracks or alerts. The retained tagged test covers report-time tracker resynchronization only; the former benchmark thresholds have historical source attribution and no current verification credit.",
+      "register_clause": "The retained tracker test checks resynchronization output: exactly one current report-time row carries the resync report time and address and the reinitialized filter state, the resynchronization count increases once, and a later tick does not duplicate the row. The removed synthetic-clip benchmark acceptance values (four-second confirmation, under-25-metre RMS position error, populated classes, and one-second T5) are historical source only, not current verification."
     },
     {
       "id": "OA-TRK-028",
@@ -14099,6 +14099,14 @@
         {
           "document": "REQUIREMENTS.md",
           "locator": "OA-MSAW-001 through OA-MSAW-081 in the owning functional sections"
+        },
+        {
+          "document": "Historical source only; no current verification credit; evidence pin d56b432c9e2565cb2f6ee67d36f55d50aec13bd1",
+          "locator": "OA-MSAW-039 former shell no-coverage/missing-altitude/over-budget test: [historical tools/oa-msaw/tests/shell.rs (removed shell test lines 979-1040)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L756)"
+        },
+        {
+          "document": "Historical source only; no current verification credit; evidence pin d56b432c9e2565cb2f6ee67d36f55d50aec13bd1",
+          "locator": "OA-MSAW-057 former CSV producer and output-file test: [historical tools/oa-msaw/src/run.rs (former CSV producer lines 1407-1408, 1435, 1485)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L711); [historical tools/oa-msaw/tests/outputs.rs (removed output-file test lines 138-150)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L741)"
         }
       ],
       "verification_refs": [
@@ -15340,6 +15348,14 @@
         {
           "document": "Historical source provenance only; product source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence tree pin 4e95a3642771666f6bd4278108445830dbdbbffd does not contain this source path; not current verification",
           "locator": "HISTORICAL SOURCE ONLY: removed OA-TRK-409 B1/H2 public-window CLI UTC/nanosecond handling at [historical crates/oa-track-tools/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381). This locator grants no current coverage; the retained spill-writer tests are separate."
+        },
+        {
+          "document": "Historical source only; no current verification credit; evidence pin d56b432c9e2565cb2f6ee67d36f55d50aec13bd1",
+          "locator": "OA-TRK-027 former synthetic scoring acceptance test: [historical crates/oa-track-tools/tests/score.rs (removed scorer test lines 270-312)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L416)"
+        },
+        {
+          "document": "Historical source only; no current verification credit; evidence pin d56b432c9e2565cb2f6ee67d36f55d50aec13bd1",
+          "locator": "OA-TRK-362 former oa-track-run CLI parsing: [historical crates/oa-track-tools/src/main.rs (former CLI parsing lines 65, 89-98)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381)"
         }
       ],
       "verification_refs": [
@@ -21173,7 +21189,7 @@
       "id": "OA-TRK-362",
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: `oa-track-run --digest <file>` writes the digest as text lines `second chain_hash second_hash rows` after one `#` header line, and `--rows <file>` writes the canonical rows, grouped by ascending second (each second in emission order), behind a versioned binary header (magic, version, row size, row count). With neither flag the run does what it did before and writes nothing more."
+      "rationale": "Engineering safety candidate: integrity of the retained canonical serializer can affect consumers of spilled tracker output. The current test covers direct write_canon serialization; former oa-track-run CLI flag parsing and default-output behavior are historical source only and receive no current verification credit."
     },
     {
       "id": "OA-TRK-363",
@@ -22313,7 +22329,7 @@
       "id": "OA-MSAW-039",
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
-      "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: With no terrain coverage the tool reports degraded input and issues no alerts for the uncovered points. The tool counts and lists tracks without altitude and tracks over budget."
+      "rationale": "Engineering safety candidate: the retained test checks warning preservation and degraded/recovered net status during a terrain gap. The removed shell test\u2019s broader no-coverage, missing-altitude and over-budget listing/output behavior is historical source only and receives no current verification credit."
     },
     {
       "id": "OA-MSAW-053",
@@ -22331,7 +22347,7 @@
       "id": "OA-MSAW-057",
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
-      "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: A track predicted below the chart altitude and not below its alert floor is written to `below_mva.csv` and counted per hour; it is no alert, and a missing chart sector is counted in the summary only and is no shortfall of the net."
+      "rationale": "Engineering safety candidate: the retained evaluator test checks the in-memory BelowMva skip/counter and absence of an alert above the floor. The removed below_mva.csv and per-hour publication behavior is historical source only and receives no current verification credit."
     },
     {
       "id": "OA-MSAW-058",
