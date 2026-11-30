@@ -564,8 +564,9 @@ impl Floors {
                 Some(chart) => Some(chart.checkpoint()?),
                 None => None,
             },
-            areas: crate::checkpoint::clone_vec(&areas, self.areas.capacity())?,
-            airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())?,
+            areas: crate::checkpoint::clone_vec(&areas, self.areas.capacity()).ok()?,
+            airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())
+                .ok()?,
             corridors: self.corridors.clone(),
             cidx: match &self.cidx {
                 Some(index) => Some(index.checkpoint()?),
