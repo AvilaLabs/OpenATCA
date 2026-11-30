@@ -1,5 +1,11 @@
-"""Check tracked docs/source references and supported commands.
-Historical paths need pinned manifest rows; caps: 512 files, 2 MiB/file, 16 MiB total."""
+"""Check listed reference forms, not arbitrary prose or shell execution.
+Tracked Markdown/docs JSON: local links and root-prefixed source paths; crate README
+backticks and JSON relative/reference leaves. Historical path labels bind one exact
+pin/manifest row. Descriptive evidence links check pins only, not arbitrary remote files.
+Cargo run selectors use HEAD metadata, including explicit manifests and versions;
+simple bare commands are checked in sh/bash/shell/untagged fences. No variable/alias
+expansion. Bounds:512 files,2MiB/file,16MiB total; pinned manifests use2MiB reads.
+"""
 from __future__ import annotations
 
 import contextlib
@@ -27,7 +33,7 @@ DOC_PATH_RE = re.compile(r"(?<![\w./-])((?:" + "|".join(re.escape(x) for x in DO
 REFERENCE_PATH_RE = re.compile(r"(?<![\w./-])((?:\.\.?/)*[\w+-][\w./+-]*\." + DOC_EXT + r")(?![\w.-])")
 LINK_RE = re.compile(r"\[([^\[\]\n]*)\]\(([^)\n]+)\)")
 EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-fA-F]{40}/[^\s)#]+#L[1-9][0-9]*(?:-L?[1-9][0-9]*)?")
-EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s]*)(?:/|$)")
+EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s)<>`\"\']*)")
 ACTIVE_MANIFESTS = {"4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json")}
 # S61-pending bindings are not fetched or trusted.
 PENDING_MANIFESTS = {"bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": (
@@ -154,10 +160,8 @@ def _documented_command_errors(root, documents, tracked=None):
         return []
     targets, defaults, manifests, versions = {}, {}, {}, {}
     def register(raw):
-        names = set()
         for package in json.loads(raw)["packages"]:
             name = package["name"]
-            names.add(name)
             targets[name] = {"bin": set(), "example": set()}
             defaults[name] = package.get("default_run")
             versions[name] = package.get("version")
@@ -167,7 +171,6 @@ def _documented_command_errors(root, documents, tracked=None):
                 if tracked is None or relative in tracked:
                     for kind in {"bin", "example"}.intersection(target["kind"]):
                         targets[name][kind].add(target["name"])
-        return names
     register(generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES))
     binaries = set().union(*(value["bin"] for value in targets.values()))
     builtins = {"cd", "echo", "eval", "exit", "export", "read", "set", "shift", "source", "test", "trap", "true", "false", "unset", "wait"}
@@ -194,73 +197,33 @@ def _documented_command_errors(root, documents, tracked=None):
         if subcommand != "run":
             continue
         args = list(prefix)
-        malformed = False
         for i, token in enumerate(args):
-            if token == "--":
-                break
+            if token == "--": break
             flag, equal, value = token.partition("=")
             if flag in {"-p", "--package", "--bin", "--example", "--manifest-path"}:
-                value = value if equal else (args[i+1] if i+1 < len(args) and not args[i+1].startswith("-") else "")
-                if not value:
-                    errors.append(f"{source.relative_to(root)}: missing cargo selector value {flag}")
-                    malformed = True
-                elif flag in options:
-                    errors.append(f"{source.relative_to(root)}: duplicate cargo selector {flag}")
-                    malformed = True
-                else:
-                    options[flag] = value
+                options[flag] = value if equal else (args[i+1] if i+1 < len(args) and not args[i+1].startswith("-") else "")
             elif token.startswith("-p"):
-                value = token[2:]
-                if not value:
-                    errors.append(f"{source.relative_to(root)}: missing cargo selector value -p")
-                    malformed = True
-                elif "-p" in options:
-                    errors.append(f"{source.relative_to(root)}: duplicate cargo selector -p")
-                    malformed = True
-                else:
-                    options["-p"] = value
-        if "-p" in options and "--package" in options:
-            errors.append(f"{source.relative_to(root)}: conflicting cargo package selectors")
-            malformed = True
-        if "--bin" in options and "--example" in options:
-            errors.append(f"{source.relative_to(root)}: conflicting cargo target selectors")
-            malformed = True
-        if malformed:
+                options["-p"] = token[2:]
+        missing = [flag for flag, value in options.items() if not value]
+        if missing:
+            errors.extend(f"{source.relative_to(root)}: missing cargo selector value {flag}" for flag in missing)
             continue
         package_spec = options.get("-p", options.get("--package", ""))
         package, has_version, explicit_version = package_spec.partition("@")
         if not package and "--manifest-path" not in options: continue
-        manifest_members = None
-        manifest = None
         if "--manifest-path" in options:
             manifest = (root / options["--manifest-path"]).resolve()
-            valid_manifest = (manifest.is_file() and manifest.is_relative_to(root.resolve())
-                              and (tracked is None or manifest.relative_to(root.resolve()).as_posix() in tracked))
-            if not valid_manifest:
+            if not (manifest.is_file() and manifest.is_relative_to(root.resolve()) and
+                    (tracked is None or manifest.relative_to(root.resolve()).as_posix() in tracked)):
                 errors.append(f"{source.relative_to(root)}: missing cargo manifest {options['--manifest-path']}")
                 continue
-            if manifest in manifests:
-                manifest_members = {manifests[manifest]}
-            else:
-                try:
-                    manifest_members = register(generate_vdd._run(
-                        root, ["cargo", "+1.89.0", "metadata", "--manifest-path", str(manifest),
-                               "--no-deps", "--locked", "--offline", "--format-version", "1"],
-                        cap=generate_vdd.MAX_COMMAND_BYTES,
-                    ))
-                except (generate_vdd.VddError, ValueError, KeyError):
-                    errors.append(f"{source.relative_to(root)}: cannot resolve cargo manifest {options['--manifest-path']}")
-                    continue
-            if package and package not in manifest_members:
+            if manifest not in manifests:
+                register(generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--manifest-path", str(manifest), "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES))
+            owner = manifests.get(manifest)
+            if not owner or (package and package != owner):
                 errors.append(f"{source.relative_to(root)}: package {package} is not in manifest {options['--manifest-path']}")
                 continue
-            if not package:
-                package = manifests.get(manifest, "")
-                if not package and len(manifest_members) == 1:
-                    package = next(iter(manifest_members))
-                if not package:
-                    errors.append(f"{source.relative_to(root)}: cargo manifest requires a package selector {options['--manifest-path']}")
-                    continue
+            package = owner
         if has_version and versions.get(package) != explicit_version:
             errors.append(f"{source.relative_to(root)}: wrong cargo package version {package}@{explicit_version}")
             continue
@@ -641,9 +604,9 @@ class VddFixture(unittest.TestCase):
     def test_malformed_and_pending_evidence_revisions_are_refused(self):
         base = "4e95a3642771666f6bd4278108445830dbdbbffd"
         revisions = [base[:-1], base + "0", "main", ""]
-        for revision in revisions:
+        for revision, suffix in ((revision, suffix) for revision in revisions for suffix in ("/source/x.json", "")):
             token = revision or "<empty>"
-            url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{revision}/source/x.json"
+            url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{revision}{suffix}"
             with self.subTest(revision=token):
                 self.assertEqual(self.doc_errors({"docs/a.md": f"[source]({url})"}),
                                  [f"docs/a.md: malformed evidence revision {token}"])
@@ -665,9 +628,11 @@ class VddFixture(unittest.TestCase):
         files = {readme: (
             f"```sh\ncargo run --manifest-path {manifest} -p demo-cli --bin demo-cli\n"
             f"cargo run --manifest-path {manifest} -p --bin demo-cli\n"
-            "cargo run -p demo-cli@9.0.0 --bin demo-cli\n```\n"
+            "cargo run --manifest-path tools/demo-cli/Cargo.toml -p demo-cli@9.0.0 --bin demo-cli\n"
+            "cargo run -p demo-cli --bin\n```\n"
         )}
         self.assertEqual(self.doc_errors(files, metadata), [
+            f"{readme}: missing cargo selector value --bin",
             f"{readme}: missing cargo selector value -p",
             f"{readme}: package demo-cli is not in manifest {manifest}",
             f"{readme}: wrong cargo package version demo-cli@9.0.0",
@@ -676,17 +641,16 @@ class VddFixture(unittest.TestCase):
     def test_unused_configured_manifest_failure_is_fatal(self):
         missing = "source/0b93616/manifest.json"
         calls = []
-        def manifest_rows(root, pin, path):
+        def read_manifest(root, argv, **kwargs):
+            if argv[:2] != ["git", "show"]: return b""
+            pin, path = argv[2].split(":", 1)
             calls.append((pin, path))
-            if path == missing:
-                raise generate_vdd.VddError(f"configured evidence manifest invalid {pin}:{path}")
-            return {1: "source.rs"}
-        with patch(__name__ + "._manifest_rows", side_effect=manifest_rows):
+            if path == missing: raise generate_vdd.VddError("unreadable fixture")
+            return json.dumps({"files": [{"path": "source.rs"}]}, indent=2).encode()
+        _manifest_rows.cache_clear()
+        with patch.dict(os.environ, {"OPENATCA_EVIDENCE": str(self.repo)}), patch.object(generate_vdd, "_run", side_effect=read_manifest):
             errors = _doc_path_errors(self.repo, tracked_only=True)
-        self.assertEqual(calls, [
-            ("4e95a3642771666f6bd4278108445830dbdbbffd", "source/64c44e7/manifest.json"),
-            ("4e95a3642771666f6bd4278108445830dbdbbffd", missing),
-        ])
+        self.assertEqual(calls, [("4e95a3642771666f6bd4278108445830dbdbbffd", path) for path in ("source/64c44e7/manifest.json", missing)])
         self.assertEqual(errors, [f"configured evidence manifest invalid 4e95a3642771666f6bd4278108445830dbdbbffd:{missing}"])
 
     def test_current_public_documentation_has_no_missing_live_local_paths(self):
