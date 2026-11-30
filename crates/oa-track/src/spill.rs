@@ -210,7 +210,10 @@ pub fn spill_append(w: &mut SpillWriter, o: &TrackOutput) -> io::Result<()> {
         arr(&o.vel_cov_m2s2),
         arr2(&o.mu_h),
         arr2(&o.mu_v),
-        o.flags.clone(),
+        o.flags
+            .iter()
+            .map(|f| crate::types::low_flag_byte(*f))
+            .collect(),
         o.ident.iter().flat_map(|x| x.to_le_bytes()).collect(),
         o.ident_ns.iter().flat_map(|x| x.to_le_bytes()).collect(),
         o.ident_conflict.clone(),
@@ -301,7 +304,7 @@ pub fn spill_finish(
                     .take(rows)
                     .zip(fbuf.iter())
                 {
-                    if fl & O_HAS_ALT == 0 {
+                    if u16::from(*fl) & O_HAS_ALT == 0 {
                         *v = [0; 4];
                     }
                 }
@@ -457,7 +460,7 @@ pub fn spill_counts(run: &SpilledRun, ticks: bool) -> io::Result<BTreeMap<u32, u
             break;
         }
         for (ad, fl) in addrs.iter().zip(fb.iter()) {
-            if (fl & O_TICK != 0) == ticks {
+            if (u16::from(*fl) & O_TICK != 0) == ticks {
                 *m.entry(*ad).or_insert(0u64) += 1;
             }
         }
@@ -488,7 +491,7 @@ pub fn spill_rows(run: &SpilledRun, ticks: bool, lo: u32, hi: u32) -> io::Result
             let (Some(&ad), Some(&fl)) = (b.addr.get(i), b.flags.get(i)) else {
                 continue;
             };
-            if (fl & O_TICK != 0) != ticks || ad < lo || ad > hi {
+            if (u16::from(fl) & O_TICK != 0) != ticks || ad < lo || ad > hi {
                 continue;
             }
             let at = |v: &[f32]| v.get(i).copied().unwrap_or(f32::NAN);

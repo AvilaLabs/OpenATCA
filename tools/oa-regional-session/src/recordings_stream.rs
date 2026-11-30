@@ -104,6 +104,8 @@ pub struct NormalizedInputCounts {
     pub adsb_ground_excluded: u64,
     pub adsb_unknown_ground_refused: u64,
     pub adsb_surface_obstacle_no_baro: u64,
+    pub adsb_ground_contradicted: u64,
+    pub adsb_source_ahead_refused: u64,
     pub adsb_source_time_regressions: u64,
     pub adsb_rows_order_refused: u64,
     pub adsb_velocity_unavailable: u64,
@@ -1039,6 +1041,8 @@ fn accumulate_adapter_diagnostics(
             add!(adsb_ground_excluded);
             add!(adsb_unknown_ground_refused);
             add!(adsb_surface_obstacle_no_baro);
+            add!(adsb_ground_contradicted);
+            add!(adsb_source_ahead_refused);
             add!(adsb_source_time_regressions);
             add!(adsb_rows_order_refused);
             add!(adsb_velocity_unavailable);
@@ -2364,6 +2368,7 @@ mod tests {
         let ground = oa_adsb::Row {
             flags: oa_adsb::F_GROUND,
             baro_alt_ft: oa_adsb::NONE_I32,
+            gs_dkt: 100,
             ..crate::recordings::test_support::valid_adsb_row(
                 header_ns + 200_000_000,
                 0xABCDEF,
@@ -2462,8 +2467,9 @@ mod tests {
         let mut ground = without_quality(base);
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
+        ground.gs_dkt = 100;
         let future_quality = oa_adsb::Row {
-            time_ns: base + 2_100_000_000,
+            time_ns: base + 1_900_000_000,
             nic: 8,
             nac_p: 9,
             nac_v: 2,
@@ -2482,7 +2488,6 @@ mod tests {
             .create_new(true)
             .open(&prefix_path)?;
         write_adsb_rows(&mut prefix_file, 1, &[&ground, &first])?;
-        write_adsb_row(&mut prefix_file, 2, &middle)?;
         prefix_file.sync_all()?;
         drop(prefix_file);
 
@@ -2509,7 +2514,9 @@ mod tests {
         let summary = result?;
         let _prefix_summary = prefix_result?;
         assert_eq!(summary.normalized_events, events.len() as u64);
-        let cutoff = base + 2_000_000_000;
+        // The rows received by 1 s are the ground row and the first report; the later report
+        // that carries quality (received at 2 s) cannot change them.
+        let cutoff = base + 1_000_000_000;
         let received_prefix: Vec<_> = events
             .iter()
             .filter(|event| event.receipt_ns <= cutoff)
@@ -2525,7 +2532,7 @@ mod tests {
                 base,
                 base + 100_000_000,
                 base + 1_100_000_000,
-                base + 2_100_000_000
+                base + 1_900_000_000
             ]
         );
         assert_eq!(
@@ -2537,31 +2544,22 @@ mod tests {
                 base,
                 base + 1_000_000_000,
                 base + 2_000_000_000,
-                base + 3_000_000_000
+                base + 2_000_000_000
             ]
         );
-        assert_eq!(
-            events
-                .iter()
-                .map(|event| event.kind == crate::input::EventKind::GroundUnknown)
-                .collect::<Vec<_>>(),
-            vec![false, true, true, false]
-        );
+        // Report order, not arrival order, carries quality: the two rows before the qualified
+        // one stay below the bar (quality unknown), the qualified row passes.
+        let flagged = events
+            .iter()
+            .map(|event| match event.kind {
+                crate::input::EventKind::Position { accuracy, .. } => Some(accuracy.low_quality),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(flagged, vec![None, Some(true), Some(true), Some(false)]);
         assert!(matches!(
             events.first().map(|event| event.kind),
             Some(crate::input::EventKind::Ground)
-        ));
-        assert!(matches!(
-            events.get(1).map(|event| event.kind),
-            Some(crate::input::EventKind::GroundUnknown)
-        ));
-        assert!(matches!(
-            events.get(2).map(|event| event.kind),
-            Some(crate::input::EventKind::GroundUnknown)
-        ));
-        assert!(matches!(
-            events.get(3).map(|event| event.kind),
-            Some(crate::input::EventKind::Position { .. })
         ));
         Ok(())
     }
@@ -2577,6 +2575,7 @@ mod tests {
         let mut ground = crate::recordings::test_support::valid_adsb_row(base, 0xABCDEF, 0, 0);
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
+        ground.gs_dkt = 100;
         let mut no_quality = crate::recordings::test_support::valid_adsb_row(
             base + 1_100_000_000,
             0xABCDEF,
@@ -2624,6 +2623,7 @@ mod tests {
             crate::recordings::test_support::valid_adsb_row(base + 700_000_000, 0x123456, 0, 0);
         equal_ground.flags |= oa_adsb::F_GROUND;
         equal_ground.baro_alt_ft = oa_adsb::NONE_I32;
+        equal_ground.gs_dkt = 100;
         equal_ground.callsign = *b"GROUNDED";
         let mut equal_position = crate::recordings::test_support::valid_adsb_row(
             base + 700_000_000,
@@ -2799,9 +2799,11 @@ mod tests {
         for path in full_paths {
             let _ = fs::remove_file(path);
         }
-        assert!(full
-            .iter()
-            .any(|event| event.kind == crate::input::EventKind::GroundUnknown));
+        // The row with no quality is admitted below the bar.
+        assert!(full.iter().any(|event| matches!(
+            event.kind,
+            crate::input::EventKind::Position { accuracy, .. } if accuracy.low_quality
+        )));
         assert!(full.iter().any(|event| matches!(
             event.kind,
             crate::input::EventKind::Position { track_callsign: Some(callsign), .. }
@@ -2813,13 +2815,18 @@ mod tests {
                 .filter(|event| event.identity.aircraft_address == 0x123456)
                 .map(|event| event.kind)
                 .collect::<Vec<_>>();
-            assert_eq!(target.len(), 2);
+            // The ground row, the stale row (admitted now) and the equal-time position.
+            assert_eq!(target.len(), 3);
             assert!(matches!(
                 target.first(),
                 Some(crate::input::EventKind::Ground)
             ));
             assert!(matches!(
                 target.get(1),
+                Some(crate::input::EventKind::Position { .. })
+            ));
+            assert!(matches!(
+                target.get(2),
                 Some(crate::input::EventKind::Position { .. })
             ));
         }
@@ -2850,6 +2857,7 @@ mod tests {
         let mut ground = crate::recordings::test_support::valid_adsb_row(base, 0xABCDEF, 0, 0);
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
+        ground.gs_dkt = 100;
         let mut horizontal = crate::recordings::test_support::valid_adsb_row(
             base + 1_100_000_000,
             0xABCDEF,
@@ -2914,7 +2922,7 @@ mod tests {
         ));
         assert!(matches!(
             prefix.get(1).map(|event| event.kind),
-            Some(crate::input::EventKind::GroundUnknown)
+            Some(crate::input::EventKind::Position { .. })
         ));
         assert!(full.iter().any(|event| {
             event.receipt_ns > cutoff
@@ -3038,8 +3046,10 @@ mod tests {
         let source_ns = 1_893_456_780_000_000_000i64;
         let mut rows = (1..=255)
             .map(|icao| oa_adsb::Row {
-                // No ground speed: no usable tracker geometry, so a GroundUnknown no-op row.
-                gs_dkt: oa_adsb::NONE_U16,
+                // A ground flag at 300 kt contradicts itself: a GroundUnknown no-op row.
+                flags: oa_adsb::F_GROUND,
+                baro_alt_ft: oa_adsb::NONE_I32,
+                gs_dkt: 3_000,
                 ..crate::recordings::test_support::valid_adsb_row(
                     source_ns,
                     0x100000 + icao,
@@ -3138,6 +3148,7 @@ mod tests {
         );
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
+        ground.gs_dkt = 100;
         let mut position = crate::recordings::test_support::valid_adsb_row(
             source_ns,
             0xABCDEF,
@@ -3225,6 +3236,7 @@ mod tests {
         );
         ground.flags |= oa_adsb::F_GROUND;
         ground.baro_alt_ft = oa_adsb::NONE_I32;
+        ground.gs_dkt = 100;
         let mut upper_sealed_ground = ground;
         upper_sealed_ground.time_ns = sealed.to_ns - 1;
         upper_sealed_ground.callsign = *b"UPPER001";
@@ -3265,11 +3277,12 @@ mod tests {
         let _ = fs::remove_file(&path);
         let summary = result?;
 
-        assert_eq!(summary.normalized_events, 1);
-        assert_eq!(summary.quarantine_rows, 3);
-        assert_eq!(events.len(), 1);
+        // The stale row is admitted now; only the two sealed ground rows are quarantined.
+        assert_eq!(summary.normalized_events, 2);
+        assert_eq!(summary.quarantine_rows, 2);
+        assert_eq!(events.len(), 2);
         let (event, provenance) = events
-            .first()
+            .get(1)
             .ok_or_else(|| std::io::Error::other("healthy post-compaction position is missing"))?;
         let crate::input::EventKind::Position { track_callsign, .. } = event.kind else {
             return Err(std::io::Error::other("healthy row did not remain a position").into());

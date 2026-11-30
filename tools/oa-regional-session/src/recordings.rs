@@ -1,14 +1,14 @@
-//! Replay is causal. The importer's output for issue cutoff T depends only on rows received at or before T. One merge order, (receipt time, stream id, frame sequence, row ordinal), governs every state change. Source time decides POS-versus-GROUND precedence; equal source time falls back to that merge order.
+//! Replay is causal. The importer's output for issue cutoff T depends only on rows received at or before T. One merge order, (receipt time, stream id, frame sequence, row ordinal), governs every state change. Source time decides POS-versus-GROUND precedence; a GROUND and a POS row at equal source time resolve to GROUND_UNKNOWN in the session, whatever their merge order.
 //!
 //! Deterministic conversion of decoded recording rows into the normalized regional timeline.
 //! Shell adapter (RULESET B1, B3, B7); callers own file decoding and receipt metadata.
 
-use crate::input::{EventKind, Identity, NormalizedEvent, SourceKind};
+use crate::input::{EventKind, Identity, NormalizedEvent, PositionAccuracy, SourceKind};
 use crate::recordings_reader::{RecordedFrame, RecordingCounts, RecordingSource};
 
 use oa_adsb::{
     decode_payload_lenient_with_dropped, reports_len, reports_push, reports_row, Reports, F_GROUND,
-    F_STALE, NONE_I32,
+    NONE_I32, NONE_U16,
 };
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
@@ -43,6 +43,8 @@ pub struct RecordedPosition {
     pub east_mmps: i32,
     pub north_mmps: i32,
     pub vertical_rate_fpm: Option<i32>,
+    /// The report's own accuracy; the tracker's measurement noise comes from it.
+    pub accuracy: PositionAccuracy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +102,16 @@ enum CutoffRefusal {
 }
 
 const NS_PER_SECOND: i64 = 1_000_000_000;
+
+/// The most a row's source time may follow its receipt, ns. A row stamped further ahead is refused
+/// and counted; one inside it is admitted (its issue cutoff is its own source second). One rule
+/// for every ADS-B ingest path: it replaces both an unbounded OAF1 future stamp and OAF2's zero
+/// tolerance.
+pub const MAX_SOURCE_AHEAD_NS: i64 = 2 * NS_PER_SECOND;
+
+/// A ground-flagged row that reports a ground speed above this, in 0.1 kt (250 kt), contradicts
+/// itself: no aircraft taxis or rolls that fast, so the row is GroundUnknown evidence.
+pub const GROUND_SPEED_CONTRADICTION_DKT: u16 = 2_500;
 
 /// Runtime issue time is the next whole-second cutoff at or after exact source receipt.
 /// Rounding up is conservative: the normalized session never sees a frame before it arrived.
@@ -198,6 +210,12 @@ pub struct RecordedAdapterCounts {
     /// Non-ground rows without a usable barometric altitude whose emitter category is a surface
     /// vehicle or an obstacle. They stay GroundUnknown evidence and are never tracked.
     pub adsb_surface_obstacle_no_baro: u64,
+    /// Ground rows that report a ground speed above [`GROUND_SPEED_CONTRADICTION_DKT`]: taken as
+    /// GroundUnknown, never as ground.
+    pub adsb_ground_contradicted: u64,
+    /// Rows whose source time is more than [`MAX_SOURCE_AHEAD_NS`] after the frame's receipt:
+    /// refused on every ADS-B ingest path.
+    pub adsb_source_ahead_refused: u64,
     /// Decoded source flag byte frequencies, including excluded ground/unknown rows.
     pub adsb_native_flag_values: [u64; 256],
     /// Decoded source selector frequencies, including absent/unknown selectors.
@@ -275,6 +293,8 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         adsb_ground_excluded: 0,
         adsb_unknown_ground_refused: 0,
         adsb_surface_obstacle_no_baro: 0,
+        adsb_ground_contradicted: 0,
+        adsb_source_ahead_refused: 0,
         adsb_native_flag_values: [0; 256],
         adsb_native_source_values: [0; 256],
         adsb_source_time_regressions: 0,
@@ -712,8 +732,6 @@ enum AdsGroundClass {
     AirborneNoBaro,
     /// No usable barometric altitude and the emitter is a surface vehicle or an obstacle.
     SurfaceOrObstacle,
-    /// Stale rows, which the caller quarantines before classification.
-    Unknown,
 }
 
 /// True for emitter category bytes that name something not flying: set C (high nibble 0xC) codes
@@ -725,14 +743,13 @@ fn surface_or_obstacle_category(category: u8) -> bool {
     matches!(category, 0xc1..=0xc5)
 }
 
-/// `F_GROUND` is explicit ground classification. A numeric usable barometric altitude makes an
+/// `F_GROUND` is explicit ground classification; the readsb stale flag does not change the class
+/// (a stale row is tracked like any other). A numeric usable barometric altitude makes an
 /// airborne row; without one the row is still tracked, altitude unknown, unless the emitter
 /// category says it is a surface vehicle or an obstacle. Runtime does not take the altitude as
 /// proof of an airborne state.
 fn adsb_ground_class(flags: u8, baro_alt_ft: i32, category: u8) -> AdsGroundClass {
-    if flags & F_STALE != 0 {
-        AdsGroundClass::Unknown
-    } else if flags & F_GROUND != 0 {
+    if flags & F_GROUND != 0 {
         AdsGroundClass::Ground
     } else if baro_alt_ft != NONE_I32 && usable_adsb_altitude(baro_alt_ft) {
         AdsGroundClass::Airborne
@@ -1659,6 +1676,60 @@ fn reserve_report_columns(reports: &mut Reports, count: usize) -> Result<(), Ada
     Ok(())
 }
 
+/// The output a decoded row is admitted as: a pending position (altitude or none), explicit ground
+/// evidence, or ground-unknown evidence. A stale row is a position like any other.
+fn classify_adsb_row(
+    context: &mut AdsbFrameContext<'_>,
+    row: &oa_adsb::Row,
+    ordinal: usize,
+) -> Result<AdsbRowOutput, AdapterError> {
+    let class = adsb_ground_class(row.flags, row.baro_alt_ft, row.category);
+    Ok(match class {
+        AdsGroundClass::Ground => {
+            context.out.counts.adsb_ground_excluded =
+                context.out.counts.adsb_ground_excluded.saturating_add(1);
+            let contradicted =
+                row.gs_dkt != NONE_U16 && row.gs_dkt > GROUND_SPEED_CONTRADICTION_DKT;
+            if !ground_unknown_row_identity_is_usable(row) {
+                quarantine_adsb_row(
+                    context,
+                    adsb_row_locator(ordinal)?,
+                    REASON_SURVEILLANCE_INVALID,
+                )?;
+                AdsbRowOutput::Discarded
+            } else if contradicted {
+                // A ground flag with a speed no surface movement reaches: unknown, not ground.
+                context.out.counts.adsb_ground_contradicted = context
+                    .out
+                    .counts
+                    .adsb_ground_contradicted
+                    .saturating_add(1);
+                AdsbRowOutput::GroundUnknown
+            } else {
+                AdsbRowOutput::Ground
+            }
+        }
+        AdsGroundClass::SurfaceOrObstacle => {
+            context.out.counts.adsb_surface_obstacle_no_baro = context
+                .out
+                .counts
+                .adsb_surface_obstacle_no_baro
+                .saturating_add(1);
+            if ground_unknown_row_identity_is_usable(row) {
+                AdsbRowOutput::GroundUnknown
+            } else {
+                context.out.counts.adsb_unknown_ground_refused = context
+                    .out
+                    .counts
+                    .adsb_unknown_ground_refused
+                    .saturating_add(1);
+                AdsbRowOutput::Discarded
+            }
+        }
+        AdsGroundClass::Airborne | AdsGroundClass::AirborneNoBaro => AdsbRowOutput::PositionPending,
+    })
+}
+
 fn admit_adsb_reports(
     reports: &Reports,
     source_ordinals: &[usize],
@@ -1674,28 +1745,29 @@ fn admit_adsb_reports(
     for index in 0..row_count {
         let row = reports_row(reports, index).ok_or(AdapterError::WorkBudget)?;
         let ordinal = *source_ordinals.get(index).ok_or(AdapterError::WorkBudget)?;
-        if context.frame.mono_ns.is_none() && row.time_ns > context.frame.receipt_ns {
+        if row.time_ns > context.frame.receipt_ns {
             context.out.counts.source_after_receipt =
                 context.out.counts.source_after_receipt.saturating_add(1);
         }
-        // OAF1 receipt may follow source time; only OAF2's upper source-time bound is enforced.
-        let within_header =
-            context.frame.mono_ns.is_none() || row.time_ns <= context.frame.receipt_ns;
-        let cutoff = within_header.then(|| issue_cutoff(row.time_ns));
+        // One bound on every path: a row stamped more than 2 s after its receipt is refused.
+        let ahead = row.time_ns.saturating_sub(context.frame.receipt_ns);
+        let cutoff = if ahead > MAX_SOURCE_AHEAD_NS {
+            context.out.counts.adsb_source_ahead_refused = context
+                .out
+                .counts
+                .adsb_source_ahead_refused
+                .saturating_add(1);
+            context.out.counts.invalid_position_rows =
+                context.out.counts.invalid_position_rows.saturating_add(1);
+            quarantine_adsb_row(context, adsb_row_locator(ordinal)?, REASON_INPUT_INVALID)?;
+            continue;
+        } else {
+            issue_cutoff(row.time_ns)
+        };
         let issue_receipt_ns = match cutoff {
-            Some(Ok(issue_ns)) => issue_ns.max(context.issue_receipt_ns),
-            Some(Err(reason)) => {
+            Ok(issue_ns) => issue_ns.max(context.issue_receipt_ns),
+            Err(reason) => {
                 record_cutoff_refusal(&mut context.out.counts, reason);
-                context.out.counts.invalid_position_rows =
-                    context.out.counts.invalid_position_rows.saturating_add(1);
-                quarantine_adsb_row(context, adsb_row_locator(ordinal)?, REASON_INPUT_INVALID)?;
-                continue;
-            }
-            None => {
-                if context.frame.mono_ns.is_some() && row.time_ns > context.frame.receipt_ns {
-                    context.out.counts.source_after_receipt =
-                        context.out.counts.source_after_receipt.saturating_add(1);
-                }
                 context.out.counts.invalid_position_rows =
                     context.out.counts.invalid_position_rows.saturating_add(1);
                 quarantine_adsb_row(context, adsb_row_locator(ordinal)?, REASON_INPUT_INVALID)?;
@@ -1718,62 +1790,7 @@ fn admit_adsb_reports(
         {
             *count = count.saturating_add(1);
         }
-        let output = if row.flags & F_STALE != 0 {
-            if let Some(count) = context
-                .out
-                .counts
-                .adsb_quality_removed
-                .get_mut(oa_track::adsb::REM_STALE)
-            {
-                *count = count.saturating_add(1);
-            }
-            quarantine_adsb_row(
-                context,
-                adsb_row_locator(ordinal)?,
-                REASON_SURVEILLANCE_INVALID,
-            )?;
-            AdsbRowOutput::Discarded
-        } else {
-            let class = adsb_ground_class(row.flags, row.baro_alt_ft, row.category);
-            match class {
-                AdsGroundClass::Ground => {
-                    context.out.counts.adsb_ground_excluded =
-                        context.out.counts.adsb_ground_excluded.saturating_add(1);
-                    if !ground_unknown_row_identity_is_usable(&row) {
-                        quarantine_adsb_row(
-                            context,
-                            adsb_row_locator(ordinal)?,
-                            REASON_SURVEILLANCE_INVALID,
-                        )?;
-                        AdsbRowOutput::Discarded
-                    } else {
-                        AdsbRowOutput::Ground
-                    }
-                }
-                AdsGroundClass::SurfaceOrObstacle | AdsGroundClass::Unknown => {
-                    if class == AdsGroundClass::SurfaceOrObstacle {
-                        context.out.counts.adsb_surface_obstacle_no_baro = context
-                            .out
-                            .counts
-                            .adsb_surface_obstacle_no_baro
-                            .saturating_add(1);
-                    }
-                    if ground_unknown_row_identity_is_usable(&row) {
-                        AdsbRowOutput::GroundUnknown
-                    } else {
-                        context.out.counts.adsb_unknown_ground_refused = context
-                            .out
-                            .counts
-                            .adsb_unknown_ground_refused
-                            .saturating_add(1);
-                        AdsbRowOutput::Discarded
-                    }
-                }
-                AdsGroundClass::Airborne | AdsGroundClass::AirborneNoBaro => {
-                    AdsbRowOutput::PositionPending
-                }
-            }
-        };
+        let output = classify_adsb_row(context, &row, ordinal)?;
         rows.push(AdmittedAdsbRow {
             row,
             source_ordinal: ordinal,
@@ -1799,6 +1816,35 @@ fn has_source_time_regression(source_times: &[i64]) -> bool {
         .any(|pair| matches!(pair, [before, after] if after < before))
 }
 
+/// The accuracy the adapter's measurement carries, in the event's fixed point: per-axis 1-sigma
+/// position and velocity from the covariances, the velocity lag, and the 91.227 flag. `None` when
+/// a value cannot be represented inside the event's bounds.
+fn accuracy_of(measurement: &oa_track::Measurement) -> Option<PositionAccuracy> {
+    let to_milli = |variance: f32| {
+        let sigma = oa_ieee::sqrt(f64::from(variance));
+        let milli = oa_ieee::round(sigma * 1_000.0);
+        (milli.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&milli)).then_some(milli as u32)
+    };
+    let has_velocity = measurement.flags & oa_track::M_HAS_VEL != 0;
+    let lag_ms = oa_ieee::round(f64::from(measurement.vel_lag_s) * 1_000.0);
+    let accuracy = PositionAccuracy {
+        pos_sigma_mm: to_milli(measurement.pos_cov_m2[0])?,
+        vel_sigma_mmps: if has_velocity {
+            to_milli(measurement.vel_cov_m2s2[0])?
+        } else {
+            0
+        },
+        vel_lag_ms: if has_velocity && lag_ms >= 0.0 && lag_ms <= f64::from(u32::MAX) {
+            lag_ms as u32
+        } else {
+            0
+        },
+        has_velocity,
+        low_quality: measurement.flags & oa_track::M_LOW_QUALITY != 0,
+    };
+    accuracy.is_valid().then_some(accuracy)
+}
+
 fn publish_adsb_measurement(
     context: &mut AdsbFrameContext<'_>,
     measurement: &oa_track::Measurement,
@@ -1807,24 +1853,22 @@ fn publish_adsb_measurement(
     issue_receipt_ns: i64,
 ) -> Result<(), AdapterError> {
     let locator = adsb_row_locator(source_ordinal)?;
-    if measurement.flags & oa_track::M_HAS_VEL == 0 {
+    let has_velocity = measurement.flags & oa_track::M_HAS_VEL != 0;
+    if !has_velocity {
+        // Tracked on position alone; the tracker takes no velocity from this report.
         context.out.counts.adsb_velocity_unavailable = context
             .out
             .counts
             .adsb_velocity_unavailable
             .saturating_add(1);
-        return publish_adsb_state(
-            context,
-            source_row,
-            source_ordinal,
-            issue_receipt_ns,
-            EventKind::GroundUnknown,
-        );
     }
-    let (Some(east_mmps), Some(north_mmps)) = (
-        fixed_mmps(measurement.vel_east_mps),
-        fixed_mmps(measurement.vel_north_mps),
-    ) else {
+    let velocity = if has_velocity {
+        fixed_mmps(measurement.vel_east_mps).zip(fixed_mmps(measurement.vel_north_mps))
+    } else {
+        Some((0, 0))
+    };
+    let (Some((east_mmps, north_mmps)), Some(accuracy)) = (velocity, accuracy_of(measurement))
+    else {
         context.out.counts.invalid_position_rows =
             context.out.counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
@@ -1850,6 +1894,7 @@ fn publish_adsb_measurement(
         north_mmps,
         vertical_rate_fpm: baro_alt_ft
             .and((measurement.vrate_fpm != oa_track::NONE_I32).then_some(measurement.vrate_fpm)),
+        accuracy,
     };
     let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
     context.out.counts.adsb_unknown_gufi_positions = context
@@ -1924,7 +1969,7 @@ fn commit_adsb_event(
     if event.source != SourceKind::Surveillance
         || event.identity.flight_gufi != 0
         || address == 0
-        || address > 0x00ff_ffff
+        || address > oa_track::MAX_AIRCRAFT_ADDRESS
         || oa_adsb::is_reserved_address(address)
         || !crate::input::is_valid_centre_code(&event.centre)
         || event.receipt_ns < 0
@@ -1994,7 +2039,9 @@ fn adsb_raw_admission_receipt(frame: &RecordedFrame, source_ns: i64) -> i64 {
 
 // Decoded rows have already passed the ADS-B position and address domain checks.
 fn ground_unknown_row_identity_is_usable(row: &oa_adsb::Row) -> bool {
-    row.icao != 0 && row.icao <= 0x00ff_ffff && !oa_adsb::is_reserved_address(row.icao)
+    row.icao != 0
+        && row.icao <= oa_track::MAX_AIRCRAFT_ADDRESS
+        && !oa_adsb::is_reserved_address(row.icao)
 }
 
 fn adapt_adsb_rows(
@@ -2021,7 +2068,7 @@ fn adapt_adsb_rows(
     }
     let (measurements, stats) = oa_track::adsb::adsb_measurements_with_cache_indexed(
         &position_reports,
-        &oa_track::adsb::DEFAULT_ADSB_CONFIG,
+        &oa_track::adsb::LIVE_ADSB_CONFIG,
         context.quality_cache,
     );
     for (dst, src) in context
@@ -3006,6 +3053,7 @@ pub fn adapt_positions(
                 north_mmps: row.north_mmps,
                 vertical_rate_fpm: row.vertical_rate_fpm,
                 track_callsign: None,
+                accuracy: row.accuracy,
             },
         });
         counts.emitted += 1;
@@ -3055,11 +3103,12 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
         north_mmps,
         vertical_rate_fpm,
         track_callsign,
+        accuracy,
     } = event.kind
     else {
         return Err(AdapterError::UnsupportedEvent);
     };
-    if event.source != SourceKind::Surveillance {
+    if event.source != SourceKind::Surveillance || !accuracy.is_valid() {
         return Err(AdapterError::UnsupportedEvent);
     }
     write!(
@@ -3080,6 +3129,19 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
         write!(out, "\tCALLSIGN\t{}", ascii_trimmed(&callsign)?)
             .map_err(|_| AdapterError::CountOverflow)?;
     }
+    write!(
+        out,
+        "\tACCURACY\t{}\t{}\t{}\t{}",
+        accuracy.pos_sigma_mm,
+        if accuracy.has_velocity {
+            accuracy.vel_sigma_mmps.to_string()
+        } else {
+            "-".to_owned()
+        },
+        accuracy.vel_lag_ms,
+        if accuracy.low_quality { "LOW" } else { "OK" }
+    )
+    .map_err(|_| AdapterError::CountOverflow)?;
     Ok(())
 }
 
@@ -3163,7 +3225,7 @@ fn append_recorded_event_payload(
             if event.source != SourceKind::Surveillance
                 || event.identity.flight_gufi != 0
                 || event.identity.aircraft_address == 0
-                || event.identity.aircraft_address > 0x00ff_ffff
+                || event.identity.aircraft_address > oa_track::MAX_AIRCRAFT_ADDRESS
             {
                 return Err(AdapterError::InvalidField);
             }
@@ -3172,7 +3234,7 @@ fn append_recorded_event_payload(
             if event.source != SourceKind::Surveillance
                 || event.identity.flight_gufi != 0
                 || event.identity.aircraft_address == 0
-                || event.identity.aircraft_address > 0x00ff_ffff
+                || event.identity.aircraft_address > oa_track::MAX_AIRCRAFT_ADDRESS
             {
                 return Err(AdapterError::InvalidField);
             }
@@ -3624,6 +3686,7 @@ pub(crate) mod test_support {
             .map(|address| oa_adsb::Row {
                 flags: oa_adsb::F_GROUND,
                 baro_alt_ft: oa_adsb::NONE_I32,
+                gs_dkt: 100,
                 ..valid_adsb_row(base - lag_ns, address, 0, 0)
             })
             .collect::<Vec<_>>();
@@ -3646,10 +3709,12 @@ pub(crate) mod test_support {
         } else {
             overfull.push(position_a);
         }
-        // A valid position with no ground speed has no usable geometry for the tracker, so it is
-        // published as GroundUnknown clearing evidence.
+        // A ground flag at 300 kt (3000 dkt) contradicts itself, so it is published as
+        // GroundUnknown clearing evidence.
         let clear_a = oa_adsb::Row {
-            gs_dkt: oa_adsb::NONE_U16,
+            flags: oa_adsb::F_GROUND,
+            baro_alt_ft: oa_adsb::NONE_I32,
+            gs_dkt: 3_000,
             ..valid_adsb_row(clear_receipt - lag_ns, pair[0], 410_000_000, -870_000_000)
         };
         let frames = vec![
@@ -3675,6 +3740,7 @@ pub(crate) mod test_support {
                 &[oa_adsb::Row {
                     flags: oa_adsb::F_GROUND,
                     baro_alt_ft: oa_adsb::NONE_I32,
+                    gs_dkt: 100,
                     ..valid_adsb_row(ground_receipt - lag_ns, pair[0], 0, 0)
                 }],
             )?,
@@ -3715,7 +3781,7 @@ pub(crate) mod test_support {
 )]
 mod tests {
     use super::*;
-    use oa_adsb::encode_payload;
+    use oa_adsb::{encode_payload, F_STALE};
 
     fn adapt_phase_fixture(frames: &[RecordedFrame]) -> RecordedAdaptation {
         let decoded_bytes = frames
@@ -3902,6 +3968,7 @@ mod tests {
             east_mmps: 123,
             north_mmps: -456,
             vertical_rate_fpm: Some(0),
+            accuracy: PositionAccuracy::FIXED_10M,
         }
     }
 
@@ -3936,7 +4003,7 @@ mod tests {
         );
         assert_eq!(
             serialize_positions(&got.events).unwrap(),
-            "OA-RS\t1\nv1\t20\t10\t7\tSURVEILLANCE\t00000000000000000000000000001122\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\nv1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\n"
+            "OA-RS\t1\nv1\t20\t10\t7\tSURVEILLANCE\t00000000000000000000000000001122\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\tACCURACY\t10000\t2000\t0\tOK\nv1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\tACCURACY\t10000\t2000\t0\tOK\n"
         );
     }
 
@@ -4552,10 +4619,15 @@ mod tests {
                 AdsGroundClass::SurfaceOrObstacle
             );
         }
-        // Stale is classified Unknown (the caller quarantines it first).
+        // Stale does not change the class: a stale row without altitude is tracked horizontally,
+        // and a stale ground row is still ground evidence.
         assert_eq!(
             adsb_ground_class(F_STALE, NONE_I32, 0),
-            AdsGroundClass::Unknown
+            AdsGroundClass::AirborneNoBaro
+        );
+        assert_eq!(
+            adsb_ground_class(F_STALE | F_GROUND, NONE_I32, 0),
+            AdsGroundClass::Ground
         );
     }
 
@@ -4569,6 +4641,7 @@ mod tests {
         let source = oa_adsb::Row {
             flags: F_GROUND,
             baro_alt_ft: NONE_I32,
+            gs_dkt: 100,
             ..test_support::valid_adsb_row(raw_receipt_ns, 0xABCDEF, 0, 0)
         };
         let frame = test_support::adsb_frame(1, 0, 1, raw_receipt_ns, None, 0, &[source])
@@ -4624,14 +4697,15 @@ mod tests {
         );
     }
 
-    // Kills publishing F_STALE|F_GROUND as positive evidence despite valid row and header clocks.
+    // Kills discarding a stale ground row: stale rows are admitted like any other.
     // REQ: OA-RPL-037
     #[test]
-    fn stale_ground_row_is_quarantined_without_a_ground_transition() {
+    fn stale_ground_row_is_admitted_as_ground_evidence() {
         let source_ns = 1_893_456_780_000_000_000i64;
         let mut source = test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0);
         source.flags |= F_GROUND | F_STALE;
         source.baro_alt_ft = NONE_I32;
+        source.gs_dkt = 100;
         let receipt_ns = source_ns + 500_000_000;
         let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &[source])
             .expect("stale ground row encodes");
@@ -4646,22 +4720,79 @@ mod tests {
             4,
             *b"ZAU1",
         )
-        .expect("stale row is refused as one source item");
+        .expect("stale row is admitted as one source item");
 
-        assert!(adapted.events.is_empty());
-        assert_eq!(adapted.counts.adsb_ground_excluded, 0);
+        // A stale flag no longer removes a row: the ground report is published as evidence.
+        assert_eq!(adapted.events.len(), 1);
+        assert_eq!(adapted.events[0].kind, EventKind::Ground);
+        assert_eq!(adapted.counts.adsb_ground_excluded, 1);
         assert_eq!(
             adapted.counts.adsb_quality_removed[oa_track::adsb::REM_STALE],
-            1
+            0
         );
-        assert_eq!(adapted.quarantine.len(), 1);
-        assert_eq!(adapted.quarantine[0].row_locator, 1);
+        assert!(adapted.quarantine.is_empty());
     }
 
-    // Kills dropping raw position evidence solely because tracking lacks velocity or quality.
+    fn adapt_single_row(row: oa_adsb::Row, receipt_ns: i64) -> RecordedAdaptation {
+        let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &[row])
+            .expect("one row encodes");
+        adapt_recorded_frames(
+            core::slice::from_ref(&frame),
+            RecordingCounts {
+                total_decoded_bytes: u64::try_from(frame.payload.len())
+                    .expect("fixture payload length fits"),
+                ..RecordingCounts::default()
+            },
+            4,
+            *b"ZAU1",
+        )
+        .expect("one row adapts")
+    }
+
+    // Kills trusting a ground flag over a speed no surface movement reaches: 300 kt (3000 dkt) on
+    // the ground is ground-unknown and counted; 10 kt stays ground evidence.
+    // REQ: OA-REG-022
+    #[test]
+    fn a_ground_row_above_250_knots_is_ground_unknown_and_counted() {
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let ground_at = |gs_dkt| oa_adsb::Row {
+            flags: F_GROUND,
+            baro_alt_ft: NONE_I32,
+            gs_dkt,
+            ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0)
+        };
+        let fast = adapt_single_row(ground_at(3_000), source_ns);
+        assert_eq!(fast.events.len(), 1);
+        assert_eq!(fast.events[0].kind, EventKind::GroundUnknown);
+        assert_eq!(fast.counts.adsb_ground_contradicted, 1);
+        let slow = adapt_single_row(ground_at(100), source_ns);
+        assert_eq!(slow.events[0].kind, EventKind::Ground);
+        assert_eq!(slow.counts.adsb_ground_contradicted, 0);
+    }
+
+    // Kills a missing or zero-tolerance source-time bound: a row stamped 2.5 s after its receipt
+    // is refused and counted, one stamped 1.5 s after is admitted.
+    // REQ: OA-REG-023
+    #[test]
+    fn a_row_more_than_two_seconds_after_receipt_is_refused_and_counted() {
+        let receipt_ns = 1_893_456_780_000_000_000i64;
+        let row_at = |ahead_ns: i64| {
+            test_support::valid_adsb_row(receipt_ns + ahead_ns, 0xABCDEF, 419_000_000, -873_000_000)
+        };
+        let refused = adapt_single_row(row_at(2_500_000_000), receipt_ns);
+        assert!(refused.events.is_empty());
+        assert_eq!(refused.counts.adsb_source_ahead_refused, 1);
+        assert_eq!(refused.quarantine.len(), 1);
+        let admitted = adapt_single_row(row_at(1_500_000_000), receipt_ns);
+        assert_eq!(admitted.events.len(), 1);
+        assert_eq!(admitted.counts.adsb_source_ahead_refused, 0);
+    }
+
+    // Kills dropping a position solely because it lacks velocity or passes no quality bar: every
+    // row with a valid position is admitted as a position, flagged when it is below the bar.
     // REQ: OA-RPL-037
     #[test]
-    fn ordinary_rows_without_measurements_emit_ground_unknown_only_for_valid_positions() {
+    fn rows_without_velocity_or_quality_are_admitted_as_positions_with_their_own_accuracy() {
         let source_ns = 1_893_456_780_000_000_000i64;
         let adapt_row = |source: oa_adsb::Row| {
             let has_valid_position = source.icao != 0
@@ -4672,6 +4803,7 @@ mod tests {
                 rows.push(oa_adsb::Row {
                     flags: F_GROUND,
                     baro_alt_ft: NONE_I32,
+                    gs_dkt: 100,
                     ..test_support::valid_adsb_row(source_ns - 1, source.icao, 0, 0)
                 });
             }
@@ -4703,36 +4835,48 @@ mod tests {
             .expect("the fixture source table names MLAT");
         non_adsb_source.source = mlat_source;
 
-        for source in [missing_velocity, quality_rejected, non_adsb_source] {
+        // Expected accuracy: the passing row has velocity unknown and meets the bar; NACp 0 and
+        // a non-ADS-B source fall to 926 m EPU, i.e. 926 / 2.4477 m = 378_307 mm.
+        for (source, low_quality, has_velocity) in [
+            (missing_velocity, false, false),
+            (quality_rejected, true, true),
+            (non_adsb_source, true, true),
+        ] {
             let adapted = adapt_row(source);
             assert_eq!(adapted.events.len(), 2);
             assert_eq!(
                 adapted.events.first().map(|event| event.kind),
                 Some(EventKind::Ground)
             );
-            let unknown = adapted
-                .events
-                .get(1)
-                .expect("ground-unknown transition exists");
+            let tracked = adapted.events.get(1).expect("position event exists");
             let provenance = adapted
                 .provenance
                 .get(1)
-                .expect("ground-unknown provenance exists");
-            assert_eq!(unknown.kind, EventKind::GroundUnknown);
-            assert_eq!(unknown.identity.aircraft_address, source.icao);
-            assert_eq!(unknown.source_ns, source_ns);
-            assert_eq!(unknown.input_receipt_ns, source_ns);
+                .expect("position provenance exists");
+            let EventKind::Position { accuracy, .. } = tracked.kind else {
+                panic!("the row is admitted as a position");
+            };
+            assert_eq!(accuracy.low_quality, low_quality);
+            assert_eq!(accuracy.has_velocity, has_velocity);
+            if low_quality {
+                assert_eq!(accuracy.pos_sigma_mm, 378_307);
+            }
+            assert_eq!(tracked.identity.aircraft_address, source.icao);
+            assert_eq!(tracked.source_ns, source_ns);
+            assert_eq!(tracked.input_receipt_ns, source_ns);
             assert_eq!(provenance.emitted_item_ordinal, 1);
             assert_eq!(provenance.native_source, [source.source, 0]);
-            if source.source == mlat_source {
-                assert_eq!(
-                    adapted.counts.adsb_quality_removed[oa_track::adsb::REM_SOURCE],
-                    1
-                );
-            }
+            assert_eq!(
+                adapted.counts.adsb_quality_removed[oa_track::adsb::REM_SOURCE],
+                0
+            );
+            assert_eq!(
+                adapted.counts.adsb_velocity_unavailable,
+                u64::from(!has_velocity)
+            );
             assert!(serialize_recorded_events(&adapted.events)
-                .expect("ground-unknown row serializes")
-                .contains("\tGROUND_UNKNOWN\n"));
+                .expect("position row serializes")
+                .contains("\tACCURACY\t"));
         }
 
         let mut no_identity = missing_velocity;
@@ -4752,12 +4896,12 @@ mod tests {
             4,
             *b"ZAU1",
         )
-        .expect("valid unseeded row remains a clearing-evidence candidate");
+        .expect("valid unseeded row is admitted");
         assert_eq!(unseeded_result.events.len(), 1);
-        assert_eq!(
+        assert!(matches!(
             unseeded_result.events.first().map(|event| event.kind),
-            Some(EventKind::GroundUnknown)
-        );
+            Some(EventKind::Position { .. })
+        ));
 
         let mut malformed_position = missing_velocity;
         malformed_position.lat_e7 = 910_000_000;
@@ -4943,10 +5087,10 @@ mod tests {
         assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 1);
     }
 
-    // Kills admitting a stale no-baro row as an aircraft.
+    // Kills discarding a stale no-baro row: it is tracked horizontally like any other.
     // REQ: OA-RPL-037
     #[test]
-    fn stale_row_without_baro_is_still_not_tracked() {
+    fn stale_row_without_baro_is_tracked_horizontally() {
         let source_ns = 1_893_456_780_000_000_000i64;
         let row = oa_adsb::Row {
             flags: F_STALE,
@@ -4955,13 +5099,14 @@ mod tests {
             ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 410_000_000, -870_000_000)
         };
         let adapted = adapt_no_baro_rows(&[row], &[source_ns + 500_000_000]);
-        // One stale row: removed once under REM_STALE, quarantined once, no event of any kind.
-        assert!(adapted.events.is_empty());
+        // One stale row: not removed, not quarantined, published once as a position.
+        assert_eq!(adapted.events.len(), 1);
+        assert!(matches!(adapted.events[0].kind, EventKind::Position { .. }));
         assert_eq!(
             adapted.counts.adsb_quality_removed[oa_track::adsb::REM_STALE],
-            1
+            0
         );
-        assert_eq!(adapted.quarantine.len(), 1);
+        assert!(adapted.quarantine.is_empty());
         assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 0);
     }
 
@@ -4979,6 +5124,7 @@ mod tests {
         let make_ground = |time_ns, address| oa_adsb::Row {
             flags: F_GROUND,
             baro_alt_ft: NONE_I32,
+            gs_dkt: 100,
             ..test_support::valid_adsb_row(time_ns, address, 0, 0)
         };
         let make_frame = |version, sequence, receipt_ns, mono_ns, rows: &[oa_adsb::Row]| {
@@ -5227,6 +5373,7 @@ mod tests {
         let source = oa_adsb::Row {
             flags: F_GROUND,
             baro_alt_ft: NONE_I32,
+            gs_dkt: 100,
             ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0)
         };
         let frame = test_support::adsb_frame(2, 0, 1, receipt_ns, Some(1), 0, &[source])
@@ -5264,6 +5411,7 @@ mod tests {
         let later_ground = oa_adsb::Row {
             flags: F_GROUND,
             baro_alt_ft: NONE_I32,
+            gs_dkt: 100,
             ..test_support::valid_adsb_row(header_ns + 200_000_000, 0xABCDEF, 0, 0)
         };
         let frame =
@@ -5316,6 +5464,7 @@ mod tests {
             let ground = oa_adsb::Row {
                 flags: F_GROUND,
                 baro_alt_ft: NONE_I32,
+                gs_dkt: 100,
                 ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 0, 0)
             };
             let ordered_rows = if ground_first {
@@ -5400,6 +5549,7 @@ mod tests {
             test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         ground.flags |= F_GROUND;
         ground.baro_alt_ft = NONE_I32;
+        ground.gs_dkt = 100;
         let mut good = test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         good.callsign = *b"GOOD0001";
         let rows = [stale, ground, good];
@@ -5418,23 +5568,32 @@ mod tests {
         )
         .expect("the fresh duplicate publishes after the exact ground row");
 
-        assert_eq!(adapted.events.len(), 2);
-        assert_eq!(adapted.events[0].kind, EventKind::Ground);
-        let EventKind::Position { track_callsign, .. } = adapted.events[1].kind else {
-            panic!("the second event retains the fresh ordinary position");
-        };
-        assert_eq!(track_callsign, Some(*b"GOOD0001"));
+        // Stale rows are admitted now: all three rows publish, and the exact survivor ordinal is
+        // still the one of the row each event came from.
+        assert_eq!(adapted.events.len(), 3);
         assert_eq!(
             adapted
-                .provenance
+                .events
                 .iter()
-                .map(|row| row.emitted_item_ordinal)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
+                .filter(|event| event.kind == EventKind::Ground)
+                .count(),
+            1
         );
+        let good_index = adapted
+            .events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event.kind,
+                    EventKind::Position { track_callsign: Some(callsign), .. }
+                        if callsign == *b"GOOD0001"
+                )
+            })
+            .expect("the fresh duplicate publishes its own callsign");
+        assert_eq!(adapted.provenance[good_index].emitted_item_ordinal, 2);
         assert_eq!(
             adapted.counts.adsb_quality_removed[oa_track::adsb::REM_STALE],
-            1
+            0
         );
     }
 
@@ -5586,10 +5745,11 @@ mod tests {
             *b"ZAU1",
         )
         .unwrap();
-        assert_eq!(live.events.len(), 1);
+        // The second row is 100 ms ahead of the receipt, inside the 2 s bound, so it is admitted.
+        assert_eq!(live.events.len(), 2);
         assert_eq!(live.counts.source_after_receipt, 1);
-        assert_eq!(live.counts.invalid_position_rows, 1);
-        assert_eq!(live.counts.events_emitted, 1);
+        assert_eq!(live.counts.invalid_position_rows, 0);
+        assert_eq!(live.counts.events_emitted, 2);
     }
 
     // REQ: OA-MIG-415
@@ -5598,8 +5758,9 @@ mod tests {
         let base_ns = 1_893_456_780_000_000_000i64;
         let future = oa_adsb::Row {
             nac_p: 8,
+            // 2.5 s after the 0.5 s receipt: past the 2 s bound, so the row is refused.
             ..test_support::valid_adsb_row(
-                base_ns + 1_500_000_000,
+                base_ns + 3_000_000_000,
                 0xABCDEF,
                 419_000_000,
                 -873_000_000,
@@ -5690,6 +5851,7 @@ mod tests {
                 north_mmps: 4,
                 vertical_rate_fpm: None,
                 track_callsign: None,
+                accuracy: crate::input::PositionAccuracy::FIXED_10M,
             },
             SourceKind::Flight => EventKind::Flight(crate::input::FlightOperation::SetOwner {
                 unit: *b"SECTOR1\0",

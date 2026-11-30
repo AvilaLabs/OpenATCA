@@ -102,7 +102,16 @@ counters remain in the cycle statistics; end-of-input open episodes remain expli
 The scope is 800×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. An ADS-B row
 without a usable barometric altitude is tracked with its altitude unknown, unless its emitter
 category is a surface vehicle or an obstacle; those rows are counted as
-`adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence. A session
+`adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence.
+
+Every ADS-B row with a valid position is tracked at its own reported accuracy, whatever its
+quality, source type or stale flag. A row that fails the 14 CFR 91.227 bar is flagged low quality,
+and each frame counts low-quality and tentative tracks. In the live profile a track confirms on two
+reports within 20 s. Ground state lapses to unknown 15 s after the last ground report. A ground
+report tied with a position at one source time, or reporting more than 250 kt, is ground-unknown.
+Conflict alert and MSAW exclude only aircraft known to be on the ground. An ADS-B row stamped more
+than 2 s after its receipt is refused and counted. An anonymous address is tracked but never
+attached to a flight. A session
 from an issued adaptation package runs conflict alert on the package's verified preset volumes and
 refuses to start without one. Snapshot and synthetic sessions use development settings (1,300 m
 horizontal, 300 ft vertical, 120 s look-ahead), which are not FAA separation minima, and conflict
@@ -168,7 +177,10 @@ and `flight_lease_uses_raw_receipt_at_the_120_second_freshness_boundary` cover t
 runtime consumer.
 
 `POS` carries lat/lon in 1e-7 degrees, optional altitude feet (`-` absent), east/north velocity
-mm/s, and optional vertical rate ft/min. `FLIGHT` carries authoritative upstream plan, address,
+mm/s, and optional vertical rate ft/min, then two optional groups in this order:
+`CALLSIGN <text>` and `ACCURACY <position sigma mm> <velocity sigma mm/s or -> <lag ms> <LOW|OK>`.
+The position sigma must be 1 m to 50 km. A row without `ACCURACY` takes the unknown accuracy
+(926 m at 95 %) and is low quality. `FLIGHT` carries authoritative upstream plan, address,
 identity, clearance and ownership updates. Its bootstrap `OWNER` operation is trusted normalized
 source state, not controller authority. `FEED` carries `UP`/`DOWN` and a reason code.
 

@@ -3550,9 +3550,14 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-010** A measurement older than the clock by more than the window, one inside the window but
   older than every stored state of its track, and an exact repeat (same time and sensor) are each counted
   and dropped under their own counter; one inside the stored states is applied.
-- **OA-TRK-011** A track is confirmed by 2 reports within 3 expected intervals, one expected interval after
-  the first (the initiation delay is logged); a lone report expires, a second report after the window
-  restarts the track, and a second report implying more than 700 kt restarts it (each counted).
+- **OA-TRK-011** A track is confirmed by 2 reports within its confirmation window
+  (`init_confirm_window_ns`), the second at least one expected interval after the first (the
+  initiation delay is logged).
+  - **The window.** By default, 3 expected intervals (3 s). The live regional profile uses 20 s
+    (`ADSB_CONFIRM_WINDOW_NS`), readsb's own coverage-gap definition, so aircraft that report
+    less often than every second still confirm.
+  - **Restarts.** A lone report expires. A second report after the window restarts the track, and
+    so does a second report implying more than 700 kt. Each case is counted.
 - **OA-TRK-012** A silent track is flagged coasting from the first tick more than 3 expected intervals
   after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
   first tick more than 60 s after it (no tick after 160 s).
@@ -3569,15 +3574,28 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   confirmations, late measurements, drops, restarts and overflow of the output, the log and the track
   table. The fixed-capacity diagnostic checks capacities only; it does not prove that no same-capacity
   reallocation occurred. The standalone counting-allocator gate is the allocation proof required by C5.
-- **OA-TRK-018** The ADS-B adapter derives the position covariance from NACp (bound over 2.448, per axis;
-  NACp 8 to 11 checked against the DO-260B bounds) and the velocity covariance from NACv, with velocity
-  from ground speed and track and 25 ft altitude quantisation.
-- **OA-TRK-019** NACp, NIC, SIL, version and NACv are carried forward at most 60 s; a row with none in
-  that age is removed like truth's `no_quality_in_age`; a velocity without NACv is used as NACv 1 and
-  counted; a row with only a geometric altitude passes it flagged geometric.
-- **OA-TRK-020** The adapter's gates are `oa_truth::quality_check`, the code truth selection uses: on a mixed
-  batch the removals by reason (stale flag, source, no quality, NACp, NIC, SIL, version) equal
-  `oa-truth`'s.
+- **OA-TRK-018** The ADS-B adapter sets each report's own noise.
+  - **Position.** Per axis, the NACp bound over 2.448. NACp 8 to 11 are checked against the
+    DO-260B bounds.
+  - **Velocity.** Computed from ground speed and track, with its covariance from NACv.
+  - **Altitude.** Quantised to 25 ft.
+  - **Unknown accuracy (live mode).** A report with NACp 0, no NACp in the carry age, or a source
+    that is not ADS-B takes the NACp 5 bound, 926 m (`UNKNOWN_POSITION_EPU_M`). An unknown
+    accuracy is never taken as better than the 14 CFR 91.227 minimum.
+- **OA-TRK-019** NACp, NIC, SIL, version and NACv are carried forward at most 60 s.
+  - **No quality in that age.** Quality mode removes the row, as truth's `no_quality_in_age`
+    does. Live mode tracks it at the unknown accuracy.
+  - **Velocity without NACv** is used and counted: as NACv 1 in quality mode, and at 10 m/s per
+    axis in live mode (`UNKNOWN_VEL_SIGMA_MPS`, the loosest NACv bound).
+  - **Geometric altitude only.** The row passes, flagged geometric.
+- **OA-TRK-020** The adapter has two admit modes.
+  - **Quality** (scoring and scope replay). Its gates are `oa_truth::quality_check`. On a mixed
+    batch, its removals by reason (stale flag, source, no quality, NACp, NIC, SIL, version) equal
+    `oa-truth`'s.
+  - **Live** (the regional session's tracker). Every report with a valid position is tracked,
+    whatever its source type or stale flag. A report that fails the 91.227 bar carries
+    `M_LOW_QUALITY` (NACp under 8, NIC under 7, SIL under 3, version under 2, any of them unknown,
+    or a source that is not ADS-B). Only an invalid position is removed.
 - **OA-TRK-025** The scoring run's configuration comes from the measured interval distribution of set A:
   the expected interval is the median, the initiation interval the 90th percentile, the drop time truth's
   leg gap (120 s).
@@ -3778,9 +3796,14 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-323** Anonymous radar candidates retain their own source-local track hypotheses at confirmation.
   Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a
   candidate, suppress its free plots or establish duplicate aircraft identity.
-- **OA-TRK-324** Every emitted or predicted row keyed in the reserved radar-only namespace carries
-  `O_IDENTITY_UNCONFIRMED` (bit 16): the key is a local tracking handle and may describe the same aircraft
-  as another hypothesis. Full aircraft addresses do not carry that flag solely for being addresses.
+- **OA-TRK-324** `O_IDENTITY_UNCONFIRMED` (16) marks every row whose key is not a confirmed aircraft
+  address.
+  - **Radar-only keys.** Every emitted or predicted row keyed in the reserved radar-only
+    namespace carries the flag. The key is a local handle and may describe the same aircraft as
+    another hypothesis.
+  - **Anonymous addresses.** Non-ICAO addresses (bit 24) also carry it. They are tracked under
+    their own key, separate from any ICAO address with the same low 24 bits.
+  - **Full ICAO addresses** do not carry the flag for being addresses.
 - **OA-TRK-325** Initiation has a named work budget shared by all radars of a bucket. The remaining
   budget is divided among radars with plots, carrying unused credit forward. Candidate visits,
   address lookups, index construction/query, exact tests and retirement are charged before
@@ -4085,12 +4108,11 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   confirmed geometry-matched key, fills one radar bucket past `MAX_BUCKET_PLOTS`, counts the
   deliberate overflow and unknown hard identities, and proves a later existing-key plot matches.
   Each armed window independently observes the injected-allocation control.
-- **OA-TRK-338** A coasting track's tick row is published only while the 95% radius of its
-  predicted horizontal position (the semi-major axis of the 95% ellipse of the output covariance)
-  is at most 926 m (0.5 NM, the size ESASSP uses for a large position error); a row past that, or
-  with a covariance that is not a number, is withheld and counted in `rows_coast_withheld`. The
-  track is kept until its drop age, and its next update is published as usual. Withheld rows are
-  designed behaviour, not lost work, in capacity checks.
+- **OA-TRK-338** A low-quality track is shown, marked, and never withheld (OA-TRK-343).
+  - A track whose newest applied report carries `M_LOW_QUALITY` (OA-TRK-020) emits
+    `O_LOW_QUALITY` (256) and `O_UNCERTAIN` on every row.
+  - A report that passes the bar clears both, unless the radius rule of OA-TRK-343 keeps
+    `O_UNCERTAIN`.
 - **OA-TRK-339** The ADS-B adapter takes the per-axis velocity noise from a configurable table by
   NACv (`vel_sigma_mps`, 1-sigma m/s; entries 1 to 4 must be positive and not a number), whose
   default is calibrated against the measured error of the reported velocity on the 2026-11-14 ZAU
@@ -4115,8 +4137,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   the last also plausible after the track's last applied position, the filter restarts at the
   last (counted as a resync). A run of forged reports that the aircraft could not have flown to
   since its last applied report never re-anchors the track.
-- **OA-TRK-343** (supersedes the withholding of OA-TRK-338, whose text stands as the history) A
-  confirmed track emits its row at every tick while it is alive, coasting or not: no row is
+- **OA-TRK-343** A confirmed track emits its row at every tick while it is alive, coasting or not: no row is
   withheld for its uncertainty. A row whose 95% horizontal uncertainty radius (the semi-major axis
   of the 95% ellipse of its position covariance, `r95_m_of`) is over `coast_max_r95_m` (926 m by
   default; infinity turns it off) carries `O_UNCERTAIN`, whether the track is coasting or live,
@@ -5302,6 +5323,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Barometric evidence capacity is checked before tracker mutation. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
 - **OA-REG-020** The regional settings are persisted and bound by the run manifest digest.
+- **OA-REG-021** The session's tracker input admits every ADS-B row with a valid position
+  (OA-TRK-020, live mode). Only surface and obstacle categories without altitude stay out
+  (OA-REG-011).
+  - **Accuracy.** Each row's accuracy is carried from the adapter to the tracker. No fixed noise
+    is used.
+  - **Counts.** Each frame counts its low-quality confirmed tracks and its tentative tracks. The run
+    summary gives the mean and peak of each.
+- **OA-REG-022** Ground state expires and never wins a tie.
+  - **Expiry.** ON_GROUND holds for under 15 s (`GROUND_EXPIRY_NS`) after the last ground report,
+    then becomes GROUND_UNKNOWN. An airborne position clears it.
+  - **Ties.** A ground report and a position report at the same source time give GROUND_UNKNOWN,
+    in either stream order.
+  - **Contradiction.** A ground report above 250 kt is GROUND_UNKNOWN, counted in
+    `adsb_ground_contradicted`.
+  - **Safety nets.** Conflict alert and MSAW exclude only ON_GROUND aircraft. A GROUND_UNKNOWN
+    aircraft is evaluated.
+- **OA-REG-023** An ADS-B row stamped more than 2 s after its receipt (`MAX_SOURCE_AHEAD_NS`) is
+  refused and counted in `adsb_source_ahead_refused`. Text and SFDPS rows keep the stricter rule
+  of no source time after receipt.
+- **OA-REG-024** An anonymous (non-ICAO) address is tracked and never used to attach a flight by
+  address. Each such lookup returns no flight and is counted in `anonymous_address_queries`.
 
 ## Current alert presentation (oa-display)
 

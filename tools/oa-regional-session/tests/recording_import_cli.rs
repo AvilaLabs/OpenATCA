@@ -145,10 +145,13 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
     let mut ground = adsb_row(receipt_ns + 200_000_000, 41.900_200_0, -88.298_000_0);
     ground.flags |= oa_adsb::F_GROUND;
     ground.baro_alt_ft = oa_adsb::NONE_I32;
-    // No ground speed: no usable tracker geometry. (A row without barometric altitude is now a
-    // position with unknown altitude, so it no longer stands for the ground-unknown case.)
+    ground.gs_dkt = 100;
+    // A ground flag at 300 kt contradicts itself, so the row is ground-unknown. (A row without
+    // barometric altitude or velocity is a position now, so neither stands for that case.)
     let mut missing_altitude = adsb_row(receipt_ns + 400_000_000, 41.900_300_0, -88.297_000_0);
-    missing_altitude.gs_dkt = oa_adsb::NONE_U16;
+    missing_altitude.flags |= oa_adsb::F_GROUND;
+    missing_altitude.baro_alt_ft = oa_adsb::NONE_I32;
+    missing_altitude.gs_dkt = 3_000;
     let malformed = adsb_row(receipt_ns + 600_000_000, 41.900_400_0, -88.296_000_0);
     let frames = [
         encoded_adsb_capture(1, base_ns, &[first_position], None),
@@ -288,7 +291,10 @@ fn assert_imported_archive_rows(
     assert!(provenance.contains(&format!("\t{}\t", base_ns + 1_000_000_000)));
     assert!(provenance.contains(&format!("\t{header_ns}\t")));
     let counts = fs::read_to_string(imported.join("counts.tsv")).unwrap();
-    assert!(counts.contains("adsb_ground_excluded: 1"), "{counts}");
+    // Two rows carry the ground flag: the 10 kt one is ground evidence, the 300 kt one is
+    // contradicted and counted as such.
+    assert!(counts.contains("adsb_ground_excluded: 2"), "{counts}");
+    assert!(counts.contains("adsb_ground_contradicted: 1"), "{counts}");
     assert!(
         counts.contains("adsb_unknown_ground_refused: 0"),
         "{counts}"
@@ -298,7 +304,7 @@ fn assert_imported_archive_rows(
         "{counts}"
     );
     assert!(counts.contains("adsb_rows_dropped: 1"), "{counts}");
-    // The missing-speed row remains a normalized ground-unknown clear; only the malformed ADS-B row
+    // The contradicted ground row remains a normalized ground-unknown clear; only the malformed ADS-B row
     // and refused flight row require manual handling.
     assert!(counts.contains("quarantine_records\t2"), "{counts}");
     assert!(

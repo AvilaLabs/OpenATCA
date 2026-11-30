@@ -72,6 +72,7 @@ fn scenario_with(
         h_mode: mode,
         expected_interval_ns: (dt * 1.0e9) as i64,
         init_interval_ns: (dt * 1.0e9) as i64,
+        init_confirm_window_ns: 3 * (dt * 1.0e9) as i64,
         drop_after_ns: 600_000_000_000,
         ..big_config()
     };
@@ -524,7 +525,10 @@ fn hash_of_v1_projection(o: &TrackOutput) -> String {
             put(&canonical_f32(v).to_le_bytes());
         }
     }
-    put(&o.flags);
+    // The frozen projection hashes the low flag byte, as when flags were one byte.
+    for f in &o.flags {
+        put(&[(*f & 0xff) as u8]);
+    }
     to_hex(&h.finalize())
 }
 

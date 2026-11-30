@@ -238,6 +238,7 @@ pub fn fusion_tracker_config(base: &TrackerConfig, sites: &[RadarSite]) -> Track
     TrackerConfig {
         expected_interval_ns: period,
         init_interval_ns: period,
+        init_confirm_window_ns: i64::from(base.init_n).saturating_mul(period),
         drop_after_ns: DROP_PERIODS
             .saturating_mul(period)
             .max(step.saturating_add(DROP_MARGIN_NS)),
@@ -7341,7 +7342,8 @@ mod tests {
             tracker_advance(&mut t, 3 * NS_PER_S, &mut out);
             assert!(!out.flags.is_empty());
             assert!(out.flags.iter().any(|x| x & crate::types::O_TICK != 0));
-            let expected = key >= KEY_RADAR_BASE;
+            // A radar handle and an anonymous (non-ICAO, bit 24) address are both unconfirmed.
+            let expected = key >= KEY_RADAR_BASE || key & (1 << 24) != 0;
             assert!(
                 out.flags.iter().all(|x| (x & bit != 0) == expected),
                 "key {key:X}: {:?}",

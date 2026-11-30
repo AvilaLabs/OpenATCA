@@ -334,6 +334,11 @@ fn append_window_source_report(
             "adsb_surface_obstacle_no_baro",
             source.adsb_surface_obstacle_no_baro,
         ),
+        ("adsb_ground_contradicted", source.adsb_ground_contradicted),
+        (
+            "adsb_source_ahead_refused",
+            source.adsb_source_ahead_refused,
+        ),
         (
             "adsb_source_time_regressions",
             source.adsb_source_time_regressions,

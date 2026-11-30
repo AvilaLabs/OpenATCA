@@ -77,6 +77,9 @@ pub struct FlightDriverStats {
     pub future_snapshot_refusals: u64,
     pub unknown_centre_queries: u64,
     pub unknown_flight_queries: u64,
+    /// Address lookups refused because the address is anonymous (non-ICAO, bit 24): a flight
+    /// plan is never attached to a pseudo-address by address.
+    pub anonymous_address_queries: u64,
     pub output_capacity_refusals: u64,
     pub owner_change_requires_take: u64,
     pub accepting_unit_mismatches: u64,
@@ -1096,6 +1099,9 @@ pub fn flight_apply_batch_with_limit(
     Ok(outcomes)
 }
 
+/// The largest ICAO (24-bit) address; above it the non-ICAO bit is set.
+const ICAO_ADDRESS_MAX: u32 = 0x00ff_ffff;
+
 /// Copies all live flights that positively claim `address` at exactly `centre` into `out`.
 /// Address collisions remain visible: every claimant is returned, and the status is ambiguous.
 /// If any selected state has an availability stamp after `cutoff_ms`, the output is cleared so a
@@ -1109,6 +1115,13 @@ pub fn flight_views_for_address(
     out: &mut Vec<SharedFlightView>,
 ) -> FlightViewResult {
     out.clear();
+    if address > ICAO_ADDRESS_MAX {
+        // An anonymous address names no aircraft: it never matches a flight's address claim,
+        // even one that carries the same low 24 bits.
+        driver.stats.anonymous_address_queries =
+            driver.stats.anonymous_address_queries.saturating_add(1);
+        return view_result(FlightViewStatus::UnknownFlight, 0, 0);
+    }
     let mut claimed = Vec::with_capacity(driver.capacity);
     let claimant_info =
         flights_claiming_address(&driver.table, address, &mut claimed, driver.capacity);

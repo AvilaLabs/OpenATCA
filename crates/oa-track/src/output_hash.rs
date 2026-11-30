@@ -60,7 +60,10 @@ pub fn output_hash_into(h: &mut Sha256, o: &TrackOutput) {
             put(h, &oa_math::canon_nan_f32(*v).to_bits().to_le_bytes());
         }
     }
-    put(h, &o.flags);
+    // The low flag byte only, as in every earlier digest version (`O_LOW_QUALITY` is not hashed).
+    for f in &o.flags {
+        put(h, &[crate::types::low_flag_byte(*f)]);
+    }
     for v in &o.ident {
         put(h, &v.to_le_bytes());
     }

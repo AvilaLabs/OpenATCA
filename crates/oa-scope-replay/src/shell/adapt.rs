@@ -148,7 +148,7 @@ pub struct ColumnBuf {
 }
 
 /// The `RF_*` bits of the tracker's `O_*` bits.
-pub fn row_flags(o: u8) -> u8 {
+pub fn row_flags(o: u16) -> u8 {
     let mut f = 0;
     for (from, to) in [
         (O_COAST, RF_COAST),

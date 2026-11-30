@@ -3556,6 +3556,7 @@ mod transaction_tests {
                     north_mmps: 0,
                     vertical_rate_fpm: None,
                     track_callsign: None,
+                    accuracy: crate::input::PositionAccuracy::FIXED_10M,
                 },
             })
             .collect();
@@ -3615,12 +3616,12 @@ mod transaction_tests {
         {
             let line = if let Some(callsign) = track_callsign {
                 format!(
-                    "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\t{callsign}",
+                    "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\t{callsign}\tACCURACY\t10000\t2000\t0\tOK",
                     sequence + 1
                 )
             } else {
                 format!(
-                    "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0",
+                    "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tACCURACY\t10000\t2000\t0\tOK",
                     sequence + 1
                 )
             };
@@ -4382,7 +4383,7 @@ mod transaction_tests {
             for tick in 1..=9i64 {
                 let receipt_ns = issue_receipt_ns + tick * 10 * surveillance::SECOND_NS;
                 let line = format!(
-                    "v1\t{receipt_ns}\t{receipt_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tN123AB",
+                    "v1\t{receipt_ns}\t{receipt_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tN123AB\tACCURACY\t10000\t2000\t0\tOK",
                     tick + 10
                 );
                 regional_step(
@@ -4406,7 +4407,7 @@ mod transaction_tests {
             .enumerate()
             {
                 let line = format!(
-                    "v1\t{now_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tN123AB",
+                    "v1\t{now_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tN123AB\tACCURACY\t10000\t2000\t0\tOK",
                     index + 1
                 );
                 events.push(parse_event_line(&line).unwrap());
@@ -4862,6 +4863,7 @@ mod transaction_tests {
                         north_mmps: 0,
                         vertical_rate_fpm: None,
                         track_callsign: None,
+                        accuracy: crate::input::PositionAccuracy::FIXED_10M,
                     },
                 })
                 .collect(),
@@ -5069,7 +5071,7 @@ mod transaction_tests {
                     let identity = u128::from(index + 1);
                     let address = 0x00aa_0000 + index;
                     parse_event_line(&format!(
-                        "v1\t{time_ns}\t{time_ns}\t{sequence}\tSURVEILLANCE\t{identity:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t{longitude_e7}\t10000\t100000\t0\t0"
+                        "v1\t{time_ns}\t{time_ns}\t{sequence}\tSURVEILLANCE\t{identity:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t{longitude_e7}\t10000\t100000\t0\t0\tACCURACY\t10000\t2000\t0\tOK"
                     ))
                     .unwrap()
                 })
@@ -5783,7 +5785,7 @@ mod transaction_tests {
             let sequence = row + 1;
             let callsign = format!("N{row:05}");
             let line = format!(
-                "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU1\tPOS\t{latitude_e7}\t-870000000\t100\t0\t0\t0\tCALLSIGN\t{callsign}"
+                "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU1\tPOS\t{latitude_e7}\t-870000000\t100\t0\t0\t0\tCALLSIGN\t{callsign}\tACCURACY\t10000\t2000\t0\tOK"
             );
             batch
                 .events
@@ -5804,7 +5806,7 @@ mod transaction_tests {
             let latitude_e7 = 410_000_000 + i32::try_from(index).expect("bounded latitude") * 100;
             let callsign = format!("N{index:05}");
             let line = format!(
-                "v1\t{receipt_ns}\t{receipt_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU1\tPOS\t{latitude_e7}\t-870000000\t100\t0\t0\t0\tCALLSIGN\t{callsign}",
+                "v1\t{receipt_ns}\t{receipt_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU1\tPOS\t{latitude_e7}\t-870000000\t100\t0\t0\t0\tCALLSIGN\t{callsign}\tACCURACY\t10000\t2000\t0\tOK",
                 index + 1
             );
             events.push(parse_event_line(&line).expect("valid bounded synthetic position"));
@@ -5842,7 +5844,7 @@ mod transaction_tests {
         include_flight_setup: bool,
     ) -> ReceiptBatch {
         let mut events = vec![parse_event_line(&format!(
-            "v1\t{receipt_ns}\t{source_ns}\t1\tSURVEILLANCE\t00000000000000000000000000000000\t000abc\tZAU1\tPOS\t{latitude_e7}\t-870000000\t{altitude_ft}\t0\t{north_mmps}\t0\tCALLSIGN\tN123AB"
+            "v1\t{receipt_ns}\t{source_ns}\t1\tSURVEILLANCE\t00000000000000000000000000000000\t000abc\tZAU1\tPOS\t{latitude_e7}\t-870000000\t{altitude_ft}\t0\t{north_mmps}\t0\tCALLSIGN\tN123AB\tACCURACY\t10000\t2000\t0\tOK"
         )).unwrap()];
         if include_flight_setup {
             events.push(parse_event_line(&format!(

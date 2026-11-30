@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use oa_sha256::{sha256, to_hex, Sha256};
 
 use crate::spill::WIDTHS;
-use crate::types::{OutRow, TrackOutput};
+use crate::types::{low_flag_byte, OutRow, TrackOutput};
 
 /// Bytes of one canonical row.
 pub const ROW_BYTES: usize = 96;
@@ -217,7 +217,9 @@ pub fn canon_row(r: &OutRow) -> CanonRow {
     put_f32s::<OFF_VEL_COV, 3>(&mut b, r.vel_cov_m2s2);
     put_f32s::<OFF_MU_H, 2>(&mut b, r.mu_h);
     put_f32s::<OFF_MU_V, 2>(&mut b, r.mu_v);
-    put::<OFF_FLAGS, 1>(&mut b, [r.flags]);
+    // The canonical row keeps the low flag byte (the first eight `O_*` bits); its layout and the
+    // digests over it are fixed. `O_LOW_QUALITY` (bit 8) is not part of it.
+    put::<OFF_FLAGS, 1>(&mut b, [low_flag_byte(r.flags)]);
     put::<OFF_IDENT, 2>(&mut b, r.ident.to_le_bytes());
     put::<OFF_IDENT_NS, 8>(&mut b, r.ident_ns.to_le_bytes());
     put::<OFF_IDENT_CONFLICT, 1>(&mut b, [r.ident_conflict]);

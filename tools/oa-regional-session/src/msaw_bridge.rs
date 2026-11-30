@@ -729,6 +729,9 @@ mod tests {
             position_for_address(3, 0xabc101, Some(1490), Some(-600), 5),
             position_for_address(3, 0xabc102, Some(1490), Some(-600), 6),
         ];
+        // The ground report is stamped after the position of its aircraft: at an equal source
+        // time the two resolve to GROUND_UNKNOWN, whichever came first.
+        batch.events[1].source_ns -= 100_000_000;
         let mut ground = position_for_address(3, 0xabc102, None, None, 7);
         ground.identity.flight_gufi = 0;
         ground.kind = crate::EventKind::Ground;
@@ -1050,6 +1053,7 @@ mod tests {
                     north_mmps: 0,
                     vertical_rate_fpm: Some(-600),
                     track_callsign: None,
+                    accuracy: crate::input::PositionAccuracy::FIXED_10M,
                 },
             }],
         }
@@ -1488,6 +1492,7 @@ mod tests {
                     north_mmps: 0,
                     vertical_rate_fpm: Some(0),
                     track_callsign: None,
+                    accuracy: crate::input::PositionAccuracy::FIXED_10M,
                 },
             })
             .collect();

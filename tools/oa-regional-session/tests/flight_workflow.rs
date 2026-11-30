@@ -540,6 +540,31 @@ fn address_join_keeps_ambiguity_full_gufi_and_cutoff_refusal_visible() {
     );
 }
 
+// Kills attaching a flight to an anonymous (bit 24) address: it carries the same low 24 bits as
+// ADDRESS yet never matches the flight that claims ADDRESS, and the query is counted.
+// REQ: OA-REG-024
+#[test]
+fn an_anonymous_address_never_attaches_to_a_flight_by_address() {
+    let gufi = 0xffff_0000_0000_0000_0000_0000_0000_0001;
+    let mut table = driver(4, 8, 8);
+    for event in active_plan(gufi, ADDRESS, 10, 1) {
+        apply(&mut table, event);
+    }
+    let mut views: Vec<SharedFlightView> = Vec::with_capacity(MAX_DRIVER_FLIGHTS);
+    let icao = flight_views_for_address(&mut table, ADDRESS, CENTRE, 21, &mut views);
+    assert_eq!(icao.status, FlightViewStatus::Found);
+    assert_eq!(views.len(), 1);
+    // Bit 24 set over the same low 24 bits is a different, anonymous address.
+    let anonymous =
+        flight_views_for_address(&mut table, 0x0100_0000 | ADDRESS, CENTRE, 21, &mut views);
+    assert_eq!(anonymous.status, FlightViewStatus::UnknownFlight);
+    assert!(views.is_empty());
+    assert_eq!(
+        oa_regional_session::flight::flight_driver_stats(&table).anonymous_address_queries,
+        1
+    );
+}
+
 // REQ: OA-REG-002
 #[test]
 fn per_flight_as_of_ages_do_not_follow_an_unrelated_live_flight_update() {
@@ -662,6 +687,7 @@ fn identity_binding_requires_an_explicit_flight_operation_and_source_precision_i
             north_mmps: 0,
             vertical_rate_fpm: None,
             track_callsign: None,
+            accuracy: oa_regional_session::input::PositionAccuracy::FIXED_10M,
         },
     };
     assert!(

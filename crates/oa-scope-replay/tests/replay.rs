@@ -188,7 +188,7 @@ fn push(
     vel: (f32, f32),
     alt: f32,
     cov: [f32; 3],
-    flags: u8,
+    flags: u16,
 ) {
     o.t_ns.push(t_ns);
     o.addr.push(addr);

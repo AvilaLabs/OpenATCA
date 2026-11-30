@@ -253,6 +253,7 @@ fn prepare_scenario(config: ScenarioConfig) -> Scenario {
     let tracker_config = TrackerConfig {
         expected_interval_ns: config.sensor_period_ns,
         init_interval_ns: config.sensor_period_ns,
+        init_confirm_window_ns: 3 * config.sensor_period_ns,
         ..TRACKER
     };
     assert_eq!(tracker_config.expected_interval_ns, sensor_site.period_ns);
@@ -310,6 +311,7 @@ impl Pipeline {
         let tracker_config = TrackerConfig {
             expected_interval_ns: scenario.config.sensor_period_ns,
             init_interval_ns: scenario.config.sensor_period_ns,
+            init_confirm_window_ns: 3 * scenario.config.sensor_period_ns,
             ..TRACKER
         };
         Self {

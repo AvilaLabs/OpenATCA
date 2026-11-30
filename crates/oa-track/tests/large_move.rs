@@ -85,7 +85,7 @@ fn update_row(o: &TrackOutput, t_ns: i64) -> usize {
         .unwrap()
 }
 
-type Row = (i64, i32, i32, u8, [u32; 3]);
+type Row = (i64, i32, i32, u16, [u32; 3]);
 
 fn rows_after(o: &TrackOutput, t_ns: i64) -> Vec<Row> {
     (0..o.t_ns.len())
@@ -294,7 +294,7 @@ impl Live {
         *tracker_stats(&self.t)
     }
     /// The flags of the newest row of the track.
-    fn last_flags(&self) -> u8 {
+    fn last_flags(&self) -> u16 {
         *self.out.flags.last().unwrap()
     }
 }
@@ -387,6 +387,7 @@ fn a_report_after_the_window_or_agreeing_with_neither_leaves_the_move_standing()
     let cfg = TrackerConfig {
         expected_interval_ns: 7 * S,
         init_interval_ns: 7 * S,
+        init_confirm_window_ns: 21 * S,
         ..big_config()
     };
     let mut rng = Rng(7);
@@ -791,6 +792,7 @@ fn a_late_replay_that_moves_the_estimate_far_marks_the_track() {
     let cfg = TrackerConfig {
         expected_interval_ns: 20 * S,
         init_interval_ns: 20 * S,
+        init_confirm_window_ns: 60 * S,
         ooo_window_ns: 60 * S,
         clock_step_limit_ns: 120 * S,
         drop_after_ns: 300 * S,
@@ -875,6 +877,7 @@ fn the_window_follows_the_report_rate() {
     let cfg = TrackerConfig {
         expected_interval_ns: 7 * S,
         init_interval_ns: 7 * S,
+        init_confirm_window_ns: 21 * S,
         ..big_config()
     };
     let (s, _) = stats_of(&cfg, &ms, 100.0);

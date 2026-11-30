@@ -30,11 +30,19 @@ use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
     tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_snapshot_at, tracker_stats,
     tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG,
-    M_HAS_VEL, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_UNCERTAIN,
+    M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 
+/// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
+/// anonymous address is tracked under its own key, never equal to an ICAO address.
+const MAX_AIRCRAFT_ADDRESS: u32 = oa_track::MAX_AIRCRAFT_ADDRESS;
+
 pub const SECOND_NS: i64 = 1_000_000_000;
+/// A ground report expires to GROUND_UNKNOWN this long after its source time, ns: ON_GROUND rests
+/// on one `"ground"` altitude string, so it is not held without a fresh report.
+pub const GROUND_EXPIRY_NS: i64 = 15 * SECOND_NS;
 /// Research envelope: 32 simultaneous aircraft and 512 frames, rather than a facility claim.
 pub const MAX_TRACKS: usize = 32;
 pub const MAX_FRAMES: usize = 512;
@@ -334,7 +342,8 @@ pub(crate) fn phase_candidate_status(
         source_ns: event.source_ns,
         sequence: event.sequence,
     };
-    Ok(if order > evidence.latest {
+    let on_ground = matches!(event.kind, EventKind::Ground);
+    Ok(if ground_resolution(evidence, order, on_ground).is_some() {
         PhaseCandidateStatus::Applicable
     } else {
         PhaseCandidateStatus::Stale
@@ -364,26 +373,48 @@ fn prune_ground_transitions(
     ground.retain(|address, _| live.contains_key(address));
 }
 
-fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> bool {
-    ground
-        .get(&address)
-        .is_some_and(|evidence| evidence.on_ground)
+/// True while the address's last ground report is under [`GROUND_EXPIRY_NS`] old at `now_ns`
+/// (a report stamped up to the allowed 2 s ahead of its receipt has a negative age and holds).
+fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_ns: i64) -> bool {
+    ground.get(&address).is_some_and(|evidence| {
+        evidence.on_ground && now_ns.saturating_sub(evidence.latest.source_ns) < GROUND_EXPIRY_NS
+    })
 }
 
-fn ground_state_for_track(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> u8 {
-    if ground_is_current(ground, address) {
+fn ground_state_for_track(
+    ground: &BTreeMap<u32, GroundCausality>,
+    address: u32,
+    now_ns: i64,
+) -> u8 {
+    if ground_is_current(ground, address, now_ns) {
         oa_ca::ON_GROUND
     } else {
         oa_ca::GROUND_UNKNOWN
     }
 }
 
-fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32) -> u8 {
-    if ground_is_current(ground, address) {
+fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_ns: i64) -> u8 {
+    if ground_is_current(ground, address, now_ns) {
         oa_msaw::ON_GROUND
     } else {
         oa_msaw::GROUND_UNKNOWN
     }
+}
+
+/// What a ground (`on_ground`) or position/unknown (`!on_ground`) report at `order` does to an
+/// address's ground evidence: the new latest order and state, or `None` when the report is stale.
+/// A ground report and a position report at one source time cannot be ordered by the stream: they
+/// resolve to GROUND_UNKNOWN whichever came first. Otherwise the later `(source time, sequence)`
+/// wins.
+fn ground_resolution(
+    evidence: &GroundCausality,
+    order: CausalOrder,
+    on_ground: bool,
+) -> Option<(CausalOrder, bool)> {
+    if order.source_ns == evidence.latest.source_ns && on_ground != evidence.on_ground {
+        return Some((order.max(evidence.latest), false));
+    }
+    (order > evidence.latest).then_some((order, on_ground))
 }
 
 fn advance_if_newer(
@@ -395,11 +426,11 @@ fn advance_if_newer(
     let Some(evidence) = s.ground_transitions.get_mut(&address) else {
         return false;
     };
-    if order <= evidence.latest {
+    let Some((latest, state)) = ground_resolution(evidence, order, on_ground) else {
         return false;
-    }
-    evidence.latest = order;
-    evidence.on_ground = on_ground;
+    };
+    evidence.latest = latest;
+    evidence.on_ground = state;
     true
 }
 
@@ -519,7 +550,7 @@ struct PreparedFrameRows {
     snapshot: TrackOutput,
     ca_rows: Vec<CaTrack>,
     tracks: Vec<ObservedTrack>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
     msaw_rows: Vec<oa_msaw::MsawTrack>,
     msaw_altitude_source_unknown: u32,
     /// Rows sent to conflict alert with an unknown vertical rate.
@@ -589,7 +620,7 @@ pub struct SurveillanceFrame {
     /// Aggregate traffic-detail policy actually applied to this frame's raster, when rendered.
     pub traffic_stats: Option<oa_display::core::traffic::TrafficStats>,
     pub tracks: Vec<ObservedTrack>,
-    pub flags: Vec<u8>,
+    pub flags: Vec<u16>,
     pub frame_sha256: [u8; 32],
     pub ca_open: Vec<oa_ca::Alert>,
     /// OA-CA-035: current CA pair connectors submitted to the scope renderer.
@@ -626,6 +657,12 @@ pub struct SurveillanceFrame {
     pub withheld_ca_records: u32,
     pub withheld_msaw_records: u32,
     pub measurement_rejections: u64,
+    /// Confirmed tracks in this frame whose latest report fails the 91.227 bar
+    /// (`O_LOW_QUALITY`): tracked and shown, not hidden.
+    pub low_quality_tracks: u32,
+    /// Tentative (not yet confirmed) tracks at this frame's time: reports the tracker holds but
+    /// has not yet confirmed, so they are not in `tracks`.
+    pub tentative_tracks: u32,
     pub ground_transitions_applied: u64,
     pub ground_transitions_unmatched: u64,
     pub ground_transitions_stale: u64,
@@ -886,9 +923,15 @@ fn tracker_config_for_profile(profile: SurveillanceProfile) -> oa_track::Tracker
         confirm_pool: profile.max_tracks,
         ..DEFAULT_CONFIG
     };
+    if profile.tracker_timing == TrackerTimingProfile::DefaultV1 {
+        // Live ADS-B: readsb's own coverage-gap definition, not three one-second intervals.
+        tracker_config.init_confirm_window_ns = oa_track::params::ADSB_CONFIRM_WINDOW_NS;
+    }
     if profile.tracker_timing == TrackerTimingProfile::ArchivedFixed10_30_120V1 {
         tracker_config.expected_interval_ns = RECORDED_HOUR_EXPECTED_INTERVAL_NS;
         tracker_config.init_interval_ns = RECORDED_HOUR_INIT_INTERVAL_NS;
+        tracker_config.init_confirm_window_ns =
+            i64::from(tracker_config.init_n).saturating_mul(RECORDED_HOUR_INIT_INTERVAL_NS);
         tracker_config.drop_after_ns = RECORDED_HOUR_DROP_AFTER_NS;
     }
     tracker_config
@@ -1184,7 +1227,7 @@ fn surveillance_stage_event_at_cutoff(
     }
     if matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown) {
         let address = event.identity.aircraft_address;
-        if event.identity.flight_gufi != 0 || address == 0 || address > 0x00ff_ffff {
+        if event.identity.flight_gufi != 0 || address == 0 || address > MAX_AIRCRAFT_ADDRESS {
             return Err(SurveillanceStageError::InvalidPosition);
         }
     }
@@ -1202,11 +1245,13 @@ fn surveillance_stage_event_at_cutoff(
         longitude_e7,
         altitude_ft,
         track_callsign,
+        accuracy,
         ..
     } = event.kind
     {
         if event.identity.aircraft_address == 0
-            || event.identity.aircraft_address > 0x00ff_ffff
+            || event.identity.aircraft_address > MAX_AIRCRAFT_ADDRESS
+            || !accuracy.is_valid()
             || !(-900_000_000..=900_000_000).contains(&latitude_e7)
             || !(-1_800_000_000..=1_800_000_000).contains(&longitude_e7)
             || altitude_ft.is_some_and(|alt| !(-2_000..=100_000).contains(&alt))
@@ -1245,17 +1290,29 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             north_mmps,
             vertical_rate_fpm,
             track_callsign,
+            accuracy,
         } => {
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             *s.down.get_mut(index).ok_or("source index")? = false;
             let before = *tracker_stats(&s.tracker);
+            // The report's own noise (never a fixed value), in variances of metres squared.
+            let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
+            let vel_sigma_mps = f64::from(accuracy.vel_sigma_mmps) / 1000.0;
+            let pos_var = (pos_sigma_m * pos_sigma_m) as f32;
+            let vel_var = (vel_sigma_mps * vel_sigma_mps) as f32;
+            let measurement_flags = (if accuracy.has_velocity { M_HAS_VEL } else { 0 })
+                | (if accuracy.low_quality {
+                    M_LOW_QUALITY
+                } else {
+                    0
+                });
             tracker_update(
                 &mut s.tracker,
                 &Measurement {
                     toa_ns: event.source_ns,
-                    pos_cov_m2: [100.0, 0.0, 100.0],
-                    vel_cov_m2s2: [4.0, 0.0, 4.0],
+                    pos_cov_m2: [pos_var, 0.0, pos_var],
+                    vel_cov_m2s2: [vel_var, 0.0, vel_var],
                     vel_east_mps: east_mmps as f32 / 1000.0,
                     vel_north_mps: north_mmps as f32 / 1000.0,
                     lat_e7: latitude_e7,
@@ -1266,9 +1323,9 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     alt_quant_ft: 25,
                     sensor: 1,
                     ident: NO_IDENT,
-                    flags: M_HAS_VEL,
+                    flags: measurement_flags,
                     category: 0,
-                    vel_lag_s: 0.0,
+                    vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
                 },
                 &mut s.drain,
             );
@@ -1870,7 +1927,7 @@ fn append_current_track_row(
         },
         vrate_fpm: ca_rate,
         flags: ca_flags,
-        ground: ground_state_for_track(&s.ground_transitions, address),
+        ground: ground_state_for_track(&s.ground_transitions, address, time_ns),
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
@@ -1952,7 +2009,7 @@ fn append_msaw_track(
         },
         vrate_fpm: msaw_rate,
         flags: msaw_flags,
-        ground: ground_state_for_msaw(&s.ground_transitions, address),
+        ground: ground_state_for_msaw(&s.ground_transitions, address, time_ns),
         alt_age_s: age_s,
         alt_change_10s_ft: f32::NAN,
         ground_ft: f32::NAN,
@@ -2365,6 +2422,20 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     Ok(warnings)
 }
 
+/// Confirmed tracks flagged low quality, and tentative tracks, for the frame being finished.
+fn quality_counts(s: &Surveillance, flags: &[u16]) -> Result<(u32, u32), String> {
+    let low_quality = u32::try_from(
+        flags
+            .iter()
+            .filter(|flag| **flag & O_LOW_QUALITY != 0)
+            .count(),
+    )
+    .map_err(|_| "low-quality track count overflow")?;
+    let tentative = u32::try_from(tracker_counts(&s.tracker).0)
+        .map_err(|_| "tentative track count overflow")?;
+    Ok((low_quality, tentative))
+}
+
 fn surveillance_finish_with_policy(
     s: &mut Surveillance,
     ownership: Option<&OwnershipStatus>,
@@ -2462,6 +2533,7 @@ fn surveillance_finish_with_policy(
         )
     };
     let track_transport_seen_ns = s.seen.first().copied().flatten();
+    let (low_quality_tracks, tentative_tracks) = quality_counts(s, &flags)?;
     s.completed = true;
     s.failed = false;
     if !include_surveillance {
@@ -2507,6 +2579,8 @@ fn surveillance_finish_with_policy(
         withheld_ca_records,
         withheld_msaw_records,
         measurement_rejections: s.measurement_rejections,
+        low_quality_tracks,
+        tentative_tracks,
         ground_transitions_applied: s.ground_transitions_applied,
         ground_transitions_unmatched: s.ground_transitions_unmatched,
         ground_transitions_stale: s.ground_transitions_stale,
@@ -3673,7 +3747,7 @@ mod tests {
 
     const SPARSE_TEST_ADDRESS: u32 = 0x00ab_cdef;
 
-    fn rate_row(flags: u8, rate_fpm: f32, var_fps2: f32) -> OutRow {
+    fn rate_row(flags: u16, rate_fpm: f32, var_fps2: f32) -> OutRow {
         OutRow {
             t_ns: 0,
             addr: 1,
@@ -4503,6 +4577,7 @@ mod tests {
                 north_mmps: 0,
                 vertical_rate_fpm: Some(0),
                 track_callsign: None,
+                accuracy: crate::input::PositionAccuracy::FIXED_10M,
             },
         }
     }
@@ -4805,7 +4880,7 @@ mod tests {
         let grounded = surveillance_finish(&mut s, None)?;
         assert_eq!(grounded.ground_transitions_stale, 1);
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, addr_a),
+            ground_state_for_track(&s.ground_transitions, addr_a, receipt_ns),
             oa_ca::ON_GROUND
         );
         assert_eq!(
@@ -4835,7 +4910,7 @@ mod tests {
         let replayed = surveillance_finish(&mut s, None)?;
         assert!(replayed.tracker_stats.refiltered > grounded.tracker_stats.refiltered);
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, addr_a),
+            ground_state_for_track(&s.ground_transitions, addr_a, replay_receipt_ns),
             oa_ca::ON_GROUND
         );
 
@@ -4857,7 +4932,7 @@ mod tests {
             Some(later_source_ns)
         );
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, addr_a),
+            ground_state_for_track(&s.ground_transitions, addr_a, later_receipt_ns),
             oa_ca::GROUND_UNKNOWN
         );
         assert!(resumed
@@ -4867,10 +4942,12 @@ mod tests {
         Ok(())
     }
 
-    // Kills timestamp-only ties: receipt sequence breaks equal source-time POS/GROUND ties.
-    // REQ: OA-REG-002
+    // Kills timestamp-only ordering and stream-order resolution of equal source times: a ground
+    // report and a position report at one source time resolve to GROUND_UNKNOWN whichever came
+    // first, while a ground report with a source time after the position's still wins.
+    // REQ: OA-REG-022
     #[test]
-    fn same_source_time_ground_order_follows_normalized_sequence() -> Result<(), String> {
+    fn same_source_time_ground_and_position_resolve_to_ground_unknown() -> Result<(), String> {
         let mut s = new_surveillance();
         let [pos_then_ground, ground_then_pos, newer_source, exact_tie] =
             [0x123456, 0x123457, 0x123458, 0x123459];
@@ -4890,11 +4967,15 @@ mod tests {
         surveillance_event(&mut s, &ground(tied, tied, exact_tie, 16))?;
         let frame = surveillance_finish(&mut s, None)?;
 
-        assert_eq!(frame.ground_transitions_applied, 3);
-        assert_eq!(frame.ground_transitions_stale, 1);
+        // Derivation: ground rows 11, 12, 14 and 16 each change the state (11 and 16 by the tie
+        // rule, 12 and 14 by being newer than the seed positions); none is stale. Position rows
+        // never count as transitions.
+        assert_eq!(frame.ground_transitions_applied, 4);
+        assert_eq!(frame.ground_transitions_stale, 0);
         for (address, order, on_ground) in [
-            (pos_then_ground, 11, true),
+            (pos_then_ground, 11, false),
             (ground_then_pos, 13, false),
+            (newer_source, 14, true),
             (exact_tie, 16, false),
         ] {
             assert!(s.ground_transitions.get(&address).is_some_and(|state| {
@@ -4907,8 +4988,8 @@ mod tests {
             };
             assert_eq!(
                 (
-                    ground_state_for_track(&s.ground_transitions, address),
-                    ground_state_for_msaw(&s.ground_transitions, address),
+                    ground_state_for_track(&s.ground_transitions, address, tied),
+                    ground_state_for_msaw(&s.ground_transitions, address, tied),
                 ),
                 expected
             );
@@ -4918,7 +4999,11 @@ mod tests {
         surveillance_begin(&mut s, coast)?;
         surveillance_finish(&mut s, None)?;
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, pos_then_ground),
+            ground_state_for_track(&s.ground_transitions, pos_then_ground, coast),
+            oa_ca::GROUND_UNKNOWN
+        );
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, newer_source, coast),
             oa_ca::ON_GROUND
         );
         let later_source_time = 5 * SECOND_NS;
@@ -4929,11 +5014,11 @@ mod tests {
         )?;
         surveillance_finish(&mut s, None)?;
         assert_eq!(
-            ground_state_for_track(&s.ground_transitions, newer_source),
+            ground_state_for_track(&s.ground_transitions, newer_source, later_source_time),
             oa_ca::GROUND_UNKNOWN
         );
         assert_eq!(
-            ground_state_for_msaw(&s.ground_transitions, newer_source),
+            ground_state_for_msaw(&s.ground_transitions, newer_source, later_source_time),
             oa_msaw::GROUND_UNKNOWN
         );
         Ok(())
@@ -5062,7 +5147,7 @@ mod tests {
                         oa_ca::GROUND_UNKNOWN
                     };
                     assert_eq!(
-                        ground_state_for_track(&consumer.ground_transitions, address),
+                        ground_state_for_track(&consumer.ground_transitions, address, cutoff),
                         expected,
                         "seed {seed} cutoff {cutoff} address {address:06X}"
                     );
@@ -5186,10 +5271,13 @@ mod tests {
         let mut surveillance =
             surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
         let mut latest = None;
-        for tick in 0..=42i64 {
+        // Three reports 25 s apart: past the live profile's 20 s confirmation window, inside the
+        // archived profile's 90 s (3 x 30 s). Eighty-five ticks leave the last report 35 s old,
+        // past the archived coast age (3 x 10 s) and inside its 120 s drop age.
+        for tick in 0..=85i64 {
             let cutoff = base_ns + tick * SECOND_NS;
             surveillance_begin(&mut surveillance, cutoff)?;
-            if [0, 4, 8].contains(&tick) {
+            if [0, 25, 50].contains(&tick) {
                 let sequence =
                     u64::try_from(tick).map_err(|_| "fixture tick exceeds sequence width")?;
                 let mut event = position(cutoff, cutoff, SPARSE_TEST_ADDRESS, sequence);
@@ -5230,6 +5318,262 @@ mod tests {
             .any(|(track, flags)| {
                 track.address == SPARSE_TEST_ADDRESS && flags & O_COAST == O_COAST
             }));
+        Ok(())
+    }
+
+    /// `position` carrying the given accuracy.
+    fn position_accurate(
+        receipt_ns: i64,
+        address: u32,
+        sequence: u64,
+        accuracy: crate::input::PositionAccuracy,
+    ) -> NormalizedEvent {
+        let mut event = position(receipt_ns, receipt_ns, address, sequence);
+        if let EventKind::Position { accuracy: slot, .. } = &mut event.kind {
+            *slot = accuracy;
+        }
+        event
+    }
+
+    /// Two reports one second apart for each (address, accuracy) pair; returns the last frame.
+    fn run_pair(
+        s: &mut Surveillance,
+        rows: &[(u32, crate::input::PositionAccuracy)],
+        first_second: i64,
+    ) -> Result<SurveillanceFrame, String> {
+        let mut latest = None;
+        for step in 0..2i64 {
+            let time = (first_second + step) * SECOND_NS;
+            surveillance_begin(s, time)?;
+            for (index, (address, accuracy)) in rows.iter().copied().enumerate() {
+                let sequence = u64::try_from(first_second + step)
+                    .map_err(|_| "negative fixture second")?
+                    * 100
+                    + u64::try_from(index).map_err(|_| "fixture index")?;
+                surveillance_event(s, &position_accurate(time, address, sequence, accuracy))?;
+            }
+            latest = Some(surveillance_finish(s, None)?);
+        }
+        latest.ok_or_else(|| "no frame".to_owned())
+    }
+
+    fn accuracy_of_epu(epu_m: f64, low_quality: bool) -> crate::input::PositionAccuracy {
+        crate::input::PositionAccuracy {
+            pos_sigma_mm: (epu_m / 2.4477 * 1000.0).round() as u32,
+            vel_sigma_mmps: 10_000,
+            vel_lag_ms: 0,
+            has_velocity: true,
+            low_quality,
+        }
+    }
+
+    fn track_r95_and_flags(frame: &SurveillanceFrame, address: u32) -> (f32, u16) {
+        let index = frame
+            .tracks
+            .iter()
+            .position(|track| track.address == address)
+            .expect("the track is confirmed and published");
+        (frame.tracks[index].r95_mm as f32, frame.flags[index])
+    }
+
+    // Kills a tracker that drops a below-bar row or omits its flag: every below-bar row gives a
+    // confirmed track with O_LOW_QUALITY and O_UNCERTAIN, sized by the row's own accuracy, and a
+    // passing row clears the flag again.
+    // REQ: OA-REG-021
+    #[test]
+    fn below_bar_rows_confirm_flagged_with_their_own_noise_and_recover_on_a_passing_row(
+    ) -> Result<(), String> {
+        // Derivation: NACp 7 is EPU 185.2 m and unknown is 926 m, each divided by 2.4477 to a
+        // one-axis sigma; NACp 9 (30 m) is the passing row. A track is no better than its input
+        // and a coarser input gives a larger track radius.
+        let nacp7 = accuracy_of_epu(185.2, true);
+        let unknown = crate::input::PositionAccuracy::UNKNOWN;
+        let passing = accuracy_of_epu(30.0, false);
+        let mut s = new_surveillance();
+        let frame = run_pair(
+            &mut s,
+            &[(0x111111, nacp7), (0x222222, unknown), (0x333333, passing)],
+            1,
+        )?;
+        let (r95_nacp7, flags_nacp7) = track_r95_and_flags(&frame, 0x111111);
+        let (r95_unknown, flags_unknown) = track_r95_and_flags(&frame, 0x222222);
+        let (r95_passing, flags_passing) = track_r95_and_flags(&frame, 0x333333);
+        for flags in [flags_nacp7, flags_unknown] {
+            assert_eq!(flags & O_LOW_QUALITY, O_LOW_QUALITY);
+            assert_eq!(flags & O_UNCERTAIN, O_UNCERTAIN);
+        }
+        assert_eq!(flags_passing & O_LOW_QUALITY, 0);
+        assert!(r95_unknown <= 926_000.0 && r95_unknown > r95_nacp7);
+        assert!(r95_nacp7 <= 185_200.0 && r95_nacp7 > r95_passing);
+        assert_eq!(frame.low_quality_tracks, 2);
+
+        // A passing row after a below-bar one clears the flag on the next frame.
+        let mut s = new_surveillance();
+        run_pair(&mut s, &[(0x111111, nacp7)], 1)?;
+        surveillance_begin(&mut s, 3 * SECOND_NS)?;
+        surveillance_event(
+            &mut s,
+            &position_accurate(3 * SECOND_NS, 0x111111, 300, passing),
+        )?;
+        let recovered = surveillance_finish(&mut s, None)?;
+        let (_, flags) = track_r95_and_flags(&recovered, 0x111111);
+        assert_eq!(flags & O_LOW_QUALITY, 0);
+        assert_eq!(recovered.low_quality_tracks, 0);
+        Ok(())
+    }
+
+    // Kills a tracker that sizes every row at the old fixed 10 m: a NACp 10 track (EPU 10 m,
+    // sigma 4.09 m) ends smaller than a track fed the same reports at sigma 10 m.
+    // REQ: OA-REG-021
+    #[test]
+    fn nacp_10_covariance_comes_from_nacp_not_the_fixed_ten_metres() -> Result<(), String> {
+        let nacp10 = accuracy_of_epu(10.0, false);
+        let mut s = new_surveillance();
+        let frame = run_pair(
+            &mut s,
+            &[
+                (0x111111, nacp10),
+                (0x222222, crate::input::PositionAccuracy::FIXED_10M),
+            ],
+            1,
+        )?;
+        let (r95_nacp10, _) = track_r95_and_flags(&frame, 0x111111);
+        let (r95_fixed, _) = track_r95_and_flags(&frame, 0x222222);
+        // Derivation: sigma 4.086 m against 10 m is a ratio of 0.41; the filter posterior keeps
+        // most of that ratio, so require it to be under 0.7.
+        assert!(r95_nacp10 < 0.7 * r95_fixed, "{r95_nacp10} vs {r95_fixed}");
+        Ok(())
+    }
+
+    // Kills an anonymous (bit 24) address sharing a track or a flight with the ICAO address of the
+    // same low 24 bits, and an anonymous track without the unconfirmed-identity flag.
+    // REQ: OA-REG-024
+    #[test]
+    fn anonymous_address_is_its_own_unconfirmed_track() -> Result<(), String> {
+        let icao = 0x00AB_CDEF;
+        let anonymous = 0x0100_0000 | icao;
+        let mut s = new_surveillance();
+        let accuracy = crate::input::PositionAccuracy::FIXED_10M;
+        let frame = run_pair(&mut s, &[(icao, accuracy), (anonymous, accuracy)], 1)?;
+        assert_eq!(frame.tracks.len(), 2);
+        let (_, icao_flags) = track_r95_and_flags(&frame, icao);
+        let (_, anonymous_flags) = track_r95_and_flags(&frame, anonymous);
+        assert_eq!(
+            anonymous_flags & O_IDENTITY_UNCONFIRMED,
+            O_IDENTITY_UNCONFIRMED
+        );
+        assert_eq!(icao_flags & O_IDENTITY_UNCONFIRMED, 0);
+        Ok(())
+    }
+
+    // Kills a confirmation window that is not 20 s on the live profile: reports 8 s apart confirm,
+    // reports 25 s apart do not and are counted tentative.
+    // REQ: OA-REG-021
+    #[test]
+    fn live_profile_confirms_reports_eight_seconds_apart_not_twenty_five() -> Result<(), String> {
+        let accuracy = crate::input::PositionAccuracy::FIXED_10M;
+        let mut s = new_surveillance();
+        let mut latest = None;
+        // Two reports 8 s apart, all inside the 20 s window.
+        for second in [1i64, 9] {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            let sequence = u64::try_from(second).map_err(|_| "second")?;
+            surveillance_event(
+                &mut s,
+                &position_accurate(second * SECOND_NS, 0x111111, sequence, accuracy),
+            )?;
+            latest = Some(surveillance_finish(&mut s, None)?);
+        }
+        let confirmed = latest.ok_or("no frame")?;
+        assert_eq!(confirmed.tracks.len(), 1);
+        assert_eq!(confirmed.tentative_tracks, 0);
+
+        let mut s = new_surveillance();
+        let mut latest = None;
+        // 25 s apart: the second report is past the window, so no track is confirmed.
+        for second in [1i64, 26] {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            let sequence = u64::try_from(second).map_err(|_| "second")?;
+            surveillance_event(
+                &mut s,
+                &position_accurate(second * SECOND_NS, 0x111111, sequence, accuracy),
+            )?;
+            latest = Some(surveillance_finish(&mut s, None)?);
+        }
+        let tentative = latest.ok_or("no frame")?;
+        assert!(tentative.tracks.is_empty());
+        assert_eq!(tentative.tentative_tracks, 1);
+        Ok(())
+    }
+
+    // Kills a window change leaking to other profiles: every profile except the live one keeps
+    // init_n x init_interval.
+    // REQ: OA-REG-021
+    #[test]
+    fn only_the_live_profile_has_its_own_confirmation_window() {
+        let live = tracker_config_for_profile(DEFAULT_SURVEILLANCE_PROFILE);
+        assert_eq!(
+            live.init_confirm_window_ns,
+            oa_track::params::ADSB_CONFIRM_WINDOW_NS
+        );
+        assert_eq!(live.init_confirm_window_ns, 20 * SECOND_NS);
+        let mut archived_profile = DEFAULT_SURVEILLANCE_PROFILE;
+        archived_profile.tracker_timing = TrackerTimingProfile::ArchivedFixed10_30_120V1;
+        let archived = tracker_config_for_profile(archived_profile);
+        // Derivation: init_n 2 x the 30 s archived init interval = 60 s, per the old computation.
+        assert_eq!(
+            archived.init_confirm_window_ns,
+            i64::from(archived.init_n) * archived.init_interval_ns
+        );
+        assert_eq!(
+            archived.init_confirm_window_ns,
+            i64::from(archived.init_n) * RECORDED_HOUR_INIT_INTERVAL_NS
+        );
+    }
+
+    // Kills a ground state that never expires or that hides the aircraft from CA and MSAW:
+    // ON_GROUND lapses to GROUND_UNKNOWN after 15 s and an airborne position clears it at once.
+    // REQ: OA-REG-022
+    #[test]
+    fn ground_state_expires_after_fifteen_seconds_and_an_airborne_position_clears_it(
+    ) -> Result<(), String> {
+        let address = 0x123456;
+        let mut s = new_surveillance();
+        seed_confirmed_tracks(&mut s, &[address, 0x123457])?;
+        let at = 3 * SECOND_NS;
+        surveillance_begin(&mut s, at)?;
+        surveillance_event(&mut s, &ground(at, at, address, 10))?;
+        let grounded = surveillance_finish(&mut s, None)?;
+        assert!(grounded.ca_stats.ground_excluded > 0);
+        let state = |now_ns| ground_state_for_track(&s.ground_transitions, address, now_ns);
+        // Derivation: ground at 3 s holds while age < 15 s, so 17.999 s still holds and 18 s lapses.
+        assert_eq!(state(at + GROUND_EXPIRY_NS - 1), oa_ca::ON_GROUND);
+        assert_eq!(state(at + GROUND_EXPIRY_NS), oa_ca::GROUND_UNKNOWN);
+        assert_eq!(
+            ground_state_for_msaw(&s.ground_transitions, address, at + GROUND_EXPIRY_NS),
+            oa_msaw::GROUND_UNKNOWN
+        );
+        // The expired aircraft is evaluated by CA: it is not excluded as ground any more.
+        let later = at + GROUND_EXPIRY_NS;
+        surveillance_begin(&mut s, later)?;
+        let expired = surveillance_finish(&mut s, None)?;
+        assert_eq!(expired.ca_stats.ground_excluded, 0);
+        assert_eq!(expired.ca_stats.tracks, 2);
+
+        // An airborne position clears ON_GROUND without waiting for the expiry.
+        let mut s = new_surveillance();
+        seed_confirmed_tracks(&mut s, &[address, 0x123457])?;
+        surveillance_begin(&mut s, at)?;
+        surveillance_event(&mut s, &ground(at, at, address, 10))?;
+        surveillance_finish(&mut s, None)?;
+        let next = 4 * SECOND_NS;
+        surveillance_begin(&mut s, next)?;
+        surveillance_event(&mut s, &position(next, next, address, 11))?;
+        surveillance_finish(&mut s, None)?;
+        assert_eq!(
+            ground_state_for_track(&s.ground_transitions, address, next),
+            oa_ca::GROUND_UNKNOWN
+        );
         Ok(())
     }
 

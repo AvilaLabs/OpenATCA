@@ -226,6 +226,17 @@ pub const INIT_M: u8 = 2;
 /// Window of reports the M must fall in (the N of M-of-N). The window in time is N expected
 /// intervals.
 pub const INIT_N: u8 = 3;
+/// The confirmation window of the live ADS-B profile, ns: readsb's own coverage-gap definition: a
+/// position after 20 s without one is marked stale.
+pub const ADSB_CONFIRM_WINDOW_NS: i64 = 20 * NS_PER_S;
+/// The 95% horizontal position radius taken for a report of unknown accuracy (NACp 0, none in the
+/// carry age, or a source that is not ADS-B), metres. The NACp 5 bound (0.5 NM, 95%): an unknown
+/// accuracy is taken at a bound worse than the 14 CFR 91.227 minimum (NACp 8, 92.6 m), never
+/// better.
+pub const UNKNOWN_POSITION_EPU_M: f64 = 926.0;
+/// Per-axis 1-sigma velocity noise for a report whose NACv is unknown, m/s: the NACv 1 bound
+/// (10 m/s) taken as a sigma, never a calibrated value for a better class.
+pub const UNKNOWN_VEL_SIGMA_MPS: f64 = 10.0;
 /// Expected interval between reports of one aircraft, ns: ADS-B squitters position at 2 Hz and
 /// the receiver network delivers about 1 per second. Set from the recorded interval
 /// distribution of the input (the scoring run measures it from the thinned set).

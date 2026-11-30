@@ -1,6 +1,13 @@
 //! The adapter from decoded adsb.lol reports to tracker measurements. Core (pure): a function of
 //! the reports and the settings.
 //!
+//! Admission has two modes ([`AdmitMode`]). **Quality** (the default, for scoring and scope replay)
+//! gates with oa-truth's rules, as below. **Live** (the regional session's tracker input) never
+//! removes a report for quality: every report with a valid position is tracked, whatever its
+//! source type, its own NACp, NIC, SIL and version only set its measurement noise and the
+//! [`M_LOW_QUALITY`] flag (a report that fails the 14 CFR 91.227 bar). Truth building does not
+//! use this adapter and keeps oa-truth's gate unchanged.
+//!
 //! Gating is oa-truth's, not a copy: [`oa_truth::quality_check`] applies the same rules (valid
 //! position, readsb stale flag, ADS-B source, carried-forward NACp, NIC, SIL and version
 //! gates) in the same units, and the removal reasons are `oa_truth::REMOVE_NAMES`. What differs
@@ -34,10 +41,25 @@ pub const REM_STALE: usize = oa_truth::REM_STALE;
 /// Canonical removal-reason index for a report with a non-ADS-B source selector.
 pub const REM_SOURCE: usize = oa_truth::REM_SOURCE;
 
-use crate::params::{BARO_QUANT_FT, DEFAULT_NACV, NACV_VEL_SIGMA_MPS, POS_SIGMA_SCALE, VEL_LAG_S};
-use crate::types::{Measurement, M_ALT_GEOMETRIC, M_HAS_VEL, NONE_I32 as NONE_ALT, NO_IDENT};
+use crate::params::{
+    BARO_QUANT_FT, DEFAULT_NACV, NACV_VEL_SIGMA_MPS, POS_SIGMA_SCALE, UNKNOWN_POSITION_EPU_M,
+    UNKNOWN_VEL_SIGMA_MPS, VEL_LAG_S,
+};
+use crate::types::{
+    Measurement, M_ALT_GEOMETRIC, M_HAS_VEL, M_LOW_QUALITY, NONE_I32 as NONE_ALT, NO_IDENT,
+};
 
 const MPS_PER_KT: f64 = 0.514_444_444_444;
+
+/// How the adapter admits a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitMode {
+    /// oa-truth's gate removes a report that fails it (scoring, scope replay).
+    Quality,
+    /// Every report with a valid position is tracked, whatever its source type; quality only sets
+    /// the noise and [`M_LOW_QUALITY`].
+    Live,
+}
 
 /// Settings of the adapter. Plain record (A1); A7.2: cold struct, size guard waived.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,6 +76,8 @@ pub struct AdsbConfig {
     pub baro_quant_ft: u16,
     /// Sensor identifier written to every measurement.
     pub sensor: u16,
+    /// Whether quality removes a report.
+    pub admit: AdmitMode,
 }
 
 /// The design's values.
@@ -64,6 +88,13 @@ pub const DEFAULT_ADSB_CONFIG: AdsbConfig = AdsbConfig {
     vel_sigma_mps: NACV_VEL_SIGMA_MPS,
     baro_quant_ft: BARO_QUANT_FT,
     sensor: 0,
+    admit: AdmitMode::Quality,
+};
+
+/// The live tracker input: the design's values with [`AdmitMode::Live`].
+pub const LIVE_ADSB_CONFIG: AdsbConfig = AdsbConfig {
+    admit: AdmitMode::Live,
+    ..DEFAULT_ADSB_CONFIG
 };
 
 impl Default for AdsbConfig {
@@ -96,8 +127,13 @@ pub struct AdsbStats {
     /// short leg, are truth's own and stay zero here).
     pub removed: [u64; REMOVE_KINDS],
     pub with_velocity: u64,
-    /// Velocities used with the default NACv.
+    /// Velocities used with the default NACv (quality mode) or the unknown-NACv sigma (live mode).
     pub velocity_default_nacv: u64,
+    /// Live mode: reports tracked although they fail the 91.227 bar ([`M_LOW_QUALITY`]).
+    pub low_quality: u64,
+    /// Live mode: reports tracked with the unknown-accuracy position radius
+    /// ([`UNKNOWN_POSITION_EPU_M`]).
+    pub position_accuracy_unknown: u64,
     /// Velocities not used because the configured sigma for their NACv is not a positive number.
     pub velocity_refused: u64,
     pub with_altitude: u64,
@@ -300,24 +336,12 @@ pub fn adsb_measurements_with_cache_indexed(
         if order_refused {
             stats.quality_state_order_refused += 1;
         }
-        if let Some(why) = v.removal {
-            if let Some(c) = stats.removed.get_mut(why) {
-                *c += 1;
-            }
+        let Some(position) = admit_position(cfg, &row, &v, &mut stats) else {
             continue;
-        }
-        let sigma = nacp_epu_m(v.nacp.unwrap_or(0)) / SIGMA95 * cfg.pos_sigma_scale;
-        if !sigma.is_finite() {
-            // NACp 0 cannot pass the gate (min_nacp >= 1); a refusal here is a gate misuse.
-            if let Some(c) = stats.removed.get_mut(oa_truth::REM_NACP) {
-                *c += 1;
-            }
-            continue;
-        }
-        let var = (sigma * sigma) as f32;
+        };
         let mut m = Measurement {
             toa_ns: t,
-            pos_cov_m2: [var, 0.0, var],
+            pos_cov_m2: [position.var, 0.0, position.var],
             vel_cov_m2s2: [0.0; 3],
             vel_east_mps: 0.0,
             vel_north_mps: 0.0,
@@ -333,23 +357,16 @@ pub fn adsb_measurements_with_cache_indexed(
             } else {
                 row.squawk
             },
-            flags: 0,
+            flags: if position.low_quality {
+                M_LOW_QUALITY
+            } else {
+                0
+            },
             category: row.category,
             vel_lag_s: 0.0,
         };
         if row.gs_dkt != NONE_U16 && row.track_ddeg != NONE_U16 {
-            let nacv = match v.nacv {
-                Some(k) if (1..=4).contains(&k) => k,
-                _ => {
-                    stats.velocity_default_nacv += 1;
-                    cfg.default_nacv
-                }
-            };
-            let sigma = cfg
-                .vel_sigma_mps
-                .get(usize::from(nacv))
-                .copied()
-                .filter(|x| !x.is_nan() && *x > 0.0);
+            let sigma = velocity_sigma(cfg, v.nacv, &mut stats);
             if let Some(sv) = sigma {
                 let speed = f64::from(row.gs_dkt) * 0.1 * MPS_PER_KT;
                 let ang = (f64::from(row.track_ddeg) * 0.1).to_radians();
@@ -383,4 +400,101 @@ pub fn adsb_measurements_with_cache_indexed(
         out.push((i as usize, m));
     }
     (out, stats)
+}
+
+/// What admission decided about one report's position.
+struct PositionAdmit {
+    /// Per-axis position variance, m^2.
+    var: f32,
+    /// The report fails the 91.227 bar (live mode only; quality mode removes such a report).
+    low_quality: bool,
+}
+
+/// True for the source types oa-truth keeps as ADS-B (and a file without the column).
+fn adsb_source(source: u8) -> bool {
+    source == oa_adsb::NONE_U8 || oa_truth::ADSB_SOURCES.contains(&source)
+}
+
+/// Whether the report fails the 14 CFR 91.227 bar: NACp under the minimum, NIC, SIL or version
+/// under theirs, any of them unknown, or a source that is not ADS-B. An unknown version fails here
+/// (oa-truth passes it).
+fn fails_bar(v: &oa_truth::QualityVerdict, source: u8, gates: &TruthConfig) -> bool {
+    !adsb_source(source)
+        || v.nacp.is_none_or(|x| x < gates.min_nacp || x > 11)
+        || v.nic.is_none_or(|x| x < gates.min_nic)
+        || v.sil.is_none_or(|x| x < gates.required_sil)
+        || v.version.is_none_or(|x| x < gates.min_version)
+}
+
+/// Admits or removes one report and sets its position noise. Quality mode removes on oa-truth's
+/// verdict; live mode removes only an invalid position, and takes
+/// the NACp bound (or [`UNKNOWN_POSITION_EPU_M`] when the accuracy is unknown or the source is not
+/// ADS-B) as the noise.
+fn admit_position(
+    cfg: &AdsbConfig,
+    row: &oa_adsb::Row,
+    v: &oa_truth::QualityVerdict,
+    stats: &mut AdsbStats,
+) -> Option<PositionAdmit> {
+    let live = cfg.admit == AdmitMode::Live;
+    let removal = if live {
+        let valid = (-900_000_000..=900_000_000).contains(&row.lat_e7)
+            && (-1_800_000_000..=1_800_000_000).contains(&row.lon_e7);
+        // Every source type is admitted: a row with a valid position is an aircraft. A source
+        // that is not ADS-B gets the unknown-accuracy radius and fails the bar (D13).
+        (!valid).then_some(oa_truth::REM_INVALID)
+    } else {
+        v.removal
+    };
+    if let Some(why) = removal {
+        if let Some(c) = stats.removed.get_mut(why) {
+            *c += 1;
+        }
+        return None;
+    }
+    let known_nacp = v
+        .nacp
+        .filter(|n| (1..=11).contains(n) && adsb_source(row.source));
+    let epu = match (live, known_nacp) {
+        (_, Some(n)) => nacp_epu_m(n),
+        (true, None) => {
+            stats.position_accuracy_unknown += 1;
+            UNKNOWN_POSITION_EPU_M
+        }
+        (false, None) => nacp_epu_m(v.nacp.unwrap_or(0)),
+    };
+    let sigma = epu / SIGMA95 * cfg.pos_sigma_scale;
+    if !sigma.is_finite() {
+        // NACp 0 cannot pass the gate (min_nacp >= 1); a refusal here is a gate misuse.
+        if let Some(c) = stats.removed.get_mut(oa_truth::REM_NACP) {
+            *c += 1;
+        }
+        return None;
+    }
+    let low_quality = live && fails_bar(v, row.source, &cfg.gates);
+    if low_quality {
+        stats.low_quality += 1;
+    }
+    Some(PositionAdmit {
+        var: (sigma * sigma) as f32,
+        low_quality,
+    })
+}
+
+/// The per-axis velocity sigma for the report's NACv, or `None` when the configured value is not
+/// a positive number. Without a NACv in the carry age, quality mode uses [`DEFAULT_NACV`]'s
+/// calibrated value and live mode [`UNKNOWN_VEL_SIGMA_MPS`] (the calibrated NACv 1 value of
+/// 0.61 m/s is a measured error, not a bound for an unknown class).
+fn velocity_sigma(cfg: &AdsbConfig, nacv: Option<u8>, stats: &mut AdsbStats) -> Option<f64> {
+    let known = nacv.filter(|k| (1..=4).contains(k));
+    if known.is_none() {
+        stats.velocity_default_nacv += 1;
+        if cfg.admit == AdmitMode::Live {
+            return Some(UNKNOWN_VEL_SIGMA_MPS);
+        }
+    }
+    cfg.vel_sigma_mps
+        .get(usize::from(known.unwrap_or(cfg.default_nacv)))
+        .copied()
+        .filter(|x| !x.is_nan() && *x > 0.0)
 }

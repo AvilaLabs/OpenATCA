@@ -579,6 +579,10 @@ fn recorded_hour_batch_is_display(window: RecordedHourWindow, batch: &ReceiptBat
 struct RecordedHourSummary {
     tracks_total: u64,
     tracks_peak: u32,
+    low_quality_total: u64,
+    low_quality_peak: u32,
+    tentative_total: u64,
+    tentative_peak: u32,
     ca_episode_onsets: u64,
     msaw_episode_onsets: u64,
     msaw_caution_onsets: u64,
@@ -588,6 +592,19 @@ struct RecordedHourSummary {
     cutoff_non_applicable_phase_events_peak: u64,
     cutoff_non_applicable_phase_audit_retained_peak: u64,
     cutoff_non_applicable_phase_dropped_peak: u64,
+}
+
+impl RecordedHourSummary {
+    /// The low-quality and tentative counts of one frame; every other field is left at zero.
+    fn quality_of(frame: &crate::surveillance::SurveillanceFrame) -> Self {
+        Self {
+            low_quality_total: u64::from(frame.low_quality_tracks),
+            low_quality_peak: frame.low_quality_tracks,
+            tentative_total: u64::from(frame.tentative_tracks),
+            tentative_peak: frame.tentative_tracks,
+            ..Self::default()
+        }
+    }
 }
 
 fn event_source_bounds(events: &[NormalizedEvent]) -> (Option<i64>, Option<i64>) {
@@ -756,6 +773,7 @@ fn recorded_hour_frame_row(
             cutoff_non_applicable_phase_dropped_peak: frame
                 .cutoff_audit
                 .non_applicable_phase_dropped,
+            ..RecordedHourSummary::quality_of(&frame.surveillance)
         },
     )
 }
@@ -1884,6 +1902,14 @@ fn render_session_batch(
 fn add_hour_summary(total: &mut RecordedHourSummary, current: RecordedHourSummary) {
     total.tracks_total = total.tracks_total.saturating_add(current.tracks_total);
     total.tracks_peak = total.tracks_peak.max(current.tracks_peak);
+    total.low_quality_total = total
+        .low_quality_total
+        .saturating_add(current.low_quality_total);
+    total.low_quality_peak = total.low_quality_peak.max(current.low_quality_peak);
+    total.tentative_total = total
+        .tentative_total
+        .saturating_add(current.tentative_total);
+    total.tentative_peak = total.tentative_peak.max(current.tentative_peak);
     total.ca_episode_onsets = total
         .ca_episode_onsets
         .saturating_add(current.ca_episode_onsets);
@@ -1975,11 +2001,15 @@ fn write_recorded_hour_outputs(
         return Err("recorded-hour output did not contain its declared frame steps".into());
     }
     let summary = format!(
-        "OA_REGIONAL_HOUR_SUMMARY\t1\nframes\t{}\nadmitted_input_events\t{}\ntracks_mean_milli\t{}\ntracks_peak\t{}\nca_episode_onsets\t{}\nmsaw_episode_onsets\t{}\nmsaw_caution_transition_onsets\t{}\nmsaw_warning_transition_onsets\t{}\ncutoff_measurement_events_peak\t{}\ncutoff_clear_events_peak\t{}\ncutoff_non_applicable_phase_events_peak\t{}\ncutoff_non_applicable_phase_audit_retained_peak\t{}\ncutoff_non_applicable_phase_dropped_peak\t{}\nsource_time_domain\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\n",
+        "OA_REGIONAL_HOUR_SUMMARY\t1\nframes\t{}\nadmitted_input_events\t{}\ntracks_mean_milli\t{}\ntracks_peak\t{}\nlow_quality_confirmed_mean_milli\t{}\nlow_quality_confirmed_peak\t{}\ntentative_tracks_mean_milli\t{}\ntentative_tracks_peak\t{}\nca_episode_onsets\t{}\nmsaw_episode_onsets\t{}\nmsaw_caution_transition_onsets\t{}\nmsaw_warning_transition_onsets\t{}\ncutoff_measurement_events_peak\t{}\ncutoff_clear_events_peak\t{}\ncutoff_non_applicable_phase_events_peak\t{}\ncutoff_non_applicable_phase_audit_retained_peak\t{}\ncutoff_non_applicable_phase_dropped_peak\t{}\nsource_time_domain\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\n",
         context.frame_count,
         context.admitted_event_total,
         context.hour_summary.tracks_total.saturating_mul(1000) / context.frame_count as u64,
         context.hour_summary.tracks_peak,
+        context.hour_summary.low_quality_total.saturating_mul(1000) / context.frame_count as u64,
+        context.hour_summary.low_quality_peak,
+        context.hour_summary.tentative_total.saturating_mul(1000) / context.frame_count as u64,
+        context.hour_summary.tentative_peak,
         context.hour_summary.ca_episode_onsets,
         context.hour_summary.msaw_episode_onsets,
         context.hour_summary.msaw_caution_onsets,
@@ -2283,6 +2313,7 @@ mod recorded_hour_tests {
                 north_mmps: 0,
                 vertical_rate_fpm: None,
                 track_callsign,
+                accuracy: crate::input::PositionAccuracy::FIXED_10M,
             },
         }
     }

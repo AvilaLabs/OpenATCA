@@ -507,6 +507,7 @@ mod profile_limit_tests {
                 north_mmps: 0,
                 vertical_rate_fpm: None,
                 track_callsign: None,
+                accuracy: crate::input::PositionAccuracy::FIXED_10M,
             },
         }
     }

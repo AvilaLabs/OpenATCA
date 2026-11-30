@@ -113,6 +113,7 @@ impl DemoEngineConfig {
         let interval_ns = i64::from(sample_interval_ms) * 1_000_000;
         tracker.expected_interval_ns = interval_ns;
         tracker.init_interval_ns = interval_ns;
+        tracker.init_confirm_window_ns = i64::from(tracker.init_n).saturating_mul(interval_ns);
         tracker.tick_ns = interval_ns;
         tracker.drop_after_ns = 60_000_000_000;
         Self {

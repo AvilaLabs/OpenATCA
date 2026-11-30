@@ -123,6 +123,7 @@ fn a_radar_only_track_goes_from_live_to_coasting_to_uncertain_and_is_never_absen
         tick_ns: 1_000_000_000,
         expected_interval_ns: 12_000_000_000,
         init_interval_ns: 12_000_000_000,
+        init_confirm_window_ns: 36_000_000_000,
         drop_after_ns: 300 * 1_000_000_000,
         ..big_config()
     };

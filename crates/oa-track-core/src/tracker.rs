@@ -37,9 +37,10 @@
 //!
 //! # Initiation, coasting, dropping
 //!
-//! A track is keyed by its 24-bit address. A new address starts a tentative track (filtered but
-//! not output). It is confirmed when `init_m` reports have arrived within `init_n` expected
-//! intervals of the first; if the second report implies a ground speed above the plausible
+//! A track is keyed by its aircraft address: 24 bits, plus bit 24 for a non-ICAO address, which is
+//! its own key and flagged `O_IDENTITY_UNCONFIRMED`. A new address starts a tentative track
+//! (filtered but not output). It is confirmed when `init_m` reports have arrived within its
+//! confirmation window (`init_confirm_window_ns`) of the first; if the second report implies a ground speed above the plausible
 //! maximum, or the window passes without confirmation, the track restarts from the new report
 //! (counted). A confirmed track is output at every update and at every tick; it is flagged
 //! coasting when its newest update is older than `coast_after_intervals` expected intervals (its
@@ -75,9 +76,10 @@ use crate::time_gate::{
 use crate::types::{
     check_config, log_new, output_push, Measurement, OutRow, PredictError, TrackError, TrackLog,
     TrackOutput, TrackerConfig, TrackerStats, END_DROPPED, END_FLUSHED, END_TENTATIVE, M_HAS_VEL,
-    NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_IDENTITY_UNCONFIRMED, O_MOVE_UNCONFIRMED,
-    O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE,
-    REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
+    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
+    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -664,7 +666,25 @@ pub fn measurement_check(m: &Measurement) -> Result<(), usize> {
 // ---- track lifecycle ------------------------------------------------------------------
 
 fn init_window_ns(t: &Tracker) -> i64 {
-    i64::from(t.cfg.init_n).saturating_mul(t.cfg.init_interval_ns)
+    t.cfg.init_confirm_window_ns
+}
+
+/// The non-ICAO address bit (`oa_adsb::NON_ICAO`, readsb's `MODES_NON_ICAO_ADDRESS`): an
+/// anonymous address, tracked under its own key, never equal to an ICAO address with the same
+/// low 24 bits.
+const NON_ICAO_BIT: u32 = 1 << 24;
+
+/// True for a key that does not name an aircraft with certainty: a local radar tracking handle or
+/// an anonymous (non-ICAO) address.
+fn identity_unconfirmed(addr: u32) -> bool {
+    addr >= RADAR_KEY_BASE || (addr != NO_ADDR && addr & NON_ICAO_BIT != 0)
+}
+
+/// True if the newest report applied to the track failed the 91.227 bar ([`M_LOW_QUALITY`]).
+fn newest_low_quality(t: &Tracker, slot: usize) -> bool {
+    let len = ring_len(t, slot);
+    len > 0
+        && col(&t.ring_m, ring_ix(t, slot, len - 1), blank_measurement()).flags & M_LOW_QUALITY != 0
 }
 
 /// Logs and frees a track.
@@ -778,7 +798,7 @@ enum EmissionKind {
     Snapshot,
 }
 
-fn emit(t: &mut Tracker, slot: usize, at_ns: i64, flags: u8, out: &mut TrackOutput) {
+fn emit(t: &mut Tracker, slot: usize, at_ns: i64, flags: u16, out: &mut TrackOutput) {
     let kind = if flags & O_TICK != 0 {
         EmissionKind::Tick
     } else {
@@ -800,7 +820,7 @@ fn emit_kind(
     t: &mut Tracker,
     slot: usize,
     at_ns: i64,
-    flags: u8,
+    flags: u16,
     kind: EmissionKind,
     out: &mut TrackOutput,
 ) {
@@ -839,7 +859,11 @@ fn emit_kind(
     }
     // The reacquisition arming follows the filter's own radius, not the widened one, so a
     // marked row leaves no trace on the rows after the mark is gone.
-    let uncertain = r95 > t.cfg.coast_max_r95_m;
+    let low_quality = newest_low_quality(t, slot);
+    if low_quality {
+        row.flags |= O_LOW_QUALITY;
+    }
+    let uncertain = r95 > t.cfg.coast_max_r95_m || low_quality;
     let armed_uncertain = r95_own > t.cfg.coast_max_r95_m;
     if uncertain {
         row.flags |= O_UNCERTAIN;
@@ -865,7 +889,7 @@ fn emit_kind(
             }
         }
     }
-    if row.addr >= RADAR_KEY_BASE {
+    if identity_unconfirmed(row.addr) {
         row.flags |= O_IDENTITY_UNCONFIRMED;
     }
     if at_ns <= col(&t.disagree_until_ns, slot, i64::MIN) {
@@ -2501,7 +2525,7 @@ pub fn tracker_predict_for_association(
     let f = col(&t.cur, slot, blank_filter());
     let mut row = filter_association_output_checked(&f, at_ns.max(f.t_ns))?;
     row.addr = key;
-    if key >= RADAR_KEY_BASE {
+    if identity_unconfirmed(key) {
         row.flags |= O_IDENTITY_UNCONFIRMED;
     }
     Ok((row, col(&t.last_ns, slot, 0)))
@@ -2544,7 +2568,7 @@ pub fn tracker_forecast(t: &Tracker, key: u32, at_ns: i64) -> Result<Forecast, P
     let f = col(&t.cur, slot, blank_filter());
     let mut row = filter_output_checked(&f, at_ns.max(f.t_ns))?;
     row.addr = key;
-    if key >= RADAR_KEY_BASE {
+    if identity_unconfirmed(key) {
         row.flags |= O_IDENTITY_UNCONFIRMED;
     }
     let mut wide = None;
@@ -3452,6 +3476,7 @@ mod tests {
                 tick_ns: S,
                 expected_interval_ns: S,
                 init_interval_ns: S,
+                init_confirm_window_ns: S,
                 coast_after_intervals: 3,
                 drop_after_ns: 300 * S,
                 init_m: 1,
@@ -4308,5 +4333,133 @@ mod tests {
         assert_eq!(source_output.t_ns, resumed_output.t_ns);
         assert_eq!(source_output.addr, resumed_output.addr);
         assert_eq!(source_output.flags, resumed_output.flags);
+    }
+
+    /// Reports of one aircraft (stationary, so every gate passes) at the given seconds.
+    fn run_at(c: &TrackerConfig, seconds: &[i64]) -> (Tracker, TrackOutput) {
+        let mut t = tracker_new(c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for &second in seconds {
+            tracker_update(&mut t, &at(second, 0, 100.0), &mut out);
+        }
+        (t, out)
+    }
+
+    /// Tentative tracks that ran out of window: ended by the sweep or restarted by a report.
+    fn expiries(t: &Tracker) -> u64 {
+        let ended = tracker_stats(t)
+            .ended
+            .get(usize::from(END_TENTATIVE))
+            .copied();
+        ended.unwrap_or(0) + tracker_stats(t).init_window_expired
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn the_default_confirmation_window_is_the_old_computation() {
+        // Derivation: the window was init_n * init_interval_ns; DEFAULT_CONFIG has 3 reports of
+        // one expected interval (1 s) = 3 s, and the configured value must equal it.
+        let c = DEFAULT_CONFIG;
+        assert_eq!(
+            c.init_confirm_window_ns,
+            i64::from(c.init_n) * c.init_interval_ns
+        );
+        assert_eq!(c.init_confirm_window_ns, 3 * S);
+        let c = cfg(2, 0);
+        assert_eq!(init_window_ns(&tracker_new(&c).unwrap()), 3 * S);
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn a_confirmation_window_of_its_own_confirms_reports_eight_seconds_apart() {
+        // Derivation: reports at 0 s and 8 s are 8 s apart. The 3 s window expires between them,
+        // so the first track ends tentative (or is restarted by the report) and the second report
+        // starts one: 1 tentative, 0 confirmed, one expiry counted either way. A 20 s window holds
+        // both, so the second report is the second hit of init_m = 2: 0 tentative, 1 confirmed,
+        // no expiry.
+        let short = cfg(2, 0);
+        let (t, _) = run_at(&short, &[0, 8]);
+        assert_eq!(tracker_counts(&t), (1, 0));
+        assert_eq!(expiries(&t), 1);
+
+        let long = TrackerConfig {
+            init_confirm_window_ns: 20 * S,
+            ..cfg(2, 0)
+        };
+        let (t, out) = run_at(&long, &[0, 8]);
+        assert_eq!(tracker_counts(&t), (0, 1));
+        assert_eq!(expiries(&t), 0);
+        assert!(!out.t_ns.is_empty());
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn reports_past_the_window_do_not_confirm_and_stay_tentative() {
+        // Derivation: 0 s and 25 s are 25 s apart, past the 20 s window: the second report
+        // ends or restarts the track. One tentative track, none confirmed, one expiry counted.
+        let long = TrackerConfig {
+            init_confirm_window_ns: 20 * S,
+            ..cfg(2, 0)
+        };
+        let (t, out) = run_at(&long, &[0, 25]);
+        assert_eq!(tracker_counts(&t), (1, 0));
+        assert_eq!(expiries(&t), 1);
+        assert!(out.t_ns.is_empty());
+    }
+
+    // REQ: OA-TRK-338
+    #[test]
+    fn a_low_quality_report_marks_its_track_until_a_good_report_is_applied() {
+        // Derivation: reports at 0 s, 1 s (confirms), 2 s are low quality, so the rows the track
+        // emits carry O_LOW_QUALITY and O_UNCERTAIN although the variance (100 m^2, r95 about 24
+        // m) is far under the 926 m threshold. The report at 3 s passes the bar: its row and the
+        // ticks after it carry neither flag.
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for second in 0..3 {
+            let mut m = at(second, 0, 100.0);
+            m.flags |= M_LOW_QUALITY;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        assert!(!out.flags.is_empty());
+        for &f in &out.flags {
+            assert_eq!(
+                f & (O_LOW_QUALITY | O_UNCERTAIN),
+                O_LOW_QUALITY | O_UNCERTAIN
+            );
+        }
+        tracker_update(&mut t, &at(3, 0, 100.0), &mut out);
+        let last = *out.flags.last().unwrap();
+        assert_eq!(last & (O_LOW_QUALITY | O_UNCERTAIN), 0);
+    }
+
+    // REQ: OA-TRK-051
+    #[test]
+    fn an_anonymous_address_is_its_own_unconfirmed_track() {
+        // Derivation: 0x1ABC123 is the non-ICAO bit (1 << 24) over ADDR (0xABC123). The two keys
+        // differ, so two reports each of the pair make two confirmed tracks; only the anonymous
+        // key's rows carry O_IDENTITY_UNCONFIRMED.
+        let anonymous = ADDR | (1 << 24);
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for second in 0..2 {
+            let mut icao = at(second, 0, 100.0);
+            icao.addr = ADDR;
+            let mut anon = at(second, 0, 100.0);
+            anon.addr = anonymous;
+            tracker_update(&mut t, &icao, &mut out);
+            tracker_update(&mut t, &anon, &mut out);
+        }
+        assert_eq!(tracker_counts(&t), (0, 2));
+        for (i, &addr) in out.addr.iter().enumerate() {
+            assert_eq!(
+                out.flags[i] & O_IDENTITY_UNCONFIRMED != 0,
+                addr == anonymous,
+                "address {addr:X}"
+            );
+        }
+        assert!(out.addr.contains(&anonymous) && out.addr.contains(&ADDR));
     }
 }

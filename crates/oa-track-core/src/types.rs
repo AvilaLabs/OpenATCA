@@ -29,6 +29,11 @@ pub const M_HAS_VEL: u8 = 1;
 /// barometric. The vertical filter follows barometric altitude, so a geometric altitude is
 /// counted and not applied.
 pub const M_ALT_GEOMETRIC: u8 = 2;
+/// [`Measurement::flags`]: the report fails the 14 CFR 91.227 bar (NACp under 8, NIC under 7, SIL
+/// under 3, version under 2, any of them unknown, or a source that is not ADS-B). The report is
+/// tracked all the same; the track's rows carry [`O_LOW_QUALITY`] and [`O_UNCERTAIN`] until a
+/// report that passes the bar is applied.
+pub const M_LOW_QUALITY: u8 = 4;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.
@@ -60,7 +65,7 @@ pub struct Measurement {
     pub sensor: u16,
     /// Identity (Mode A) code, or [`NO_IDENT`].
     pub ident: u16,
-    /// [`M_HAS_VEL`] and [`M_ALT_GEOMETRIC`].
+    /// [`M_HAS_VEL`], [`M_ALT_GEOMETRIC`] and [`M_LOW_QUALITY`].
     pub flags: u8,
     /// ADS-B emitter category byte (`"A3"` is 0xA3), 0 if not known or not ADS-B. The tracker
     /// trusts a cap-raising one only after it persists (`oa_adsb_model::category_observe`).
@@ -182,6 +187,11 @@ pub struct TrackerConfig {
     /// Farthest a measurement may be ahead of the clock without a confirmed step, ns: at least
     /// the out-of-order window and below the drop age.
     pub clock_step_limit_ns: i64,
+    /// The time a tentative track has to collect its `init_m` reports, ns. The confirmation window
+    /// is its own setting, apart from `init_interval_ns`: an aircraft that reports less often than
+    /// the expected interval can still be confirmed. [`crate::params::ADSB_CONFIRM_WINDOW_NS`]
+    /// for the live ADS-B profile; `init_n * init_interval_ns` for every other profile.
+    pub init_confirm_window_ns: i64,
     /// Reports to confirm (M).
     pub init_m: u8,
     /// Window of the M, in reports (N).
@@ -213,6 +223,7 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     confirm_pool: crate::params::CONFIRM_POOL,
     ooo_window_ns: OOO_WINDOW_NS,
     clock_step_limit_ns: CLOCK_STEP_LIMIT_NS,
+    init_confirm_window_ns: INIT_N as i64 * EXPECTED_INTERVAL_NS,
     init_m: INIT_M,
     init_n: INIT_N,
     h_mode: 0,
@@ -306,6 +317,9 @@ pub fn check_config(c: &TrackerConfig) -> Result<(), TrackError> {
     if c.init_m == 0 || c.init_n < c.init_m || c.init_n > 16 {
         return bad("init_m or init_n");
     }
+    if c.init_confirm_window_ns <= 0 || c.init_confirm_window_ns > 86_400 * 1_000_000_000 {
+        return bad("init_confirm_window_ns");
+    }
     if c.clock_step_limit_ns < c.ooo_window_ns || c.clock_step_limit_ns >= c.drop_after_ns {
         return bad("clock_step_limit_ns below ooo_window_ns or not below drop_after_ns");
     }
@@ -338,33 +352,38 @@ pub fn to_e7(d: f64) -> Option<i32> {
 }
 
 /// [`TrackOutput::flags`]: the track is coasting.
-pub const O_COAST: u8 = 1;
+pub const O_COAST: u16 = 1;
 /// The altitude columns are meaningful. Without it `alt_ft`, `alt_var_ft2` and `vrate_fpm` are
 /// NaN (absent, not 0 ft).
-pub const O_HAS_ALT: u8 = 2;
+pub const O_HAS_ALT: u16 = 2;
 /// The row is a fixed-rate tick, not an update.
-pub const O_TICK: u8 = 4;
+pub const O_TICK: u16 = 4;
 /// A radar disagrees with this address's track: a Mode S plot with the address fell outside the
 /// wide gate of the track within the last few scans of a radar. The track's position is not
 /// changed by it; a consumer reads it as "this track's position is contradicted by radar" (a
 /// spoofed or faulty ADS-B position, or another aircraft on the address).
-pub const O_RADAR_DISAGREES: u8 = 8;
+pub const O_RADAR_DISAGREES: u16 = 8;
 /// The key is a local radar tracking handle, without a confirmed aircraft address. It may
 /// describe the same aircraft as another hypothesis; proximity and Mode A do not settle this.
-pub const O_IDENTITY_UNCONFIRMED: u8 = 16;
+pub const O_IDENTITY_UNCONFIRMED: u16 = 16;
 /// The row's 95% horizontal uncertainty radius (see [`crate::r95_m_of`]) exceeds
 /// [`crate::params::COAST_MAX_R95_M`], coasting or not: the position is shown, not known well.
-pub const O_UNCERTAIN: u8 = 32;
+pub const O_UNCERTAIN: u16 = 32;
 /// The first update row after the track was uncertain, or after a gap of more than
 /// [`crate::params::REACQUIRE_GAP_NS`] since its previous applied update, or after a re-anchor on
 /// a report: the position may have jumped.
-pub const O_REACQUIRED: u8 = 64;
+pub const O_REACQUIRED: u16 = 64;
 /// The track's last position was a move of more than [`crate::params::CONFIRM_MOVE_M`] from its
 /// predicted position that no second report has confirmed yet (RT-239): the position is applied
 /// but may be a forged or faulty report, and `pos_cov_m2` is widened to cover the old path. The
 /// flag is on every row of the track, update or tick, until its next report decides. A display
 /// must show it.
-pub const O_MOVE_UNCONFIRMED: u8 = 128;
+pub const O_MOVE_UNCONFIRMED: u16 = 128;
+/// The latest report applied to the track fails the 14 CFR 91.227 bar ([`M_LOW_QUALITY`]): NACp
+/// under 8, NIC under 7, SIL under 3, version under 2, any of them unknown, or a source that is
+/// not ADS-B. The track is real and shown; the row also carries [`O_UNCERTAIN`]. The flag clears
+/// with the next applied report that passes the bar.
+pub const O_LOW_QUALITY: u16 = 256;
 
 /// Output rows, struct-of-arrays (A3), bounded: a push past the capacity is counted in
 /// `overflow` and the row is lost (C2). The consumer calls [`crate::output_clear`] after reading.
@@ -413,8 +432,8 @@ pub struct TrackOutput {
     pub mu_h: Vec<[f32; 2]>,
     /// Vertical model probabilities `[level, climb or descent]`.
     pub mu_v: Vec<[f32; 2]>,
-    /// [`O_COAST`], [`O_HAS_ALT`], [`O_TICK`], [`O_RADAR_DISAGREES`], [`O_IDENTITY_UNCONFIRMED`].
-    pub flags: Vec<u8>,
+    /// The `O_*` flags ([`O_COAST`], [`O_HAS_ALT`], [`O_TICK`], [`O_RADAR_DISAGREES`], ...).
+    pub flags: Vec<u16>,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -468,7 +487,7 @@ pub struct OutRow {
     pub vrate_var_fps2: f32,
     pub mu_h: [f32; 2],
     pub mu_v: [f32; 2],
-    pub flags: u8,
+    pub flags: u16,
 }
 
 /// An output table with every column allocated for `capacity` rows.

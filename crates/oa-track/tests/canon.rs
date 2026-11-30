@@ -116,7 +116,7 @@ fn a_row_encodes_to_fixed_width_little_endian_fields_at_fixed_offsets() {
         b[OFF_MU_V + 4..OFF_MU_V + 8],
         0.2f32.to_bits().to_le_bytes()
     );
-    assert_eq!(b[OFF_FLAGS], O_TICK);
+    assert_eq!(u16::from(b[OFF_FLAGS]), O_TICK);
     assert_eq!(b[OFF_IDENT..OFF_IDENT + 2], u16::MAX.to_le_bytes());
     assert_eq!(b[OFF_IDENT_NS..OFF_IDENT_NS + 8], i64::MIN.to_le_bytes());
     assert_eq!(b[OFF_IDENT_CONFLICT], 0);
@@ -413,5 +413,5 @@ fn spill_columns_holding_raw_nan_bits_come_out_as_the_canonical_nan() {
     assert_eq!(b[OFF_POS_COV + 8..OFF_POS_COV + 12], nan);
     // Non-float fields are untouched.
     assert_eq!(b[OFF_ADDR..OFF_ADDR + 4], 1u32.to_le_bytes());
-    assert_eq!(b[OFF_FLAGS], O_TICK);
+    assert_eq!(u16::from(b[OFF_FLAGS]), O_TICK);
 }

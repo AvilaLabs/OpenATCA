@@ -146,6 +146,68 @@ pub struct OperatorCommand {
 }
 // A7.2: cold offline normalized request, bounded by receipt/session limits.
 
+/// What the source says about one position report's accuracy, in fixed point. The tracker takes
+/// its measurement noise from this, never from a fixed value. Absent accuracy is
+/// [`PositionAccuracy::UNKNOWN`]: the bound worse than the 14 CFR 91.227 minimum, never better.
+// A7.2: cold offline input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositionAccuracy {
+    /// Per-axis 1-sigma position noise, millimetres (the NACp 95 % radius over 2.4477).
+    pub pos_sigma_mm: u32,
+    /// Per-axis 1-sigma velocity noise, millimetres per second; zero with no velocity.
+    pub vel_sigma_mmps: u32,
+    /// How far the velocity lags the position, milliseconds.
+    pub vel_lag_ms: u32,
+    /// The report carries a velocity (its `east_mmps` and `north_mmps` are meaningful).
+    pub has_velocity: bool,
+    /// The report fails the 14 CFR 91.227 bar (NACp under 8, NIC under 7, SIL under 3, version
+    /// under 2, any of them unknown, or a source that is not ADS-B). It is tracked all the same.
+    pub low_quality: bool,
+}
+
+impl PositionAccuracy {
+    /// Unknown accuracy: 926 m (the NACp 5 bound, 95 %) over 2.4477 is 378.31 m per axis, and
+    /// 10 m/s per axis for the velocity; flagged low quality.
+    pub const UNKNOWN: Self = Self {
+        pos_sigma_mm: 378_307,
+        vel_sigma_mmps: 10_000,
+        vel_lag_ms: 0,
+        has_velocity: true,
+        low_quality: true,
+    };
+    /// A fixed 10 m and 2 m/s accuracy that passes the bar: for fixtures and tests that need a
+    /// precise source. No recording or live path uses it.
+    pub const FIXED_10M: Self = Self {
+        pos_sigma_mm: 10_000,
+        vel_sigma_mmps: 2_000,
+        vel_lag_ms: 0,
+        has_velocity: true,
+        low_quality: false,
+    };
+
+    /// The smallest accepted position sigma, millimetres: 1 m, under the NACp 11 bound (3 m at
+    /// 95 %, 1.23 m per axis), so no row can claim an accuracy better than ADS-B reports.
+    pub const MIN_POS_SIGMA_MM: u32 = 1_000;
+    /// The largest accepted position sigma, millimetres (the NACp 1 bound over 2.4477 is about
+    /// 7.6 km; 50 km leaves room and keeps the variance finite in `f32`).
+    pub const MAX_POS_SIGMA_MM: u32 = 50_000_000;
+    /// The largest accepted velocity sigma, millimetres per second.
+    pub const MAX_VEL_SIGMA_MMPS: u32 = 1_000_000;
+    /// The longest accepted velocity lag, milliseconds (the tracker's own limit).
+    pub const MAX_VEL_LAG_MS: u32 = 10_000;
+
+    /// True if every field is inside its bound and a velocity has a positive sigma.
+    pub fn is_valid(&self) -> bool {
+        (Self::MIN_POS_SIGMA_MM..=Self::MAX_POS_SIGMA_MM).contains(&self.pos_sigma_mm)
+            && self.vel_lag_ms <= Self::MAX_VEL_LAG_MS
+            && if self.has_velocity {
+                (1..=Self::MAX_VEL_SIGMA_MMPS).contains(&self.vel_sigma_mmps)
+            } else {
+                self.vel_sigma_mmps == 0
+            }
+    }
+}
+
 /// One normalized event body. Coordinates/time units are fixed point or integer values.
 // C6/A3: cold offline input, retained in receipt batches capped at 256 events. Keep the
 // fixed 16-fix route inline rather than allocating a separate object for every route event.
@@ -162,6 +224,8 @@ pub enum EventKind {
         /// Optional callsign retained from this exact surveillance source observation.
         /// Absence is preserved for legacy/manual inputs; this is not an authentication claim.
         track_callsign: Option<[u8; 8]>,
+        /// The report's own accuracy; the tracker's measurement noise comes from it.
+        accuracy: PositionAccuracy,
     },
     /// Explicit source report that this address is on the ground; it carries no position.
     Ground,
@@ -369,25 +433,59 @@ fn parse_position(parts: &[&str]) -> Result<EventKind, InputError> {
     if alt.is_some_and(|v| !(-2_000..=100_000).contains(&v)) {
         return Err(InputError::InvalidAltitude);
     }
-    let track_callsign = match parts.len() {
-        15 => None,
-        17 if part(parts, 15)? == "CALLSIGN" => {
-            let value = part(parts, 16)?;
-            if value.is_empty()
-                || value.len() > 8
-                || !value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            {
-                return Err(InputError::InvalidLabel);
-            }
-            let mut callsign = [0; 8];
-            let bytes = value.as_bytes();
-            callsign
-                .get_mut(..bytes.len())
-                .ok_or(InputError::InvalidLabel)?
-                .copy_from_slice(bytes);
-            Some(callsign)
+    // Optional trailing groups, in this order: `CALLSIGN <text>`, then `ACCURACY <pos mm> <vel mm/s
+    // or -> <lag ms> <LOW|OK>`.
+    let mut tail = parts.get(15..).unwrap_or(&[]);
+    let mut track_callsign = None;
+    if tail.first() == Some(&"CALLSIGN") {
+        let value = part(tail, 1)?;
+        if value.is_empty()
+            || value.len() > 8
+            || !value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Err(InputError::InvalidLabel);
         }
-        _ => return Err(InputError::BadFieldCount),
+        let mut callsign = [0; 8];
+        let bytes = value.as_bytes();
+        callsign
+            .get_mut(..bytes.len())
+            .ok_or(InputError::InvalidLabel)?
+            .copy_from_slice(bytes);
+        track_callsign = Some(callsign);
+        tail = tail.get(2..).unwrap_or(&[]);
+    }
+    let accuracy = if tail.first() == Some(&"ACCURACY") {
+        if tail.len() != 5 {
+            return Err(InputError::BadFieldCount);
+        }
+        let velocity = part(tail, 2)?;
+        let accuracy = PositionAccuracy {
+            pos_sigma_mm: part(tail, 1)?
+                .parse()
+                .map_err(|_| InputError::InvalidInteger)?,
+            vel_sigma_mmps: if velocity == "-" {
+                0
+            } else {
+                velocity.parse().map_err(|_| InputError::InvalidInteger)?
+            },
+            vel_lag_ms: part(tail, 3)?
+                .parse()
+                .map_err(|_| InputError::InvalidInteger)?,
+            has_velocity: velocity != "-",
+            low_quality: match part(tail, 4)? {
+                "LOW" => true,
+                "OK" => false,
+                _ => return Err(InputError::InvalidInteger),
+            },
+        };
+        if !accuracy.is_valid() {
+            return Err(InputError::InvalidInteger);
+        }
+        accuracy
+    } else if tail.is_empty() {
+        PositionAccuracy::UNKNOWN
+    } else {
+        return Err(InputError::BadFieldCount);
     };
     Ok(EventKind::Position {
         latitude_e7: lat,
@@ -397,6 +495,7 @@ fn parse_position(parts: &[&str]) -> Result<EventKind, InputError> {
         north_mmps: north,
         vertical_rate_fpm: vertical,
         track_callsign,
+        accuracy,
     })
 }
 
@@ -544,7 +643,7 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
 
 fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputError> {
     let kind = match kind_name {
-        "POS" if parts.len() == 15 || parts.len() == 17 => parse_position(parts)?,
+        "POS" if matches!(parts.len(), 15 | 17 | 20 | 22) => parse_position(parts)?,
         "GROUND" if parts.len() == 9 => EventKind::Ground,
         "GROUND_UNKNOWN" if parts.len() == 9 => EventKind::GroundUnknown,
         "FLIGHT" => parse_flight(parts)?,
@@ -709,9 +808,6 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     if aircraft_address > 0x01ff_ffff {
         return Err(InputError::AddressOutOfRange);
     }
-    if matches!(kind_name, "GROUND" | "GROUND_UNKNOWN") && aircraft_address > 0x00ff_ffff {
-        return Err(InputError::AddressOutOfRange);
-    }
     if receipt_ns < 0 || input_receipt_ns < 0 || source_ns < 0 {
         return Err(InputError::InvalidInteger);
     }
@@ -791,6 +887,28 @@ mod tests {
         assert!(lines.next().is_none());
         let round_trip = parse_event_line(row).unwrap();
         assert_eq!(round_trip, event);
+    }
+
+    // Derivation: 1,000 mm is the floor (`MIN_POS_SIGMA_MM`, 1 m, under the NACp 11 per-axis
+    // bound of 3 m / 2.4477 = 1.23 m), so 999 mm is refused and 1,000 mm accepted; a row with no
+    // ACCURACY group takes the unknown accuracy (926 m / 2.4477 = 378,307 mm), flagged low quality.
+    // REQ: OA-REG-021
+    #[test]
+    fn a_position_accuracy_is_bounded_and_defaults_to_unknown() {
+        let pos = "v1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0";
+        let accuracy = |line: &str| match parse_event_line(line).map(|event| event.kind) {
+            Ok(crate::input::EventKind::Position { accuracy, .. }) => Some(accuracy),
+            _ => None,
+        };
+        assert_eq!(
+            accuracy(&format!("{pos}\tACCURACY\t999\t2000\t0\tOK")),
+            None
+        );
+        let floor = accuracy(&format!("{pos}\tACCURACY\t1000\t2000\t0\tOK")).unwrap();
+        assert_eq!((floor.pos_sigma_mm, floor.low_quality), (1_000, false));
+        let unknown = accuracy(pos).unwrap();
+        assert_eq!(unknown, crate::input::PositionAccuracy::UNKNOWN);
+        assert_eq!((unknown.pos_sigma_mm, unknown.low_quality), (378_307, true));
     }
 
     #[test]
@@ -886,7 +1004,9 @@ mod tests {
         assert!(parse_event_line(&missing_address).is_err());
         let wrong_source = line.replacen("SURVEILLANCE", "FLIGHT", 1);
         assert!(parse_event_line(&wrong_source).is_err());
-        let wide_address = line.replace("ABCDEF", "1000000");
+        // An anonymous (non-ICAO, bit 24) address is a valid ground key; past it is out of range.
+        assert!(parse_event_line(&line.replace("ABCDEF", "1000000")).is_ok());
+        let wide_address = line.replace("ABCDEF", "2000000");
         assert_eq!(
             parse_event_line(&wide_address),
             Err(crate::input::InputError::AddressOutOfRange)

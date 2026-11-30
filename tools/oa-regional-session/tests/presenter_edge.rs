@@ -176,7 +176,7 @@ fn warning_batch(
 ) -> ReceiptBatch {
     let mut lines = Vec::with_capacity(if include_flight_setup { 4 } else { 1 });
     lines.push(format!(
-        "v1\t{receipt_ns}\t{source_ns}\t{source_ns}\tSURVEILLANCE\t00000000000000000000000000000000\t000abc\tZAU1\tPOS\t{}\t{}\t10000\t0\t0\t0\tCALLSIGN\tN123AB",
+        "v1\t{receipt_ns}\t{source_ns}\t{source_ns}\tSURVEILLANCE\t00000000000000000000000000000000\t000abc\tZAU1\tPOS\t{}\t{}\t10000\t0\t0\t0\tCALLSIGN\tN123AB\tACCURACY\t10000\t2000\t0\tOK",
         position.0, position.1,
     ));
     if include_flight_setup {

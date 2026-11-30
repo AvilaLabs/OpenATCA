@@ -11,11 +11,11 @@ use oa_adsb::{
 };
 use oa_track::adsb::{
     adsb_measurements, adsb_measurements_with_cache, adsb_measurements_with_cache_indexed,
-    check_adsb_config, AdsbConfig, AdsbQualityCache,
+    check_adsb_config, AdsbConfig, AdsbQualityCache, LIVE_ADSB_CONFIG,
 };
 use oa_track::params::{NACV_BOUND_VEL_SIGMA_MPS, NACV_VEL_SIGMA_MPS};
 use oa_track::scoring::{interval_stats, scoring_config, IntervalStats, SCORE_DROP_AFTER_NS};
-use oa_track::{M_ALT_GEOMETRIC, M_HAS_VEL};
+use oa_track::{M_ALT_GEOMETRIC, M_HAS_VEL, M_LOW_QUALITY};
 use oa_truth::{build_truth, DEFAULT_CONFIG, REMOVE_NAMES};
 
 const S95: f64 = 2.447_746_830_680_816;
@@ -554,4 +554,136 @@ fn interval_limits_and_scoring_floors_are_exact() {
         (1_000_000_000, 1_000_000_000)
     );
     assert_eq!(c.out_capacity, 1 << 20);
+}
+
+/// One below-bar report per case, each at its own address so no quality is carried between them.
+fn below_bar_rows() -> Vec<(&'static str, Row, f64)> {
+    let mut cases = Vec::new();
+    let mut add = |name: &'static str, addr: u32, edit: &dyn Fn(&mut Row), epu_m: f64| {
+        let mut r = row(0, addr, 41.9, -88.3);
+        edit(&mut r);
+        cases.push((name, r, epu_m));
+    };
+    add("nacp7", 0x400001, &|r| r.nac_p = 7, 185.2);
+    add("nic6", 0x400002, &|r| r.nic = 6, 30.0);
+    add("sil2", 0x400003, &|r| r.sil = 2, 30.0);
+    add("version1", 0x400004, &|r| r.version = 1, 30.0);
+    add(
+        "no_quality",
+        0x400005,
+        &|r| {
+            r.nac_p = NONE_U8;
+            r.nic = NONE_U8;
+            r.sil = NONE_U8;
+            r.version = NONE_U8;
+        },
+        926.0,
+    );
+    add("mlat", 0x400006, &|r| r.source = 5, 926.0);
+    add("tisb", 0x400007, &|r| r.source = 3, 926.0);
+    cases
+}
+
+// REQ: OA-TRK-020
+#[test]
+fn live_mode_tracks_every_below_bar_report_flagged_with_its_own_noise() {
+    // Derivation: each case fails one clause of the 91.227 bar (NACp 7 < 8, NIC 6 < 7, SIL 2 < 3,
+    // version 1 < 2, nothing printed, an MLAT source, a TIS-B source), so quality mode removes it
+    // and live mode keeps it with M_LOW_QUALITY. Position sigma is the NACp table value over
+    // 2.4477 per axis: NACp 7 is 185.2 m; NIC, SIL and version cases print NACp 9 (30 m); an
+    // unknown accuracy and a non-ADS-B source take 926 m. The 95 % radius is 2.4477 * sigma.
+    let cases = below_bar_rows();
+    let rows: Vec<Row> = cases.iter().map(|(_, r, _)| *r).collect();
+    let rep = reports(&rows);
+
+    let (kept, s) = adsb_measurements(&rep, &AdsbConfig::default());
+    assert_eq!(kept.len(), 0, "quality mode removes every case");
+    assert_eq!(s.removed.iter().sum::<u64>(), 7);
+
+    let (live, s) = adsb_measurements(&rep, &LIVE_ADSB_CONFIG);
+    assert_eq!((s.passed, s.low_quality), (7, 7));
+    assert_eq!(s.removed.iter().sum::<u64>(), 0);
+    for (m, (name, _, epu_m)) in live.iter().zip(&cases) {
+        assert!(m.flags & M_LOW_QUALITY != 0, "{name}");
+        let radius = S95 * f64::from(m.pos_cov_m2[0]).sqrt();
+        assert!(
+            (radius - epu_m).abs() < 1e-3 * epu_m,
+            "{name}: radius {radius}"
+        );
+    }
+}
+
+// REQ: OA-TRK-019
+#[test]
+fn live_mode_a_passing_report_carries_no_flag_and_unknown_velocity_is_ten_metres_per_second() {
+    // Derivation: NACp 9, NIC 8, SIL 3, version 2, ADS-B source passes the bar: no flag, 30 m
+    // bound. NACv 2 gives the calibrated table value; a report with no NACv in the carry age takes
+    // UNKNOWN_VEL_SIGMA_MPS = 10 m/s per axis (variance 100), not NACv 1's calibrated 0.6142 m/s.
+    let known = row(0, 0x400010, 41.9, -88.3);
+    let mut unknown = row(0, 0x400011, 41.9, -88.3);
+    unknown.nac_v = NONE_U8;
+    let (m, s) = adsb_measurements(&reports(&[known, unknown]), &LIVE_ADSB_CONFIG);
+    assert_eq!((s.passed, s.low_quality), (2, 0));
+    assert_eq!(m[0].flags & M_LOW_QUALITY, 0);
+    assert!((f64::from(m[0].vel_cov_m2s2[0]) - NACV_VEL_SIGMA_MPS[2].powi(2)).abs() < 1e-4);
+    assert!((f64::from(m[1].vel_cov_m2s2[0]) - 100.0).abs() < 1e-3);
+    assert_eq!((m[0].vel_lag_s, m[1].vel_lag_s), (1.0, 1.0));
+    assert_eq!(s.velocity_default_nacv, 1);
+}
+
+// REQ: OA-TRK-019
+#[test]
+fn live_mode_takes_a_carried_nacp_and_a_stale_or_unlisted_source_by_the_rules() {
+    // Derivation: a report with no NACp 30 s after one that printed NACp 10 uses the carried value
+    // (10 m bound), still inside the 60 s carry; a stale row is tracked (flag F_STALE is not a
+    // removal); a source 7 (mode_s) row with a valid position is tracked too, at the unknown
+    // accuracy (926 m at 95 %) and flagged low quality, because it is not ADS-B.
+    let mut first = row(0, 0x400020, 41.9, -88.3);
+    let mut carried = row(30, 0x400020, 41.9, -88.3);
+    carried.nac_p = NONE_U8;
+    first.nac_p = 10;
+    let mut stale = row(0, 0x400021, 41.9, -88.3);
+    stale.flags |= F_STALE;
+    let mut mode_s = row(0, 0x400022, 41.9, -88.3);
+    mode_s.source = 7;
+    let (m, s) = adsb_measurements(
+        &reports(&[first, carried, stale, mode_s]),
+        &LIVE_ADSB_CONFIG,
+    );
+    assert_eq!(s.passed, 4);
+    assert_eq!(s.removed[oa_truth::REM_SOURCE], 0);
+    let radius = |x: &oa_track::Measurement| S95 * f64::from(x.pos_cov_m2[0]).sqrt();
+    let ms = m.iter().find(|x| x.addr == 0x400022).unwrap();
+    assert!(
+        (radius(ms) - 926.0).abs() < 0.01,
+        "mode_s at the unknown accuracy"
+    );
+    assert_ne!(ms.flags & oa_track::M_LOW_QUALITY, 0);
+    let later = m.iter().find(|x| x.toa_ns == 30_000_000_000).unwrap();
+    assert!((radius(later) - 10.0).abs() < 0.01, "carried NACp 10");
+    assert!(m.iter().any(|x| x.addr == 0x400021));
+}
+
+// REQ: OA-TRK-020
+#[test]
+fn the_truth_gate_still_removes_below_bar_rows_as_before() {
+    // Derivation: truth building is oa-truth's and does not read the live mode. The seven
+    // below-bar rows are each one removal there: NACp (7), NIC (6), SIL (2), version (1), no
+    // quality (unknown), source (MLAT) and source (TIS-B): removed[REM_NACP] = 1, [REM_NIC] = 1,
+    // [REM_SIL] = 1, [REM_VERSION] = 1, [REM_NO_QUALITY] = 1, [REM_SOURCE] = 2.
+    let rows: Vec<Row> = below_bar_rows().into_iter().map(|(_, r, _)| r).collect();
+    let (_, truth_stats) = build_truth(
+        &reports(&rows),
+        &oa_truth::TruthConfig {
+            loo: false,
+            ..DEFAULT_CONFIG
+        },
+    )
+    .unwrap();
+    assert_eq!(truth_stats.removed[oa_truth::REM_NACP], 1);
+    assert_eq!(truth_stats.removed[oa_truth::REM_NIC], 1);
+    assert_eq!(truth_stats.removed[oa_truth::REM_SIL], 1);
+    assert_eq!(truth_stats.removed[oa_truth::REM_VERSION], 1);
+    assert_eq!(truth_stats.removed[oa_truth::REM_NO_QUALITY], 1);
+    assert_eq!(truth_stats.removed[oa_truth::REM_SOURCE], 2);
 }

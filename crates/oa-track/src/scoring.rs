@@ -51,6 +51,7 @@ pub fn scoring_config(base: &TrackerConfig, iv: &IntervalStats) -> TrackerConfig
     TrackerConfig {
         expected_interval_ns: iv.p50_ns.max(NS_PER_S),
         init_interval_ns: iv.p90_ns.max(NS_PER_S),
+        init_confirm_window_ns: i64::from(base.init_n).saturating_mul(iv.p90_ns.max(NS_PER_S)),
         drop_after_ns: SCORE_DROP_AFTER_NS,
         out_capacity: SCORE_OUT_CAPACITY,
         ..*base
