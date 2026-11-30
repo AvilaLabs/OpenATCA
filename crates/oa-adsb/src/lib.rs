@@ -176,7 +176,9 @@ pub const NONE_I16: i16 = i16::MIN;
 /// Absent `u8` value (the aircraft-object integers, source type). Category uses 0 for absent.
 pub const NONE_U8: u8 = u8::MAX;
 
-/// Bit 0 of [`Reports::flags`]: the position is stale (readsb flag bit 0).
+/// Bit 0 of [`Reports::flags`] (readsb flag bit 0, "stale"): no position was received for 20 s
+/// before this one. The position itself is current; the flag marks the gap before it (readsb
+/// README-json.md, trace jsons).
 pub const F_STALE: u8 = 1;
 /// Bit 1: start of a new leg (readsb flag bit 1).
 pub const F_NEW_LEG: u8 = 2;
