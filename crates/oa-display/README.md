@@ -36,11 +36,6 @@ class.
 newest-track timestamp. It marks the picture frozen once that timestamp reaches the configured
 age, and `oa-safety` reports stale net states as unavailable.
 
-The `oa-scope-replay` frame builder draws map, traffic and frame labels. For each address,
-`targets_at` selects the newest row at or before frame time. The target stays visible through
-`stale_ns` and returns after expiry when a newer row arrives. Callers supply a separate safety
-scene to `build_safety` when they need feed and net warnings alongside traffic.
-
 `alert_markers::append_alert_markers` presents a bounded set of current MSAW states from their
 current observed positions. It requires at least 128 reserved top rows; the count header is
 below the standard legend. Alerts whose complete 16 pixel ring would cross a viewport edge
@@ -132,28 +127,9 @@ position off the globe, a trail over 16, unknown flag bits) returns `TrafficErro
 then shows `TARGETS NOT DRAWN: N` and `TARGETS MALFORMED: N` at the bottom left in the alert colour.
 Every part of a target that cannot be drawn (a leader, the 95% circle, a history dot, a text) is
 counted by reason in `TrafficStats`, and `traffic_loss` sums what is lost. Targets off the map area are
-counted in `TrafficStats::off_screen`. Traffic is on layers 7 to
-10, above the map and below the legend strip. `oa-scope-replay` (crate `oa-scope-replay`) runs the
-tracker over an ADS-B clip and draws it:
-
-```text
-oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-nm <n> --size <WxH>
-                --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> --duration-s <n> --step-s <n> --out-dir <dir>
-                [--leader-min <n>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
-                [--max-targets <n>] [--warmup-s <n>] [--hashes-only] [--overwrite] [--allow-loss]
-```
-
-It writes `frame-NNNN.ppm` per step and `hashes.txt` (`frame_index time sha256`) into an empty or new
-directory (`--overwrite` deletes the files of an earlier run first). It ends with a report of
-everything it excluded or lost, by reason, and ends with exit code 3 if work was lost unless
-`--allow-loss` is given (0 success, 1 failure, 2 usage error, a duration that is not a whole number
-of steps among them). The tracker is linked in that crate and not here, so the display stays free of it.
-
-Peak memory of a run, from the named capacities: the row store is at most 2^24 rows of 32 bytes
-(512 MiB, and the reacquired times, 8 bytes for each reacquired row, a small part of it); the callsign changes at most 2^25 entries of about 17 bytes (about 544 MiB, far less in
-practice); one tracker output table, the display tables and the frame buffer (`width * height * 4`,
-8 MiB at 1920x1080) are small beside them. Together at most about 1.1 GiB, reached only by a
-window larger than any clip this tool is sized for; a typical hour is a few hundred MiB.
+counted in `TrafficStats::off_screen`. Traffic is on layers 7 to 10, above the map and below the
+legend strip. [`oa-scope-replay`](../oa-scope-replay/README.md) runs the tracker over a recording
+and draws it with this crate.
 
 ## Controller interaction
 
