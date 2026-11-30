@@ -141,9 +141,8 @@ pub const ALLOWLIST: &str = "tools/oa-trace/unsplit-allowlist.txt";
 
 /// Initial 12-crate baseline on 2026-11-19 (RULESET B9). The present list is a subset; crates may
 /// leave by being split, moved, or reclassified, and no crate may join it.
-pub const UNSPLIT_ALLOWED: [&str; 11] = [
+pub const UNSPLIT_ALLOWED: [&str; 10] = [
     "oa-airspace",
-    "oa-bench",
     "oa-display",
     "oa-feed",
     "oa-nam",

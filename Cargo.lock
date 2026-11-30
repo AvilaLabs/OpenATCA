@@ -88,27 +88,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-bench"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-airspace",
- "oa-awc",
- "oa-feed",
- "oa-fixm",
- "oa-geo",
- "oa-math",
- "oa-replay",
- "oa-sealed",
- "oa-sha256",
- "oa-tbfm",
- "oa-tfms",
- "oa-time-window",
- "oa-truth",
- "oa-xml",
-]
-
-[[package]]
 name = "oa-build-info"
 version = "0.0.1"
 dependencies = [
@@ -216,34 +195,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-encounter"
-version = "0.0.1"
-dependencies = [
- "oa-geo",
- "oa-ieee",
- "oa-math",
-]
-
-[[package]]
-name = "oa-encounter-run"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-encounter",
- "oa-feed",
- "oa-flight",
- "oa-flight-sfdps",
- "oa-math",
- "oa-nasr",
- "oa-sealed",
- "oa-sha256",
- "oa-track",
- "oa-track-tools",
- "oa-zip",
-]
-
-[[package]]
 name = "oa-feed"
 version = "0.0.1"
 dependencies = [
@@ -318,22 +269,6 @@ name = "oa-json"
 version = "0.0.1"
 
 [[package]]
-name = "oa-legacy-traj"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-flight",
- "oa-ieee",
- "oa-math",
- "oa-nasr",
- "oa-replay",
- "oa-sealed",
- "oa-sha256",
- "oa-zip",
-]
-
-[[package]]
 name = "oa-math"
 version = "0.0.1"
 dependencies = [
@@ -367,32 +302,6 @@ dependencies = [
  "oa-ieee",
  "oa-math",
  "oa-safety",
-]
-
-[[package]]
-name = "oa-msaw-run"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-arinc424",
- "oa-bench",
- "oa-dof",
- "oa-encounter",
- "oa-encounter-run",
- "oa-feed",
- "oa-flight",
- "oa-flight-sfdps",
- "oa-math",
- "oa-msaw",
- "oa-mva",
- "oa-regional-session",
- "oa-safety",
- "oa-sealed",
- "oa-sha256",
- "oa-tiff",
- "oa-track",
- "oa-track-tools",
- "oa-zip",
 ]
 
 [[package]]
@@ -634,23 +543,6 @@ dependencies = [
  "oa-geo",
  "oa-ieee",
  "oa-math",
-]
-
-[[package]]
-name = "oa-track-tools"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-bench",
- "oa-feed",
- "oa-geo",
- "oa-math",
- "oa-replay",
- "oa-sealed",
- "oa-sensorsim",
- "oa-sha256",
- "oa-track",
- "oa-truth",
 ]
 
 [[package]]

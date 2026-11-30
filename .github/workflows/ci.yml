@@ -216,8 +216,6 @@ jobs:
         run: python3 -m unittest discover -s python/tests -v
       - name: Python release gate and wheel verification tests
         run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
-      - name: Reusable tracker package boundary tests
-        run: python3 tools/test_tracker_package_boundary.py
       - name: Allocator evaluator tests
         run: python3 tools/test_allocator_validation.py
       - name: Allocation harness
