@@ -17,7 +17,7 @@ geometry; `shell/` resolves public CIFP input and validates OASD bytes. Its publ
 scenario request, exact public procedure references, source provenance, and generated synthetic
 flight plans. Time values are integer milliseconds since scenario T0. The fixed seed determines
 only deterministic +/-15-second synthetic arrival jitter and route-variant assignment. The
-baseline prep source pins seed `0x4F52442D4E505631` (`ORD-NPV1`). It does not add entropy or modify
+baseline scenario's seed is `0x4F52442D4E505631` (`ORD-NPV1`). It does not add entropy or modify
 public geometry or performance inputs. Input event records for the browser host use
 `virtual_time_ms: u64`, a typed `input_kind: u8`, and bounded type-specific bytes; JavaScript may
 not send aircraft truth. Rust owns scenario events and traffic rules. The host returns canonical
@@ -28,30 +28,16 @@ positions carried by the parsed CIFP. Unsupported or ambiguous fix records refus
 they are not replaced with guessed coordinates. A selected normal arrival is assembled from its
 published STAR transition, common route and runway transition, followed by the selected published
 approach transition and final route when those records resolve and their fix endpoints join. If
-the STAR exit and approach entry are different published fixes, prep requires the explicit
-`--synthetic-direct` option and records a separate `SYN/DCT` route reference. That straight
+the STAR exit and approach entry are different published fixes, the caller must request a
+synthetic direct segment explicitly, and it is recorded as a separate `SYN/DCT` route reference. That straight
 geodesic flight-plan segment uses only the two source fixes; it is a declared synthetic scenario
 assumption, not a published CIFP leg or operational route, and must appear in the fidelity delta.
 `materialize_traffic` generates scenario-owned fixed-width `SyntheticReport` samples with relative virtual time. The browser
-runtime does not depend on the ADS-B parser or wire-format package. The private offline prep
-shell can map those samples to explicitly synthetic ADS3 rows, build truth, and generate radar
-plots with `oa-sensorsim` using a named profile and explicit site settings. This is simulated
-traffic, not a performance model or captured aircraft data.
+runtime does not depend on the ADS-B parser or wire-format package. The samples are
+simulated traffic, not a performance model or captured aircraft data.
 
-The private preparation CLI is [historical source: `tools/oa-demo-scenario-prep`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L446). Its source requires the pinned
-public CIFP archive, a caller-pinned public 737 type-certificate PDF, and exact airway, STAR, and
-approach route selectors. Published route-component endpoints must match exactly; the separate
-synthetic DCT exception is explicit in the CLI, route source, and provenance. Unsupported fixes,
-ambiguous transitions, parser errors, hash mismatches, oversized output, or a route that cannot
-meet the selected altitude constraints refuse generation. It writes a synthetic ADS3 report payload, a
-CAT048 radar payload, and a provenance record under `openatca-private/demo-scenarios` with
-create-new semantics. The source does not run as part of tests or builds.
-
-The CLI defaults to `--outputs all`. The ADS3 source rows are split into ordered files of at most
-50,000 rows each, with contiguous row ranges, per-file digests, and a digest over the ordered
-frame manifest; all rows must be conserved. `--outputs oasd` writes only the bounded OASD asset
-and provenance record; it does not construct ADS3, truth, or CAT048 products, so the browser asset
-path does not depend on the legacy ADS3 frame limit.
+No preparation command is built. The crate's `shell` functions resolve the public CIFP routes and
+validate prepared assets; a caller supplies the inputs below and writes the outputs.
 
 The default scenario assumptions are supplied explicitly by the caller: nominal groundspeed,
 an independent synthetic indicated-airspeed proxy, initial altitude, maximum synthetic vertical

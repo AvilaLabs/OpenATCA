@@ -162,7 +162,6 @@ ordered logical feed stream kinds and count. Supplying `--verify-settings <setti
 either witness mode checks this precondition before opening a recording. A mismatch withholds
 the summary. The same logical streams keep their settings digest when paths, read chunk size
 or output controls change. Verify build identity and witness provenance separately.
-The former `oa-replay-diff --compare-witness-files` command is historical source at [train61](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1); the current product does not provide that analyst command.
 
 The opt-in offline `oa-replay --verify-prefix <frames> <input-sha256> <state-sha256>` gate accepts
 only when both digests match at the exact admitted-frame boundary. Supply the frame count and
@@ -328,15 +327,9 @@ for their own receiver; there is no token or payment.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
-- **Protocol model.** The bounded TLA+ slice in [historical source: `docs/tla/RecoveryProtocol.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L271) checks verified
-  checkpoint acceptance, replay-watermark fencing and crash/restart recovery. Its README states
-  the model bounds and limits. Isolation and rebuild remain outside this model's scope.
-  [historical source: `docs/tla/SinkCutoverFence.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L346) checks a publication sink with delayed generation delivery. The
-  modeled transfer waits for acknowledgement that the sink stopped old output and persisted its
-  new minimum generation.
-  [historical source: `docs/tla/ApplyAckRecovery.tla`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L251) checks a replacement retry after a lost acknowledgement
-  when the downstream effect and its durable decision commit together. The split-commit control
-  reproduces a duplicate effect.
+- **Protocol model.** The checkpoint recovery, sink cutover and retry protocols are model-checked
+  in TLA+ before they are built, with a weakened variant of each model that must fail. Earlier
+  bounded models were removed with commit 8f1a66a and are in the git history.
 - **Proofs.** Kani proofs on the Merkle, signature-envelope and parsing code, as for the rest of
   the project (docs/VERIFICATION.md).
 - **Monitor mutation study.** Bugs are planted in the tracker and the share the safety monitor

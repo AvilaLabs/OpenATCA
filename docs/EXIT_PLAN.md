@@ -22,7 +22,7 @@ this repository.
 
 Every input OpenATCA reads is a published standard or a published FAA or industry format, among
 them ASTERIX, ARINC 424, NASR, FIXM, AIXM, IWXXM, GRIB2 and the NAM ICD. Each is documented under
-[`docs/core-api/formats/`](core-api/formats/) or in the README of the crate that decodes it.
+`docs/core-api/formats/` or in the README of the crate that decodes it.
 
 Every record OpenATCA writes has its specification in this repository:
 - the recording and replay formats ([FEED_FRAMES.md](FEED_FRAMES.md),

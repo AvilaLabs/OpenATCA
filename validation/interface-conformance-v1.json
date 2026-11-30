@@ -20,37 +20,6 @@
   },
   "interfaces": [
     {
-      "interface_id": "FAA-ASDI-XML-HEADER-1.8",
-      "protocol": "ASDI XML feed fixed packet header and sequence profile",
-      "claim_status": "historical-source-only-no-current-implementation-or-test-credit",
-      "historical_profile": {
-        "edition": "1.8",
-        "edition_date": "2011-04-15",
-        "source_scope": "ASDI XML ICD header and sequence profile; historical description only, not a current supported or tested profile.",
-        "source_pin": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791"
-      },
-      "source": {
-        "source_documents": [
-          {
-            "title": "Aircraft Situation Display To Industry: Functional Description and Interface Control Document for the XML Version",
-            "edition": "1.8",
-            "edition_date": "2011-04-15",
-            "source_inventory_file": "asdi-xml-icd-v1.8-rev1.pdf",
-            "source_artifact_sha256": "3a8213a27253db858b03af7b3fcd306253e294bea181829d0afe5221b56d2f67",
-            "supports": "header length and field layout, timestamp padding, type values, sequence range and wrap"
-          },
-          {
-            "title": "TFMS-to-ASDI Interface Control Document",
-            "document_number": "CSC/TFMM-08/0473",
-            "release": "March 2010 Release 3 Final, Revision 1",
-            "public_pdf_url": "https://cdm.fly.faa.gov/wp-content/list_yo_files_user_folders/cdm_editor/cdm_data_format_info/ASDI%20ICD.pdf",
-            "supports": "type-1 heartbeat uses data type 1 and zero compressed/decompressed sizes (section 3.2.1.3.2.2.10, page 3-11)"
-          }
-        ]
-      },
-      "historical_test_source": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791"
-    },
-    {
       "interface_id": "EUROCONTROL-ASTERIX-PART1",
       "protocol": "ASTERIX block framing and common item encoding",
       "implementation": "crates/oa-asterix",

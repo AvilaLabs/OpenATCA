@@ -132,12 +132,7 @@ DCA (AIR-26-02, findings 63 to 66, A-26-37). It also gives every nuisance alert 
 Public output is aggregated, with the LADD list and the observer-network privacy rules applied
 (NODE_NETWORK §10). This record can be built before the alerts, from tracks alone.
 
-The former encounter core and evaluator library provided classification and caller-supplied
-replay building blocks. Both are historical source only, with no current library route; see [historical source: `tools/oa-encounter/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L436).
-This release does not provide the former report-producing executable. Its
-[historical tools/oa-encounter/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L461); the fb130fd package boundary is recorded in the [historical source: `tools/oa-encounter/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L436) (the main file predates that snapshot)
-is source history, not current executable or result evidence. Earlier development counts are
-not credited here because an exact producing run and input binding is not supplied.
+The encounter record is not built.
 
 ## 6. Evaluation
 

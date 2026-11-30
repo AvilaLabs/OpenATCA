@@ -1,15 +1,13 @@
 """Check listed reference forms, not arbitrary prose or shell execution.
 Tracked Markdown/docs JSON: local links and root-prefixed source paths; crate README
-backticks and JSON relative/reference leaves. Historical path labels bind one exact
-pin/manifest row. Descriptive evidence links check pins only, not arbitrary remote files.
+backticks and JSON relative/reference leaves. Links to the retired evidence repository are errors.
 Cargo run selectors use HEAD metadata, including explicit manifests and versions;
 simple bare commands are checked in sh/bash/shell/untagged fences. No variable/alias
-expansion. Bounds:512 files,2MiB/file,16MiB total; pinned manifests use2MiB reads.
+expansion. Bounds:512 files,2MiB/file,16MiB total.
 """
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import io
 import json
@@ -32,54 +30,12 @@ DOC_EXT = r"(?:rs|py|md|json|toml|yaml|yml|sh|c|h|csv|txt|lock|hex)"
 DOC_PATH_RE = re.compile(r"(?<![\w./-])((?:" + "|".join(re.escape(x) for x in DOC_ROOTS) + r")[\w./+-]+\." + DOC_EXT + r")(?![\w.-])")
 REFERENCE_PATH_RE = re.compile(r"(?<![\w./-])((?:\.\.?/)*[\w+-][\w./+-]*\." + DOC_EXT + r")(?![\w.-])")
 LINK_RE = re.compile(r"\[([^\[\]\n]*)\]\(([^)\n]+)\)")
-EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-fA-F]{40}/[^\s)#]+#L[1-9][0-9]*(?:-L?[1-9][0-9]*)?")
-EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s)<>`\"\']*)")
-ACTIVE_MANIFESTS = {
-    "4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json"),
-    "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": ("source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff"))), "d56b432c9e2565cb2f6ee67d36f55d50aec13bd1": ("source/fb130fd/manifest.json", "source/64c44e7/manifest.json"),
-}
+EVIDENCE_LINK_RE = re.compile(r"https?://[^\s)<>`\"']*github\.com/AvilaLabs/OpenATCA-evidence[^\s)<>`\"']*", re.I)
 FENCE_RE = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND_RE = re.compile(r"(?P<cargo>(?<![\w./-])cargo(?:\\\r?\n|[^\n`])*)|(?P<bare>^[ \t]*(?:\$[ \t]*)?[A-Za-z_./][\w./-]*)(?=[ \t\n]|$)", re.M)
 DOC_FILE_CAP, DOC_FILE_BYTES, DOC_TOTAL_BYTES = 512, 2 * 1024 * 1024, 16 * 1024 * 1024
 
-@functools.lru_cache(maxsize=8)
-def _manifest_rows(root, pin, path):
-    if pin not in ACTIVE_MANIFESTS or path not in ACTIVE_MANIFESTS[pin]:
-        raise generate_vdd.VddError(f"unconfigured evidence manifest {pin}:{path}")
-    if not root:
-        raise generate_vdd.VddError(f"configured evidence manifest unavailable {pin}:{path}")
-    try:
-        text = generate_vdd._run(Path(root), ["git", "show", f"{pin}:{path}"], cap=DOC_FILE_BYTES).decode("utf-8")
-        json.loads(text)
-        rows = {n: json.loads("{" + line.strip().rstrip(",") + "}")["path"]
-                for n, line in enumerate(text.splitlines(), 1)
-                if line.strip().startswith('"path":')}
-        if not rows or any(not isinstance(value, str) or not value for value in rows.values()):
-            raise ValueError("manifest has no valid path rows")
-        return rows
-    except (generate_vdd.VddError, OSError, UnicodeError, ValueError, KeyError) as exc:
-        raise generate_vdd.VddError(f"configured evidence manifest invalid {pin}:{path}") from exc
-
-def _preflight_active_manifests(root):
-    for pin, paths in ACTIVE_MANIFESTS.items():
-        for path in paths: _manifest_rows(str(root), pin, path)
-
-def _historical_link(match):
-    paths = REFERENCE_PATH_RE.findall(match[1])
-    if len(paths) != 1 or not re.search(r"\bhistorical\b", match[1], re.I) or not EVIDENCE_RE.fullmatch(match[2]): return False
-    pin, path = match[2].split("/blob/", 1)[1].split("/", 1)
-    path, anchor = path.rsplit("#", 1)
-    pin = pin.lower()
-    if pin not in ACTIVE_MANIFESTS or path not in ACTIVE_MANIFESTS[pin]: return False
-    bounds = [int(n) for n in re.findall(r"\d+", anchor)]
-    rows = _manifest_rows(os.environ.get("OPENATCA_EVIDENCE", ""), pin, path)
-    return {value for line, value in rows.items() if bounds[0] <= line <= bounds[-1]} == {paths[0]}
-
 def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
-    try:
-        _preflight_active_manifests(os.environ.get("OPENATCA_EVIDENCE", ""))
-    except generate_vdd.VddError as exc:
-        return [str(exc)]
     tracked = None
     if tracked_only:
         tracked = set(filter(None, generate_vdd._git_text(root, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")))
@@ -106,16 +62,10 @@ def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
             errors.append(f"{source.relative_to(root)}: missing {value}")
 
     def scan(text, source, reference=False):
-        for match in EVIDENCE_REVISION_RE.finditer(text):
-            pin = match.group(1).lower()
-            if not re.fullmatch(r"[0-9a-fA-F]{40}", pin):
-                errors.append(f"{source.relative_to(root)}: malformed evidence revision {pin or '<empty>'}")
-            elif pin.lower() not in ACTIVE_MANIFESTS:
-                errors.append(f"{source.relative_to(root)}: unapproved evidence pin {pin}")
+        for _ in EVIDENCE_LINK_RE.finditer(text):
+            errors.append(f"{source.relative_to(root)}: link to the retired evidence repository")
         def link(match):
             label, target = match.groups()
-            if _historical_link(match):
-                return ""
             check(target, source, True)
             return label
         text = re.sub(r"https?://[^\s)]*", "", LINK_RE.sub(link, text))
@@ -150,7 +100,6 @@ def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
 def _documented_command_errors(root, documents, tracked=None):
     commands = []
     for source, text in documents:
-        text = LINK_RE.sub(lambda match: "" if _historical_link(match) else match[0], text)
         commands.extend((source, "cargo", m.group("cargo")) for m in COMMAND_RE.finditer(text) if m.group("cargo"))
         for fence in FENCE_RE.finditer(text):
             if fence[1] in {"", "bash", "sh", "shell"}:
@@ -539,50 +488,19 @@ class VddFixture(unittest.TestCase):
         def metadata_for(root, argv, **kwargs):
             selected = manifest_metadata if manifest_metadata and "--manifest-path" in argv else metadata
             return json.dumps(selected).encode()
-        with patch.object(generate_vdd, "_run", side_effect=metadata_for), patch(__name__ + "._manifest_rows", return_value={4: "tools/old.py", 5: "tools/old.rs", 6: "tools/other.py"}):
+        with patch.object(generate_vdd, "_run", side_effect=metadata_for):
             return _doc_path_errors(self.repo)
 
-    def test_documentation_paths_are_live_or_explicitly_historical(self):
-        pin = "https://github.com/AvilaLabs/OpenATCA-evidence/blob/" + "4e95a3642771666f6bd4278108445830dbdbbffd" + "/source/64c44e7/manifest.json#L4"
-        files = {"docs/a.json": {"reader_implementation": "HISTORICAL SOURCE ONLY ./gone.py", "writer": "src/missing.rs::run"},
-                 "docs/guide.md": f"[historical tools/old.py]({pin}); [details](VOICE.md); `tools/missing.py`."}
-        self._write("docs/VOICE.md", "fixture\n")
-        self.assertEqual(self.doc_errors(files), ["docs/a.json: missing ./gone.py", "docs/a.json: missing src/missing.rs", "docs/guide.md: missing tools/missing.py"])
-        self._write("tools/missing.py", "pass\n")
-        self._write("tools/sample.hex", "0011\n")
-        files["docs/a.json"] = {"implementation": "../tools/missing.py"}
-        files["docs/guide.md"] = f"[historical tools/old.py]({pin}); `tools/sample.hex`."
-        self.assertEqual(self.doc_errors(files), [])
-        files["docs/guide.md"] = "[outside](../../outside.md)"
-        (self.base / "outside.md").write_text("not in HEAD\n")
-        self.assertIn("docs/guide.md: missing ../../outside.md", self.doc_errors(files))
-
-    def test_historical_path_exemptions_do_not_cover_sibling_references(self):
-        pin = "https://github.com/AvilaLabs/OpenATCA-evidence/blob/" + "4e95a3642771666f6bd4278108445830dbdbbffd" + "/source/64c44e7/manifest.json#L4"
-        files = {"REQUIREMENTS.md": f"[historical tools/old.py]({pin})\nCurrent tools/missing.py\n", "docs/log.json": {"register_clause": f"[historical tools/old.py]({pin}); tools/reproduce_zau.sh"}}
-        self.assertEqual(self.doc_errors(files), ["REQUIREMENTS.md: missing tools/missing.py", "docs/log.json: missing tools/reproduce_zau.sh"])
-        files["REQUIREMENTS.md"] = f"[historical tools/old.py and tools/other.py]({pin})"
-        errors = self.doc_errors(files)
-        self.assertIn("REQUIREMENTS.md: missing tools/old.py", errors)
-        self.assertIn("REQUIREMENTS.md: missing tools/other.py", errors)
-
     def test_json_reference_context_reaches_relative_leaves_and_bad_locator_names(self):
-        pin = "https://github.com/AvilaLabs/OpenATCA-evidence/blob/" + "4e95a3642771666f6bd4278108445830dbdbbffd" + "/source/64c44e7/manifest.json#L4"
-        files = {"docs/a.json": {"synthetic_test_references": ["./test_format_specs.py::old", "src/missing.rs", "missing_test.py::x"], "historical": f"[historical tools/other.py]({pin[:-1]}6); tools/retired.py"}}
+        files = {"docs/a.json": {"synthetic_test_references": ["./test_format_specs.py::old", "src/missing.rs", "missing_test.py::x"], "historical": "tools/retired.py"}}
         self.assertEqual(self.doc_errors(files), ["docs/a.json: missing ./test_format_specs.py", "docs/a.json: missing missing_test.py", "docs/a.json: missing src/missing.rs", "docs/a.json: missing tools/retired.py"])
 
     def test_cargo_and_bare_shell_commands_resolve_real_head_targets(self):
         files = {"tools/demo-cli/README.md": "```\noa-encounter --out old\noa-legacy-traj --arrival-meter-fix\n```\n", "docs/commands.md": "```sh\ncargo run -p demo-cli --bin demo-cli\ncargo run -p demo-cli --bin missing-bin\ncargo run -p oa-encounter\nfixm_survey --help\n```\n"}
-        files["docs/commands.md"] += "[historical cargo run -p retired `tools/old.rs`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/" + "4e95a3642771666f6bd4278108445830dbdbbffd" + "/source/64c44e7/manifest.json#L5)\n"
         errors = self.doc_errors(files)
-        self.assertFalse(any("target retired" in error for error in errors), errors)
         for name in ("missing-bin", "oa-encounter", "oa-legacy-traj", "fixm_survey"):
             self.assertTrue(any(name in error for error in errors), errors)
         self.assertFalse(any("target demo-cli demo-cli" in error for error in errors), errors)
-
-    def test_historical_label_must_name_its_own_manifest_row(self):
-        pin = "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L4"
-        self.assertEqual(self.doc_errors({"docs/a.md": f"For current export use [tools/reproduce_zau.sh (historical source reference)]({pin})."}), ["docs/a.md: missing tools/reproduce_zau.sh"])
 
     def test_shell_comment_cannot_replace_the_invoked_cargo_target(self):
         errors = self.doc_errors({"tools/demo-cli/README.md": "```sh\ncargo run -p oa-encounter-run --bin oa-encounter # replacement: -p demo-cli --bin demo-cli\n```\n"})
@@ -591,28 +509,13 @@ class VddFixture(unittest.TestCase):
     def test_json_entrypoint_paths_are_checked_without_key_classification(self):
         self.assertEqual(self.doc_errors({"docs/a.json": {"contracts": [[{"entrypoint": "./reference_readers.py"}]]}}), ["docs/a.json: missing ./reference_readers.py"])
 
-    def test_manifest_readme_and_pin_counterexamples_are_refused(self):
-        bad = "4e95a3642771666f6bd4278108445830dbdbbffe"
+    def test_manifest_and_readme_counterexamples_are_refused(self):
         cases = [
             ({"tools/demo-cli/README.md": "```sh\ncargo run --manifest-path tools/demo-cli/Cargo.toml --bin missing-bin\ncargo run --manifest-path tools/demo-cli/Cargo.toml --bin demo-cli\n```\n"}, "tools/demo-cli/README.md: missing runnable cargo target demo-cli missing-bin"),
             ({"tools/demo-cli/README.md": "Current entry: `src/absent.rs`. Retained: `src/main.rs`."}, "tools/demo-cli/README.md: missing src/absent.rs"),
-            ({"docs/a.md": f"[historical aggregate](https://github.com/AvilaLabs/OpenATCA-evidence/blob/{bad}/packages/x.json)"}, f"docs/a.md: unapproved evidence pin {bad}"),
         ]
         for files, expected in cases:
             with self.subTest(expected=expected): self.assertEqual(self.doc_errors({"tools/demo-cli/README.md": "", "docs/a.md": "", **files}), [expected])
-
-    def test_malformed_and_pending_evidence_revisions_are_refused(self):
-        base = "4e95a3642771666f6bd4278108445830dbdbbffd"
-        revisions = [base[:-1], base + "0", "main", ""]
-        for revision, suffix in ((revision, suffix) for revision in revisions for suffix in ("/source/x.json", "")):
-            token = revision or "<empty>"
-            url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{revision}{suffix}"
-            with self.subTest(revision=token):
-                self.assertEqual(self.doc_errors({"docs/a.md": f"[source]({url})"}),
-                                 [f"docs/a.md: malformed evidence revision {token}"])
-        active = "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b"
-        url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{active}/source/b33323b/manifest.json"
-        self.assertEqual(self.doc_errors({"docs/a.md": f"[package]({url})"}), [])
 
     def test_explicit_cargo_manifest_must_match_package_and_selector_values(self):
         manifest = "validation/oa-feed-work-check/Cargo.toml"
@@ -635,20 +538,26 @@ class VddFixture(unittest.TestCase):
             f"{readme}: missing runnable command oa-feed-work-check", f"{readme}: missing runnable cargo target oa-feed-work-check oa-feed-work-check",
         ]))
 
-    def test_unused_configured_manifest_failure_is_fatal(self):
-        missing = "source/0b93616/manifest.json"
-        calls = []
-        def read_manifest(root, argv, **kwargs):
-            if argv[:2] != ["git", "show"]: return b""
-            pin, path = argv[2].split(":", 1)
-            calls.append((pin, path))
-            if path == missing: raise generate_vdd.VddError("unreadable fixture")
-            return json.dumps({"files": [{"path": "source.rs"}]}, indent=2).encode()
-        _manifest_rows.cache_clear()
-        with patch.dict(os.environ, {"OPENATCA_EVIDENCE": str(self.repo)}), patch.object(generate_vdd, "_run", side_effect=read_manifest):
-            errors = _doc_path_errors(self.repo, tracked_only=True)
-        self.assertEqual(calls, [("4e95a3642771666f6bd4278108445830dbdbbffd", path) for path in ("source/64c44e7/manifest.json", missing)])
-        self.assertEqual(errors, [f"configured evidence manifest invalid 4e95a3642771666f6bd4278108445830dbdbbffd:{missing}"])
+    def test_documentation_paths_must_exist(self):
+        files = {"docs/a.json": {"reader_implementation": "./gone.py", "writer": "src/missing.rs::run"},
+                 "docs/guide.md": "[details](VOICE.md); `tools/missing.py`."}
+        self._write("docs/VOICE.md", "fixture\n")
+        self.assertEqual(self.doc_errors(files), ["docs/a.json: missing ./gone.py", "docs/a.json: missing src/missing.rs", "docs/guide.md: missing tools/missing.py"])
+        self._write("tools/missing.py", "pass\n")
+        self._write("tools/sample.hex", "0011\n")
+        files["docs/a.json"] = {"implementation": "../tools/missing.py"}
+        files["docs/guide.md"] = "`tools/sample.hex`."
+        self.assertEqual(self.doc_errors(files), [])
+        files["docs/guide.md"] = "[outside](../../outside.md)"
+        (self.base / "outside.md").write_text("not in HEAD\n")
+        self.assertIn("docs/guide.md: missing ../../outside.md", self.doc_errors(files))
+
+    def test_a_link_to_the_retired_evidence_repository_is_an_error(self):
+        url = "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L4"
+        error = "link to the retired evidence repository"
+        files = {"docs/a.md": f"[historical source]({url})", "docs/a.json": {"note": f"[historical source]({url})"},
+                 "docs/b.md": "See https://github.com/AvilaLabs/OpenATCA-evidence for the archive."}
+        self.assertEqual(self.doc_errors(files), [f"docs/{name}: {error}" for name in ("a.json", "a.md", "b.md")])
 
     def test_current_public_documentation_has_no_missing_live_local_paths(self):
         repo = Path(__file__).resolve().parents[1]

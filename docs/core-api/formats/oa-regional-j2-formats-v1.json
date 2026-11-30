@@ -104,7 +104,6 @@
         "max_presentation_updates": "8192",
         "render_scope": "true"
       },
-      "historical_reader_source_manifest": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L406",
       "historical_reader_requires_exact_tuple": true
     },
     "row_semantics": {

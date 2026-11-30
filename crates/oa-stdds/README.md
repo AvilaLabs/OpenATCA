@@ -3,8 +3,7 @@
 Parser for the FAA's STDDS (SWIM Terminal Data Distribution System) messages, as received
 through SCDS and recorded by `oa-feed`. It is a shell-class crate, like its siblings `oa-fixm` and
 `oa-tbfm`: every function depends only on the parsed document and the bytes it came from, with
-no I/O and no clock (RULESET B1, B2). The former `stdds_summary` example is historical evidence;
-its source is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L81).
+no I/O and no clock (RULESET B1, B2).
 
 ## What it reads
 
@@ -27,7 +26,7 @@ which is refused.
 That check confirms the element names, the text forms and the value ranges. It does not confirm
 **units**. A field whose doc comment still says ASSUMED is confirmed only by comparing its values
 with an independent source, such as the same aircraft's ADS-B, and nothing downstream trusts it
-before then. [historical source: `tools/oa-stdds-ref`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L861) and [historical source: `tools/oa-stdds-census`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L791) are where that comparison happens.
+before then. No such comparison is built yet.
 
 ## Interface rules (`docs/INTERFACES.md`)
 

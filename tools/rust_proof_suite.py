@@ -33,7 +33,7 @@ HARNESS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$"
 
 
 # Paths whose change selects every proof: the registry, the runner, the workflow, the
-# workspace build inputs and what feeds the proof controls; historical input provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L941.
+# workspace build inputs and what feeds the proof controls.
 RUN_ALL_PATHS = frozenset({
     "tools/rust_proofs.json", "tools/rust_proof_suite.py", "tools/kani_validation.py",
     "tools/prepare_rust_proof_controls.py", ".github/workflows/rust-proofs.yml",

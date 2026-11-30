@@ -46,10 +46,8 @@ answers, used together:
 2. **Simulated radar.** Radar plots are generated from truth with independent noise and bias, so
    a radar-only and a mixed-sensor tracker can be scored without any circularity.
 
-The historical design proposed reusing `oa-bench` ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) unchanged: the tracker's output is fed in as the "legacy" stream. The
-ESASSP indicators that M2 does not yet compute (R2 data age, R5 correlated errors, R6, R19, R20,
-R21) were proposed for the historical `oa-bench` package ([historical crates/oa-bench/Cargo.toml](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16)) as part of M3, so ERAM and OpenATCA would be scored by the same
-code.
+The scoring code is not built. It must compute the ESASSP indicators, including R2 data age, R5
+correlated errors, R6, R19, R20 and R21, and score ERAM and OpenATCA with the same code.
 
 ## 3. Tracker
 
@@ -156,7 +154,7 @@ refuses a larger tracker at).
 Checks, each producing a typed event and never silently dropping a target:
 - kinematic plausibility by aircraft category (speed, acceleration, turn rate, climb rate);
 - agreement with independent sensors (radar, multilateration) where they cover the target;
-- barometric vs geometric altitude consistency against weather temperature (historical oa-wind source only; no current package: [historical crates/oa-wind/src/lib.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L836));
+- barometric vs geometric altitude consistency against weather temperature (needs a wind and temperature model, not built);
 - duplicate addresses and identity changes;
 - with our own receivers: received signal strength against range, and, with more than one
   receiver, time difference of arrival.
@@ -243,12 +241,6 @@ Eligible legs are ranked by position RMS; `outliers-summary.csv` records each de
 exclusion count. The existing 230 m per-flight value is a diagnostic threshold on these
 correlated split-reference errors, not an independent physical-truth acceptance result.
 
-The archived `prediction_trace` evidence tool wrote measurement decisions and output states for
-selected addresses. All aircraft in the original set-A input still drove the tracker; address
-selection only filtered diagnostic serialization. Truth was queried after output and never entered
-the tracker. Ambiguous frame stamps and unavailable input context remained explicitly unknown. Its
-source is recorded in the [pinned evidence manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L96); it is not a current product command.
-
 ## 8. Code
 
 | Crate | Role |
@@ -256,7 +248,7 @@ source is recorded in the [pinned evidence manifest](https://github.com/AvilaLab
 | `oa-track` | IMM filters, association, initiation and drop, fusion, registration, integrity checks |
 | `oa-sensorsim` | simulated radar and multilateration from truth, and injected spoofs |
 | `oa-asterix` | ASTERIX 021, 048, 062 codecs |
-| historical `oa-bench` source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) | gains the ESASSP indicators listed in §2 (design target only) |
+| scoring code (not built) | computes the ESASSP indicators listed in §2 |
 
 The core is pure, as elsewhere: same inputs give the same tracks, byte for byte.
 

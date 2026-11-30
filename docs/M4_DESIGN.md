@@ -1,9 +1,9 @@
 # M4 — Flight data processing and trajectory: design
 
 Status: approved by Connor 2026-11-20; implementation status reviewed 2026-11-24.
-`oa-flight` and `oa-flight-sfdps` implement the flight-state slice. `oa-airspace` now has a
-bounded converter for caller-normalized route instructions, and [historical source: `tools/oa-legacy-traj/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L506) contained the
-earlier arrival experiment and a fixed-capacity shared issue-time trajectory baseline. The package pin is historical source only. These
+`oa-flight` and `oa-flight-sfdps` implement the flight-state slice. `oa-airspace` has a
+bounded converter for caller-normalized route instructions, and `oa-flight` has a fixed-capacity
+issue-time trajectory baseline (`trajectory.rs`). These
 components do not close M4: the normalized converter is not a general route parser, the baseline
 is not aircraft-performance/wind/uncertainty qualified, and neither is composed into the
 operational consumers. Full consumer integration remains open; see the
@@ -55,7 +55,7 @@ So the design starts from four rules, before any prediction:
 | TFMS (`oa-tfms`) | Filed plans, amendments, cancellations, departure and arrival times, ETAs, traffic management programmes | Flight and flow rows (TFMS_SURVEY) | Programmes only as free text; 41% of flights have no `gufi` |
 | TBFM (`oa-tbfm`) | Arrival estimates and scheduled times at meter, delay and scheduling fixes and at the runway | `flt`, `mrp`, `eta`, `sta`, `sch` sections | 12 of ZAU's meter points are adaptation names that are not public |
 | NASR and CIFP (`oa-nasr`, `oa-arinc424`, `oa-airspace`) | Fixes, navaids, airways with MEAs, SIDs, STARs, approaches, special use airspace, FAA preferred IFR routes | Yes (M0); PFR records are snapshot-bound advisory candidates | Radar-vector SIDs have no coded legs (UK-003); PFR condition descriptions without a published machine grammar require coordination and never reject a nonpreferred route |
-| RAP and HRRR winds (historical `oa-wind` source; `oa-grib2`) | Wind and temperature at a point and time | Historical source only; no current `oa-wind` package ([historical crates/oa-wind/src/lib.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L836)) | Historical query refused rather than extrapolated |
+| RAP and HRRR winds (`oa-grib2` decodes them) | Wind and temperature at a point and time | Not built: no wind model | A query outside the data is refused, not extrapolated |
 | ADS-B climbs and descents (our own performance model) | Climb and descent profiles by aircraft type, altitude and temperature, fitted from recorded US traffic, with the FAA registry for the type | Not built | Empirical: no mass or thrust; rare types fall back to their class |
 | NOTAMs (`oa-notam`) | Temporary restrictions and airspace status | Yes | — |
 

@@ -1,8 +1,7 @@
 # oa-ca
 
 Conflict alert: the first of the M5 safety nets (`docs/M5_DESIGN.md` §2). A core crate (`no_std`,
-no `unsafe`), class B1 and B7 of `RULESET.md`. The former recorded-clip command shell is historical
-source only in the [pinned source package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L1); it is not a current product command or executed-run evidence.
+no `unsafe`), class B1 and B7 of `RULESET.md`.
 
 ## Use
 
