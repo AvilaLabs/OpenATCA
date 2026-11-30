@@ -41,6 +41,7 @@ fn make_run(dir: &Path, n: usize) -> SpilledRun {
         o.alt_ft.push(30_000.0);
         o.alt_var_ft2.push(100.0);
         o.vrate_fpm.push(0.0);
+        o.vrate_var_fps2.push(1.0);
         o.mu_h.push([0.9, 0.1]);
         o.mu_v.push([0.8, 0.2]);
         o.flags.push(0);
@@ -140,6 +141,7 @@ fn rows_without_an_altitude_have_one_digest_in_memory_and_on_disk() {
             .push(if has || i == 4 { 30_000.0 } else { f32::NAN });
         o.alt_var_ft2.push(if has { 100.0 } else { f32::NAN });
         o.vrate_fpm.push(if has { 64.0 } else { f32::NAN });
+        o.vrate_var_fps2.push(if has { 1.0 } else { f32::NAN });
         o.mu_h.push([0.9, 0.1]);
         o.mu_v.push([0.8, 0.2]);
         o.flags.push(if has { O_HAS_ALT } else { 0 });

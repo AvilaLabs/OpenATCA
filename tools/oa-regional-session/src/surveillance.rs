@@ -25,6 +25,7 @@ use oa_scope_replay::frame::{
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
+use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
     tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_snapshot_at, tracker_stats,
@@ -490,6 +491,10 @@ struct PreparedFrameRows {
     flags: Vec<u8>,
     msaw_rows: Vec<oa_msaw::MsawTrack>,
     msaw_altitude_source_unknown: u32,
+    /// Rows sent to conflict alert with an unknown vertical rate.
+    ca_rate_unknown_rows: u32,
+    /// Rows sent to the terrain warning with an unknown vertical rate.
+    msaw_rate_unknown_rows: u32,
     duplicate_rows_replaced: u32,
 }
 
@@ -566,6 +571,8 @@ pub struct SurveillanceFrame {
     pub msaw: Option<crate::msaw_bridge::RegionalMsawFrame>,
     pub msaw_markers: Option<oa_display::core::alert_markers::MarkerStats>,
     pub msaw_altitude_source_unknown: u32,
+    pub ca_rate_unknown_rows: u32,
+    pub msaw_rate_unknown_rows: u32,
     pub ca_stats: oa_ca::CycleStats,
     pub ca_work_short: u64,
     pub ca_input_short: u64,
@@ -1326,6 +1333,7 @@ fn output_row(o: &TrackOutput, i: usize) -> Result<OutRow, String> {
         alt_ft: required(&o.alt_ft, i)?,
         alt_var_ft2: required(&o.alt_var_ft2, i)?,
         vrate_fpm: required(&o.vrate_fpm, i)?,
+        vrate_var_fps2: required(&o.vrate_var_fps2, i)?,
         mu_h: required(&o.mu_h, i)?,
         mu_v: required(&o.mu_v, i)?,
         flags: required(&o.flags, i)?,
@@ -1351,6 +1359,7 @@ fn append(o: &mut TrackOutput, r: OutRow) -> Result<(), String> {
     o.alt_ft.push(r.alt_ft);
     o.alt_var_ft2.push(r.alt_var_ft2);
     o.vrate_fpm.push(r.vrate_fpm);
+    o.vrate_var_fps2.push(r.vrate_var_fps2);
     o.mu_h.push(r.mu_h);
     o.mu_v.push(r.mu_v);
     o.flags.push(r.flags);
@@ -1664,6 +1673,8 @@ fn prepare_current_frame_rows(
         flags: Vec::with_capacity(s.profile.max_tracks),
         msaw_rows: Vec::with_capacity(s.profile.max_tracks),
         msaw_altitude_source_unknown: 0,
+        ca_rate_unknown_rows: 0,
+        msaw_rate_unknown_rows: 0,
         duplicate_rows_replaced,
     };
     for (&address, &index) in &last {
@@ -1734,6 +1745,10 @@ fn append_current_track_row(
     if row.flags & O_IDENTITY_UNCONFIRMED != 0 {
         ca_flags |= F_IDENTITY_UNCONFIRMED;
     }
+    let ca_rate = known_vrate_fpm(&row);
+    if ca_rate.is_nan() {
+        prepared.ca_rate_unknown_rows = prepared.ca_rate_unknown_rows.saturating_add(1);
+    }
     prepared.ca_rows.push(CaTrack {
         lat_deg: f64::from(row.lat_e7) / 1e7,
         lon_deg: f64::from(row.lon_e7) / 1e7,
@@ -1746,11 +1761,7 @@ fn append_current_track_row(
         } else {
             f32::NAN
         },
-        vrate_fpm: if row.flags & O_HAS_ALT != 0 {
-            row.vrate_fpm
-        } else {
-            f32::NAN
-        },
+        vrate_fpm: ca_rate,
         flags: ca_flags,
         ground: ground_state_for_track(&s.ground_transitions, address),
     });
@@ -1758,6 +1769,18 @@ fn append_current_track_row(
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
     append(&mut prepared.snapshot, row)
+}
+
+/// The vertical rate a safety consumer may rely on, feet per minute, or NaN when the row has no
+/// altitude or the rate's standard deviation exceeds [`RATE_KNOWN_MAX_STD_FPS`]. Consumers read
+/// NaN as an unknown rate and assume the conservative case.
+fn known_vrate_fpm(row: &OutRow) -> f32 {
+    let std_fps = f64::from(row.vrate_var_fps2).sqrt();
+    if row.flags & O_HAS_ALT != 0 && std_fps <= RATE_KNOWN_MAX_STD_FPS {
+        row.vrate_fpm
+    } else {
+        f32::NAN
+    }
 }
 
 fn append_msaw_track(
@@ -1804,6 +1827,10 @@ fn append_msaw_track(
             f32::NAN
         }
     };
+    let msaw_rate = known_vrate_fpm(&row);
+    if msaw_rate.is_nan() {
+        prepared.msaw_rate_unknown_rows = prepared.msaw_rate_unknown_rows.saturating_add(1);
+    }
     prepared.msaw_rows.push(oa_msaw::MsawTrack {
         lat_deg: f64::from(row.lat_e7) / 1e7,
         lon_deg: f64::from(row.lon_e7) / 1e7,
@@ -1816,11 +1843,7 @@ fn append_msaw_track(
         } else {
             f32::NAN
         },
-        vrate_fpm: if row.flags & O_HAS_ALT != 0 {
-            row.vrate_fpm
-        } else {
-            f32::NAN
-        },
+        vrate_fpm: msaw_rate,
         flags: msaw_flags,
         ground: ground_state_for_msaw(&s.ground_transitions, address),
         alt_age_s: age_s,
@@ -2241,6 +2264,8 @@ fn surveillance_finish_with_policy(
         mut flags,
         msaw_rows,
         msaw_altitude_source_unknown,
+        ca_rate_unknown_rows,
+        msaw_rate_unknown_rows,
         duplicate_rows_replaced,
     } = prepared;
     let products = run_frame_products(
@@ -2338,6 +2363,8 @@ fn surveillance_finish_with_policy(
         msaw,
         msaw_markers,
         msaw_altitude_source_unknown,
+        ca_rate_unknown_rows,
+        msaw_rate_unknown_rows,
         ca_stats,
         ca_work_short,
         ca_input_short,
@@ -3516,6 +3543,77 @@ mod tests {
     use oa_ca::{ca_cycle, AIRBORNE};
 
     const SPARSE_TEST_ADDRESS: u32 = 0x00ab_cdef;
+
+    fn rate_row(flags: u8, rate_fpm: f32, var_fps2: f32) -> OutRow {
+        OutRow {
+            t_ns: 0,
+            addr: 1,
+            ident: NO_IDENT,
+            ident_ns: i64::MIN,
+            ident_conflict: 0,
+            lat_e7: 0,
+            lon_e7: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 5_000.0,
+            alt_var_ft2: 100.0,
+            vrate_fpm: rate_fpm,
+            vrate_var_fps2: var_fps2,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags,
+        }
+    }
+
+    // The rate bound is 5 ft/s, so a variance of 25 (ft/s)^2 is the largest known one.
+    #[test]
+    fn a_rate_is_passed_on_only_when_altitude_is_present_and_its_std_is_within_the_bound() {
+        assert_eq!(known_vrate_fpm(&rate_row(O_HAS_ALT, -600.0, 1.0)), -600.0);
+        assert_eq!(known_vrate_fpm(&rate_row(O_HAS_ALT, -600.0, 25.0)), -600.0);
+        for var in [25.5, 180.0, f32::NAN, f32::INFINITY, -1.0] {
+            assert!(known_vrate_fpm(&rate_row(O_HAS_ALT, -600.0, var)).is_nan());
+        }
+        assert!(known_vrate_fpm(&rate_row(0, -600.0, 1.0)).is_nan());
+    }
+
+    // An unknown rate reaches both consumers as NaN and is counted for each; a known one passes
+    // through and is not counted.
+    #[test]
+    fn unknown_rate_rows_reach_conflict_alert_and_terrain_warning_as_nan_and_are_counted() {
+        let s = surveillance_new(test_model(), test_config(100.0)).expect("surveillance");
+        let newest = BTreeMap::from([(1_u32, 0_i64)]);
+        for (var, known) in [(180.0_f32, false), (1.0, true)] {
+            let row = rate_row(O_HAS_ALT, -600.0, var);
+            let mut out = output_new(1);
+            oa_track::output_push(&mut out, &row);
+            let mut prepared = PreparedFrameRows {
+                snapshot: output_new(1),
+                ca_rows: Vec::new(),
+                tracks: Vec::new(),
+                flags: Vec::new(),
+                msaw_rows: Vec::new(),
+                msaw_altitude_source_unknown: 0,
+                ca_rate_unknown_rows: 0,
+                msaw_rate_unknown_rows: 0,
+                duplicate_rows_replaced: 0,
+            };
+            append_current_track_row(&s, 0, &out, &newest, 1, 0, &mut prepared).expect("row");
+            append_msaw_track(&s, 0, 1, row, 100.0, &mut prepared).expect("msaw row");
+            let ca = prepared.ca_rows[0].vrate_fpm;
+            let msaw = prepared.msaw_rows[0].vrate_fpm;
+            let unknown = u32::from(!known);
+            assert_eq!(ca.is_nan(), !known);
+            assert_eq!(msaw.is_nan(), !known);
+            assert_eq!(prepared.ca_rate_unknown_rows, unknown);
+            assert_eq!(prepared.msaw_rate_unknown_rows, unknown);
+            if known {
+                assert_eq!((ca, msaw), (-600.0, -600.0));
+            }
+        }
+    }
 
     fn test_config(range_nm: f64) -> SurveillanceConfig {
         SurveillanceConfig {

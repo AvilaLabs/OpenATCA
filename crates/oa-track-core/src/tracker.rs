@@ -1351,7 +1351,7 @@ fn restore_track_txn(t: &mut Tracker, slot: usize, snapshot: TrackTxn) {
 #[derive(Clone, Copy)]
 struct OutputTxn {
     overflow: u64,
-    lens: [usize; 18],
+    lens: [usize; 19],
 }
 // Private rollback snapshot: host-sized vector lengths are never serialized or exposed.
 
@@ -1374,6 +1374,7 @@ fn output_txn(out: &TrackOutput) -> OutputTxn {
             out.alt_ft.len(),
             out.alt_var_ft2.len(),
             out.vrate_fpm.len(),
+            out.vrate_var_fps2.len(),
             out.mu_h.len(),
             out.mu_v.len(),
             out.flags.len(),
@@ -1383,7 +1384,7 @@ fn output_txn(out: &TrackOutput) -> OutputTxn {
 
 fn restore_output_txn(out: &mut TrackOutput, snapshot: OutputTxn) {
     out.overflow = snapshot.overflow;
-    let [t_ns, addr, ident, ident_ns, ident_conflict, lat_e7, lon_e7, vel_east_mps, vel_north_mps, pos_cov_m2, vel_cov_m2s2, turn_rate_rps, alt_ft, alt_var_ft2, vrate_fpm, mu_h, mu_v, flags] =
+    let [t_ns, addr, ident, ident_ns, ident_conflict, lat_e7, lon_e7, vel_east_mps, vel_north_mps, pos_cov_m2, vel_cov_m2s2, turn_rate_rps, alt_ft, alt_var_ft2, vrate_fpm, vrate_var_fps2, mu_h, mu_v, flags] =
         snapshot.lens;
     out.t_ns.truncate(t_ns);
     out.addr.truncate(addr);
@@ -1400,6 +1401,7 @@ fn restore_output_txn(out: &mut TrackOutput, snapshot: OutputTxn) {
     out.alt_ft.truncate(alt_ft);
     out.alt_var_ft2.truncate(alt_var_ft2);
     out.vrate_fpm.truncate(vrate_fpm);
+    out.vrate_var_fps2.truncate(vrate_var_fps2);
     out.mu_h.truncate(mu_h);
     out.mu_v.truncate(mu_v);
     out.flags.truncate(flags);
@@ -2004,6 +2006,7 @@ fn out_row_at(out: &TrackOutput, i: usize) -> Option<OutRow> {
         alt_ft: *out.alt_ft.get(i)?,
         alt_var_ft2: *out.alt_var_ft2.get(i)?,
         vrate_fpm: *out.vrate_fpm.get(i)?,
+        vrate_var_fps2: *out.vrate_var_fps2.get(i)?,
         mu_h: *out.mu_h.get(i)?,
         mu_v: *out.mu_v.get(i)?,
         flags: *out.flags.get(i)?,
@@ -2584,6 +2587,7 @@ mod tests {
 
     use super::*;
     use crate::params::CONFIRM_POOL;
+    use crate::params::RATE_KNOWN_MAX_STD_FPS;
     use crate::types::{output_new, DEFAULT_CONFIG, M_ALT_GEOMETRIC, M_HAS_VEL, O_HAS_ALT};
 
     const S: i64 = NS_PER_S;
@@ -3039,6 +3043,87 @@ mod tests {
         assert!(row.flags & O_HAS_ALT != 0);
         assert!((row.alt_ft - 9_680.0).abs() < 150.0);
         assert!((row.vrate_fpm + 2_400.0).abs() < 1_000.0);
+    }
+
+    fn rate_std_fps(row: &OutRow) -> f64 {
+        f64::from(row.vrate_var_fps2).sqrt()
+    }
+
+    // A new track with altitude and no reported rate starts from the rate prior. The level model
+    // (mu 0.8, rate 0, rate variance 0) and the climb model (mu 0.2, rate 0, rate variance 30^2)
+    // share a mean rate of 0, so the mixture variance is 0.2 * 900 = 180 (ft/s)^2, a standard
+    // deviation of 13.4 ft/s: well above the 5 ft/s bound, so the rate is unknown.
+    #[test]
+    fn a_new_track_without_a_reported_rate_publishes_the_prior_rate_variance() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        tracker_update(&mut t, &baro(0, 10_000, NONE_I32), &mut out);
+        let (row, _, _) = tracker_predict(&t, ADDR, 0).unwrap();
+        assert!(row.flags & O_HAS_ALT != 0);
+        assert!((f64::from(row.vrate_var_fps2) - 180.0).abs() < 1e-3);
+        assert!(rate_std_fps(&row) > RATE_KNOWN_MAX_STD_FPS);
+    }
+
+    // A steady 1500 ft/min (25 ft/s) descent sampled at 1 Hz with 25 ft quantisation moves the
+    // altitude one quantum per report. The rate becomes known once the climb model's variance has
+    // narrowed and it carries the probability; that is measured at 4 reports, and the rate is
+    // then within 300 ft/min of -1500.
+    #[test]
+    fn a_steady_descent_without_a_reported_rate_becomes_known() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let mut known_after = None;
+        for k in 0..60 {
+            tracker_update(
+                &mut t,
+                &baro(k * S, 10_000 - 25 * k as i32, NONE_I32),
+                &mut out,
+            );
+            let (row, _, _) = tracker_predict(&t, ADDR, k * S).unwrap();
+            if rate_std_fps(&row) <= RATE_KNOWN_MAX_STD_FPS {
+                known_after = Some(k + 1);
+                assert!((row.vrate_fpm + 1_500.0).abs() < 300.0, "{}", row.vrate_fpm);
+                break;
+            }
+        }
+        let n = known_after.unwrap();
+        assert_eq!(n, 4);
+    }
+
+    // A reported rate within the risky limit initialises the climb model's rate variance to
+    // VRATE_SIGMA_FPS^2 = 4 (ft/s)^2, narrower than the 5 ft/s bound. The mixture variance for a
+    // reported rate r (ft/s) is 0.8 * (0.2 r)^2 + 0.2 * (4 + (0.8 r)^2) = 0.8 + 0.16 r^2; for
+    // 100 ft/min (r = 5/3) that is 1.24, a standard deviation of 1.1 ft/s, known at once. A
+    // 1500 ft/min report still reads unknown: 0.8 + 0.16 * 625 = 100.8, std 10 ft/s, because the
+    // level model keeps 0.8 of the probability and disagrees with it.
+    #[test]
+    fn a_trusted_reported_rate_is_known_at_once_when_the_models_agree() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        tracker_update(&mut t, &baro(0, 10_000, 100), &mut out);
+        let (row, _, _) = tracker_predict(&t, ADDR, 0).unwrap();
+        assert!((f64::from(row.vrate_var_fps2) - 1.2444).abs() < 1e-3);
+        assert!(rate_std_fps(&row) <= RATE_KNOWN_MAX_STD_FPS);
+
+        let mut t = tracker_new(&c).unwrap();
+        tracker_update(&mut t, &baro(0, 10_000, -1_500), &mut out);
+        let (row, _, _) = tracker_predict(&t, ADDR, 0).unwrap();
+        assert!((f64::from(row.vrate_var_fps2) - 100.8).abs() < 1e-2);
+        assert!(rate_std_fps(&row) > RATE_KNOWN_MAX_STD_FPS);
+    }
+
+    // A track with no altitude publishes NaN for both the rate and its variance.
+    #[test]
+    fn a_track_without_altitude_publishes_no_rate_variance() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        tracker_update(&mut t, &at(0, 0, 100.0), &mut out);
+        let (row, _, _) = tracker_predict(&t, ADDR, 0).unwrap();
+        assert!(row.vrate_var_fps2.is_nan() && row.vrate_fpm.is_nan());
     }
 
     /// Everything the order of arrival must not change about the track.

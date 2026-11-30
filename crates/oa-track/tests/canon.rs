@@ -37,6 +37,7 @@ fn row(t_ns: i64, addr: u32, k: f32) -> OutRow {
         turn_rate_rps: k + 8.0,
         alt_ft: k + 9.0,
         alt_var_ft2: k + 10.0,
+        vrate_var_fps2: k + 11.0,
         vrate_fpm: k + 11.0,
         mu_h: [0.9, 0.1],
         mu_v: [0.8, 0.2],
@@ -59,6 +60,7 @@ fn push(o: &mut TrackOutput, r: &OutRow) {
     o.turn_rate_rps.push(r.turn_rate_rps);
     o.alt_ft.push(r.alt_ft);
     o.alt_var_ft2.push(r.alt_var_ft2);
+    o.vrate_var_fps2.push(r.vrate_var_fps2);
     o.vrate_fpm.push(r.vrate_fpm);
     o.mu_h.push(r.mu_h);
     o.mu_v.push(r.mu_v);

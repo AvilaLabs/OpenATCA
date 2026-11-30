@@ -1407,6 +1407,7 @@ fn output_row(output: &oa_track::TrackOutput, i: usize) -> Option<OutRow> {
         alt_ft: *output.alt_ft.get(i)?,
         alt_var_ft2: *output.alt_var_ft2.get(i)?,
         vrate_fpm: *output.vrate_fpm.get(i)?,
+        vrate_var_fps2: *output.vrate_var_fps2.get(i)?,
         mu_h: *output.mu_h.get(i)?,
         mu_v: *output.mu_v.get(i)?,
         flags: *output.flags.get(i)?,

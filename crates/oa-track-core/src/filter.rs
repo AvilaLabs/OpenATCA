@@ -653,6 +653,9 @@ pub(crate) fn filter_output_checked(f: &Filter, t_ns: i64) -> Result<OutRow, Pre
         } else {
             f32::NAN
         },
+        // The mixture rate variance `pv[2]`, as `alt_var_ft2` is `pv[0]`: it includes the spread
+        // between the level and climb models' rates.
+        vrate_var_fps2: if has_alt { pv[2] as f32 } else { f32::NAN },
         mu_h: [h.mu[0] as f32, h.mu[1] as f32],
         mu_v: [vf.mu[0] as f32, vf.mu[1] as f32],
         flags: if has_alt { O_HAS_ALT } else { 0 },
@@ -704,6 +707,8 @@ pub(crate) fn filter_association_output_checked(
         alt_ft: if has_alt { xv[0] as f32 } else { f32::NAN },
         alt_var_ft2: if has_alt { pv[0] as f32 } else { f32::NAN },
         vrate_fpm: 0.0,
+        // The rate is not forecast here, so it is not claimed to be known.
+        vrate_var_fps2: f32::NAN,
         mu_h: [0.0; 2],
         mu_v: [0.0; 2],
         flags: if has_alt { O_HAS_ALT } else { 0 },

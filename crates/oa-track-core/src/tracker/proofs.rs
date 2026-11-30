@@ -124,6 +124,7 @@ fn output_row(at_ns: i64) -> OutRow {
         alt_ft: 0.0,
         alt_var_ft2: 0.0,
         vrate_fpm: 0.0,
+        vrate_var_fps2: 0.0,
         mu_h: [0.0; 2],
         mu_v: [0.0; 2],
         flags: 0,
@@ -189,6 +190,7 @@ fn arbitrary_measurement() -> Measurement {
         lon_e7: kani::any(),
         alt_ft: kani::any(),
         vrate_fpm: kani::any(),
+        vrate_var_fps2: kani::any(),
         addr: kani::any(),
         alt_quant_ft: kani::any(),
         sensor: kani::any(),
@@ -545,6 +547,7 @@ fn assert_measurement_bits(a: &Measurement, b: &Measurement) {
     assert_eq!(a.lon_e7, b.lon_e7);
     assert_eq!(a.alt_ft, b.alt_ft);
     assert_eq!(a.vrate_fpm, b.vrate_fpm);
+    assert_eq!(a.vrate_var_fps2, b.vrate_var_fps2);
     assert_eq!(a.addr, b.addr);
     assert_eq!(a.alt_quant_ft, b.alt_quant_ft);
     assert_eq!(a.sensor, b.sensor);
@@ -571,6 +574,7 @@ fn assert_output_row(out: &TrackOutput, i: usize, row: &OutRow) {
     assert_f32_bits(out.alt_ft[i], row.alt_ft);
     assert_f32_bits(out.alt_var_ft2[i], row.alt_var_ft2);
     assert_f32_bits(out.vrate_fpm[i], row.vrate_fpm);
+    assert_f32_bits(out.vrate_var_fps2[i], row.vrate_var_fps2);
     for j in 0..2 {
         assert_f32_bits(out.mu_h[i][j], row.mu_h[j]);
         assert_f32_bits(out.mu_v[i][j], row.mu_v[j]);
@@ -620,6 +624,7 @@ fn assert_output_len(out: &TrackOutput, n: usize) {
     assert_eq!(out.alt_ft.len(), n);
     assert_eq!(out.alt_var_ft2.len(), n);
     assert_eq!(out.vrate_fpm.len(), n);
+    assert_eq!(out.vrate_var_fps2.len(), n);
     assert_eq!(out.mu_h.len(), n);
     assert_eq!(out.mu_v.len(), n);
     assert_eq!(out.flags.len(), n);

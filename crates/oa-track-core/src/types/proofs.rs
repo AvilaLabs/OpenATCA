@@ -23,6 +23,7 @@ fn any_row() -> OutRow {
         alt_ft: kani::any(),
         alt_var_ft2: kani::any(),
         vrate_fpm: kani::any(),
+        vrate_var_fps2: kani::any(),
         mu_h: kani::any(),
         mu_v: kani::any(),
         flags: kani::any(),
@@ -47,6 +48,7 @@ fn assert_row_at(o: &TrackOutput, i: usize, r: &OutRow) {
     assert_eq!(o.alt_ft[i].to_bits(), r.alt_ft.to_bits());
     assert_eq!(o.alt_var_ft2[i].to_bits(), r.alt_var_ft2.to_bits());
     assert_eq!(o.vrate_fpm[i].to_bits(), r.vrate_fpm.to_bits());
+    assert_eq!(o.vrate_var_fps2[i].to_bits(), r.vrate_var_fps2.to_bits());
     for j in 0..2 {
         assert_eq!(o.mu_h[i][j].to_bits(), r.mu_h[j].to_bits());
         assert_eq!(o.mu_v[i][j].to_bits(), r.mu_v[j].to_bits());

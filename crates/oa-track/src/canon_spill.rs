@@ -296,6 +296,7 @@ mod public_window_canon_tests {
             turn_rate_rps: 0.0,
             alt_ft: 30_000.0,
             alt_var_ft2: 25.0,
+            vrate_var_fps2: 1.0,
             vrate_fpm: 0.0,
             mu_h: [0.9, 0.1],
             mu_v: [0.9, 0.1],
@@ -318,6 +319,7 @@ mod public_window_canon_tests {
         out.turn_rate_rps.push(row.turn_rate_rps);
         out.alt_ft.push(row.alt_ft);
         out.alt_var_ft2.push(row.alt_var_ft2);
+        out.vrate_var_fps2.push(row.vrate_var_fps2);
         out.vrate_fpm.push(row.vrate_fpm);
         out.mu_h.push(row.mu_h);
         out.mu_v.push(row.mu_v);

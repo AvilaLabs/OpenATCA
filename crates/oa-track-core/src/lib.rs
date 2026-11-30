@@ -41,6 +41,7 @@ mod vfilter;
 
 pub use filter::Filter;
 pub use hfilter::{HFilter, HModel};
+pub use params::RATE_KNOWN_MAX_STD_FPS;
 pub use tracker::{
     check_advance_time, measurement_check, r95_m_of, tracker_advance, tracker_altitude_forecast,
     tracker_checkpoint, tracker_config, tracker_counts, tracker_flush, tracker_forecast,

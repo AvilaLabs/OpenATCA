@@ -39,11 +39,73 @@ fn maps_snapshot_fields_and_estimated_source_time_without_inventing_age() {
     assert_eq!(out.geom_alt_ft[0], 12_200);
     assert_eq!(out.gs_dkt[0], 2_505);
     assert_eq!(out.track_ddeg[0], 3_599);
-    assert_eq!(out.vrate_fpm[0], -700); // geometric rate is present; this simple mapping retains it.
-    assert_ne!(out.flags[0] & F_RATE_GEOM, 0);
+    // Both rates are present: the barometric one is kept and the row is not flagged geometric.
+    assert_eq!(out.vrate_fpm[0], -640);
+    assert_eq!(out.flags[0] & F_RATE_GEOM, 0);
     assert_eq!(out.nic[0], 8);
     assert_eq!(&out.callsign[0], b"TEST123\0");
     assert_eq!(SOURCE_NAMES[out.source[0] as usize], "adsb_icao");
+}
+
+/// Decodes one aircraft whose rate fields are `"baro_rate":<baro>,"geom_rate":<geom>` (either
+/// may be omitted by passing an empty string) and returns the rate, the flag and the bad count.
+fn rate_of(rates: &str) -> (i32, bool, u64) {
+    let item = ac("a1b2c3", "2.5", "").replace(
+        r#""baro_rate":-640,"geom_rate":-700,"#,
+        &if rates.is_empty() {
+            String::new()
+        } else {
+            format!("{rates},")
+        },
+    );
+    let mut out = Reports::default();
+    let stats = decode_snapshot(&body(&item, 1), NOW_MS + 100, 15_000, &ZAU_BOX, &mut out).unwrap();
+    assert_eq!(stats.accepted, 1);
+    (
+        out.vrate_fpm[0],
+        out.flags[0] & F_RATE_GEOM != 0,
+        stats.bad_optional_fields,
+    )
+}
+
+// REQ: OA-ADSB-174, OA-ADSB-175
+#[test]
+fn the_barometric_rate_wins_and_the_geometric_rate_is_only_a_flagged_fallback() {
+    const NONE: i32 = i32::MIN;
+    // Both present: barometric, unflagged.
+    assert_eq!(
+        rate_of(r#""baro_rate":-640,"geom_rate":-700"#),
+        (-640, false, 0)
+    );
+    // Only geometric: geometric, flagged.
+    assert_eq!(rate_of(r#""geom_rate":-700"#), (-700, true, 0));
+    // Only barometric: barometric, unflagged.
+    assert_eq!(rate_of(r#""baro_rate":-640"#), (-640, false, 0));
+    // A null barometric rate is absent, as for every optional field.
+    assert_eq!(
+        rate_of(r#""baro_rate":null,"geom_rate":-700"#),
+        (-700, true, 0)
+    );
+    assert_eq!(rate_of(""), (NONE, false, 0));
+    // A malformed barometric rate is counted and not used; a valid geometric rate is then the
+    // fallback, flagged. A malformed geometric rate is counted even when the barometric one is
+    // used.
+    assert_eq!(
+        rate_of(r#""baro_rate":"fast","geom_rate":-700"#),
+        (-700, true, 1)
+    );
+    assert_eq!(
+        rate_of(r#""baro_rate":999999,"geom_rate":-700"#),
+        (-700, true, 1)
+    );
+    assert_eq!(
+        rate_of(r#""baro_rate":-640,"geom_rate":"fast""#),
+        (-640, false, 1)
+    );
+    assert_eq!(
+        rate_of(r#""baro_rate":"fast","geom_rate":"fast""#),
+        (NONE, false, 2)
+    );
 }
 
 // REQ: OA-ADSB-174, OA-ADSB-175

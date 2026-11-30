@@ -405,6 +405,10 @@ pub struct TrackOutput {
     pub alt_var_ft2: Vec<f32>,
     /// Vertical rate, feet per minute; NaN when the row has no altitude.
     pub vrate_fpm: Vec<f32>,
+    /// Variance of the vertical rate, (ft/s)^2, from the combined vertical models; NaN when the row
+    /// has no altitude. The rate is known only when its standard deviation is at or below
+    /// [`RATE_KNOWN_MAX_STD_FPS`].
+    pub vrate_var_fps2: Vec<f32>,
     /// Horizontal model probabilities `[straight, turn]`.
     pub mu_h: Vec<[f32; 2]>,
     /// Vertical model probabilities `[level, climb or descent]`.
@@ -433,6 +437,7 @@ pub fn output_checkpoint(source: &TrackOutput) -> Option<TrackOutput> {
         alt_ft: crate::checkpoint_vec(&source.alt_ft, source.capacity)?,
         alt_var_ft2: crate::checkpoint_vec(&source.alt_var_ft2, source.capacity)?,
         vrate_fpm: crate::checkpoint_vec(&source.vrate_fpm, source.capacity)?,
+        vrate_var_fps2: crate::checkpoint_vec(&source.vrate_var_fps2, source.capacity)?,
         mu_h: crate::checkpoint_vec(&source.mu_h, source.capacity)?,
         mu_v: crate::checkpoint_vec(&source.mu_v, source.capacity)?,
         flags: crate::checkpoint_vec(&source.flags, source.capacity)?,
@@ -460,6 +465,7 @@ pub struct OutRow {
     pub alt_ft: f32,
     pub alt_var_ft2: f32,
     pub vrate_fpm: f32,
+    pub vrate_var_fps2: f32,
     pub mu_h: [f32; 2],
     pub mu_v: [f32; 2],
     pub flags: u8,
@@ -485,6 +491,7 @@ pub fn output_new(capacity: usize) -> TrackOutput {
         alt_ft: Vec::with_capacity(capacity),
         alt_var_ft2: Vec::with_capacity(capacity),
         vrate_fpm: Vec::with_capacity(capacity),
+        vrate_var_fps2: Vec::with_capacity(capacity),
         mu_h: Vec::with_capacity(capacity),
         mu_v: Vec::with_capacity(capacity),
         flags: Vec::with_capacity(capacity),
@@ -513,6 +520,7 @@ pub fn output_clear(o: &mut TrackOutput) {
     o.alt_ft.clear();
     o.alt_var_ft2.clear();
     o.vrate_fpm.clear();
+    o.vrate_var_fps2.clear();
     o.mu_h.clear();
     o.mu_v.clear();
     o.flags.clear();
@@ -545,6 +553,7 @@ pub fn output_push(o: &mut TrackOutput, r: &OutRow) {
     o.alt_ft.push(r.alt_ft);
     o.alt_var_ft2.push(r.alt_var_ft2);
     o.vrate_fpm.push(r.vrate_fpm);
+    o.vrate_var_fps2.push(r.vrate_var_fps2);
     o.mu_h.push(r.mu_h);
     o.mu_v.push(r.mu_v);
     o.flags.push(r.flags);
@@ -766,6 +775,7 @@ mod checkpoint_tests {
             alt_ft: 10_000.0,
             alt_var_ft2: 25.0,
             vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
             mu_h: [1.0, 0.0],
             mu_v: [1.0, 0.0],
             flags: 0,

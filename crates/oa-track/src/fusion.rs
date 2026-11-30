@@ -1183,6 +1183,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<f32>(&mut total, f.scratch.alt_ft.capacity());
     add::<f32>(&mut total, f.scratch.alt_var_ft2.capacity());
     add::<f32>(&mut total, f.scratch.vrate_fpm.capacity());
+    add::<f32>(&mut total, f.scratch.vrate_var_fps2.capacity());
     add::<[f32; 2]>(&mut total, f.scratch.mu_h.capacity());
     add::<[f32; 2]>(&mut total, f.scratch.mu_v.capacity());
     add::<u8>(&mut total, f.scratch.flags.capacity());
@@ -4396,6 +4397,7 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
                 alt_ft: g(&src.alt_ft),
                 alt_var_ft2: g(&src.alt_var_ft2),
                 vrate_fpm: g(&src.vrate_fpm),
+                vrate_var_fps2: src.vrate_var_fps2.get(i).copied().unwrap_or(f32::NAN),
                 mu_h: src.mu_h.get(i).copied().unwrap_or([0.0; 2]),
                 mu_v: src.mu_v.get(i).copied().unwrap_or([0.0; 2]),
                 flags: src.flags.get(i).copied().unwrap_or(0),
@@ -6735,6 +6737,7 @@ mod tests {
             alt_ft: 5_000.0,
             alt_var_ft2: 100.0,
             vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
             mu_h: [1.0, 0.0],
             mu_v: [1.0, 0.0],
             flags: O_HAS_ALT,

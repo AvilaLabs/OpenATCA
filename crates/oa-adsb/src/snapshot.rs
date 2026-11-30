@@ -430,29 +430,25 @@ pub fn decode_snapshot(
             &mut row.geom_alt_ft,
             &mut st.bad_optional_fields,
         );
-        match field(&doc, acn, "geom_rate") {
-            Some(n) if doc.kind(n) == Some(Kind::Number) => {
-                set_i32(
-                    &doc,
-                    acn,
-                    "geom_rate",
-                    (-262_144, 262_144),
-                    &mut row.vrate_fpm,
-                    &mut st.bad_optional_fields,
-                );
-                if row.vrate_fpm != NONE_I32 {
-                    row.flags |= crate::F_RATE_GEOM;
-                }
-            }
-            Some(n) if doc.kind(n) != Some(Kind::Null) => st.bad_optional_fields += 1,
-            _ => set_i32(
+        // The barometric rate is the one the barometric tracker can use, so it wins when both are
+        // present; the geometric rate is the fallback and is flagged so it is not mistaken for it.
+        // A malformed value of either field is counted whether or not it is the one used.
+        let (mut baro_rate, mut geom_rate) = (NONE_I32, NONE_I32);
+        for (key, dst) in [("baro_rate", &mut baro_rate), ("geom_rate", &mut geom_rate)] {
+            set_i32(
                 &doc,
                 acn,
-                "baro_rate",
+                key,
                 (-262_144, 262_144),
-                &mut row.vrate_fpm,
+                dst,
                 &mut st.bad_optional_fields,
-            ),
+            );
+        }
+        if baro_rate != NONE_I32 {
+            row.vrate_fpm = baro_rate;
+        } else if geom_rate != NONE_I32 {
+            row.vrate_fpm = geom_rate;
+            row.flags |= crate::F_RATE_GEOM;
         }
         set_scaled_u16(
             &doc,

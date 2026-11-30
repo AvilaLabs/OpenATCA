@@ -22,6 +22,7 @@ fn base() -> OutRow {
         turn_rate_rps: 0.0,
         alt_ft: 0.0,
         alt_var_ft2: 0.0,
+        vrate_var_fps2: 0.0,
         vrate_fpm: 0.0,
         mu_h: [0.0; 2],
         mu_v: [0.0; 2],

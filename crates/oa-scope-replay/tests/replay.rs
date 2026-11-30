@@ -205,6 +205,7 @@ fn push(
     o.alt_ft.push(alt);
     o.alt_var_ft2.push(100.0);
     o.vrate_fpm.push(0.0);
+    o.vrate_var_fps2.push(1.0);
     o.mu_h.push([1.0, 0.0]);
     o.mu_v.push([1.0, 0.0]);
     o.flags.push(flags);

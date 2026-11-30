@@ -242,6 +242,7 @@ pub fn canon_row_at(o: &TrackOutput, i: usize) -> Option<CanonRow> {
         alt_ft: *o.alt_ft.get(i)?,
         alt_var_ft2: *o.alt_var_ft2.get(i)?,
         vrate_fpm: *o.vrate_fpm.get(i)?,
+        vrate_var_fps2: *o.vrate_var_fps2.get(i)?,
         mu_h: *o.mu_h.get(i)?,
         mu_v: *o.mu_v.get(i)?,
         flags: *o.flags.get(i)?,

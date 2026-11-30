@@ -642,6 +642,7 @@ fn output_is_aligned(out: &TrackOutput) -> bool {
         && out.alt_ft.len() == n
         && out.alt_var_ft2.len() == n
         && out.vrate_fpm.len() == n
+        && out.vrate_var_fps2.len() == n
         && out.mu_h.len() == n
         && out.mu_v.len() == n
         && out.flags.len() == n
@@ -664,6 +665,7 @@ fn first_output(out: &TrackOutput) -> Option<OutRow> {
         alt_ft: *out.alt_ft.first()?,
         alt_var_ft2: *out.alt_var_ft2.first()?,
         vrate_fpm: *out.vrate_fpm.first()?,
+        vrate_var_fps2: *out.vrate_var_fps2.first()?,
         mu_h: *out.mu_h.first()?,
         mu_v: *out.mu_v.first()?,
         flags: *out.flags.first()?,

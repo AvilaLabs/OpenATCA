@@ -118,6 +118,14 @@ pub const V_TAU_CLIMB_S: f64 = 60.0;
 pub const V_MU0_LEVEL: f64 = 0.8;
 /// Vertical rate standard deviation assumed when the first report has none, ft/s.
 pub const V_PRIOR_RATE_STD_FPS: f64 = 30.0;
+/// A published vertical rate is known only when its standard deviation (the square root of
+/// `vrate_var_fps2`) is at or below this bound, feet per second (300 ft/min, 1-sigma). Above it a
+/// consumer must treat the rate as unknown. The bound is below the prior of
+/// [`V_PRIOR_RATE_STD_FPS`], so a new track, or one whose altitude filter restarted, reads unknown
+/// until altitude evidence or a trusted reported rate narrows it.
+pub const RATE_KNOWN_MAX_STD_FPS: f64 = 5.0;
+// A trusted reported rate must itself read as known.
+const _: () = assert!(VRATE_SIGMA_FPS <= RATE_KNOWN_MAX_STD_FPS);
 
 // ---- Gating ---------------------------------------------------------------------------
 

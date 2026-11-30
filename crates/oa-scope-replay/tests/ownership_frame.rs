@@ -64,6 +64,7 @@ fn output() -> TrackOutput {
     out.alt_ft.push(12_000.0);
     out.alt_var_ft2.push(100.0);
     out.vrate_fpm.push(0.0);
+    out.vrate_var_fps2.push(1.0);
     out.mu_h.push([1.0, 0.0]);
     out.mu_v.push([1.0, 0.0]);
     out.flags.push(O_HAS_ALT | O_TICK);
