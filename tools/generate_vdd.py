@@ -22,7 +22,7 @@ MAX_COMMAND_BYTES = 8 * 1024 * 1024  # Bounds git history/status bytes before pa
 MAX_RELEASE_TAGS = 2_000  # A release repository with more tags requires a deliberate limit review.
 MAX_COMMITS = 5_000  # Bounds history entries retained and grouped in one VDD.
 MAX_REQUIREMENTS = 20_000  # Bounds parsed trace counts; current register is far smaller.
-MAX_PUBLIC_LIMIT_ROWS = 512  # Bounds all status/capability/unknown table rows together.
+MAX_PUBLIC_LIMIT_ROWS = 512  # Bounds all status and unknown table rows together.
 MAX_PUBLIC_SOURCE_LINES = 16_384  # Bounds line splitting across the three small public registers.
 # CI builds executable products only: at most 512 files, each <=512 MiB, aggregate <=4 GiB.
 MAX_BUILD_FILES = 512
@@ -417,12 +417,12 @@ def _trace_summary(path: Path) -> tuple[str, str, list[str]]:
 
 
 def _public_limits(root: Path) -> str:
-    # Only the public status/capability/unknown registers feed this section; private acceptance
+    # Only the public status and unknown registers feed this section; private acceptance
     # material is deliberately outside the generator's input set.
     entries = BoundedText(MAX_OUTPUT_BYTES - 512)
     row_count = 0
     partial_count = 0
-    for rel in ("docs/STATUS.md", "docs/CAPABILITIES.md", "docs/UNKNOWNS.md"):
+    for rel in ("docs/STATUS.md", "docs/UNKNOWNS.md"):
         raw = _read(root / rel, MAX_TEXT_SOURCE_BYTES)
         text = raw.decode("utf-8", "strict")
         if text.count("\n") + 1 > MAX_PUBLIC_SOURCE_LINES:

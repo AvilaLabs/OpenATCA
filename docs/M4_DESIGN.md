@@ -7,7 +7,7 @@ earlier arrival experiment and a fixed-capacity shared issue-time trajectory bas
 components do not close M4: the normalized converter is not a general route parser, the baseline
 is not aircraft-performance/wind/uncertainty qualified, and neither is composed into the
 operational consumers. Full consumer integration remains open; see the
-[capability register](CAPABILITIES.md) for exact boundaries. The sections below specify the
+[status](STATUS.md) for current limits. The sections below specify the
 target design; their build order is not a completion ledger.
 
 ## Goal

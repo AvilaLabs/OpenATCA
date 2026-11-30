@@ -6,10 +6,9 @@ tools to run en route and terminal airspace. It is built to be adopted: it speak
 systems' own interfaces, so a facility can move to it one function at a time and move back if it
 needs to.
 
-OpenATCA is an early-stage operational prototype. It runs on recorded and simulated traffic, and on
-live public feeds for testing. Nothing here is certified, approved or connected to anything that
-affects the national airspace. [docs/STATUS.md](docs/STATUS.md) says what has been checked, how,
-and what has not.
+OpenATCA is an early-stage prototype. It runs on recorded and simulated traffic. It is not
+certified or approved, and it is not connected to anything that affects the National Airspace
+System. [docs/STATUS.md](docs/STATUS.md) states what works and what does not.
 
 ## Why
 
@@ -32,93 +31,73 @@ OpenATCA aims to show that the software part does not need billions. The goals:
 - **Free and auditable.** Anyone can read the code, rerun the tests and reproduce the results.
   Fixes reach every user.
 
-## What works today
+## What exists today
 
-- **Airspace from the FAA's public data.** NASR and CIFP become a validated model of an en route
-  center's airspace, procedures and routes ([Chicago Center report](docs/M0_REPORT.md)).
-- **Every public FAA feed.** Decoders and recorders for SWIM SFDPS (en route flight and track
-  data), TFMS, TBFM, FNS NOTAMs and STDDS terminal data, plus public ADS-B archives. All of it
-  replays bit for bit: the same input gives identical output on x86-64 and aarch64.
-- **Surveillance tracking.** A multi-sensor tracker for ADS-B and radar, using interacting
-  multiple models, online radar registration and fixed capacities throughout. Radar has been tested
-  on simulated plots so far; a first real radar dataset is being sought.
-- **Comparison with ERAM.** A harness that scores OpenATCA against ERAM's own published tracks on
-  the same recorded traffic. A comparison with a protocol fixed in advance is under way; its
-  protocol and results will be published together.
-- **Safety nets and flight data.** Conflict alert, minimum safe altitude warning with terrain and
-  obstacles, flight data with amendments and handoffs, and explicit degraded states, running
-  together in one offline regional session.
-- **A controller display foundation.** A deterministic display and command path, used by a first
-  workstation prototype.
-- **Whole-country compute.** On the busiest hour of 19 November 2026 (15,107 aircraft over the
-  contiguous United States), ADS-B tracking with conflict alert used about a quarter of one laptop
-  core at two reports per aircraft per second ([measurement and limits](docs/M9_BUDGET.md)). Radar
-  fusion at national load is not yet within budget.
+An offline regional session replays recorded traffic through these parts:
+- an ADS-B tracker built on interacting multiple models;
+- flight data from SWIM SFDPS;
+- conflict alert;
+- minimum safe altitude warning over terrain and obstacles;
+- a deterministic controller display.
+
+The airspace model is built from the FAA's public NASR and CIFP data. Decoders and recorders cover
+the public SWIM feeds and ADS-B archives. [docs/STATUS.md](docs/STATUS.md) lists each function's
+current limits. The most important are:
+- conflict alert runs on development settings, not facility minima;
+- some aircraft are not yet tracked;
+- radar fusion is not yet enabled in the product.
 
 ## What comes next
 
-- **Behaviour matched to the legacy system:** the same handoffs to the same sectors at the same
-  times as ERAM on the same traffic, measured from ERAM's published data.
-- **Migration machinery:** per-function shadow, comparison, cutover and rollback, and facility
-  adaptation as versioned, checksummed data.
-- **Maintenance built in:** service certification from the system's own displays, a
-  monitor-and-control position, and performance checks on demand.
-- **An independent backup path** for the safety-critical services, written separately so that one
-  fault cannot take down both.
-- **A controller workstation** that experienced ERAM and STARS controllers can use without
-  retraining.
-- **Real radar data and continuous live shadow running.**
+- Close the limits listed in [docs/STATUS.md](docs/STATUS.md). Safety-net inputs and settings come
+  first.
+- Match the legacy system's behaviour (handoffs, sectors and timing) on the same recorded traffic.
+- Add migration machinery: per-function shadow running, comparison, cutover and rollback, with
+  facility adaptation as versioned, checksummed data.
+- Add an independent backup path for the safety-critical services.
+- Build a controller workstation that ERAM and STARS controllers can use without retraining.
 
 ## How it is built
 
-The design rules are in [docs/RULESET.md](docs/RULESET.md). How far the code meets each one
-today is in [docs/STATUS.md](docs/STATUS.md).
-
-- **Migration first.** Every function can run in shadow beside a legacy system, be compared with
-  it, be cut over on its own and be rolled back.
-- **Overload is designed, not discovered.** Every queue and collection has a stated capacity and
-  a written behaviour when it is full. Inconsistent data is refused and counted, never passed on.
-- **Deterministic replay.** The core is a pure function of its inputs, with time as an input, so
-  any run can be replayed bit for bit.
-- **Assurance from the first commit.** Requirements are numbered and traced to tests, toward RTCA
-  DO-278A. Byte-level decoders carry bounded proofs (Kani) and are fuzzed, and mutation testing
-  strengthens the tests ([verification](docs/VERIFICATION.md), [fuzzing](docs/FUZZING.md)).
-- **Better than parity.** Each function is measured against the legacy approach on the same
-  traffic and must beat it before it is called finished ([benchmarks](docs/BENCHMARKS.md)).
-- **No outside code in the core.** Rust standard library only. Parsers, geodesy, hashing and
-  decompression are written here and tested against published references.
-- **Data-oriented design.** Plain data, struct-of-arrays, typed indexes and compile-time size
-  guards.
+The rules are in [docs/RULESET.md](docs/RULESET.md).
+- **Assurance.** The safety-related chain follows RTCA DO-278A at Assurance Level 2. Requirements
+  are numbered and traced to tests. Decoders carry bounded proofs (Kani) and are fuzzed. Mutation
+  testing checks that the tests detect faults.
+- **Overload is designed for.** Every collection has a stated capacity and a stated behaviour when
+  it is full. Invalid input is refused and counted, never passed on.
+- **Deterministic replay.** The core is a pure function of its inputs, with time as an input.
+- **No outside code in the core.** The core uses the Rust standard library only. Parsers,
+  geodesy, hashing and decompression are written here and tested against published references.
+- **Data-oriented design.** Plain data, structs of arrays, typed indexes and compile-time size
+  checks.
 
 ## Repository
 
-| Document | What it covers |
+| Document | Contents |
 |---|---|
-| [SCOPE.md](SCOPE.md) | What the project is, what is in and out of scope, the data, the milestones |
-| [docs/STATUS.md](docs/STATUS.md) | What has been checked, how, and what has not |
-| [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | Every capability, its entry point, and what it still needs |
-| [REQUIREMENTS.md](REQUIREMENTS.md) | The requirements register; every requirement has a test or proof |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | How "better than legacy" is measured |
-| [docs/LEGACY_SHORTCOMINGS.md](docs/LEGACY_SHORTCOMINGS.md) | Documented ERAM and STARS failures, each turned into a requirement or test |
-| [docs/INTERFACES.md](docs/INTERFACES.md) | How OpenATCA talks to systems it does not control |
-| [docs/NODE_NETWORK.md](docs/NODE_NETWORK.md) | How facilities compute the national picture, check each other and survive alone |
-| [docs/CONFIGURATION_MANAGEMENT_PLAN.md](docs/CONFIGURATION_MANAGEMENT_PLAN.md) | Configuration items, change control, baselines and release records |
-| [docs/safety/PROGRAM_SAFETY_PLAN.md](docs/safety/PROGRAM_SAFETY_PLAN.md) | Hazards, safety analyses, verification and safety decisions |
-| [docs/UNKNOWNS.md](docs/UNKNOWNS.md) | Open questions, each with why it matters and the next step |
-| [DATA.md](DATA.md) | Every input dataset with its source and SHA-256 |
+| [SCOPE.md](SCOPE.md) | Purpose, scope and data |
+| [docs/STATUS.md](docs/STATUS.md) | What works, how it is checked, and current limits |
+| [docs/RULESET.md](docs/RULESET.md) | Design and assurance rules |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Requirements register, each requirement linked to a test or proof |
+| [docs/safety/PROGRAM_SAFETY_PLAN.md](docs/safety/PROGRAM_SAFETY_PLAN.md) | Hazards, safety analyses and safety decisions |
+| [docs/CONFIGURATION_MANAGEMENT_PLAN.md](docs/CONFIGURATION_MANAGEMENT_PLAN.md) | Configuration items, change control and baselines |
+| [docs/INTERFACES.md](docs/INTERFACES.md) | Interfaces to systems OpenATCA does not control |
+| [docs/LEGACY_SHORTCOMINGS.md](docs/LEGACY_SHORTCOMINGS.md) | Documented ERAM and STARS failures, each tied to a requirement or test |
+| [docs/UNKNOWNS.md](docs/UNKNOWNS.md) | Open questions, each with its next step |
+| [DATA.md](DATA.md) | Input datasets, with sources and SHA-256 |
 
 | Area | Crates and tools |
 |---|---|
-| Airspace and aeronautical data | `oa-airspace` (and `oa-adapt`), `oa-nasr`, `oa-arinc424`, `oa-mva`, `oa-dof`, `oa-geo` |
-| FAA feeds and recording | `oa-feed`, `oa-xml`, `oa-fixm`, `oa-flight-sfdps`, `oa-tfms`, `oa-tbfm`, `oa-notam`, `oa-stdds`, `oa-nam` |
-| Surveillance | `oa-track`, `oa-adsb`, `oa-asterix` (CAT021, 048, 062), `oa-sensorsim`, `oa-truth` |
-| Flight data and safety nets | `oa-flight`, `oa-ca`, `oa-msaw`, `oa-safety`, `oa-runway` |
-| Weather and terrain | `oa-grib2`, `oa-j2k`, `oa-awc`, `oa-tiff` |
-| Replay and display | `oa-replay`, `oa-display`, `oa-display-present`, `oa-scope-replay` |
-| Historical comparison and measurement source | [historical oa-bench source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301), [historical source: `tools/oa-shadow`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L686), [historical source: `tools/oa-stdds-ref`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L861). The former tools are source-only historical packages: [oa-perf and candidate evaluator](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1), [oa-compass](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1), [oa-ca-run](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L1), and [oa-replay-diff](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1). These source-only packages contain no executed runs or current-product verification. |
-| Foundations | `oa-math` (bit-identical elementary functions), `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-ieee`, `oa-sealed` |
-| Assurance | `tools/oa-trace` (requirements traceability), the Kani proof suite, fuzz targets |
-| Library | `openatca-core`: replay recorded ADS-B through the tracker from your own code ([guide](crates/openatca-core/README.md)) |
+| Regional session | `tools/oa-regional-session` |
+| Surveillance | `oa-adsb`, `oa-feed`, `oa-track-core`, `oa-track`, `oa-truth` |
+| Flight data | `oa-flight`, `oa-flight-sfdps`, `oa-fixm`, `oa-xml` |
+| Safety nets | `oa-ca`, `oa-msaw`, `oa-safety`, `oa-runway` |
+| Airspace, terrain and weather | `oa-airspace`, `oa-adapt`, `oa-nasr`, `oa-arinc424`, `oa-tiff`, `oa-dof`, `oa-awc` |
+| Display | `oa-display`, `oa-display-present`, `oa-scope-replay` |
+| Foundations | `oa-math`, `oa-geo`, `oa-ieee`, `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-sealed` |
+| Libraries not on a live product path | `oa-asterix`, `oa-notam`, `oa-iwxxm`, `oa-stdds`, `oa-grib2`, `oa-j2k`, `oa-nam`, `oa-tfms`, `oa-tbfm`, `oa-mva` |
+| Assurance | `tools/oa-trace`, the Kani proof registry, fuzz targets |
+| Developer library | [`openatca-core`](crates/openatca-core/README.md): offline ADS-B replay through the tracker |
 
 ## Building and testing
 

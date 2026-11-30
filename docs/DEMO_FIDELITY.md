@@ -223,7 +223,7 @@ OpenATCA outcomes, not ERAM response messages.
 - [vice ERAM documentation](https://pharr.org/vice), COMMUNITY source for detailed interface
   descriptions. It is not an FAA source and cannot settle real-system fidelity.
 - Current OpenATCA distinction: [`oa-display` capability description](../crates/oa-display/README.md)
-  and [capability status](CAPABILITIES.md). The drawing core and typed interaction primitives do
+  and [status](STATUS.md). The drawing core and typed interaction primitives do
   not constitute a complete ERAM or STARS workstation.
 
 ## Required next evidence

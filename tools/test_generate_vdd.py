@@ -277,7 +277,6 @@ class VddFixture(unittest.TestCase):
         self._write("docs/commands.md", "\n")
         self._write("tools/demo-cli/README.md", "\n")
         self._write("docs/STATUS.md", "| check | state |\n|---|---|\n| tests | partial |\n")
-        self._write("docs/CAPABILITIES.md", "| area | limit |\n|---|---|\n| route | partial coverage |\n")
         self._write("docs/UNKNOWNS.md", "| id | unknown |\n|---|---|\n| UK-1 | unresolved |\n")
         self.trace = self.base / "trace.txt"
         self.trace.write_text(

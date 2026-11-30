@@ -1,64 +1,65 @@
-# Assurance status
+# Status
 
-What has been checked, how, and what has not. This page states where the project is, not where it
-is meant to go; the design rules are in [RULESET.md](RULESET.md) and the goals in
-[SCOPE.md](../SCOPE.md). When this page and a design document disagree about what is true today,
-this page is the one to believe, and the disagreement is a defect to report.
+This page records what OpenATCA does today, how it is checked, and what it does not yet do. Where
+this page and another document disagree, this page is authoritative, and the disagreement is a
+defect.
 
-The [capability and integration register](CAPABILITIES.md) maps implemented entry points to
-their remaining integration and qualification boundaries. Design build orders are not status
-ledgers.
+## What OpenATCA is
 
-## What OpenATCA is today
+OpenATCA is an early-stage prototype. It is not certified or approved. It must not be connected to
+anything that affects the National Airspace System.
 
-An early-stage operational prototype. Nothing here is certified, approved or fit for operational
-use, and nothing may be connected to anything that affects the national airspace. The tracker, the benchmark
-harness and the airspace model run on recorded and simulated data. The comparison against ERAM on
-recorded traffic is being built; no result of it is published yet.
+The product is an offline regional session. It replays recorded surveillance and flight data
+through the tracker, the safety nets and the controller display. Separate recorders capture the
+public FAA and ADS-B feeds. There is no live operational loop.
 
-Independent review of the source keeps finding defects, including serious ones in new code. Each
-fixed defect gets a test that fails without the fix. Open findings are tracked privately until they
-are fixed. A finding is fixed when its fix is merged and the full test suite and CI pass, not
-before.
+## Assurance basis
+
+The safety-related chain is developed to RTCA DO-278A Assurance Level 2. The chain runs from
+surveillance input through the tracker and the safety nets to the alert display, and it includes
+the data that configures it. Tools that verify the product are treated as DO-330 tools. The rules
+are in [RULESET.md](RULESET.md). The hazards and safety analyses are in the
+[program safety plan](safety/PROGRAM_SAFETY_PLAN.md).
+
+An independent audit of the whole repository against this basis began on 30 November 2026. Its
+findings are tracked privately until each one is fixed. The limits below are those it has
+confirmed.
+
+## Capabilities and limits
+
+| Function | Implemented in | Current limits |
+|---|---|---|
+| Airspace model | `oa-airspace`, built by `oa-adapt` from FAA NASR and CIFP | The snapshot's AIRAC cycle is not checked against the session date. |
+| Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Some refused or lost input is counted but not yet published as a degraded state. |
+| Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. Some ADS-B aircraft are not yet tracked: those without barometric altitude, and those below the quality gate. |
+| Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. Ambiguous or expired identity is not marked on the target. |
+| Conflict alert | `oa-ca` | The product runs on development settings, not facility minima. A verified facility preset is required before any operational use. |
+| Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. MVA charts are not loaded. Approach corridors are entered by hand, and there are no departure or runway corridors. |
+| Other safety nets | `oa-safety`, `oa-runway` | Area proximity warning and approach path monitoring are not implemented. |
+| Controller display | `oa-display`, `oa-scope-replay` | Emergency codes, the vertical trend and several track-doubt flags are not shown. |
+| Developer library | [`openatca-core`](../crates/openatca-core/README.md) | Experimental offline ADS-B replay API. |
+
+Some crates decode feeds that the product does not yet use: NOTAM, IWXXM, STDDS, GRIB2,
+JPEG 2000, ASTERIX and NAM. They are libraries, not product capabilities.
 
 ## How the code is checked
 
-| Check | What it covers | Limits |
+| Check | Scope | Limits |
 |---|---|---|
-| Unit and integration tests | The frozen `e84d933` baseline passed 1,838 release tests; full checks run before promotion | A test checks the cases it was written for; [candidate validation](VALIDATION.md) also checks the evidence and open claims |
-| Real-data suites | FAA NASR and CIFP (2026-10-29 cycle), a one-day Chicago Center ADS-B clip, GeodTest, RAP weather, MVA charts, 3DEP terrain | Skipped when the data is not on the machine; one clip of one day |
-| Requirements traceability | `oa-trace`: every requirement in [REQUIREMENTS.md](../REQUIREMENTS.md) has a test or proof | Shows a test exists, not that it is sufficient |
-| Bounded proofs (Kani) | 112 registered harnesses, 103 enabled and 9 disabled experiments; see [Rust assurance](RUST_ASSURANCE.md) | Results are revision-, assumption- and bound-specific; push-tier selection is not a full-suite run |
-| Model checking (TLA+) | The replay clock; see [historical source: tla/README.md](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L261) | Small bounds; the model abstracts the code |
-| Fuzzing | 23 libFuzzer targets over the byte-level decoders; see [FUZZING.md](FUZZING.md) | Most targets have had hours, not weeks |
-| Mutation testing | Saved numerical and truth cases have strengthened independent-answer tests | Unresolved cases are not automatically equivalent or confirmed defects |
-| Allocation instrumentation | Named M3 tracker/fusion routes run under an isolated counting allocator, with positive and injected-allocation controls | Complete C5 coverage remains open; see [candidate validation](VALIDATION.md) |
-| Turn-model moments | Closed-form and independent high-precision references for nonlinear prediction and separate discovery-floor regularization; numerical refusals are counted and history replay is atomic | Gaussian, cubature and regularization approximations remain; synthetic accuracy does not establish recorded-traffic truth |
-| CI | GitHub Actions: format, clippy with Rust 1.89.0 (the declared minimum), release-mode tests, traceability, scoped M3 allocation check, no external crates | x86-64 and aarch64 Linux |
+| Tests | Unit, integration and real-data tests, run in CI on x86-64 and aarch64 Linux | Real-data tests skip when the data is absent ([DATA.md](../DATA.md)). |
+| Traceability | `oa-trace` fails the build if a requirement in [REQUIREMENTS.md](../REQUIREMENTS.md) has no linked test or proof | It shows that a test exists, not that it is sufficient. |
+| Bounded proofs | Kani harnesses registered in `tools/rust_proofs.json`, run in CI ([Rust assurance](RUST_ASSURANCE.md)) | Each result holds for its stated bounds and assumptions. |
+| Mutation testing | `cargo mutants` on changed safety sources, in CI | A surviving mutant fails the job unless it is reviewed as equivalent. |
+| Fuzzing | libFuzzer targets over the byte-level decoders ([FUZZING.md](FUZZING.md)) | Most targets have run for hours, not weeks. |
+| Allocation checks | A counting allocator over named tracker routes | Not every hot path is covered. |
+| Determinism | Tracker replay output is compared bit for bit between x86-64 and aarch64 in CI | No other platform is tested. |
 
-The [full manual Rust assurance run at `4ad16fe`](https://github.com/AvilaLabs/OpenATCA/actions/runs/45231435245)
-passed all four Kani shards and Miri on 2026-11-23. This evidence belongs to that source and the
-registered assumptions and bounds; it does not close the benchmark or operational milestones.
-The [regional replay increment](REGIONAL_INCREMENT_2026-11-23.md) records the next implemented
-flight, recovery and safety-evaluation slices and their limits.
+## Design rules not yet met
 
-Everything above runs on x86-64 Linux. CI also runs the whole release test suite, golden replay
-digests included, on aarch64 Linux (the `arm` job), so bit-identical replay (RULESET B6) is tested
-on two architectures and gives the same digests on both. `oa-math` is written so that results do not
-depend on the machine's maths library. No other operating system or architecture has been tested.
-
-## The design rules and how far the code meets them
-
-| Rule | Status today |
+| Rule | Gap |
 |---|---|
-| Fixed capacities, named, with a written behaviour when full (C1, C2) | Followed in most collections. Buffer addresses and capacities are checked on exercised paths. A separate allocator hook checks named M3 routes; complete C5 coverage remains open in [candidate validation](VALIDATION.md). |
-| Bounded work, not only bounded storage (C7) | Not uniform. Radar initiation now shares a checked work allowance across radars, including address lookups and grid queries; exhaustion is counted. Other paths still need work arguments. |
-| Invalid input is refused and counted, never passed on or substituted (E5, E6) | Followed in most paths. Some paths have been found to substitute a value or drop data silently; these are being found and fixed. |
-| Identity from positive evidence (E7) | Anonymous radar candidates remain separate source-local hypotheses and carry an unconfirmed-identity flag. Proximity and Mode A do not establish duplicate aircraft identity. Input addresses cannot claim the reserved local-key namespace. |
-| Arithmetic on untrusted values is checked before use (E8) | Not uniform; being made checkable with clippy's arithmetic and cast lints on the input-handling crates. |
-| Deterministic replay (B6) | Tested on one platform; see above. |
-| Measurements that cannot flatter the result (G6) | Historical `oa-perf` acceptance rules failed runs on any lost work or a second over budget; no current product capacity claim is made. See the archived methods in [BENCHMARKS.md](BENCHMARKS.md). |
-
-## Historical performance research
-
-The former `oa-perf` package and its radar investigation are historical source at [train61](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1). Their reports do not bind an exact run-source SHA and input package, so no historical numeric result is presented here as current product evidence.
+| Unknown input is never replaced by a safe-looking value (E5, E6) | The audit has found and is fixing such substitutions in the tracker, MSAW and the input path. |
+| Every exclusion reaches a published degraded state | Several counts are kept but not published. |
+| Identity from positive evidence, ambiguity visible (E7) | Ambiguity is counted but not shown on the target. |
+| Bounded work on every path (C7) | Not uniform. |
+| Product code is reached by the product | Some product crates hold code with no product caller. It is being removed or wired in. |
