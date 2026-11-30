@@ -34,10 +34,10 @@ REFERENCE_PATH_RE = re.compile(r"(?<![\w./-])((?:\.\.?/)*[\w+-][\w./+-]*\." + DO
 LINK_RE = re.compile(r"\[([^\[\]\n]*)\]\(([^)\n]+)\)")
 EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-fA-F]{40}/[^\s)#]+#L[1-9][0-9]*(?:-L?[1-9][0-9]*)?")
 EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s)<>`\"\']*)")
-ACTIVE_MANIFESTS = {"4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json")}
-# S61-pending bindings are not fetched or trusted.
-PENDING_MANIFESTS = {"bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": (
-    "source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff")))}
+ACTIVE_MANIFESTS = {
+    "4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json"),
+    "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": ("source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff"))),
+}
 FENCE_RE = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND_RE = re.compile(r"(?P<cargo>(?<![\w./-])cargo(?:\\\r?\n|[^\n`])*)|(?P<bare>^[ \t]*(?:\$[ \t]*)?[A-Za-z_./][\w./-]*)(?=[ \t\n]|$)", re.M)
 DOC_FILE_CAP, DOC_FILE_BYTES, DOC_TOTAL_BYTES = 512, 2 * 1024 * 1024, 16 * 1024 * 1024
@@ -111,8 +111,7 @@ def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
             if not re.fullmatch(r"[0-9a-fA-F]{40}", pin):
                 errors.append(f"{source.relative_to(root)}: malformed evidence revision {pin or '<empty>'}")
             elif pin.lower() not in ACTIVE_MANIFESTS:
-                status = "pending, not active" if pin.lower() in PENDING_MANIFESTS else "unapproved"
-                errors.append(f"{source.relative_to(root)}: {status} evidence pin {pin}")
+                errors.append(f"{source.relative_to(root)}: unapproved evidence pin {pin}")
         def link(match):
             label, target = match.groups()
             if _historical_link(match):
@@ -610,10 +609,9 @@ class VddFixture(unittest.TestCase):
             with self.subTest(revision=token):
                 self.assertEqual(self.doc_errors({"docs/a.md": f"[source]({url})"}),
                                  [f"docs/a.md: malformed evidence revision {token}"])
-        pending = "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b"
-        url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{pending}/source/b33323b/manifest.json"
-        self.assertEqual(self.doc_errors({"docs/a.md": f"[package]({url})"}),
-                         [f"docs/a.md: pending, not active evidence pin {pending}"])
+        active = "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b"
+        url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{active}/source/b33323b/manifest.json"
+        self.assertEqual(self.doc_errors({"docs/a.md": f"[package]({url})"}), [])
 
     def test_explicit_cargo_manifest_must_match_package_and_selector_values(self):
         manifest = "validation/oa-feed-work-check/Cargo.toml"

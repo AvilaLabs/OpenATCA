@@ -345,12 +345,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AvilaLabs/OpenATCA-evidence
-          ref: 4e95a3642771666f6bd4278108445830dbdbbffd
+          ref: bf3a459ecc4c53bfe3411c1d4b9763962ae0291b
           path: .evidence-manifests
           persist-credentials: false
           sparse-checkout: |
             source/64c44e7/manifest.json
             source/0b93616/manifest.json
+            source/b33323b/manifest.json
+            packages/source-packages/b33323b/oa-ca-run/manifest.json
+            packages/source-packages/b33323b/oa-compass-export/manifest.json
+            packages/source-packages/b33323b/oa-perf-evaluator/manifest.json
+            packages/source-packages/b33323b/oa-replay-diff/manifest.json
           sparse-checkout-cone-mode: false
       - name: Requirements and assurance traceability
         env:
