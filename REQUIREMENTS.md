@@ -1924,7 +1924,7 @@ the FAA event extension).
 ### ADS-B in the replay (oa-replay)
 
 ADS-B reports (`docs/ADSB_PAYLOAD.md`) merge with the SWIM recordings in one time-ordered stream
-(input path of the M2 benchmark, `docs/M2_DESIGN.md`).
+(the input path of the M2 benchmark).
 
 - **OA-RPL-030** The ADS-B aircraft table keeps, per address (the 24-bit address, with the
   non-ICAO bit making a separate key), the latest report (time, latitude, longitude, barometric
@@ -3229,7 +3229,7 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
 
 ## M2 — Benchmark harness (oa-bench): historical package context
 
-The former package and synthetic evaluation binary are historical source only: [historical crates/oa-bench/Cargo.toml](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16). The design in `docs/M2_DESIGN.md` describes that evaluation context, not a currently shipped executable or report route. Any retained decoder or utility clause below is limited to its expressly named current verification; the removed evaluator supplies no current-code credit.
+The former package and synthetic evaluation binary are historical source only: [historical crates/oa-bench/Cargo.toml](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16). Any retained decoder or utility clause below is limited to its expressly named current verification; the removed evaluator supplies no current-code credit.
 
 - **OA-BENCH-001** HISTORICAL SOURCE ONLY (no current-code verification credit): Every statistic reports N, the signed mean, the RMS, and the median, 95th and 99th
   percentile and maximum of the absolute values, by the nearest-rank method (rank `ceil(p*n/100)`, 1-based,
