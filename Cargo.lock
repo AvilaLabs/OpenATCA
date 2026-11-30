@@ -255,7 +255,6 @@ version = "0.0.1"
 name = "oa-iwxxm"
 version = "0.0.1"
 dependencies = [
- "oa-time-window",
  "oa-xml",
 ]
 

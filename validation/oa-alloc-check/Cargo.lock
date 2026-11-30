@@ -12,6 +12,7 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-tar",
+ "oa-time-window",
  "oa-zip",
 ]
 
@@ -168,6 +169,7 @@ dependencies = [
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
+ "oa-time-window",
  "oa-track",
 ]
 
@@ -189,6 +191,9 @@ version = "0.0.1"
 [[package]]
 name = "oa-time-window"
 version = "0.0.1"
+dependencies = [
+ "oa-math",
+]
 
 [[package]]
 name = "oa-track"

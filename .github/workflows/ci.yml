@@ -212,6 +212,10 @@ jobs:
           print("\n".join(rows))
           with summary.open("a") as output: output.write("\n### Clippy size ratchet diagnostics\n\n" + "\n".join(rows) + "\n")
           PY
+      - name: Check standalone 32-bit XML decoder libraries
+        run: |
+          rustup target add i686-unknown-linux-gnu --toolchain 1.89.0
+          cargo +1.89.0 check --locked --target i686-unknown-linux-gnu --lib -p oa-xml -p oa-iwxxm
       - name: Python wheel backend tests
         run: python3 -m unittest discover -s python/tests -v
       - name: Python release gate and wheel verification tests
