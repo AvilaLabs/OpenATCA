@@ -14,13 +14,7 @@ two terminal radars. Seed 20261123, 60 s warm-up and 15 s measured; Mode C is re
 measured radar plot. Assignment logging, truth scoring and association/initiation diagnostics are
 enabled. No FAA recording or sealed hold-out is used.
 
-```sh
-cargo +1.89.0 run --release --locked -p oa-perf -- one \
-  --n 8192 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123 \
-  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120 \
-  --truth-score --association-diagnostics --initiation-diagnostics \
-  --radar-no-altitude --out /path/to/new-evidence
-```
+[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --association-diagnostics --initiation-diagnostics  --radar-no-altitude --out /path/to/new-evidence`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
 
 Builds and runs used the project's 6 GiB memory guard, zero swap and two Cargo jobs. Timing is
 preliminary on a loaded development machine. The baseline is source `ce7d4b136224302975bed4cd2f8b30edc169d66b`;

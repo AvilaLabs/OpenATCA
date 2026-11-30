@@ -43,16 +43,16 @@ to fit observed outcomes.
 
 ### Source-backed checks and known-answer evidence
 
-- Test: `tools/oa-perf/src/capacity.rs::a_small_run_processes_all_traffic_and_reports_every_figure`
+- Test: [historical `tools/oa-perf/src/capacity.rs::a_small_run_processes_all_traffic_and_reports_every_figure`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L301)
   exercises complete synthetic work accounting (OA-PRF-003; introduced by
   `4c5653354519fb1d4941c873e799ebfe5b5ae320`).
-- Test: `tools/oa-perf/src/capacity.rs::every_loss_counter_fails_a_run_and_a_clean_run_passes`
+- Test: [historical `tools/oa-perf/src/capacity.rs::every_loss_counter_fails_a_run_and_a_clean_run_passes`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L301)
   checks that loss counters prevent a pass (OA-PRF-009).
-- Test: `tools/oa-perf/src/capacity.rs::one_slow_second_in_a_hundred_is_not_a_pass` checks the
+- Test: [historical `tools/oa-perf/src/capacity.rs::one_slow_second_in_a_hundred_is_not_a_pass`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L301) checks the
   per-second latency criterion.
-- Test: `tools/oa-perf/src/capacity.rs::two_runs_of_one_configuration_count_the_same_things`
+- Test: [historical `tools/oa-perf/src/capacity.rs::two_runs_of_one_configuration_count_the_same_things`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L301)
   checks repeatable accounting for one synthetic configuration.
-- Test: `tools/oa-perf/src/capacity.rs::a_small_run_processes_all_traffic_and_reports_every_figure`
+- Test: [historical `tools/oa-perf/src/capacity.rs::a_small_run_processes_all_traffic_and_reports_every_figure`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L301)
   pins the timing-independent vector, in order: measured seconds, expected and represented
   aircraft, expected and generated ADS-B reports, ADS-B and plot input counts, processed count,
   late and refused plot counts, tracker applied count, output overflow, and confirmed tracks.

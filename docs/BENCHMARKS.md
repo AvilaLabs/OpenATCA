@@ -282,13 +282,7 @@ about 4.1 to 4.9 against the current local ambiguity margin of 4.0. This is synt
 loaded-machine diagnostic evidence, not a qualification result and not a basis for tuning the
 margin to truth labels.
 
-```sh
-cargo +1.89.0 run --release --locked -p oa-perf -- one \
-  --n 2048 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123 \
-  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120 \
-  --truth-score --assignment-forensics --association-diagnostics \
-  --radar-no-altitude --adsb-dropout 15 --out /tmp/oa-assignment-forensics
-```
+[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 2048 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --assignment-forensics --association-diagnostics  --radar-no-altitude --adsb-dropout 15 --out /tmp/oa-assignment-forensics`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
 
 Add `--initiation-diagnostics` to see how each radar used the shared initiation budget during
 measurement. Each radar reports the work available at the start of its batches, charged work,
@@ -304,23 +298,12 @@ the full horizontal forecast path while keeping the seed, aircraft, radar schedu
 truth labels unchanged. The report records the start second and exact number of altitudes removed.
 Use a separate output directory for the control and degraded runs.
 
-```sh
-cargo +1.89.0 run --release --locked -p oa-perf -- one \
-  --n 8192 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123 \
-  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120 \
-  --truth-score --association-diagnostics --radar-no-altitude \
-  --out /tmp/oa-radar-no-altitude
-```
+[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --association-diagnostics --radar-no-altitude  --out /tmp/oa-radar-no-altitude`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
 
 Run this radar-only cold start on both revisions with identical traffic settings. The three radars
 cover the same stress area. The score measures identities at 75 seconds of simulated traffic.
 
-```sh
-cargo +1.89.0 run --release --locked -p oa-perf -- one \
-  --n 8192 --layout stress --radars e,t,t --adsb-frac 0 --seed 20261123 \
-  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120 \
-  --truth-score --initiation-diagnostics --out /tmp/oa-radar-cold-start
-```
+[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --adsb-frac 0 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --initiation-diagnostics --out /tmp/oa-radar-cold-start`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
 
 For a named radar-only stress run, `--radar-only` requires `--layout stress` and at least one
 radar. In this layout the full aircraft cohort is inside radar coverage, so ADS-B is suppressed
@@ -336,10 +319,4 @@ does not establish Claim 2, which requires real radar recordings scored against 
 run also cannot isolate a height effect without a matched control, and it cannot establish
 real-data radar performance.
 
-```sh
-cargo +1.89.0 run --release --locked -p oa-perf -- one \
-  --n 8192 --layout stress --radars e,t,t --seed 20261123 \
-  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120 \
-  --truth-score --initiation-diagnostics --association-diagnostics \
-  --radar-only --out /tmp/oa-radar-only-stress
-```
+[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --initiation-diagnostics --association-diagnostics  --radar-only --out /tmp/oa-radar-only-stress`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
