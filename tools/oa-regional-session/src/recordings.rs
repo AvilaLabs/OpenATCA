@@ -2252,28 +2252,19 @@ fn sort_and_validate_receipt_groups_with_quarantine(
                     REASON_INPUT_INVALID,
                     clock_origin,
                 )?;
-            } else {
-                if end > event_len || write > start {
-                    return Err(AdapterError::UnsupportedEvent);
-                }
-                out.events.copy_within(start..end, write);
-                out.provenance.copy_within(start..end, write);
-                write = write
-                    .checked_add(group_len)
-                    .ok_or(AdapterError::CountOverflow)?;
-                previous_receipt = Some(receipt);
+                start = end;
+                continue;
             }
-        } else {
-            if end > event_len || write > start {
-                return Err(AdapterError::UnsupportedEvent);
-            }
-            out.events.copy_within(start..end, write);
-            out.provenance.copy_within(start..end, write);
-            write = write
-                .checked_add(group_len)
-                .ok_or(AdapterError::CountOverflow)?;
-            previous_receipt = Some(receipt);
         }
+        if end > event_len || write > start {
+            return Err(AdapterError::UnsupportedEvent);
+        }
+        out.events.copy_within(start..end, write);
+        out.provenance.copy_within(start..end, write);
+        write = write
+            .checked_add(group_len)
+            .ok_or(AdapterError::CountOverflow)?;
+        previous_receipt = Some(receipt);
         start = end;
     }
     out.events.truncate(write);
