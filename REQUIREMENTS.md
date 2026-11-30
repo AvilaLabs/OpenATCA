@@ -2760,9 +2760,11 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   5.40, and the unpackers refuse a count beyond `MAX_GRID_POINTS` when called directly; a message
   claiming 4,294,967,295 values with zero bits each, or one group of that length, is refused with
   a typed error and nothing is sized from the claim.
-- **OA-GRIB-050** A decoded value that is not finite after scaling (R, E and D can push a packed
-  integer past the f32 range) is refused with a typed error for every packing; only a point the
-  field marks missing comes out as NaN. `oa-wind` refuses an infinite cell when building an hour.
+- **OA-GRIB-050** `oa-grib2` refuses a decoded value that is not finite after scaling with a typed
+  error for simple and complex packing; only a point the field marks missing comes out as NaN.
+  The retained `crates/oa-grib2/src/tests.rs::scaling_that_leaves_the_f32_range_is_refused` test
+  covers this decoder behavior. The separate `oa-wind` infinite-cell hour-building check is
+  historical only under OA-WIND-050 and receives no current-code verification credit.
 - **OA-GRIB-051** A complex-packed field's scratch memory (group tables, packed integers and the
   decoded values) is computed exactly and checked against a cap before anything is allocated:
   one length-one group per point with zero-bit tables and no data is refused when it exceeds the
@@ -4083,14 +4085,16 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   round-trip in Ed 2.4.
 
 ## Interface versioned conformance inventory
-- **OA-IFACE-001** The machine-readable `validation/interface-conformance-v1.json` pins public source
-  versions for NAM/ERAM non-U.S. ACC session requirements, ASDI XML 1.8, TFMDI XML 1.7, and ASTERIX
-  CAT021/048/062. Synthetic ASTERIX and NAM vectors accept selected declared examples and refuse listed
-  edition, framing, repetition, coordinate and profile defects. Generic XML tests establish only
-  well-formed XML parsing and explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file
-  profiles are not implemented, and the SWIM TFMData decoder is not treated as a TFMDI decoder.
-  Explicit CAT021, CAT048 and CAT062 edition tables mark the tested profiles and partial typed-field
-  coverage. For every interface, the registry distinguishes implemented session or parser scope from
+- **OA-IFACE-001** The machine-readable `validation/interface-conformance-v1.json` records public
+  source versions for NAM/ERAM non-U.S. ACC session requirements, TFMDI XML 1.7, and ASTERIX
+  CAT021/048/062. Its ASDI XML 1.8 entry is historical source information only; its former package
+  and test suite are absent and it makes no current implementation or test claim. Synthetic ASTERIX
+  and NAM vectors accept selected declared examples and refuse listed edition, framing, repetition,
+  coordinate and profile defects. Generic XML tests establish only well-formed XML parsing and
+  explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file profiles are not
+  implemented, and the SWIM TFMData decoder is not treated as a TFMDI decoder. Explicit CAT021,
+  CAT048 and CAT062 edition tables mark the tested profiles and partial typed-field coverage. For
+  every current interface, the registry distinguishes implemented session or parser scope from
   unsupported wire fields/extensions; it does not claim whole-ICD conformance, operational
   interoperability, or parity with unavailable legacy traffic.
 

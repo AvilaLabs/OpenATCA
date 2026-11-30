@@ -22,17 +22,13 @@
     {
       "interface_id": "FAA-ASDI-XML-HEADER-1.8",
       "protocol": "ASDI XML feed fixed packet header and sequence profile",
-      "implementation": "crates/oa-asdi",
-      "support_status": "partial-tested-header-only",
-      "supported_profiles": [
-        {
+      "claim_status": "historical-source-only-no-current-implementation-or-test-credit",
+      "historical_profile": {
         "edition": "1.8",
         "edition_date": "2011-04-15",
-        "implemented": ["exact 32-byte header", "timestamp format/calendar fields", "data types 1 and 2", "sequence range 0..100000", "100000-to-1 sequence wrap", "type-1 zero sizes from the 2010 TFMS-to-ASDI ICD", "caller-bounded packet lengths with provisional 1 MiB hard caps"],
-          "case_ids": ["asdi.v1_8.header.xml-golden", "asdi.v1_8.header.heartbeat-golden", "asdi.v1_8.sequence.wrap-gap-zero"],
-          "not_implemented": ["TCP sockets and vendor registration", "zlib payload validation", "ASDI XSD and message schema", "flight data semantics"]
-        }
-      ],
+        "source_scope": "ASDI XML ICD header and sequence profile; historical description only, not a current supported or tested profile.",
+        "source_pin": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791"
+      },
       "source": {
         "source_documents": [
           {
@@ -52,11 +48,7 @@
           }
         ]
       },
-      "tested_scope": "Synthetic bytes for documented header size/fields, date-format boundaries, packet-type/sequence domain, heartbeat payload rule, exact packet length and caller size caps. XML packets return XmlCompressedNotDecoded; the tests establish neither zlib validity nor XSD/message conformance.",
-      "tests": {
-        "suite_files": ["crates/oa-asdi/tests/header.rs"],
-        "coverage": ["golden_header", "malformed_and_truncated_header_refusal", "checked_declared_size_boundary", "heartbeat_header_only", "xml_unverified_status", "sequence_wrap_gap_zero_observation"]
-      }
+      "historical_test_source": "https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791"
     },
     {
       "interface_id": "EUROCONTROL-ASTERIX-PART1",

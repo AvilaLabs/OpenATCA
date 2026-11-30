@@ -4372,7 +4372,7 @@
       "id": "OA-GRIB-050",
       "function": "unused_grib2_subset",
       "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "A decoded value that is not finite after scaling (R, E and D can push a packed integer past the f32 range) is refused with a typed error for every packing; only a point the field marks missing comes out as NaN. `oa-wind` refuses an infinite cell when building an hour."
+      "register_clause": "`oa-grib2` refuses a decoded value that is not finite after scaling with a typed error for simple and complex packing; only a point the field marks missing comes out as NaN. The retained `crates/oa-grib2/src/tests.rs::scaling_that_leaves_the_f32_range_is_refused` test covers this decoder behavior. The separate `oa-wind` infinite-cell hour-building check is historical only under OA-WIND-050 and receives no current-code verification credit."
     },
     {
       "id": "OA-GRIB-051",
@@ -4438,7 +4438,7 @@
       "id": "OA-IFACE-001",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The machine-readable `validation/interface-conformance-v1.json` pins public source versions for NAM/ERAM non-U.S. ACC session requirements, ASDI XML 1.8, TFMDI XML 1.7, and ASTERIX CAT021/048/062. Synthetic ASTERIX and NAM vectors accept selected declared examples and refuse listed edition, framing, repetition, coordinate and profile defects. Generic XML tests establish only well-formed XML parsing and explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file profiles are not implemented, and the SWIM TFMData decoder is not treated as a TFMDI decoder. Explicit CAT021, CAT048 and CAT062 edition tables mark the tested profiles and partial typed-field coverage. For every interface, the registry distinguishes implemented session or parser scope from unsupported wire fields/extensions; it does not claim whole-ICD conformance, operational interoperability, or parity with unavailable legacy traffic."
+      "register_clause": "The machine-readable `validation/interface-conformance-v1.json` records public source versions for NAM/ERAM non-U.S. ACC session requirements, TFMDI XML 1.7, and ASTERIX CAT021/048/062. Its ASDI XML 1.8 entry is historical source information only; its former package and test suite are absent and it makes no current implementation or test claim. Synthetic ASTERIX and NAM vectors accept selected declared examples and refuse listed edition, framing, repetition, coordinate and profile defects. Generic XML tests establish only well-formed XML parsing and explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file profiles are not implemented, and the SWIM TFMData decoder is not treated as a TFMDI decoder. Explicit CAT021, CAT048 and CAT062 edition tables mark the tested profiles and partial typed-field coverage. For every current interface, the registry distinguishes implemented session or parser scope from unsupported wire fields/extensions; it does not claim whole-ICD conformance, operational interoperability, or parity with unavailable legacy traffic."
     },
     {
       "id": "OA-JSON-008",
