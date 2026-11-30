@@ -61,6 +61,117 @@ pub const fn span(window: DropWindow) -> Option<(i64, i64)> {
     }
 }
 
+/// A fixed-width civil timestamp prefix parsed without interpreting its suffix or precision.
+/// Protocol callers retain their own timezone, fraction, year-window, and error policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold, copyable fixed-width timestamp fields shared across protocol decoders.
+pub struct IsoPrefix {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+}
+
+const _: () = assert!(core::mem::size_of::<IsoPrefix>() == 48);
+
+/// Why the fixed-width `YYYY-MM-DDTHH:MM:SS` prefix could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsoPrefixError {
+    Shape,
+    Digit,
+}
+
+fn ascii_digits(bytes: &[u8], start: usize, width: usize) -> Result<i64, IsoPrefixError> {
+    let end = start.checked_add(width).ok_or(IsoPrefixError::Shape)?;
+    let digits = bytes.get(start..end).ok_or(IsoPrefixError::Shape)?;
+    let mut value = 0i64;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return Err(IsoPrefixError::Digit);
+        }
+        value = value * 10 + i64::from(byte - b'0');
+    }
+    Ok(value)
+}
+
+/// Read the fixed 19-byte date/time prefix; leave suffix, fraction and date policy to the caller.
+// Protocol contracts: OA-FIXM-002, OA-NOTAM-002, OA-TBFM-001, OA-TFMS-001, OA-AWC-001
+pub fn parse_iso_prefix(bytes: &[u8]) -> Result<IsoPrefix, IsoPrefixError> {
+    if bytes.len() < 19 {
+        return Err(IsoPrefixError::Shape);
+    }
+    for (at, separator) in [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')] {
+        if bytes.get(at) != Some(&separator) {
+            return Err(IsoPrefixError::Shape);
+        }
+    }
+    Ok(IsoPrefix {
+        year: ascii_digits(bytes, 0, 4)?,
+        month: ascii_digits(bytes, 5, 2)?,
+        day: ascii_digits(bytes, 8, 2)?,
+        hour: ascii_digits(bytes, 11, 2)?,
+        minute: ascii_digits(bytes, 14, 2)?,
+        second: ascii_digits(bytes, 17, 2)?,
+    })
+}
+
+// Protocol contracts: OA-FIXM-021, OA-TBFM-025, OA-TFMS-030, OA-NOTAM-025, OA-AWC-024, OA-ASP-078
+pub use oa_math::calendar::{days_from_civil, days_in_month, is_leap_year};
+
+/// Why the TBFM/TFMS strict UTC millisecond parser refused a timestamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsoUtcMillisError {
+    Shape,
+    Digit,
+    Fraction,
+    Range,
+}
+
+/// Strict TBFM/TFMS UTC timestamp (`Z`, optional 1–3 millisecond digits, no leap second).
+// Protocol contracts: OA-TBFM-001, OA-TBFM-002, OA-TFMS-001
+pub fn parse_iso_utc_ms(bytes: &[u8]) -> Result<i64, IsoUtcMillisError> {
+    use IsoUtcMillisError::{Digit, Fraction, Range, Shape};
+    if !(20..=64).contains(&bytes.len()) {
+        return Err(Shape);
+    }
+    let fields = parse_iso_prefix(bytes).map_err(|error| match error {
+        IsoPrefixError::Shape => Shape,
+        IsoPrefixError::Digit => Digit,
+    })?;
+    let mut millis = 0i64;
+    let mut at = 19;
+    if bytes.get(at) == Some(&b'.') {
+        let count = bytes.len().saturating_sub(at + 2);
+        if count == 0 {
+            return Err(Shape);
+        }
+        if count > 3 {
+            return Err(Fraction);
+        }
+        let fraction = ascii_digits(bytes, at + 1, count).map_err(|error| match error {
+            IsoPrefixError::Shape => Shape,
+            IsoPrefixError::Digit => Digit,
+        })?;
+        millis = fraction * 10i64.pow(3 - count as u32);
+        at += 1 + count;
+    }
+    if bytes.get(at) != Some(&b'Z') || bytes.len() != at + 1 {
+        return Err(Shape);
+    }
+    if !(1970..=9999).contains(&fields.year)
+        || !(1..=12).contains(&fields.month)
+        || fields.hour > 23
+        || fields.minute > 59
+        || fields.second > 59
+    {
+        return Err(Range);
+    }
+    let days = days_from_civil(fields.year, fields.month, fields.day).ok_or(Range)?;
+    Ok(((days * 24 + fields.hour) * 60 + fields.minute) * 60_000 + fields.second * 1000 + millis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{contains, from_ns_span, span, DropWindow};

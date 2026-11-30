@@ -246,44 +246,11 @@ fn parse_seconds(flag: &str, text: &str) -> Result<i64, CliError> {
     }
 }
 
-/// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
-fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        2 if is_leap(y) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
 /// First and last year an ISO start time may name. An `i64` of nanoseconds since 1970 ends in
 /// April 2262, so 2261 is the last whole year; a year before 1970 is a negative time, which no
 /// clip has.
 pub const MIN_YEAR: i64 = 1970;
 pub const MAX_YEAR: i64 = 2261;
-
-/// A fixed-width run of digits as a number.
-fn digits(text: Option<&str>, width: usize) -> Option<i64> {
-    let t = text?;
-    if t.len() != width || !t.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    t.parse().ok()
-}
 
 /// A start time: Unix seconds (digits, and a point with up to nine more), or
 /// `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z` with the fields of those widths, a year from [`MIN_YEAR`] to
@@ -299,37 +266,27 @@ pub fn parse_time(text: &str) -> Result<i64, CliError> {
         return parse_decimal_ns(text).ok_or_else(bad);
     }
     let body = text.strip_suffix('Z').ok_or_else(bad)?;
-    let (date, time) = body.split_once('T').ok_or_else(bad)?;
-    let mut d = date.split('-');
-    let (y, mo, da) = (
-        digits(d.next(), 4).ok_or_else(bad)?,
-        digits(d.next(), 2).ok_or_else(bad)?,
-        digits(d.next(), 2).ok_or_else(bad)?,
-    );
-    let mut t = time.split(':');
-    let (h, mi) = (
-        digits(t.next(), 2).ok_or_else(bad)?,
-        digits(t.next(), 2).ok_or_else(bad)?,
-    );
-    let sec_text = t.next().ok_or_else(bad)?;
-    let (sec_whole, frac) = sec_text.split_once('.').unwrap_or((sec_text, ""));
-    if sec_text.contains('.') && frac.is_empty() {
-        return Err(bad());
-    }
-    let sec = digits(Some(sec_whole), 2).ok_or_else(bad)?;
-    let frac = frac_ns(frac).ok_or_else(bad)?;
-    if d.next().is_some()
-        || t.next().is_some()
-        || !(MIN_YEAR..=MAX_YEAR).contains(&y)
-        || !(1..=12).contains(&mo)
-        || !(1..=days_in_month(y, mo)).contains(&da)
-        || !(0..24).contains(&h)
-        || !(0..60).contains(&mi)
-        || !(0..60).contains(&sec)
+    let p = oa_time_window::parse_iso_prefix(body.as_bytes()).map_err(|_| bad())?;
+    let frac = match body.get(19..).ok_or_else(bad)?.strip_prefix('.') {
+        Some(fraction) if !fraction.is_empty() => frac_ns(fraction).ok_or_else(bad)?,
+        Some(_) => return Err(bad()),
+        None if body.len() == 19 => 0,
+        None => return Err(bad()),
+    };
+    let month_days = oa_time_window::days_in_month(p.year, p.month).unwrap_or(0);
+    if !(MIN_YEAR..=MAX_YEAR).contains(&p.year)
+        || !(1..=12).contains(&p.month)
+        || !(1..=month_days).contains(&p.day)
+        || !(0..24).contains(&p.hour)
+        || !(0..60).contains(&p.minute)
+        || !(0..60).contains(&p.second)
     {
         return Err(bad());
     }
-    let secs = days_from_civil(y, mo, da) * 86_400 + h * 3600 + mi * 60 + sec;
+    let secs = oa_time_window::days_from_civil(p.year, p.month, p.day).ok_or_else(bad)? * 86_400
+        + p.hour * 3600
+        + p.minute * 60
+        + p.second;
     secs.checked_mul(NS_PER_S)
         .and_then(|ns| ns.checked_add(frac))
         .ok_or_else(bad)

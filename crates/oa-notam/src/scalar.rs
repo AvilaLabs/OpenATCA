@@ -8,29 +8,18 @@ use crate::fields::{ALT_UNLIMITED, REF_AGL, REF_FL, REF_MSL};
 /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's `days_from_civil`), for years 1970
 /// to 9999 and dates that exist; `None` for any other year, month or day.
 fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
-    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+    if !(1970..=9999).contains(&y) {
         return None;
     }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
+    oa_time_window::days_from_civil(y, m, d)
 }
 
 fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    oa_time_window::is_leap_year(y)
 }
 
 fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ if is_leap(y) => 29,
-        _ => 28,
-    }
+    oa_time_window::days_in_month(y, m).unwrap_or(if is_leap(y) { 29 } else { 28 })
 }
 
 /// `n` ASCII digits starting at `at`, as a number.
@@ -67,12 +56,7 @@ fn civil_ms(year: i64, mon: i64, day: i64, hour: i64, min: i64, sec: i64) -> Opt
 /// second is 0 to 59 (no leap second), and a fraction of more than three digits is refused
 /// rather than rounded.
 pub fn parse_iso_ms(s: &[u8]) -> Option<i64> {
-    if *s.get(4)? != b'-' || *s.get(7)? != b'-' || *s.get(10)? != b'T' {
-        return None;
-    }
-    if *s.get(13)? != b':' || *s.get(16)? != b':' {
-        return None;
-    }
+    let p = oa_time_window::parse_iso_prefix(s).ok()?;
     let mut ms = 0i64;
     let mut at = 19;
     if s.get(at) == Some(&b'.') {
@@ -86,14 +70,7 @@ pub fn parse_iso_ms(s: &[u8]) -> Option<i64> {
     if s.get(at) != Some(&b'Z') || at + 1 != s.len() {
         return None;
     }
-    let base = civil_ms(
-        digits(s, 0, 4)?,
-        digits(s, 5, 2)?,
-        digits(s, 8, 2)?,
-        digits(s, 11, 2)?,
-        digits(s, 14, 2)?,
-        digits(s, 17, 2)?,
-    )?;
+    let base = civil_ms(p.year, p.month, p.day, p.hour, p.minute, p.second)?;
     Some(base + ms)
 }
 
@@ -138,64 +115,23 @@ pub fn parse_eff_end(s: &[u8]) -> Option<EffEnd> {
 
 /// An unsigned decimal integer, digits only, at most `max_digits` of them.
 pub fn parse_uint(s: &[u8], max_digits: usize) -> Option<u64> {
-    if s.is_empty() || s.len() > max_digits || max_digits > 19 {
-        return None;
-    }
-    let mut v: u64 = 0;
-    for &b in s {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        v = v.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
-    }
-    Some(v)
+    oa_xml::parse_ascii_uint(s, max_digits)
 }
 
 /// A UUID in its 8-4-4-4-12 hexadecimal form as sixteen bytes (either letter case).
 pub fn parse_uuid(s: &[u8]) -> Option<[u8; 16]> {
-    if s.len() != 36 {
-        return None;
-    }
-    let mut v: u128 = 0;
-    for (i, &b) in s.iter().enumerate() {
-        if matches!(i, 8 | 13 | 18 | 23) {
-            if b != b'-' {
-                return None;
-            }
-            continue;
-        }
-        v = (v << 4) | u128::from(char::from(b).to_digit(16)?);
-    }
-    Some(v.to_be_bytes())
+    oa_xml::parse_uuid_u128(s).map(u128::to_be_bytes)
 }
 
 /// Copies `s` into a zero-padded array when it is 1 to `N` ASCII letters, digits or the
 /// characters in `extra`.
 pub fn parse_code<const N: usize>(s: &[u8], extra: &[u8]) -> Option<[u8; N]> {
-    if s.is_empty() || s.len() > N {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (o, &b) in out.iter_mut().zip(s) {
-        if !(b.is_ascii_alphanumeric() || extra.contains(&b)) {
-            return None;
-        }
-        *o = b;
-    }
-    Some(out)
+    oa_xml::parse_ascii_code(s, extra)
 }
 
 /// `s` without leading and trailing ASCII white space.
 pub fn trim(s: &[u8]) -> &[u8] {
-    let mut a = 0;
-    let mut b = s.len();
-    while a < b && s.get(a).is_some_and(u8::is_ascii_whitespace) {
-        a += 1;
-    }
-    while b > a && s.get(b - 1).is_some_and(u8::is_ascii_whitespace) {
-        b -= 1;
-    }
-    s.get(a..b).unwrap_or(&[])
+    oa_xml::trim_ascii(s)
 }
 
 /// Altitude range kept, feet: the model's, plus the flight-level ceiling `FL999`.
@@ -299,45 +235,7 @@ pub fn parse_coord(s: &[u8]) -> Option<(i32, i32)> {
 /// Strict decimal `[-]digits[.digits]` scaled by `10^scale` and rounded half away from zero.
 /// At most 12 integer digits and 20 fraction digits (the feed writes 13 to 16; digits past the rounding digit are validated and dropped); no sign `+`, no exponent, no spaces.
 pub fn parse_scaled(s: &[u8], scale: u32) -> Option<i64> {
-    let (neg, body) = match s.split_first()? {
-        (b'-', rest) => (true, rest),
-        _ => (false, s),
-    };
-    let (int, frac) = match body.iter().position(|&b| b == b'.') {
-        Some(p) => (body.get(..p)?, body.get(p + 1..)?),
-        None => (body, &[][..]),
-    };
-    if int.is_empty() || int.len() > 12 || frac.len() > 20 {
-        return None;
-    }
-    if body.contains(&b'.') && frac.is_empty() {
-        return None;
-    }
-    let mut v: i64 = 0;
-    for &b in int {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        v = v.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
-    }
-    let mut round_up = false;
-    for (i, &b) in frac.iter().enumerate() {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        if (i as u32) < scale {
-            v = v.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
-        } else if i as u32 == scale {
-            round_up = b >= b'5';
-        }
-    }
-    for _ in frac.len()..scale as usize {
-        v = v.checked_mul(10)?;
-    }
-    if round_up {
-        v = v.checked_add(1)?;
-    }
-    Some(if neg { -v } else { v })
+    oa_xml::parse_scaled_decimal(s, scale, 20)
 }
 
 /// A latitude and a longitude as two decimal numbers in degrees to 1e-7 degree, range checked

@@ -38,10 +38,14 @@
 mod decode;
 mod ns;
 mod parse;
+mod scalar;
 
 pub use decode::{decode_into, decode_text_run, span_eq_str, SpanKind};
 pub use ns::{resolve_attr_ns, resolve_elem_ns, resolve_prefix, Ns};
 pub use parse::Parser;
+pub use scalar::{
+    parse_ascii_code, parse_ascii_uint, parse_scaled_decimal, parse_uuid_u128, trim_ascii,
+};
 
 use std::fmt;
 
@@ -404,6 +408,92 @@ pub struct Doc<'a> {
     /// The expanded form of the namespace URIs that contained a reference or a normalised
     /// byte; read through [`ns_uri_bytes`].
     pub ns_buf: &'a [u8],
+}
+
+impl<'a> Doc<'a> {
+    /// Local name bytes for an element; a span outside this document matches nothing.
+    pub fn element_name(&self, e: ElemIx) -> &'a [u8] {
+        self.elem_name
+            .get(e.0 as usize)
+            .and_then(|&s| span_bytes(self.input, s).ok())
+            .unwrap_or(&[])
+    }
+
+    /// Start offset of an element name, or zero when the index is outside this document.
+    pub fn element_start(&self, e: ElemIx) -> u32 {
+        self.elem_name.get(e.0 as usize).map_or(0, |s| s.start)
+    }
+
+    /// First child index, or `ElemIx::NONE` when absent or outside this document.
+    pub fn first_child(&self, e: ElemIx) -> ElemIx {
+        self.elem_first_child
+            .get(e.0 as usize)
+            .copied()
+            .unwrap_or(ElemIx::NONE)
+    }
+
+    /// Next sibling index, or `ElemIx::NONE` when absent or outside this document.
+    pub fn next_sibling(&self, e: ElemIx) -> ElemIx {
+        self.elem_next_sibling
+            .get(e.0 as usize)
+            .copied()
+            .unwrap_or(ElemIx::NONE)
+    }
+
+    /// Attribute rows for an element, retaining the existing empty-range fallback.
+    pub fn attribute_range(&self, e: usize) -> core::ops::Range<usize> {
+        let first = self.elem_first_attr.get(e).map_or(0, |a| a.0 as usize);
+        let count = self.elem_attr_count.get(e).map_or(0, |&c| c as usize);
+        first..first.saturating_add(count)
+    }
+
+    /// Attribute count, or zero when the element index is outside this document.
+    pub fn attribute_count(&self, e: ElemIx) -> u32 {
+        self.elem_attr_count.get(e.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// Attribute details by per-element ordinal; a prefixed attribute is still returned raw so
+    /// each format adapter can apply its own declaration and schema-hint policy. Each column
+    /// keeps its prior independent fallback for caller-constructed views.
+    pub fn attribute_at(&self, e: ElemIx, ordinal: u32) -> (&'a [u8], &'a [u8], Span, bool) {
+        let first = self
+            .elem_first_attr
+            .get(e.0 as usize)
+            .map_or(0, |f| f.0)
+            .saturating_add(ordinal) as usize;
+        let prefix = self
+            .attr_prefix
+            .get(first)
+            .and_then(|&span| span_bytes(self.input, span).ok())
+            .unwrap_or(&[]);
+        let name = self
+            .attr_name
+            .get(first)
+            .and_then(|&span| span_bytes(self.input, span).ok())
+            .unwrap_or(&[]);
+        let span = self.attr_value.get(first).copied().unwrap_or_default();
+        let flagged = u32::try_from(first)
+            .ok()
+            .is_some_and(|a| attr_needs_decode(self, AttrIx(a)));
+        (prefix, name, span, flagged)
+    }
+
+    /// Consume the document-order text run owned by `e`, returning its first row, count, span,
+    /// and decode flag. The cursor advances exactly as decoder-local implementations did.
+    pub fn text_run_at(&self, cursor: &mut usize, e: ElemIx) -> (usize, usize, Span, bool) {
+        let n = self.text_owner.len();
+        while *cursor < n && self.text_owner.get(*cursor).is_some_and(|o| o.0 < e.0) {
+            *cursor += 1;
+        }
+        let first = *cursor;
+        while *cursor < n && self.text_owner.get(*cursor) == Some(&e) {
+            *cursor += 1;
+        }
+        let count = *cursor - first;
+        let span = self.text_span.get(first).copied().unwrap_or_default();
+        let flagged = count > 0 && text_needs_decode(self, TextIx(first as u32));
+        (first, count, span, flagged)
+    }
 }
 
 /// Marks a namespace URI span whose bytes are in [`Doc::ns_buf`] rather than the input; the

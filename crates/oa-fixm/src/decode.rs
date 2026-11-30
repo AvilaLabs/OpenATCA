@@ -692,18 +692,12 @@ pub fn prescan(doc: &Doc<'_>, window: oa_time_window::DropWindow) -> u32 {
     u32::try_from(messages).unwrap_or(u32::MAX).max(1)
 }
 
-fn attr_range(doc: &Doc<'_>, i: usize) -> core::ops::Range<usize> {
-    let first = doc.elem_first_attr.get(i).map_or(0, |a| a.0 as usize);
-    let count = doc.elem_attr_count.get(i).map_or(0, |&c| c as usize);
-    first..first.saturating_add(count)
-}
-
 /// Whether element `i` carries `xsi:nil`: `Some(true)` for `"true"` or `"1"`, `Some(false)` for
 /// `"false"` or `"0"`, `None` when there is no such attribute or its value is neither (the
 /// caller counts that as a bad value).
 fn xsi_nil(doc: &Doc<'_>, i: usize) -> Option<bool> {
     let mut buf = [0u8; 16];
-    for a in attr_range(doc, i) {
+    for a in doc.attribute_range(i) {
         let prefix = doc.attr_prefix.get(a).copied().unwrap_or_default();
         let name = doc.attr_name.get(a).copied().unwrap_or_default();
         if prefix.len == 0 || name_bytes(doc.input, name) != b"nil" {
@@ -729,7 +723,7 @@ fn xsi_nil(doc: &Doc<'_>, i: usize) -> Option<bool> {
 
 /// Whether element `i` has an `xsi:nil` attribute at all, whatever its value.
 fn find_xsi_nil_attr(doc: &Doc<'_>, i: usize) -> bool {
-    attr_range(doc, i).any(|a| {
+    doc.attribute_range(i).any(|a| {
         let prefix = doc.attr_prefix.get(a).copied().unwrap_or_default();
         let name = doc.attr_name.get(a).copied().unwrap_or_default();
         prefix.len > 0
@@ -917,7 +911,7 @@ impl Decoder {
             }
         }
         if let Some(d) = self.dflt_ns.first_mut() {
-            *d = attr_range(doc, 0).any(|a| {
+            *d = doc.attribute_range(0).any(|a| {
                 doc.attr_prefix.get(a).is_some_and(|p| p.len == 0)
                     && doc
                         .attr_name
@@ -934,7 +928,7 @@ impl Decoder {
             let pi = p.0 as usize;
             let pstate = self.state.get(pi).copied().unwrap_or(S_BELOW);
             // Default namespace in scope: the parent's, or declared here.
-            let declares = attr_range(doc, i).any(|a| {
+            let declares = doc.attribute_range(i).any(|a| {
                 doc.attr_prefix.get(a).is_some_and(|x| x.len == 0)
                     && doc
                         .attr_name
@@ -1023,7 +1017,7 @@ impl Decoder {
 
     /// Counts every attribute of known element `i` that is not in the known table.
     fn check_attrs(&mut self, doc: &Doc<'_>, i: usize, h: u64, sum: &mut Summary) {
-        for a in attr_range(doc, i) {
+        for a in doc.attribute_range(i) {
             if is_xmlns(doc, a) {
                 continue;
             }
@@ -1759,7 +1753,7 @@ fn is_message_elem(doc: &Doc<'_>, i: usize) -> bool {
 
 /// Whether `message` element `i` carries `xsi:type` `FlightMessageType` resolved through the namespaces in scope (any prefix bound to the NAS namespace).
 fn is_flight_message(doc: &Doc<'_>, i: usize, buf: &mut [u8]) -> bool {
-    for a in attr_range(doc, i) {
+    for a in doc.attribute_range(i) {
         let prefix = doc.attr_prefix.get(a).copied().unwrap_or_default();
         let name = doc.attr_name.get(a).copied().unwrap_or_default();
         if prefix.len == 0 || name_bytes(doc.input, name) != b"type" {

@@ -26,50 +26,15 @@ pub fn usage() -> &'static str {
 
 /// `YYYY-MM-DDTHH:MM:SSZ` to Unix seconds (proleptic Gregorian, UTC).
 pub fn parse_iso(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() != 20
-        || b.get(4) != Some(&b'-')
-        || b.get(7) != Some(&b'-')
-        || b.get(10) != Some(&b'T')
-        || b.get(13) != Some(&b':')
-        || b.get(16) != Some(&b':')
-        || b.get(19) != Some(&b'Z')
-    {
+    if s.len() != 20 || !s.ends_with('Z') {
         return None;
     }
-    // Digits only: `parse` alone would also take a sign.
-    let n = |a: usize, z: usize| -> Option<i64> {
-        let f = s.get(a..z)?;
-        if !f.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        f.parse().ok()
-    };
-    let (y, m, d, hh, mm, ss) = (
-        n(0, 4)?,
-        n(5, 7)?,
-        n(8, 10)?,
-        n(11, 13)?,
-        n(14, 16)?,
-        n(17, 19)?,
-    );
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let month_days = match m {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if !(1..=12).contains(&m) || !(1..=month_days).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+    let p = oa_time_window::parse_iso_prefix(s.as_bytes()).ok()?;
+    let (y, m, d, hh, mm, ss) = (p.year, p.month, p.day, p.hour, p.minute, p.second);
+    let days = oa_time_window::days_from_civil(y, m, d)?;
+    if hh > 23 || mm > 59 || ss > 60 {
         return None;
     }
-    // Days from civil (Howard Hinnant).
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 

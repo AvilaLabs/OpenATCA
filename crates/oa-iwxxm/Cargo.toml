@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 # Workspace XML parser; no external or OpenATCA-private guard dependency.
 oa-xml = { path = "../oa-xml" }
+# F1a: reuse civil timestamp fields while preserving IWXXM fractions and year bounds.
+oa-time-window = { path = "../oa-time-window" }
 
 [package.metadata.openatca]
 class = "shell"

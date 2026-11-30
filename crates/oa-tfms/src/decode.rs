@@ -56,8 +56,8 @@ use crate::schema::{
 };
 use oa_time_window::DropWindow;
 use oa_xml::{
-    attr_needs_decode, decode_into, decode_text_run, ns_uri_bytes, resolve_elem_ns, span_bytes,
-    text_needs_decode, Doc, ElemIx, Limits, Ns, Parser, Span, SpanKind, XmlError,
+    decode_into, decode_text_run, ns_uri_bytes, resolve_elem_ns, span_bytes, text_needs_decode,
+    Doc, ElemIx, Limits, Ns, Parser, Span, SpanKind, XmlError,
 };
 
 /// The TFM data service namespace, of the root and its outputs.
@@ -164,7 +164,7 @@ fn prescan(doc: &Doc<'_>, window: DropWindow) -> u32 {
     ];
     // Whether attribute `name` of `e` has the value `want`.
     let attr_is = |e: ElemIx, name: &[u8], want: &[u8]| {
-        (0..attr_count(doc, e)).any(|k| {
+        (0..doc.attribute_count(e)).any(|k| {
             let a = attr_ref(doc, e, k);
             let mut buf = [0u8; MAX_VALUE];
             a.name == name && value_bytes(doc, attr_val(&a), &mut buf).is_ok_and(|v| v == want)
@@ -174,14 +174,14 @@ fn prescan(doc: &Doc<'_>, window: DropWindow) -> u32 {
     let (mut messages, mut hit) = (0u32, false);
     for i in 0..doc.elem_name.len() {
         let e = ElemIx(i as u32);
-        let name = elem_name(doc, e);
+        let name = doc.element_name(e);
         if name == b"fltdMessage" || name == b"fiMessage" || name == b"tfmsStatusOutput" {
             messages = messages.saturating_add(1);
         }
         // `eta` and `etd` carry an actual event time when their type says so.
         let typed_actual = (name == b"etd" && attr_is(e, b"etdType", b"ACTUAL"))
             || (name == b"eta" && attr_is(e, b"etaType", b"ACTUAL"));
-        for k in 0..attr_count(doc, e) {
+        for k in 0..doc.attribute_count(e) {
             let a = attr_ref(doc, e, k);
             let key = ATTRS.contains(&a.name);
             let typed = typed_actual && a.name == b"timeValue";
@@ -209,7 +209,7 @@ fn prescan(doc: &Doc<'_>, window: DropWindow) -> u32 {
         while doc.text_owner.get(t) == Some(&owner) {
             t += 1;
         }
-        let name = elem_name(doc, owner);
+        let name = doc.element_name(owner);
         let key = match name {
             b"timeAtPosition" | b"time" | b"eventTime" | b"dateSent" | b"lastUpdate" => true,
             b"timeOfDeparture" | b"timeOfArrival" => !attr_is(owner, b"estimated", b"true"),
@@ -337,40 +337,11 @@ fn ferr(field: Field, kind: FieldErrorKind, at: u32) -> DocError {
     DocError::Field(FieldError { field, kind, at })
 }
 
-fn elem_name<'a>(doc: &Doc<'a>, e: ElemIx) -> &'a [u8] {
-    doc.elem_name
-        .get(e.0 as usize)
-        .and_then(|&s| span_bytes(doc.input, s).ok())
-        .unwrap_or(&[])
-}
-
-fn elem_at(doc: &Doc<'_>, e: ElemIx) -> u32 {
-    doc.elem_name.get(e.0 as usize).map_or(0, |s| s.start)
-}
-
 fn in_ns(doc: &Doc<'_>, e: ElemIx, ns: Nsx) -> bool {
     match resolve_elem_ns(doc, e) {
         Ns::Uri(s) => ns_uri_bytes(doc, s).is_some_and(|b| b == ns_uri(ns)),
         _ => false,
     }
-}
-
-fn first_child(doc: &Doc<'_>, e: ElemIx) -> ElemIx {
-    doc.elem_first_child
-        .get(e.0 as usize)
-        .copied()
-        .unwrap_or(ElemIx::NONE)
-}
-
-fn next_sibling(doc: &Doc<'_>, e: ElemIx) -> ElemIx {
-    doc.elem_next_sibling
-        .get(e.0 as usize)
-        .copied()
-        .unwrap_or(ElemIx::NONE)
-}
-
-fn attr_count(doc: &Doc<'_>, e: ElemIx) -> u32 {
-    doc.elem_attr_count.get(e.0 as usize).copied().unwrap_or(0)
 }
 
 /// An attribute of an element: its name (unprefixed only; a prefixed attribute has an empty
@@ -386,24 +357,12 @@ struct AttrRef<'a> {
 }
 
 fn attr_ref<'a>(doc: &Doc<'a>, e: ElemIx, i: u32) -> AttrRef<'a> {
-    let a = oa_xml::AttrIx(
-        doc.elem_first_attr
-            .get(e.0 as usize)
-            .map_or(0, |f| f.0)
-            .saturating_add(i),
-    );
-    let ai = a.0 as usize;
-    let get = |s: Option<&Span>| {
-        s.and_then(|&s| span_bytes(doc.input, s).ok())
-            .unwrap_or(&[][..])
-    };
-    let prefix = get(doc.attr_prefix.get(ai));
-    let name_raw = get(doc.attr_name.get(ai));
+    let (prefix, name_raw, span, flagged) = doc.attribute_at(e, i);
     let prefixed = !prefix.is_empty();
     AttrRef {
         name: if prefixed { &[] } else { name_raw },
-        span: doc.attr_value.get(ai).copied().unwrap_or_default(),
-        flagged: attr_needs_decode(doc, a),
+        span,
+        flagged,
         decl: prefix == b"xmlns" || (!prefixed && name_raw == b"xmlns"),
         schema_hint: prefixed && name_raw == b"schemaLocation",
     }
@@ -451,28 +410,17 @@ fn leaf_text(
     e: ElemIx,
     field: Field,
 ) -> Result<Option<Val>, DocError> {
-    let at = elem_at(doc, e);
-    if first_child(doc, e) != ElemIx::NONE {
+    let at = doc.element_start(e);
+    if doc.first_child(e) != ElemIx::NONE {
         return Err(ferr(field, FieldErrorKind::NotLeaf, at));
     }
-    let n = doc.text_owner.len();
-    while acc.t < n && doc.text_owner.get(acc.t).is_some_and(|o| o.0 < e.0) {
-        acc.t += 1;
-    }
-    let first = acc.t;
-    while acc.t < n && doc.text_owner.get(acc.t) == Some(&e) {
-        acc.t += 1;
-    }
-    let count = acc.t - first;
+    let (first, count, _, _) = doc.text_run_at(&mut acc.t, e);
     if count == 0 {
         return Ok(None);
     }
     Ok(Some(text_value(doc, first, count)))
 }
 
-/// The value of the `count` text nodes from node `first`, which one element owns: the one value
-/// the decoder reads for a leaf element, over however many nodes a comment or CDATA section
-/// split it into. [`leaf_text`] and the pre-scan ([`prescan`]) both build the value here.
 fn text_value(doc: &Doc<'_>, first: usize, count: usize) -> Val {
     Val {
         span: doc.text_span.get(first).copied().unwrap_or_default(),
@@ -888,7 +836,7 @@ fn enter(
     e: ElemIx,
     def: &El,
 ) -> Result<(), DocError> {
-    for i in 0..attr_count(doc, e) {
+    for i in 0..doc.attribute_count(e) {
         let a = attr_ref(doc, e, i);
         if a.decl {
             continue;
@@ -919,7 +867,7 @@ fn enter(
 
 /// The table entry for child `ch` of an element with table entry `def`.
 fn find_kid(doc: &Doc<'_>, def: &'static El, ch: ElemIx) -> Option<&'static El> {
-    let name = elem_name(doc, ch);
+    let name = doc.element_name(ch);
     def.kids
         .iter()
         .find(|k| k.name == name && in_ns(doc, ch, k.ns))
@@ -950,7 +898,7 @@ fn walk(
     if let Some(s) = stack.get_mut(0) {
         *s = Frame {
             def,
-            next: first_child(doc, start),
+            next: doc.first_child(start),
         };
         depth = 1;
     }
@@ -964,7 +912,7 @@ fn walk(
         }
         let ch = top.next;
         if let Some(s) = stack.get_mut(depth - 1) {
-            s.next = next_sibling(doc, ch);
+            s.next = doc.next_sibling(ch);
         }
         match find_kid(doc, top.def, ch) {
             None => acc.unknown += 1,
@@ -976,7 +924,7 @@ fn walk(
             }
             Some(k) => {
                 enter(doc, acc, c, ch, k)?;
-                let kid = first_child(doc, ch);
+                let kid = doc.first_child(ch);
                 if kid != ElemIx::NONE {
                     match stack.get_mut(depth) {
                         Some(s) => {
@@ -1000,7 +948,7 @@ fn msg_type<'x>(
     m: ElemIx,
     buf: &'x mut [u8; MAX_VALUE],
 ) -> Result<&'x [u8], DocError> {
-    for i in 0..attr_count(doc, m) {
+    for i in 0..doc.attribute_count(m) {
         let a = attr_ref(doc, m, i);
         if a.name == b"msgType" {
             return value_bytes(doc, attr_val(&a), buf)
@@ -1010,7 +958,7 @@ fn msg_type<'x>(
     Err(ferr(
         Field::MsgType,
         FieldErrorKind::Missing,
-        elem_at(doc, m),
+        doc.element_start(m),
     ))
 }
 
@@ -1130,22 +1078,22 @@ fn decode_fltd_message(
     c.f = BLANK_FLIGHT;
     c.flow = false;
     reset(c);
-    let at = elem_at(doc, m);
+    let at = doc.element_start(m);
     let mut buf = [0u8; MAX_VALUE];
     let mt = msg_type(doc, m, &mut buf)?;
     let body = BODIES.iter().find(|b| b.msg_type == mt);
     c.f.kind = body.map_or(kind::OTHER, |b| b.kind);
     enter(doc, acc, c, m, &FLTD_MESSAGE)?;
     require_flight(c, at, true)?;
-    let mut ch = first_child(doc, m);
+    let mut ch = doc.first_child(m);
     while ch != ElemIx::NONE {
         match body {
-            Some(b) if elem_name(doc, ch) == b.el.name && in_ns(doc, ch, b.el.ns) => {
+            Some(b) if doc.element_name(ch) == b.el.name && in_ns(doc, ch, b.el.ns) => {
                 walk(doc, acc, c, ch, &b.el)?;
             }
             _ => acc.unknown += 1,
         }
-        ch = next_sibling(doc, ch);
+        ch = doc.next_sibling(ch);
     }
     finish_position(c, at)?;
     push_staged_flight(c)
@@ -1181,7 +1129,7 @@ fn decode_flow_message(
     c.w.kind = fb.kind;
     c.flow = true;
     reset(c);
-    let at = elem_at(doc, m);
+    let at = doc.element_start(m);
     enter(doc, acc, c, m, &FI_MESSAGE)?;
     if c.w.src_ms == NO_TIME {
         return Err(ferr(Field::SrcTime, FieldErrorKind::Missing, at));
@@ -1189,14 +1137,14 @@ fn decode_flow_message(
     if fb.kind == fkind::APTC {
         c.w.program = prog::AIRPORT_CONFIG;
     }
-    let mut ch = first_child(doc, m);
+    let mut ch = doc.first_child(m);
     while ch != ElemIx::NONE {
-        if elem_name(doc, ch) == fb.el.name && in_ns(doc, ch, fb.el.ns) {
+        if doc.element_name(ch) == fb.el.name && in_ns(doc, ch, fb.el.ns) {
             walk(doc, acc, c, ch, &fb.el)?;
         } else {
             acc.unknown += 1;
         }
-        ch = next_sibling(doc, ch);
+        ch = doc.next_sibling(ch);
     }
     if fb.kind == fkind::GADV {
         let title = text(c.rows, c.w.title).as_bytes();
@@ -1226,18 +1174,18 @@ fn decode_tmi_list(
     c.f = BLANK_FLIGHT;
     c.flow = false;
     reset(c);
-    let at = elem_at(doc, m);
+    let at = doc.element_start(m);
     enter(doc, acc, c, m, &FI_MESSAGE)?;
     if c.f.src_ms == NO_TIME {
         return Err(ferr(Field::SrcTime, FieldErrorKind::Missing, at));
     }
     let base = c.f;
-    let mut ch = first_child(doc, m);
+    let mut ch = doc.first_child(m);
     while ch != ElemIx::NONE {
-        if elem_name(doc, ch) == TMI_LIST_BODY && in_ns(doc, ch, Nsx::Fi) {
-            let mut fd = first_child(doc, ch);
+        if doc.element_name(ch) == TMI_LIST_BODY && in_ns(doc, ch, Nsx::Fi) {
+            let mut fd = doc.first_child(ch);
             while fd != ElemIx::NONE {
-                if elem_name(doc, fd) == FLIGHT_DATA.name && in_ns(doc, fd, FLIGHT_DATA.ns) {
+                if doc.element_name(fd) == FLIGHT_DATA.name && in_ns(doc, fd, FLIGHT_DATA.ns) {
                     // One entry is one message of the list: a refused entry is rolled back
                     // alone and the others stay.
                     guarded(acc, c, |acc, c| {
@@ -1245,18 +1193,18 @@ fn decode_tmi_list(
                         c.f.kind = kind::TMI_LIST;
                         reset(c);
                         walk(doc, acc, c, fd, &FLIGHT_DATA)?;
-                        require_flight(c, elem_at(doc, fd), false)?;
+                        require_flight(c, doc.element_start(fd), false)?;
                         push_staged_flight(c)
                     })?;
                 } else {
                     acc.unknown += 1;
                 }
-                fd = next_sibling(doc, fd);
+                fd = doc.next_sibling(fd);
             }
         } else {
             acc.unknown += 1;
         }
-        ch = next_sibling(doc, ch);
+        ch = doc.next_sibling(ch);
     }
     Ok(())
 }
@@ -1298,14 +1246,14 @@ fn decode_root(
     prefix: bool,
 ) -> Result<Outcome, DocError> {
     let root = ElemIx(0);
-    let at = elem_at(doc, root);
+    let at = doc.element_start(root);
     if doc.elem_name.is_empty()
-        || elem_name(doc, root) != b"tfmDataService"
+        || doc.element_name(root) != b"tfmDataService"
         || !in_ns(doc, root, Nsx::Svc)
     {
         return Err(DocError::NotTfms { at });
     }
-    for i in 0..attr_count(doc, root) {
+    for i in 0..doc.attribute_count(root) {
         let a = attr_ref(doc, root, i);
         if !a.decl && !a.schema_hint {
             acc.unknown += 1;
@@ -1328,33 +1276,33 @@ fn decode_root(
     };
     let mut kind = None;
     let mut messages = 0u32;
-    let mut out = first_child(doc, root);
+    let mut out = doc.first_child(root);
     while out != ElemIx::NONE {
-        let name = elem_name(doc, out);
+        let name = doc.element_name(out);
         let svc = in_ns(doc, out, Nsx::Svc);
         if svc && name == b"fltdOutput" {
             kind = Some(merge(kind, DocKind::Flight));
-            let mut m = first_child(doc, out);
+            let mut m = doc.first_child(out);
             while m != ElemIx::NONE {
-                if elem_name(doc, m) == FLTD_MESSAGE.name && in_ns(doc, m, Nsx::Fd) {
+                if doc.element_name(m) == FLTD_MESSAGE.name && in_ns(doc, m, Nsx::Fd) {
                     messages += 1;
                     guarded(acc, &mut c, |acc, c| decode_fltd_message(doc, acc, c, m))?;
                 } else {
                     acc.unknown += 1;
                 }
-                m = next_sibling(doc, m);
+                m = doc.next_sibling(m);
             }
         } else if svc && name == b"fiOutput" {
             kind = Some(merge(kind, DocKind::FlowInfo));
-            let mut m = first_child(doc, out);
+            let mut m = doc.first_child(out);
             while m != ElemIx::NONE {
-                if elem_name(doc, m) == FI_MESSAGE.name && in_ns(doc, m, Nsx::Fi) {
+                if doc.element_name(m) == FI_MESSAGE.name && in_ns(doc, m, Nsx::Fi) {
                     messages += 1;
                     guarded(acc, &mut c, |acc, c| decode_fi_message(doc, acc, c, m))?;
                 } else {
                     acc.unknown += 1;
                 }
-                m = next_sibling(doc, m);
+                m = doc.next_sibling(m);
             }
         } else if svc && name == b"tfmsStatusOutput" {
             kind = Some(merge(kind, DocKind::Status));
@@ -1363,7 +1311,7 @@ fn decode_root(
         } else {
             acc.unknown += 1;
         }
-        out = next_sibling(doc, out);
+        out = doc.next_sibling(out);
     }
     let f1 = flights_len(&c.rows.flights);
     let w1 = flows_len(&c.rows.flows);

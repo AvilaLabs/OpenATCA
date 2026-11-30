@@ -36,26 +36,14 @@ pub const NO_IDENT: u32 = 0;
 /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's `days_from_civil`), for years 1970
 /// to 9999 and dates that exist; `None` for any other year, month or day.
 fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
-    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+    if !(1970..=9999).contains(&y) {
         return None;
     }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
+    oa_time_window::days_from_civil(y, m, d)
 }
 
 fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
-        2 => 28,
-        _ => 0,
-    }
+    oa_time_window::days_in_month(y, m).unwrap_or(0)
 }
 
 fn digits(b: &[u8], at: usize, n: usize) -> Option<i64> {
@@ -77,16 +65,8 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     if b.len() < 20 || b.len() > 24 {
         return None;
     }
-    let ok = b.get(4) == Some(&b'-')
-        && b.get(7) == Some(&b'-')
-        && b.get(10) == Some(&b'T')
-        && b.get(13) == Some(&b':')
-        && b.get(16) == Some(&b':');
-    if !ok {
-        return None;
-    }
-    let (y, mo, d) = (digits(b, 0, 4)?, digits(b, 5, 2)?, digits(b, 8, 2)?);
-    let (h, mi, sec) = (digits(b, 11, 2)?, digits(b, 14, 2)?, digits(b, 17, 2)?);
+    let p = oa_time_window::parse_iso_prefix(b).ok()?;
+    let (y, mo, d, h, mi, sec) = (p.year, p.month, p.day, p.hour, p.minute, p.second);
     if !(2000..2100).contains(&y)
         || d < 1
         || d > days_in_month(y, mo)

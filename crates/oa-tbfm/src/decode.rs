@@ -41,8 +41,8 @@ use crate::rows::{
 use crate::time::parse_iso_ms;
 use oa_time_window::DropWindow;
 use oa_xml::{
-    attr_needs_decode, decode_into, decode_text_run, ns_uri_bytes, resolve_elem_ns, span_bytes,
-    text_needs_decode, Doc, ElemIx, Limits, Ns, Parser, Span, SpanKind,
+    decode_into, decode_text_run, ns_uri_bytes, resolve_elem_ns, span_bytes, Doc, ElemIx, Limits,
+    Ns, Parser, Span, SpanKind,
 };
 
 /// The TBFM metering publication namespace the sampled feed declares.
@@ -128,7 +128,7 @@ fn prescan(doc: &Doc<'_>, window: DropWindow) -> u32 {
     let mut cursor = 0usize;
     for i in 0..doc.elem_name.len() {
         let e = ElemIx(i as u32);
-        match elem_name(doc, e) {
+        match doc.element_name(e) {
             b"tma" => messages = messages.saturating_add(1),
             // The time a flight crossed the meter fix, read with the decoder's own leaf reader:
             // keyed when in doubt, as it can be an actual crossing. The estimate and schedule
@@ -272,36 +272,11 @@ fn ferr(field: Field, kind: FieldErrorKind, at: u32) -> DocError {
     DocError::Field(FieldError { field, kind, at })
 }
 
-fn elem_name<'a>(doc: &Doc<'a>, e: ElemIx) -> &'a [u8] {
-    doc.elem_name
-        .get(e.0 as usize)
-        .and_then(|&s| span_bytes(doc.input, s).ok())
-        .unwrap_or(&[])
-}
-
-fn elem_at(doc: &Doc<'_>, e: ElemIx) -> u32 {
-    doc.elem_name.get(e.0 as usize).map_or(0, |s| s.start)
-}
-
 fn in_tbfm(doc: &Doc<'_>, e: ElemIx) -> bool {
     match resolve_elem_ns(doc, e) {
         Ns::Uri(s) => ns_uri_bytes(doc, s).is_some_and(|b| b == NAMESPACE),
         _ => false,
     }
-}
-
-fn first_child(doc: &Doc<'_>, e: ElemIx) -> ElemIx {
-    doc.elem_first_child
-        .get(e.0 as usize)
-        .copied()
-        .unwrap_or(ElemIx::NONE)
-}
-
-fn next_sibling(doc: &Doc<'_>, e: ElemIx) -> ElemIx {
-    doc.elem_next_sibling
-        .get(e.0 as usize)
-        .copied()
-        .unwrap_or(ElemIx::NONE)
 }
 
 /// An attribute of an element: its name (unprefixed only; a prefixed attribute has an empty
@@ -316,38 +291,13 @@ struct AttrRef<'a> {
 }
 
 fn attr_ref<'a>(doc: &Doc<'a>, e: ElemIx, i: u32) -> AttrRef<'a> {
-    let a = oa_xml::AttrIx(
-        doc.elem_first_attr
-            .get(e.0 as usize)
-            .map_or(0, |f| f.0)
-            .saturating_add(i),
-    );
-    let ai = a.0 as usize;
-    let prefix = doc
-        .attr_prefix
-        .get(ai)
-        .and_then(|&p| span_bytes(doc.input, p).ok())
-        .unwrap_or(&[]);
+    let (prefix, name_raw, span, flagged) = doc.attribute_at(e, i);
     let prefixed = !prefix.is_empty();
-    let name_raw = doc
-        .attr_name
-        .get(ai)
-        .and_then(|&s| span_bytes(doc.input, s).ok())
-        .unwrap_or(&[]);
-    let decl = prefix == b"xmlns" || (!prefixed && name_raw == b"xmlns");
-    let name = if prefixed {
-        &[][..]
-    } else {
-        doc.attr_name
-            .get(ai)
-            .and_then(|&s| span_bytes(doc.input, s).ok())
-            .unwrap_or(&[])
-    };
     AttrRef {
-        name,
-        span: doc.attr_value.get(ai).copied().unwrap_or_default(),
-        flagged: attr_needs_decode(doc, a),
-        decl,
+        name: if prefixed { &[] } else { name_raw },
+        span,
+        flagged,
+        decl: prefix == b"xmlns" || (!prefixed && name_raw == b"xmlns"),
     }
 }
 
@@ -408,27 +358,14 @@ fn leaf_text_at<'x>(
     field: Field,
     buf: &'x mut [u8; MAX_VALUE],
 ) -> Result<&'x [u8], DocError> {
-    let at = elem_at(doc, e);
-    if first_child(doc, e) != ElemIx::NONE {
+    let at = doc.element_start(e);
+    if doc.first_child(e) != ElemIx::NONE {
         return Err(ferr(field, FieldErrorKind::NotLeaf, at));
     }
-    let n = doc.text_owner.len();
-    while *cursor < n && doc.text_owner.get(*cursor).is_some_and(|o| o.0 < e.0) {
-        *cursor += 1;
-    }
-    let first = *cursor;
-    while *cursor < n && doc.text_owner.get(*cursor) == Some(&e) {
-        *cursor += 1;
-    }
-    let count = *cursor - first;
-    let span = doc.text_span.get(first).copied().unwrap_or_default();
+    let (first, count, span, flagged) = doc.text_run_at(cursor, e);
     let v = match count {
         0 => return Ok(&[]),
-        1 => {
-            let flagged = text_needs_decode(doc, oa_xml::TextIx(first as u32));
-            value_bytes(doc, span, flagged, SpanKind::Text, buf)
-        }
-        // A comment or CDATA section split the text: the pieces are one value.
+        1 => value_bytes(doc, span, flagged, SpanKind::Text, buf),
         _ => match decode_text_run(doc, first, count, buf) {
             Ok(n) => buf.get(..n).ok_or(FieldErrorKind::Text),
             Err(oa_xml::XmlError::OutputTooSmall { .. }) => Err(FieldErrorKind::TooLong),
@@ -752,9 +689,9 @@ fn read_section(
     row: &mut Row,
 ) -> Result<(), DocError> {
     let mut seen = 0u128;
-    let mut c = first_child(doc, e);
+    let mut c = doc.first_child(e);
     while c != ElemIx::NONE {
-        let name = elem_name(doc, c);
+        let name = doc.element_name(c);
         let known = if in_tbfm(doc, c) {
             table.iter().find(|t| t.name == name)
         } else {
@@ -766,7 +703,7 @@ fn read_section(
                     acc.ignored += 1;
                 } else {
                     let bit = 1u128 << (t.field as u32);
-                    let at = elem_at(doc, c);
+                    let at = doc.element_start(c);
                     if seen & bit != 0 {
                         return Err(ferr(t.field, FieldErrorKind::Duplicate, at));
                     }
@@ -787,7 +724,7 @@ fn read_section(
             }
             None => acc.unknown += 1,
         }
-        c = next_sibling(doc, c);
+        c = doc.next_sibling(c);
     }
     Ok(())
 }
@@ -811,11 +748,11 @@ fn count_unknown(acc: &mut Acc, a: &AttrRef<'_>) {
 
 fn decode_root(doc: &Doc<'_>, acc: &mut Acc, rows: &mut Rows) -> Result<Outcome, DocError> {
     let root = ElemIx(0);
-    let at = elem_at(doc, root);
+    let at = doc.element_start(root);
     if doc.elem_name.is_empty() || !in_tbfm(doc, root) {
         return Err(DocError::NotTbfm { at });
     }
-    match elem_name(doc, root) {
+    match doc.element_name(root) {
         b"env" => decode_env(doc, acc, root, rows),
         b"mis" => decode_mis(doc, acc, root),
         _ => Err(DocError::NotTbfm { at }),
@@ -836,7 +773,7 @@ fn read_env_attrs(
     time_name: &[u8],
     ignore: &[u8],
 ) -> Result<Env, DocError> {
-    let at = elem_at(doc, e);
+    let at = doc.element_start(e);
     let mut center = None;
     let mut time = None;
     let n = doc.elem_attr_count.get(e.0 as usize).copied().unwrap_or(0);
@@ -876,14 +813,14 @@ fn read_env_attrs(
 fn decode_mis(doc: &Doc<'_>, acc: &mut Acc, root: ElemIx) -> Result<Outcome, DocError> {
     let env = read_env_attrs(doc, acc, root, b"misSrce", b"misTime", b"")?;
     let mut kind = MsgKind::MisOther;
-    let mut c = first_child(doc, root);
+    let mut c = doc.first_child(root);
     while c != ElemIx::NONE {
-        match elem_name(doc, c) {
+        match doc.element_name(c) {
             b"hb" if in_tbfm(doc, c) => kind = MsgKind::Heartbeat,
             b"sync" if in_tbfm(doc, c) => kind = MsgKind::Sync,
             _ => acc.unknown += 1,
         }
-        c = next_sibling(doc, c);
+        c = doc.next_sibling(c);
     }
     Ok(Outcome {
         kind,
@@ -912,9 +849,9 @@ fn decode_env(
     let env = read_env_attrs(doc, acc, root, b"envSrce", b"envTime", b"targetNamespace")?;
     let start = rows_len(rows);
     let mut kind = MsgKind::Empty;
-    let mut c = first_child(doc, root);
+    let mut c = doc.first_child(root);
     while c != ElemIx::NONE {
-        if in_tbfm(doc, c) && elem_name(doc, c) == b"tma" {
+        if in_tbfm(doc, c) && doc.element_name(c) == b"tma" {
             if let Some(k) = guarded(acc, rows, |acc, rows| decode_tma(doc, acc, c, &env, rows))? {
                 if (k as u8) < (kind as u8) || kind == MsgKind::Empty {
                     kind = k;
@@ -923,7 +860,7 @@ fn decode_env(
         } else {
             acc.unknown += 1;
         }
-        c = next_sibling(doc, c);
+        c = doc.next_sibling(c);
     }
     Ok(Outcome {
         kind,
@@ -950,7 +887,7 @@ fn decode_tma(
     env: &Env,
     rows: &mut Rows,
 ) -> Result<MsgKind, DocError> {
-    let at = elem_at(doc, tma);
+    let at = doc.element_start(tma);
     let mut msg_ms = None;
     let mut msg_id = None;
     let n = doc
@@ -993,10 +930,10 @@ fn decode_tma(
     base.msg_id = msg_id;
 
     let mut kind = MsgKind::Empty;
-    let mut c = first_child(doc, tma);
+    let mut c = doc.first_child(tma);
     while c != ElemIx::NONE {
         let this = if in_tbfm(doc, c) {
-            match elem_name(doc, c) {
+            match doc.element_name(c) {
                 b"air" => {
                     // One flight is one message: a refused `air` goes alone.
                     guarded(acc, rows, |acc, rows| decode_air(doc, acc, c, &base, rows))?;
@@ -1021,7 +958,7 @@ fn decode_tma(
             }
             None => acc.unknown += 1,
         }
-        c = next_sibling(doc, c);
+        c = doc.next_sibling(c);
     }
     Ok(kind)
 }
@@ -1033,7 +970,7 @@ fn decode_air(
     base: &Row,
     rows: &mut Rows,
 ) -> Result<(), DocError> {
-    let at = elem_at(doc, air);
+    let at = doc.element_start(air);
     let mut b = *base;
     let mut seen = 0u16;
     let n = doc
@@ -1080,10 +1017,10 @@ fn decode_air(
             return Err(ferr(field, FieldErrorKind::Missing, at));
         }
     }
-    let mut c = first_child(doc, air);
+    let mut c = doc.first_child(air);
     while c != ElemIx::NONE {
         let sec = if in_tbfm(doc, c) {
-            match elem_name(doc, c) {
+            match doc.element_name(c) {
                 b"flt" => Some((section::FLT, FLT)),
                 b"mrp" => Some((section::MRP, MRP)),
                 b"eta" => Some((section::ETA, ETA)),
@@ -1113,7 +1050,7 @@ fn decode_air(
             }
             None => acc.unknown += 1,
         }
-        c = next_sibling(doc, c);
+        c = doc.next_sibling(c);
     }
     Ok(())
 }

@@ -14,7 +14,16 @@ half-open: `from_ms <= t_ms < to_ms`. `span` returns `None` for empty or inverte
 `from_ns_span(from_ns, to_ns)` converts signed Unix nanoseconds to milliseconds, flooring the
 inclusive start and rounding the exclusive end upward so that the converted span does not omit a
 represented instant. `empty_for_tests_and_fuzz` and `all_time` are explicit constructors. All units
-are Unix-relative; no UTC calendar conversion is performed here.
+of the window operations are Unix-relative; they perform no UTC calendar conversion.
+
+Decoder implementations also reuse this crate's fixed timestamp-prefix and strict UTC
+millisecond parsers. Gregorian arithmetic is reexported from `oa-math::calendar`; protocol
+wrappers retain their own year ranges, fraction rules and public error types. The existing
+`impossible_dates_and_years_out_of_range_are_refused` tests in
+[`oa-tbfm`](../../../crates/oa-tbfm/src/time.rs) and
+[`oa-tfms`](../../../crates/oa-tfms/src/time.rs) cover their retained calendar contracts
+(OA-TBFM-025 and OA-TFMS-030 in [REQUIREMENTS.md](../../../REQUIREMENTS.md)). These helpers
+do not read a clock or choose the decoder's drop policy.
 
 The source all_time constructor stores the half-open span [i64::MIN, i64::MAX), so it excludes
 the maximum representable i64 timestamp despite its source comment describing all timestamps.

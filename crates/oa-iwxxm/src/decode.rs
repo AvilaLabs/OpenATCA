@@ -1379,25 +1379,20 @@ pub(crate) fn parse_time(v: &[u8]) -> Option<i64> {
     if v.len() < 20 || v.last() != Some(&b'Z') {
         return None;
     }
-    let year = dec(v.get(0..4)?)? as i32;
-    let month = dec(v.get(5..7)?)? as u32;
-    let day = dec(v.get(8..10)?)? as u32;
-    if v.get(4) != Some(&b'-')
-        || v.get(7) != Some(&b'-')
-        || v.get(10) != Some(&b'T')
-        || v.get(13) != Some(&b':')
-        || v.get(16) != Some(&b':')
-    {
-        return None;
-    }
-    let hour = dec(v.get(11..13)?)? as i64;
-    let minute = dec(v.get(14..16)?)? as i64;
-    let second = dec(v.get(17..19)?)? as i64;
+    let p = oa_time_window::parse_iso_prefix(v).ok()?;
+    let (year, month, day, hour, minute, second) = (
+        p.year as i32,
+        p.month as u32,
+        p.day as u32,
+        p.hour,
+        p.minute,
+        p.second,
+    );
     if year == 0
         || month == 0
         || month > 12
         || day == 0
-        || day > month_days(year, month)
+        || i64::from(day) > oa_time_window::days_in_month(i64::from(year), i64::from(month))?
         || hour > 23
         || minute > 59
         || second > 59
@@ -1426,7 +1421,7 @@ pub(crate) fn parse_time(v: &[u8]) -> Option<i64> {
     if v.get(end..) != Some(b"Z") {
         return None;
     }
-    let days = days_from_civil(year, month, day);
+    let days = oa_time_window::days_from_civil(i64::from(year), i64::from(month), i64::from(day))?;
     days.checked_mul(86_400_000)?
         .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis)
 }
@@ -1444,27 +1439,6 @@ fn dec(v: &[u8]) -> Option<u32> {
     }
     Some(n)
 }
-fn month_days(y: i32, m: u32) -> u32 {
-    match m {
-        2 if leap(y) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-fn leap(y: i32) -> bool {
-    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
-}
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = m as i32 + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + d as i32 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    (era * 146097 + doe - 719468) as i64
-}
-
 fn decode_observation(
     doc: &oa_xml::Doc<'_>,
     wrapper: usize,

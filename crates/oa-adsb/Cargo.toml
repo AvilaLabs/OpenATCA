@@ -21,6 +21,8 @@ oa-feed = { path = "../oa-feed" }
 oa-sha256 = { path = "../oa-sha256" }
 # Pure classification and position-jump rules, shared by the tracker and truth selector.
 oa-adsb-model = { path = "../oa-adsb-model" }
+# F1a: reuse civil timestamp parsing while retaining the archive CLI's date policy.
+oa-time-window = { path = "../oa-time-window" }
 
 [[bin]]
 name = "oa-adsb-clip"

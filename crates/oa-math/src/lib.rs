@@ -109,6 +109,8 @@
 )))]
 compile_error!("core supports native 64-bit targets and wasm32-unknown-unknown only");
 
+pub mod calendar;
+
 mod atan;
 mod consts;
 mod dd;

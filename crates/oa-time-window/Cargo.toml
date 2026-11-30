@@ -18,3 +18,7 @@ api_document = "docs/core-api/foundations/time-window.md"
 
 [lints]
 workspace = true
+
+[dependencies]
+# Portable Gregorian arithmetic only; oa-math does not depend on this native timestamp parser.
+oa-math = { path = "../oa-math" }

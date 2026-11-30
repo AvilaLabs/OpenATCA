@@ -507,15 +507,9 @@ fn raw_bytes<'x>(
     }
 }
 
-fn attr_range(doc: &Doc<'_>, i: usize) -> core::ops::Range<usize> {
-    let first = doc.elem_first_attr.get(i).map_or(0, |a| a.0 as usize);
-    let count = doc.elem_attr_count.get(i).map_or(0, |&c| c as usize);
-    first..first.saturating_add(count)
-}
-
 /// The unprefixed attribute `name` of element `i`.
 fn attr<'x>(doc: &Doc<'x>, i: usize, name: &[u8], buf: &'x mut [u8]) -> Raw<'x> {
-    for a in attr_range(doc, i) {
+    for a in doc.attribute_range(i) {
         let unprefixed = doc.attr_prefix.get(a).is_some_and(|p| p.len == 0);
         let hit = doc
             .attr_name
@@ -1151,7 +1145,7 @@ fn check_attrs(
     stats: &mut Stats,
     unknown_at: &mut u32,
 ) {
-    for a in attr_range(doc, i) {
+    for a in doc.attribute_range(i) {
         if is_xmlns(doc, a) {
             continue;
         }

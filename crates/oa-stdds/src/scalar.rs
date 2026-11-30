@@ -5,42 +5,18 @@
 /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's `days_from_civil`), for years 1970
 /// to 9999 and dates that exist; `None` for any other year, month or day.
 fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
-    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+    if !(1970..=9999).contains(&y) {
         return None;
     }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    oa_time_window::days_from_civil(y, m, d)
 }
 
 fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ if is_leap(y) => 29,
-        _ => 28,
-    }
+    oa_time_window::days_in_month(y, m).unwrap_or(if is_leap(y) { 29 } else { 28 })
 }
 
-/// `n` ASCII digits starting at `at`, as a number.
-fn digits(s: &[u8], at: usize, n: usize) -> Option<i64> {
-    let part = s.get(at..at.checked_add(n)?)?;
-    let mut v = 0i64;
-    for &b in part {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        v = v.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
-    }
-    Some(v)
+fn is_leap(y: i64) -> bool {
+    oa_time_window::is_leap_year(y)
 }
 
 /// Strict ISO-8601 UTC timestamp `YYYY-MM-DDThh:mm:ss[.f{1,9}]Z` (or `+00:00`) as Unix milliseconds. The
@@ -48,18 +24,8 @@ fn digits(s: &[u8], at: usize, n: usize) -> Option<i64> {
 /// second is 0 to 59 (no leap second), and a fraction finer than a millisecond is rounded half up
 /// on its fourth digit (as [`parse_scaled`] rounds), carrying into the second, minute and day.
 pub fn parse_iso_ms(s: &[u8]) -> Option<i64> {
-    let year = digits(s, 0, 4)?;
-    if *s.get(4)? != b'-' || *s.get(7)? != b'-' || *s.get(10)? != b'T' {
-        return None;
-    }
-    if *s.get(13)? != b':' || *s.get(16)? != b':' {
-        return None;
-    }
-    let mon = digits(s, 5, 2)?;
-    let day = digits(s, 8, 2)?;
-    let hour = digits(s, 11, 2)?;
-    let min = digits(s, 14, 2)?;
-    let sec = digits(s, 17, 2)?;
+    let p = oa_time_window::parse_iso_prefix(s).ok()?;
+    let (year, mon, day, hour, min, sec) = (p.year, p.month, p.day, p.hour, p.minute, p.second);
     if !(1970..=9999).contains(&year)
         || !(1..=12).contains(&mon)
         || day < 1

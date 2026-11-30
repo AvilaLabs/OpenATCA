@@ -27,6 +27,7 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-tar",
+ "oa-time-window",
  "oa-zip",
 ]
 
@@ -81,6 +82,7 @@ dependencies = [
  "oa-json",
  "oa-math",
  "oa-sealed",
+ "oa-time-window",
 ]
 
 [[package]]
@@ -253,6 +255,7 @@ version = "0.0.1"
 name = "oa-iwxxm"
 version = "0.0.1"
 dependencies = [
+ "oa-time-window",
  "oa-xml",
 ]
 
@@ -424,6 +427,7 @@ dependencies = [
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
+ "oa-time-window",
  "oa-track",
  "oa-truth",
 ]
@@ -505,6 +509,9 @@ dependencies = [
 [[package]]
 name = "oa-time-window"
 version = "0.0.1"
+dependencies = [
+ "oa-math",
+]
 
 [[package]]
 name = "oa-trace"

@@ -11,33 +11,13 @@ pub const AIRAC_DAYS: i64 = 28;
 /// Years `days_from_civil` accepts, inclusive.
 pub const CIVIL_YEARS: (i32, i32) = (1, 9999);
 
-fn is_leap(y: i32) -> bool {
-    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
-}
-
-/// Days in month `m` (1 to 12) of year `y`; `None` for another month.
-fn days_in_month(y: i32, m: u32) -> Option<u32> {
-    Some(match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => 28 + u32::from(is_leap(y)),
-        _ => return None,
-    })
-}
-
 /// Days since 1970-01-01 of a proleptic Gregorian date; `None` unless the year is within
 /// [`CIVIL_YEARS`], the month is 1 to 12 and the day exists in that month.
 fn days_from_civil(y: i32, m: u32, d: u32) -> Option<i64> {
-    if !(CIVIL_YEARS.0..=CIVIL_YEARS.1).contains(&y) || d < 1 || d > days_in_month(y, m)? {
+    if !(CIVIL_YEARS.0..=CIVIL_YEARS.1).contains(&y) {
         return None;
     }
-    let y = i64::from(y) - i64::from(m <= 2);
-    let era = i64::div_euclid(y, 400);
-    let yoe = y - era * 400;
-    let mp = (i64::from(m) + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
+    oa_math::calendar::days_from_civil(i64::from(y), i64::from(m), i64::from(d))
 }
 
 /// The year of a day count (days since 1970-01-01).
