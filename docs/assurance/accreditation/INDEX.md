@@ -13,10 +13,6 @@ Each capability requires its own approved test plan and decision.
 | Offline replay | [oa-replay](oa-replay.md) | Deterministic offline processing of identified recorded feeds | Source-level evidence described; admitted execution package not established |
 | Sensor simulator | [oa-sensorsim](oa-sensorsim.md) | Synthetic component tests, fault injection, and sensitivity studies | Model-validation evidence not established |
 
-## Historical records
-
-- [P-002 scorer record](../historical/p002-scorer.md): historical source only; the source package is archived at the [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346-L421). Run identity and UNKNOWN bindings remain separate from this source pin.
-
 ## Roles and decisions
 
 Before a capability is used for credited evidence, the program plan must identify:
