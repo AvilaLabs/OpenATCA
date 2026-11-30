@@ -428,8 +428,10 @@ class SealedGuardTests(unittest.TestCase):
     # REQ: OA-SEAL-005
     def test_the_command_line_checker_exits_2_naming_the_rule(self):
         # Fake paths that only name a sealed folder: nothing real is touched.
+        # The configured valid root prevents an invalid-root refusal from masking the CLI rule.
         r = subprocess.run([sys.executable, "-I", sealed_guard.__file__,
                             "/nonexistent-fake/scds/stdds-20261119-holdout/x"],
+                           env=dict(os.environ, OPENATCA_DATA=str(self.root)),
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("OA-SEAL-001", r.stderr)
