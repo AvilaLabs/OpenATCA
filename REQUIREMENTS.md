@@ -2763,7 +2763,7 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
 - **OA-GRIB-050** `oa-grib2` refuses a decoded value that is not finite after scaling with a typed
   error for simple and complex packing; only a point the field marks missing comes out as NaN.
   The retained `crates/oa-grib2/src/tests.rs::scaling_that_leaves_the_f32_range_is_refused` test
-  covers this decoder behavior. The separate `oa-wind` infinite-cell hour-building check is
+  covers this decoder behavior. The separate historical `oa-wind` infinite-cell hour-building check is
   historical only under OA-WIND-050 and receives no current-code verification credit.
 - **OA-GRIB-051** A complex-packed field's scratch memory (group tables, packed integers and the
   decoded values) is computed exactly and checked against a cap before anything is allocated:
@@ -3226,12 +3226,9 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   differs in a finite value does not.
 
 
-## M2 — Benchmark harness (oa-bench)
+## M2 — Benchmark harness (oa-bench): historical package context
 
-Built on `docs/M2_DESIGN.md` sections 2 to 6. Truth comes through a plain query and leg list (`Truth`),
-so `oa-truth` is wired in later without changing the metric code; until then the binary runs the
-synthetic world only. Tests use hand-made fixtures; the real-sample test reads
-`OPENATCA_DATA/scds/{sfdps,tbfm,tfms}-20261114T*` and skips when absent.
+The former package and synthetic evaluation binary are historical source only: [historical crates/oa-bench/Cargo.toml](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16). The design in `docs/M2_DESIGN.md` describes that evaluation context, not a currently shipped executable or report route. Any retained decoder or utility clause below is limited to its expressly named current verification; the removed evaluator supplies no current-code credit.
 
 - **OA-BENCH-001** HISTORICAL SOURCE ONLY (no current-code verification credit): Every statistic reports N, the signed mean, the RMS, and the median, 95th and 99th
   percentile and maximum of the absolute values, by the nearest-rank method (rank `ceil(p*n/100)`, 1-based,
