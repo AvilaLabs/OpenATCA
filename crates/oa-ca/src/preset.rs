@@ -182,8 +182,8 @@ pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset
     })
 }
 
-/// Applies only adaptation-owned CA minima and explicit control policy, leaving time horizons,
-/// capacities and budgets in the operator's runtime configuration.
+/// Copies the default volume, ordered volumes and count only. Alert-control policy remains on
+/// the parsed preset; time horizons, capacities and budgets remain in the runtime configuration.
 pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
     cfg.default_volume = preset.default_volume;
     cfg.volumes = preset.volumes;

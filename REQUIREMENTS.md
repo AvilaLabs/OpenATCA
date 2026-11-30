@@ -6397,9 +6397,10 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   suppressed/acknowledged and presented pair cycles; lost receipts and refused lookups are counted
   and degrade the net.
 - **OA-CA-036** The retained adaptation API issues and verifies a v3 package bound to an independent manifest
-  pin and a CA preset component. The shared core parser checks the preset schema and facility, and
-  `ca_preset_apply` copies its typed volumes and policy into `CaConfig`; current tests cover
-  package readback/identity and this typed configuration handoff. This is component-level behavior: the current
+  pin and a CA preset component. The shared core parser checks the schema and facility and returns typed
+  volumes and alert-control policy. `ca_preset_apply` copies only the default volume, ordered volumes and
+  volume count into `CaConfig`; the policy remains on the parsed preset. Current tests cover package
+  readback/identity, volume transfer and parsed policy values. This is component-level behavior: the current
   regional runtime does not consume the verified CA component, and the former shell-to-detector-cycle behavior
   and run-output digest/version are historical source only ([pinned runner source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L78)).
 
