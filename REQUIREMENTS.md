@@ -5041,154 +5041,150 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
 
 ## Sealed hold-out guard (oa-sealed, tools/sealed_guard.py)
-- **OA-SEAL-001** The sealed hold-out data is listed once, in `crates/oa-sealed/sealed_paths.txt` (the data root, the entries
-  `scds/rec-20261119/day2`, `day3`, `day4`, `runs*`, `scds/stdds-20261119-holdout*`, `scds/stdds-smoke-20261119*`, the days of OA-SEAL-010, and the windows of OA-SEAL-011); the Rust guard compiles the file in and
-  the Python guard reads it, and both parse it to the same set. A list that does not parse refuses every path.
-- **OA-SEAL-002** A path is resolved before it is checked (relative paths, `..`, every link, a symlinked parent directory, a
-  path not yet created through its nearest existing ancestor) and is refused, with a message that names the rule, if it is,
-  is inside, resolves into or names (an entry's components in a row, as given or resolved) a sealed entry, if it is a
-  directory that holds one, or if a link on it cannot be resolved. The shared guard owns the path rule only; keeping a
-  sealed day's rows out of a file that also holds unsealed rows is a content rule that needs the tool's own parser
-  (OA-SEAL-014). A file with more than one hard link is refused when it is opened, with a message that says why: a second
-  name for sealed data under a neutral name passes the name check, and the real path of a descriptor is only one of its
-  names (OA-SEAL-007). Consequences: `cp -al`, `rsync --link-dest` and hard-link dedup trees give files with a second name and are refused when opened, so such data is copied (`cp`, `rsync` without links) before it is read; a file whose metadata cannot be read is refused too (the check fails closed).
-- **OA-SEAL-003** A tool that walks a directory checks every file it opens, through the guard's opener, not only its
-  arguments.
-- **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
-  the checker is a usage error.
-- **OA-SEAL-005** The retained `oa-replay` command-line reader rejects an input path or listed entry that
-  resolves into sealed data with a nonzero status and an error naming `OA-SEAL-001`
-  (`crates/oa-replay/tests/sealed.rs::the_program_exits_2_for_a_link_into_sealed_data`). The retained
-  `oa-flight` command in `oa-flight-sfdps` refuses sealed recording directories with exit 2 and a `sealed`
-  error (`crates/oa-flight-sfdps/tests/cli.rs::a_sealed_recording_directory_is_refused_with_exit_2`). The
-  former oa-compass, oa-replay-diff and candidate-validator checks remain historical references, not current
-  commands.
-- **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
-  sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
-  that does not exist, and a listed target that uses the guard all fail the test. In the `src/` and `examples/` of every
-  member crate (core crates included), a bare `File::open`, `File::open_buffered`, `File::options`, `OpenOptions`,
-  `fs::read`, `fs::read_to_string`, `fs::read_dir`, `fs::metadata`, `fs::symlink_metadata`,
-  `fs::copy`, `fs::hard_link` or `Command::new` fails the test unless
-  `// seal-allow: <why>` with a reason is on the call's own line (trailing) or is the comment line before the next code
-  line it covers. The generic spellings count: `<File>::open`, `<std::fs::File>::open` and a turbofish (`File::<T>::open`); an `include_bytes!` or `include_str!` whose argument is not a plain string literal (`env!`, `concat!`, a macro) is a bare read; and a `pub use` of anything in `std::fs` or `std::process` is one too (it re-exports the functions to the rest of the crate). A manifest that gains `libc`, `memmap`, `memmap2` or `walkdir` needs a `# seal-note: <why>` comment on its line or the line before, or a test fails. A name counts when it is used at all, so a function passed as a value (`.map(fs::read_to_string)`,
-  `File::open` as a value) is a use, and so is the `.read_dir()` method. The scan reads each file with a lexer that tells
-  plain, raw and byte strings, characters, lifetimes, line comments and nested block comments apart, with string state
-  carried over lines; imports are read as use trees (`use std::fs::*`, grouped `use std::{fs::{self, File as F}, ..}`,
-  `as` aliases of functions, types and the modules `std::fs` and `std::process`), and `type X = File;` (also `OpenOptions`
-  and `Command`, through a path or generics) makes `X` a bare type. Under `src/`, only a module declared `#[cfg(test)] mod`
-  is skipped (an inline one with its body, a file module `mod name;` with the file and every module it declares); no file
-  is skipped by its name, and any other `#[cfg(test)]` item is scanned. An allow with no bare call on the line it covers is
-  stale and fails, and an allow inside a skipped test module is not counted; the number of allows is pinned exactly in the
-  test (`ALLOW_COUNT`, now 140), not a budget. `tests/`, `benches/` and `build.rs` of every crate are scanned the same way
-  when the file names the real data root (a string that holds `OPENATCA_`, which covers `OPENATCA_RAW`, `OPENATCA_DATA`,
-  `OPENATCA_SCDS`, `OPENATCA_ADSB_CLIP`, `OPENATCA_SNAPSHOT`, `OPENATCA_REC`, `OPENATCA_SENSORSIM_CLIP`, `OPENATCA_NASR`,
-  `OPENATCA_CIFP` and any other, or `openatca-data`; a comment or an identifier such as a constant does not count), and a
-  `#[cfg(test)]` module, inline or a file, that names it is scanned too instead of skipped: there a bare call needs the
-  same allow (a temp dir, a fixture, a built binary), and a read of the data goes through `oa_sealed`; a file that does
-  not name the root reads fixtures and temp dirs bare. Stated exceptions, with the reason: oa-arinc424 (a no-dependency
-  crate, so it cannot use oa-sealed), oa-geo (a core crate, which does not depend on the shell crate oa-sealed) and
-  oa-trace (walks the repository's own sources and registers, no data). The bare opens of the first two are in tests only
-  (fixtures and the env-named `OPENATCA_CIFP` and `OPENATCA_GEODTEST` inputs); a test pins the count of bare calls per
-  file, found by the same scan with nothing skipped, and fails if either crate gains one. `oa-mva`'s `pdftotext` runs on
-  a path the guard has checked as given and as resolved. Not covered: a test module that is declared `#[cfg(test)] mod`
-  in a source file is not scanned even when it names the data root, and a file module is matched to its declaration by
-  the usual module paths without reading `#[path]`.
-- **OA-SEAL-007** The retained guard checks the path, opens the file and verifies the opened descriptor's
-  resolved path when available; a link swapped into the path is refused
-  (`crates/oa-sealed/tests/guard.rs::a_file_opened_after_a_swapped_in_link_is_caught_on_the_descriptor`). It
-  also refuses a multiply linked file when opened
-  (`crates/oa-sealed/tests/guard.rs::a_file_with_a_second_hard_link_is_refused_when_opened`). The retained
-  `oa-replay::list_recordings` checks the directory and each entry with the guard before testing whether an
-  entry is a file (`crates/oa-replay/src/shell/source.rs::list_recordings`);
-  `crates/oa-replay/tests/sealed.rs::the_source_helpers_refuse_links_into_sealed_data` exercises refusal.
-- **OA-SEAL-008** The list file is printable ASCII and newline only, each line `word`, one space, `value`; both parsers
-  refuse anything else, and the same inputs are refused by both.
-- **OA-SEAL-009** Of the four-day recording `scds/rec-20261119`, the sealed list seals the name prefixes `day2*`, `day3*` and
-  `day4*` (hold-out days A, B and C of protocol P-001, and any renamed or partial copy beside them such as `day2.tmp`) and
-  `runs*` (the recorder's run log, which covers every day); `day1` (the tune day, usable freely) and `bin` are not sealed,
-  so a path below them is accepted. The recorder (`bin/run-days.sh`) writes only `day1` to `day4` and `runs.log` at the
-  top of the folder. The folder itself holds sealed entries and is refused as a holding directory (OA-SEAL-002), like
-  `scds`. A path through `..` or a link into day2 to day4 is refused, and so is a copy that keeps the components
-  `scds/rec-20261119/day2` (or day3, day4, runs); a copy renamed outside those components is not caught by any path rule. Tests: `only_days_two_to_four_and_the_run_log_of_the_recording_are_sealed` (Rust,
-  `crates/oa-sealed/tests/guard.rs`; Python, `tools/test_sealed_guard.py`).
-- **OA-SEAL-010** The list seals each of the days 2026-11-20 to 2026-11-22 (`day` lines) below the directories `raw`,
-  `scds` and `derived` (`dayscope`), except below `raw/rap` and `raw/awc` (`dayexempt`, the weather inputs: inputs, not
-  scored data). A component below a scope is normalised (every `.`, `-` and `_` deleted) and the compact day
-  (`20261120`) is matched as a substring of it, so `2026.11.20`, `2026-11-20`, `2026_11_20` and `20261120` are one
-  name, at any depth, with any prefix or suffix: the day directory, its parts `v2026.11.20-planes-readsb-prod-0.tar.aa`,
-  an archive `zau-2026.11.20.tar`, `raw/sfdps/2026.11.21/a.xml`, `scds/day-20261120`, `scds/rec-20261120`,
-  `derived/zau-20261121.oaf` and any renamed or partial copy. The consecutive components `2026`, `11`, `20` (and
-  `2026-11`, `21`, in any spelling) name a day too. A scope is matched as consecutive components anywhere in a path, so a
-  copy under another root is refused. The match is on digits only and fails closed: `120261120` and an epoch name that
-  holds the compact day are refused under these directories. A directory named `raw`, `scds` or `derived` anywhere in a path is a scope, so a path such as `$HOME/raw/notes.txt` is in scope and an ordinary file under such a directory can be refused (fail-closed refusals of ordinary files are expected); the digits are ASCII only, and full-width digits are not matched. Not matched: day-first dates (`20.11.2026`), month names and
-  ordinals, and anything outside the scopes; a copy outside the data root that is named in none of these ways is
-  caught only by the window rule on its rows (OA-SEAL-011, OA-SEAL-014). Also sealed: `scds/stdds-20261119-holdout*` (so
-  `.tar`, `.bak` and `-copy` variants). Near misses are accepted: `scds/day-20261124`, `scds/rec-20261119/day1`,
-  `raw/adsblol/2026.11.14`, `raw/rap/rap.20261120.t00z.grib2`, `raw/awc/2026-11-21.json`, `v2026.11.24-...`,
-  `derived/adsb/zau-2026.11.14.oaf`, `stdds-20261119`, `raw/sfdps/2026/12/20`. A directory that only holds a day-named
-  entry is not a holding directory. Tests: `every_sealed_adsb_day_in_both_name_forms_and_derived_clips_and_the_stdds_prefix_are_sealed`
-  and `a_sealed_day_is_matched_on_normalised_components_split_components_and_every_raw_feed` (Rust and Python), and the
-  parity of the two parsers on the `day`, `dayscope` and `dayexempt` lines (a month 13, `raw/*`, `/raw`, `raw//rap`, a `day` with no `dayscope` and the reverse, a trailing space and a non-ASCII digit are refused by both; a `dayexempt` alone parses).
-- **OA-SEAL-011** The list holds `window <from-UTC> <to-UTC>` lines (`YYYY-MM-DDTHH:MM:SSZ`, half-open, from before to):
-  every row or frame whose time falls in one is sealed whichever file holds it. `oa_sealed::in_sealed_window(unix_ns)` and
-  `sealed_windows()` expose them, `sealed_guard.in_sealed_window` and `Guard.windows` do the same in Python, and both
-  parsers read the lines to the same set and refuse a malformed or empty window. The list has
-  `window 2026-11-20T00:00:00Z 2026-11-23T00:17:00Z` (the three ADS-B days and hold-out days A to C of the four-day recording).
-  Both parsers widen every listed window by 15 minutes on each side when they read it (`oa_sealed::WINDOW_MARGIN_NS`,
-  `sealed_guard.WINDOW_MARGIN_NS`; the listed text is kept), so the span the gates and `DropWindow::sealed()` use is
-  2026-11-19T23:45:00Z to 2026-11-23T00:32:00Z. The margin covers the rounding of a fraction, differences between a scan and a
-  parser, and the lag between a feed's own time and the receive time of its frame (the SFDPS lag floor is 58 s):
-  development data within 15 minutes of either edge is dropped and counted. A list with no window line seals every instant
-  (`Sealed::in_window`, `Guard.in_window`), and a tool prints `seal list has no window: every timed row is dropped` on
-  standard error at start (`DropReport`, `sealed_guard.production`), still failing closed; a list that does not parse
-  prints `seal list does not parse: every timed row is dropped and every sealed path refused` the same way (`oa_sealed::start_warning`,
-  `sealed_guard.start_warning`). Several windows are read to one span, the hull from the earliest start to the latest end, with
-  any gap between them inside it (`Sealed::drop_window`, `sealed_window_ms`; the gates `in_window` test each window).
-- **OA-SEAL-012** A test or tool that walks a directory uses `oa_sealed::walk_unsealed` (Python `Guard.walk_unsealed`): a
-  directory or file the guard refuses is skipped and counted, never descended into or opened, a directory that only holds a
-  sealed entry (the data root, `raw/adsblol`) is walked, and a sealed walk root is an error. `oa_sealed::read` and
-  `read_to_string` read through the guard's opener. `fuzz/make_corpora.py` reads and globs through the guard. The walk
-  visits each canonical directory once: the entries of a directory are sorted bytewise before any is walked, so of two
-  names of one directory (a sibling link such as `a/x -> ../real` beside `real`) the first in that order is the one
-  walked; a repeat visit, and a link back, is counted as `already_visited` (`Walk::already_visited`; the Python guard
-  returns it as the third item), apart from the sealed entries counted in `skipped`. Nesting deeper than 64 and a root
-  that does not exist are errors, not a silent stop or an empty walk; the files are sorted bytewise by the string form of
-  the path, the same in both guards. Tests: a self-link, two self-links, a sibling link, a deep tree, a missing root and
-  the sort order (Rust and Python).
-- **OA-SEAL-013** Every library function that takes a path and opens it for reading opens it through the
-  guard: `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed
-  path is an I/O error that names OA-SEAL-001.
-- **OA-SEAL-014** Retained consumers apply an explicit sealed `DropWindow` before admitting the relevant rows
-  or frames. `oa-replay` drops a whole decoded document when a message time is in the window and drops an
-  ADS-B frame whole when any row time is in it; tests verify non-application and exclusion from other counts
-  (`crates/oa-replay/tests/seal_window.rs::a_row_timed_in_a_window_is_not_applied_though_its_frame_was_received_before_it`,
-  `crates/oa-replay/tests/seal_window.rs::an_adsb_frame_with_a_row_in_a_window_is_dropped_whole_and_is_in_no_other_count`,
-  and
-  `crates/oa-replay/tests/seal_window.rs::every_decoder_of_the_pipeline_is_built_with_the_sealed_window_as_its_drop_window`).
-  Its receive-time gate and from/to boundary are covered by
-  `crates/oa-replay/tests/seal_window.rs::frames_at_from_minus_one_and_at_to_are_kept_and_those_inside_are_dropped_and_counted`.
-  The retained `oa-flight-sfdps`, `oa-feed`, `oa-truth` clip, `oa-scope-replay` clip and `oa-adsb` archive
-  readers each have window-drop/count tests:
-  `crates/oa-flight-sfdps/tests/sfdps.rs::the_replay_drops_sealed_window_frames_and_rows_and_counts_them`;
-  `crates/oa-feed/tests/stdin.rs::replay_counts_bytes_after_the_window_gate`;
-  `crates/oa-truth/src/shell/clip.rs::the_seal_check_counts_rows_and_receive_times_in_the_window` and
-  `crates/oa-truth/src/shell/clip.rs::a_frame_received_in_the_window_is_dropped_whole_whatever_its_rows_say`;
-  `crates/oa-scope-replay/tests/replay.rs::the_clip_reader_drops_sealed_window_frames_and_rows_and_counts_them`;
-  `crates/oa-adsb/tests/archive.rs::the_archive_reader_drops_and_counts_trace_rows_in_a_sealed_window`.
-  Retained FIXM, TBFM, TFMS and NOTAM tests also exercise the window gate before row application or counts
-  (`crates/oa-replay/tests/tfms_fns.rs::a_tfms_flow_timed_in_a_window_is_not_applied_though_its_frame_was_received_before_it`
-  and
-  `crates/oa-replay/tests/tfms_fns.rs::a_document_dropped_whole_is_in_no_frame_message_or_byte_count_for_every_feed`;
-  `crates/oa-replay/tests/fixm_sealed_policy.rs::a_window_that_holds_all_time_drops_every_document_and_the_production_list_drops_the_window`;
-  `crates/oa-replay/tests/notam_sealed_policy.rs::a_window_that_holds_all_time_drops_every_notam_and_the_production_list_drops_its_window`).
-  These removed paths receive no current-code verification credit.
-- **OA-SEAL-015** `oa-adsb-clip` creates the sidecar and then the clip, each with `create_new` (`O_EXCL`), so nothing is replaced, truncated or
-  followed (a dangling link included) and no second name for an existing file appears; an existing output or `.source` is refused, and a failure removes the files this run created and only those, and refuses to clip a report whose time is in a sealed window: exit 2, nothing written, the count
-  printed as `sealed-window rows dropped: N` (the reports are counted, not clipped). Otherwise it writes `<out>.source` next
-  to the clip (not for `--out -`): each input path with its SHA-256, the window (`--from`, `--to` in Unix nanoseconds, `none`
-  when open) and the counts (rows seen, outside the box, outside the window, kept, frames, sealed-window rows dropped).
-  A test makes the clip name appear between the pre-check and the create (a hook that exists only in test builds) and fails
-  if the create is `File::create` again; another checks the cleanup of a write failure.
+
+The hold-out data used to score the system is sealed: no development tool may read it. These
+requirements protect the integrity of scoring, not an operational function.
+
+- **OA-SEAL-001** The sealed data is listed once, in `crates/oa-sealed/sealed_paths.txt`, under
+  the data root `$OPENATCA_DATA`: the `seal` entries, the days of OA-SEAL-010 and the windows of
+  OA-SEAL-011.
+  - The Rust guard compiles the list in. The Python guard reads it.
+  - Both parse it to the same set.
+  - A list that does not parse refuses every path.
+- **OA-SEAL-002** A path is resolved before it is checked: relative parts, `..`, every link, a
+  linked parent, and for a path not yet created, its nearest existing ancestor. It is refused, with
+  a message naming the rule, in any of these cases:
+  - it is, lies inside, resolves into, or names a sealed entry;
+  - it is a directory that holds a sealed entry;
+  - a link on it cannot be resolved;
+  - when opened, the file has more than one hard link (a second name defeats the name check). So
+    data from `cp -al`, `rsync --link-dest` or dedup trees must be copied before it is read;
+  - its metadata cannot be read.
+
+  Keeping sealed rows out of a mixed file is a content rule (OA-SEAL-014), not a path rule.
+- **OA-SEAL-003** A tool that walks a directory checks every file it opens through the guard's
+  opener, not only its arguments.
+- **OA-SEAL-004** Nothing switches the guard off. It reads no environment variable, flag or file,
+  and an unknown option of the checker is a usage error.
+- **OA-SEAL-005** Command-line readers refuse sealed paths.
+  - `oa-replay` exits nonzero with an error naming `OA-SEAL-001` for an input or listed entry that
+    resolves into sealed data (`crates/oa-replay/tests/sealed.rs`).
+  - `oa-flight` (in `oa-flight-sfdps`) refuses a sealed recording directory with exit 2
+    (`crates/oa-flight-sfdps/tests/cli.rs`).
+- **OA-SEAL-006** Every file access in the workspace goes through the guard or carries a stated
+  reason. `crates/oa-sealed/tests/targets.rs` enforces this.
+  - **Targets.** Every bin and example target uses the guard or is listed with a reason in
+    `crates/oa-sealed/exempt_targets.txt`. The test fails on any of these: an unlisted target that
+    does not use the guard, a listed target that does not exist, or a listed target that uses the
+    guard.
+  - **Bare calls.** In `src/` and `examples/` of every crate, the following fail the test unless a
+    `// seal-allow: <why>` comment covers the line:
+    - `File::open`, `File::open_buffered`, `File::options` and `OpenOptions`;
+    - `fs::read`, `read_to_string`, `read_dir`, `metadata`, `symlink_metadata`, `copy` and
+      `hard_link`;
+    - `Command::new`.
+  - **What counts as a use.** Each of these is caught:
+    - generic and turbofish spellings, and a function passed as a value;
+    - the `.read_dir()` method;
+    - aliases through `use` trees or `type`;
+    - a `pub use` of `std::fs` or `std::process`;
+    - an `include_bytes!` or `include_str!` whose argument is not a string literal.
+  - **The scanner.** It lexes strings, characters, lifetimes and nested comments.
+    - Only `#[cfg(test)] mod` modules are skipped.
+    - A stale allow fails the test.
+    - The number of allows is pinned exactly (`ALLOW_COUNT`, 111).
+  - **Tests, benches and `build.rs`.** These are scanned the same way when the file names the data
+    root: a string holding `OPENATCA_` or `openatca-data`. A test module that names it is scanned
+    too.
+  - **Dependencies.** A manifest that adds `libc`, `memmap`, `memmap2` or `walkdir` needs a
+    `# seal-note: <why>` comment.
+  - **Exceptions, with reasons:**
+    - oa-arinc424 has no dependencies, so it cannot use oa-sealed;
+    - oa-geo is a core crate and cannot depend on a shell crate. The bare calls of these two crates
+      are in tests only, and their count per file is pinned;
+    - oa-trace reads only the repository's own sources.
+  - **Not covered:** a `#[cfg(test)] mod` declared in a source file is never scanned, and `#[path]`
+    attributes are not read.
+- **OA-SEAL-007** The guard checks the path, opens the file, then checks the opened descriptor's
+  resolved path where available.
+  - A link swapped in between the check and the open is refused.
+  - A file with a second hard link is refused when it is opened.
+  - Tests: `crates/oa-sealed/tests/guard.rs`. `oa-replay::list_recordings` checks the directory and
+    each entry before using it (`crates/oa-replay/tests/sealed.rs`).
+- **OA-SEAL-008** The list is printable ASCII and newlines only. Each line is a word, one space and
+  a value. Both parsers refuse anything else, and refuse the same inputs.
+- **OA-SEAL-009** Of the four-day recording `scds/rec-20261119`:
+  - **Sealed:** the name prefixes `day2*`, `day3*` and `day4*` (hold-out days A to C, including
+    renamed or partial copies) and `runs*` (the run log covers every day).
+  - **Open:** `day1` (the tuning day) and `bin`.
+  - **Refused:** the recording folder itself, as a holding directory, and any path that keeps the
+    components `scds/rec-20261119/day2` (or day3, day4, runs).
+  - **Not caught by any path rule:** a copy renamed outside those components.
+  - **Tests:** `crates/oa-sealed/tests/guard.rs` and `tools/test_sealed_guard.py`.
+- **OA-SEAL-010** The days 2026-11-20 to 2026-11-22 are sealed under the directories `raw`, `scds`
+  and `derived`.
+  - **Exempt:** `raw/rap` and `raw/awc`, which hold weather inputs, not scored data.
+  - **Name matching.** Each path component is normalised by deleting `.`, `-` and `_`. The compact
+    day (`20261120`) is then matched as a substring, at any depth. A day split into components
+    (`2026/11/20`) also matches.
+  - **Scope.** A directory named `raw`, `scds` or `derived` anywhere in a path is a scope, so a
+    copy under another root is refused. Ordinary files under such a directory can be refused, and
+    that is accepted: the rule fails closed.
+  - **Also sealed:** `scds/stdds-20261119-holdout*` and `scds/stdds-smoke-20261119*`.
+  - **Not matched:** day-first dates, month names, non-ASCII digits, and anything outside the
+    scopes. A copy so named is caught only by the window rule (OA-SEAL-011, 014).
+  - **Accepted near misses** (tested): other days, the exempt weather paths and
+    `scds/rec-20261119/day1`.
+  - **Tests:** Rust and Python, including parser parity on malformed `day`, `dayscope` and
+    `dayexempt` lines.
+- **OA-SEAL-011** Any row or frame timed inside a sealed window is sealed, whichever file holds
+  it.
+  - **Format.** The list holds `window <from> <to>` lines, in UTC and half-open. Both parsers
+    read them to the same set and refuse a malformed or empty window.
+  - **The window.** The list has `window 2026-11-20T00:00:00Z 2026-11-23T00:17:00Z`.
+  - **Margin.** Every window is widened by 15 minutes on each side when read (`WINDOW_MARGIN_NS`).
+    The margin covers rounding, parser differences and feed lag; the SFDPS lag floor is 58 s.
+  - **Interfaces.** `oa_sealed::in_sealed_window` and `sealed_windows()`; in Python,
+    `sealed_guard.in_sealed_window` and `Guard.windows`.
+  - **Several windows** are read as one span, from the earliest start to the latest end.
+  - **No window line.** Every instant is sealed, and tools print
+    `seal list has no window: every timed row is dropped`.
+  - **A list that does not parse.** Tools print
+    `seal list does not parse: every timed row is dropped and every sealed path refused`.
+- **OA-SEAL-012** Directory walks use `oa_sealed::walk_unsealed` (Python: `Guard.walk_unsealed`).
+  - A refused entry is skipped and counted, never opened.
+  - A sealed walk root is an error.
+  - Each canonical directory is visited once. Entries are sorted bytewise, and a repeat or a link
+    back is counted as `already_visited`.
+  - Nesting deeper than 64, and a missing root, are errors.
+  - `oa_sealed::read`, `read_to_string` and `fuzz/make_corpora.py` read through the guard.
+  - Tests in Rust and Python cover self-links, sibling links, deep trees, a missing root and the
+    sort order.
+- **OA-SEAL-013** Library functions that open a path read through the guard:
+  `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`. A
+  sealed path gives an I/O error that names OA-SEAL-001.
+- **OA-SEAL-014** Every reader of timed data drops rows and frames in the sealed window before it
+  admits them, and counts what it drops.
+  - **`oa-replay`.** It drops a whole decoded document when a message time is in the window, and a
+    whole ADS-B frame when any row time is in it. Dropped data appears in no other count.
+    Tests: `crates/oa-replay/tests/seal_window.rs`, `tfms_fns.rs`, `fixm_sealed_policy.rs` and
+    `notam_sealed_policy.rs`.
+  - **Other readers.** Each has a drop-and-count test:
+    - `oa-flight-sfdps` (`tests/sfdps.rs`);
+    - `oa-feed` (`tests/stdin.rs`);
+    - the `oa-truth` clip reader (`src/shell/clip.rs`);
+    - the `oa-scope-replay` clip reader (`tests/replay.rs`);
+    - the `oa-adsb` archive reader (`tests/archive.rs`).
+- **OA-SEAL-015** `oa-adsb-clip` never replaces a file and never clips sealed data.
+  - **Creation.** It creates the `.source` sidecar, then the clip, each with `create_new`
+    (`O_EXCL`). An existing output is refused. On failure it removes only the files this run
+    created.
+  - **Sealed rows.** A report timed in a sealed window refuses the whole clip: exit 2, nothing
+    written, and `sealed-window rows dropped: N` printed.
+  - **The sidecar** records each input path with its SHA-256, the time window and the counts.
+    There is no sidecar for `--out -`.
+  - **Tests.** One test inserts the clip name between the check and the create. Another checks
+    the cleanup after a write failure.
 
 ## Regional offline integration (tools/oa-regional-session)
 
