@@ -75,7 +75,8 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 
 | Document | Contents |
 |---|---|
-| [SCOPE.md](SCOPE.md) | Purpose, scope and data |
+| [SCOPE.md](SCOPE.md) | Purpose, scope, principles and data |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones and exit criteria |
 | [docs/STATUS.md](docs/STATUS.md) | What works, how it is checked, and current limits |
 | [docs/RULESET.md](docs/RULESET.md) | Design and assurance rules |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | Requirements register, each requirement linked to a test or proof |

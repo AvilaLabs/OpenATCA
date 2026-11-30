@@ -1,6 +1,6 @@
 # Runway safety: design
 
-Status: draft, 2026-11-20. Runway safety came into scope on 2026-11-20 (SCOPE §1, "In scope"). It
+Status: draft, 2026-11-20. Runway safety came into scope on 2026-11-20 (SCOPE.md, In scope). It
 is built after the M5 airborne safety nets and follows the five rules of `docs/M5_DESIGN.md`.
 Nothing here is built yet.
 

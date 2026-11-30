@@ -8,7 +8,7 @@ Turn the FAA's public aeronautical data for one 28-day cycle into a validated, d
 in-memory model of an ARTCC's airspace, starting with Chicago Center (ZAU). Every later
 milestone (tracking, alerts, shadow mode) reads its adaptation data from this model.
 
-This is the "site adaptation generated from source data" row of SCOPE.md section 3a: what
+This is the "site adaptation generated from source data" row of the benchmark standard (BENCHMARKS.md): what
 legacy systems maintain by hand per facility, we generate, check, hash and diff every cycle.
 
 ## Inputs (cycle 2026-10-29)
@@ -72,7 +72,7 @@ oa-adapt diff  <snapshot-a> <snapshot-b>                                  # what
   redefine the NASR LOW boundary as the ground boundary (a shift users will see), with a
   long-term aim of aligning everything to ERAM data. So: NASR gives us the published ARTCC
   outline, not ERAM's operational boundaries or sector boundaries. Sectors stay on the gap list
-  (SCOPE.md section 6) and the model keeps the source of every boundary explicit, so operational
+  (SCOPE.md, Gaps outside the project's reach) and the model keeps the source of every boundary explicit, so operational
   boundaries can be loaded beside the published ones when we obtain them. Each cycle's report
   flags any change in the LOW boundary so the planned redefinition is caught when it lands.
   Source: https://www.faa.gov/air_traffic/flight_info/aeronav/acf/media/Briefings/ARTCC_Boundary_Data.pdf

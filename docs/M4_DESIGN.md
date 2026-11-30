@@ -15,7 +15,7 @@ target design; their build order is not a completion ledger.
 Flight data processing that keeps every flight's plan correct through any sequence of amendments,
 and one 4D trajectory per flight that every function uses: conformance monitoring, the conflict
 probe, arrival times at meter fixes, and the intent the safety nets need. Prediction error better
-than the legacy estimates measured on the same traffic. SCOPE §7 M4; shortcomings LS-001, LS-007,
+than the legacy estimates measured on the same traffic. ROADMAP.md M4; shortcomings LS-001, LS-007,
 LS-201, LS-202, LS-204, LS-601 to LS-603, LS-607 and LS-608.
 
 ERAM's flight data processing is its largest part, and most of the documented failures of en
@@ -28,7 +28,7 @@ route automation live here rather than in tracking:
   and the backup failed on the same plan.
 - **Route changes that did not arrive (LS-201, LS-602).** Controllers report aircraft flying routes
   other than the one displayed, and amendments that never reached the next sector or facility.
-- **Two tools, two trajectories (SCOPE §2a, LS-608).** ERAM's conflict probe and its trajectory
+- **Two tools, two trajectories (LS-608).** ERAM's conflict probe and its trajectory
   tools were built separately with incompatible requirements (NTRS 20130010914), so the probe
   and the controller's other tools can disagree about the same aircraft.
 

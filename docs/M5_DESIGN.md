@@ -11,7 +11,7 @@ not a completed M5 qualification.
 
 Conflict alert, minimum safe altitude warning (MSAW), area proximity warning and approach path
 monitoring that miss no alert the legacy logic would give, give fewer nuisance alerts, and never
-fail silently. SCOPE §7 M5; shortcomings LS-301 and LS-302.
+fail silently. ROADMAP.md M5; shortcomings LS-301 and LS-302.
 
 The second half of that sentence is new. The accidents in which an investigator cited the ATC
 alerting all come down to how the alert behaved, not to whether one existed:
@@ -141,7 +141,7 @@ not credited here because an exact producing run and input binding is not suppli
 
 ## 6. Evaluation
 
-The exit criteria in SCOPE §7 M5 stand. Added here:
+The exit criteria in ROADMAP.md M5 stand. Added here:
 
 - **A legacy-style baseline.** A straight-line STCA, with no uncertainty and no grading, written by
   us from the EUROCONTROL specification's description and labelled as ours, never as ERAM's. Every

@@ -6,7 +6,7 @@ Status: approved by Connor 2026-11-14 (publishing: results stay private until th
 
 Measure the systems OpenATCA must beat (ERAM's published tracks, TBFM's and TFMS's time
 estimates, ERAM's converted routes and handoffs) against independent truth, on one recorded
-day, with scoring code that will later score OpenATCA's own output unchanged. SCOPE §7 M2 and
+day, with scoring code that will later score OpenATCA's own output unchanged. ROADMAP.md M2 and
 docs/BENCHMARKS.md §1 bar 2.
 
 The point is not to criticise ERAM. It is to replace "best in class" claims with numbers anyone

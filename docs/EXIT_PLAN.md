@@ -2,7 +2,7 @@
 
 This document says how a facility stops using OpenATCA, or stops depending on its current
 maintainers, without losing data, function or time. It answers the FAA's no-lock-in requirement
-(SCOPE §2, SEC R-27). Lock-in usually comes from four places: closed source, closed formats, a
+(SCOPE.md, Requirements context; SEC R-27). Lock-in usually comes from four places: closed source, closed formats, a
 single supplier for builds, and records that only the supplier can read. This plan takes each in
 turn.
 

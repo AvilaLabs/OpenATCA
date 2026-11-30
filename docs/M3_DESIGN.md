@@ -6,7 +6,7 @@ Status: approved by Connor 2026-11-14.
 
 A multi-sensor tracker that beats every ESASSP 3 NM Recommended value and ERAM's measured
 published track (M2) on the same traffic, with track swaps, false tracks and initiation delay
-measured and published. SCOPE §7 M3; docs/BENCHMARKS.md §3.1; shortcomings LS-101 to LS-104,
+measured and published. ROADMAP.md M3; docs/BENCHMARKS.md §3.1; shortcomings LS-101 to LS-104,
 LS-604 and LS-609.
 
 ## The input-rate problem, stated first

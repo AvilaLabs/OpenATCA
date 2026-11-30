@@ -2,7 +2,7 @@
 
 Historical source note: oa-perf command examples and benchmark results below are archived research material, not current product commands or current capability evidence. The former package source is at [train59](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1); the source move does not bind any run inputs or outputs. For results without a recorded run-source SHA and input binding, both are UNKNOWN; such figures are historical notes, not current product evidence.
 
-Status: first pass, 2026-11-14. SCOPE §3a sets the standard: every function must beat the state
+Status: first pass, 2026-11-14. SCOPE.md (Requirements context) sets the standard: every function must beat the state
 of the art. This file says what that means in numbers, where each number comes from, and which
 numbers we still need.
 

@@ -87,12 +87,12 @@ In our own model, found and fixed during M0:
 
 ## What M0 does not deliver
 
-- **Sectors.** SCOPE.md lists sectors under M0, but the public data does not contain them. NASR
+- **Sectors.** The M0 plan listed sectors, but the public data does not contain them. NASR
   boundaries serve NOTAMs, flight filing and charting only. ERAM's operational and sector
   boundaries are not published, and some rest on letters of agreement (FAA Aeronautical Charting
   Meeting 24-02). The model keeps the source of every boundary explicit so operational
   boundaries can be loaded beside the published ones when we obtain them. Sectors stay on the gap
-  list (SCOPE.md section 6).
+  list (SCOPE.md, Gaps outside the project's reach).
 - **Magnetic variation.** Procedure legs carry the magnetic courses CIFP publishes. No variation
   model is applied yet.
 - **Undecoded CIFP fields.** Some fields are not yet consumed or verified (UK-002): RNP values,
