@@ -5764,22 +5764,183 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 ## H2 normalized migration-shadow event comparison (oa-migration-shadow)
 
-- **OA-MIG-401** The pure bounded comparator accepts versioned normalized streams for handoffs, point-outs, sector assignments, flight-data amendments and alerts. It binds matching function, scope and half-open UTC window, preserves source-event and observed/receive clocks independently, requires explicit per-family coverage and source epoch hashes, compares stable caller-supplied business keys without replacing side-local source row identities, and uses the frozen `M4-H2-EXACT-1` policy (0 ns time margin and exact numeric values). `FIELD_PROJECTION_VERSION` 1 requires every family-defined operational field ID on each observed pair; explicit absent is distinct from an omitted field, and omitted projection fields are unobservable even when both sides omit them. Missing/invalid/ambiguous key, missing time, invalid or unsupported records, outside-window rows, duplicate keys, out-of-order event times, unknown/absent fields, mismatches, one-sided records and complete-empty families remain explicit and bounded; output capacity and record/field caps are checked before work. A complete-empty family is not evidence of a matched action.
-- **OA-MIG-402** The comparator does not generate an ERAM reference, infer controller intent, or treat SFDPS observed-state replay as independent action ground truth. Missing legacy alert observations are unobservable, never agreement. Exact pairs alone default to equivalent; every mismatch/unobservable result defaults unresolved and blocks. A `better` or `worse` judgment must bind the exact pair/source identities, both source-epoch SHA-256 values, policy, function, scope and window, a recognized reviewer role, and an evidence-artifact SHA-256 reference resolved by the outer evidence-package verifier; such review cannot clear incomplete family coverage or out-of-order streams.
-- **OA-MIG-403** The development-only SFDPS source-facts adapter consumes an already decoded `oa_fixm::Events` row and existing replay row identity. It keeps message/source time separate from observed/receive time, preserves parser absent/present/malformed states and typed values for handoff, controlling-unit, and flight-data fields, refuses missing mandatory parser columns, and does not synthesize cross-side matching ordinals. It makes no controller-intent, sector-truth, point-out, legacy-alert, or amendment-delta claim; unsupported families remain outside this projection.
-- **OA-MIG-404** The development-only SFDPS-to-M4 projection is fixed-capacity and consumes validated row facts. Explicit SFDPS handoff event codes map to handoff phase fields; a cross-side business key is valid only when supplied by an independent caller. `controllingUnit` and flight-data records remain source snapshots with unknown event state and missing event keys; they do not assert sector reassignment or amendment deltas. Composite/overlength values that lack a lossless normalized representation are visibly unknown or unsupported, never truncated. Point-out and alert records are not synthesized.
-- **OA-MIG-405** The development-only candidate projection exports actual `oa-flight` sector, handoff, plan-view, altitude and identity snapshots with field source and availability clocks from their stored stamps. It is fixed-capacity, preserves caller-supplied side-local source identity, and never derives a cross-side business key or event ordinal. Snapshots retain `Unknown` event state and missing key; they are not controller actions or amendment deltas and remain unmatchable under the event comparator until a separately versioned snapshot policy exists. Fields absent from `oa-flight` (including route) are explicitly counted as not modeled; malformed clocks, invalid view counts and insufficient buffers fail before output is written.
-- **OA-MIG-406** The regional-session shell adapter projects actual OA conflict/MSAW alert episodes with caller-supplied source identity, optional external business key, source episode time, and separately supplied observed/availability clock. It never derives an event key or availability from row order, pair identity, or cycle time. Alert kind and open/closed state are preserved; acknowledgement, suppression, and shared reason taxonomy remain explicitly unsupported. Missing observed time stays `None`; missing SFDPS legacy-alert coverage is `Coverage::Missing`, never complete-empty or agreement. Invalid key family/clocks and insufficient output capacity refuse before writing; snapshots are not promoted to action events.
-- **OA-MIG-408** `M4-H2-SFDPS-PUBLISHED-STATE-V1` compares the actual candidate `oa-flight` state immediately after an SFDPS row with only the values explicitly present in that same decoded row. It matches by the actual GUFI, retains the source row locator as provenance only, and reports source time, recorder receive time, and candidate model-stamp time separately. `controllingUnit` is compared as its unit and sector bytes; flight status/plan, identity, supported altitudes and route omission have explicit per-field outcomes. Exact values are equivalent; differences remain unresolved absent pair-bound review evidence; absent, malformed, unsupported, missing identity, candidate-unavailable, future-stamped, and not-modeled values are not agreements. This is same-input propagation consistency, not an independent controller-decision or legacy-correctness oracle. The registered zero-value margins are engineering screening limits only, not FAA acceptance thresholds.
+- **OA-MIG-401** The shadow comparator compares two normalized event streams.
+  - **Event families:** handoffs, point-outs, sector assignments, flight-data amendments and
+    alerts.
+  - **Binding.** Both streams must name the same function, scope and half-open UTC window. Each
+    stream states its per-family coverage and its source-epoch hash.
+  - **Keys and clocks.**
+    - Events are paired by stable business keys that the caller supplies. Each side keeps its own
+      source row identities.
+    - Source-event time and observed/receive time are kept apart.
+  - **Policy.** `M4-H2-EXACT-1`: a 0 ns time margin and exact values.
+  - **Fields.** `FIELD_PROJECTION_VERSION` 1 requires every field the family defines on each
+    pair. A field stated as absent is different from one omitted. An omitted field is
+    unobservable, even when both sides omit it.
+  - **Reported explicitly, never dropped:**
+    - a missing, invalid or ambiguous key;
+    - a missing time;
+    - an invalid or unsupported record;
+    - a row outside the window;
+    - a duplicate key;
+    - out-of-order events;
+    - an unknown or absent field;
+    - a mismatch;
+    - a one-sided record;
+    - a family with no events.
+  - **An empty family** is not evidence that the systems agreed.
+  - **Capacity.** Output capacity and the record and field caps are checked before any work.
+- **OA-MIG-402** The comparator makes no claim it cannot support.
+  - **Not claimed.** It does not generate an ERAM reference or infer controller intent. SFDPS
+    replay is not treated as independent ground truth.
+  - **Missing data.** Missing legacy alert observations are unobservable, never agreement.
+  - **Defaults.** Only an exact pair is equivalent. Every mismatch or unobservable result is
+    unresolved, and blocks.
+  - **Review.** A `better` or `worse` judgment must bind:
+    - the exact pair and its source identities;
+    - both source-epoch SHA-256 values;
+    - the policy, function, scope and window;
+    - a recognised reviewer role;
+    - the SHA-256 of an evidence artifact, which the evidence-package verifier resolves.
+
+    A review cannot clear incomplete coverage or out-of-order streams.
+- **OA-MIG-403** The SFDPS source-facts adapter (development only) reads one decoded `oa_fixm::Events`
+  row with its replay row identity.
+  - **What it keeps:** message time and receive time separately; the parser's absent, present and
+    malformed states; and typed handoff, controlling-unit and flight-data values.
+  - **Refusals and limits.** A missing mandatory column is refused. The adapter invents no
+    cross-side ordinal.
+  - **No claims** about controller intent, sector truth, point-outs, legacy alerts or amendment
+    deltas.
+- **OA-MIG-404** The SFDPS-to-M4 projection (development only, fixed capacity) maps validated row
+  facts to comparator events.
+  - **Handoffs.** Explicit SFDPS handoff event codes map to handoff phases. A cross-side key is valid
+    only when an independent caller supplies it.
+  - **Snapshots.** `controllingUnit` and flight-data records stay source snapshots: event state
+    unknown and no event key. They are not sector reassignments or amendment deltas.
+  - **Values.** A value with no lossless normalized form is shown as unknown or unsupported, never
+    truncated.
+  - **Not made up.** Point-out and alert records are never synthesized.
+- **OA-MIG-405** The candidate projection (development only, fixed capacity) exports `oa-flight`
+  sector, handoff, plan-view, altitude and identity snapshots.
+  - **Clocks.** Each field carries its source and availability clocks, taken from its stored stamps.
+  - **Identity.** It keeps the caller's side-local source identity. It never derives a cross-side
+    key or event ordinal.
+  - **Snapshots.** Event state is `Unknown` and there is no key. They are not controller actions, and
+    they cannot be matched until a versioned snapshot policy exists.
+  - **Not modelled.** Fields `oa-flight` does not hold, route among them, are counted as not
+    modelled.
+  - **Refusal.** Malformed clocks, invalid view counts and short buffers fail before any output.
+- **OA-MIG-406** The regional-session alert adapter projects OpenATCA conflict and MSAW alert
+  episodes.
+  - **What the caller supplies:** the source identity, an optional external business key, the
+    episode time, and an observed/availability clock. No key or availability is ever derived from
+    row order, pair identity or cycle time.
+  - **Kept:** alert kind and open/closed state.
+  - **Unsupported, and stated as such:** acknowledgement, suppression, and a shared reason
+    taxonomy.
+  - **Missing data.**
+    - A missing observed time stays `None`.
+    - Missing SFDPS legacy-alert coverage is `Coverage::Missing`, never empty or agreement.
+  - **Refusal.** Invalid keys or clocks, or too little output capacity, refuse before writing.
+  - **No promotion.** A snapshot never becomes an action event.
+- **OA-MIG-408** `M4-H2-SFDPS-PUBLISHED-STATE-V1` checks that the candidate's `oa-flight` state after
+  an SFDPS row matches what that row stated.
+  - **Matching.** By GUFI. The source row locator is kept as provenance only.
+  - **Times.** Source time, recorder receive time and the candidate's model stamp are reported
+    separately.
+  - **Fields.** Each field gets its own outcome:
+    - `controllingUnit`, compared as unit and sector bytes;
+    - flight status and plan;
+    - identity;
+    - supported altitudes;
+    - route omission.
+  - **Outcomes.**
+    - Exact values are equivalent.
+    - A difference stays unresolved unless pair-bound review evidence resolves it.
+    - None of these is agreement: an absent, malformed or unsupported value; missing identity; an
+      unavailable candidate; a future-stamped value; a value not modelled.
+  - **Limits.**
+    - This checks that the same input propagates. It is not an oracle for controller decisions or
+      legacy correctness.
+    - The zero-value margins are engineering screening limits, not FAA acceptance thresholds.
 
 ## H2 sector and flight-data development comparison profiles
 
-- **OA-MIG-409** M4-H2-G3-OCCUPANCY-TRANSFER-V1 compares each evaluation-day SFDPS controllingUnit with the unique supported owner label in a frozen G3 empirical occupancy model trained only on 2026-11-15 and evaluated only on 2026-11-19. The model identity binds its whole-artifact SHA-256, training-trace SHA-256, policy SHA-256, source revision, and binary SHA-256 to independently verified caller receipts. It uses the existing global WGS-84 0.05-degree grid, 2,000-ft altitude slabs, minimum three distinct GUFIs and two state-time bins; no official coverage mask, smoothing, or extrapolation is introduced. Each row requires the exact positive GUFI, candidate-owned address association, candidate state at the SFDPS receive time, source/availability clocks, valid position and altitude, and a known source owner. Supported match/mismatch, contested, unknown support, no training cell, unavailable output, identity mismatch, invalid/future time, stale position, invalid position/altitude, missing altitude, and unknown owner are explicit dispositions whose counts reconcile to all evaluation rows. This is a held-out empirical occupancy transfer proxy, not official sector geometry, controller intent, probability, or physical boundary accuracy. The candidate-vs-input controllingUnit byte comparison in OA-MIG-408 remains a separate propagation diagnostic, never independent sector-assignment evidence.
-- **OA-MIG-410** Flight-data values are compared only as same-input SFDPS row facts against the candidate's stored state after that row. The result is an explicit propagation diagnostic, not an independently keyed amendment event. The current input contract has no independent candidate amendment-event business key or legacy alert feed; these families remain unobservable and cannot be converted from snapshots, omitted rows, or zero-difference counts into agreement or qualification.
-- **OA-MIG-412** `M4-H2-G3-OCCUPANCY-TRANSFER-V2` compares each SFDPS row against the latest already-emitted candidate track state at or before its recorded receive time, no more than one second old. Candidate source and input-availability timestamps must not exceed the query time. Comparison occurs before stepping a later issue tick; future states and future availability are explicit non-comparable dispositions. No prediction or ceil/future tick is used. Every source row retains one explicit G3 disposition and contributes to reconciled denominators. This is a causal as-of occupancy transfer proxy, not physical boundary truth or controller intent.
-- **OA-MIG-413** The full-day shell compares SFDPS row facts with only fields exported in the regional runtime's immutable `SharedFlightView`. Fields absent from that view, including requested altitude and route, are explicitly `CandidateNotModeled`; assigned-at-fix values are not compared when the output view lacks the fix identifier. The view adapter does not read back hidden table state or turn source snapshots into independent events.
-- **OA-MIG-415** The bounded OAF segment adapter accepts explicit ordered source segments, applies per-segment and aggregate byte/frame limits, validates each frame before visiting it, and merges accepted frames by recorded receive time with the declared deterministic source/sequence tie-break. It preserves per-source hashes/counts, distinguishes OAF frame-activity coverage from message coverage, reports physical prefix/suffix frames outside the half-open evaluation window without decoding them, and refuses malformed, non-monotone, incomplete, or capacity-exhausted input rather than claiming a complete stream. The normalized visitor is called one event at a time; the day is not materialized. Synthetic coverage includes receipt-order merge, nonmonotone refusal, half-open prefix/suffix skipping and its counters, normalized receive provenance, and recorder-frame activity semantics in `recordings_stream.rs` tests `bounded_segment_merge_streams_messages_in_receipt_order`, `nonmonotone_segment_refuses_before_claiming_full_stream`, `declared_window_counts_and_skips_physical_prefix_and_suffix`, `normalized_stream_carries_sequences_and_exact_receive_provenance`, and `source_coverage_reports_unobserved_prefix_without_erasing_available_rows`.
-- **OA-MIG-416** `M4-H2-AMENDMENT-PROPAGATION-V1` compares source-field transitions across consecutive SFDPS rows for the same explicit GUFI with the actual candidate state observed after each row. It reports nine fixed projections: flight status, flight-plan ID, callsign, departure, arrival, assigned altitude, interim altitude, requested altitude, and route. It reconciles present/absent/malformed/unsupported, identity, clock, and candidate-availability outcomes. This measures same-input propagation only; it does not identify an independent controller amendment decision, infer missing events, or provide an ERAM correctness oracle. Differences remain unresolved without pair-bound review evidence, and absent or unavailable values are never counted as agreement. Synthetic cases are covered by `migration_amendment.rs` tests `source_changes_compare_exact_candidate_before_and_after_values`, `unavailable_identity_and_missing_key_stay_in_explicit_denominators`, `mismatched_candidate_identity_never_becomes_equivalent`, `route_change_is_detected_without_exporting_text_or_claiming_candidate_support`, `source_clock_regression_is_counted_and_never_scored_as_propagated`, `separate_gufi_argument_must_match_decoded_row_identity`, and `source_absent_malformed_and_unsupported_fields_reconcile_separately`.
+- **OA-MIG-409** `M4-H2-G3-OCCUPANCY-TRANSFER-V1` compares each SFDPS `controllingUnit` with the
+  owner that an empirical occupancy model predicts.
+  - **Model.** Trained only on 2026-11-15, evaluated only on 2026-11-19, then frozen.
+    - Its identity binds the SHA-256 of the artifact, the training trace, the policy and the
+      binary, plus the source revision, to independently verified receipts.
+    - Cells are 0.05° by 2,000 ft. Each needs at least three distinct GUFIs and two time bins.
+    - No coverage mask, smoothing or extrapolation is used.
+  - **Each row needs:**
+    - its GUFI;
+    - the candidate's address association;
+    - candidate state at the SFDPS receive time;
+    - source and availability clocks;
+    - a valid position and altitude;
+    - a known owner.
+  - **Dispositions.** Every row gets exactly one, and the counts reconcile to all rows:
+    - match or mismatch;
+    - contested;
+    - unknown support;
+    - no training cell;
+    - unavailable output;
+    - identity mismatch;
+    - invalid or future time;
+    - stale position;
+    - invalid position or altitude;
+    - missing altitude;
+    - unknown owner.
+  - **Limits.** This is a held-out occupancy proxy, not sector geometry, controller intent or
+    boundary accuracy. The OA-MIG-408 byte comparison is separate and is never sector evidence.
+- **OA-MIG-410** Flight-data values are compared only as same-input row facts against the
+  candidate's state after that row: a propagation diagnostic, not an amendment event. With no
+  independent amendment key and no legacy alert feed, those families stay unobservable. Snapshots,
+  omitted rows and zero-difference counts never become agreement.
+- **OA-MIG-412** `M4-H2-G3-OCCUPANCY-TRANSFER-V2` compares each SFDPS row with the latest candidate
+  track state already emitted at or before the row's receive time.
+  - **Age.** The state may be at most 1 s old.
+  - **No look-ahead.** Candidate source and availability times must not exceed the query time. The
+    comparison runs before any later tick. Future states are non-comparable dispositions. Nothing
+    is predicted.
+  - **Disposition.** Every row gets one, in reconciled denominators.
+  - **Limits.** A causal occupancy proxy, not boundary truth or controller intent.
+- **OA-MIG-413** The full-day comparison uses only fields in the runtime's `SharedFlightView`.
+  Fields not in it, requested altitude and route among them, are `CandidateNotModeled`. An
+  assigned-at-fix value is not compared when the view lacks the fix. Hidden table state is never
+  read, and snapshots never become events.
+- **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
+  a time.
+  - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each
+    frame is validated before it is used.
+  - **Order.** Frames merge by recorded receive time, with a declared tie-break on source and
+    sequence.
+  - **Coverage.** Per-source hashes and counts are kept. Frame activity is reported separately from
+    message coverage. Frames before or after the half-open window are counted and skipped without
+    decoding.
+  - **Refusal.** Malformed, non-monotone, incomplete or over-capacity input is refused. A complete
+    stream is never claimed for it.
+  - **Tests.** The unit tests in `tools/oa-regional-session/src/recordings_stream.rs`.
+- **OA-MIG-416** `M4-H2-AMENDMENT-PROPAGATION-V1` follows changes between consecutive SFDPS rows of
+  one GUFI. It compares each with the candidate's state after the row.
+  - **Nine fields:**
+    - flight status;
+    - flight-plan ID;
+    - callsign;
+    - departure;
+    - arrival;
+    - assigned altitude;
+    - interim altitude;
+    - requested altitude;
+    - route.
+  - **Outcomes.** Present, absent, malformed, unsupported, identity, clock and
+    candidate-availability outcomes are each reconciled. A difference stays unresolved without
+    pair-bound review. Absent or unavailable is never agreement.
+  - **Limits.** Measures same-input propagation only. It is not a controller decision, it infers no
+    missing events, and it is not an ERAM correctness oracle.
+  - **Tests.** The unit tests in `tools/oa-regional-session/src/migration_amendment.rs`.
 
 ## M7 per-input quarantine (`oa-quarantine`)
 
