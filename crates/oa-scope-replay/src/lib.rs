@@ -2,7 +2,7 @@
 //! oa-scope-replay: tracker output on the scope, one image per step.
 //!
 //! The display crate (`oa-display`) knows traffic only as plain [`oa_display::traffic::Target`]s
-//! and never the tracker (SCOPE principle 7, RULESET D3, F6). This crate is the join, so the
+//! and never the tracker (SCOPE principle 9, RULESET D3, F6). This crate is the join, so the
 //! tracker is linked here and not into the display. It is split into a core and a shell (B1):
 //!
 //! * `core::rows` (core): tracker output rows kept per address as plain columns, and the pure

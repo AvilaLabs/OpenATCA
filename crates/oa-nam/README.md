@@ -2,8 +2,8 @@
 
 The North American Common Coordination interface between area control centres (ACC to ACC): the
 message protocol ERAM speaks with the Canadian and Mexican centres, and the session layer it runs
-over. Standard library only, no dependencies, no `unsafe`, no panics, no clock, no I/O. A system
-built on it is meant to be indistinguishable from ERAM at the wire.
+over. Standard library only, no dependencies, no `unsafe`, no panics, no clock, no I/O. It has
+not been tested against ERAM or a partner system.
 
 Implemented against:
 
@@ -13,8 +13,7 @@ Implemented against:
   Requirements Document, NAS-IR-82422100 (transport framing, session states and messages).
 
 Nothing from any other source is used. Where the documents disagree or are silent, the choice made
-is in "Ambiguities and choices" below. **Every item in that section is marked for review**: it is a
-place where this crate decided something the ICD did not. Validation runs under a `Profile`
+is listed in "Ambiguities and choices" below. Validation runs under a `Profile`
 (see "Validation profiles").
 
 ## What is implemented
@@ -122,10 +121,10 @@ carries 03(c) (2.13.2). Those bind the sender; the parser accepts both a `0` and
 sending RTI and RTU without a beacon code or altitude, 2.16 (no RTU from the FAA to NAV CANADA) and
 2.8 (route start) need flight state or direction; they are the shell's.
 
-## Ambiguities and choices (for review)
+## Ambiguities and choices
 
 Every item is a place where this crate decided something the ICD did not, or where the documents
-disagree. Items 1 to 7 are decisions of the coordinator after an independent review.
+disagree.
 
 1. **POA example is misprinted.** Part II 3.7.3.3 prints `DLH499/ KSLC`: a slash and a space where a
    hyphen belongs. Rev F prints `DLH499/A4222-KSLC-...`, so Rev G's text is a half-edited leftover
@@ -151,7 +150,7 @@ disagree. Items 1 to 7 are decisions of the coordinator after an independent rev
    available.)
 7. **Field 10 syntax** (codes 64, 65, 66, 71 to 76, 84, 86, 91). The ICD defers the values to ICAO
    Doc 4444 and says "all elements will be checked for syntax and correctness" (Att. 6 2.7). The
-   rules implemented are this crate's reading of Doc 4444 (2012) and are marked for review:
+   rules implemented are this crate's reading of Doc 4444 (2012):
    * 10(a): `A..D F..I K L N O R S T..Z`, `E1..E3`, `J1..J7`, `M1..M3`, `P1..P9`; no repeats (71);
      `N` alone and `S` not with `V`, `O` or `L` (75); anything else 73.
    * 10(b): `N` alone, `A`, `C`, at most one Mode S letter of `E H I L P S X`, ADS-B `B1 B2 U1 U2 V1
@@ -311,6 +310,5 @@ most 8 actions. A full table refuses a new message and numbers nothing.
   `step`, with ten deliberately unanswered FPLs, bounded timeout batches, transport loss and
   reactivation, a late response, and duplicate/reordered inbound sequence evidence. Its timer
   values and messages are fixture inputs, not latency or throughput measurements.
-* `tests/review.rs`: the fixes from the independent review: CHG optionality, Field 10, profiles,
-  LRM code mapping.
+* `tests/review.rs`: CHG optionality, Field 10, profiles and the LRM code mapping.
 * Fuzz target `nam` (`fuzz/`, docs/FUZZING.md), seeded with the examples.

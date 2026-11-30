@@ -1,7 +1,7 @@
 //! Live traffic (**core**, B1, B2): a pure function from a set of displayed targets and a
 //! projection to display-list commands, appended to the list the static map built. Nothing here
 //! reads a clock or a file, and the crate does not know the tracker: the shell turns tracker rows
-//! into [`Target`]s (SCOPE design principle 7, RULESET D3).
+//! into [`Target`]s (SCOPE design principle 9, RULESET D3).
 //!
 //! Every public item of this module is core. Nothing allocates after [`targets_new`] and
 //! [`crate::core::list::list_new`] (C1, C5): the data block text is written into a stack

@@ -1,7 +1,7 @@
 # oa-display
 
-The safe, pure foundation of the controller display (SCOPE design principle 7: safety over
-flash, data shown with as little abstraction as possible).
+The pure foundation of the controller display (SCOPE design principle 9: the display shows the
+data plainly).
 
 Data goes through three plain stages. The model and state become a flat list of drawing commands,
 rebuilt from scratch every frame (`scene::build_scene` into a `list::DisplayList`). The list is drawn
