@@ -1234,17 +1234,84 @@ fn the_report_gives_the_reason_of_highest_priority_and_the_whole_count() {
 
 // REQ: OA-MSAW-018
 #[test]
-fn an_unknown_vertical_rate_predicts_level_and_is_flagged() {
+fn an_unknown_vertical_rate_predicts_a_descent_and_is_flagged() {
     let mut r = rig(&cfg());
     let a = tr(1, 40.0, -88.0, 0.0, 0.0, 1000.0, f32::NAN);
     let o = cycle(&mut r, S, &[a], &flat(2000, 100));
     assert_eq!(o.stats.rate_unknown, 1);
     assert_eq!(o.stats.violations, 1);
     assert_ne!(msaw_open(&r.st)[0].flags & AF_RATE_UNKNOWN, 0);
-    // Level above the floor: nothing.
+    // The published rate stays unknown (NaN), not the rate assumed for the prediction.
+    assert!(msaw_open(&r.st)[0].vrate_fpm.is_nan());
+    // 5000 ft less 1000 ft over the 60 s look-ahead is 4000 ft, above the 2500 ft floor: nothing.
     let b = tr(2, 41.0, -88.0, 0.0, 0.0, 5000.0, f32::NAN);
     let o = cycle(&mut r, 2 * S, &[b], &flat(2000, 100));
     assert_eq!(o.stats.violations, 0);
+}
+
+// The floor in these tests is the terrain 2000 ft plus the 500 ft clearance: 2500 ft. The track is
+// stationary, so only the altitude changes along the 60 s look-ahead.
+
+// REQ: OA-MSAW-018
+#[test]
+fn an_unknown_rate_is_predicted_as_a_1000_fpm_descent_and_alerts_where_that_crosses_the_floor() {
+    // 3000 ft at 1000 fpm: 3000 - 1000 = 2000 ft at 60 s, below 2500 ft. It crosses 2500 ft after
+    // 500 ft / (1000 / 60 ft/s) = 30 s, inside the look-ahead.
+    let mut r = rig(&cfg());
+    let a = tr(1, 40.0, -88.0, 0.0, 0.0, 3000.0, f32::NAN);
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 1);
+    assert_eq!(o.stats.violations, 1);
+    let open = msaw_open(&r.st);
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0].flags & AF_RATE_UNKNOWN, 0);
+    assert!(open[0].vrate_fpm.is_nan());
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_same_aircraft_with_a_known_level_rate_does_not_alert() {
+    // 3000 ft level stays 500 ft above the 2500 ft floor for the whole look-ahead.
+    let mut r = rig(&cfg());
+    let a = tr(1, 40.0, -88.0, 0.0, 0.0, 3000.0, 0.0);
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 0);
+    assert_eq!(o.stats.violations, 0);
+    assert!(msaw_open(&r.st).is_empty());
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn an_unknown_rate_well_above_the_terrain_does_not_alert() {
+    // 5000 ft at 1000 fpm: 5000 - 1000 = 4000 ft at 60 s, 1500 ft above the 2500 ft floor.
+    let mut r = rig(&cfg());
+    let a = tr(1, 40.0, -88.0, 0.0, 0.0, 5000.0, f32::NAN);
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 1);
+    assert_eq!(o.stats.violations, 0);
+    assert!(msaw_open(&r.st).is_empty());
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn an_unknown_rate_is_counted_and_does_not_degrade_the_net() {
+    // A track with no rate is protected on the conservative side (predicted descending) and
+    // flagged on its alert, so it is a gap of that aircraft, not of the system: counted, and the
+    // net keeps running.
+    let mut r = rig(&cfg());
+    let rows = [
+        tr(1, 40.0, -88.0, 0.0, 0.0, 5000.0, f32::NAN),
+        tr(2, 41.0, -88.0, 0.0, 0.0, 5000.0, f32::NAN),
+        tr(3, 42.0, -88.0, 0.0, 0.0, 5000.0, 0.0),
+    ];
+    let o = cycle(&mut r, S, &rows, &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 2);
+    assert_eq!(o.report, NetReport::Running);
+    let s = CycleStats {
+        rate_unknown: 2,
+        ..CycleStats::default()
+    };
+    assert_eq!(net_report_of(&s), NetReport::Running);
 }
 
 // REQ: OA-MSAW-019
@@ -1987,6 +2054,26 @@ fn a_stale_altitude_within_the_hold_is_extrapolated_down_never_up_and_says_so() 
     let mut r = rig(&cfg());
     let o = cycle(&mut r, S, &[fresh], &world);
     assert_eq!((o.stats.alt_extrapolated, o.stats.violations), (0, 1));
+}
+
+// REQ: OA-MSAW-068
+#[test]
+fn a_fresh_altitude_of_unknown_rate_is_carried_on_as_a_1000_fpm_descent() {
+    // The floor is 2000 + 500 = 2500 ft. A fresh altitude 4 s old at 2550 ft carried on at
+    // 1000 ft/min is 2550 - 1000 * 4 / 60 = 2483.33 ft, which is what the alert reports.
+    let mut r = rig(&cfg());
+    let mut a = tr(1, 40.0, -88.0, 0.0, 0.0, 2550.0, f32::NAN);
+    a.alt_age_s = 4.0;
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!((o.stats.alt_extrapolated, o.stats.violations), (0, 1));
+    assert!((f64::from(msaw_open(&r.st)[0].alt_ft) - 2483.333).abs() < 0.01);
+    // A known level rate carries nothing on: 2550 ft stays above the floor, no alert.
+    let mut r = rig(&cfg());
+    let mut b = tr(2, 40.0, -88.0, 0.0, 0.0, 2550.0, 0.0);
+    b.alt_age_s = 4.0;
+    let o = cycle(&mut r, S, &[b], &flat(2000, 100));
+    assert_eq!(o.stats.violations, 0);
+    assert!(msaw_open(&r.st).is_empty());
 }
 
 // REQ: OA-MSAW-068

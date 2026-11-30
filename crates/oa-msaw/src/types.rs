@@ -69,7 +69,8 @@ pub const AIRBORNE: u8 = 1;
 /// [`MsawTrack::ground`]: on the ground (excluded and counted).
 pub const ON_GROUND: u8 = 2;
 
-/// [`Alert::flags`]: the vertical rate was unknown at some cycle (the prediction was level).
+/// [`Alert::flags`]: the vertical rate was unknown at some cycle (the prediction was a descent of
+/// `UNKNOWN_RATE_DESCENT_FPM`).
 pub const AF_RATE_UNKNOWN: u16 = 1;
 /// [`Alert::flags`]: the track was coasting at some cycle of the alert.
 pub const AF_COAST: u16 = 2;
@@ -487,7 +488,8 @@ pub struct CycleStats {
     /// share, and of them those that had an open alert (held open).
     pub protection_lost: u64,
     pub protection_lost_open: u64,
-    /// Rows with no vertical rate (predicted level).
+    /// Rows with no vertical rate (predicted as a descent of `UNKNOWN_RATE_DESCENT_FPM`, the
+    /// conservative side, and flagged on any alert). A gap of the aircraft: the net is not degraded.
     pub rate_unknown: u64,
     /// Rows with a bad value.
     pub rows_bad: u64,

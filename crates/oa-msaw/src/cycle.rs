@@ -15,7 +15,7 @@ use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 use crate::calc::{
     alt_floor_ft, altitude_use, deg_to_e7, extrapolated_alt_ft, floor_of, grade_of, lowest_alt_ft,
     not_climbing, predicted_alt_ft, sample_points, sample_span_s, sample_time_s, track_deg_of,
-    violates, violation_time_s, with_airport_area, AltUse, PathStart,
+    violates, violation_time_s, with_airport_area, AltUse, PathStart, UNKNOWN_RATE_DESCENT_FPM,
 };
 use crate::corridor::{corridor_hit_at, corridor_runway_elev_at};
 use crate::state::{alert_push, skip_push, MsawState};
@@ -91,7 +91,9 @@ fn add(a: &mut CycleStats, b: &CycleStats) {
 /// The net's report for a cycle (rules 1, 4 and 5): running when every track was evaluated with
 /// every floor; degraded for a shortfall of the system only, with the reason of highest priority
 /// (budget, then missing input) and the count of every shortfall of the cycle. A track with no
-/// altitude or a stale one is a gap of that aircraft, not of the system: it is counted and listed
+/// altimeter setting (`qnh_missing`) is missing input and degrades the net. A track with no
+/// vertical rate is predicted as a descent of [`UNKNOWN_RATE_DESCENT_FPM`], the conservative side,
+/// flagged on its alert and counted (`rate_unknown`). A track with no altitude or a stale one is a gap of that aircraft, not of the system: it is counted and listed
 /// per track (`alt_missing`, `alt_stale`) and does not degrade the net, unless more than the
 /// configured share of the airborne tracks lost their altitude in the cycle (`alt_loss`: a decoder
 /// or a feed losing altitude wholesale), which reads as missing input.
@@ -230,10 +232,10 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
         }
         match altitude_use(r.alt_age_s, cfg.max_altitude_age_s, cfg.stale_hold_s) {
             AltUse::Fresh => {
-                // Any age above nothing carries a known descent on: the measurement is of the
-                // past. A rate that is not known carries it level here (it is fresh).
+                // Any age above nothing carries a descent on: the measurement is of the past. A
+                // rate that is not known carries it on as a descent of `UNKNOWN_RATE_DESCENT_FPM`.
                 let age = f64::from(r.alt_age_s);
-                if age > 0.0 && age.is_finite() && !r.vrate_fpm.is_nan() {
+                if age > 0.0 && age.is_finite() {
                     row.alt_ft =
                         extrapolated_alt_ft(f64::from(r.alt_ft), f64::from(r.vrate_fpm), age)
                             as f32;
@@ -272,7 +274,7 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
         }
         if row.vrate_fpm.is_nan() {
             stats.rate_unknown = stats.rate_unknown.saturating_add(1);
-            row.vrate_fpm = 0.0;
+            row.vrate_fpm = -(UNKNOWN_RATE_DESCENT_FPM as f32);
             row.flags |= IF_RATE_UNKNOWN;
         }
         let r95 = f64::from(row.r95_m);
