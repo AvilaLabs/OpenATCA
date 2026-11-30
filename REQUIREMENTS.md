@@ -5537,27 +5537,31 @@ FAA value.
   `jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap`, and
   `exact_4_8s_radial_reports_track_a_blunder_without_degradation` in
   `tools/oa-regional-session/tests/parallel_final.rs`.
-- **OA-RWY-016** Prediction evaluation consumes bounded tracker-prediction columns, validates them as a complete
-  set before output mutation, and identifies alerts by stable runway/end and track identifiers. When geographic
-  positions are projected into the airport plane, true east/north velocity is converted through that projection's
-  pointwise differential before runway-axis evaluation. At most 256 rows
-  are accepted; course length is 1–40 km, NTZ half-width is positive and at most 3,048 m, local origin/positions
-  stay within the 20 km frame, speed is at most 4,088 kt (the accepted reported-speed envelope), R95 and the
-  adaptation-derived maximum R95 are finite and 0–20 km, and lookahead is at most 60 s. Invalid
-  input, over-cap work or insufficient output capacity is
-  refused atomically, leaving monitor state and output arrays unchanged. A due call performs four bounded linear
-  row passes without allocation; output capacity is checked before the evaluation pass and no row can create more
-  than one alert. Millisecond entry times are range-checked and never saturate. A 30-degree inward blunder that
-  reaches the NTZ within the prediction horizon is cautioned. Tested by
-  `built_runway_retains_its_projection_origin_for_final_monitoring`,
-  `true_velocity_maps_to_the_airport_plane_differential_at_a_displaced_point`,
-  `thirty_degree_blunder_caution_within_prediction`,
-  `a_750_mps_predicted_track_remains_inside_the_accepted_speed_domain`,
-  `finite_extreme_pair_and_prediction_values_refuse_without_false_clear_or_mutation`,
-  `nonfinite_pair_uncertainty_limit_refuses_atomically_at_update`,
-  `excessive_lookahead_cannot_saturate_a_caller_visible_entry_time` and
-  `track_and_output_caps_refuse_atomically`. The same three integration cases in
-  `tools/oa-regional-session/tests/parallel_final.rs` feed tracker output into this monitor.
+- **OA-RWY-016** The parallel-final monitor evaluates tracker predictions against the
+  no-transgression zone (NTZ).
+  - **Input.** Bounded tracker-prediction columns, validated as a complete set before any output
+    changes. Alerts are identified by runway end and track.
+  - **Projection.** Positions are projected into the airport plane. True east/north velocity goes
+    through the projection's pointwise differential before it is resolved along the runway axis.
+  - **Limits.** The monitor accepts at most:
+    - 256 rows;
+    - a course length of 1–40 km;
+    - an NTZ half-width of 3,048 m (positive);
+    - positions within the 20 km frame;
+    - a speed of 4,088 kt (the reported-speed envelope);
+    - an R95, and the adaptation's maximum R95, finite and from 0 to 20 km;
+    - a lookahead of 60 s.
+  - **Refusal is atomic.** Invalid input, work over a cap, or too little output capacity is refused,
+    and monitor state and outputs are unchanged.
+  - **Bounded work.** A due call makes four linear passes and allocates nothing. Output capacity is
+    checked first. One row makes at most one alert. Entry times are range-checked and never
+    saturate.
+  - **Blunder.** A 30° inward blunder that reaches the NTZ within the prediction horizon is
+    cautioned.
+  - **Tests.**
+    - The tests tagged with this ID in `oa-runway`.
+    - Three integration cases in `tools/oa-regional-session/tests/parallel_final.rs`, which feed
+      tracker output into the monitor.
 - **OA-RWY-017** A prediction report at least 4.8 s old sets the degraded output flag; the 4.8 s value is a
   development threshold, not a statement of facility adaptation. Tested by `stale_prediction_sets_degraded` and
   `configured_runtime_clears_stale_warning_and_recovers_on_fresh_source`, and the 4.8 s integration
@@ -5784,27 +5788,35 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 ## Migration swap-unit lifecycle (`oa-migration`; H1)
 
-- **OA-MIG-101** The pure bounded lifecycle evaluator binds every swap unit, numeric evidence item,
-  dependency receipt, approval and audit event to the exact function/scope/window, policy version
-  and source-epoch digest. Metric evidence has a distinct observation interval, allowing valid
-  prior S0/S1 observations to qualify an S2 window; sample counts cannot exceed denominators.
-  For S2–S5 measured exposure, evidence also binds the origin unit, actual stage activation and,
-  when continued, exact prior-unit receipt; intervals cannot predate activation or exceed the
-  origin window.
-  S0→S1 may be prepared before the window;
-  S2–S5 activations require the half-open declared unit window. Longer S3/S4 exposure uses a new
-  unit window and an embedded dependency receipt from an opaque successful prior transition.
-  It advances only adjacent S0–S5 rungs; missing, stale, out-of-scope,
-  failed or over-cap evidence and missing/rejected authority refuse without advancing the rung.
-  Promotion requires distinct facility-supervisor and independent-assessor principals; S5 also
-  requires a separate facility-retirement authority and cannot occur from a timer alone. S3 and
-  S4 require unit windows of at least 48 hours and 7 days; leaving S3 and S4 requires evidence of
-  at least 48 hours and 7 days, respectively. Each transition policy declares rollback triggers for blocking differences,
-  controller requests, and health faults, plus permitted roles and a response-time target; M1
-  never asserts that an output switch occurred. The caller supplies deterministic evaluation time
-  and retains returned audit events in bounded storage. Handles identify external records; they do not prove their contents
-  or authenticate a principal, and the framework never connects to a live system or selects an
-  output.
+- **OA-MIG-101** The migration lifecycle evaluator advances a function from one shadow-to-primary
+  rung (S0–S5) to the next only on bound evidence and named authority.
+  - **Binding.** Every swap unit, evidence item, dependency receipt, approval and audit event is
+    bound to the exact function, scope, window, policy version and source-epoch digest.
+  - **Evidence.**
+    - Metric evidence has its own observation interval, so earlier S0/S1 observations can qualify
+      an S2 window.
+    - A sample count can never exceed its denominator.
+    - From S2 to S5, evidence also binds the originating unit, the stage's actual activation and,
+      when continued, the exact prior-unit receipt.
+    - An evidence interval cannot start before activation or run past the originating window.
+  - **Windows.**
+    - S0→S1 may be prepared before its window. S2–S5 activate only within the declared half-open
+      window.
+    - S3 and S4 need unit windows of at least 48 hours and 7 days, and evidence of that length to
+      leave them.
+    - Longer exposure uses a new window plus a receipt from the successful prior transition.
+  - **Advancing.** Only adjacent rungs. Missing, stale, out-of-scope, failed or over-cap evidence,
+    or missing or rejected authority, refuses without advancing.
+  - **Authority.**
+    - Promotion needs distinct facility-supervisor and independent-assessor principals.
+    - S5 also needs a separate facility-retirement authority, and never happens on a timer alone.
+  - **Rollback.** Each transition policy declares its rollback triggers (blocking differences,
+    controller requests, health faults), the permitted roles and a response-time target.
+  - **Limits.**
+    - The caller supplies the evaluation time and keeps the audit events.
+    - Handles identify external records but prove neither their content nor a principal.
+    - The evaluator never connects to a live system, never selects an output, and never claims
+      that an output switched.
 
 ## Migration output selector (H1, H5)
 
@@ -5939,24 +5951,32 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   hashes the exact bytes, and compares them with an independently supplied expected SHA-256 pin
   before parsing. The registry bytes do not supply their own trusted pin. Path, descriptor, pin,
   framing, and parse refusals return no registry.
-- **OA-AUDIT-011** The optional `oa-audit-verify --watch` mode polls every second using a bounded
-  `OA-AUDIT-WATCH-V1` config read through the sealed regular-file API. The exact config contains a
-  nonzero generation, expected record count, expected tail digest and `refresh_ms`; it is read twice
-  from one descriptor and refused if its snapshot differs. Every scan uses the existing exact-count,
-  exact-tail verifier against this externally supplied checkpoint; no computed log head is accepted
-  or emitted as trusted. A checkpoint mismatch or a truncated sequence at/before the expected count
-  is pending/unverified; a partial or truncated next record is pending/incomplete; only a malformed,
-  reordered, altered or invalid-role record is reported as a broken record, with role/action refusal
-  distinct from other chain breaks. A count/tail mismatch becomes a checkpoint-divergence alarm only
-  after three stable polls. A quiet log is not stale. Stale-checkpoint alarm behavior is disabled
-  when `refresh_ms=0`; a positive interval requires the publisher to advance generation as a
-  heartbeat even when no audit action occurs. One active Tech Ops alarm instance is kept per class;
-  chain, role/action, checkpoint and monitor-unavailable alarms clear only after a fresh exact-pin
-  verification, and stale clears only after the declared refresh contract is met. The mode is capped
-  at 86,400 polls, 24 hours, 65,536 expected records per scan plus one record to detect an
-  overlong log, and 1 MiB of output. The checkpoint,
-  principal origin and publisher are caller/operator claims, not authenticated or HSM-backed; the
-  watch is not an automatic migration gate or a complete vulnerability monitor.
+- **OA-AUDIT-011** `oa-audit-verify --watch` re-verifies the audit log every second against an
+  external checkpoint.
+  - **Checkpoint.**
+    - An `OA-AUDIT-WATCH-V1` config holds a nonzero generation, the expected record count, the
+      expected tail digest and `refresh_ms`.
+    - It is read through the sealed regular-file API, twice from one descriptor, and refused if
+      the two reads differ.
+    - No head computed from the log is trusted.
+  - **States.**
+    - **Pending/unverified:** the checkpoint does not match, or the sequence is truncated at or
+      before the expected count.
+    - **Pending/incomplete:** the next record is partial.
+    - **Broken record:** a record is malformed, reordered, altered, or has an invalid role. A role or
+      action refusal is reported apart from other chain breaks.
+  - **Alarms.**
+    - A count or tail mismatch becomes a checkpoint-divergence alarm after three stable polls.
+    - A quiet log is not stale.
+    - With `refresh_ms` positive, the publisher must advance the generation as a heartbeat; 0
+      turns the stale alarm off.
+    - One alarm instance is kept per class. Chain, role/action, checkpoint and monitor-unavailable
+      alarms clear only after a fresh exact verification. A stale alarm clears only when the
+      refresh contract is met.
+  - **Bounds.** 86,400 polls (24 hours); per scan, 65,536 records plus one, to detect an overlong
+    log; 1 MiB of output.
+  - **Limits.** The checkpoint, the principal and the publisher are claims; none is authenticated
+    or HSM-backed. The watch is not a migration gate or a vulnerability monitor.
 - **OA-AUDIT-012** The technician-shell `oa-certification techops-status` command uses the same
   bounded `WatchPoller` as `oa-audit-verify --watch` to poll the audit log against the exact
   operator-supplied sealed checkpoint config. It emits the typed verification state, active alarm
