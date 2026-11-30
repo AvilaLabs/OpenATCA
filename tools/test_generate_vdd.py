@@ -170,7 +170,8 @@ def _documented_command_errors(root, documents, tracked=None):
                 if tracked is None or relative in tracked:
                     for kind in {"bin", "example"}.intersection(target["kind"]):
                         targets[name][kind].add(target["name"])
-    register(generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES))
+    root_metadata = generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES)
+    register(root_metadata)
     binaries = set().union(*(value["bin"] for value in targets.values()))
     builtins = {"cd", "echo", "eval", "exit", "export", "read", "set", "shift", "source", "test", "trap", "true", "false", "unset", "wait"}
     errors = []
@@ -180,6 +181,7 @@ def _documented_command_errors(root, documents, tracked=None):
             if (workspace or (kind and command not in builtins and not shutil.which(command))) and command not in binaries:
                 errors.append(f"{source.relative_to(root)}: missing runnable command {command}")
             continue
+        targets.clear(); defaults.clear(); manifests.clear(); versions.clear(); register(root_metadata)
         try:
             tokens, options = shlex.split(command.replace("\\\n", " "), comments=True)[1:], {}
         except ValueError:
@@ -616,24 +618,22 @@ class VddFixture(unittest.TestCase):
     def test_explicit_cargo_manifest_must_match_package_and_selector_values(self):
         manifest = "validation/oa-feed-work-check/Cargo.toml"
         self._write(manifest, '[package]\nname = "oa-feed-work-check"\nversion = "0.1.0"\n')
-        selected = self.repo / manifest
         metadata = {"packages": [{
-            "name": "oa-feed-work-check", "version": "0.1.0", "manifest_path": str(selected),
-            "targets": [{"name": "oa-feed-work-check", "kind": ["bin"],
-                         "src_path": str(self.repo / "validation/oa-feed-work-check/src/main.rs")}],
+            "name": "oa-feed-work-check", "version": "0.1.0", "manifest_path": str(self.repo / manifest),
+            "targets": [{"name": "oa-feed-work-check", "kind": ["bin"], "src_path": str(self.repo / "validation/oa-feed-work-check/src/main.rs")}],
         }]}
         readme = "tools/demo-cli/README.md"
         files = {readme: (
-            f"```sh\ncargo run --manifest-path {manifest} -p demo-cli --bin demo-cli\n"
+            f"```sh\ncargo run --manifest-path {manifest} -p oa-feed-work-check --bin oa-feed-work-check\ncargo run -p oa-feed-work-check --bin oa-feed-work-check\n"
+            f"cargo run --manifest-path {manifest} -p demo-cli --bin demo-cli\n"
             f"cargo run --manifest-path {manifest} -p --bin demo-cli\n"
             "cargo run --manifest-path tools/demo-cli/Cargo.toml -p demo-cli@9.0.0 --bin demo-cli\n"
             "cargo run -p demo-cli --bin\n```\n"
         )}
         self.assertEqual(self.doc_errors(files, metadata), [
-            f"{readme}: missing cargo selector value --bin",
-            f"{readme}: missing cargo selector value -p",
-            f"{readme}: package demo-cli is not in manifest {manifest}",
-            f"{readme}: wrong cargo package version demo-cli@9.0.0",
+            f"{readme}: missing cargo selector value --bin", f"{readme}: missing cargo selector value -p",
+            f"{readme}: package demo-cli is not in manifest {manifest}", f"{readme}: wrong cargo package version demo-cli@9.0.0",
+            f"{readme}: missing runnable cargo target oa-feed-work-check oa-feed-work-check",
         ])
 
     def test_unused_configured_manifest_failure_is_fatal(self):
