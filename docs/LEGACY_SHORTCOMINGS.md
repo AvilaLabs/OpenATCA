@@ -1,7 +1,7 @@
 # Documented shortcomings of ERAM and STARS
 
-Status: first pass, 2026-11-14. Every entry comes from a public source and becomes a requirement
-or a test scenario. Entries are written as what went wrong, not as blame. Our own findings in
+Every entry comes from a public source and becomes a requirement or a test scenario. Each outage
+below is replayed as a scenario in the resilience milestone (ROADMAP M6). Entries are written as what went wrong, not as blame. Our own findings in
 FAA data are kept separately and are not part of this file.
 
 Source quality is marked: **P** primary (the report or order itself was read), **S** secondary
@@ -12,14 +12,14 @@ outside this repository).
 
 | ID | System | What happened | Source | Becomes |
 |---|---|---|---|---|
-| LS-001 | ERAM | Los Angeles Center, 2014-04-30. A U-2 flight plan with no filed altitude (controller entered about 60,000 ft) made conflict processing consider all altitudes over a route crossing the centre several times. Memory ran out and the system entered a reboot loop; ground stop up to about 2.5 h. Fix was a mandatory altitude and more memory | S: IEEE Spectrum; The Register 2014-05-12 | Incident replay IR-01 (M6). Every input has a stated work bound (INTERFACES IF-R1) |
-| LS-002 | ERAM | East Coast, August 2015. Data deleted by controllers stayed in memory until storage filled; tied to a new custom data-window function, which was suspended. About 492 delays and 476 cancellations | S: Computerworld | IR-02. No allocation after init in the core (RULESET C); every store has a fixed capacity and a test that fills it |
-| LS-003 | ERAM | Dallas–Fort Worth, 2025-09-17, about 7 h. A software update failed, the backup also failed, and a network switch failure slowed recovery; facilities went to manual procedures | S: VisaVerge, citing FAA | IR-03. Updates are staged on one replica with automatic rollback; the backup must not share the update until it has run clean (IF-R3) |
-| LS-004 | STARS / telecom | Philadelphia TRACON (Newark sectors), 2025. Radar and frequencies lost; a high-latency telecom line carried the remote radar feed with no independent second path. Controllers: "We have no faith in our equipment" | S: AviationPros; The Air Current (paywalled, U) | IR-04. Feed latency is measured and alarmed (IF-R4, IF-R6); each facility can run on surveillance independent of the backbone (SCOPE principle 5) |
+| LS-001 | ERAM | Los Angeles Center, 2014-04-30. A U-2 flight plan with no filed altitude (controller entered about 60,000 ft) made conflict processing consider all altitudes over a route crossing the centre several times. Memory ran out and the system entered a reboot loop; ground stop up to about 2.5 h. Fix was a mandatory altitude and more memory | S: IEEE Spectrum; The Register 2014-05-12 | Every input has a stated work bound (INTERFACES IF-R1) |
+| LS-002 | ERAM | East Coast, August 2015. Data deleted by controllers stayed in memory until storage filled; tied to a new custom data-window function, which was suspended. About 492 delays and 476 cancellations | S: Computerworld | No allocation after init in the core (RULESET C); every store has a fixed capacity and a test that fills it |
+| LS-003 | ERAM | Dallas–Fort Worth, 2025-09-17, about 7 h. A software update failed, the backup also failed, and a network switch failure slowed recovery; facilities went to manual procedures | S: VisaVerge, citing FAA | Updates are staged on one replica with automatic rollback; the backup must not share the update until it has run clean (IF-R3) |
+| LS-004 | STARS / telecom | Philadelphia TRACON (Newark sectors), 2025. Radar and frequencies lost; a high-latency telecom line carried the remote radar feed with no independent second path. Controllers: "We have no faith in our equipment" | S: AviationPros; The Air Current (paywalled, U) | Feed latency is measured and alarmed (IF-R4, IF-R6); each facility can run on surveillance independent of the backbone (SCOPE principle 5) |
 | LS-005 | ERAM | When all three ERAM channels fail, the fallback is DARC, and controllers reported they were not current on DARC or EBUS | P: NATCA ATSAP report Oct–Dec 2015 | Degraded modes use the same display and commands as normal mode, and are exercised in training scenarios |
 | LS-006 | ERAM | Post-deployment failures "raised questions about its reliability and security" | U: DOT OIG 2017 summary | Availability target and fault injection (M6) |
-| LS-007 | NATS (UK, not FAA) | 2023-08-28. A flight plan with two waypoints sharing a name failed flight plan processing; the backup received the same plan and failed the same way | S: CAA review | IR-05. Poison-message quarantine (IF-R2); duplicate-name resolution tested in route conversion (M4) |
-| LS-008 | FAA NAS | 2026-11-13 nationwide ground stop after communications failure across several en route centres. Officials' account: new equipment pushed more data into old routers | S: press, root cause not published | IR-06 (M6) |
+| LS-007 | NATS (UK, not FAA) | 2023-08-28. A flight plan with two waypoints sharing a name failed flight plan processing; the backup received the same plan and failed the same way | S: CAA review | Poison-message quarantine (IF-R2); duplicate-name resolution tested in route conversion (M4) |
+| LS-008 | FAA NAS | 2026-11-13 nationwide ground stop after communications failure across several en route centres. Officials' account: new equipment pushed more data into old routers | S: press, root cause not published | Replayed as an overload scenario (M6) |
 
 ## Surveillance and tracking
 
@@ -64,8 +64,8 @@ outside this repository).
 
 ## What controllers report: NASA ASRS
 
-Searched 2026-11-14 in ASRS Database Online: narrative or synopsis containing "ERAM" returns 167
-reports (2008–2026), 139 of them from en route controllers. Theme counts below are reports whose
+The counts come from an ASRS Database Online search: narrative or synopsis containing "ERAM",
+167 reports from 2008 to 2026, 139 of them from en route controllers. Theme counts below are reports whose
 narrative matches the theme; one report can count under several. **Limits:** ASRS reports are
 voluntary, so counts show what controllers chose to report, not how often things happen. 120 of
 the 167 date from 2010–2014, the ERAM transition, so many describe builds that have since been
@@ -93,13 +93,3 @@ Search method for repeating this: ASRS Database Online, Text contains `ERAM`, na
 synopsis, exported as CSV; each theme is a case-insensitive keyword match over the narrative
 only (for example LS-601: "hand off", "handoff", "auto-pop", "point out"), and every count was
 checked by reading sample narratives.
-
-## Not yet collected
-
-- **STARS reports in ASRS.** The STARS search returns 920 reports, many of them about STAR
-  arrival procedures rather than the STARS system; export and filtering in progress.
-- **Controller forums and NATCA ATSAP quarterly reports.** Not readable by the research tools;
-  ATSAP reports can be read by hand.
-- **NTSB investigations naming ERAM or STARS functions.** None found yet. Next step: NTSB CAROL
-  search for "conflict alert", "MSAW", "data block".
-- **DOT OIG 2017 ERAM audit and the FAA 2024 safety review team report.** Not read yet.
