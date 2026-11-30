@@ -689,6 +689,27 @@ mod tests {
         runtime
     }
 
+    /// As [`regional`], on a facility preset with the development values (1300 m, 300 ft), so the
+    /// development-settings notice does not take a banner line from what the test looks for.
+    fn regional_on_preset(service: RegionalMsaw) -> crate::runtime::RegionalRuntime {
+        let model = crate::cli::synthetic_model().unwrap();
+        let sha = oa_sha256::sha256(&oa_airspace::core::snapshot::encode(&model).unwrap());
+        let mut runtime = crate::runtime::regional_new_with_ca_preset_for_test(
+            model,
+            sha,
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            &crate::runtime::test_ca_preset_bytes(1300, 300),
+        )
+        .unwrap();
+        crate::runtime::regional_attach_msaw(&mut runtime, service).unwrap();
+        runtime
+    }
+
     fn seed_descending_pair(
         runtime: &mut crate::runtime::RegionalRuntime,
     ) -> crate::runtime::RegionalFrame {
@@ -2109,7 +2130,7 @@ mod tests {
         service.provenance_sha256 =
             oa_sha256::sha256(b"deliberately malformed public synthetic terrain");
         service.floors = Some(Floors::new(Some(directory.clone()), None, None));
-        let mut runtime = regional(service);
+        let mut runtime = regional_on_preset(service);
         crate::runtime::regional_step(&mut runtime, &receipt(1, Some(1500))).unwrap();
         let frame = crate::runtime::regional_step(&mut runtime, &receipt(2, Some(1490))).unwrap();
         assert_eq!(frame.surveillance.tracks.len(), 1);

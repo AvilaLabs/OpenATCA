@@ -102,9 +102,11 @@ counters remain in the cycle statistics; end-of-input open episodes remain expli
 The scope is 800×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. An ADS-B row
 without a usable barometric altitude is tracked with its altitude unknown, unless its emitter
 category is a surface vehicle or an obstacle; those rows are counted as
-`adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence. The CA
-settings (1,300 m horizontal, 300 ft vertical, 120 s lookahead) are synthetic development values,
-not operational FAA separation minima. Other safety nets display unavailable state until they
+`adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence. A session
+from an issued adaptation package runs conflict alert on the package's verified preset volumes and
+refuses to start without one. Snapshot and synthetic sessions use development settings (1,300 m
+horizontal, 300 ft vertical, 120 s look-ahead), which are not FAA separation minima, and conflict
+alert reads DEVELOPMENT SETTINGS. Other safety nets display unavailable state until they
 have actual evaluated inputs. Transport receipt and accepted observation freshness are separate
 evidence; a live transport cannot make an old or rejected measurement current.
 

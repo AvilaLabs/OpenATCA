@@ -1528,6 +1528,24 @@ fn initialize_session_output(
     write_session_input_evidence(request, setup, auxiliary, settings)
 }
 
+/// The conflict-alert lines of the run settings: the values conflict alert actually ran with, and
+/// where they came from (the issued facility preset, with the digest of its bytes, or the
+/// development settings).
+fn ca_settings_text(ca: &crate::surveillance::CaRunSettings) -> String {
+    let mut text = format!(
+        "CA_h_m\t{}\nCA_v_ft\t{}\nCA_lookahead_ns\t{}\n",
+        ca.default_h_m, ca.default_v_ft, ca.look_ahead_ns
+    );
+    match ca.source {
+        crate::surveillance::CaSource::Preset => text.push_str("CA_source\tpreset\n"),
+        crate::surveillance::CaSource::Development => text.push_str("CA_source\tdevelopment\n"),
+    }
+    if let Some(sha) = ca.preset_sha256 {
+        text.push_str(&format!("CA_preset_sha256\t{}\n", oa_sha256::to_hex(&sha)));
+    }
+    text
+}
+
 fn build_session_settings(
     request: &SessionRequest<'_>,
     setup: &SessionRuntimeSetup,
@@ -1546,15 +1564,16 @@ fn build_session_settings(
     let safety_manifest_sha = auxiliary.safety_manifest_sha;
     let map_evidence = setup.map_evidence.as_deref();
     let performance_data = auxiliary.performance_data.as_ref();
+    let ca_text = ca_settings_text(&crate::runtime::regional_ca_run_settings(&setup.runtime));
     let mut settings = match options.profile {
         // Keep the historical default configuration; append the selected view metadata below.
         RegionalCliProfile::Default => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             budget.limit(),
             source.evidence_label()
         ),
         RegionalCliProfile::RecordedPeakRendered => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             regional_cli_profile_id(options.profile),
             profile.surveillance.max_tracks,
             profile.max_flights,
@@ -1572,7 +1591,7 @@ fn build_session_settings(
             source.evidence_label()
         ),
         RegionalCliProfile::RecordedHourRendered => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\t{}\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t{}\nframe_cadence_ns\t{}\nsource_window_clock_basis\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\nCA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\ntrajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\t{}\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t{}\nframe_cadence_ns\t{}\nsource_window_clock_basis\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             settings_centre,
             regional_cli_profile_id(options.profile),
             profile.surveillance.max_tracks,
@@ -3381,5 +3400,44 @@ mod recorded_hour_tests {
             crate::surveillance::RECORDED_HOUR_DROP_AFTER_NS
         )));
         std::fs::remove_dir_all(output).expect("remove synthetic output tree");
+    }
+}
+
+#[cfg(test)]
+mod ca_settings_text_tests {
+    use super::ca_settings_text;
+    use crate::surveillance::{CaRunSettings, CaSource};
+
+    // REQ: OA-REG-020
+    #[test]
+    fn run_settings_show_the_ca_values_that_ran_and_where_they_came_from() {
+        let development = CaRunSettings {
+            source: CaSource::Development,
+            default_h_m: 1300.0,
+            default_v_ft: 300.0,
+            look_ahead_ns: 120_000_000_000,
+            preset_sha256: None,
+        };
+        // 1300.0 prints as 1300, so the development text keeps the historical three lines and
+        // adds only the source line.
+        assert_eq!(
+            ca_settings_text(&development),
+            "CA_h_m\t1300\nCA_v_ft\t300\nCA_lookahead_ns\t120000000000\nCA_source\tdevelopment\n"
+        );
+        // A preset of 3 NM = 5556 m and 1000 ft; digest bytes 0xab print as "ab" 32 times.
+        let preset = CaRunSettings {
+            source: CaSource::Preset,
+            default_h_m: 5556.0,
+            default_v_ft: 1000.0,
+            look_ahead_ns: 120_000_000_000,
+            preset_sha256: Some([0xab; 32]),
+        };
+        assert_eq!(
+            ca_settings_text(&preset),
+            format!(
+                "CA_h_m\t5556\nCA_v_ft\t1000\nCA_lookahead_ns\t120000000000\nCA_source\tpreset\nCA_preset_sha256\t{}\n",
+                "ab".repeat(32)
+            )
+        );
     }
 }

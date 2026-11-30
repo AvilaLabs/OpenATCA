@@ -6440,14 +6440,17 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   undone or lost, `InputMissing` for rows left out, lost before the cycle or altered; the cycle result gives
   the work and input counts apart), otherwise; unavailable (`SurveillanceLost`) for a cycle whose time is not
   after the last, and unavailable (`InputMissing`) when the configuration was refused (the batch tool exits
-  rather than publishing it); reports the table refuses are counted. A caller that lost rows before a cycle
+  rather than publishing it); a regional session on development settings publishes a cycle that would read
+  running as degraded (`DevelopmentParameters`, shown as DEVELOPMENT SETTINGS), and a real fault of the cycle
+  takes precedence; reports the table refuses are counted. A caller that lost rows before a cycle
   says so, and that cycle is not running. Lifetime `CycleStats` additions use checked arithmetic, saturate affected counts at `u64::MAX`, and set an explicit overflow flag; the normal summary reports overflow and remains degraded/incomplete rather than declaring a complete run.
 - **OA-CA-012** One conflict is one alert from its first cycle in conflict to its last, ended when the pair
   has been out of conflict for the hysteresis (a return within it continues the alert, a later one is a new
   alert), with its start, peak (the smallest time to loss) and end.
 - **OA-CA-013** An out-of-range configuration is refused with the name of the value: capacities, look-ahead,
   hysteresis, budgets, speed, radius cap, grid band, volumes (minima, altitude band, area), and a look-ahead
-  and speed whose reach is beyond the bound the solver is proved for. Log capacities above 2^24, an area of
+  and speed whose reach is beyond the bound the solver is proved for. A horizontal minimum below 926 m
+  (0.5 NM) or a vertical minimum below 200 ft is refused as a unit error. Log capacities above 2^24, an area of
   more than 32 points and a configuration text above 1 MiB are refused; an allocation that fails is an
   error, never an abort.
 - **OA-CA-014** A full alert log counts what it loses (`overflow`), the lost alerts degrade the net, and the
@@ -6598,13 +6601,16 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   ends, that same instance is presented again and the flag clears. The report separates detected,
   suppressed/acknowledged and presented pair cycles; lost receipts and refused lookups are counted
   and degrade the net.
-- **OA-CA-036** The retained adaptation API issues and verifies a v3 package bound to an independent manifest
-  pin and a CA preset component. The shared core parser checks the schema and facility and returns typed
-  volumes and alert-control policy. `ca_preset_apply` copies only the default volume, ordered volumes and
-  volume count into `CaConfig`; the policy remains on the parsed preset. Current tests cover package
-  readback/identity, volume transfer and parsed policy values. This is component-level behavior: the current
-  regional runtime does not consume the verified CA component, and the former shell-to-detector-cycle behavior
-  and run-output digest/version are historical source only ([pinned runner source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L78)).
+- **OA-CA-036** The adaptation API issues and verifies a v3 package bound to an independent manifest pin
+  and a CA preset component. The shared core parser checks the schema and facility and returns typed volumes
+  and alert-control policy. A regional session started from an issued package parses the package's preset
+  for the package's facility and runs conflict alert on its default volume and ordered volumes
+  (`ca_preset_apply`). A package without a preset, a preset for another facility, or a preset that fails
+  parsing or the volume checks refuses startup; there is no fallback to development settings. The preset
+  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 3 s), and its
+  alert-control policy (suppression limit, military group suppression) is parsed but not applied. The run
+  settings record the volumes and look-ahead in use, `CA_source` (`preset` or `development`) and, for a
+  preset, its SHA-256.
 
 ## SWIM STDDS terminal data (oa-stdds)
 

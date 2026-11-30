@@ -209,6 +209,20 @@ fn each_state_is_reported_with_its_reason_area_count_and_age() {
     assert!(!reason_text(Reason::StateStale).is_empty());
 }
 
+// REQ: OA-SAF-003
+#[test]
+fn development_parameters_reason_has_the_next_code_and_a_banner_sized_text() {
+    // 11 reasons existed (codes 1..=11), so the next unused code is 12.
+    assert_eq!(Reason::DevelopmentParameters as u8, 12);
+    // "DEVELOPMENT SETTINGS" is D-E-V-E-L-O-P-M-E-N-T (11) + space (1) + S-E-T-T-I-N-G-S (8) = 20,
+    // the limit of the banner buffer.
+    assert_eq!(
+        reason_text(Reason::DevelopmentParameters),
+        "DEVELOPMENT SETTINGS"
+    );
+    assert_eq!(reason_text(Reason::DevelopmentParameters).len(), 20);
+}
+
 // REQ: OA-SAF-004
 #[test]
 fn a_running_net_with_an_inhibition_in_force_is_inhibited_and_a_degraded_one_says_both() {

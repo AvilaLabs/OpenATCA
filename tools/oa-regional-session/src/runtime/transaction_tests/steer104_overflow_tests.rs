@@ -640,10 +640,13 @@ fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
         .surveillance
         .safety_stats
         .expect("actual safety presenter accounting");
-    assert_eq!(safety.nets_shown, 3);
+    // Banner states: MSAW degraded, area proximity and approach path never reported, and conflict
+    // alert degraded for development settings (this runtime has no issued preset) = 4 nets, plus
+    // 4 feeds = 8 lines. The box fits 2 lines, so 1 state line is kept and 8 - 1 = 7 are hidden.
+    assert_eq!(safety.nets_shown, 4);
     assert_eq!(safety.feeds_shown, 4);
     assert_eq!(safety.banner_lines, 2);
-    assert_eq!(safety.banner_hidden, 6);
+    assert_eq!(safety.banner_hidden, 7);
     // The first and only FLIGHT operation occurs at 1s; the tested frame is 11s. All later
     // receipts in the fixture contain surveillance positions, so the lost-feed age is 10s.
     let independent_flight_age_ns = 11 * surveillance::SECOND_NS - surveillance::SECOND_NS;
@@ -675,7 +678,9 @@ fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
     assert_eq!(overflow_count(&rows, "FINAL +1 NOT SHOWN"), 1);
     assert!(rows.iter().any(|row| row.text == "MSAW PARTIAL"));
     assert_safety_row_text(&rows, "FEED FLIGHT LOST 10.0S", 0);
-    assert_safety_row_text(&rows, "+6 MORE STATES NOT SHOWN", 1);
+    // The lost feed outranks the net states and keeps the banner row; the 7 hidden states are
+    // the other 7 of the 8 lines (see the net and feed counts above).
+    assert_safety_row_text(&rows, "+7 MORE STATES NOT SHOWN", 1);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
         "MSAW +1 NOT SHOWN (1 WARNING)",

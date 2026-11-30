@@ -122,6 +122,10 @@ const MAX_CANDIDATES_LIMIT: usize = 1 << 24;
 const MAX_SPEED_LIMIT_MPS: f64 = 1.0e3;
 const MAX_VOLUME_H_M: f64 = 1.0e5;
 const MAX_VOLUME_V_FT: f64 = 1.0e5;
+// Plausibility floors: 0.5 NM is 926 m. They catch unit errors (feet or nautical miles entered as
+// metres), not a judgement of what a facility's minima ought to be.
+const MIN_VOLUME_H_M: f64 = 926.0;
+const MIN_VOLUME_V_FT: f64 = 200.0;
 const NS_PER_S: f64 = 1.0e9;
 
 // The proofs of the solvers (`solve`, proofs module) hold for inputs within the bounds stated
@@ -174,8 +178,14 @@ pub(crate) fn check_volume(v: &Volume) -> Result<(), &'static str> {
     if !(pos(v.h_m) && v.h_m <= MAX_VOLUME_H_M) {
         return Err("volume h_m");
     }
+    if v.h_m < MIN_VOLUME_H_M {
+        return Err("volume h_m below 0.5 NM");
+    }
     if !(pos(v.v_ft) && v.v_ft <= MAX_VOLUME_V_FT) {
         return Err("volume v_ft");
+    }
+    if v.v_ft < MIN_VOLUME_V_FT {
+        return Err("volume v_ft below 200 ft");
     }
     if v.alt_lo_ft > v.alt_hi_ft {
         return Err("volume altitude band reversed");
@@ -381,6 +391,21 @@ mod checkpoint_tests {
             volumes: [volume; MAX_VOLUMES],
             n_volumes: 0,
         }
+    }
+
+    // REQ: OA-CA-013
+    #[test]
+    fn volume_minima_below_the_plausibility_floors_are_refused_and_the_floors_are_accepted() {
+        let base = config().default_volume;
+        let with = |h_m: f64, v_ft: f64| super::check_volume(&Volume { h_m, v_ft, ..base });
+        // Floors: 0.5 NM = 0.5 * 1852 m = 926 m; vertical 200 ft.
+        assert_eq!(with(925.9, 300.0), Err("volume h_m below 0.5 NM"));
+        assert_eq!(with(1300.0, 199.9), Err("volume v_ft below 200 ft"));
+        assert_eq!(with(926.0, 200.0), Ok(()));
+        // The existing upper bounds and non-positive refusals keep their own text.
+        assert_eq!(with(1.0e5 + 1.0, 300.0), Err("volume h_m"));
+        assert_eq!(with(0.0, 300.0), Err("volume h_m"));
+        assert_eq!(with(1300.0, 1.0e5 + 1.0), Err("volume v_ft"));
     }
 
     // Mutation: replacing the capacity `>` check with `==`, `<`, or `>=`.

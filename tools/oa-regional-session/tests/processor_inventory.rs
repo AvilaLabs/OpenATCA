@@ -6,7 +6,9 @@
 )]
 
 use oa_adapt::local_inventory::{verify_local_startup, LocalInventoryStatus};
-use oa_adapt::manifest::{issue_new_package, verify_current, write_new_package, ChangeClass};
+use oa_adapt::manifest::{
+    issue_new_package_with_ca_preset, verify_current, write_new_package, ChangeClass,
+};
 use oa_airspace::model::{empty_model, Meta};
 use oa_airspace::snapshot::encode;
 use oa_regional_session::cli::{
@@ -55,6 +57,40 @@ fn config() -> SurveillanceConfig {
     }
 }
 
+/// Facility ZAU preset: default volume 3 NM = 5556 m and 1000 ft over the whole globe.
+const CA_PRESET: &[u8] = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
+
+/// Issues a v3 package with `CA_PRESET` on top of a legacy package, returning its root and pin.
+fn issue_with_preset(label: &str, buffer_m: u32, change_ref: &str) -> (PathBuf, [u8; 32]) {
+    let legacy_root = fresh(&format!("{label}-legacy"));
+    let legacy_pin = write_new_package(
+        &legacy_root,
+        &snapshot(buffer_m),
+        "legacy",
+        "ZAU",
+        change_ref,
+    )
+    .expect("create legacy synthetic package");
+    let root = fresh(label);
+    let (_, pin) = issue_new_package_with_ca_preset(
+        &root,
+        &snapshot(buffer_m),
+        CA_PRESET,
+        "issued-1",
+        "ZAU",
+        change_ref,
+        &legacy_root,
+        legacy_pin,
+        ChangeClass::Initial,
+        "issuer-1",
+        "approver-2",
+        "synthetic issue",
+    )
+    .expect("issue package with CA preset");
+    let _ = fs::remove_dir_all(legacy_root);
+    (root, pin)
+}
+
 fn run_issued(
     package_root: &std::path::Path,
     pin: [u8; 32],
@@ -78,16 +114,8 @@ fn run_issued(
 // REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002
 #[test]
 fn actual_cli_startup_and_runtime_emit_timestamped_processor_report() {
-    let package_root = fresh("cli-package");
     let output = fresh("cli-output");
-    let pin = write_new_package(
-        &package_root,
-        &snapshot(92_600),
-        "issued-1",
-        "ZAU",
-        "I1I2-CLI-1",
-    )
-    .expect("create synthetic package");
+    let (package_root, pin) = issue_with_preset("cli-package", 92_600, "I1I2-CLI-1");
 
     run_issued(&package_root, pin, 17, &output).expect("issued runtime completes");
 
@@ -104,6 +132,44 @@ fn actual_cli_startup_and_runtime_emit_timestamped_processor_report() {
     assert!(report.contains("processor_identity\tUNAVAILABLE\t"));
     assert!(report.contains("model_snapshot_status\tOBSERVED\tMatch"));
     assert!(output.join("COMPLETE").exists());
+
+    // The run settings show what conflict alert ran with: the preset's 5556 m and 1000 ft, the
+    // 120 s look-ahead, the preset source and the digest of the exact preset bytes.
+    let settings = fs::read_to_string(output.join("settings.tsv")).expect("run settings");
+    assert!(settings.contains("\nCA_h_m\t5556\n"));
+    assert!(settings.contains("\nCA_v_ft\t1000\n"));
+    assert!(settings.contains("\nCA_lookahead_ns\t120000000000\n"));
+    assert!(settings.contains("\nCA_source\tpreset\n"));
+    assert!(settings.contains(&format!(
+        "\nCA_preset_sha256\t{}\n",
+        oa_sha256::to_hex(&oa_sha256::sha256(CA_PRESET))
+    )));
+
+    let _ = fs::remove_dir_all(package_root);
+    let _ = fs::remove_dir_all(output);
+}
+
+// REQ: OA-CA-036, OA-ADAPT-003
+#[test]
+fn issued_package_without_a_ca_preset_refuses_startup_and_writes_no_complete_run() {
+    let package_root = fresh("no-preset-package");
+    let output = fresh("no-preset-output");
+    let pin = write_new_package(
+        &package_root,
+        &snapshot(92_600),
+        "issued-1",
+        "ZAU",
+        "I1I2-CLI-NOPRESET",
+    )
+    .expect("create package without a CA preset");
+
+    let error = run_issued(&package_root, pin, 20, &output)
+        .expect_err("a package without a CA preset must not start a session");
+    assert_eq!(
+        error,
+        "issued package carries no CA preset; conflict alert will not start on development settings"
+    );
+    assert!(!output.join("COMPLETE").exists());
 
     let _ = fs::remove_dir_all(package_root);
     let _ = fs::remove_dir_all(output);
@@ -141,31 +207,8 @@ fn wrong_independent_pin_refuses_cli_startup_and_writes_fault_report() {
 // REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002
 #[test]
 fn on_demand_disk_replacement_reports_mismatch_and_keeps_loaded_runtime_model() {
-    let package_root = fresh("replacement-package");
-    let legacy_root = fresh("replacement-legacy");
     let next_root = fresh("replacement-next");
-    let legacy_pin = write_new_package(
-        &legacy_root,
-        &snapshot(92_600),
-        "legacy",
-        "ZAU",
-        "I1I2-REPLACE-1",
-    )
-    .expect("create legacy synthetic package");
-    let (_, pin) = issue_new_package(
-        &package_root,
-        &snapshot(92_600),
-        "issued-1",
-        "ZAU",
-        "I1I2-REPLACE-1",
-        &legacy_root,
-        legacy_pin,
-        ChangeClass::Initial,
-        "issuer-1",
-        "approver-2",
-        "synthetic issue",
-    )
-    .expect("issue baseline package");
+    let (package_root, pin) = issue_with_preset("replacement-package", 92_600, "I1I2-REPLACE-1");
     let (verified, activation) =
         verify_local_startup(&package_root, pin, 19).expect("baseline startup verifies");
     let original_fingerprint = verified.identity().snapshot_sha256;
@@ -178,9 +221,10 @@ fn on_demand_disk_replacement_reports_mismatch_and_keeps_loaded_runtime_model() 
     .expect("runtime consumes verified package model");
     assert_eq!(regional_adaptation_sha256(&runtime), original_fingerprint);
 
-    let (_, next_pin) = issue_new_package(
+    let (_, next_pin) = issue_new_package_with_ca_preset(
         &next_root,
         &snapshot(92_601),
+        CA_PRESET,
         "issued-2",
         "ZAU",
         "I1I2-REPLACE-2",
@@ -202,6 +246,11 @@ fn on_demand_disk_replacement_reports_mismatch_and_keeps_loaded_runtime_model() 
         package_root.join("airspace.snapshot"),
     )
     .expect("replace disk snapshot");
+    fs::copy(
+        next_root.join("ca-preset.oaca"),
+        package_root.join("ca-preset.oaca"),
+    )
+    .expect("replace disk CA preset");
 
     let report =
         check_active_runtime_adaptation(&runtime, &activation, Some(1_795_000_000_123_456_789))
@@ -220,7 +269,6 @@ fn on_demand_disk_replacement_reports_mismatch_and_keeps_loaded_runtime_model() 
     assert_eq!(regional_adaptation_sha256(&runtime), original_fingerprint);
 
     let _ = fs::remove_dir_all(package_root);
-    let _ = fs::remove_dir_all(legacy_root);
     let _ = fs::remove_dir_all(next_root);
 }
 

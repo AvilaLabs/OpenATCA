@@ -192,8 +192,8 @@ fn regional_reserved_status_strip_reports_faults_without_covering_edge_targets()
         .expect("rendered regional frame retains typed safety accounting");
     assert_eq!(
         usize::try_from(stats.nets_shown).unwrap_or(0),
-        3,
-        "CA has just run; the other three unconfigured nets need a banner"
+        4,
+        "CA has just run on development settings (degraded, DevelopmentParameters); the other three unconfigured nets need a banner too"
     );
     assert_eq!(usize::try_from(stats.feeds_shown).unwrap_or(0), 5);
     assert!(

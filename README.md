@@ -43,7 +43,7 @@ An offline regional session replays recorded traffic through these parts:
 The airspace model is built from the FAA's public NASR and CIFP data. Decoders and recorders cover
 the public SWIM feeds and ADS-B archives. [docs/STATUS.md](docs/STATUS.md) lists each function's
 current limits. The most important are:
-- conflict alert runs on development settings, not facility minima;
+- conflict alert needs a facility preset; without one it runs on development settings and says so;
 - some aircraft are not yet tracked;
 - radar fusion is not yet enabled in the product.
 

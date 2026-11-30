@@ -1756,11 +1756,13 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
     audit_checkpoint: oa_audit_core::Checkpoint,
 ) -> Result<RegionalRuntime, String> {
     let identity = package.identity();
+    let ca_preset = issued_ca_preset(&identity.facility, package.ca_preset_bytes())?;
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model: package.model().clone(),
             expected_snapshot_sha256: identity.snapshot_sha256,
             issued_manifest_sha256: Some(identity.manifest_sha256),
+            ca_preset: Some(ca_preset),
         },
         centre,
         cfg,
@@ -1942,6 +1944,41 @@ pub fn regional_route_store_reserved_bytes(runtime: &RegionalRuntime) -> Result<
         .ok_or_else(|| "route reservation byte count overflow".to_owned())
 }
 
+/// A runtime on an issued-style CA preset (default volume and no ordered volumes), so a test about
+/// something else is not shown the development-settings notice. The preset names facility ZAU.
+#[cfg(test)]
+pub(crate) fn regional_new_with_ca_preset_for_test(
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    preset_bytes: &[u8],
+) -> Result<RegionalRuntime, String> {
+    regional_new_with_source_identity_and_checkpoint(
+        RegionalModelSource {
+            model,
+            expected_snapshot_sha256: snapshot_sha256,
+            issued_manifest_sha256: None,
+            ca_preset: Some(issued_ca_preset("ZAU", Some(preset_bytes))?),
+        },
+        centre,
+        cfg,
+        DEFAULT_REGIONAL_RUN_PROFILE,
+        DEFAULT_SESSION_NAMESPACE,
+        oa_audit_core::genesis(),
+    )
+}
+
+/// A valid ZAU preset whose default volume is the given minima over the whole globe and all
+/// altitudes, with no ordered volumes.
+#[cfg(test)]
+pub(crate) fn test_ca_preset_bytes(h_m: u32, v_ft: u32) -> Vec<u8> {
+    format!(
+        "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,{h_m},{v_ft}\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n"
+    )
+    .into_bytes()
+}
+
 #[cfg(test)]
 pub(crate) fn regional_route_store_counts(runtime: &RegionalRuntime) -> (usize, usize) {
     (
@@ -2003,6 +2040,7 @@ fn regional_new_with_profile_and_namespace(
             model,
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
+            ca_preset: None,
         },
         centre,
         cfg,
@@ -2026,6 +2064,7 @@ fn regional_new_with_profile_and_namespace_and_audit_checkpoint(
             model,
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
+            ca_preset: None,
         },
         centre,
         cfg,
@@ -2039,6 +2078,26 @@ struct RegionalModelSource {
     model: Model,
     expected_snapshot_sha256: [u8; 32],
     issued_manifest_sha256: Option<[u8; 32]>,
+    /// The facility preset of an issued package and the SHA-256 of its exact bytes. `None` for a
+    /// snapshot or synthetic session, which runs on development settings.
+    ca_preset: Option<(oa_ca::CaPreset, [u8; 32])>,
+}
+
+/// Startup refusal text for an issued package that carries no CA preset.
+const ISSUED_PACKAGE_WITHOUT_CA_PRESET: &str =
+    "issued package carries no CA preset; conflict alert will not start on development settings";
+
+/// The conflict-alert preset an issued package must carry: parsed for the package's own facility
+/// and returned with the SHA-256 of its exact bytes. A missing or refused preset refuses startup;
+/// nothing falls back to the development settings.
+fn issued_ca_preset(
+    facility: &str,
+    bytes: Option<&[u8]>,
+) -> Result<(oa_ca::CaPreset, [u8; 32]), String> {
+    let bytes = bytes.ok_or(ISSUED_PACKAGE_WITHOUT_CA_PRESET)?;
+    let preset = oa_ca::ca_preset_parse(bytes, facility)
+        .map_err(|e| format!("issued package CA preset refused for facility {facility}: {e}"))?;
+    Ok((preset, oa_sha256::sha256(bytes)))
 }
 
 fn regional_new_with_source_identity_and_checkpoint(
@@ -2053,6 +2112,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         model,
         expected_snapshot_sha256,
         issued_manifest_sha256,
+        ca_preset,
     } = source;
     if !crate::input::is_valid_centre_code(&centre) {
         return Err(
@@ -2096,10 +2156,11 @@ fn regional_new_with_source_identity_and_checkpoint(
         return Err("route startup reservation exceeds fixed 320 MiB budget".into());
     }
     Ok(RegionalRuntime {
-        surveillance: surveillance::surveillance_new_with_profile(
+        surveillance: surveillance::surveillance_new_with_profile_and_ca(
             model.clone(),
             cfg,
             profile.surveillance,
+            ca_preset.as_ref().map(|(preset, sha)| (preset, *sha)),
         )?,
         model,
         adaptation_sha256,
@@ -2152,6 +2213,11 @@ pub fn regional_quarantine_stats(
     runtime: &RegionalRuntime,
 ) -> Result<[SourceStats; oa_quarantine::INPUT_SOURCE_COUNT], String> {
     quarantine_stats(&runtime.quarantine_queue)
+}
+
+/// The conflict-alert settings the session runs on: facility preset or development settings.
+pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRunSettings {
+    surveillance::surveillance_ca_run_settings(&runtime.surveillance)
 }
 
 /// Fingerprint captured from the model accepted by the runtime constructor.
@@ -6543,5 +6609,42 @@ mod transaction_tests {
             "repeating protection-loss clear redraw keeps primitive counts stable"
         );
         assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
+    }
+}
+
+#[cfg(test)]
+mod ca_preset_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    // REQ: OA-CA-036
+    #[test]
+    fn issued_package_without_a_ca_preset_refuses_startup_with_the_exact_reason() {
+        assert_eq!(
+            issued_ca_preset("ZAU", None).unwrap_err(),
+            "issued package carries no CA preset; conflict alert will not start on development settings"
+        );
+    }
+
+    // REQ: OA-CA-036
+    #[test]
+    fn issued_package_with_a_preset_for_another_facility_or_a_damaged_one_refuses_startup() {
+        let zau = test_ca_preset_bytes(5556, 1000);
+        // The package's facility is ZMP; the preset names ZAU.
+        assert_eq!(
+            issued_ca_preset("ZMP", Some(&zau)).unwrap_err(),
+            "issued package CA preset refused for facility ZMP: preset facility mismatch or invalid identifier"
+        );
+        // A body that fails the parser (below the 0.5 NM floor: 925 m) is refused with its reason.
+        let small = test_ca_preset_bytes(925, 1000);
+        assert_eq!(
+            issued_ca_preset("ZAU", Some(&small)).unwrap_err(),
+            "issued package CA preset refused for facility ZAU: volume h_m below 0.5 NM"
+        );
+        // The matching facility is accepted and carries the digest of the exact bytes.
+        let (preset, sha) = issued_ca_preset("ZAU", Some(&zau)).unwrap();
+        assert_eq!(preset.default_volume.h_m, 5556.0);
+        assert_eq!(sha, oa_sha256::sha256(&zau));
     }
 }

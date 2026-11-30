@@ -33,7 +33,7 @@ confirmed.
 | Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Some refused or lost input is counted but not yet published as a degraded state. |
 | Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. ADS-B aircraft without barometric altitude are tracked with altitude unknown. Aircraft below the quality gate are not yet tracked. |
 | Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. Ambiguous or expired identity is not marked on the target. |
-| Conflict alert | `oa-ca` | The product runs on development settings, not facility minima. A verified facility preset is required before any operational use. |
+| Conflict alert | `oa-ca` | A session from an issued adaptation package runs on its verified facility preset and refuses to start without one. Snapshot and synthetic sessions run on development settings and show DEVELOPMENT SETTINGS. The preset carries separation volumes only: the look-ahead and hysteresis are session values, and the preset's suppression policy is not applied. No facility preset has yet been issued from FAA values. |
 | Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. MVA charts are not loaded. Approach corridors are entered by hand, and there are no departure or runway corridors. |
 | Other safety nets | `oa-safety`, `oa-runway` | Area proximity warning and approach path monitoring are not implemented. |
 | Controller display | `oa-display`, `oa-scope-replay` | Emergency codes, the vertical trend and several track-doubt flags are not shown. An aircraft without altitude is drawn as a symbol with no data block. |
@@ -64,7 +64,7 @@ These are the rules in [RULESET.md](RULESET.md) that the code does not yet meet.
 | S2 No aircraft or alert is removed silently | Several exclusion counts are kept but not published. |
 | S3 Doubt travels with the data | Some flags do not reach the safety nets or the display. |
 | S4 Worse input never hides an aircraft or an alert | The end-to-end test is not yet built. |
-| S5 Safety parameters are never invented | Conflict alert runs on development settings. |
+| S5 Safety parameters are never invented | The conflict-alert preset does not carry the look-ahead or hysteresis. No facility preset from FAA values exists. |
 | S6 Product code is reached by the product | Some product crates hold code with no product caller. |
 | S7 Every dataset is current | AIRAC, obstacle-file and MVA currency are not checked. |
 | S8 A partial input is not presented as complete | Airspace builds and METAR loads accept refused records without publishing them. |

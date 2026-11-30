@@ -63,11 +63,7 @@ gap.
 
 ## Verification
 
-The retained conflict-alert core behavior is tested by the current core tests. Regional-session
-integration tests exercise their separate session composition; that runtime does not consume the
-verified CA component. OA-CA-036 currently covers package readback/identity, parsed policy values,
-and volume-only application to `CaConfig`. The helper does not apply suppression policy. Current tests
-do not cover runtime package-to-detector wiring, detector-cycle
-outcomes, or run-output digest/version. The former shell/measurement clauses OA-CA-022/023/024/025/
-026/030/031/032 and the end-to-end part of OA-CA-036 are historical source only, as listed in
-`REQUIREMENTS.md` and the [pinned runner source entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L78). The package binds source, not a current command or run. The solvers have Kani harnesses (`solve`), registered with the proof suite (`tools/rust_proof_suite.py`). Their results go into `VERIFICATION.md` when they have been run.
+The conflict-alert core is tested by its own tests. A regional session started from an issued
+adaptation package runs on the package's verified preset volumes, and refuses to start without one
+(OA-CA-036). Snapshot and synthetic sessions run on development settings and publish the net as
+degraded. The preset's alert-control policy is parsed but not applied. The solvers have Kani harnesses (`solve`), registered with the proof suite (`tools/rust_proof_suite.py`). Their results are recorded by the proof runner ([Verification](../../docs/VERIFICATION.md)).

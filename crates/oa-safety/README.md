@@ -21,7 +21,8 @@ There are four nets: conflict alert, MSAW, area proximity warning and approach p
 (`NetId`, `NETS`). Each reports its state every cycle with `state_report`: running, degraded with a
 reason, the area affected and a count of affected items (work left unevaluated or input items
 missing, rejected, or altered), or unavailable with a reason. A conflict-alert cycle whose only
-shortfall is a horizontal uncertainty radius held to its cap reports `UNCERTAINTY CAPPED`.
+shortfall is a horizontal uncertainty radius held to its cap reports `UNCERTAINTY CAPPED`. A
+regional session on development settings reports conflict alert as `DEVELOPMENT SETTINGS`.
 
 The table, not the net, decides what is shown (`net_status`, `net_statuses`):
 

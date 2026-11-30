@@ -74,6 +74,9 @@ pub enum Reason {
     /// A track's horizontal uncertainty radius was invalid or exceeded the configured cap and was
     /// held to that cap.
     RadiusCapped = 11,
+    /// The net runs on development settings, not facility minima (a session without an issued
+    /// adaptation package). Set by the session that owns the settings, not by a net.
+    DevelopmentParameters = 12,
 }
 
 /// The text of a reason: at most 20 characters, so that the longest banner line fits its buffer.
@@ -90,6 +93,8 @@ pub fn reason_text(r: Reason) -> &'static str {
         Reason::TimeInconsistent => "STATE DATED AHEAD",
         Reason::SuppressionLogFull => "SUPPRESSION LOG FULL",
         Reason::RadiusCapped => "UNCERTAINTY CAPPED",
+        // The 20-character limit leaves no room to add "not facility minima".
+        Reason::DevelopmentParameters => "DEVELOPMENT SETTINGS",
     }
 }
 

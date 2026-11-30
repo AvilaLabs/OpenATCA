@@ -4,9 +4,9 @@
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use oa_airspace::core::model::Model;
 use oa_ca::{
-    alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, event_log_clear,
-    event_log_new, Area, CaConfig, CaTrack, Volume, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN,
-    MAX_VOLUMES,
+    alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, ca_preset_apply,
+    event_log_clear, event_log_new, Area, CaConfig, CaPreset, CaTrack, Volume, F_COAST,
+    F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, MAX_VOLUMES,
 };
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
@@ -17,7 +17,7 @@ use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
-use oa_safety::net::{state_table_new, StateTable};
+use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
     replay_build_with_overlays, replay_new_with_top_inset, replay_raster, Replay, ReplayConfig,
@@ -193,6 +193,29 @@ pub struct Surveillance {
     ground_transitions_stale: u64,
     profile: SurveillanceProfile,
     tracker_drop_after_ns: i64,
+    ca_run: CaRunSettings,
+}
+
+/// Where a session's conflict-alert settings came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaSource {
+    /// The development settings of this tool: not facility minima.
+    Development,
+    /// The facility preset bound into a verified issued adaptation package.
+    Preset,
+}
+
+/// The conflict-alert settings a session runs on, kept as plain data for the run record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaRunSettings {
+    pub source: CaSource,
+    /// Horizontal minimum of the default volume, metres.
+    pub default_h_m: f64,
+    /// Vertical minimum of the default volume, feet.
+    pub default_v_ft: f64,
+    pub look_ahead_ns: i64,
+    /// SHA-256 of the exact preset bytes when `source` is `Preset`.
+    pub preset_sha256: Option<[u8; 32]>,
 }
 
 pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
@@ -252,6 +275,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ground_transitions_stale: source.ground_transitions_stale,
         profile: source.profile,
         tracker_drop_after_ns: source.tracker_drop_after_ns,
+        ca_run: source.ca_run,
     })
 }
 
@@ -717,27 +741,36 @@ pub fn surveillance_new_with_profile(
     cfg: SurveillanceConfig,
     profile: SurveillanceProfile,
 ) -> Result<Surveillance, String> {
+    surveillance_new_with_profile_and_ca(model, cfg, profile, None)
+}
+
+/// As [`surveillance_new_with_profile`], with the conflict-alert volumes taken from an issued
+/// facility preset and the SHA-256 of its exact bytes. With `None` the session runs on the
+/// development settings and conflict alert publishes `Degraded(DevelopmentParameters)` whenever
+/// it would otherwise report running.
+pub fn surveillance_new_with_profile_and_ca(
+    model: Model,
+    cfg: SurveillanceConfig,
+    profile: SurveillanceProfile,
+    preset: Option<(&CaPreset, [u8; 32])>,
+) -> Result<Surveillance, String> {
     validate_surveillance_profile(profile)?;
     let tracker_config = tracker_config_for_profile(profile);
     let tracker = tracker_new(&tracker_config).map_err(err)?;
     let scope = new_regional_scope(model, cfg, profile)?;
-    let volume = default_regional_volume();
-    let ca = ca_new(&CaConfig {
-        max_tracks: profile.max_tracks,
-        max_open: profile.max_open_alerts,
-        max_candidates: profile.max_candidate_pairs,
-        look_ahead_ns: 120 * SECOND_NS,
-        hysteresis_ns: 3 * SECOND_NS,
-        work_budget: profile.max_ca_work_per_frame,
-        eval_budget: profile.max_candidate_pairs,
-        max_speed_mps: 1000.0,
-        r95_cap_m: 20_000.0,
-        grid_band_m: 10_000.0,
-        default_volume: volume,
-        volumes: [volume; MAX_VOLUMES],
-        n_volumes: 0,
-    })
-    .map_err(err)?;
+    let ca_config = regional_ca_config(profile, preset.map(|(p, _)| p));
+    let ca_run = CaRunSettings {
+        source: if preset.is_some() {
+            CaSource::Preset
+        } else {
+            CaSource::Development
+        },
+        default_h_m: ca_config.default_volume.h_m,
+        default_v_ft: ca_config.default_volume.v_ft,
+        look_ahead_ns: ca_config.look_ahead_ns,
+        preset_sha256: preset.map(|(_, sha)| sha),
+    };
+    let ca = ca_new(&ca_config).map_err(err)?;
     Ok(Surveillance {
         tracker,
         drain: output_new(profile.max_drain_rows),
@@ -763,6 +796,7 @@ pub fn surveillance_new_with_profile(
         measurement_rejections: 0,
         profile,
         tracker_drop_after_ns: tracker_config.drop_after_ns,
+        ca_run,
         previous_ns: None,
         frames: 0,
         completed: true,
@@ -911,6 +945,70 @@ fn new_regional_scope(
     let caps = oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
     scope.list = oa_display::list::list_new(caps).map_err(err)?;
     Ok(scope)
+}
+
+/// The conflict-alert configuration of a session: the development settings, with the default
+/// volume and ordered volumes replaced by the issued facility preset when there is one. The
+/// preset's alert-control policy (`max_alert_suppression_ns`, `allow_military_group_suppression`)
+/// has no field in `CaConfig` and is not applied here.
+pub(crate) fn regional_ca_config(
+    profile: SurveillanceProfile,
+    preset: Option<&CaPreset>,
+) -> CaConfig {
+    let volume = default_regional_volume();
+    let mut config = CaConfig {
+        max_tracks: profile.max_tracks,
+        max_open: profile.max_open_alerts,
+        max_candidates: profile.max_candidate_pairs,
+        look_ahead_ns: 120 * SECOND_NS,
+        hysteresis_ns: 3 * SECOND_NS,
+        work_budget: profile.max_ca_work_per_frame,
+        eval_budget: profile.max_candidate_pairs,
+        max_speed_mps: 1000.0,
+        r95_cap_m: 20_000.0,
+        grid_band_m: 10_000.0,
+        default_volume: volume,
+        volumes: [volume; MAX_VOLUMES],
+        n_volumes: 0,
+    };
+    if let Some(preset) = preset {
+        ca_preset_apply(&mut config, preset);
+    }
+    config
+}
+
+/// The conflict-alert settings this session runs on.
+pub(crate) fn surveillance_ca_run_settings(s: &Surveillance) -> CaRunSettings {
+    s.ca_run
+}
+
+/// A session on development settings must not read as running: when the cycle reported running,
+/// the net is published degraded with `DevelopmentParameters` at the cycle's own time. Any other
+/// report (degraded or unavailable for a real reason) is left as the cycle published it, and a
+/// net already degraded by lost suppressions keeps that reading.
+fn degrade_for_development_settings(
+    s: &mut Surveillance,
+    t_ns: i64,
+    cycle_report: NetReport,
+) -> Result<(), String> {
+    if s.ca_run.source != CaSource::Development || cycle_report != NetReport::Running {
+        return Ok(());
+    }
+    if oa_safety::inhibit::suppressed_overflow_net(&s.inhibits, NetId::ConflictAlert) > 0 {
+        return Ok(());
+    }
+    state_report(
+        &mut s.states,
+        NetId::ConflictAlert,
+        NetReport::Degraded {
+            reason: Reason::DevelopmentParameters,
+            area: oa_safety::net::Area::Whole,
+            count: 0,
+        },
+        t_ns,
+        t_ns,
+    )
+    .map_err(|e| format!("conflict-alert development-settings report refused: {e:?}"))
 }
 
 fn default_regional_volume() -> Volume {
@@ -1910,6 +2008,7 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
+    degrade_for_development_settings(s, context.time_ns, ca.report)?;
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
         .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED == 0)
@@ -6391,5 +6490,213 @@ mod tests {
         replay_raster(&mut session.scope).expect("composed alert and caption reach the raster");
 
         assert_caption_glyph_outside_warning(&session, caption_bounds, warning_bounds);
+    }
+    /// A level, stationary track at `lat_deg` on the 88 W meridian, 10,000 ft, no radius.
+    fn still_track(addr: u32, lat_deg: f64) -> oa_ca::CaTrack {
+        oa_ca::CaTrack {
+            lat_deg,
+            lon_deg: -88.0,
+            addr,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 10_000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+        }
+    }
+
+    /// Conflict alerts open after one cycle on the pair `lat_deg` and `lat_deg + dlat_deg`, both
+    /// level at the same altitude. At 41.5 N one degree of latitude is about 111,000 m.
+    fn open_after_one_cycle(s: &mut Surveillance, lat_deg: f64, dlat_deg: f64) -> usize {
+        let rows = [
+            still_track(0x100001, lat_deg),
+            still_track(0x100002, lat_deg + dlat_deg),
+        ];
+        ca_cycle(
+            &mut s.ca,
+            SECOND_NS,
+            &rows,
+            &mut s.alerts,
+            &mut s.events,
+            &mut s.states,
+        );
+        ca_open(&s.ca).len()
+    }
+
+    fn preset_surveillance(bytes: &[u8]) -> (Surveillance, CaPreset) {
+        let preset = oa_ca::ca_preset_parse(bytes, "ZAU").expect("test preset parses");
+        let s = surveillance_new_with_profile_and_ca(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+            Some((&preset, oa_sha256::sha256(bytes))),
+        )
+        .expect("surveillance on a preset");
+        (s, preset)
+    }
+
+    // REQ: OA-CA-036
+    #[test]
+    fn preset_session_runs_conflict_alert_on_the_preset_volumes_not_the_development_ones() {
+        // Preset: default volume the whole globe, 5556 m (3 NM) and 1000 ft; one ordered volume,
+        // the box 41..42 N, 89..87 W, with 926 m and 200 ft (the plausibility floors).
+        let bytes = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\nvolume=box,410000000,420000000,-890000000,-870000000,-2000,60000,926,200\n";
+        let (preset, preset_sha) = {
+            let (s, p) = preset_surveillance(bytes);
+            (p, s.ca_run.preset_sha256)
+        };
+        // The configuration the session builds carries the preset's volumes exactly.
+        let config = regional_ca_config(DEFAULT_SURVEILLANCE_PROFILE, Some(&preset));
+        assert_eq!(config.default_volume, preset.default_volume);
+        assert_eq!(config.n_volumes, 1);
+        assert_eq!(config.volumes[0], preset.volumes[0]);
+        assert_eq!(config.default_volume.h_m, 5556.0);
+        assert_eq!(config.volumes[0].h_m, 926.0);
+        assert_eq!(preset_sha, Some(oa_sha256::sha256(bytes)));
+        // The development configuration has no ordered volume and the 1300 m / 300 ft default.
+        let dev = regional_ca_config(DEFAULT_SURVEILLANCE_PROFILE, None);
+        assert_eq!((dev.n_volumes, dev.default_volume.h_m), (0, 1300.0));
+
+        // Pair outside the box (45 N), 0.027 deg of latitude apart = about 3000 m, level:
+        // development 1300 m does not alert (3000 > 1300); the preset default 5556 m does
+        // (3000 < 5556).
+        let mut dev_session = new_surveillance();
+        assert_eq!(open_after_one_cycle(&mut dev_session, 45.0, 0.027), 0);
+        let (mut preset_session, _) = preset_surveillance(bytes);
+        assert_eq!(open_after_one_cycle(&mut preset_session, 45.0, 0.027), 1);
+
+        // Pair inside the box (41.5 N), 0.0099 deg = about 1100 m apart, level: development
+        // 1300 m alerts (1100 < 1300); the ordered volume's 926 m does not (1100 > 926).
+        let mut dev_session = new_surveillance();
+        assert_eq!(open_after_one_cycle(&mut dev_session, 41.5, 0.0099), 1);
+        let (mut preset_session, _) = preset_surveillance(bytes);
+        assert_eq!(open_after_one_cycle(&mut preset_session, 41.5, 0.0099), 0);
+    }
+
+    // REQ: OA-CA-036
+    #[test]
+    fn run_settings_report_the_values_conflict_alert_ran_with_and_their_source() {
+        let bytes = crate::runtime::test_ca_preset_bytes(5556, 1000);
+        let (preset_session, _) = preset_surveillance(&bytes);
+        assert_eq!(
+            surveillance_ca_run_settings(&preset_session),
+            CaRunSettings {
+                source: CaSource::Preset,
+                default_h_m: 5556.0,
+                default_v_ft: 1000.0,
+                look_ahead_ns: 120_000_000_000,
+                preset_sha256: Some(oa_sha256::sha256(&bytes)),
+            }
+        );
+        assert_eq!(
+            surveillance_ca_run_settings(&new_surveillance()),
+            CaRunSettings {
+                source: CaSource::Development,
+                default_h_m: 1300.0,
+                default_v_ft: 300.0,
+                look_ahead_ns: 120_000_000_000,
+                preset_sha256: None,
+            }
+        );
+    }
+
+    fn ca_state(s: &Surveillance, now_ns: i64) -> oa_safety::net::NetState {
+        oa_safety::net::net_status(&s.states, &s.inhibits, NetId::ConflictAlert, now_ns).state
+    }
+
+    // REQ: OA-CA-011, OA-SAF-003
+    #[test]
+    fn development_settings_degrade_a_running_conflict_alert_net_and_a_real_fault_wins() {
+        let degraded = oa_safety::net::NetState::Degraded {
+            reason: Reason::DevelopmentParameters,
+            area: oa_safety::net::Area::Whole,
+            count: 0,
+        };
+        let far_pair = |s: &mut Surveillance, t_ns: i64| {
+            // 45 N and 46 N: a degree (about 111,000 m) apart, far outside every volume.
+            let rows = [still_track(0x100001, 45.0), still_track(0x100002, 46.0)];
+            let out = oa_ca::ca_cycle_with_inhibits(
+                &mut s.ca,
+                t_ns,
+                &rows,
+                &mut s.alerts,
+                &mut s.events,
+                &mut s.states,
+                &mut s.inhibits,
+            );
+            (
+                out.report,
+                degrade_for_development_settings(s, t_ns, out.report),
+            )
+        };
+
+        // A development session whose cycle ran clean reports the new reason, whole area, no count.
+        let mut dev = new_surveillance();
+        assert_eq!(dev.ca_run.source, CaSource::Development);
+        let (report, result) = far_pair(&mut dev, SECOND_NS);
+        assert_eq!(report, NetReport::Running);
+        assert_eq!(result, Ok(()));
+        assert_eq!(ca_state(&dev, SECOND_NS), degraded);
+
+        // The same cycle on a preset session stays running.
+        let (mut issued, _) = preset_surveillance(&crate::runtime::test_ca_preset_bytes(1300, 300));
+        let (report, result) = far_pair(&mut issued, SECOND_NS);
+        assert_eq!((report, result), (NetReport::Running, Ok(())));
+        assert_eq!(
+            ca_state(&issued, SECOND_NS),
+            oa_safety::net::NetState::Running
+        );
+
+        // A genuine unavailable wins: a cycle dated at the previous cycle's time is out of order
+        // and publishes Unavailable(SurveillanceLost); the degrade must not replace it.
+        let (report, result) = far_pair(&mut dev, SECOND_NS);
+        assert_eq!(
+            report,
+            NetReport::Unavailable {
+                reason: Reason::SurveillanceLost
+            }
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            ca_state(&dev, SECOND_NS),
+            oa_safety::net::NetState::Unavailable {
+                reason: Reason::SurveillanceLost
+            }
+        );
+
+        // A degraded report for a real reason also wins (equal severity: the cycle's reason
+        // stays). One row with a non-finite latitude is one unusable input row, so the cycle
+        // reports Degraded(InputMissing, whole, count 1).
+        let mut dev = new_surveillance();
+        let rows = [still_track(0x100001, f64::NAN), still_track(0x100002, 46.0)];
+        let out = oa_ca::ca_cycle_with_inhibits(
+            &mut dev.ca,
+            SECOND_NS,
+            &rows,
+            &mut dev.alerts,
+            &mut dev.events,
+            &mut dev.states,
+            &mut dev.inhibits,
+        );
+        let real = NetReport::Degraded {
+            reason: Reason::InputMissing,
+            area: oa_safety::net::Area::Whole,
+            count: 1,
+        };
+        assert_eq!(out.report, real);
+        assert_eq!(
+            degrade_for_development_settings(&mut dev, SECOND_NS, out.report),
+            Ok(())
+        );
+        assert_eq!(
+            ca_state(&dev, SECOND_NS),
+            oa_safety::net::NetState::Degraded {
+                reason: Reason::InputMissing,
+                area: oa_safety::net::Area::Whole,
+                count: 1,
+            }
+        );
     }
 }

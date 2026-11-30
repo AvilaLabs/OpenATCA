@@ -1367,6 +1367,10 @@ fn a_configuration_out_of_range_is_refused_naming_the_value() {
     );
     assert_eq!(
         bad(&|c| {
+            // The filler volume is below the plausibility floors; give it valid minima so the
+            // area is what is refused.
+            c.volumes[0].h_m = 1000.0;
+            c.volumes[0].v_ft = 300.0;
             c.volumes[0].area = Area::Box {
                 lat_min_e7: 10,
                 lat_max_e7: 5,
