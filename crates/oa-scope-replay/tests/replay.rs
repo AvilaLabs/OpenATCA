@@ -1705,6 +1705,109 @@ fn a_run_that_loses_work_writes_everything_says_so_and_fails_unless_allowed() {
     );
 }
 
+/// A clip like `write_inputs`, but of two aircraft, each report built by `make(aircraft, row)`.
+/// One report a second for 150 s at 250 knots east, in one frame a second.
+fn write_two_aircraft_clip(
+    dir: &std::path::Path,
+    make: impl Fn(usize, i64, &mut Row),
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let snap = dir.join("m.snap");
+    std::fs::write(&snap, oa_airspace::snapshot::encode(&model()).unwrap()).unwrap();
+    let oaf = dir.join("clip.oaf");
+    let mut file = Vec::new();
+    for sec in 0..150i64 {
+        let mut r = Reports::default();
+        for (k, addr) in [0xA00011u32, 0xA00012].into_iter().enumerate() {
+            let mut row: Row = ROW_EMPTY;
+            row.time_ns = T0 + sec * S;
+            row.icao = addr;
+            row.lat_e7 = ORD.0 + 200_000 * k as i32;
+            row.lon_e7 = ORD.1 - 1_000_000 + (sec as i32) * 15_700;
+            row.baro_alt_ft = 10_000 + 1_000 * k as i32;
+            row.gs_dkt = 2_500;
+            row.track_ddeg = 900;
+            make(k, sec, &mut row);
+            reports_push(&mut r, &row);
+        }
+        let mut payload = Vec::new();
+        encode_payload(&mut payload, &r, 0, 2).unwrap();
+        let mut buf = vec![0u8; payload.len() + 256];
+        let n =
+            oa_feed::encode_frame(&mut buf, 1, 0, sec as u64, T0 + sec * S, 0, &payload).unwrap();
+        file.extend_from_slice(&buf[..n]);
+    }
+    std::fs::write(&oaf, file).unwrap();
+    (snap, oaf)
+}
+
+// REQ: OA-DSP-051
+#[test]
+fn tracked_mode_draws_below_bar_and_unknown_quality_aircraft_and_reports_them_as_such() {
+    let dir = tmp("replay-cli-live-quality");
+    // Aircraft 0 reports NACp 7 (below the 91.227 bar of 8) with every other field at the bar;
+    // aircraft 1 reports no quality field at all.
+    let (snap, oaf) = write_two_aircraft_clip(&dir, |k, _, row| {
+        if k == 0 {
+            row.nic = 8;
+            row.nac_p = 7;
+            row.nac_v = 2;
+            row.sil = 3;
+            row.version = 2;
+        }
+    });
+    let mut said = Vec::new();
+    cli::run(&cli_args(&snap, &oaf, &dir.join("out"), &[]), &mut said).unwrap();
+    let said = String::from_utf8(said).unwrap();
+    // Clip frames are read from the warm-up start (T0 + 20 s) less the 2 s read margin up to the
+    // end of the last frame (T0 + 124 s) plus the margin: seconds 18..=126, that is 109 reports
+    // per aircraft, 218 in all. Live mode admits every one, and removes none as invalid.
+    assert!(
+        said.contains("adsb     of 218 reports, 218 admitted, 0 removed as invalid"),
+        "{said}"
+    );
+    assert!(!said.contains("passed the quality gates"), "{said}");
+    // Both are below the bar (NACp 7; no quality at all): 218 low quality. Only aircraft 1 has
+    // no accuracy to read: its 109 reports have unknown position accuracy.
+    assert!(
+        said.contains("218 low quality (below the 14 CFR 91.227 bar, tracked and marked) and 109 with unknown position accuracy"),
+        "{said}"
+    );
+    assert!(
+        said.contains("targets  at most 2 drawn in a frame"),
+        "{said}"
+    );
+    assert!(said.contains("loss     none"), "{said}");
+}
+
+// REQ: OA-DSP-051
+#[test]
+fn tracked_mode_report_counts_an_invalid_position_under_the_invalid_removal() {
+    // The clip decoder already drops a record whose position is off the globe (counted on the clip
+    // line), so an invalid report reaches the admission only from a caller that builds reports
+    // itself. Five reports: four valid ones and one with latitude 90 degrees plus one unit.
+    let mut reports = Reports::default();
+    for k in 0..5i64 {
+        let mut row: Row = ROW_EMPTY;
+        row.time_ns = T0 + k * S;
+        row.icao = 0xA00021;
+        row.lat_e7 = if k == 2 { 900_000_001 } else { ORD.0 };
+        row.lon_e7 = ORD.1 + 15_700 * k as i32;
+        row.nic = 8;
+        row.nac_p = 10;
+        row.nac_v = 2;
+        row.sil = 3;
+        row.version = 2;
+        reports_push(&mut reports, &row);
+    }
+    let (_, stats) = oa_track::adsb::adsb_measurements(&reports, &oa_track::adsb::LIVE_ADSB_CONFIG);
+    // 5 reports in; the invalid one is removed, the 4 others admitted, all at the bar (NACp 10,
+    // NIC 8, SIL 3, version 2) so none low quality, and with accuracy so none unknown.
+    assert_eq!(
+        cli::adsb_line(&stats),
+        "adsb     of 5 reports, 4 admitted, 1 removed as invalid (position off the globe); of the admitted, 0 low quality (below the 14 CFR 91.227 bar, tracked and marked) and 0 with unknown position accuracy"
+    );
+}
+
 // REQ: OA-DSP-051
 #[test]
 fn removal_names_match_oa_truth() {
@@ -2451,8 +2554,8 @@ fn raw_replay_witness_verifies_restart_prefix_and_fails_closed_on_damage_or_mism
 
 // REQ: OA-DSP-072
 #[test]
-fn raw_only_cli_withholds_source_stale_latest_and_same_time_disagreement_then_recovers() {
-    let dir = tmp("raw-source-stale");
+fn raw_only_cli_shows_a_flagged_fix_and_does_not_conflict_on_a_same_time_flag_difference() {
+    let dir = tmp("raw-after-gap");
     let (snap, _) = write_inputs(&dir);
     let addr = 0xA00031;
     let mut bytes = Vec::new();
@@ -2466,8 +2569,8 @@ fn raw_only_cli_withholds_source_stale_latest_and_same_time_disagreement_then_re
             ORD.1 + 100,
             oa_adsb::F_STALE,
         ),
-        // Same observation time and payload as the stale row, received later. Its fresh/stale
-        // disagreement must withhold the address, independent of unstable equal-key sort order.
+        // Same observation time and payload as the flagged row, received later. The flag marks
+        // the gap before a fix, not its quality, so the pair is a duplicate, not a conflict.
         raw_flagged_message(3, T0 + 9 * S + S / 2, T0 + 9 * S, addr, ORD.1 + 100, 0),
         raw_flagged_message(
             4,
@@ -2480,7 +2583,7 @@ fn raw_only_cli_withholds_source_stale_latest_and_same_time_disagreement_then_re
     ] {
         bytes.extend(frame);
     }
-    let source = dir.join("source-stale.oaf");
+    let source = dir.join("after-gap.oaf");
     std::fs::write(&source, bytes).unwrap();
     let out_dir = dir.join("out");
     let mut args_out = raw_cli_args(&snap, &source, &out_dir, "recorded");
@@ -2501,17 +2604,151 @@ fn raw_only_cli_withholds_source_stale_latest_and_same_time_disagreement_then_re
     let report = String::from_utf8(report).unwrap();
     assert!(report.contains("display  totals over 5 frames"), "{report}");
     assert!(
-        report.contains("2 target admissions; 2 targets drawn"),
+        report.contains("5 target admissions; 5 targets drawn"),
         "{report}"
     );
     assert!(
-        report.contains("1 source-stale address groups excluded; 2 source-stale same-time conflicts (included in contradictory total); 0 age-stale address groups (age > 3 s)"),
+        report.contains("3 address groups whose newest fix followed a gap (shown, not loss); 0 age-stale address groups (age > 3 s); 0 contradictory same-time address groups"),
         "{report}"
     );
     assert!(
         report.contains("7 observation visits withheld for later receipt"),
         "{report}"
     );
+}
+
+/// Runs the raw-only command over `frames` (clip frame bytes) for `count` frames from `start` Unix
+/// seconds, `step` seconds apart; the report text and the frame hashes.
+fn raw_run(
+    name: &str,
+    frames: Vec<Vec<u8>>,
+    start: &str,
+    step: &str,
+    duration: &str,
+) -> (String, Vec<String>) {
+    let dir = tmp(name);
+    let (snap, _) = write_inputs(&dir);
+    let source = dir.join("source.oaf");
+    std::fs::write(&source, frames.concat()).unwrap();
+    let out_dir = dir.join("out");
+    let mut a = raw_cli_args(&snap, &source, &out_dir, "recorded");
+    for (flag, value) in [
+        ("--start", start),
+        ("--step-s", step),
+        ("--duration-s", duration),
+    ] {
+        let at = a.iter().position(|v| v == flag).unwrap();
+        a[at + 1] = value.into();
+    }
+    let mut report = Vec::new();
+    cli::run(&a, &mut report).unwrap();
+    (String::from_utf8(report).unwrap(), raw_hashes(&out_dir))
+}
+
+// REQ: OA-DSP-072
+#[test]
+fn raw_only_draws_the_newest_fix_when_it_follows_a_gap_and_counts_it() {
+    let addr = 0xA00041;
+    // One frame at T0 + 9.5 s. The older row (T0 + 8 s) is unflagged; the newest (T0 + 9 s, 1.5 s
+    // old, inside the 3 s limit) carries F_STALE, the gap flag, and is 100 units east.
+    let flagged = vec![
+        raw_flagged_message(1, T0 + 8 * S, T0 + 8 * S, addr, ORD.1, 0),
+        raw_flagged_message(
+            2,
+            T0 + 9 * S,
+            T0 + 9 * S,
+            addr,
+            ORD.1 + 100,
+            oa_adsb::F_STALE,
+        ),
+    ];
+    let (report, hashes) = raw_run(
+        "raw-after-gap-newest",
+        flagged,
+        "1794772809.5",
+        "0.5",
+        "0.5",
+    );
+    // One frame, one address: 1 admission and 1 drawn, 1 group after a gap, nothing excluded,
+    // no conflict and no age-stale group.
+    assert!(report.contains("display  totals over 1 frames"), "{report}");
+    assert!(
+        report.contains("1 target admissions; 1 targets drawn"),
+        "{report}"
+    );
+    assert!(
+        report.contains("1 address groups whose newest fix followed a gap (shown, not loss); 0 age-stale address groups (age > 3 s); 0 contradictory"),
+        "{report}"
+    );
+    assert!(report.contains("loss     none"), "{report}");
+    // The same clip with the newest row unflagged draws the same picture: the flagged position is
+    // the one shown.
+    let plain = vec![
+        raw_flagged_message(1, T0 + 8 * S, T0 + 8 * S, addr, ORD.1, 0),
+        raw_flagged_message(2, T0 + 9 * S, T0 + 9 * S, addr, ORD.1 + 100, 0),
+    ];
+    let (plain_report, plain_hashes) =
+        raw_run("raw-after-gap-plain", plain, "1794772809.5", "0.5", "0.5");
+    assert!(
+        plain_report.contains("0 address groups whose newest fix followed a gap"),
+        "{plain_report}"
+    );
+    assert_eq!(hashes, plain_hashes);
+}
+
+// REQ: OA-DSP-072
+#[test]
+fn raw_only_draws_an_aircraft_whose_every_row_carries_the_flag() {
+    let addr = 0xA00042;
+    // Rows 21 s apart (T0 + 9 s and T0 + 30 s), as for an aircraft reporting less often than
+    // every 20 s: every row has F_STALE. Frames at T0 + 9.5 s and T0 + 30.5 s (step 21 s, duration
+    // 42 s: two whole steps) each see a 0.5 s old flagged row.
+    let frames = vec![
+        raw_flagged_message(1, T0 + 9 * S, T0 + 9 * S, addr, ORD.1, oa_adsb::F_STALE),
+        raw_flagged_message(
+            2,
+            T0 + 30 * S,
+            T0 + 30 * S,
+            addr,
+            ORD.1 + 300,
+            oa_adsb::F_STALE,
+        ),
+    ];
+    let (report, _) = raw_run("raw-every-row-flagged", frames, "1794772809.5", "21", "42");
+    // 2 frames, 2 admissions, both drawn, both after a gap, no loss.
+    assert!(report.contains("display  totals over 2 frames"), "{report}");
+    assert!(
+        report.contains("2 target admissions; 2 targets drawn"),
+        "{report}"
+    );
+    assert!(
+        report.contains("2 address groups whose newest fix followed a gap (shown, not loss)"),
+        "{report}"
+    );
+    assert!(report.contains("loss     none"), "{report}");
+}
+
+// REQ: OA-DSP-072
+#[test]
+fn raw_only_same_time_rows_that_differ_only_in_the_flag_are_not_a_conflict() {
+    let addr = 0xA00043;
+    // Two rows at T0 + 9 s with the same position, one flagged and one not, received 0.1 s apart;
+    // one frame at T0 + 9.5 s sees both. Position and kinematics match, so they collapse as an
+    // exact duplicate: 1 admission, 0 conflicts. The group counts once as after a gap.
+    let frames = vec![
+        raw_flagged_message(1, T0 + 9 * S, T0 + 9 * S, addr, ORD.1, oa_adsb::F_STALE),
+        raw_flagged_message(2, T0 + 9 * S + S / 10, T0 + 9 * S, addr, ORD.1, 0),
+    ];
+    let (report, _) = raw_run("raw-mixed-flags", frames, "1794772809.5", "0.5", "0.5");
+    assert!(
+        report.contains("1 target admissions; 1 targets drawn"),
+        "{report}"
+    );
+    assert!(
+        report.contains("1 address groups whose newest fix followed a gap (shown, not loss); 0 age-stale address groups (age > 3 s); 0 contradictory"),
+        "{report}"
+    );
+    assert!(report.contains("loss     none"), "{report}");
 }
 
 // REQ: OA-DSP-072

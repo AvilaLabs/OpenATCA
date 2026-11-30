@@ -4,8 +4,9 @@
 //! time. This path does not accept tracker rows, infer ownership, extrapolate, or coast. Only the
 //! newest observation at or before the display time is eligible; age at the inclusive finite
 //! cutoff is shown, and anything older is dropped. The CLI can separately supply a bounded
-//! per-row source-stale bit: a stale newest row suppresses its address without fallback, and a
-//! same-time fresh/stale disagreement is withheld as a conflict.
+//! per-row after-gap bit (the readsb "no position for 20 seconds before this one" flag). The
+//! position on such a row is current, so the bit never suppresses an address and never makes
+//! same-time rows conflict; it only feeds an informational count.
 
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
@@ -42,12 +43,11 @@ pub struct RawStats {
     pub observations_in: u64,
     pub future_observations: u64,
     pub future_only_addresses: u64,
-    /// Address groups whose newest unambiguous observation had the ADS-B source stale flag.
-    pub source_stale_addresses: u64,
-    /// Newest same-time groups with both fresh and source-stale rows; withheld as conflicts.
-    pub source_stale_conflicts: u64,
+    /// Address groups whose newest unambiguous observation followed a gap (the ADS-B stale flag
+    /// on any newest row). Informational: the observation is still shown, so this is not loss.
+    pub after_gap_addresses: u64,
     pub stale_addresses: u64,
-    /// Unique latest groups passing as-of, supplied source and age freshness checks with valid
+    /// Unique latest groups passing as-of and age freshness checks with valid
     /// coordinates, before map exclusion or target capacity. Off-map and unprojectable positions
     /// count; groups refused as invalid, stale or conflicting do not.
     pub fresh_valid_positions: u64,
@@ -105,7 +105,7 @@ fn same_or_before(a_addr: u32, a_time: i64, b_addr: u32, b_time: i64) -> bool {
 /// Validates all column lengths, size, and the address/time sort before changing set.
 fn validate_raw(
     columns: &RawObservationColumns<'_>,
-    source_stale: Option<&[bool]>,
+    after_gap: Option<&[bool]>,
 ) -> Result<usize, RawInputError> {
     let n = columns.t_ns.len();
     for (column, got) in [
@@ -130,10 +130,10 @@ fn validate_raw(
             max: MAX_RAW_OBSERVATIONS,
         });
     }
-    if let Some(stale) = source_stale {
+    if let Some(stale) = after_gap {
         if stale.len() != n {
             return Err(RawInputError::ColumnLength {
-                column: "source_stale",
+                column: "after_gap",
                 got: stale.len(),
                 want: n,
             });
@@ -160,19 +160,19 @@ pub fn raw_targets_at(
     proj: &Projection,
     set: &mut TargetSet,
 ) -> Result<RawStats, RawInputError> {
-    raw_targets_at_with_source_stale(columns, None, as_of_ns, proj, set)
+    raw_targets_at_with_after_gap(columns, None, as_of_ns, proj, set)
 }
 
-/// As [`raw_targets_at`], with one optional source-stale bit per row. The plain public columns
-/// stay unchanged for existing callers; raw CLI input can preserve ADS-B source quality here.
-pub(crate) fn raw_targets_at_with_source_stale(
+/// As [`raw_targets_at`], with one optional after-gap bit per row. The plain public columns
+/// stay unchanged for existing callers; raw CLI input can preserve the ADS-B stale flag here.
+pub(crate) fn raw_targets_at_with_after_gap(
     columns: &RawObservationColumns<'_>,
-    source_stale: Option<&[bool]>,
+    after_gap: Option<&[bool]>,
     as_of_ns: i64,
     proj: &Projection,
     set: &mut TargetSet,
 ) -> Result<RawStats, RawInputError> {
-    let n = validate_raw(columns, source_stale)?;
+    let n = validate_raw(columns, after_gap)?;
     targets_clear(set);
     let mut stats = RawStats {
         observations_in: n as u64,
@@ -214,13 +214,14 @@ pub(crate) fn raw_targets_at_with_source_stale(
         };
         let mut newest_payload = None;
         let mut conflict = false;
-        let mut source_stale_conflict = false;
+        let mut newest_after_gap = false;
         for index in start..end {
             if columns.t_ns.get(index).copied() != Some(newest_time) {
                 continue;
             }
-            let row_source_stale = source_stale
-                .and_then(|stale| stale.get(index))
+            // Only observation time and payload decide a conflict; the gap flag is not payload.
+            newest_after_gap |= after_gap
+                .and_then(|gap| gap.get(index))
                 .copied()
                 .unwrap_or(false);
             let payload = columns
@@ -230,9 +231,7 @@ pub(crate) fn raw_targets_at_with_source_stale(
                 .zip(columns.alt_ft.get(index))
                 .zip(columns.gs_dkt.get(index))
                 .zip(columns.track_ddeg.get(index))
-                .map(|((((&lat, &lon), &alt), &gs), &track)| {
-                    (lat, lon, alt, gs, track, row_source_stale)
-                });
+                .map(|((((&lat, &lon), &alt), &gs), &track)| (lat, lon, alt, gs, track));
             let Some(payload) = payload else {
                 return Err(RawInputError::ColumnLength {
                     column: "observation",
@@ -241,35 +240,22 @@ pub(crate) fn raw_targets_at_with_source_stale(
                 });
             };
             match newest_payload {
-                Some(previous @ (_, _, _, _, _, was_stale)) => {
-                    conflict |= previous != payload;
-                    source_stale_conflict |= was_stale != row_source_stale;
-                }
+                Some(previous) => conflict |= previous != payload,
                 None => newest_payload = Some(payload),
             }
         }
         if conflict {
             stats.conflicting_timestamps = stats.conflicting_timestamps.saturating_add(1);
-            if source_stale_conflict {
-                stats.source_stale_conflicts = stats.source_stale_conflicts.saturating_add(1);
-            }
             start = end;
             continue;
         }
-        let Some((lat_e7, lon_e7, alt_ft, gs_dkt, track_ddeg, newest_source_stale)) =
-            newest_payload
-        else {
+        let Some((lat_e7, lon_e7, alt_ft, gs_dkt, track_ddeg)) = newest_payload else {
             return Err(RawInputError::ColumnLength {
                 column: "observation",
                 got: start,
                 want: n,
             });
         };
-        if newest_source_stale {
-            stats.source_stale_addresses = stats.source_stale_addresses.saturating_add(1);
-            start = end;
-            continue;
-        }
         if as_of_ns
             .checked_sub(newest_time)
             .is_none_or(|age| age > RAW_STALE_CUTOFF_NS)
@@ -277,6 +263,9 @@ pub(crate) fn raw_targets_at_with_source_stale(
             stats.stale_addresses = stats.stale_addresses.saturating_add(1);
             start = end;
             continue;
+        }
+        if newest_after_gap {
+            stats.after_gap_addresses = stats.after_gap_addresses.saturating_add(1);
         }
         match map_position(proj, lat_e7, lon_e7) {
             MapPos::Invalid => stats.invalid_positions = stats.invalid_positions.saturating_add(1),
@@ -324,7 +313,7 @@ mod tests {
     use super::{validate_raw, RawInputError, RawObservationColumns};
 
     #[test]
-    fn optional_source_stale_column_must_match_the_observation_count() {
+    fn optional_after_gap_column_must_match_the_observation_count() {
         let columns = RawObservationColumns {
             t_ns: &[],
             addr: &[],
@@ -337,7 +326,7 @@ mod tests {
         assert_eq!(
             validate_raw(&columns, Some(&[true])),
             Err(RawInputError::ColumnLength {
-                column: "source_stale",
+                column: "after_gap",
                 got: 1,
                 want: 0,
             })

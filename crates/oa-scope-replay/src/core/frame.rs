@@ -5,7 +5,7 @@
 //! buffer. The time text of the frame is an input (the shell formats it).
 
 use crate::core::raw::{
-    raw_targets_at_with_source_stale, RawInputError, RawObservationColumns, RawStats,
+    raw_targets_at_with_after_gap, RawInputError, RawObservationColumns, RawStats,
 };
 use crate::core::rows::{
     convert_check, targets_at, Callsigns, ConvertConfig, ConvertStats, RowStore, RowsError,
@@ -284,14 +284,14 @@ pub fn replay_build_raw(
     as_of_ns: i64,
     stamp: &str,
 ) -> Result<(FrameInfo, RawStats), ReplayError> {
-    replay_build_raw_with_source_stale(r, observations, None, as_of_ns, stamp)
+    replay_build_raw_with_after_gap(r, observations, None, as_of_ns, stamp)
 }
 
-/// Raw replay for a shell that has source-stale metadata alongside the stable public columns.
-pub(crate) fn replay_build_raw_with_source_stale(
+/// Raw replay for a shell that has after-gap metadata alongside the stable public columns.
+pub(crate) fn replay_build_raw_with_after_gap(
     r: &mut Replay,
     observations: &RawObservationColumns<'_>,
-    source_stale: Option<&[bool]>,
+    after_gap: Option<&[bool]>,
     as_of_ns: i64,
     stamp: &str,
 ) -> Result<(FrameInfo, RawStats), ReplayError> {
@@ -325,9 +325,9 @@ pub(crate) fn replay_build_raw_with_source_stale(
         if !box_fits(half_span, one_line_bottom) {
             return Err(ReplayError::RawBannerDoesNotFit { width, height });
         }
-        let raw = raw_targets_at_with_source_stale(
+        let raw = raw_targets_at_with_after_gap(
             observations,
-            source_stale,
+            after_gap,
             as_of_ns,
             &r.view.proj,
             &mut r.set,

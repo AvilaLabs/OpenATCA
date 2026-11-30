@@ -27,6 +27,8 @@ oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-n
 
 The run ends with a report of everything it excluded or lost, by reason, with denominators.
 
+- **Admission:** every ADS-B report with a valid position is tracked at its own accuracy, as in
+  the regional session. The report counts low-quality reports and reports of unknown accuracy.
 - **Excluded by design:** input refused as invalid, jump-rejected measurements, frames outside
   the window, ended tracks, targets off the map, and values shown as clamped or unknown.
 - **Lost:** damaged or undecodable frames, refused messages, tracker output overflow, valid
@@ -48,6 +50,8 @@ archive.
 
 - Only the newest observation at or before the frame time is drawn. There is no coasting and no
   extrapolation.
+- A row with the ADS-B stale flag follows a gap of 20 s without a position. Its position is
+  current, so it is drawn, and its address is counted as following a gap.
 - An observation older than the cutoff is dropped.
 - `--raw-witness-out` writes a provenance witness. `--verify-raw-witness` checks a run against
   one.

@@ -1708,7 +1708,7 @@ the SFDPS `gufi` (they are different kinds of value, survey).
       small, a history dot, a text), a clipped stamp, and history dots dropped as off the globe.
   - **Not loss.** These are cases where the input was wrong and was refused, or the screen shows the
     result:
-    - ADS-B quality-gate removals;
+    - ADS-B positions removed as invalid (low-quality positions are tracked, not removed);
     - invalid records and measurements;
     - jump rejections;
     - status frames;
@@ -4736,13 +4736,19 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   count of hidden lines.
 - **OA-DSP-071** The banner box is opaque; targets whose symbol is under it are counted on it
   (`TARGETS UNDER BANNER: n`) and in the stats.
-- **OA-DSP-072** The offline raw replay uses bounded surveillance observations available to its
-  caller as of the frame. Only the newest fresh on-map observation for each address can take a
-  target slot. A newest ADS-B `F_STALE` observation suppresses its address without falling back
-  to older observations; a same-time fresh/stale disagreement is refused as a conflict. Source-stale
-  exclusions are counted separately from age-stale observations and rows withheld for later receipt.
-  Conflicting latest observations are refused and counted. The frame carries `RAW SURVEILLANCE ONLY`,
-  and a failed build makes its list unavailable to the rasterizer.
+- **OA-DSP-072** The offline raw replay draws the newest observation of each address as of the
+  frame, with no tracker.
+  - **Eligible.** Only observations available to the caller as of the frame. Only the newest fresh,
+    on-map observation of an address takes a target slot.
+  - **After a gap.** A row with the ADS-B stale flag (no position in the 20 s before it) is a
+    current position. It is drawn like any other. Its address is counted in
+    `after_gap_addresses`, which is informational, not loss.
+  - **Conflicts.** Latest observations that differ in time or position are refused and counted. A
+    difference in the stale flag alone is not a conflict.
+  - **Counts.** Age-stale observations and rows withheld until their receipt are counted
+    separately.
+  - **Frame.** The frame carries `RAW SURVEILLANCE ONLY`. A failed build makes its list unavailable
+    to the rasterizer.
 - **OA-DSP-073** The offline scope replay can show `FEED RADAR COVERAGE LIMITED` when same-instance
   interval counters report omitted work in radar association or initiation. The indication is
   independent of source freshness and does not total unlike or overlapping work counters. A

@@ -25,7 +25,8 @@
 //! with its denominator, and the loss line names every loss reason on its own. Two classes:
 //!
 //! * **Shown or by design**, never a failure, because the system did what it is for or the
-//!   screen says so: reports removed by the ADS-B quality gates, records the decoder dropped as
+//!   screen says so: reports removed as invalid (a position off the globe; every other report is
+//!   admitted and the below-bar ones are counted as low quality), records the decoder dropped as
 //!   invalid and measurements the tracker refused as invalid (input that is wrong is refused and
 //!   counted by reason), jump-rejected measurements, clip frames outside the window, status
 //!   frames, tracker rows before the window, tracks that ended, targets off the map, empty
@@ -65,7 +66,7 @@ use oa_display::project::{MAX_RANGE_NM, MIN_RANGE_NM};
 use oa_display::raster::frame_digest;
 use oa_display::traffic::{TrafficStyle, DEFAULT_STYLE, MAX_LEADER_MIN, MAX_TARGETS, MAX_TRAIL};
 use oa_sha256::to_hex;
-use oa_track::adsb::{adsb_measurements, AdsbConfig, AdsbStats};
+use oa_track::adsb::{adsb_measurements, AdsbStats, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
 use oa_track::{
     output_clear, output_len, output_new, tracker_advance, tracker_new, tracker_stats,
@@ -81,7 +82,8 @@ mod raw_replay;
 use raw_replay::run_raw_only;
 pub use raw_replay::{MAX_RAW_CLIP_BYTES, MAX_RAW_FRAME_VISITS};
 
-/// Why a report was removed by the ADS-B quality gates, indexing `AdsbStats::removed`. These are
+/// Why a report was removed, indexing `AdsbStats::removed`. The run uses the live admission, where
+/// only `invalid` can occur; the quality-gate reasons remain for the quality mode. These are
 /// the names of `oa_truth::REMOVE_NAMES`, kept here so that this crate does not link `oa-truth`;
 /// the test `removal_names_match_oa_truth` holds them equal to it.
 pub const REMOVE_NAMES: [&str; 13] = [
@@ -711,7 +713,7 @@ pub fn track_window_counted(
     let (calls, call_stats) =
         callsigns_from_reports(&reports).map_err(|e| failed("callsigns", e))?;
     sum.callsigns = call_stats;
-    let (meas, adsb_stats) = adsb_measurements(&reports, &AdsbConfig::default());
+    let (meas, adsb_stats) = adsb_measurements(&reports, &LIVE_ADSB_CONFIG);
     sum.adsb = adsb_stats;
     let cfg = match interval_stats(&meas) {
         Some(iv) => scoring_config(&DEFAULT_CONFIG, &iv),
@@ -956,6 +958,20 @@ pub fn totals_add(
     tot.columns_inconsistent += u64::from(cv.columns_inconsistent);
 }
 
+/// The `adsb` line of the run report. The live admission removes only reports with an invalid
+/// position; the rest are admitted and the below-bar ones counted, so no quality-gate reasons are
+/// listed.
+pub fn adsb_line(s: &AdsbStats) -> String {
+    format!(
+        "adsb     of {} reports, {} admitted, {} removed as invalid (position off the globe); of the admitted, {} low quality (below the 14 CFR 91.227 bar, tracked and marked) and {} with unknown position accuracy",
+        s.rows_in,
+        s.passed,
+        s.removed.first().copied().unwrap_or(0),
+        s.low_quality,
+        s.position_accuracy_unknown
+    )
+}
+
 fn show_counts(names: &[&str], counts: &[u64]) -> String {
     let parts: Vec<String> = names
         .iter()
@@ -1131,13 +1147,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         tr.frames_outside_window, tr.sealed_window_dropped, tr.reject_frames, tr.status_frames, tr.damaged_frames,
         tr.undecodable_payloads
     );
-    let _ = writeln!(
-        out,
-        "adsb     of {} reports, {} passed the quality gates; removed by reason: {}",
-        tr.adsb.rows_in,
-        tr.adsb.passed,
-        show_counts(&REMOVE_NAMES, &tr.adsb.removed)
-    );
+    let _ = writeln!(out, "{}", adsb_line(&tr.adsb));
     let _ = writeln!(
         out,
         "tracker  {} reports, {} measurements ({} refused as invalid: {}; {} jump-rejected), {} tracks confirmed, {} addresses, {} rows kept, {} rows lost, {:.0} ms",

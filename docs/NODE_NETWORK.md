@@ -287,12 +287,13 @@ order. Equal receipt timestamps are allowed.
 
 Raw replay accepts regular input files and caps reads at 512 MiB, history at 65,536 rows, and
 rendering work at 32 million history visits. The sealed path and time checks apply in both modes.
-Each address can contribute its newest fresh observation as of the rendered frame. A stale flag
-on that observation suppresses the address until fresh evidence arrives. Conflicting observations
-at the same time, including disagreement over that flag, are counted and withheld. A caller using
+Each address can contribute its newest fresh observation as of the rendered frame. A row with
+the ADS-B stale flag (no position in the 20 s before it) is current and is drawn; it is counted as
+following a gap. Observations at the same time that differ in position are counted and withheld;
+a difference in the stale flag alone is not a conflict. A caller using
 the lower-level columns API supplies its own receipt and source-quality checks. The offline
 drill draws observed positions with a finite age cutoff. Its raw-only picture says
-`NO FRESH RAW POSITIONS` when that frame has no unique latest source-fresh, age-fresh valid
+`NO FRESH RAW POSITIONS` when that frame has no unique latest age-fresh valid
 position; a valid off-map position and a valid position rejected only by target capacity still
 count as evidence. This picture cue is not a feed-outage classification.
 
