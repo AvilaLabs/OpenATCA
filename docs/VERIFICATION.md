@@ -213,9 +213,9 @@ itself is a bijection tested by the unit tests, not proved.
 * `FixedMap` over four slots with three operations, and over two slots with six operations, ran
   past 9 minutes (limit 10) without finishing (symbolic `Vec` of slots with nested probe loops); what
   is proved is two slots, four operations.
-* `check_split` (oa-bench) for symbolic sets of 2 rows each (three each, and a symbolic count of 0
+* Historical `check_split` source (`crates/oa-bench/src/split_check.rs`; [historical source: `crates/oa-bench/src/split_check.rs`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L126)) for symbolic sets of 2 rows each (three each, and a symbolic count of 0
   to 2, were also tried): the key comparison of 14 columns (a 96-byte `memcmp`) and the 30-column
-  `Reports` pushes did not finish within 10 minutes. It stays tested.
+  `Reports` pushes did not finish within 10 minutes. This historical test is not current verification credit.
 * A symbolic ADS-B payload with more than 4 records, and the real (unstubbed) record decoder inside
   the payload loop: 1 record with everything real ran past 15 minutes and 4.5 GB.
 

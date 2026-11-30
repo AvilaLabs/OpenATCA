@@ -25,7 +25,7 @@ building block for recovery, not a supervisor or state restoration mechanism. Se
 
 ## MSAW encounter measurement
 
-The [offline evaluator](../tools/oa-msaw/EVALUATION.md) compares complete alert evidence with
+The [historical source: `tools/oa-msaw/EVALUATION.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L626) compares complete alert evidence with
 independent synthetic hazard windows. It conserves timely/late/missed warning-onset counts,
 reports nuisance records and terminal loss observations separately, and distinguishes absent
 evidence from an empty log. Compressed episodes cannot establish continuous warning or every

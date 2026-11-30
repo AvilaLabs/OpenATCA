@@ -131,7 +131,7 @@ NOTAM, which `oa-notam` already decodes.
 Protocol before evidence, as everywhere in OpenATCA: the airports, days, metrics and pass marks are
 fixed in a hashed protocol before any result is seen.
 
-- **A surface encounter record.** `oa-encounter` already records surface encounters (1,559 of the
+- **A surface encounter record.** The historical `oa-encounter` source package ([historical source: `crates/oa-encounter/Cargo.toml`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L306)) records surface encounters (1,559 of the
   2,501 in the development hour). It is extended to record every runway occupancy conflict
   whether or not an alert would fire, which gives the evaluation set, as §5 of M5 does in the air.
 - **Tracking accuracy against ASDE-X output.** At ASDE-X airports on the 24 November 2026
