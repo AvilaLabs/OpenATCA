@@ -1,6 +1,6 @@
 # M0 — Airspace foundation: design
 
-Status: approved to build 2026-11-13.
+This is the airspace model design. What is built is in [STATUS.md](STATUS.md).
 
 ## Goal
 
@@ -11,7 +11,7 @@ milestone (tracking, alerts, shadow mode) reads its adaptation data from this mo
 This is the "site adaptation generated from source data" row of the benchmark standard (BENCHMARKS.md): what
 legacy systems maintain by hand per facility, we generate, check, hash and diff every cycle.
 
-## Inputs (cycle 2026-10-29)
+## Inputs
 
 | Source | File | What we take |
 |---|---|---|
@@ -25,31 +25,33 @@ legacy systems maintain by hand per facility, we generate, check, hash and diff 
 | NASR CSV | `*_CSV_DATA_STRUCTURE.csv` | The FAA's own schema: max lengths, types, nullability |
 | CIFP | `FAACIFP18` (ARINC 424-18, FAA exceptions in the CIFP Readme) | Airports, runways, navaids, waypoints, airways, SIDs/STARs/approaches as coded legs, class B/C/D shapes (UC), special use airspace (UR), Grid MORA (AS) |
 
-Raw downloads live outside the repo in `../openatca-data/raw/<source>-<cycle>/`, with SHA-256
-recorded in `DATA.md`. Tests that need full files read the directory named by the
-`OPENATCA_NASR` environment variable (renamed 2026-11-14; `OPENATCA_DATA` now names the whole `openatca-data` directory) and skip with a clear message when it is unset. Unit tests
-use small excerpts of the real files committed as fixtures (FAA aeronautical data is public).
+Raw downloads live outside the repository, with their SHA-256 recorded in [DATA.md](../DATA.md).
+Tests that need the full files read the directories named by `OPENATCA_NASR` and `OPENATCA_CIFP`,
+and are skipped when those are unset, as they are in CI. Unit tests use small excerpts of the real
+files, committed as fixtures; FAA aeronautical data is public.
 
 ## Crates
 
-All crates: Rust 2021 edition, `#![forbid(unsafe_code)]`, **no dependencies of any kind**
-(including dev-dependencies). Clippy clean with `-D warnings`.
+All crates: Rust 2021 edition, `#![forbid(unsafe_code)]`, no outside dependencies (only other
+workspace crates), clippy clean with `-D warnings`.
 
 | Crate | Role |
 |---|---|
 | `oa-csv` | RFC 4180 reader. Streaming, header-indexed access, hard limits on record and field size, errors carry line numbers. |
-| `oa-geo` | WGS-84 geodesy: validated `LatLon`, DMS parsing, ellipsoidal inverse and direct problems (Karney's method or Vincenty with a convergence guard), great-circle and rhumb segments, point-in-polygon on the ellipsoid surface. |
+| `oa-geo` | WGS-84 geodesy: validated `LatLon`, DMS parsing, ellipsoidal inverse and direct problems (Karney's method), great-circle and rhumb segments, point-in-polygon on the ellipsoid surface. |
 | `oa-nasr` | Typed NASR CSV records for the files above. Columns are resolved by header name, never position. Every file is validated against the FAA's `*_CSV_DATA_STRUCTURE.csv`. |
 | `oa-arinc424` | CIFP parser. Fixed-width 132-column records, continuation records, header records, the record-number and cycle trailer. Field positions are tested against real records. |
 | `oa-airspace` | The model: facilities, points, airways, procedures, class airspace, SUA, MORA grid. Builder, cross-source validation, deterministic serialization, hash and cycle diff. |
-| `oa-trace` | Requirements traceability checker (tool, not part of the runtime). |
 
-Binary: `oa-adapt` in `oa-airspace`:
+The command-line tool is `oa-adapt` (`tools/oa-adapt`). Its subcommands:
+- `build` makes a snapshot and its report from a NASR and a CIFP archive for one ARTCC;
+- `diff` compares two snapshots;
+- `package` and `issue` make an adaptation package, the second with change control and an audit
+  record;
+- `fleet-check` checks that every processor runs the issued package;
+- `route` converts route instructions against a snapshot or package.
 
-```
-oa-adapt build --data <dir> --cycle 2026-10-29 --artcc ZAU --out <file>   # snapshot + report
-oa-adapt diff  <snapshot-a> <snapshot-b>                                  # what changed
-```
+`oa-adapt --help` prints the full usage.
 
 ## Model rules
 
@@ -121,7 +123,8 @@ both supply an object, the model takes position from CIFP if the two agree withi
 otherwise takes CIFP and reports the disagreement (CIFP is the coded navigation data aircraft
 fly; NASR is the registry). The rule is stated in the report so it can be changed deliberately.
 
-**Snapshot format.** Little-endian binary: magic `OATCA-ADAPT`, format version, cycle, ARTCC,
+**Snapshot format.** Little-endian binary: magic `OATCA-ADAPT`, format version (5; versions 3
+and 4 are still read), cycle, ARTCC,
 selection parameters, the SHA-256 of each input archive, then each table in fixed order with
 its row count. The snapshot's identity is the SHA-256 of the whole file (A8). No table is
 written in hash-map order.
@@ -136,5 +139,5 @@ procedure that names a point we do not have), and the boundary-geometry Unknown.
 
 The CIFP customer agreement requires that anyone redistributing CIFP-derived data notify their
 users of reported errors, and that discovered CIFP errors be reported to FAA Aeronautical
-Information Services. Defects our validation finds are collected in the report and handled under
-the Avila Labs defect reporting policy (held and batched, Connor approves anything sent).
+Information Services. Defects the validation finds are collected in the report for submission to FAA
+Aeronautical Information Services.
