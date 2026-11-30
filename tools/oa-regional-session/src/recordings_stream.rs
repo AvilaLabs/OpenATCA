@@ -103,6 +103,7 @@ pub struct NormalizedInputCounts {
     pub adsb_quality_removed: [u64; 13],
     pub adsb_ground_excluded: u64,
     pub adsb_unknown_ground_refused: u64,
+    pub adsb_surface_obstacle_no_baro: u64,
     pub adsb_source_time_regressions: u64,
     pub adsb_rows_order_refused: u64,
     pub adsb_velocity_unavailable: u64,
@@ -1037,6 +1038,7 @@ fn accumulate_adapter_diagnostics(
             add!(adsb_rows_dropped);
             add!(adsb_ground_excluded);
             add!(adsb_unknown_ground_refused);
+            add!(adsb_surface_obstacle_no_baro);
             add!(adsb_source_time_regressions);
             add!(adsb_rows_order_refused);
             add!(adsb_velocity_unavailable);
@@ -3036,7 +3038,8 @@ mod tests {
         let source_ns = 1_893_456_780_000_000_000i64;
         let mut rows = (1..=255)
             .map(|icao| oa_adsb::Row {
-                baro_alt_ft: oa_adsb::NONE_I32,
+                // No ground speed: no usable tracker geometry, so a GroundUnknown no-op row.
+                gs_dkt: oa_adsb::NONE_U16,
                 ..crate::recordings::test_support::valid_adsb_row(
                     source_ns,
                     0x100000 + icao,

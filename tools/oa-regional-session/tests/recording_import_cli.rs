@@ -133,7 +133,7 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
     );
 
     // Two valid airborne reports one second apart exercise actual tracker confirmation. Ground
-    // and missing-altitude rows retain their distinct exclusions; a final malformed row is
+    // and missing-speed rows retain their distinct exclusions; a final malformed row is
     // quarantined by exact source ordinal without discarding its healthy siblings.
     // Keep the newest accepted track report one second before the 03:04:06 issue cutoff, so this
     // test exercises current surveillance rather than the product-withheld Slow-feed mode.
@@ -145,8 +145,10 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
     let mut ground = adsb_row(receipt_ns + 200_000_000, 41.900_200_0, -88.298_000_0);
     ground.flags |= oa_adsb::F_GROUND;
     ground.baro_alt_ft = oa_adsb::NONE_I32;
+    // No ground speed: no usable tracker geometry. (A row without barometric altitude is now a
+    // position with unknown altitude, so it no longer stands for the ground-unknown case.)
     let mut missing_altitude = adsb_row(receipt_ns + 400_000_000, 41.900_300_0, -88.297_000_0);
-    missing_altitude.baro_alt_ft = oa_adsb::NONE_I32;
+    missing_altitude.gs_dkt = oa_adsb::NONE_U16;
     let malformed = adsb_row(receipt_ns + 600_000_000, 41.900_400_0, -88.296_000_0);
     let frames = [
         encoded_adsb_capture(1, base_ns, &[first_position], None),
@@ -296,7 +298,7 @@ fn assert_imported_archive_rows(
         "{counts}"
     );
     assert!(counts.contains("adsb_rows_dropped: 1"), "{counts}");
-    // Missing altitude remains a normalized ground-unknown clear; only the malformed ADS-B row
+    // The missing-speed row remains a normalized ground-unknown clear; only the malformed ADS-B row
     // and refused flight row require manual handling.
     assert!(counts.contains("quarantine_records\t2"), "{counts}");
     assert!(
@@ -324,7 +326,7 @@ fn assert_imported_archive_rows(
     let ground_unknown = normalized
         .lines()
         .find(|line| line.contains("\tGROUND_UNKNOWN\t"))
-        .expect("missing-altitude ordinary row emits a ground-unknown event");
+        .expect("missing-speed ordinary row emits a ground-unknown event");
     let unknown_event = oa_regional_session::input::parse_event_line(ground_unknown).unwrap();
     assert_eq!(unknown_event.identity.aircraft_address, 0xABCDEF);
     assert_eq!(unknown_event.source_ns, header_ns + 400_000_000);

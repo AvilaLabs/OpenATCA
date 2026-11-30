@@ -99,8 +99,10 @@ is one cycle: 496 completed episodes (47,616 bytes) and 32 altitude losses (1,02
 than a completed-alert allocation multiplied by the 512-frame session limit. Log-overflow
 counters remain in the cycle statistics; end-of-input open episodes remain explicitly open.
 
-The scope is 800×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. Normalized
-positions here mean airborne traffic; ground/surface classification is not inferred. The CA
+The scope is 800×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. An ADS-B row
+without a usable barometric altitude is tracked with its altitude unknown, unless its emitter
+category is a surface vehicle or an obstacle; those rows are counted as
+`adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence. The CA
 settings (1,300 m horizontal, 300 ft vertical, 120 s lookahead) are synthetic development values,
 not operational FAA separation minima. Other safety nets display unavailable state until they
 have actual evaluated inputs. Transport receipt and accepted observation freshness are separate

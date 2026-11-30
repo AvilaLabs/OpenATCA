@@ -180,6 +180,9 @@ pub struct Surveillance {
     data_blocks_not_placed: usize,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
+    /// Addresses (strictly increasing) whose traffic detail is `SymbolOnly` in the current frame:
+    /// the renderer draws their symbol and no data block, so block collection expects none.
+    symbol_only_targets: Vec<u32>,
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, i64>,
@@ -230,6 +233,10 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
+        )?,
+        symbol_only_targets: crate::checkpoint::clone_vec(
+            &source.symbol_only_targets,
+            source.symbol_only_targets.capacity(),
         )?,
         msaw: source
             .msaw
@@ -766,6 +773,7 @@ pub fn surveillance_new_with_profile(
         data_blocks_not_placed: 0,
         priority_text_start: None,
         traffic_blocks: Vec::new(),
+        symbol_only_targets: Vec::new(),
     })
 }
 
@@ -1013,6 +1021,7 @@ fn surveillance_begin_with_resolution(
     s.data_blocks_not_placed = 0;
     s.priority_text_start = None;
     s.traffic_blocks.clear();
+    s.symbol_only_targets.clear();
     Ok(())
 }
 
@@ -2028,11 +2037,23 @@ fn render_scope_frame(
         }
     }
     s.traffic_blocks.clear();
+    s.symbol_only_targets.clear();
+    s.symbol_only_targets.extend(
+        context
+            .traffic_block_policies
+            .unwrap_or_default()
+            .iter()
+            .filter(|policy| {
+                policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
+            })
+            .map(|policy| policy.address),
+    );
     let mut data_blocks_not_placed = 0usize;
     let mut map_labels_yielded = declutter_scope_blocks(
         &mut s.scope.list,
         &s.scope.view.proj,
         &displayed,
+        &s.symbol_only_targets,
         &mut s.traffic_blocks,
         None,
         &mut data_blocks_not_placed,
@@ -2062,6 +2083,7 @@ fn render_scope_frame(
             &mut s.scope.list,
             &s.scope.view.proj,
             &targets_columns(&s.scope.set),
+            &s.symbol_only_targets,
             &mut s.traffic_blocks,
             Some(appended_text_start),
             &mut data_blocks_not_placed,
@@ -2672,6 +2694,7 @@ fn collect_block_groups(
     list: &DisplayList,
     projection: &Projection,
     targets: &oa_display::core::traffic::TargetColumns<'_>,
+    symbol_only: &[u32],
 ) -> Result<Vec<BlockGroup>, String> {
     let mut groups = Vec::with_capacity(targets.addr.len());
     let mut cursor = 0usize;
@@ -2689,6 +2712,11 @@ fn collect_block_groups(
         };
         let old_x = center.0.saturating_add(14 * 16);
         let old_y = center.1.saturating_sub(30 * 16);
+        // A `SymbolOnly` target is drawn without a data block by design; a Full or AltitudeOnly
+        // target without one is still an error.
+        if symbol_only.binary_search(&address).is_ok() {
+            continue;
+        }
         let Some(start) = (cursor..list.texts.x.len()).find(|&row| {
             list.texts.layer.get(row) == Some(&LAYER_BLOCK)
                 && list.texts.x.get(row) == Some(&old_x)
@@ -3074,12 +3102,13 @@ fn declutter_scope_blocks(
     list: &mut DisplayList,
     projection: &Projection,
     targets: &oa_display::core::traffic::TargetColumns<'_>,
+    symbol_only: &[u32],
     cached_groups: &mut Vec<BlockGroup>,
     obstacle_start: Option<usize>,
     not_placed: &mut usize,
 ) -> Result<usize, String> {
     let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, targets)?
+        collect_block_groups(list, projection, targets, symbol_only)?
     } else {
         refresh_block_groups(list, cached_groups)?
     };
@@ -3390,6 +3419,7 @@ fn surveillance_present_controls_inner(
         &mut s.scope.list,
         &s.scope.view.proj,
         &targets_columns(&s.scope.set),
+        &s.symbol_only_targets,
         &mut s.traffic_blocks,
         Some(priority_text_start),
         &mut s.data_blocks_not_placed,
@@ -4397,6 +4427,219 @@ mod tests {
         latest.ok_or_else(|| "confirmed-track fixture produced no frame".into())
     }
 
+    /// `position` with its longitude, eastward speed and altitude replaced.
+    fn position_with(
+        receipt_ns: i64,
+        address: u32,
+        sequence: u64,
+        longitude_e7: i32,
+        east_mmps: i32,
+        altitude_ft: Option<i32>,
+    ) -> NormalizedEvent {
+        let mut event = position(receipt_ns, receipt_ns, address, sequence);
+        event.identity.flight_gufi = u128::from(address);
+        if let EventKind::Position {
+            longitude_e7: lon,
+            east_mmps: east,
+            altitude_ft: altitude,
+            vertical_rate_fpm,
+            ..
+        } = &mut event.kind
+        {
+            *lon = longitude_e7;
+            *east = east_mmps;
+            *altitude = altitude_ft;
+            *vertical_rate_fpm = altitude_ft.map(|_| 0);
+        }
+        event
+    }
+
+    // Kills refusing the whole frame because a symbol-only target has no data block, and
+    // dropping an altitude-unknown aircraft from the scope.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn a_no_altitude_track_renders_its_symbol_without_a_data_block() -> Result<(), String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        // 0x123456 has no altitude and no flight view: SymbolOnly. 0x123457 has 20,000 ft:
+        // AltitudeOnly. Both at the same point, so their blocks would overlap if both existed.
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: if track.altitude_ft == NONE_I32 {
+                    TrafficBlockDetail::SymbolOnly
+                } else {
+                    TrafficBlockDetail::AltitudeOnly
+                },
+                flight_callsign: None,
+            })
+        };
+        let mut sequence = 0u64;
+        let mut latest = None;
+        for time in [SECOND_NS, 2 * SECOND_NS] {
+            surveillance_begin(&mut s, time)?;
+            for (address, altitude) in [(0x123456, None), (0x123457, Some(20_000))] {
+                sequence += 1;
+                let event = position_with(time, address, sequence, -870_000_000, 10_000, altitude);
+                surveillance_event(&mut s, &event)?;
+            }
+            latest = Some(surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?);
+        }
+        let frame = latest.ok_or("no frame")?;
+        // Two confirmed tracks, both displayed; the frame was not refused.
+        assert_eq!(frame.tracks.len(), 2);
+        assert_eq!(frame.displayed, 2);
+        let no_alt = frame
+            .tracks
+            .iter()
+            .position(|track| track.address == 0x123456)
+            .ok_or("no-altitude track missing")?;
+        assert_eq!(frame.tracks[no_alt].altitude_ft, NONE_I32);
+        assert_eq!(frame.flags[no_alt] & O_HAS_ALT, 0);
+        // 1 symbol-only target (no block) and 1 altitude-only block: exactly 1 block drawn.
+        let traffic = frame.traffic_stats.ok_or("scope not rendered")?;
+        assert_eq!(traffic.symbol_only_targets, 1);
+        assert_eq!(traffic.altitude_only_blocks, 1);
+        assert_eq!(traffic.full_blocks, 0);
+        assert_eq!(s.symbol_only_targets, vec![0x123456]);
+        // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", and the
+        // status line that shares the layer. The symbol-only target contributes no row.
+        let block_texts: Vec<&str> = (0..s.scope.list.texts.layer.len())
+            .filter(|&row| s.scope.list.texts.layer.get(row) == Some(&LAYER_BLOCK))
+            .map(|row| text_at(&s.scope.list, row))
+            .collect();
+        assert_eq!(block_texts.len(), 2, "{block_texts:?}");
+        assert_eq!(block_texts.iter().filter(|text| **text == "200").count(), 1);
+        assert!(block_texts
+            .iter()
+            .all(|text| *text == "200" || text.starts_with("REGIONAL RESEARCH")));
+        Ok(())
+    }
+
+    // A Full or AltitudeOnly target with no block is still an error; only a symbol-only one may
+    // lack it.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn a_missing_block_is_an_error_unless_the_target_is_symbol_only() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            targets_new, targets_push, Target, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("one target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: NONE_I32,
+                addr: 0x123456,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign: *b"\0\0\0\0\0\0\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                ident: NO_IDENT,
+                flags: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            },
+        )
+        .expect("well-formed target");
+        let list = list_new(ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        })
+        .expect("empty display list");
+        let columns = targets_columns(&targets);
+        // Not listed symbol-only: the missing block is an error.
+        assert_eq!(
+            collect_block_groups(&list, &projection, &columns, &[])
+                .err()
+                .as_deref(),
+            Some("displayed target has no corresponding data block")
+        );
+        // Another address listed symbol-only does not excuse this target.
+        assert!(collect_block_groups(&list, &projection, &columns, &[0x123457]).is_err());
+        // Listed symbol-only: no block expected, no group.
+        let groups = collect_block_groups(&list, &projection, &columns, &[0x123456])
+            .expect("symbol-only target needs no block");
+        assert!(groups.is_empty());
+    }
+
+    // An altitude-unknown track and an altitude-known track converging horizontally inside the CA
+    // volume raise an alert flagged alt-unknown: tested horizontally only, never excluded.
+    // REQ: OA-CA-006, OA-CA-021
+    #[test]
+    fn a_no_altitude_track_converging_with_a_known_one_raises_an_alt_unknown_alert(
+    ) -> Result<(), String> {
+        let mut s = new_surveillance();
+        // 0x123456 (no altitude) flies east at 100 m/s from -87.0000 deg; 0x123457 (20,000 ft)
+        // flies west at 100 m/s from 0.02 deg east of it (200_000 e7-degrees, 0.02 * 84,016
+        // m/deg at 41 N = 1,680 m). One second on, each has moved 100 m = 100 / 84,016 deg
+        // = 0.00119 deg = 11_900 e7-degrees, so the gap is 188_200 e7-degrees = 1,581 m and
+        // closing at 200 m/s: inside any CA horizontal volume of several NM.
+        let mut latest = None;
+        for (second, (west_lon, east_lon)) in
+            [(-870_000_000, -869_800_000), (-869_988_100, -869_811_900)]
+                .into_iter()
+                .enumerate()
+        {
+            let time = (second as i64 + 1) * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            surveillance_event(
+                &mut s,
+                &position_with(
+                    time,
+                    0x123456,
+                    2 * second as u64 + 1,
+                    west_lon,
+                    100_000,
+                    None,
+                ),
+            )?;
+            surveillance_event(
+                &mut s,
+                &position_with(
+                    time,
+                    0x123457,
+                    2 * second as u64 + 2,
+                    east_lon,
+                    -100_000,
+                    Some(20_000),
+                ),
+            )?;
+            latest = Some(surveillance_finish(&mut s, None)?);
+        }
+        let frame = latest.ok_or("no frame")?;
+        assert_eq!(frame.tracks.len(), 2);
+        let alert = frame
+            .ca_open
+            .iter()
+            .find(|alert| (alert.addr_a, alert.addr_b) == (0x123456, 0x123457))
+            .ok_or("the altitude-unknown pair was excluded from conflict alert")?;
+        assert_eq!(alert.flags & oa_ca::AF_ALT_UNKNOWN, oa_ca::AF_ALT_UNKNOWN);
+        // One pair this cycle, and it was the altitude-unknown one.
+        assert_eq!(frame.ca_stats.alt_unknown_pairs, 1);
+        Ok(())
+    }
+
     fn ground(receipt_ns: i64, source_ns: i64, address: u32, sequence: u64) -> NormalizedEvent {
         NormalizedEvent {
             receipt_ns,
@@ -5383,6 +5626,7 @@ mod tests {
                 list,
                 projection,
                 targets,
+                &[],
                 groups,
                 Some(obstacle_start),
                 &mut not_placed,
@@ -5646,6 +5890,7 @@ mod tests {
             &mut list,
             &projection,
             &targets_columns(&targets),
+            &[],
             &mut groups,
             None,
             &mut not_placed,

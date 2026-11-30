@@ -195,6 +195,9 @@ pub struct RecordedAdapterCounts {
     pub adsb_ground_excluded: u64,
     /// Unknown-ground rows rejected before publication because their address is not usable.
     pub adsb_unknown_ground_refused: u64,
+    /// Non-ground rows without a usable barometric altitude whose emitter category is a surface
+    /// vehicle or an obstacle. They stay GroundUnknown evidence and are never tracked.
+    pub adsb_surface_obstacle_no_baro: u64,
     /// Decoded source flag byte frequencies, including excluded ground/unknown rows.
     pub adsb_native_flag_values: [u64; 256],
     /// Decoded source selector frequencies, including absent/unknown selectors.
@@ -271,6 +274,7 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         adsb_rows_dropped: 0,
         adsb_ground_excluded: 0,
         adsb_unknown_ground_refused: 0,
+        adsb_surface_obstacle_no_baro: 0,
         adsb_native_flag_values: [0; 256],
         adsb_native_source_values: [0; 256],
         adsb_source_time_regressions: 0,
@@ -704,20 +708,38 @@ pub struct EventProvenance {
 enum AdsGroundClass {
     Ground,
     Airborne,
+    /// Not on the ground and no usable barometric altitude: tracked horizontally, altitude unknown.
+    AirborneNoBaro,
+    /// No usable barometric altitude and the emitter is a surface vehicle or an obstacle.
+    SurfaceOrObstacle,
+    /// Stale rows, which the caller quarantines before classification.
     Unknown,
 }
 
-/// `F_GROUND` is explicit ground classification. Numeric barometric altitude distinguishes
-/// ordinary POS from an unknown-ground row, but does not establish an airborne state in runtime.
-fn adsb_ground_class(flags: u8, baro_alt_ft: i32) -> AdsGroundClass {
+/// True for emitter category bytes that name something not flying: set C (high nibble 0xC) codes
+/// 1 and 2 (surface emergency vehicle, surface service vehicle) and 3 to 5 (point obstacle,
+/// cluster obstacle, line obstacle). `row.category` is the two hex digits of the DO-260B category
+/// as one byte (`"A3"` is 0xA3, 0 if absent); `C0` (no information), unknown, reserved and absent
+/// categories are not listed, so such an aircraft is tracked rather than hidden.
+fn surface_or_obstacle_category(category: u8) -> bool {
+    matches!(category, 0xc1..=0xc5)
+}
+
+/// `F_GROUND` is explicit ground classification. A numeric usable barometric altitude makes an
+/// airborne row; without one the row is still tracked, altitude unknown, unless the emitter
+/// category says it is a surface vehicle or an obstacle. Runtime does not take the altitude as
+/// proof of an airborne state.
+fn adsb_ground_class(flags: u8, baro_alt_ft: i32, category: u8) -> AdsGroundClass {
     if flags & F_STALE != 0 {
         AdsGroundClass::Unknown
     } else if flags & F_GROUND != 0 {
         AdsGroundClass::Ground
     } else if baro_alt_ft != NONE_I32 && usable_adsb_altitude(baro_alt_ft) {
         AdsGroundClass::Airborne
+    } else if surface_or_obstacle_category(category) {
+        AdsGroundClass::SurfaceOrObstacle
     } else {
-        AdsGroundClass::Unknown
+        AdsGroundClass::AirborneNoBaro
     }
 }
 
@@ -1712,7 +1734,8 @@ fn admit_adsb_reports(
             )?;
             AdsbRowOutput::Discarded
         } else {
-            match adsb_ground_class(row.flags, row.baro_alt_ft) {
+            let class = adsb_ground_class(row.flags, row.baro_alt_ft, row.category);
+            match class {
                 AdsGroundClass::Ground => {
                     context.out.counts.adsb_ground_excluded =
                         context.out.counts.adsb_ground_excluded.saturating_add(1);
@@ -1727,7 +1750,14 @@ fn admit_adsb_reports(
                         AdsbRowOutput::Ground
                     }
                 }
-                AdsGroundClass::Unknown => {
+                AdsGroundClass::SurfaceOrObstacle | AdsGroundClass::Unknown => {
+                    if class == AdsGroundClass::SurfaceOrObstacle {
+                        context.out.counts.adsb_surface_obstacle_no_baro = context
+                            .out
+                            .counts
+                            .adsb_surface_obstacle_no_baro
+                            .saturating_add(1);
+                    }
                     if ground_unknown_row_identity_is_usable(&row) {
                         AdsbRowOutput::GroundUnknown
                     } else {
@@ -1739,7 +1769,9 @@ fn admit_adsb_reports(
                         AdsbRowOutput::Discarded
                     }
                 }
-                AdsGroundClass::Airborne => AdsbRowOutput::PositionPending,
+                AdsGroundClass::Airborne | AdsGroundClass::AirborneNoBaro => {
+                    AdsbRowOutput::PositionPending
+                }
             }
         };
         rows.push(AdmittedAdsbRow {
@@ -1797,6 +1829,13 @@ fn publish_adsb_measurement(
             context.out.counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
     };
+    // Only a usable barometric altitude is published. A geometric altitude (flagged by the
+    // adapter) or an out-of-range barometric one leaves the position altitude-unknown, and the
+    // vertical rate, which pairs with the altitude, is dropped with it.
+    let baro_alt_ft = (measurement.alt_ft != oa_track::NONE_I32
+        && measurement.flags & oa_track::M_ALT_GEOMETRIC == 0
+        && usable_adsb_altitude(measurement.alt_ft))
+    .then_some(measurement.alt_ft);
     let position = RecordedPosition {
         receipt_ns: issue_receipt_ns,
         source_ns: measurement.toa_ns,
@@ -1806,11 +1845,11 @@ fn publish_adsb_measurement(
         centre: context.adsb_centre,
         latitude_e7: measurement.lat_e7,
         longitude_e7: measurement.lon_e7,
-        altitude_ft: (measurement.alt_ft != oa_track::NONE_I32).then_some(measurement.alt_ft),
+        altitude_ft: baro_alt_ft,
         east_mmps,
         north_mmps,
-        vertical_rate_fpm: (measurement.vrate_fpm != oa_track::NONE_I32)
-            .then_some(measurement.vrate_fpm),
+        vertical_rate_fpm: baro_alt_ft
+            .and((measurement.vrate_fpm != oa_track::NONE_I32).then_some(measurement.vrate_fpm)),
     };
     let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
     context.out.counts.adsb_unknown_gufi_positions = context
@@ -3607,11 +3646,12 @@ pub(crate) mod test_support {
         } else {
             overfull.push(position_a);
         }
-        let mut clear_a = oa_adsb::Row {
-            baro_alt_ft: -2_500,
+        // A valid position with no ground speed has no usable geometry for the tracker, so it is
+        // published as GroundUnknown clearing evidence.
+        let clear_a = oa_adsb::Row {
+            gs_dkt: oa_adsb::NONE_U16,
             ..valid_adsb_row(clear_receipt - lag_ns, pair[0], 410_000_000, -870_000_000)
         };
-        clear_a.gs_dkt = 194;
         let frames = vec![
             frame(1, base, &grounds)?,
             frame(
@@ -4481,11 +4521,42 @@ mod tests {
         );
     }
 
+    // REQ: OA-RPL-037
     #[test]
-    fn numeric_baro_only_selects_adsb_position_admission() {
-        assert_eq!(adsb_ground_class(F_GROUND, 0), AdsGroundClass::Ground);
-        assert_eq!(adsb_ground_class(0, NONE_I32), AdsGroundClass::Unknown);
-        assert_eq!(adsb_ground_class(0, 12_000), AdsGroundClass::Airborne);
+    fn numeric_baro_and_category_select_adsb_position_admission() {
+        // Explicit ground wins; a usable numeric baro is airborne whatever the category.
+        assert_eq!(adsb_ground_class(F_GROUND, 0, 0), AdsGroundClass::Ground);
+        assert_eq!(adsb_ground_class(0, 12_000, 0), AdsGroundClass::Airborne);
+        assert_eq!(adsb_ground_class(0, 12_000, 0xc2), AdsGroundClass::Airborne);
+        // No usable baro (absent, or outside -2,000..=100,000 ft): tracked, altitude unknown,
+        // unless the category is surface emergency/service vehicle (C1, C2) or point, cluster or
+        // line obstacle (C3, C4, C5). C0 (no information), C6, A3, B1 and an absent category (0)
+        // are all tracked: hiding a real aircraft is the worse error.
+        for category in [0x00, 0xa3, 0xb1, 0xc0, 0xc6, 0xd1, 0xff] {
+            assert_eq!(
+                adsb_ground_class(0, NONE_I32, category),
+                AdsGroundClass::AirborneNoBaro
+            );
+        }
+        assert_eq!(
+            adsb_ground_class(0, -2_500, 0),
+            AdsGroundClass::AirborneNoBaro
+        );
+        assert_eq!(
+            adsb_ground_class(0, 100_001, 0),
+            AdsGroundClass::AirborneNoBaro
+        );
+        for category in 0xc1..=0xc5 {
+            assert_eq!(
+                adsb_ground_class(0, NONE_I32, category),
+                AdsGroundClass::SurfaceOrObstacle
+            );
+        }
+        // Stale is classified Unknown (the caller quarantines it first).
+        assert_eq!(
+            adsb_ground_class(F_STALE, NONE_I32, 0),
+            AdsGroundClass::Unknown
+        );
     }
 
     // Kills dropping ground rows and replacing the raw receipt with its issue cutoff; also
@@ -4587,7 +4658,7 @@ mod tests {
         assert_eq!(adapted.quarantine[0].row_locator, 1);
     }
 
-    // Kills dropping raw position evidence solely because tracking lacks altitude, velocity, or quality.
+    // Kills dropping raw position evidence solely because tracking lacks velocity or quality.
     // REQ: OA-RPL-037
     #[test]
     fn ordinary_rows_without_measurements_emit_ground_unknown_only_for_valid_positions() {
@@ -4617,14 +4688,6 @@ mod tests {
                 .expect("synthetic source row is adapted")
         };
 
-        let mut missing_baro =
-            test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
-        missing_baro.baro_alt_ft = NONE_I32;
-        missing_baro.geom_alt_ft = 12_000;
-        let unusable_present_baro = oa_adsb::Row {
-            baro_alt_ft: -2_500,
-            ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000)
-        };
         let mut missing_velocity =
             test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
         missing_velocity.gs_dkt = oa_adsb::NONE_U16;
@@ -4640,13 +4703,7 @@ mod tests {
             .expect("the fixture source table names MLAT");
         non_adsb_source.source = mlat_source;
 
-        for source in [
-            missing_baro,
-            unusable_present_baro,
-            missing_velocity,
-            quality_rejected,
-            non_adsb_source,
-        ] {
+        for source in [missing_velocity, quality_rejected, non_adsb_source] {
             let adapted = adapt_row(source);
             assert_eq!(adapted.events.len(), 2);
             assert_eq!(
@@ -4667,10 +4724,6 @@ mod tests {
             assert_eq!(unknown.input_receipt_ns, source_ns);
             assert_eq!(provenance.emitted_item_ordinal, 1);
             assert_eq!(provenance.native_source, [source.source, 0]);
-            if source.baro_alt_ft == -2_500 {
-                assert!(adapted.quarantine.is_empty());
-                assert_eq!(adapted.counts.adsb_unknown_ground_refused, 0);
-            }
             if source.source == mlat_source {
                 assert_eq!(
                     adapted.counts.adsb_quality_removed[oa_track::adsb::REM_SOURCE],
@@ -4682,12 +4735,12 @@ mod tests {
                 .contains("\tGROUND_UNKNOWN\n"));
         }
 
-        let mut no_identity = missing_baro;
+        let mut no_identity = missing_velocity;
         no_identity.icao = 0;
         let rejected_identity = adapt_row(no_identity);
         assert!(rejected_identity.events.is_empty());
 
-        let unseeded = test_support::adsb_frame(1, 0, 1, source_ns, None, 0, &[missing_baro])
+        let unseeded = test_support::adsb_frame(1, 0, 1, source_ns, None, 0, &[missing_velocity])
             .expect("unseeded horizontal fixture encodes");
         let unseeded_result = adapt_recorded_frames(
             core::slice::from_ref(&unseeded),
@@ -4706,11 +4759,210 @@ mod tests {
             Some(EventKind::GroundUnknown)
         );
 
-        let mut malformed_position = missing_baro;
+        let mut malformed_position = missing_velocity;
         malformed_position.lat_e7 = 910_000_000;
         let rejected_position = adapt_row(malformed_position);
         assert!(rejected_position.events.is_empty());
         assert_eq!(rejected_position.quarantine.len(), 1);
+    }
+
+    fn adapt_no_baro_rows(rows: &[oa_adsb::Row], receipts: &[i64]) -> RecordedAdaptation {
+        let frames: Vec<_> = rows
+            .iter()
+            .zip(receipts)
+            .enumerate()
+            .map(|(index, (row, &receipt_ns))| {
+                test_support::adsb_frame(
+                    1,
+                    0,
+                    u64::try_from(index).expect("small fixture index") + 1,
+                    receipt_ns,
+                    None,
+                    u64::try_from(index).expect("small fixture index") * 4096,
+                    core::slice::from_ref(row),
+                )
+                .expect("no-baro source row encodes")
+            })
+            .collect();
+        let total_decoded_bytes = frames
+            .iter()
+            .map(|frame| u64::try_from(frame.payload.len()).expect("payload length"))
+            .sum();
+        adapt_recorded_frames(
+            &frames,
+            RecordingCounts {
+                total_decoded_bytes,
+                ..RecordingCounts::default()
+            },
+            16,
+            *b"ZAU1",
+        )
+        .expect("no-baro rows adapt")
+    }
+
+    // Kills treating a non-ground row without barometric altitude as unknown-ground evidence: an
+    // airborne aircraft would then never reach the tracker, scope, conflict alert or MSAW.
+    // REQ: OA-RPL-037
+    #[test]
+    fn airborne_row_without_baro_becomes_a_position_and_a_confirmed_altitude_unknown_track() {
+        let base_ns = 1_893_456_780_000_000_000i64;
+        // Four rows one second apart, category A3, geometric altitude only. gs_dkt 4500 is
+        // 450.0 kt at track 90.0 deg: 450 * 0.514444 = 231.5 m/s east, 0 north. In one second
+        // that is 231.5 m = 231.5 / (111_320 * cos 41 deg = 84_016 m/deg) = 0.002755 deg
+        // = about 27_500 e7-degrees of longitude, so the rows are mutually consistent.
+        let rows: Vec<_> = (0..4i64)
+            .map(|k| oa_adsb::Row {
+                baro_alt_ft: NONE_I32,
+                geom_alt_ft: 12_000,
+                category: 0xa3,
+                ..test_support::valid_adsb_row(
+                    base_ns + k * 1_000_000_000,
+                    0xABCDEF,
+                    410_000_000,
+                    -870_000_000 + 27_500 * i32::try_from(k).expect("small index"),
+                )
+            })
+            .collect();
+        let receipts: Vec<_> = rows.iter().map(|row| row.time_ns).collect();
+        let adapted = adapt_no_baro_rows(&rows, &receipts);
+        // Every row is a Position (4 events), none is ground evidence, none is counted refused.
+        assert_eq!(adapted.events.len(), 4);
+        assert_eq!(adapted.counts.adsb_unknown_ground_refused, 0);
+        assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 0);
+        assert!(adapted.quarantine.is_empty());
+        for (event, row) in adapted.events.iter().zip(&rows) {
+            let EventKind::Position {
+                latitude_e7,
+                longitude_e7,
+                altitude_ft,
+                east_mmps,
+                north_mmps,
+                vertical_rate_fpm,
+                ..
+            } = event.kind
+            else {
+                panic!(
+                    "a no-baro airborne row must be a position, got {:?}",
+                    event.kind
+                );
+            };
+            assert_eq!((latitude_e7, longitude_e7), (row.lat_e7, row.lon_e7));
+            // The geometric 12,000 ft is not published as the altitude; the rate has none.
+            assert_eq!((altitude_ft, vertical_rate_fpm), (None, None));
+            assert!((231_400..=231_600).contains(&east_mmps), "{east_mmps}");
+            assert!(north_mmps.abs() <= 1, "{north_mmps}");
+        }
+
+        // Fed to the tracker, the events give one confirmed track with no altitude.
+        let mut s = crate::surveillance::surveillance_new(
+            crate::cli::synthetic_model().expect("synthetic model"),
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 100.0,
+            },
+        )
+        .expect("surveillance setup");
+        let mut frame = None;
+        for event in &adapted.events {
+            crate::surveillance::surveillance_begin(&mut s, event.receipt_ns)
+                .expect("frame begins");
+            crate::surveillance::surveillance_event(&mut s, event).expect("position admitted");
+            frame = Some(crate::surveillance::surveillance_finish(&mut s, None).expect("frame"));
+        }
+        let frame = frame.expect("four frames ran");
+        assert_eq!(frame.tracks.len(), 1);
+        assert_eq!(frame.tracks[0].address, 0xABCDEF);
+        assert_eq!(frame.tracks[0].altitude_ft, NONE_I32);
+        assert_eq!(frame.flags[0] & oa_track::O_HAS_ALT, 0);
+        assert_eq!(frame.measurement_rejections, 0);
+
+        // A barometric value outside -2,000..=100,000 ft is also unusable: tracked, no altitude,
+        // and the vertical rate that pairs with it is dropped.
+        for baro in [-2_500, 100_001] {
+            let row = oa_adsb::Row {
+                baro_alt_ft: baro,
+                vrate_fpm: 600,
+                ..test_support::valid_adsb_row(base_ns, 0xABCDEF, 410_000_000, -870_000_000)
+            };
+            let adapted = adapt_no_baro_rows(&[row], &[base_ns]);
+            assert_eq!(adapted.events.len(), 1, "{baro}");
+            assert!(
+                matches!(
+                    adapted.events[0].kind,
+                    EventKind::Position {
+                        altitude_ft: None,
+                        vertical_rate_fpm: None,
+                        ..
+                    }
+                ),
+                "{baro}: {:?}",
+                adapted.events[0].kind
+            );
+        }
+    }
+
+    // Kills tracking a surface vehicle or obstacle as an aircraft, and dropping it unreported.
+    // REQ: OA-RPL-037
+    #[test]
+    fn surface_vehicle_and_obstacle_rows_without_baro_stay_ground_unknown_and_are_counted() {
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let row_with = |category: u8, baro_alt_ft: i32| oa_adsb::Row {
+            baro_alt_ft,
+            category,
+            ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 410_000_000, -870_000_000)
+        };
+        // C1 surface emergency vehicle, C2 surface service vehicle, C3 point obstacle, C4 cluster
+        // obstacle, C5 line obstacle: one row each, so each adaptation counts exactly 1.
+        for category in 0xc1..=0xc5u8 {
+            let adapted = adapt_no_baro_rows(&[row_with(category, NONE_I32)], &[source_ns]);
+            assert_eq!(adapted.events.len(), 1, "{category:#x}");
+            assert_eq!(adapted.events[0].kind, EventKind::GroundUnknown);
+            assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 1);
+            assert_eq!(adapted.counts.adsb_unknown_ground_refused, 0);
+        }
+        // C0 (no information), C6 (reserved), an absent category and an aircraft class are
+        // tracked: 1 position event, count 0.
+        for category in [0xc0, 0xc6, 0x00, 0xa1] {
+            let adapted = adapt_no_baro_rows(&[row_with(category, NONE_I32)], &[source_ns]);
+            assert!(
+                matches!(adapted.events[0].kind, EventKind::Position { .. }),
+                "{category:#x}"
+            );
+            assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 0);
+        }
+        // With a usable barometric altitude the category does not change today's handling.
+        let adapted = adapt_no_baro_rows(&[row_with(0xc2, 35_000)], &[source_ns]);
+        assert!(matches!(adapted.events[0].kind, EventKind::Position { .. }));
+        assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 0);
+        // An unusable identity is refused and counted as such, and the category count still
+        // reflects the classification (1): the row is never silently dropped.
+        let mut no_identity = row_with(0xc2, NONE_I32);
+        no_identity.icao = 0xFFFFFF;
+        let adapted = adapt_no_baro_rows(&[no_identity], &[source_ns]);
+        assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 1);
+    }
+
+    // Kills admitting a stale no-baro row as an aircraft.
+    // REQ: OA-RPL-037
+    #[test]
+    fn stale_row_without_baro_is_still_not_tracked() {
+        let source_ns = 1_893_456_780_000_000_000i64;
+        let row = oa_adsb::Row {
+            flags: F_STALE,
+            baro_alt_ft: NONE_I32,
+            category: 0xa3,
+            ..test_support::valid_adsb_row(source_ns, 0xABCDEF, 410_000_000, -870_000_000)
+        };
+        let adapted = adapt_no_baro_rows(&[row], &[source_ns + 500_000_000]);
+        // One stale row: removed once under REM_STALE, quarantined once, no event of any kind.
+        assert!(adapted.events.is_empty());
+        assert_eq!(
+            adapted.counts.adsb_quality_removed[oa_track::adsb::REM_STALE],
+            1
+        );
+        assert_eq!(adapted.quarantine.len(), 1);
+        assert_eq!(adapted.counts.adsb_surface_obstacle_no_baro, 0);
     }
 
     // The importer emits source evidence without shadowing runtime-owned phase capacity.

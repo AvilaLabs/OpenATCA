@@ -1604,7 +1604,8 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots
   in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds
   of feet and ground speed in knots over ten, each rounded to the nearest, `---` or `--` when absent, then the state
-  tags. Data blocks do not yet avoid one another (LS-401, M8).
+  tags. A target whose display policy is symbol-only has no data block, and a frame is not refused
+  for it; any other target without a block refuses the frame. Data blocks do not yet avoid one another (LS-401, M8).
 - **OA-DSP-041** A target set at capacity refuses the target, counts it and returns a typed error; it never truncates
   silently, and the frame shows `TARGETS NOT DRAWN: N` in the alert colour. Targets off the map area or under the
   legend strip are counted as off screen, not as refused. The traffic tables are sized for the set's capacity and a
@@ -7500,9 +7501,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-008** Input/output paths and source/receipt timestamps obey the sealed-data guard. A new closed run records input, adaptation, executable, settings and per-frame evidence hashes; incomplete runs have no valid completion marker.
 - **OA-REG-009** Local controller requests preserve receipt/source sequence order with authoritative flight updates. The bridge checks full displayed and current identity, generation, command/track freshness and actor authority; every queued request is completed explicitly, and invariant failure poisons the session.
 - **OA-REG-010** Default process recovery drills kill synthetic workers before apply, after apply and around authority acceptance, reconstruct identical admitted prefixes, fence stale/duplicate generations and bound stalled-worker cleanup. This is same-host recomputation, not an external exactly-once guarantee.
-- **OA-REG-011** The composed MSAW core receives the current tracker epoch and the age of its last accepted barometric observation. Missing or stale altitude and missing coverage remain explicit; horizontal receipts cannot refresh altitude evidence.
+- **OA-REG-011** The composed MSAW core receives the current tracker epoch and the age of its last accepted barometric observation. Missing or stale altitude and missing coverage remain explicit; horizontal receipts cannot refresh altitude evidence. An ADS-B aircraft that is not on the ground and has no usable barometric altitude (absent, geometric only, or outside -2,000 to 100,000 ft) is tracked horizontally with its altitude unknown; it is never published with a geometric altitude, and its reported vertical rate is dropped with the altitude. Only an emitter category of surface vehicle or obstacle (C1 to C5) keeps such a row out of tracking, and that row is counted.
 - **OA-REG-012** MSAW provider failure publishes unavailable without evaluating partial floor samples, preserves alert evidence and permits tracking, observed conflict alerts and scope presentation to continue. Synthetic floor/weather requires an explicit option; supplied sources retain hashes and receipt evidence.
-- **OA-REG-013** Bounded recorded ADS-B and SFDPS imports preserve exact native receipt provenance, admit events no earlier than the next whole-second cutoff, retain source timestamps and count unsupported, malformed, sealed and capacity-refused work. Closed imports use guarded new outputs and a completion marker written last.
+- **OA-REG-013** Bounded recorded ADS-B and SFDPS imports preserve exact native receipt provenance, admit events no earlier than the next whole-second cutoff, retain source timestamps and count unsupported, malformed, sealed and capacity-refused work, and rows withheld from tracking as surface vehicles or obstacles (`adsb_surface_obstacle_no_baro`). Closed imports use guarded new outputs and a completion marker written last.
 - **OA-REG-014** Vertical profile integration is opt-in and uses only explicit eligible performance evidence for the exact full flight key. Missing, duplicate or foreign evidence has a visible per-flight refusal and cannot change horizontal forecasts or observed safety nets.
 - **OA-REG-015** Operated replay selection checks the exact displayed address, generation and full identity; refusal clears selection and remains visible. Bounded console redraws replace only control primitives, preserve the observation epoch and safety presentation, and retain selection/input evidence.
 - **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss.
@@ -7576,8 +7577,8 @@ FAA value.
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
-- **OA-MSAW-003** A track with no altitude is counted and listed on that track (a gap of the aircraft)
-  and does not degrade the net; the other tracks are still evaluated.
+- **OA-MSAW-003** A track with no altitude is counted, listed on that track (a gap of the aircraft) and
+  counted toward the altitude-loss share of OA-MSAW-069; the other tracks are still evaluated.
 - **OA-MSAW-004** A path point without terrain or obstacle coverage is counted and listed. The net
   reports degraded input (`InputMissing`) and evaluates the points with coverage.
 - **OA-MSAW-005** Over the track budget the lowest predicted heights above the highest terrain of the track's own

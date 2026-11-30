@@ -68,7 +68,7 @@ Record (offsets from the start of the record):
 | 0 | 4 | icao, u32 | 24-bit address; bit 24 set when the address is not an ICAO address (readsb `~`) |
 | 4 | 4 | lat, i32 | 1e-7 degree |
 | 8 | 4 | lon, i32 | 1e-7 degree |
-| 12 | 4 | baro altitude, i32 | feet; `-2147483648` absent (on the ground, geometric-only, unknown) |
+| 12 | 4 | baro altitude, i32 | feet; `-2147483648` absent (on the ground, geometric-only, unknown). An airborne row without it is tracked with altitude unknown. |
 | 16 | 4 | geometric altitude, i32 | feet; `-2147483648` absent |
 | 20 | 4 | vertical rate, i32 | feet per minute (geometric if flag bit 2); `-2147483648` absent |
 | 24 | 8 | time, i64 | Unix nanoseconds (the source has 10 ms resolution) |

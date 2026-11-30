@@ -1652,6 +1652,45 @@ mod tests {
         assert!(crate::runtime::regional_pixels(&runtime).is_ok());
     }
 
+    // An airborne aircraft without altitude is a track, and MSAW counts it as not monitored for
+    // altitude: it is never skipped silently and it feeds the altitude-loss share degrade.
+    // REQ: OA-REG-011, OA-MSAW-003, OA-MSAW-069
+    #[test]
+    fn a_track_without_altitude_is_counted_unmonitored_and_degrades_the_net() {
+        let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
+        crate::runtime::regional_step(&mut runtime, &receipt(1, None)).unwrap();
+        let frame = crate::runtime::regional_step(&mut runtime, &receipt(2, None)).unwrap();
+        // One aircraft, two altitude-less reports: one confirmed track with no altitude.
+        let surveillance = &frame.surveillance;
+        assert_eq!(surveillance.tracks.len(), 1);
+        assert_eq!(surveillance.tracks[0].altitude_ft, i32::MIN);
+        // The tracker has no baro evidence, so MSAW has no altitude source for it: 1 row.
+        assert_eq!(surveillance.msaw_altitude_source_unknown, 1);
+        // The scope draws the symbol only: 1 symbol-only target, no data block.
+        let traffic = surveillance.traffic_stats.expect("scope rendered");
+        assert_eq!(traffic.symbol_only_targets, 1);
+        assert_eq!(traffic.altitude_only_blocks + traffic.full_blocks, 0);
+        let msaw = surveillance.msaw.as_ref().unwrap();
+        let stats = msaw.stats.unwrap();
+        // Submitted 1 row; alt_ft is NaN, so it is counted as alt_missing, not dropped.
+        assert_eq!(msaw.submitted_rows, 1);
+        assert_eq!(stats.alt_missing, 1);
+        assert!(msaw
+            .skipped
+            .iter()
+            .any(|skip| skip.addr == 0xabc101 && skip.why == oa_msaw::SkipWhy::AltitudeMissing));
+        // airborne = 1 row - 0 ground - 0 bad - 0 over capacity = 1; lost = 1 missing + 0 stale.
+        // 1 > share * 1 for any share below 1, so the net reads degraded for missing input.
+        assert_eq!(stats.alt_loss, 1);
+        assert!(matches!(
+            msaw.report,
+            NetReport::Degraded {
+                reason: oa_safety::net::Reason::InputMissing,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn msaw_alert_state_survives_mode_withholding_and_recovers_with_fresh_track_data() {
         let mut runtime = regional(regional_msaw_synthetic(32).unwrap());
