@@ -36,7 +36,7 @@ EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/
 EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s)<>`\"\']*)")
 ACTIVE_MANIFESTS = {
     "4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json"),
-    "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": ("source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff"))),
+    "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": ("source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff"))), "d56b432c9e2565cb2f6ee67d36f55d50aec13bd1": ("source/fb130fd/manifest.json",),
 }
 FENCE_RE = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND_RE = re.compile(r"(?P<cargo>(?<![\w./-])cargo(?:\\\r?\n|[^\n`])*)|(?P<bare>^[ \t]*(?:\$[ \t]*)?[A-Za-z_./][\w./-]*)(?=[ \t\n]|$)", re.M)
@@ -176,12 +176,12 @@ def _documented_command_errors(root, documents, tracked=None):
     builtins = {"cd", "echo", "eval", "exit", "export", "read", "set", "shift", "source", "test", "trap", "true", "false", "unset", "wait"}
     errors = []
     for source, kind, command in commands:
+        targets.clear(); defaults.clear(); manifests.clear(); versions.clear(); register(root_metadata)
         if kind != "cargo":
             workspace = command in targets or command in binaries or command.startswith(("oa-", "regional-", "openatca-"))
             if (workspace or (kind and command not in builtins and not shutil.which(command))) and command not in binaries:
                 errors.append(f"{source.relative_to(root)}: missing runnable command {command}")
             continue
-        targets.clear(); defaults.clear(); manifests.clear(); versions.clear(); register(root_metadata)
         try:
             tokens, options = shlex.split(command.replace("\\\n", " "), comments=True)[1:], {}
         except ValueError:
@@ -624,7 +624,7 @@ class VddFixture(unittest.TestCase):
         }]}
         readme = "tools/demo-cli/README.md"
         files = {readme: (
-            f"```sh\ncargo run --manifest-path {manifest} -p oa-feed-work-check --bin oa-feed-work-check\ncargo run -p oa-feed-work-check --bin oa-feed-work-check\n"
+            f"```sh\ncargo run --manifest-path {manifest} -p oa-feed-work-check --bin oa-feed-work-check\noa-feed-work-check --help\ncargo run -p oa-feed-work-check --bin oa-feed-work-check\n"
             f"cargo run --manifest-path {manifest} -p demo-cli --bin demo-cli\n"
             f"cargo run --manifest-path {manifest} -p --bin demo-cli\n"
             "cargo run --manifest-path tools/demo-cli/Cargo.toml -p demo-cli@9.0.0 --bin demo-cli\n"
@@ -633,7 +633,7 @@ class VddFixture(unittest.TestCase):
         self.assertEqual(self.doc_errors(files, metadata), [
             f"{readme}: missing cargo selector value --bin", f"{readme}: missing cargo selector value -p",
             f"{readme}: package demo-cli is not in manifest {manifest}", f"{readme}: wrong cargo package version demo-cli@9.0.0",
-            f"{readme}: missing runnable cargo target oa-feed-work-check oa-feed-work-check",
+            f"{readme}: missing runnable command oa-feed-work-check", f"{readme}: missing runnable cargo target oa-feed-work-check oa-feed-work-check",
         ])
 
     def test_unused_configured_manifest_failure_is_fatal(self):
