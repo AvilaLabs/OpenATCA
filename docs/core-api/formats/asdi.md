@@ -1,6 +1,8 @@
-# ASDI XML feed packet header (preview)
+# ASDI XML feed packet header (historical source only)
 
-`oa-asdi` implements the fixed packet header and sequence observations documented in the FAA
+HISTORICAL SOURCE ONLY: The `oa-asdi` package is absent from the current workspace. This page records its former partial header profile and carries no current capability or verification claim. Source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791).
+
+The historical `oa-asdi` source implemented the fixed packet header and sequence observations documented in the FAA
 *Aircraft Situation Display To Industry: Functional Description and Interface Control Document for
 the XML Version*, version 1.8, 15 April 2011. The type-1 heartbeat zero-size rule is supported by
 the FAA's public *TFMS-to-ASDI Interface Control Document* (CSC/TFMM-08/0473, March 2010 Release 3

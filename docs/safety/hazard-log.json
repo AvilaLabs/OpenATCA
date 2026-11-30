@@ -1538,39 +1538,39 @@
     },
     {
       "id": "OA-ASDI-001",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "`parse_header` accepts only an exact 32-byte ASDI XML ICD v1.8 header. It parses the timestamp's 14 digits, NUL and blank pad, and the four network-order 32-bit fields; malformed timestamp/calendar fields and packet types outside 1 and 2 are refused. The timestamp is exposed as components only, without timezone or epoch interpretation."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: `parse_header` accepts only an exact 32-byte ASDI XML ICD v1.8 header. It parses the timestamp's 14 digits, NUL and blank pad, and the four network-order 32-bit fields; malformed timestamp/calendar fields and packet types outside 1 and 2 are refused. The timestamp is exposed as components only, without timezone or epoch interpretation. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-ASDI-002",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Type 1 is accepted as a header-only heartbeat only when compressed and decompressed sizes are zero, per the public 2010 TFMS-to-ASDI ICD \u00a73.2.1.3.2.2.10. Type 2 is not decoded; `inspect_packet` returns the typed `XmlCompressedNotDecoded` status after validating exact declared packet length."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Type 1 is accepted as a header-only heartbeat only when compressed and decompressed sizes are zero, per the public 2010 TFMS-to-ASDI ICD \u00a73.2.1.3.2.2.10. Type 2 is not decoded; `inspect_packet` returns the typed `XmlCompressedNotDecoded` status after validating exact declared packet length. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-ASDI-003",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Packet length and declared compressed/decompressed sizes are checked against explicit caller-supplied caps before any payload processing. Caller caps cannot exceed the provisional 1 MiB hard ceiling for each payload size, matching the current `oa-xml` input default; this is an implementation bound, not a size promised by the ICD. No allocation occurs; both caps are explicit function inputs."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Packet length and declared compressed/decompressed sizes are checked against explicit caller-supplied caps before any payload processing. Caller caps cannot exceed the provisional 1 MiB hard ceiling for each payload size, matching the current `oa-xml` input default; this is an implementation bound, not a size promised by the ICD. No allocation occurs; both caps are explicit function inputs. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-ASDI-004",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Sequence values outside 0 through 100000 are refused. `observe_sequence` treats 100000-to-1 as the ordinary wrap and reports other nonzero mismatches as a gap/discontinuity."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Sequence values outside 0 through 100000 are refused. `observe_sequence` treats 100000-to-1 as the ordinary wrap and reports other nonzero mismatches as a gap/discontinuity. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-ASDI-005",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A later sequence zero is reported as `ZeroObserved`; it is not asserted to prove a restart or identify the cause of a discontinuity."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A later sequence zero is reported as `ZeroObserved`; it is not asserted to prove a restart or identify the cause of a discontinuity. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-ASDI-006",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Synthetic tests establish only the declared header, size and sequence behavior. The profile does not implement sockets, registration, credentials, zlib, XSD validation or ASDI message semantics, and makes no live interoperability claim."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Synthetic tests establish only the declared header, size and sequence behavior. The profile does not implement sockets, registration, credentials, zlib, XSD validation or ASDI message semantics, and makes no live interoperability claim. Historical source: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791)."
     },
     {
       "id": "OA-AST-001",
@@ -4904,51 +4904,51 @@
     },
     {
       "id": "OA-MODE-001",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "`oa-modes` accepts exactly one 14-octet long frame and supports only DF17 and DF18; every other input length or downlink format returns a typed refusal."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: `oa-modes` accepts exactly one 14-octet long frame and supports only DF17 and DF18; every other input length or downlink format returns a typed refusal. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-002",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "A DF17/DF18 frame is admitted only when the 24-bit extended-squitter parity check over all 112 bits has zero syndrome. The decoder neither corrects bits nor derives an address from parity."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A DF17/DF18 frame is admitted only when the 24-bit extended-squitter parity check over all 112 bits has zero syndrome. The decoder neither corrects bits nor derives an address from parity. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-003",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "The returned raw frame is byte-identical to input. The announced address is copied from the AA field; DF17 and DF18 CF=0 classify as ICAO-24, DF18 CF=1 as non-ICAO, CF=2, 3, 4 and 5 as TIS-B, and CF=6/7 as unclassified. CF=6's body uses the DF17 message formats and is decoded under OA-MODE-004; its AA field is not promoted to ICAO-24 by this decoder. This is not address registration validation."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The returned raw frame is byte-identical to input. The announced address is copied from the AA field; DF17 and DF18 CF=0 classify as ICAO-24, DF18 CF=1 as non-ICAO, CF=2, 3, 4 and 5 as TIS-B, and CF=6/7 as unclassified. CF=6's body uses the DF17 message formats and is decoded under OA-MODE-004; its AA field is not promoted to ICAO-24 by this decoder. This is not address registration validation. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-004",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "For DF17 and DF18 CF=0 or CF=6, type codes 1\u20134 decode category and eight supported IA-5 subset characters. Eight zero codes mean absent identification; an unsupported character code is a typed error. Unimplemented body formats remain available as raw bytes with their type code. DF18 CF=4 is identified as reserved TIS-B management, but its body remains uninterpreted."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: For DF17 and DF18 CF=0 or CF=6, type codes 1\u20134 decode category and eight supported IA-5 subset characters. Eight zero codes mean absent identification; an unsupported character code is a typed error. Unimplemented body formats remain available as raw bytes with their type code. DF18 CF=4 is identified as reserved TIS-B management, but its body remains uninterpreted. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-005",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "The first slice does not demodulate pulses, decode other DFs, perform error correction, reconstruct CPR position or join messages. No measurement time or position is invented."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The first slice does not demodulate pulses, decode other DFs, perform error correction, reconstruct CPR position or join messages. No measurement time or position is invented. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-006",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "This implementation is an experimental partial decoder, not a claim of DO-260B conformance or certification. Synthetic vectors are independent of recorded/SWIM data."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: This implementation is an experimental partial decoder, not a claim of DO-260B conformance or certification. Synthetic vectors are independent of recorded/SWIM data. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-007",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "For DF17 and DF18 CF=0 or CF=6 airborne position messages (TC 9\u201318), an all-zero 12-bit altitude subfield is reported as unavailable. With Q=1, the decoder extracts N from the 11 altitude bits and reports the encoded value as `25*N - 1000` feet, including the code range endpoints -1000 and 50175 ft. This one-frame API does not establish the altitude's datum/source. Q=0 (100-foot Mode C/Gillham encoding) is retained raw and explicitly marked unsupported; no altitude is fabricated. TC 20\u201322 and other CF families remain uninterpreted for altitude."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: For DF17 and DF18 CF=0 or CF=6 airborne position messages (TC 9\u201318), an all-zero 12-bit altitude subfield is reported as unavailable. With Q=1, the decoder extracts N from the 11 altitude bits and reports the encoded value as `25*N - 1000` feet, including the code range endpoints -1000 and 50175 ft. This one-frame API does not establish the altitude's datum/source. Q=0 (100-foot Mode C/Gillham encoding) is retained raw and explicitly marked unsupported; no altitude is fabricated. TC 20\u201322 and other CF families remain uninterpreted for altitude. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MODE-008",
-      "function": "offline_encounter_and_migration_evaluation",
-      "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
-      "register_clause": "For DF17 and DF18 CF=0 or CF=6 position messages, the decoder returns the raw CPR format flag and 17-bit latitude/longitude fields for surface TC 5\u20138 and airborne TC 9\u201318. These are encoded fields, not coordinates. The decoder does not pair even/odd frames, apply a local reference, infer a timestamp, or reconstruct a position."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: For DF17 and DF18 CF=0 or CF=6 position messages, the decoder returns the raw CPR format flag and 17-bit latitude/longitude fields for surface TC 5\u20138 and airborne TC 9\u201318. These are encoded fields, not coordinates. The decoder does not pair even/odd frames, apply a local reference, infer a timestamp, or reconstruct a position. Historical source: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806)."
     },
     {
       "id": "OA-MSAW-030",
@@ -8858,165 +8858,165 @@
     },
     {
       "id": "OA-WIND-001",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Pressure altitude becomes pressure by the ICAO standard atmosphere (exact, since pressure altitude is defined on the ISA): 1013.25 hPa at 0 ft, 506.0 at FL180, 300.9 at FL300, 226.32 at the tropopause, continuous across it, and the inverse round-trips. Non-finite input and altitudes outside -5000 m to 20 000 m are refused."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Pressure altitude becomes pressure by the ICAO standard atmosphere (exact, since pressure altitude is defined on the ISA): 1013.25 hPa at 0 ft, 506.0 at FL180, 300.9 at FL300, 226.32 at the tropopause, continuous across it, and the inverse round-trips. Non-finite input and altitudes outside -5000 m to 20 000 m are refused. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-002",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Horizontal interpolation is bilinear in the grid's own coordinates; a field linear in the grid indexes is reproduced exactly at any position inside the grid."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Horizontal interpolation is bilinear in the grid's own coordinates; a field linear in the grid indexes is reproduced exactly at any position inside the grid. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-003",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Vertical interpolation is linear in log-pressure between the bracketing isobaric levels; a field linear in ln p is reproduced exactly between levels, and the aircraft's pressure altitude is converted through the ISA pressure."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Vertical interpolation is linear in log-pressure between the bracketing isobaric levels; a field linear in ln p is reproduced exactly between levels, and the aircraft's pressure altitude is converted through the ISA pressure. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-004",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "U and V stored grid-relative (the grid's component flag) are rotated to east and north by the convergence angle at the query longitude; a uniform earth-relative wind stored grid-relative is recovered, is wrong without the rotation, and a grid that is already earth-relative is not rotated."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: U and V stored grid-relative (the grid's component flag) are rotated to east and north by the convergence angle at the query longitude; a uniform earth-relative wind stored grid-relative is recovered, is wrong without the rotation, and a grid that is already earth-relative is not rotated. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-005",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Time is linear between the two bracketing analysis hours; the answer reports the hours used and the weight; on an hour the weight is 0 (or 1 against the previous hour for the last)."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Time is linear between the two bracketing analysis hours; the answer reports the hours used and the weight; on an hour the weight is 0 (or 1 against the previous hour for the last). Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-006",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A query is refused with a typed `Refusal` outside the grid, above or below the level range (the limits themselves are answered), outside the time span by even one second, outside the ISA range, for non-finite input, and with no hours; never extrapolated."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A query is refused with a typed `Refusal` outside the grid, above or below the level range (the limits themselves are answered), outside the time span by even one second, outside the ISA range, for non-finite input, and with no hours; never extrapolated. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-007",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A missing value at a grid corner or level that the query uses is refused as `MissingValue`, never filled; a query that does not touch it is answered (OA-WIND-052)."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A missing value at a grid corner or level that the query uses is refused as `MissingValue`, never filled; a query that does not touch it is answered (OA-WIND-052). Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-008",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "An hour is built only from complete, consistent fields: a level lacking U, V, T or height, a repeated field, differing grids, point counts or valid times, a fractional level, an unusable time unit, fewer than two levels and more than 64 levels are refused with typed errors; other parameters and non-isobaric levels are ignored; the arrays are level-major in ascending pressure."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: An hour is built only from complete, consistent fields: a level lacking U, V, T or height, a repeated field, differing grids, point counts or valid times, a fractional level, an unusable time unit, fewer than two levels and more than 64 levels are refused with typed errors; other parameters and non-isobaric levels are ignored; the arrays are level-major in ascending pressure. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-009",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Bytes that are not a GRIB2 file with the needed fields are refused, and an hour is loaded by decoding only the isobaric UGRD, VGRD, TMP and HGT messages (the rest are only inspected)."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Bytes that are not a GRIB2 file with the needed fields are refused, and an hour is loaded by decoding only the isobaric UGRD, VGRD, TMP and HGT messages (the rest are only inspected). Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-010",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The `.idx` byte ranges of exactly the isobaric UGRD, VGRD, TMP and HGT messages are selected (layer labels such as `500-1000 mb` and other variables excluded) and adjacent ranges joined."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The `.idx` byte ranges of exactly the isobaric UGRD, VGRD, TMP and HGT messages are selected (layer labels such as `500-1000 mb` and other variables excluded) and adjacent ranges joined. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-011",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The archive refuses two files with one valid time and too many files, sorts by time, refuses queries before reading any file where it can, reports an unreadable file as a typed error, and holds at most three hours."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The archive refuses two files with one valid time and too many files, sorts by time, refuses queries before reading any file where it can, reports an unreadable file as a typed error, and holds at most three hours. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-012",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The validation statistics (median, 95th percentile, mean, maximum), the conversion of a reported \"from\" direction and speed in knots to east and north, the vector comparison with a reference field pair (a rotation-correct model agrees, an unrotated one does not) and the observation comparison (refused queries counted by reason, not compared) behave as stated."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The validation statistics (median, 95th percentile, mean, maximum), the conversion of a reported \"from\" direction and speed in knots to east and north, the vector comparison with a reference field pair (a rotation-correct model agrees, an unrotated one does not) and the observation comparison (refused queries counted by reason, not compared) behave as stated. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-013",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "On the real RAP t12z hour (skipped when absent) the hour has 37 levels on the 451 x 337 grid, 90.0 MB of arrays, equals the hour built by `load_hour` from the whole file, its stored values equal `oa-grib2`'s decoded values exactly, and the query at grid points agrees with `oa-grib2`'s `wind_at` and bilinear sampling to rounding."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: On the real RAP t12z hour (skipped when absent) the hour has 37 levels on the 451 x 337 grid, 90.0 MB of arrays, equals the hour built by `load_hour` from the whole file, its stored values equal `oa-grib2`'s decoded values exactly, and the query at grid points agrees with `oa-grib2`'s `wind_at` and bilinear sampling to rounding. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-014",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "On the real data (skipped when absent) RAP agrees with the HRRR 250 hPa wind at t12z with a median vector difference under 2 m/s (and is worse without the rotation), and a half-hourly sweep over all hours never holds more than three and refuses a time after the last hour."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: On the real data (skipped when absent) RAP agrees with the HRRR 250 hPa wind at t12z with a median vector difference under 2 m/s (and is worse without the rotation), and a half-hourly sweep over all hours never holds more than three and refuses a time after the last hour. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-015",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "ADS-B observations for the RAP comparison are the reports that have a barometric altitude (not on the ground) and a readsb wind (speed and direction) or outer air temperature, at most one per aircraft per gap, with position, time, roll and track rate carried over in SI-ready units."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: ADS-B observations for the RAP comparison are the reports that have a barometric altitude (not on the ground) and a readsb wind (speed and direction) or outer air temperature, at most one per aircraft per gap, with position, time, roll and track rate carried over in SI-ready units. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-016",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The ADS-B comparison gives, for RAP minus readsb, the count, median and 95th percentile vector difference, the speed bias and the u and v bias, and the temperature difference against `oat`, for all observations, by altitude band (4) and by turning state (straight, turning, unknown); a refused query is counted by reason and left out, and a failed file load stops it."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The ADS-B comparison gives, for RAP minus readsb, the count, median and 95th percentile vector difference, the speed bias and the u and v bias, and the temperature difference against `oat`, for all observations, by altitude band (4) and by turning state (straight, turning, unknown); a refused query is counted by reason and left out, and a failed file load stops it. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-017",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "HISTORICAL SOURCE ONLY: The former `oa-wind-check adsb` CLI refused a bad `--gap-s` (exit 2), skipped with a note and exit 0 when there were no RAP files, avoided archives whose days did not overlap the RAP hours, and on real data (skipped when absent) exited 0 with either the comparison or the no-overlap statement. Packaged source provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L156; original implementation and test are historical source only at public source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The former `oa-wind-check adsb` CLI refused a bad `--gap-s` (exit 2), skipped with a note and exit 0 when there were no RAP files, avoided archives whose days did not overlap the RAP hours, and on real data (skipped when absent) exited 0 with either the comparison or the no-overlap statement. Packaged source provenance: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L156; original implementation and test are historical source only at public source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde. Historical source: [historical crates/oa-wind/src/shell/adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L841)."
     },
     {
       "id": "OA-WIND-050",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "No answer carries a non-finite number: `build_hour` refuses an infinite cell (a NaN is a missing value and stays), and the sampler refuses an infinite corner value, and any point or sample that would not be finite, instead of returning it."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: No answer carries a non-finite number: `build_hour` refuses an infinite cell (a NaN is a missing value and stays), and the sampler refuses an infinite corner value, and any point or sample that would not be finite, instead of returning it. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-051",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "`bracket` refuses valid times that are not strictly increasing (a duplicate would give a NaN weight), as well as an empty list and a time outside the span."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: `bracket` refuses valid times that are not strictly increasing (a duplicate would give a NaN weight), as well as an empty list and a time outside the span. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-052",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A query uses only the inputs with non-zero interpolation weight: at an exact hour, pressure level, grid node or edge, a missing value or unreadable file of a zero-weight neighbour does not refuse it; a missing value at a weighted input is still refused."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A query uses only the inputs with non-zero interpolation weight: at an exact hour, pressure level, grid node or edge, a missing value or unreadable file of a zero-weight neighbour does not refuse it; a missing value at a weighted input is still refused. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-053",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Whole-file reads are bounded: a GRIB file by `MAX_FILE_BYTES` and an `.idx` sidecar by `MAX_IDX_BYTES` (1 MiB; the largest real one is 32 596 bytes), checked by length before reading and again by a read that stops one byte past the limit; an oversize `.idx` is ignored and the file read whole."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Whole-file reads are bounded: a GRIB file by `MAX_FILE_BYTES` and an `.idx` sidecar by `MAX_IDX_BYTES` (1 MiB; the largest real one is 32 596 bytes), checked by length before reading and again by a read that stops one byte past the limit; an oversize `.idx` is ignored and the file read whole. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-WIND-054",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The hour model is instantaneous: a wanted field (isobaric UGRD, VGRD, TMP, HGT) from a statistical-interval product template is refused as `StatisticalInterval`, counting the fields and naming the first; a quartet of instantaneous fields loads as before, and an interval field the hour does not use is ignored."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The hour model is instantaneous: a wanted field (isobaric UGRD, VGRD, TMP, HGT) from a statistical-interval product template is refused as `StatisticalInterval`, counting the fields and naming the first; a quartet of instantaneous fields loads as before, and an interval field the hour does not use is ignored. Historical source: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886)."
     },
     {
       "id": "OA-WIND-055",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "An `.idx` is checked against its file before its ranges are trusted: its message offsets are the file's message starts, each message's own header agrees with the index's first row for it, the decoded ranges are exactly the variables, levels and times the index claimed, and the hour holds exactly the levels the index names. Any difference is an `IndexMismatch`, counted (`IndexUse::Refused`, `Archive::index_fallbacks`), and the whole file is read: the hour is then the one a file without a sidecar gives, never a thinner one."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: An `.idx` is checked against its file before its ranges are trusted: its message offsets are the file's message starts, each message's own header agrees with the index's first row for it, the decoded ranges are exactly the variables, levels and times the index claimed, and the hour holds exactly the levels the index names. Any difference is an `IndexMismatch`, counted (`IndexUse::Refused`, `Archive::index_fallbacks`), and the whole file is read: the hour is then the one a file without a sidecar gives, never a thinner one. Historical source: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886)."
     },
     {
       "id": "OA-WIND-056",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "On the real RAP hours (skipped when absent) the shipped `.idx` of the original file is refused for the local subset and the hour equals the whole-file hour; an index written from the subset's own headers is accepted and gives the same hour."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: On the real RAP hours (skipped when absent) the shipped `.idx` of the original file is refused for the local subset and the hour equals the whole-file hour; an index written from the subset's own headers is accepted and gives the same hour. Historical source: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886)."
     },
     {
       "id": "OA-WIND-057",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Two wanted fields of one message (rows `N.1` and `N.2`) select one byte range."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: Two wanted fields of one message (rows `N.1` and `N.2`) select one byte range. Historical source: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886)."
     },
     {
       "id": "OA-WIND-058",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "HISTORICAL SOURCE ONLY: The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to 9999 (not a day 1 to 31 in any month). Historical evidence source: [historical crates/oa-wind/src/bin/oa-wind-check/adsb_mode.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151)."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to 9999 (not a day 1 to 31 in any month). Historical evidence source: [historical crates/oa-wind/src/bin/oa-wind-check/adsb_mode.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151). Historical source: [historical crates/oa-wind/src/shell/adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L841)."
     },
     {
       "id": "OA-WIND-059",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A percentile rank that is NaN gives no value; it is not read as rank 0."
+      "function": "historical",
+      "rationale": "Historical source only; the package and its supporting tests are absent from the current source tree. No current safety credit is claimed.",
+      "register_clause": "HISTORICAL SOURCE ONLY: A percentile rank that is NaN gives no value; it is not read as rank 0. Historical source: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881)."
     },
     {
       "id": "OA-XML-020",

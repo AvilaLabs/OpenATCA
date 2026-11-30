@@ -42,7 +42,7 @@ an Experimental feature included in a release.
 
 | Module | Draft tier | Source API notes | Principal gap |
 |---|---|---|---|
-| `oa-asdi` | Preview, packet header only | [asdi.md](formats/asdi.md) | zlib payload, ASDI XSD/message semantics and socket/session transport are not implemented. |
+| historical `oa-asdi` source | No current package | [asdi.md](formats/asdi.md) | Former header-only profile; historical source only, not a current capability. |
 | `oa-asterix` | Preview CAT021/048/062; CAT034 out of scope | [asterix.md](formats/asterix.md) | CAT034 codec absent; CAT021 edition must be explicit; category-specific encoder coverage. |
 | `oa-arinc424` | Preview, FAA CIFP profile | [arinc424.md](formats/arinc424.md) | Unsupported sections skipped; no encoder; identify cycle and complete evidence. |
 | `oa-nasr` | Preview, subscription-specific | [nasr.md](formats/nasr.md) | Carry NASR cycle/schema identity with each dataset; no encoder. |
@@ -53,7 +53,7 @@ an Experimental feature included in a release.
 ## Later tiers, outside 0.1
 
 These systems appear in the broader library vision, but §10's proposed first release is L0 plus
-selected L1 formats. The notes below are future API design proposals, not release commitments.
+selected L1 formats. The notes below are future API design proposals, not release commitments. Removed package rows are historical source descriptions, not current workspace capabilities.
 
 | Area | Current internal modules | Draft tier | Source/API note |
 |---|---|---|---|

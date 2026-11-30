@@ -156,7 +156,7 @@ refuses a larger tracker at).
 Checks, each producing a typed event and never silently dropping a target:
 - kinematic plausibility by aircraft category (speed, acceleration, turn rate, climb rate);
 - agreement with independent sensors (radar, multilateration) where they cover the target;
-- barometric vs geometric altitude consistency against the weather (oa-wind temperature);
+- barometric vs geometric altitude consistency against weather temperature (historical oa-wind source only; no current package: [historical crates/oa-wind/src/lib.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L836));
 - duplicate addresses and identity changes;
 - with our own receivers: received signal strength against range, and, with more than one
   receiver, time difference of arrival.

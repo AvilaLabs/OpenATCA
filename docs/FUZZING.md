@@ -123,7 +123,7 @@ edge times of the widened window (the listed one less and plus 15 minutes), frac
 actual-event times (made-up values, from the tests' own fixtures). The oracles also cover the actual-event times of the
 rows (fixm `dep_actual_ms`; TFMS out, off, on, in, runway, gate and boundary times).
 
-Not fuzzed: `oa-dof`, `oa-airspace`, `oa-replay`, `oa-wind`. (`oa-notam`, `oa-mva`, `oa-nasr`,
+Not fuzzed: `oa-dof`, `oa-airspace`, `oa-replay`. The former `oa-wind` package is absent from the current workspace; its source is historical only ([historical crates/oa-wind/src/lib.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L836)). (`oa-notam`, `oa-mva`, `oa-nasr`,
 `oa-arinc424` and `oa-csv` were added in a second pass, below.)
 
 ## Seed corpora

@@ -3657,96 +3657,122 @@ synthetic world only. Tests use hand-made fixtures; the real-sample test reads
 - **OA-BENCH-136** HISTORICAL SOURCE ONLY (no current-code verification credit): `Legacy::tfms_actual` holds the TFMS arrival times of type ACTUAL, apart from `Legacy::tfms`; a row that does not fit is counted in `overflow_tfms_actual`, and neither the table nor the counter appears in any oa-bench report line.
   Historical source tests: [historical crates/oa-bench/tests/tfms_actual_hidden.rs (removed test lines 21)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L281).
 
-## Winds aloft (oa-wind)
+## Winds aloft (oa-wind) — historical source only
 
-Wind and temperature at any (latitude, longitude, pressure altitude, time) from NOAA RAP analyses decoded
-by `oa-grib2`: the trajectory predictor's weather input. Pure core, file shell in `archive`, and the
-former `oa-wind-check` validation CLI, which is historical source evidence under OA-WIND-017. Nothing
-is extrapolated.
+HISTORICAL SOURCE ONLY: The removed `oa-wind` package described wind and temperature queries at a point
+and time from NOAA RAP analyses decoded by `oa-grib2`. The trajectory predictor integration, pure core,
+file shell, and former `oa-wind-check` validation CLI are historical source only. These requirement clauses
+carry no current-code verification credit.
 
-- **OA-WIND-001** Pressure altitude becomes pressure by the ICAO standard atmosphere (exact, since
+- **OA-WIND-001** HISTORICAL SOURCE ONLY (no current-code verification credit): Pressure altitude becomes pressure by the ICAO standard atmosphere (exact, since
   pressure altitude is defined on the ISA): 1013.25 hPa at 0 ft, 506.0 at FL180, 300.9 at FL300, 226.32 at
   the tropopause, continuous across it, and the inverse round-trips. Non-finite input and altitudes outside
   -5000 m to 20 000 m are refused.
-- **OA-WIND-002** Horizontal interpolation is bilinear in the grid's own coordinates; a field linear in
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-002** HISTORICAL SOURCE ONLY (no current-code verification credit): Horizontal interpolation is bilinear in the grid's own coordinates; a field linear in
   the grid indexes is reproduced exactly at any position inside the grid.
-- **OA-WIND-003** Vertical interpolation is linear in log-pressure between the bracketing isobaric levels;
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-003** HISTORICAL SOURCE ONLY (no current-code verification credit): Vertical interpolation is linear in log-pressure between the bracketing isobaric levels;
   a field linear in ln p is reproduced exactly between levels, and the aircraft's pressure altitude is
   converted through the ISA pressure.
-- **OA-WIND-004** U and V stored grid-relative (the grid's component flag) are rotated to east and north
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-004** HISTORICAL SOURCE ONLY (no current-code verification credit): U and V stored grid-relative (the grid's component flag) are rotated to east and north
   by the convergence angle at the query longitude; a uniform earth-relative wind stored grid-relative is
   recovered, is wrong without the rotation, and a grid that is already earth-relative is not rotated.
-- **OA-WIND-005** Time is linear between the two bracketing analysis hours; the answer reports the hours
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-005** HISTORICAL SOURCE ONLY (no current-code verification credit): Time is linear between the two bracketing analysis hours; the answer reports the hours
   used and the weight; on an hour the weight is 0 (or 1 against the previous hour for the last).
-- **OA-WIND-006** A query is refused with a typed `Refusal` outside the grid, above or below the level
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-006** HISTORICAL SOURCE ONLY (no current-code verification credit): A query is refused with a typed `Refusal` outside the grid, above or below the level
   range (the limits themselves are answered), outside the time span by even one second, outside the ISA
   range, for non-finite input, and with no hours; never extrapolated.
-- **OA-WIND-007** A missing value at a grid corner or level that the query uses is refused as
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-007** HISTORICAL SOURCE ONLY (no current-code verification credit): A missing value at a grid corner or level that the query uses is refused as
   `MissingValue`, never filled; a query that does not touch it is answered (OA-WIND-052).
-- **OA-WIND-008** An hour is built only from complete, consistent fields: a level lacking U, V, T or
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-008** HISTORICAL SOURCE ONLY (no current-code verification credit): An hour is built only from complete, consistent fields: a level lacking U, V, T or
   height, a repeated field, differing grids, point counts or valid times, a fractional level, an unusable
   time unit, fewer than two levels and more than 64 levels are refused with typed errors; other
   parameters and non-isobaric levels are ignored; the arrays are level-major in ascending pressure.
-- **OA-WIND-009** Bytes that are not a GRIB2 file with the needed fields are refused, and an hour is
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-009** HISTORICAL SOURCE ONLY (no current-code verification credit): Bytes that are not a GRIB2 file with the needed fields are refused, and an hour is
   loaded by decoding only the isobaric UGRD, VGRD, TMP and HGT messages (the rest are only inspected).
-- **OA-WIND-010** The `.idx` byte ranges of exactly the isobaric UGRD, VGRD, TMP and HGT messages are
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-010** HISTORICAL SOURCE ONLY (no current-code verification credit): The `.idx` byte ranges of exactly the isobaric UGRD, VGRD, TMP and HGT messages are
   selected (layer labels such as `500-1000 mb` and other variables excluded) and adjacent ranges joined.
-- **OA-WIND-011** The archive refuses two files with one valid time and too many files, sorts by time,
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-011** HISTORICAL SOURCE ONLY (no current-code verification credit): The archive refuses two files with one valid time and too many files, sorts by time,
   refuses queries before reading any file where it can, reports an unreadable file as a typed error, and
   holds at most three hours.
-- **OA-WIND-012** The validation statistics (median, 95th percentile, mean, maximum), the conversion of a
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-012** HISTORICAL SOURCE ONLY (no current-code verification credit): The validation statistics (median, 95th percentile, mean, maximum), the conversion of a
   reported "from" direction and speed in knots to east and north, the vector comparison with a reference
   field pair (a rotation-correct model agrees, an unrotated one does not) and the observation comparison
   (refused queries counted by reason, not compared) behave as stated.
-- **OA-WIND-013** On the real RAP t12z hour (skipped when absent) the hour has 37 levels on the 451 x 337
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-013** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real RAP t12z hour (skipped when absent) the hour has 37 levels on the 451 x 337
   grid, 90.0 MB of arrays, equals the hour built by `load_hour` from the whole file, its stored values
   equal `oa-grib2`'s decoded values exactly, and the query at grid points agrees with `oa-grib2`'s
   `wind_at` and bilinear sampling to rounding.
-- **OA-WIND-014** On the real data (skipped when absent) RAP agrees with the HRRR 250 hPa wind at t12z with
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-014** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real data (skipped when absent) RAP agrees with the HRRR 250 hPa wind at t12z with
   a median vector difference under 2 m/s (and is worse without the rotation), and a half-hourly sweep over
   all hours never holds more than three and refuses a time after the last hour.
-- **OA-WIND-015** ADS-B observations for the RAP comparison are the reports that have a barometric
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-015** HISTORICAL SOURCE ONLY (no current-code verification credit): ADS-B observations for the RAP comparison are the reports that have a barometric
   altitude (not on the ground) and a readsb wind (speed and direction) or outer air temperature, at most
   one per aircraft per gap, with position, time, roll and track rate carried over in SI-ready units.
-- **OA-WIND-016** The ADS-B comparison gives, for RAP minus readsb, the count, median and 95th percentile
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-016** HISTORICAL SOURCE ONLY (no current-code verification credit): The ADS-B comparison gives, for RAP minus readsb, the count, median and 95th percentile
   vector difference, the speed bias and the u and v bias, and the temperature difference against `oat`,
   for all observations, by altitude band (4) and by turning state (straight, turning, unknown); a refused
   query is counted by reason and left out, and a failed file load stops it.
-- **OA-WIND-017** HISTORICAL SOURCE ONLY: The former `oa-wind-check adsb` CLI refused a bad `--gap-s`
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-017** HISTORICAL SOURCE ONLY (no current-code verification credit): The former `oa-wind-check adsb` CLI refused a bad `--gap-s`
   (exit 2), skipped with a note and exit 0 when there were no RAP files, avoided archives whose days did
   not overlap the RAP hours, and on real data (skipped when absent) exited 0 with either the comparison
   or the no-overlap statement. Its packaged source provenance is the [pinned source-manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151); the implementation and original test remain historical source provenance only; the [wind diagnostic run manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/wind-diagnostic/manifest.json#L43) records that no dedicated CLI test was packaged.
 
-- **OA-WIND-050** No answer carries a non-finite number: `build_hour` refuses an infinite cell (a
+  Historical source only: [historical crates/oa-wind/src/shell/adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L841). No current-code verification credit is implied.
+- **OA-WIND-050** HISTORICAL SOURCE ONLY (no current-code verification credit): No answer carries a non-finite number: `build_hour` refuses an infinite cell (a
   NaN is a missing value and stays), and the sampler refuses an infinite corner value, and any
   point or sample that would not be finite, instead of returning it.
-- **OA-WIND-051** `bracket` refuses valid times that are not strictly increasing (a duplicate would
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-051** HISTORICAL SOURCE ONLY (no current-code verification credit): `bracket` refuses valid times that are not strictly increasing (a duplicate would
   give a NaN weight), as well as an empty list and a time outside the span.
-- **OA-WIND-052** A query uses only the inputs with non-zero interpolation weight: at an exact hour,
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-052** HISTORICAL SOURCE ONLY (no current-code verification credit): A query uses only the inputs with non-zero interpolation weight: at an exact hour,
   pressure level, grid node or edge, a missing value or unreadable file of a zero-weight neighbour does
   not refuse it; a missing value at a weighted input is still refused.
-- **OA-WIND-053** Whole-file reads are bounded: a GRIB file by `MAX_FILE_BYTES` and an `.idx` sidecar by
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
+- **OA-WIND-053** HISTORICAL SOURCE ONLY (no current-code verification credit): Whole-file reads are bounded: a GRIB file by `MAX_FILE_BYTES` and an `.idx` sidecar by
   `MAX_IDX_BYTES` (1 MiB; the largest real one is 32 596 bytes), checked by length before reading
   and again by a read that stops one byte past the limit; an oversize `.idx` is ignored and the file
   read whole.
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
 ## M3 — ASTERIX codecs (oa-asterix)
-- **OA-WIND-054** The hour model is instantaneous: a wanted field (isobaric UGRD, VGRD, TMP, HGT) from a
+- **OA-WIND-054** HISTORICAL SOURCE ONLY (no current-code verification credit): The hour model is instantaneous: a wanted field (isobaric UGRD, VGRD, TMP, HGT) from a
   statistical-interval product template is refused as `StatisticalInterval`, counting the fields and
   naming the first; a quartet of instantaneous fields loads as before, and an interval field the hour
   does not use is ignored.
-- **OA-WIND-055** An `.idx` is checked against its file before its ranges are trusted: its message
+  Historical source only: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886). No current-code verification credit is implied.
+- **OA-WIND-055** HISTORICAL SOURCE ONLY (no current-code verification credit): An `.idx` is checked against its file before its ranges are trusted: its message
   offsets are the file's message starts, each message's own header agrees with the index's first row for
   it, the decoded ranges are exactly the variables, levels and times the index claimed, and the hour
   holds exactly the levels the index names. Any difference is an `IndexMismatch`, counted
   (`IndexUse::Refused`, `Archive::index_fallbacks`), and the whole file is read: the hour is then the
   one a file without a sidecar gives, never a thinner one.
-- **OA-WIND-056** On the real RAP hours (skipped when absent) the shipped `.idx` of the original file is
+  Historical source only: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886). No current-code verification credit is implied.
+- **OA-WIND-056** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real RAP hours (skipped when absent) the shipped `.idx` of the original file is
   refused for the local subset and the hour equals the whole-file hour; an index written from the
   subset's own headers is accepted and gives the same hour.
-- **OA-WIND-057** Two wanted fields of one message (rows `N.1` and `N.2`) select one byte range.
-- **OA-WIND-058** HISTORICAL SOURCE ONLY: The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to
+  Historical source only: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886). No current-code verification credit is implied.
+- **OA-WIND-057** HISTORICAL SOURCE ONLY (no current-code verification credit): Two wanted fields of one message (rows `N.1` and `N.2`) select one byte range.
+  Historical source only: [historical crates/oa-wind/src/shell/tests_index.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L886). No current-code verification credit is implied.
+- **OA-WIND-058** HISTORICAL SOURCE ONLY (no current-code verification credit): The day of an ADS-B archive part named `vYYYY.MM.DD` is refused unless the date exists and the year is 1970 to
   9999 (not a day 1 to 31 in any month). Historical evidence source: [crates/oa-wind/src/bin/oa-wind-check/adsb_mode.rs (historical test source lines 281)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L151).
-- **OA-WIND-059** A percentile rank that is NaN gives no value; it is not read as rank 0.
+  Historical source only: [historical crates/oa-wind/src/shell/adsb.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L841). No current-code verification credit is implied.
+- **OA-WIND-059** HISTORICAL SOURCE ONLY (no current-code verification credit): A percentile rank that is NaN gives no value; it is not read as rank 0.
 
 Encoder and decoder for EUROCONTROL ASTERIX category 021 (ADS-B target reports, Ed 2.7), 048 (monoradar
 target reports, Ed 1.32) and 062 (system track data, Ed 1.21), written from the specifications (Part 1
@@ -3754,6 +3780,7 @@ Ed 3.1 for the general structure). A generic core (data block, FSPEC, item kinds
 UAP table per category) and a typed layer for the items the tracker needs; every other item round-trips as
 raw bytes. The decisions where the specification leaves room are listed in the `wire` module docs.
 
+  Historical source only: [historical crates/oa-wind/src/shell/tests.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L881). No current-code verification credit is implied.
 - **OA-AST-001** A data block is CAT, a two-octet LEN that counts the header and every record (at most
   65 535), and records that tile the block exactly; several blocks in one buffer decode one after another,
   and a stream whose last block is cut short is refused.
@@ -4055,29 +4082,35 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   unsupported wire fields/extensions; it does not claim whole-ICD conformance, operational
   interoperability, or parity with unavailable legacy traffic.
 
-## ASDI XML feed header profile (`oa-asdi`)
-- **OA-ASDI-001** `parse_header` accepts only an exact 32-byte ASDI XML ICD v1.8 header. It parses the
+## ASDI XML feed header profile (`oa-asdi`) — historical source only
+- **OA-ASDI-001** HISTORICAL SOURCE ONLY (no current-code verification credit): `parse_header` accepts only an exact 32-byte ASDI XML ICD v1.8 header. It parses the
   timestamp's 14 digits, NUL and blank pad, and the four network-order 32-bit fields; malformed
   timestamp/calendar fields and packet types outside 1 and 2 are refused. The timestamp is exposed as
   components only, without timezone or epoch interpretation.
-- **OA-ASDI-002** Type 1 is accepted as a header-only heartbeat only when compressed and decompressed
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
+- **OA-ASDI-002** HISTORICAL SOURCE ONLY (no current-code verification credit): Type 1 is accepted as a header-only heartbeat only when compressed and decompressed
   sizes are zero, per the public 2010 TFMS-to-ASDI ICD §3.2.1.3.2.2.10. Type 2 is not decoded;
   `inspect_packet` returns the typed
   `XmlCompressedNotDecoded` status after validating exact declared packet length.
-- **OA-ASDI-003** Packet length and declared compressed/decompressed sizes are checked against explicit
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
+- **OA-ASDI-003** HISTORICAL SOURCE ONLY (no current-code verification credit): Packet length and declared compressed/decompressed sizes are checked against explicit
   caller-supplied caps before any payload processing. Caller caps cannot exceed the provisional 1 MiB
   hard ceiling for each payload size, matching the current `oa-xml` input default; this is an
   implementation bound, not a size promised by the ICD. No allocation occurs; both caps are
   explicit function inputs.
-- **OA-ASDI-004** Sequence values outside 0 through 100000 are refused. `observe_sequence` treats
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
+- **OA-ASDI-004** HISTORICAL SOURCE ONLY (no current-code verification credit): Sequence values outside 0 through 100000 are refused. `observe_sequence` treats
   100000-to-1 as the ordinary wrap and reports other nonzero mismatches as a gap/discontinuity.
-- **OA-ASDI-005** A later sequence zero is reported as `ZeroObserved`; it is not asserted to prove a
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
+- **OA-ASDI-005** HISTORICAL SOURCE ONLY (no current-code verification credit): A later sequence zero is reported as `ZeroObserved`; it is not asserted to prove a
   restart or identify the cause of a discontinuity.
-- **OA-ASDI-006** Synthetic tests establish only the declared header, size and sequence behavior. The
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
+- **OA-ASDI-006** HISTORICAL SOURCE ONLY (no current-code verification credit): Synthetic tests establish only the declared header, size and sequence behavior. The
   profile does not implement sockets, registration, credentials, zlib, XSD validation or ASDI message
   semantics, and makes no live interoperability claim.
 
 
+  Historical source only: [historical crates/oa-asdi/tests/header.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L791). No current-code verification credit is implied.
 ## M3 — Surveillance tracking (oa-track)
 
 ### ADS-B-only tracker and its scoring (oa-track, oa-bench adapter)
@@ -7962,38 +7995,46 @@ This removed command is historical source only ([pinned source manifest](https:/
 - **OA-CORE-004** Offline replay takes its tracker cadence settings from the measured report
   intervals when available, using the same configuration logic as scope replay.
 
-## Mode S / 1090ES (initial decoder slice)
+## Mode S / 1090ES (initial decoder slice) — historical source only
 
-- **OA-MODE-001** `oa-modes` accepts exactly one 14-octet long frame and supports only DF17 and
+- **OA-MODE-001** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-modes` accepts exactly one 14-octet long frame and supports only DF17 and
   DF18; every other input length or downlink format returns a typed refusal.
-- **OA-MODE-002** A DF17/DF18 frame is admitted only when the 24-bit extended-squitter parity
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-002** HISTORICAL SOURCE ONLY (no current-code verification credit): A DF17/DF18 frame is admitted only when the 24-bit extended-squitter parity
   check over all 112 bits has zero syndrome. The decoder neither corrects bits nor derives an
   address from parity.
-- **OA-MODE-003** The returned raw frame is byte-identical to input. The announced address is
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-003** HISTORICAL SOURCE ONLY (no current-code verification credit): The returned raw frame is byte-identical to input. The announced address is
   copied from the AA field; DF17 and DF18 CF=0 classify as ICAO-24, DF18 CF=1 as non-ICAO, CF=2,
   3, 4 and 5 as TIS-B, and CF=6/7 as unclassified. CF=6's body uses the DF17 message formats and
   is decoded under OA-MODE-004; its AA field is not promoted to ICAO-24 by this decoder. This is
   not address registration validation.
-- **OA-MODE-004** For DF17 and DF18 CF=0 or CF=6, type codes 1–4 decode category and eight
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-004** HISTORICAL SOURCE ONLY (no current-code verification credit): For DF17 and DF18 CF=0 or CF=6, type codes 1–4 decode category and eight
   supported IA-5 subset characters. Eight zero codes mean absent identification; an unsupported
   character code is a typed error. Unimplemented body formats remain available as raw bytes with
   their type code. DF18 CF=4 is identified as reserved TIS-B management, but its body remains
   uninterpreted.
-- **OA-MODE-005** The first slice does not demodulate pulses, decode other DFs, perform error
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-005** HISTORICAL SOURCE ONLY (no current-code verification credit): The first slice does not demodulate pulses, decode other DFs, perform error
   correction, reconstruct CPR position or join messages. No measurement time or position is
   invented.
-- **OA-MODE-006** This implementation is an experimental partial decoder, not a claim of
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-006** HISTORICAL SOURCE ONLY (no current-code verification credit): This implementation is an experimental partial decoder, not a claim of
   DO-260B conformance or certification. Synthetic vectors are independent of recorded/SWIM data.
-- **OA-MODE-007** For DF17 and DF18 CF=0 or CF=6 airborne position messages (TC 9–18), an all-zero
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-007** HISTORICAL SOURCE ONLY (no current-code verification credit): For DF17 and DF18 CF=0 or CF=6 airborne position messages (TC 9–18), an all-zero
   12-bit altitude subfield is reported as unavailable. With Q=1, the decoder extracts N from the
   11 altitude bits and reports the encoded value as `25*N - 1000` feet, including the code range
   endpoints -1000 and 50175 ft. This one-frame API does not establish the altitude's datum/source.
   Q=0 (100-foot Mode C/Gillham encoding) is retained raw and explicitly marked unsupported; no
   altitude is fabricated. TC 20–22 and other CF families remain uninterpreted for altitude.
-- **OA-MODE-008** For DF17 and DF18 CF=0 or CF=6 position messages, the decoder returns the raw
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
+- **OA-MODE-008** HISTORICAL SOURCE ONLY (no current-code verification credit): For DF17 and DF18 CF=0 or CF=6 position messages, the decoder returns the raw
   CPR format flag and 17-bit latitude/longitude fields for surface TC 5–8 and airborne TC 9–18.
   These are encoded fields, not coordinates. The decoder does not pair even/odd frames, apply a
   local reference, infer a timestamp, or reconstruct a position.
+  Historical source only: [historical crates/oa-modes/tests/extended_squitter.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L806). No current-code verification credit is implied.
 ## Provisional OpenATCA Core bindings
 
 - **OA-FFI-001** The experimental C ABI exports the version query, WGS-84 geodesic/rhumb/separation and
