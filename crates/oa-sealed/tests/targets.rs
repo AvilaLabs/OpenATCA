@@ -341,8 +341,8 @@ const ALLOW: &str = "seal-allow:";
 // synthetic preservation checks; these are included in the exact live scanner count below.
 // Train61 source removal: CA shell2, COMPASS production5 + tests13, PERF5.
 // Exactly25 annotated sites disappear; no retained read or allowance changes.
-// Train65: removed BENCH11, TRACK-TOOLS14, LEGACY-TRAJ1 and MSAW-RUN3 annotated sites.
-// All29 sites are in retired files; the scanner and retained allowances are unchanged.
+// Train 65 removes 29 reviewed sites: oa-bench 11, oa-track-tools 14,
+// oa-legacy-traj 1 and oa-msaw-run 3; retained allowances and scanner are unchanged.
 const ALLOW_COUNT: usize = 111;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
