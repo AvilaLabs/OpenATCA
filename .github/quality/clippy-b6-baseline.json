@@ -1,6 +1,6 @@
 {
   "schema": "openatca-clippy-b6-baseline-v1",
-  "measured_source_commit": "25645f40c91c9723215bf32e9b6a42f0fb711652",
+  "measured_source_commit": "962caf8e227d7248ed00f415b4aa1945a1a02dc5",
   "crates": {
     "oa-adapt": {"too_many_lines":4,"too_many_arguments":3},
     "oa-adsb": {"too_many_lines":1,"too_many_arguments":0},
@@ -42,7 +42,7 @@
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
     "oa-notam": {"too_many_lines":4,"too_many_arguments":0},
     "oa-quarantine": {"too_many_lines":0,"too_many_arguments":0},
-    "oa-regional-session": {"too_many_lines":23,"too_many_arguments":7},
+    "oa-regional-session": {"too_many_lines":21,"too_many_arguments":7},
     "oa-replay": {"too_many_lines":2,"too_many_arguments":0},
     "oa-runway": {"too_many_lines":0,"too_many_arguments":0},
     "oa-safety": {"too_many_lines":0,"too_many_arguments":0},
@@ -67,6 +67,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":131,"too_many_arguments":34},
+  "totals": {"too_many_lines":129,"too_many_arguments":34},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }
