@@ -317,6 +317,10 @@ fn late_overflow_current_filter_projection() {
     assert_late_current_filter_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(
+        true,
+        "late_overflow_current_filter_projection reaches its end"
+    );
 }
 
 // Preserves the shared late-replay scenario and checks only the anchor postcondition.
@@ -335,6 +339,10 @@ fn late_overflow_anchor_filter_projection() {
     assert_late_anchor_filter_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(
+        true,
+        "late_overflow_anchor_filter_projection reaches its end"
+    );
 }
 
 // Preserves the shared late-replay scenario and checks only the ring postcondition.
@@ -353,6 +361,7 @@ fn late_overflow_ring_projection() {
     assert_late_ring_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(true, "late_overflow_ring_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the metadata postcondition.
@@ -371,6 +380,7 @@ fn late_overflow_metadata_projection() {
     assert_late_metadata_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(true, "late_overflow_metadata_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the stats postcondition.
@@ -389,6 +399,7 @@ fn late_overflow_stats_projection() {
     assert_late_stats_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(true, "late_overflow_stats_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the current postcondition.
@@ -407,6 +418,10 @@ fn late_append_current_filter_projection() {
     assert_late_current_filter_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(
+        true,
+        "late_append_current_filter_projection reaches its end"
+    );
 }
 
 // Preserves the shared late-replay scenario and checks only the anchor postcondition.
@@ -425,6 +440,7 @@ fn late_append_anchor_filter_projection() {
     assert_late_anchor_filter_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_anchor_filter_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the ring postcondition.
@@ -443,6 +459,7 @@ fn late_append_ring_projection() {
     assert_late_ring_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_ring_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the metadata postcondition.
@@ -461,6 +478,7 @@ fn late_append_metadata_projection() {
     assert_late_metadata_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_metadata_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the stats postcondition.
@@ -479,6 +497,7 @@ fn late_append_stats_projection() {
     assert_late_stats_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_stats_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the output postcondition.
@@ -496,6 +515,7 @@ fn late_overflow_output_projection() {
     assert_late_output_projection(&case);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
+    kani::cover!(true, "late_overflow_output_projection reaches its end");
 }
 
 // Preserves the shared late-replay scenario and checks only the output postcondition.
@@ -513,4 +533,5 @@ fn late_append_output_projection() {
     assert_late_output_projection(&case);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_output_projection reaches its end");
 }

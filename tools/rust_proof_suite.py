@@ -22,7 +22,7 @@ from kani_validation import LOOP_UNWIND_PRESETS, _source_snapshot, source_mappin
 
 
 REGISTRY_VERSION = 1
-MAX_PROOFS = 128
+MAX_PROOFS = 256
 ALLOWED_PACKAGES = {
     "oa-track", "oa-track-core", "oa-replay", "oa-safety", "oa-ca", "oa-math", "oa-runway", "oa-asterix", "oa-adsb",
     "oa-feed", "oa-truth", "oa-msaw",
@@ -33,11 +33,10 @@ HARNESS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$"
 
 
 # Paths whose change selects every proof: the registry, the runner, the workflow, the
-# workspace build inputs and what feeds the proof controls.
+# workspace build inputs.
 RUN_ALL_PATHS = frozenset({
     "tools/rust_proofs.json", "tools/rust_proof_suite.py", "tools/kani_validation.py",
-    "tools/prepare_rust_proof_controls.py", ".github/workflows/rust-proofs.yml",
-    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "mutants.toml",
+    ".github/workflows/rust-proofs.yml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
 })
 RUN_ALL_PREFIXES = ("fuzz/", "validation/", "adapters/", ".cargo/", "tools/testdata/")
 TIERS = ("push", "nightly")
@@ -297,7 +296,7 @@ def validate_registry(data: Any) -> list[str]:
             "harness_timeout_seconds", "external_timeout_seconds", "memory_mib", "tier",
             "ci_seconds", "ci_seconds_source",
         }
-        allowed_keys = required_keys | {"loop_unwind_overrides"}
+        allowed_keys = required_keys | {"loop_unwind_overrides", "disabled_reason"}
         if not required_keys.issubset(entry) or not set(entry).issubset(allowed_keys):
             errors.append(f"{label} keys must exactly match the registered proof schema")
         proof_id = entry.get("id")
@@ -324,9 +323,9 @@ def validate_registry(data: Any) -> list[str]:
         ci_seconds = entry.get("ci_seconds")
         if not isinstance(ci_seconds, int) or isinstance(ci_seconds, bool) or ci_seconds < 0:
             errors.append(f"{label}.ci_seconds must be a nonnegative integer")
-        elif entry.get("tier") in TIERS and (ci_seconds > NIGHTLY_OVER_SECONDS) != (
-            entry.get("tier") == "nightly"
-        ):
+        elif entry.get("ci_seconds_source") != "none" and entry.get("tier") in TIERS and (
+            ci_seconds > NIGHTLY_OVER_SECONDS
+        ) != (entry.get("tier") == "nightly"):
             errors.append(
                 f"{label}.tier must be nightly exactly when ci_seconds is over {NIGHTLY_OVER_SECONDS}"
             )
@@ -339,6 +338,16 @@ def validate_registry(data: Any) -> list[str]:
             errors.append(f"{label}.required_covers must be a list of nonempty labels")
         elif len(covers) != len(set(covers)):
             errors.append(f"{label}.required_covers contains duplicate labels")
+        elif entry.get("enabled") is True and not covers:
+            errors.append(
+                f"{label}.required_covers must name at least one cover: without one a proof whose"
+                " assumptions contradict each other passes vacuously"
+            )
+        reason = entry.get("disabled_reason")
+        if entry.get("enabled") is False and (not isinstance(reason, str) or not reason.strip()):
+            errors.append(f"{label}: a disabled entry needs a nonempty disabled_reason")
+        elif "disabled_reason" in entry and not isinstance(reason, str):
+            errors.append(f"{label}.disabled_reason must be a string")
         stubbing = entry.get("stubbing")
         summaries = entry.get("stub_summaries")
         if not isinstance(stubbing, bool):
@@ -390,6 +399,168 @@ def validate_registry(data: Any) -> list[str]:
             if package == other_package and harness != other and harness in other:
                 errors.append(f"harness name {harness} is contained in {other}; Kani would select both")
     return sorted(set(errors))
+
+
+def mask_rust_source(text: str) -> str:
+    """The source with comments and string, byte-string and character literal contents blanked to
+    spaces (newlines kept), so a scan for code sees only code and line numbers stay the same."""
+    out = list(text)
+    n = len(text)
+    i = 0
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, min(end, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif c in "rbc" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (
+            raw := re.match(r'(?:br|r|cr)(#*)"', text[i:i + 40])
+        ):
+            close = '"' + raw.group(1)
+            end = text.find(close, i + raw.end())
+            end = n if end < 0 else end + len(close)
+            blank(i, end)
+            i = end
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            blank(i, j + 1)
+            i = j + 1
+        elif c == "'":
+            # A character literal closes within a few characters; a lifetime does not.
+            literal = re.match(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'\n])'", text[i:i + 14])
+            if literal:
+                blank(i, i + literal.end())
+                i += literal.end()
+            else:
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+_MOD_OPEN_RE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*$")
+_PATH_MOD_RE = re.compile(
+    r'#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:(?:#\[[^\]]*\]|pub(?:\([^)]*\))?)\s*)*mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;'
+)
+
+
+def _file_module_path(src_dir: Path, path: Path) -> list[str]:
+    parts = list(path.relative_to(src_dir).with_suffix("").parts)
+    if parts[-1] in ("lib", "main", "mod"):
+        parts.pop()
+    return parts
+
+
+def _package_of(repo: Path, path: Path) -> tuple[str, Path] | None:
+    """Package name and directory owning a file: the nearest ancestor with a package manifest."""
+    for directory in path.parents:
+        manifest = directory / "Cargo.toml"
+        if manifest.is_file():
+            try:
+                name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                name = None
+            if isinstance(name, str):
+                return name, directory
+        if directory == repo:
+            break
+    return None
+
+
+def source_harnesses(repo: Path) -> dict[tuple[str, str], list[str]]:
+    """Every `#[kani::proof` harness in the Rust files git tracks under crates/ and tools/, keyed
+    by (package, module-path::function) as the registry spells it, with `file:line` locations.
+    Attribute lines and `mod` blocks are read from the source with comments and string literals
+    blanked, so a harness quoted inside a test fixture string is not a harness."""
+    try:
+        listing = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z", "--", *(f"{root}/**/*.rs" for root in _PACKAGE_ROOTS)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=60,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SelectionError(f"cannot list tracked Rust sources: {exc}") from exc
+    texts = {
+        repo / name.decode("utf-8"): (repo / name.decode("utf-8")).read_text(encoding="utf-8")
+        for name in listing.split(b"\0") if name
+    }
+    masked = {path: mask_rust_source(text) for path, text in texts.items()}
+    # `#[path = "x.rs"] mod name;` places a file at the module that declaration names.
+    placed: dict[Path, list[str]] = {}
+    for path, text in texts.items():
+        owner = _package_of(repo, path)
+        if owner is None or not path.is_relative_to(owner[1] / "src"):
+            continue
+        base = _file_module_path(owner[1] / "src", path)
+        for decl in _PATH_MOD_RE.finditer(text):
+            if masked[path][decl.start()] == "#":
+                placed[(path.parent / decl.group(1)).resolve()] = base + [decl.group(2)]
+    found: dict[tuple[str, str], list[str]] = {}
+    for path, code in masked.items():
+        owner = _package_of(repo, path)
+        if owner is None:
+            continue
+        package, directory = owner
+        if path.resolve() in placed:
+            module = placed[path.resolve()]
+        elif path.is_relative_to(directory / "src"):
+            module = _file_module_path(directory / "src", path)
+        else:
+            module = list(path.relative_to(directory).with_suffix("").parts)
+        lines = code.splitlines(keepends=True)
+        stack: list[tuple[str, int]] = []
+        depth = 0
+        last_code = ""
+        for line_no, line in enumerate(lines, start=1):
+            if line.strip().startswith("#[kani::proof"):
+                fn = re.search(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", "".join(lines[line_no - 1:line_no + 8]))
+                if fn is None:
+                    raise SelectionError(f"{path.relative_to(repo)}:{line_no}: no fn after #[kani::proof]")
+                name = "::".join(module + [mod for mod, _ in stack] + [fn.group(1)])
+                found.setdefault((package, name), []).append(f"{path.relative_to(repo).as_posix()}:{line_no}")
+            for index, ch in enumerate(line):
+                if ch == "{":
+                    opener = _MOD_OPEN_RE.search((last_code + line[:index])[-120:])
+                    depth += 1
+                    if opener is not None:
+                        stack.append((opener.group(1), depth))
+                elif ch == "}":
+                    if stack and stack[-1][1] == depth:
+                        stack.pop()
+                    depth -= 1
+            last_code = (last_code + line)[-120:] if line.strip() else last_code
+    return found
+
+
+def registry_source_errors(proofs: list[dict[str, Any]], sources: dict[tuple[str, str], list[str]]) -> list[str]:
+    """Differences between the registry and the harnesses in the source: every source harness
+    needs an entry and every entry a source harness."""
+    errors = []
+    registered = {(proof["package"], proof["harness"]) for proof in proofs}
+    for key in sorted(set(sources) - registered):
+        errors.append(f"unregistered harness {key[0]} {key[1]} at {', '.join(sources[key])}")
+    for key in sorted(registered - set(sources)):
+        errors.append(f"registry entry {key[0]} {key[1]} has no #[kani::proof] harness in the source")
+    return errors
 
 
 def _parse_registry_bytes(raw: bytes) -> tuple[dict[str, Any] | None, list[str]]:

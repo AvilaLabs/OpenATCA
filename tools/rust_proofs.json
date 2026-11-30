@@ -1,6 +1,6 @@
 {
   "registry_version": 1,
-  "expected_proof_count": 112,
+  "expected_proof_count": 128,
   "proofs": [
     {
       "id": "output-append",
@@ -9,7 +9,9 @@
       "harness": "types::proofs::output_push_appends_every_column_bit_exactly_and_preserves_prefix",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "output_push_appends_every_column_bit_exactly_and_preserves_prefix reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -27,7 +29,9 @@
       "harness": "types::proofs::output_push_at_capacity_changes_only_saturating_overflow",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "output_push_at_capacity_changes_only_saturating_overflow reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -45,7 +49,9 @@
       "harness": "types::proofs::output_clear_empties_columns_and_preserves_capacity_and_storage",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "output_clear_empties_columns_and_preserves_capacity_and_storage reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -138,7 +144,9 @@
       "harness": "tracker::proofs::confirmed_rejected_update_does_not_attempt_report_output",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "confirmed_rejected_update_does_not_attempt_report_output reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide returns Rejected; filter_output is stubbed but is not called by the rejected path."
@@ -158,7 +166,9 @@
       "harness": "tracker::proofs::unconfirmed_applied_or_resynced_update_does_not_attempt_report_output",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "unconfirmed_applied_or_resynced_update_does_not_attempt_report_output reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide returns a controlled Applied or Resynced dispatch result.",
@@ -179,7 +189,9 @@
       "harness": "tracker::proofs::unconfirmed_begun_update_does_not_attempt_report_output",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "unconfirmed_begun_update_does_not_attempt_report_output reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide returns Begun; filter_output is stubbed but is not called while the track is unconfirmed."
@@ -199,7 +211,9 @@
       "harness": "tracker::proofs::confirmed_begun_update_attempts_one_current_report_row",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "confirmed_begun_update_attempts_one_current_report_row reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide returns Begun to exercise the confirmed-track dispatch path.",
@@ -367,7 +381,9 @@
       "harness": "tracker::proofs::restore_output_transaction_restores_appended_row_and_columns",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "restore_output_transaction_restores_appended_row_and_columns reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -405,6 +421,7 @@
       "package": "oa-track-core",
       "harness": "tracker::proofs::numerical_refusal_restores_track_and_output_transaction_state",
       "enabled": false,
+      "disabled_reason": "all-state rollback is an open resource-limited obligation (comment above the harness in tracker/proofs.rs)",
       "experimental": true,
       "required_covers": [],
       "stubbing": true,
@@ -425,6 +442,7 @@
       "package": "oa-track-core",
       "harness": "tracker::proofs::late_replay_restores_transaction_after_current_row_then_later_refusal",
       "enabled": false,
+      "disabled_reason": "reason not recorded",
       "experimental": true,
       "required_covers": [
         "late output attempt is rolled back from overflow",
@@ -527,7 +545,9 @@
       "harness": "tracker::proofs::snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -642,6 +662,7 @@
       "package": "oa-track-core",
       "harness": "time_gate::proofs_full::full_sensor_table_note_preserves_or_evicts_by_contract",
       "enabled": false,
+      "disabled_reason": "reason not recorded",
       "experimental": true,
       "required_covers": [
         "new sensor reaches full-table eviction",
@@ -830,7 +851,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_anchor_filter_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -857,7 +880,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_current_filter_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_current_filter_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -884,7 +909,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_metadata_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_metadata_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -911,7 +938,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_output_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_output_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -938,7 +967,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_ring_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_ring_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -965,7 +996,9 @@
       "harness": "tracker::proofs::rollback_paths::late_append_stats_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_append_stats_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -992,7 +1025,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_anchor_filter_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1019,7 +1054,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_current_filter_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1046,7 +1083,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_metadata_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_metadata_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1073,7 +1112,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_output_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_output_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1100,7 +1141,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_ring_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_ring_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1127,7 +1170,9 @@
       "harness": "tracker::proofs::rollback_paths::late_overflow_stats_projection",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "late_overflow_stats_projection reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
@@ -1219,6 +1264,7 @@
       "package": "oa-track-core",
       "harness": "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_overflow_before_refusal",
       "enabled": false,
+      "disabled_reason": "resource-incomplete experiment, covered separately by the component family (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": true,
@@ -1246,6 +1292,7 @@
       "package": "oa-track-core",
       "harness": "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_append_before_refusal",
       "enabled": false,
+      "disabled_reason": "resource-incomplete experiment, covered separately by the component family (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": true,
@@ -1334,7 +1381,9 @@
       "harness": "tracker::proofs::the_capture_snapshot_equals_the_snapshot_taken_scalars_and_category",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_capture_snapshot_equals_the_snapshot_taken_scalars_and_category reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1352,7 +1401,9 @@
       "harness": "tracker::proofs::the_capture_snapshot_equals_the_snapshot_taken_current_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_capture_snapshot_equals_the_snapshot_taken_current_filter reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1370,7 +1421,9 @@
       "harness": "tracker::proofs::the_capture_snapshot_equals_the_snapshot_taken_anchor_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_capture_snapshot_equals_the_snapshot_taken_anchor_filter reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1388,7 +1441,9 @@
       "harness": "tracker::proofs::the_capture_snapshot_equals_the_snapshot_taken_ring",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_capture_snapshot_equals_the_snapshot_taken_ring reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1406,7 +1461,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1428,7 +1485,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1450,7 +1509,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_current_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_current_filter reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1472,7 +1533,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1494,7 +1557,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1516,7 +1581,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_anchor_filter",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_anchor_filter reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1538,7 +1605,9 @@
       "harness": "solve::proofs::horizontal_span_is_finite_and_ordered_for_bounded_inputs",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "horizontal_span_is_finite_and_ordered_for_bounded_inputs reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1556,7 +1625,9 @@
       "harness": "solve::proofs::vertical_span_is_finite_and_ordered_for_bounded_inputs",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "vertical_span_is_finite_and_ordered_for_bounded_inputs reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1574,7 +1645,9 @@
       "harness": "solve::proofs::the_squared_speed_and_the_discriminant_of_bounded_inputs_are_within_their_bounds",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_squared_speed_and_the_discriminant_of_bounded_inputs_are_within_their_bounds reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1592,7 +1665,9 @@
       "harness": "solve::proofs::the_approach_time_of_bounded_inputs_is_finite_and_bounded_when_the_speed_is_not_zero",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_approach_time_of_bounded_inputs_is_finite_and_bounded_when_the_speed_is_not_zero reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1610,7 +1685,9 @@
       "harness": "solve::proofs::the_span_of_a_current_pair_from_any_root_within_the_contract_is_current",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_span_of_a_current_pair_from_any_root_within_the_contract_is_current reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1628,7 +1705,9 @@
       "harness": "solve::proofs::the_square_root_of_a_bounded_discriminant_meets_the_root_contract",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_square_root_of_a_bounded_discriminant_meets_the_root_contract reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1646,7 +1725,9 @@
       "harness": "solve::proofs::a_pair_inside_the_vertical_limit_now_has_a_span",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "a_pair_inside_the_vertical_limit_now_has_a_span reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1664,7 +1745,9 @@
       "harness": "solve::proofs::the_closest_point_is_finite_and_bounded",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_closest_point_is_finite_and_bounded reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1682,7 +1765,9 @@
       "harness": "solve::proofs::the_horizontal_miss_is_finite_and_not_negative",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_horizontal_miss_is_finite_and_not_negative reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1742,7 +1827,9 @@
       "harness": "root::proofs::operands_are_ordered_and_bounded",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "operands_are_ordered_and_bounded reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1760,7 +1847,9 @@
       "harness": "root::proofs::slow_operands_of_bounded_operands_are_a_value_or_ordered_operands",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "slow_operands_of_bounded_operands_are_a_value_or_ordered_operands reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1778,7 +1867,9 @@
       "harness": "root::proofs::dd_operands_are_scaled_into_range",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "dd_operands_are_scaled_into_range reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1796,7 +1887,9 @@
       "harness": "root::proofs::the_sum_of_two_squares_is_a_double_double_in_range",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_sum_of_two_squares_is_a_double_double_in_range reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1814,7 +1907,9 @@
       "harness": "root::proofs::scale_round_of_a_root_in_range_is_finite_not_negative",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "scale_round_of_a_root_in_range_is_finite_not_negative reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -1831,6 +1926,7 @@
       "package": "oa-math",
       "harness": "root::proofs::the_square_of_a_scaled_operand_is_a_double_double_in_range",
       "enabled": false,
+      "disabled_reason": "not finished within 10 minutes (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": false,
@@ -1849,6 +1945,7 @@
       "package": "oa-math",
       "harness": "root::proofs::the_root_of_a_double_double_sum_is_in_range",
       "enabled": false,
+      "disabled_reason": "not finished within 10 minutes (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": false,
@@ -1867,6 +1964,7 @@
       "package": "oa-math",
       "harness": "root::proofs::fast_plain_of_bounded_operands_is_none_or_finite_not_negative",
       "enabled": false,
+      "disabled_reason": "not finished within 10 minutes (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": false,
@@ -1885,6 +1983,7 @@
       "package": "oa-math",
       "harness": "root::proofs::fast_scaled_of_bounded_operands_is_none_or_finite_not_negative",
       "enabled": false,
+      "disabled_reason": "not finished within 10 minutes (from its requirement text)",
       "experimental": true,
       "required_covers": [],
       "stubbing": false,
@@ -1904,7 +2003,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1926,7 +2027,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1948,7 +2051,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1970,7 +2075,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -1992,7 +2099,9 @@
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
@@ -2035,7 +2144,9 @@
       "harness": "proofs::primitives_rd_take_sext",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "primitives_rd_take_sext reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2053,7 +2164,9 @@
       "harness": "proofs::time_roundtrip_24_bits",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "time_roundtrip_24_bits reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2071,7 +2184,9 @@
       "harness": "proofs::ident_roundtrip_any_six_octets",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "ident_roundtrip_any_six_octets reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2089,7 +2204,9 @@
       "harness": "proofs::position_conversion_is_geographic_or_refused",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "position_conversion_is_geographic_or_refused reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2107,7 +2224,9 @@
       "harness": "wire::proofs::walk_every_item_cat048_24",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "walk_every_item_cat048_24 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2125,7 +2244,9 @@
       "harness": "wire::proofs::fspec_cat021_3",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "fspec_cat021_3 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2143,7 +2264,9 @@
       "harness": "wire::proofs::fspec_cat048_5",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "fspec_cat048_5 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2161,7 +2284,9 @@
       "harness": "wire::proofs::fspec_cat062_3",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "fspec_cat062_3 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2179,7 +2304,9 @@
       "harness": "frames::proofs::decode_row_total_ads2",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "decode_row_total_ads2 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2197,7 +2324,9 @@
       "harness": "frames::proofs::decode_row_total_ads1",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "decode_row_total_ads1 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2215,7 +2344,9 @@
       "harness": "frames::proofs::parse_header_any_bytes_up_to_2_records",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "parse_header_any_bytes_up_to_2_records reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2233,7 +2364,9 @@
       "harness": "frames::proofs::payload_records_ads1_4",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "payload_records_ads1_4 reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decode_row is replaced by a function that keeps or drops each record as chosen and gives anomaly bits among the three that exist; the records are all-zero bytes, so no record content is symbolic.",
@@ -2254,7 +2387,9 @@
       "harness": "proofs::parse_block_any_bytes_up_to_3",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "parse_block_any_bytes_up_to_3 reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2272,7 +2407,9 @@
       "harness": "frames::proofs::payload_records_ads3_4",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "payload_records_ads3_4 reaches its end"
+      ],
       "stubbing": true,
       "stub_summaries": [
         "decode_row is replaced by a function that keeps or drops each record as chosen and gives anomaly bits among the three that exist; the records are all-zero bytes, so no record content is symbolic.",
@@ -2293,7 +2430,9 @@
       "harness": "calc::proofs::predicted_altitude_is_finite_inside_the_look_ahead_for_bounded_inputs",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "predicted_altitude_is_finite_inside_the_look_ahead_for_bounded_inputs reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2311,7 +2450,9 @@
       "harness": "calc::proofs::a_higher_floor_never_removes_an_alert",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "a_higher_floor_never_removes_an_alert reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2329,7 +2470,9 @@
       "harness": "calc::proofs::a_violation_time_stays_inside_its_span_for_bounded_inputs",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "a_violation_time_stays_inside_its_span_for_bounded_inputs reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2347,7 +2490,9 @@
       "harness": "calc::proofs::the_corridor_floor_is_never_below_terrain_or_obstacles_plus_the_approach_clearance",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_corridor_floor_is_never_below_terrain_or_obstacles_plus_the_approach_clearance reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2365,7 +2510,9 @@
       "harness": "calc::proofs::the_airport_area_floor_is_never_below_terrain_or_obstacles_plus_the_area_clearance",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "the_airport_area_floor_is_never_below_terrain_or_obstacles_plus_the_area_clearance reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2383,7 +2530,9 @@
       "harness": "calc::proofs::an_altitude_older_than_the_hold_is_classed_lost_and_an_extrapolation_never_climbs",
       "enabled": true,
       "experimental": false,
-      "required_covers": [],
+      "required_covers": [
+        "an_altitude_older_than_the_hold_is_classed_lost_and_an_extrapolation_never_climbs reaches its end"
+      ],
       "stubbing": false,
       "stub_summaries": [],
       "cfgs": [],
@@ -2393,6 +2542,326 @@
       "tier": "push",
       "ci_seconds": 2,
       "ci_seconds_source": "local"
+    },
+    {
+      "id": "asterix-walk-cat021",
+      "requirement": "OA-AST-102: every item of the CAT021 UAP, walked over any bytes of up to 24 octets, ends past its start and within the input or is refused at an offset within the input.",
+      "package": "oa-asterix",
+      "harness": "wire::proofs::walk_every_item_cat021_24",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "walk_every_item_cat021_24 reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "asterix-walk-cat062",
+      "requirement": "OA-AST-102: every item of the CAT062 UAP, walked over any bytes of up to 24 octets, ends past its start and within the input or is refused at an offset within the input.",
+      "package": "oa-asterix",
+      "harness": "wire::proofs::walk_every_item_cat062_24",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "walk_every_item_cat062_24 reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "feed-seq-accumulation",
+      "requirement": "OA-FEED-100: observe_seq never panics or overflows for any sequence number and reachable health counters, adds one gap event and the saturated missing count for a forward jump, and keeps the open gap inside the missing count.",
+      "package": "oa-feed",
+      "harness": "core::health::proofs::observe_seq_accumulation_saturates",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "observe_seq_accumulation_saturates reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "math-quadrant-signs",
+      "requirement": "OA-MATH-030: for every quadrant 0 to 3, the sine and cosine signs follow the quadrant table.",
+      "package": "oa-math",
+      "harness": "trig::proofs::quadrant_signs_follow_the_quadrant_table",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "quadrant_signs_follow_the_quadrant_table reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "math-magic-round",
+      "requirement": "OA-MATH-031: the magic-number addition rounds every double of magnitude below 2^51 to the nearest integer, ties to even.",
+      "package": "oa-math",
+      "harness": "trig::proofs::magic_number_rounds_half_even",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "magic_number_rounds_half_even reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "math-cut-split",
+      "requirement": "OA-MATH-032: the 27-bit cut of a double gives exact halves of at most 26 and 27 bits that sum to the input.",
+      "package": "oa-math",
+      "harness": "trig::proofs::cut_split_halves_are_exact_and_short",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "cut_split_halves_are_exact_and_short reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "replay-clock-total",
+      "requirement": "OA-RPL-100: clock_observe never panics or overflows from any reachable candidate state, and returns a step only on the frame that completes a run of confirming candidates.",
+      "package": "oa-replay",
+      "harness": "core::clock::proofs::clock_observe_total_and_confirms",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "clock_observe_total_and_confirms reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "replay-clock-advance",
+      "requirement": "OA-RPL-101: one accepted frame moves a running clock forward by at most the tolerance, or by at most the feed gap maximum when no other feed has had an accepted frame.",
+      "package": "oa-replay",
+      "harness": "core::clock::proofs::clock_advances_by_at_most_the_tolerance_unless_the_feed_is_alone",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "clock_advances_by_at_most_the_tolerance_unless_the_feed_is_alone reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "replay-clock-three-candidates",
+      "requirement": "OA-RPL-100: a clock step is returned only after three consecutive candidates of the same feed.",
+      "package": "oa-replay",
+      "harness": "core::clock::proofs::clock_observe_three_candidates_before_a_step",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "clock_observe_three_candidates_before_a_step reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "time-gate-decide",
+      "requirement": "OA-TRK-193: the clock gate is total and free of overflow and out-of-bounds access for every time, address, sensor and track count.",
+      "package": "oa-track-core",
+      "harness": "time_gate::proofs::gate_decide_is_total",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "gate_decide_is_total reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "time-gate-accept",
+      "requirement": "OA-TRK-198: an accepted measurement is never beyond the forward limit or the out-of-order window of the clock.",
+      "package": "oa-track-core",
+      "harness": "time_gate::proofs::gate_accept_is_within_window_and_limit",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "gate_accept_is_within_window_and_limit reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "time-gate-step-forward",
+      "requirement": "OA-TRK-194: with live tracks, a far-ahead measurement steps the clock forward only alone or as the third of a confirmed run.",
+      "package": "oa-track-core",
+      "harness": "time_gate::proofs::gate_step_forward_needs_a_confirmed_run",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "gate_step_forward_needs_a_confirmed_run reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "time-gate-step-back",
+      "requirement": "OA-TRK-195: a step back needs at least six refused late measurements spanning the out-of-order window from enough distinct addresses and sensors.",
+      "package": "oa-track-core",
+      "harness": "time_gate::proofs::gate_step_back_needs_span_count_and_spread",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "gate_step_back_needs_span_count_and_spread reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "fixed-map-two-slots",
+      "requirement": "OA-TRK-307: a two-slot FixedMap agrees with a reference list through any sequence of insert, get, remove and retain.",
+      "package": "oa-track",
+      "harness": "fixed_map::proofs::fixed_map_agrees_with_a_reference_model_2_slots",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "fixed_map_agrees_with_a_reference_model_2_slots reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "truth-clip-row-count",
+      "requirement": "OA-TRUTH-046: the clip reader's row count refuses at the first frame whose exact running total is over the cap, and at no other.",
+      "package": "oa-truth",
+      "harness": "shell::clip::proofs::clip_row_count_refuses_exactly_when_the_total_crosses_the_cap",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "clip_row_count_refuses_exactly_when_the_total_crosses_the_cap reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "truth-clip-claim-rows",
+      "requirement": "OA-TRUTH-046: claiming rows from a frame header is total and cannot wrap.",
+      "package": "oa-truth",
+      "harness": "shell::clip::proofs::clip_claim_rows_is_total",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "clip_claim_rows_is_total reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     }
   ]
 }

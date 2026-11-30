@@ -47,6 +47,7 @@ fn walk_all_slots<const N: usize>(uap: &'static Uap) {
 #[kani::unwind(60)]
 fn walk_every_item_cat021_24() {
     walk_all_slots::<24>(&UAP_021);
+    kani::cover!(true, "walk_every_item_cat021_24 reaches its end");
 }
 
 // REQ: OA-AST-102
@@ -54,6 +55,7 @@ fn walk_every_item_cat021_24() {
 #[kani::unwind(60)]
 fn walk_every_item_cat048_24() {
     walk_all_slots::<24>(&UAP_048);
+    kani::cover!(true, "walk_every_item_cat048_24 reaches its end");
 }
 
 // REQ: OA-AST-102
@@ -61,6 +63,7 @@ fn walk_every_item_cat048_24() {
 #[kani::unwind(60)]
 fn walk_every_item_cat062_24() {
     walk_all_slots::<24>(&UAP_062);
+    kani::cover!(true, "walk_every_item_cat062_24 reaches its end");
 }
 
 /// The FSPEC of category `uap` over any bytes of up to `N` octets. The FSPEC ends or is refused
@@ -87,6 +90,7 @@ fn fspec_total<const N: usize>(uap: &'static Uap) {
 #[kani::unwind(10)]
 fn fspec_cat021_3() {
     fspec_total::<3>(&UAP_021);
+    kani::cover!(true, "fspec_cat021_3 reaches its end");
 }
 
 // REQ: OA-AST-101
@@ -94,6 +98,7 @@ fn fspec_cat021_3() {
 #[kani::unwind(10)]
 fn fspec_cat048_5() {
     fspec_total::<5>(&UAP_048);
+    kani::cover!(true, "fspec_cat048_5 reaches its end");
 }
 
 // REQ: OA-AST-101
@@ -101,4 +106,5 @@ fn fspec_cat048_5() {
 #[kani::unwind(10)]
 fn fspec_cat062_3() {
     fspec_total::<3>(&UAP_062);
+    kani::cover!(true, "fspec_cat062_3 reaches its end");
 }

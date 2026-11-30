@@ -469,6 +469,7 @@ mod proofs {
                     || row.source == SOURCE_UNKNOWN
             );
         }
+        kani::cover!(true, "decode_row_total_ads2 reaches its end");
     }
 
     // REQ: OA-ADSB-100
@@ -477,6 +478,7 @@ mod proofs {
     fn decode_row_total_ads1() {
         let rec: [u8; LEGACY_RECORD_LEN] = kani::any();
         let _ = decode_row(&rec, true);
+        kani::cover!(true, "decode_row_total_ads1 reaches its end");
     }
 
     // REQ: OA-ADSB-101
@@ -502,6 +504,10 @@ mod proofs {
             }
             Err(_) => {}
         }
+        kani::cover!(
+            true,
+            "parse_header_any_bytes_up_to_2_records reaches its end"
+        );
     }
 
     /// Stands for `decode_row`, whose own contract is proved by `decode_row_total_ads2` and
@@ -571,6 +577,7 @@ mod proofs {
     #[kani::stub(reports_push, push_nothing)]
     fn payload_records_ads3_4() {
         records_total::<4, false>(PAYLOAD_MAGIC);
+        kani::cover!(true, "payload_records_ads3_4 reaches its end");
     }
 
     // REQ: OA-ADSB-101
@@ -580,5 +587,6 @@ mod proofs {
     #[kani::stub(reports_push, push_nothing)]
     fn payload_records_ads1_4() {
         records_total::<4, true>(LEGACY_PAYLOAD_MAGIC);
+        kani::cover!(true, "payload_records_ads1_4 reaches its end");
     }
 }

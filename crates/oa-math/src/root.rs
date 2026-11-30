@@ -285,6 +285,7 @@ mod proofs {
         let (big, small) = order_by_bits(x, y);
         assert!(big.is_finite() && big <= HYPOT_DOMAIN);
         assert!(0.0 <= small && small <= big);
+        kani::cover!(true, "operands_are_ordered_and_bounded reaches its end");
     }
 
     // REQ: OA-MATH-039
@@ -320,6 +321,10 @@ mod proofs {
                 assert!(big.is_finite() && big <= HYPOT_DOMAIN);
             }
         }
+        kani::cover!(
+            true,
+            "slow_operands_of_bounded_operands_are_a_value_or_ordered_operands reaches its end"
+        );
     }
 
     // REQ: OA-MATH-039
@@ -334,6 +339,7 @@ mod proofs {
         // (Not 2^-60: the product `big * RATIO` of the test rounds, and for a subnormal `big`
         // `small` can lie a hair under the exact 2^-60 `big`.)
         assert!(b > 0.0 && b <= a);
+        kani::cover!(true, "dd_operands_are_scaled_into_range reaches its end");
     }
 
     /// The absolute bound on the low part of a double-double of the values here (the roundings of
@@ -361,6 +367,10 @@ mod proofs {
         let s = dd::add(dd(h1, l1), dd(h2, l2));
         assert!(s.hi >= 0.5 && s.hi <= 9.0);
         assert!(s.lo.is_finite() && s.lo >= -LO_MAX && s.lo <= LO_MAX);
+        kani::cover!(
+            true,
+            "the_sum_of_two_squares_is_a_double_double_in_range reaches its end"
+        );
     }
 
     // REQ: OA-MATH-039
@@ -383,5 +393,9 @@ mod proofs {
         kani::assume(-1074 <= k && k <= 25);
         let r = scale_round(Dd { hi, lo }, k);
         assert!(r.is_finite() && r >= 0.0);
+        kani::cover!(
+            true,
+            "scale_round_of_a_root_in_range_is_finite_not_negative reaches its end"
+        );
     }
 }

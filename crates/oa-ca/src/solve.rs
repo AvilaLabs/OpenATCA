@@ -397,6 +397,10 @@ mod proofs {
             assert!(s.lo.is_finite() && s.hi.is_finite());
             assert!(0.0 <= s.lo && s.lo <= s.hi && s.hi <= t);
         }
+        kani::cover!(
+            true,
+            "horizontal_span_is_finite_and_ordered_for_bounded_inputs reaches its end"
+        );
     }
 
     // REQ: OA-CA-019
@@ -414,6 +418,10 @@ mod proofs {
         // The vertical miss is finite and not negative.
         let m = vertical_miss(dz, dvz, t);
         assert!(m.is_finite() && m >= 0.0);
+        kani::cover!(
+            true,
+            "vertical_span_is_finite_and_ordered_for_bounded_inputs reaches its end"
+        );
     }
 
     // The proofs that follow split the horizontal solver and the miss at the square root, which
@@ -448,6 +456,7 @@ mod proofs {
         assert!(d.is_finite());
         // The upper bound that the root contract needs (a negative one is no root step).
         assert!(d <= DISC_MAX);
+        kani::cover!(true, "the_squared_speed_and_the_discriminant_of_bounded_inputs_are_within_their_bounds reaches its end");
     }
 
     // REQ: OA-CA-028
@@ -457,6 +466,7 @@ mod proofs {
         let a = vx * vx + vy * vy;
         kani::assume(a >= STATIONARY_SPEED_MPS * STATIONARY_SPEED_MPS);
         assert!(within(approach_time(rx, ry, vx, vy, a), TC_MAX));
+        kani::cover!(true, "the_approach_time_of_bounded_inputs_is_finite_and_bounded_when_the_speed_is_not_zero reaches its end");
     }
 
     // REQ: OA-CA-028
@@ -474,6 +484,7 @@ mod proofs {
         if let Some(s) = s {
             assert!(s.now && s.lo == 0.0 && 0.0 <= s.hi && s.hi <= t);
         }
+        kani::cover!(true, "the_span_of_a_current_pair_from_any_root_within_the_contract_is_current reaches its end");
     }
 
     // REQ: OA-CA-028
@@ -483,6 +494,10 @@ mod proofs {
         kani::assume(disc.is_finite() && disc > 0.0 && disc <= DISC_MAX);
         let root = oa_ieee::sqrt(disc);
         assert!(root >= 0.0 && root <= ROOT_MAX);
+        kani::cover!(
+            true,
+            "the_square_root_of_a_bounded_discriminant_meets_the_root_contract reaches its end"
+        );
     }
 
     // REQ: OA-CA-028
@@ -500,6 +515,10 @@ mod proofs {
                 assert!(s.now && s.lo == 0.0 && 0.0 <= s.hi && s.hi <= t);
             }
         }
+        kani::cover!(
+            true,
+            "a_pair_inside_the_vertical_limit_now_has_a_span reaches its end"
+        );
     }
 
     // The horizontal miss is the square root of the sum of squares of the closest point. The chain
@@ -515,6 +534,10 @@ mod proofs {
         assert!(within(x, POINT_MAX) && within(y, POINT_MAX));
         let ct = closest_time(rx, ry, vx, vy, t);
         assert!(ct >= 0.0 && ct <= t);
+        kani::cover!(
+            true,
+            "the_closest_point_is_finite_and_bounded reaches its end"
+        );
     }
 
     // REQ: OA-CA-029
@@ -525,6 +548,10 @@ mod proofs {
         let (rx, ry, vx, vy, _h, t) = horizontal_inputs();
         let m = horizontal_miss(rx, ry, vx, vy, t);
         assert!(m.is_finite() && m >= 0.0);
+        kani::cover!(
+            true,
+            "the_horizontal_miss_is_finite_and_not_negative reaches its end"
+        );
     }
 
     // REQ: OA-CA-029

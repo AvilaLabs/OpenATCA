@@ -53,6 +53,7 @@ fn primitives_rd_take_sext() {
         (1u32 << bits) - 1
     };
     assert_eq!(v as u32 & mask, raw & mask);
+    kani::cover!(true, "primitives_rd_take_sext reaches its end");
 }
 
 // REQ: OA-AST-104
@@ -64,6 +65,7 @@ fn time_roundtrip_24_bits() {
     // And no input panics.
     let any: u32 = kani::any();
     let _ = (time128_to_ms(any), ms_to_time128(any));
+    kani::cover!(true, "time_roundtrip_24_bits reaches its end");
 }
 
 // REQ: OA-AST-104
@@ -76,6 +78,7 @@ fn ident_roundtrip_any_six_octets() {
         assert!(encode_ident(&id, &mut out).is_ok());
         assert_eq!(out.as_slice(), &b[..]);
     }
+    kani::cover!(true, "ident_roundtrip_any_six_octets reaches its end");
 }
 
 /// Block framing over every byte string of up to 3 octets: a short header, a LEN below three or
@@ -93,6 +96,7 @@ fn parse_block_any_bytes_up_to_3() {
     if let Ok(raw) = parse_block(input, 0) {
         assert!(raw.len > 0 && raw.len <= len);
     }
+    kani::cover!(true, "parse_block_any_bytes_up_to_3 reaches its end");
 }
 
 // REQ: OA-AST-106
@@ -107,4 +111,8 @@ fn position_conversion_is_geographic_or_refused() {
         Some(e) => assert!((-1_800_000_000..=1_800_000_000).contains(&e)),
         None => assert!(!ok),
     }
+    kani::cover!(
+        true,
+        "position_conversion_is_geographic_or_refused reaches its end"
+    );
 }

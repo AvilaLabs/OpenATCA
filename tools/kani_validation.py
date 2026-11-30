@@ -1101,6 +1101,16 @@ def evaluate_kani_report(
         elif len(label_list) != len(set(label_list)):
             errors.append(f"{harness}: requested cover labels must be nonempty and unique")
         _check_cover_labels(cover_groups, set(x for x in label_list if isinstance(x, str)), harness, errors)
+        # Unreachable stays allowed for a single assertion (a dead branch is legitimate), but
+        # assumptions that contradict each other make every assertion Unreachable: the proof
+        # passes having proved nothing. A required cover that is Satisfied shows that some
+        # execution gets past the assumptions to the end of the harness.
+        if not any(
+            "Satisfied" in statuses
+            for label in label_list if isinstance(label, str)
+            for statuses in cover_groups.get(label, {}).values()
+        ):
+            errors.append(f"{harness}: vacuous proof: no required cover was satisfied")
 
     details = obj.get("error_details")
     if isinstance(details, list):

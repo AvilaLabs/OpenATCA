@@ -348,5 +348,9 @@ mod proofs {
     fn fixed_map_agrees_with_a_reference_model_2_slots() {
         // Two slots, four operations: a refusal, wrap-around and a shift back are reachable.
         run::<2, 4>();
+        kani::cover!(
+            true,
+            "fixed_map_agrees_with_a_reference_model_2_slots reaches its end"
+        );
     }
 }

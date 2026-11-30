@@ -487,5 +487,6 @@ mod proofs {
         }
         assert!(h.gap_len == 0 || h.gap_lo <= h.gap_start);
         assert!(h.gap_lo <= h.seq_next);
+        kani::cover!(true, "observe_seq_accumulation_saturates reaches its end");
     }
 }

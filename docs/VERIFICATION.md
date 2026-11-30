@@ -48,12 +48,21 @@ inventory. For each harness it records:
 - its tier;
 - its stubs;
 - its required covers;
-- its unwind settings;
-- its measured time.
+- its CI time, or `none` until the first CI run measures it;
+- for a disabled entry, the reason it is disabled.
+
+Unwind and solver settings are attributes on the harness in the source.
 
 The runner [`tools/rust_proof_suite.py`](../tools/rust_proof_suite.py) records the source and tool
 identities of each result. It refuses partial reports, failed assertions, failed unwinding checks
 and missing required covers.
+
+**Gates.**
+- **Registry matches source.** The harnesses in the source must equal the registry. A harness
+  that is not registered fails CI, so no proof is counted without being run.
+- **No vacuous proof.** Every enabled harness ends with a required cover. A harness whose
+  assumptions exclude every input never reaches it, and fails as vacuous. A single unreachable
+  assertion, such as one in a dead branch, is still allowed.
 
 **What runs when** ([rust-proofs.yml](../.github/workflows/rust-proofs.yml)):
 - A push or pull request runs the push-tier proofs of the changed packages and of every package
@@ -68,14 +77,8 @@ contract separately.
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
 
-**Known gaps.** These come from the November 2026 audit and are being fixed:
-- **Unregistered harnesses.** Sixteen harnesses in the source are not in the registry, so CI does
-  not run them. `oa-trace` still counts their requirement tags as covered.
-- **Unreachable properties.** The runner accepts a property whose status is "unreachable". A
-  harness whose assumptions exclude every input therefore passes without checking anything. 70
-  enabled proofs have no required cover to rule this out.
-- **Disabled experiments.** Nine registry entries are disabled experiments, among them the
-  combined rollback proofs.
+**Disabled entries.** Nine registry entries are disabled, among them the combined rollback
+proofs. Each records its reason; two record none that could be recovered.
 
 ## What the bounded proofs could not reach
 

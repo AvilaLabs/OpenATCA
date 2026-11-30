@@ -143,6 +143,10 @@ fn output_push_appends_every_column_bit_exactly_and_preserves_prefix() {
     assert_row_at(&output, 0, &prefix);
     assert_row_at(&output, 1, &appended);
     assert_eq!(output.overflow, 0);
+    kani::cover!(
+        true,
+        "output_push_appends_every_column_bit_exactly_and_preserves_prefix reaches its end"
+    );
 }
 
 // REQ: OA-TRK-333
@@ -166,6 +170,10 @@ fn output_push_at_capacity_changes_only_saturating_overflow() {
     assert_aligned(&output, 1);
     assert_row_at(&output, 0, &existing);
     assert_storage_capacities(&output, &old_storage_capacities);
+    kani::cover!(
+        true,
+        "output_push_at_capacity_changes_only_saturating_overflow reaches its end"
+    );
 }
 
 // REQ: OA-TRK-333
@@ -187,4 +195,8 @@ fn output_clear_empties_columns_and_preserves_capacity_and_storage() {
     assert_eq!(output.capacity, configured_capacity);
     assert_eq!(output.overflow, overflow);
     assert_storage_capacities(&output, &storage_before);
+    kani::cover!(
+        true,
+        "output_clear_empties_columns_and_preserves_capacity_and_storage reaches its end"
+    );
 }

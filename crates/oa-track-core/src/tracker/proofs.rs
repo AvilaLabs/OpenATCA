@@ -721,6 +721,10 @@ fn confirmed_rejected_update_does_not_attempt_report_output() {
     assert_eq!(t.stats.rows_computed, 0);
     assert_eq!(t.stats.applied, 0);
     assert_output_len(&out, 0);
+    kani::cover!(
+        true,
+        "confirmed_rejected_update_does_not_attempt_report_output reaches its end"
+    );
 }
 
 // REQ: OA-TRK-334
@@ -737,6 +741,10 @@ fn unconfirmed_applied_or_resynced_update_does_not_attempt_report_output() {
     assert_eq!(t.stats.rows_computed, 0);
     assert_eq!(t.stats.applied, 1);
     assert_output_len(&out, 0);
+    kani::cover!(
+        true,
+        "unconfirmed_applied_or_resynced_update_does_not_attempt_report_output reaches its end"
+    );
 }
 
 // REQ: OA-TRK-334
@@ -753,6 +761,10 @@ fn unconfirmed_begun_update_does_not_attempt_report_output() {
     assert_eq!(t.stats.rows_computed, 0);
     assert_eq!(t.stats.applied, 0);
     assert_output_len(&out, 0);
+    kani::cover!(
+        true,
+        "unconfirmed_begun_update_does_not_attempt_report_output reaches its end"
+    );
 }
 
 // REQ: OA-TRK-334
@@ -772,6 +784,10 @@ fn confirmed_begun_update_attempts_one_current_report_row() {
     assert_output_len(&out, 1);
     assert_eq!(out.t_ns[0], m.toa_ns);
     assert_eq!(out.addr[0], PROOF_ADDR);
+    kani::cover!(
+        true,
+        "confirmed_begun_update_attempts_one_current_report_row reaches its end"
+    );
 }
 
 // REQ: OA-TRK-334
@@ -1148,6 +1164,10 @@ fn restore_output_transaction_restores_appended_row_and_columns() {
     assert_output_txn_eq(&snapshot, &output_txn(&out));
     assert_output_len(&out, 1);
     assert_output_row(&out, 0, &sentinel);
+    kani::cover!(
+        true,
+        "restore_output_transaction_restores_appended_row_and_columns reaches its end"
+    );
 }
 
 // Component restoration evidence; this is not the combined rollback theorem.
@@ -1645,6 +1665,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     same.moves_old_path_unpredictable = b.moves_old_path_unpredictable;
     same.moves_decision_rejected = b.moves_decision_rejected;
     assert_stats_eq(&same, b);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1663,6 +1684,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     assert_eq!(after.expected_ns, before.expected_ns);
     assert_eq!(after.newest_update_ns, before.newest_update_ns);
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1677,6 +1699,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     assert_eq!(after.first_ns, before.first_ns);
     assert_eq!(after.confirmed_ns, before.confirmed_ns);
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1694,6 +1717,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     assert_eq!(after.ring_len, before.ring_len);
     assert_eq!(after.ring_head, before.ring_head);
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1709,6 +1733,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     assert_eq!(after.cat.cand, before.cat.cand);
     assert_eq!(after.cat.cand_n, before.cat.cand_n);
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1727,6 +1752,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     let mut expected = before.cur;
     expected.rej_h = expected.rej_h.saturating_add(1);
     assert_filter_bits_rest(&after.cur, &expected);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1741,6 +1767,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_wit
     let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Current);
     // The snapshot in the pool is unchanged bit for bit, with the current filter symbolic.
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_current_filter reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1755,6 +1782,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_c
     // The horizontal half of the current filter is as it was (the run of refusals is in the
     // other half).
     assert_filter_bits_horizontal(&after.cur, &before.cur);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1770,6 +1798,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     // The snapshot is proved by the harness after this one: one harness for both needs more
     // memory than a CI runner has (13.8 GB peak).
     assert_filter_bits(&after.anchor, &before.anchor);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1784,6 +1813,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_wit
     let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Anchor);
     // The snapshot in the pool is unchanged bit for bit, with the anchor filter symbolic.
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_anchor_filter reaches its end");
 }
 
 // REQ: OA-TRK-354
@@ -1799,6 +1829,7 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
         assert_measurement_bits(&after.ring[k], &before.ring[k]);
     }
     assert_snap_bits(&t.snaps[0], &original);
+    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring reaches its end");
 }
 
 // What this proves, and only this (the functions `snap_restore` and `end_move`, not the tracker's
@@ -1884,6 +1915,7 @@ fn snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns
     assert_eq!(t.stats.moves_rolled_back, 1);
     // The snapshot is back in the pool.
     assert_eq!(t.snap_free.len(), 1);
+    kani::cover!(true, "snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns reaches its end");
 }
 
 // Round trip of the rollback point's own functions (the whole filters and the ring, one proof
@@ -2011,6 +2043,10 @@ fn the_capture_snapshot_equals_the_snapshot_taken_scalars_and_category() {
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),
     );
+    kani::cover!(
+        true,
+        "the_capture_snapshot_equals_the_snapshot_taken_scalars_and_category reaches its end"
+    );
 }
 
 // REQ: OA-TRK-354
@@ -2024,6 +2060,10 @@ fn the_capture_snapshot_equals_the_snapshot_taken_current_filter() {
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),
     );
+    kani::cover!(
+        true,
+        "the_capture_snapshot_equals_the_snapshot_taken_current_filter reaches its end"
+    );
 }
 
 // REQ: OA-TRK-354
@@ -2036,6 +2076,10 @@ fn the_capture_snapshot_equals_the_snapshot_taken_anchor_filter() {
     assert_snap_bits(
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),
+    );
+    kani::cover!(
+        true,
+        "the_capture_snapshot_equals_the_snapshot_taken_anchor_filter reaches its end"
     );
 }
 
@@ -2052,5 +2096,9 @@ fn the_capture_snapshot_equals_the_snapshot_taken_ring() {
     assert_snap_bits(
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),
+    );
+    kani::cover!(
+        true,
+        "the_capture_snapshot_equals_the_snapshot_taken_ring reaches its end"
     );
 }

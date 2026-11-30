@@ -1,5 +1,6 @@
 """Configuration checks for the sequential proof suite."""
 
+import contextlib
 import copy
 import hashlib
 import io
@@ -17,8 +18,8 @@ from unittest import mock
 from rust_proof_suite import (
     NIGHTLY_OVER_SECONDS, SelectionError, affected_packages, balance_shards, changed_files,
     has_unowned_package_root_changes, load_registry, main, package_directories_at,
-    package_graph, proof_target_path, registry_packages_missing, run_suite, select_proofs,
-    validate_registry,
+    package_graph, proof_target_path, registry_packages_missing, registry_source_errors, run_suite,
+    select_proofs, source_harnesses, validate_registry,
 )
 from kani_validation import LOOP_UNWIND_PRESETS
 
@@ -72,6 +73,20 @@ def registry_with(*proofs):
     }
 
 
+@contextlib.contextmanager
+def source_repo(files):
+    """A throwaway git repository with a package `oa-x` and the given tracked files."""
+    with tempfile.TemporaryDirectory() as temp:
+        repo = Path(temp)
+        (repo / "crates" / "oa-x" / "src").mkdir(parents=True)
+        (repo / "crates" / "oa-x" / "Cargo.toml").write_text('[package]\nname = "oa-x"\nversion = "0.0.0"\n')
+        for name, text in files.items():
+            (repo / name).write_text(text)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        yield repo
+
+
 def last_stdout_report(stdout):
     return json.loads(stdout.getvalue().splitlines()[-1])
 
@@ -106,13 +121,13 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertIsNotNone(registry)
-        self.assertEqual(registry["expected_proof_count"], 112)
-        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 112)
+        self.assertEqual(registry["expected_proof_count"], 128)
+        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 128)
         self.assertEqual(
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 103)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 119)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
@@ -178,7 +193,7 @@ class SuiteConfigurationTests(unittest.TestCase):
     def test_the_hypot_proofs_are_registered_in_oa_math(self):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
-        math = {p["id"]: p for p in registry["proofs"] if p["package"] == "oa-math"}
+        math = {p["id"]: p for p in registry["proofs"] if p["id"].startswith("hypot-")}
         self.assertEqual(
             {i for i, p in math.items() if p["enabled"]},
             {"hypot-operands-ordered", "hypot-slow-operands", "hypot-dd-operands",
@@ -220,7 +235,7 @@ class SuiteConfigurationTests(unittest.TestCase):
                     suffix = proof_id.removeprefix(f"late-{mode}-").replace("-", "_")
                     self.assertEqual(proof["harness"], f"tracker::proofs::rollback_paths::late_{mode}_{suffix}")
                     self.assertEqual(proof["cfgs"], [])
-                    self.assertEqual(proof["required_covers"], [])
+                    self.assertEqual(proof["required_covers"], [f"{proof['harness'].rsplit('::', 1)[-1]} reaches its end"])
 
     def test_the_parser_and_decoder_proofs_are_registered(self):
         registry, errors = load_registry(REGISTRY_PATH)
@@ -232,6 +247,7 @@ class SuiteConfigurationTests(unittest.TestCase):
             "asterix-primitives", "asterix-time-round-trip", "asterix-ident-round-trip",
             "asterix-block-framing", "asterix-position-range", "asterix-walk-cat048",
             "asterix-fspec-cat021", "asterix-fspec-cat048", "asterix-fspec-cat062",
+            "asterix-walk-cat021", "asterix-walk-cat062",
         })
         self.assertEqual(by_package["oa-adsb"], {
             "adsb-decode-row-ads2", "adsb-decode-row-ads1", "adsb-header-two-records",
@@ -246,10 +262,12 @@ class SuiteConfigurationTests(unittest.TestCase):
         self.assertEqual(NIGHTLY_OVER_SECONDS, 120)
         for p in registry["proofs"]:
             over = p["ci_seconds"] > NIGHTLY_OVER_SECONDS
-            self.assertEqual(p["tier"], "nightly" if over else "push", p["id"])
             self.assertEqual(p["ci_seconds_source"] == "none", p["ci_seconds"] == 0, p["id"])
-            if p["enabled"]:
-                self.assertGreater(p["ci_seconds"], 0, p["id"])
+            if p["ci_seconds_source"] != "none":
+                self.assertEqual(p["tier"], "nightly" if over else "push", p["id"])
+            elif p["enabled"]:
+                # Enabled but not yet timed in CI: nightly until a run records its seconds.
+                self.assertEqual(p["tier"], "nightly", p["id"])
         # A few known ones: slow tracker proofs and the long FSPEC walk are nightly.
         tiers = {p["id"]: p["tier"] for p in registry["proofs"]}
         self.assertEqual(tiers["large-move-decision-rejected"], "nightly")
@@ -261,6 +279,76 @@ class SuiteConfigurationTests(unittest.TestCase):
             local.remove(added)
         self.assertEqual(len(local), 20)
         self.assertTrue(all(i.startswith(("asterix-", "adsb-", "msaw-")) for i in local))
+
+    def test_the_source_harness_set_equals_the_registry_set(self):
+        # Nothing runs a harness the registry omits, yet the trace tool counts its REQ tag as
+        # proof (16 harnesses went unrun this way until 2026-11-30); a registry entry whose
+        # harness is gone would fail only in CI.
+        registry, errors = load_registry(REGISTRY_PATH)
+        self.assertEqual(errors, [])
+        self.assertEqual(registry_source_errors(registry["proofs"], source_harnesses(REPO)), [])
+
+    def test_the_scan_gives_the_registry_spelling_of_the_harness_path(self):
+        found = source_harnesses(REPO)
+        for key in (
+            ("oa-asterix", "wire::proofs::walk_every_item_cat048_24"),   # #[path] module
+            ("oa-track-core", "time_gate::proofs_full::full_sensor_table_live_count_is_monotone"),
+            ("oa-track-core", "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_append_before_refusal"),
+            ("oa-replay", "core::clock::proofs::clock_observe_total_and_confirms"),
+            ("oa-math", "trig::proofs::magic_number_rounds_half_even"),
+        ):
+            self.assertIn(key, found)
+        self.assertFalse([key for key in found if key[0] == "oa-trace"])
+
+    def test_an_unregistered_harness_fails(self):
+        with source_repo({"crates/oa-x/src/lib.rs": "#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    fn extra() {}\n}\n"}) as repo:
+            errors = registry_source_errors([], source_harnesses(repo))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("unregistered harness oa-x proofs::extra", errors[0])
+
+    def test_a_registry_entry_without_a_source_harness_fails(self):
+        proof = proof_entry()
+        proof.update(package="oa-x", harness="proofs::gone")
+        with source_repo({"crates/oa-x/src/lib.rs": "pub fn f() {}\n"}) as repo:
+            errors = registry_source_errors([proof], source_harnesses(repo))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("registry entry oa-x proofs::gone has no #[kani::proof] harness", errors[0])
+
+    def test_a_harness_inside_a_string_literal_or_comment_is_ignored(self):
+        source = (
+            'const A: &str = "x\n#[kani::proof]\nfn quoted() {}\n";\n'
+            'const B: &str = r#"\n#[kani::proof]\nfn raw_quoted() {}\n"#;\n'
+            '/*\n#[kani::proof]\nfn commented() {}\n*/\n'
+            "const C: char = '\"';\n"
+            "#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    fn real() {}\n}\n"
+        )
+        with source_repo({"crates/oa-x/src/lib.rs": source}) as repo:
+            found = source_harnesses(repo)
+        self.assertEqual(sorted(found), [("oa-x", "proofs::real")])
+
+    def test_a_disabled_entry_needs_a_reason(self):
+        for reason in (None, "", "   ", 3):
+            proof = proof_entry()
+            proof["enabled"] = False
+            if reason is not None:
+                proof["disabled_reason"] = reason
+            self.assertTrue(validate_registry(registry_with(proof)), reason)
+        proof = proof_entry()
+        proof.update(enabled=False, disabled_reason="not finished within 10 minutes")
+        self.assertEqual(validate_registry(registry_with(proof)), [])
+
+    def test_an_enabled_entry_needs_a_required_cover(self):
+        proof = proof_entry()
+        proof["required_covers"] = []
+        errors = validate_registry(registry_with(proof))
+        self.assertTrue(any("required_covers must name at least one cover" in e for e in errors), errors)
+        proof.update(enabled=False, disabled_reason="not finished")
+        self.assertEqual(validate_registry(registry_with(proof)), [])
+
+    def test_an_unmeasured_entry_may_be_nightly_at_zero_seconds(self):
+        proof = proof_entry()
+        proof.update(ci_seconds=0, ci_seconds_source="none", tier="nightly")
+        self.assertEqual(validate_registry(registry_with(proof)), [])
 
     def test_the_tier_must_follow_the_ci_seconds_rule(self):
         for seconds, tier, ok in (
@@ -415,7 +503,7 @@ print("fake runner stdout")
             if index:
                 proof["id"] = f"second-proof-{index}"
                 proof["harness"] = f"types::proofs::example_{index}_bounded"
-                proof["required_covers"] = []
+                proof["required_covers"] = [f"example {index} reaches its end"]
             proofs.append(proof)
         registry_path = tools_dir / "rust_proofs.json"
         registry_path.write_text(json.dumps(registry_with(*proofs), indent=2) + "\n")
@@ -775,7 +863,8 @@ class PushSelectionTests(unittest.TestCase):
         tracker_change = {p["package"] for p in select_proofs(
             proofs, affected_packages(graph, ["crates/oa-track-core/src/tracker.rs"]))}
         self.assertIn("oa-track-core", tracker_change)
-        self.assertNotIn("oa-track", tracker_change)
+        # oa-track depends on oa-track-core and has a registered proof (its fixed map).
+        self.assertIn("oa-track", tracker_change)
         self.assertNotIn("oa-asterix", tracker_change)
 
 
@@ -975,7 +1064,9 @@ class SelectionHardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             repo, base = self.deleted_package_workspace(temp, self.BASE, "remove bound package")
             proof = proof_entry()
-            proof.update(id="deleted-package-proof", package="oa-math", enabled=False)
+            proof.update(
+                id="deleted-package-proof", package="oa-math", enabled=False, disabled_reason="fixture",
+            )
             registry = Path(temp) / "registry.json"
             registry.write_text(json.dumps(registry_with(proof)) + "\n")
             stdout, stderr = io.StringIO(), io.StringIO()
@@ -1032,8 +1123,8 @@ class SelectionHardeningTests(unittest.TestCase):
         for path in (
             "fuzz/Cargo.toml", "fuzz/fuzz_targets/x.rs", "validation/rust-proof-status.json",
             "adapters/scds-bridge/src/lib.rs", ".cargo/mutants.toml",
-            "tools/prepare_rust_proof_controls.py", "tools/testdata/goto_show_loops_update_late.txt",
-            "mutants.toml", "tools/rust_proofs.json", "tools/rust_proof_suite.py",
+            "tools/testdata/goto_show_loops_update_late.txt",
+            "tools/rust_proofs.json", "tools/rust_proof_suite.py",
             "tools/kani_validation.py", ".github/workflows/rust-proofs.yml",
         ):
             self.assertIsNone(affected_packages(graph, [path]), path)

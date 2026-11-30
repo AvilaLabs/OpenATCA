@@ -521,6 +521,7 @@ mod proofs {
             );
             clock = next_clock(clock, toa, v);
         }
+        kani::cover!(true, "gate_decide_is_total reaches its end");
     }
 
     // REQ: OA-TRK-198
@@ -552,6 +553,10 @@ mod proofs {
                 assert!(clock - toa <= cfg.ooo_ns);
             }
         }
+        kani::cover!(
+            true,
+            "gate_accept_is_within_window_and_limit reaches its end"
+        );
     }
 
     // REQ: OA-TRK-194
@@ -600,6 +605,10 @@ mod proofs {
                 kani::cover!(true, "a confirmed step is reachable");
             }
         }
+        kani::cover!(
+            true,
+            "gate_step_forward_needs_a_confirmed_run reaches its end"
+        );
     }
 
     // REQ: OA-TRK-195
@@ -650,6 +659,10 @@ mod proofs {
                 }
             }
         }
+        kani::cover!(
+            true,
+            "gate_step_back_needs_span_count_and_spread reaches its end"
+        );
     }
 }
 

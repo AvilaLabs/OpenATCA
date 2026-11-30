@@ -552,6 +552,7 @@ mod proofs {
                 assert!(c.feeds[i].cand_n <= before.feeds[i].cand_n);
             }
         }
+        kani::cover!(true, "clock_observe_total_and_confirms reaches its end");
     }
 
     // REQ: OA-RPL-101
@@ -584,6 +585,10 @@ mod proofs {
             _ => now,
         };
         assert!(consistent(&c, next));
+        kani::cover!(
+            true,
+            "clock_advances_by_at_most_the_tolerance_unless_the_feed_is_alone reaches its end"
+        );
     }
 
     // REQ: OA-RPL-188
@@ -685,5 +690,9 @@ mod proofs {
                 assert!(forward_continues(t2, t1) && forward_continues(t3, t2));
             }
         }
+        kani::cover!(
+            true,
+            "clock_observe_three_candidates_before_a_step reaches its end"
+        );
     }
 }

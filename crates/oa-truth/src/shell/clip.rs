@@ -649,6 +649,10 @@ mod proofs {
                 }
             }
         }
+        kani::cover!(
+            true,
+            "clip_row_count_refuses_exactly_when_the_total_crosses_the_cap reaches its end"
+        );
     }
 
     // REQ: OA-TRUTH-046
@@ -662,5 +666,6 @@ mod proofs {
             Ok(t) => assert!(t <= max_rows && t >= rows),
             Err(t) => assert!(t > max_rows && t >= rows),
         }
+        kani::cover!(true, "clip_claim_rows_is_total reaches its end");
     }
 }

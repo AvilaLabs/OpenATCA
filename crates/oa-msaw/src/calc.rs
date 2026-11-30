@@ -566,6 +566,10 @@ mod proofs {
         kani::assume(vr.is_finite() && vr >= -MAX_ABS_VRATE_FPM && vr <= MAX_ABS_VRATE_FPM);
         kani::assume(t >= 0.0 && t <= MAX_LOOK_AHEAD_S);
         assert!(predicted_alt_ft(alt, vr, t).is_finite());
+        kani::cover!(
+            true,
+            "predicted_altitude_is_finite_inside_the_look_ahead_for_bounded_inputs reaches its end"
+        );
     }
 
     // REQ: OA-MSAW-021
@@ -633,6 +637,10 @@ mod proofs {
         } else {
             assert!(false);
         }
+        kani::cover!(
+            true,
+            "a_higher_floor_never_removes_an_alert reaches its end"
+        );
     }
 
     // The domain proved: any finite altitude within MAX_ABS_ALT_FT, any finite vertical rate
@@ -651,6 +659,10 @@ mod proofs {
         kani::assume(floor >= -MAX_FLOOR_FT && floor <= MAX_FLOOR_FT);
         let t = violation_time_s(alt, vr, floor, lo, hi);
         assert!(t >= lo && t <= hi);
+        kani::cover!(
+            true,
+            "a_violation_time_stays_inside_its_span_for_bounded_inputs reaches its end"
+        );
     }
 
     // REQ: OA-MSAW-043
@@ -692,6 +704,7 @@ mod proofs {
         } else {
             assert!(t == FLOOR_NONE || !covered);
         }
+        kani::cover!(true, "the_corridor_floor_is_never_below_terrain_or_obstacles_plus_the_approach_clearance reaches its end");
     }
 
     // REQ: OA-MSAW-059
@@ -729,6 +742,7 @@ mod proofs {
         } else {
             assert!(t == FLOOR_NONE);
         }
+        kani::cover!(true, "the_airport_area_floor_is_never_below_terrain_or_obstacles_plus_the_area_clearance reaches its end");
     }
 
     // The plan-level property (a row past the hold is never planned) did not finish in 10 minutes
@@ -752,5 +766,6 @@ mod proofs {
         kani::assume(vr.is_nan() || (vr.is_finite() && vr.abs() <= MAX_ABS_VRATE_FPM));
         kani::assume(a.is_finite() && a >= 0.0 && a <= MAX_LOOK_AHEAD_S);
         assert!(extrapolated_alt_ft(alt, vr, a) <= alt);
+        kani::cover!(true, "an_altitude_older_than_the_hold_is_classed_lost_and_an_extrapolation_never_climbs reaches its end");
     }
 }

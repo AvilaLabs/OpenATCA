@@ -550,6 +550,10 @@ mod proofs {
             u64::from(sin_neg != (neg_x == 1))
         );
         assert_eq!(cos_sign(n, neg_y), u64::from(cos_neg));
+        kani::cover!(
+            true,
+            "quadrant_signs_follow_the_quadrant_table reaches its end"
+        );
     }
 
     /// `v` rounded to an integer, ties to even, by integer arithmetic on the truncation.
@@ -580,6 +584,7 @@ mod proofs {
         assert_eq!(magic_int(t) as i64, want);
         // And the float they subtract back out.
         assert_eq!(t - ROUND_MAGIC, want as f64);
+        kani::cover!(true, "magic_number_rounds_half_even reaches its end");
     }
 
     // REQ: OA-MATH-032
@@ -606,5 +611,6 @@ mod proofs {
         assert!(lo_m < 1 << 27);
         // They sum to the input.
         assert_eq!((hi_m << 27) + lo_m, m);
+        kani::cover!(true, "cut_split_halves_are_exact_and_short reaches its end");
     }
 }

@@ -360,6 +360,30 @@ class KaniReportValidationTests(unittest.TestCase):
         errors = evaluate_kani_report(report, [HARNESS], {HARNESS: FULL_COVER_LABELS})
         self.assertTrue(any("was never satisfied" in error for error in errors))
 
+    def test_a_harness_whose_required_covers_are_all_unsatisfiable_is_vacuous(self):
+        # Contradictory assumptions make every assertion Unreachable, which alone is allowed
+        # (a dead branch); the covers are what show the end of the harness can be reached.
+        report = fixture_report()
+        checks = report["verification_results"]["results"][0]["checks"]
+        for check in checks:
+            if check.get("category") == "cover":
+                check["status"] = "Unsatisfiable"
+            elif check.get("category") == "assertion":
+                check["status"] = "Unreachable"
+        properties = report["property_details"][0]["property_details"]
+        properties["satisfied"] = 0
+        properties["unsatisfiable"] = 2
+        properties["passed"] = 0
+        properties["unreachable"] = 2
+        errors = evaluate_kani_report(report, [HARNESS], {HARNESS: COVERS})
+        self.assertTrue(any("vacuous proof" in error and HARNESS in error for error in errors), errors)
+
+    def test_a_harness_with_no_required_cover_is_vacuous_and_unreachable_assertions_alone_are_fine(self):
+        report = fixture_report()
+        self.assertEqual(evaluate_kani_report(report, [HARNESS], {HARNESS: COVERS}), [])
+        errors = evaluate_kani_report(report, [HARNESS])
+        self.assertTrue(any("vacuous proof" in error and HARNESS in error for error in errors), errors)
+
     def test_unknown_cover_and_duplicate_cover_id_are_rejected(self):
         report = report_with_cloned_cover_checks()
         checks = report["verification_results"]["results"][0]["checks"]
@@ -1139,6 +1163,7 @@ class RunnerCliBindingTests(unittest.TestCase):
                     "--repo", str(repo),
                     "--package", "oa-track-core",
                     "--harness", HARNESS,
+                    "--require-cover", f"{HARNESS}={COVERS[0]}",
                     "--out", str(out),
                     "--target-dir", str(cache),
                     "--harness-timeout", "60",
