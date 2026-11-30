@@ -14,7 +14,7 @@ use oa_track::spill::{
     spill_append, spill_counts, spill_create, spill_finish, spill_new, spill_rows, SpillMismatch,
     SpilledRun,
 };
-use oa_track::{log_new, output_hash_into, output_new, TrackerStats, O_HAS_ALT};
+use oa_track::{log_new, output_hash_into, output_new, TrackerStats, O_HAS_ALT, O_TICK};
 
 fn scratch(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("spill_{name}"));
@@ -189,4 +189,68 @@ fn a_failed_start_removes_only_the_files_it_made_and_keeps_a_directory_it_did_no
     assert_eq!(fs::read(dir2.join("t_ns")).unwrap(), b"x");
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&dir2);
+}
+
+// REQ: OA-TRK-080
+#[test]
+fn spill_rows_selects_by_row_kind_and_an_inclusive_address_range() {
+    // Derivation: six rows. Addresses 0xA00001, 0xA00002, 0xA00003, each once as an update row
+    // (flags 0) and once as a tick row (O_TICK), with the time 0..5 s in row order: updates are
+    // times 0, 2, 4 s and ticks 1, 3, 5 s. The range is inclusive at both ends, so lo = hi =
+    // 0xA00002 selects that address alone; lo one above it or hi one below it selects nothing of
+    // it. A row of the wrong kind is never returned, even inside the range, and a row of the
+    // right kind is never returned outside the range.
+    const A: u32 = 0xA0_0001;
+    let mut o = output_new(6);
+    for i in 0..6usize {
+        o.t_ns.push(1_000_000_000 * i as i64);
+        o.addr.push(A + (i as u32 / 2));
+        o.ident.push(u16::MAX);
+        o.ident_ns.push(i64::MIN);
+        o.ident_conflict.push(0);
+        o.lat_e7.push(419_000_000);
+        o.lon_e7.push(-883_000_000);
+        o.vel_east_mps.push(1.0);
+        o.vel_north_mps.push(2.0);
+        o.pos_cov_m2.push([1.0, 0.0, 1.0]);
+        o.vel_cov_m2s2.push([1.0, 0.0, 1.0]);
+        o.turn_rate_rps.push(0.0);
+        o.alt_ft.push(30_000.0);
+        o.alt_var_ft2.push(100.0);
+        o.vrate_fpm.push(0.0);
+        o.vrate_var_fps2.push(1.0);
+        o.mu_h.push([0.9, 0.1]);
+        o.mu_v.push([0.8, 0.2]);
+        o.flags.push(if i % 2 == 1 { O_TICK } else { 0 });
+    }
+    let dir = scratch("rows_select");
+    let mut w = spill_new(&dir).unwrap();
+    spill_append(&mut w, &o).unwrap();
+    let run = spill_finish(w, 0, TrackerStats::default(), log_new(4), 6).unwrap();
+    let pick = |ticks: bool, lo: u32, hi: u32| {
+        let r = spill_rows(&run, ticks, lo, hi).unwrap();
+        (
+            r.0,
+            r.1.iter().map(|t| t / 1_000_000_000).collect::<Vec<_>>(),
+        )
+    };
+    let all = (A, A + 2);
+    assert_eq!(
+        pick(false, all.0, all.1),
+        (vec![A, A + 1, A + 2], vec![0, 2, 4])
+    );
+    assert_eq!(
+        pick(true, all.0, all.1),
+        (vec![A, A + 1, A + 2], vec![1, 3, 5])
+    );
+    // The middle address alone, both kinds.
+    assert_eq!(pick(false, A + 1, A + 1), (vec![A + 1], vec![2]));
+    assert_eq!(pick(true, A + 1, A + 1), (vec![A + 1], vec![3]));
+    // One step past either end of the range drops the address.
+    assert_eq!(pick(false, A + 1, A + 2), (vec![A + 1, A + 2], vec![2, 4]));
+    assert_eq!(pick(false, A, A + 1), (vec![A, A + 1], vec![0, 2]));
+    assert_eq!(pick(true, A + 2, A + 2), (vec![A + 2], vec![5]));
+    assert_eq!(pick(true, A + 3, u32::MAX), (vec![], vec![]));
+    assert_eq!(pick(true, 0, A - 1), (vec![], vec![]));
+    let _ = fs::remove_dir_all(&dir);
 }

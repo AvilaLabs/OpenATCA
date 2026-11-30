@@ -4434,6 +4434,82 @@ mod tests {
         assert_eq!(last & (O_LOW_QUALITY | O_UNCERTAIN), 0);
     }
 
+    // REQ: OA-TRK-338
+    #[test]
+    fn newest_low_quality_is_false_for_an_empty_ring_and_follows_the_newest_report() {
+        // Derivation: a fresh slot holds no report (ring length 0), so there is no newest report
+        // to fail the bar: false (and no read of an entry before the first). One low-quality
+        // report makes the newest one low quality: true. A passing report applied after it is the
+        // newest: false again. The low-quality report is the older entry then, and still does not
+        // count.
+        let mut t = tracker_new(&cfg(2, 0)).unwrap();
+        assert_eq!(ring_len(&t, 0), 0);
+        assert!(!newest_low_quality(&t, 0));
+        let mut low = at(0, 0, 100.0);
+        low.flags |= M_LOW_QUALITY;
+        assert!(ring_push(&mut t, 0, &low));
+        assert_eq!(ring_len(&t, 0), 1);
+        assert!(newest_low_quality(&t, 0));
+        assert!(ring_push(&mut t, 0, &at(1, 0, 100.0)));
+        assert_eq!(ring_len(&t, 0), 2);
+        assert!(!newest_low_quality(&t, 0));
+    }
+
+    // REQ: OA-TRK-343
+    #[test]
+    fn a_row_is_uncertain_only_when_its_radius_exceeds_the_threshold() {
+        // Derivation: two reports of 100 m^2 variance confirm the track and emit rows; the last
+        // row has some radius r (r95_m_of of its covariance). A threshold of exactly r: r > r is
+        // false, so the row is not uncertain and none is counted. A threshold one micrometre
+        // under r: r > threshold, so the row is uncertain and counted. A threshold one
+        // micrometre over r: not uncertain.
+        let run = |threshold: f64| {
+            let c = TrackerConfig {
+                coast_max_r95_m: threshold,
+                ..cfg(2, 0)
+            };
+            run_at(&c, &[0, 1])
+        };
+        let (_, out) = run(1.0e6);
+        let r = r95_m(out.pos_cov_m2.last().unwrap());
+        assert!(r > 1.0 && r < 1.0e6);
+        let (t, out) = run(r);
+        assert_eq!(*out.flags.last().unwrap() & O_UNCERTAIN, 0);
+        assert_eq!(tracker_stats(&t).rows_uncertain, 0);
+        let (t, out) = run(r - 1.0e-6);
+        assert_eq!(*out.flags.last().unwrap() & O_UNCERTAIN, O_UNCERTAIN);
+        assert!(tracker_stats(&t).rows_uncertain >= 1);
+        let (_, out) = run(r + 1.0e-6);
+        assert_eq!(*out.flags.last().unwrap() & O_UNCERTAIN, 0);
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn the_live_adsb_profile_confirms_a_second_report_twenty_seconds_after_the_first() {
+        // Derivation: the live profile's window is ADSB_CONFIRM_WINDOW_NS, 20 s. A tentative
+        // track expires when the report is more than the window after the first (the test is
+        // `>`), so a second report exactly 20 s later is inside it and is the second hit of
+        // init_m = 2: 1 confirmed, no expiry. A report 1 ns later is outside: no confirmation,
+        // one expiry. The constant is 20 * 1e9 ns, so a product or a quotient other than that
+        // moves one of the two results.
+        let c = TrackerConfig {
+            init_confirm_window_ns: crate::params::ADSB_CONFIRM_WINDOW_NS,
+            ..cfg(2, 0)
+        };
+        assert_eq!(c.init_confirm_window_ns, 20_000_000_000);
+        let run = |extra_ns: i64| {
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            tracker_update(&mut t, &at(0, 0, 100.0), &mut out);
+            let mut second = at(20, 0, 100.0);
+            second.toa_ns += extra_ns;
+            tracker_update(&mut t, &second, &mut out);
+            (tracker_counts(&t), expiries(&t))
+        };
+        assert_eq!(run(0), ((0, 1), 0));
+        assert_eq!(run(1), ((1, 0), 1));
+    }
+
     // REQ: OA-TRK-051
     #[test]
     fn an_anonymous_address_is_its_own_unconfirmed_track() {

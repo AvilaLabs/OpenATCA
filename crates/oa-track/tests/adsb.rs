@@ -687,3 +687,151 @@ fn the_truth_gate_still_removes_below_bar_rows_as_before() {
     assert_eq!(truth_stats.removed[oa_truth::REM_NO_QUALITY], 1);
     assert_eq!(truth_stats.removed[oa_truth::REM_SOURCE], 2);
 }
+
+/// Live-mode rows at consecutive addresses from `0x500001`, each edited by `edit`; the returned
+/// measurements are keyed by address.
+fn live_run(
+    edits: &[&dyn Fn(&mut Row)],
+    cfg: &AdsbConfig,
+) -> (Vec<oa_track::Measurement>, oa_track::adsb::AdsbStats) {
+    let rows: Vec<Row> = edits
+        .iter()
+        .enumerate()
+        .map(|(i, edit)| {
+            let mut r = row(0, 0x500001 + i as u32, 41.9, -88.3);
+            edit(&mut r);
+            r
+        })
+        .collect();
+    adsb_measurements(&reports(&rows), cfg)
+}
+
+// REQ: OA-TRK-020
+#[test]
+fn live_mode_the_bar_limits_are_exact_for_nacp_and_nic() {
+    // Derivation: the bar is NACp 8 to 11 (inclusive), NIC at least 7. Row 0 has NACp 8 (the
+    // minimum): passes. Row 1 NACp 7: fails. Row 2 NACp 11 (the maximum printed class): passes.
+    // Row 3 NACp 12 and row 4 NACp 13 (not a class): fail. Row 5 NIC 7 (the minimum): passes.
+    // Row 6 NIC 6: fails. Failing rows are 1, 3, 4, 6: four low-quality reports.
+    let (m, s) = live_run(
+        &[
+            &|r| r.nac_p = 8,
+            &|r| r.nac_p = 7,
+            &|r| r.nac_p = 11,
+            &|r| r.nac_p = 12,
+            &|r| r.nac_p = 13,
+            &|r| r.nic = 7,
+            &|r| r.nic = 6,
+        ],
+        &LIVE_ADSB_CONFIG,
+    );
+    assert_eq!((s.passed, s.low_quality), (7, 4));
+    let low: Vec<bool> = m.iter().map(|x| x.flags & M_LOW_QUALITY != 0).collect();
+    assert_eq!(low, [false, true, false, true, true, false, true]);
+}
+
+// REQ: OA-TRK-020
+#[test]
+fn live_mode_admits_a_position_only_when_latitude_and_longitude_are_both_valid() {
+    // Derivation: valid is latitude within +-90 degrees (+-900 000 000 in 1e-7 degrees) and
+    // longitude within +-180 degrees (+-1 800 000 000). Rows 0 to 3 sit on the four limits and
+    // are admitted. Rows 4 to 7 are one step over a limit on one axis only (the other valid),
+    // and are each removed as an invalid position: 4 removed, 4 admitted.
+    let (m, s) = live_run(
+        &[
+            &|r| r.lat_e7 = 900_000_000,
+            &|r| r.lat_e7 = -900_000_000,
+            &|r| r.lon_e7 = 1_800_000_000,
+            &|r| r.lon_e7 = -1_800_000_000,
+            &|r| r.lat_e7 = 900_000_001,
+            &|r| r.lat_e7 = -900_000_001,
+            &|r| r.lon_e7 = 1_800_000_001,
+            &|r| r.lon_e7 = -1_800_000_001,
+        ],
+        &LIVE_ADSB_CONFIG,
+    );
+    assert_eq!(s.passed, 4);
+    assert_eq!(s.removed[oa_truth::REM_INVALID], 4);
+    assert_eq!(
+        m.iter().map(|x| x.addr).collect::<Vec<_>>(),
+        [0x500001, 0x500002, 0x500003, 0x500004]
+    );
+}
+
+// REQ: OA-TRK-019
+#[test]
+fn live_mode_counts_unknown_accuracy_and_scales_sigma_by_the_configured_factor() {
+    // Derivation: a report without NACp (row 0), one from MLAT (row 1) and one of NACp 12
+    // (row 2, not a class) take the unknown-accuracy radius, so position_accuracy_unknown is 3
+    // (a product or a difference of the counter would not be). Row 3 has NACp 9 (30 m) and is
+    // known. With pos_sigma_scale 2 the per-axis sigma is 2 * radius / 2.4477, so the variance
+    // is (2 * 30 / S95)^2 for row 3 and (2 * 926 / S95)^2 for row 0.
+    let cfg = AdsbConfig {
+        pos_sigma_scale: 2.0,
+        ..LIVE_ADSB_CONFIG
+    };
+    let (m, s) = live_run(
+        &[
+            &|r| r.nac_p = NONE_U8,
+            &|r| r.source = 5,
+            &|r| r.nac_p = 12,
+            &|r| r.nac_p = 9,
+        ],
+        &cfg,
+    );
+    assert_eq!((s.passed, s.position_accuracy_unknown), (4, 3));
+    let var = |epu: f64| (2.0 * epu / S95).powi(2);
+    assert!((f64::from(m[3].pos_cov_m2[0]) - var(30.0)).abs() < 1e-2 * var(30.0));
+    for x in &m[..3] {
+        assert!((f64::from(x.pos_cov_m2[0]) - var(926.0)).abs() < 1e-2 * var(926.0));
+    }
+}
+
+// REQ: OA-TRK-019
+#[test]
+fn an_unusable_sigma_refuses_the_report_and_counts_it_as_a_nacp_removal() {
+    // Derivation: with an infinite position-sigma scale every sigma is infinite, so every report
+    // is refused and counted under the NACp reason, one each: 2 reports give 2 (a count that
+    // is multiplied or reduced instead of increased gives 0 or fails). Quality mode and live
+    // mode share the refusal.
+    for cfg in [AdsbConfig::default(), LIVE_ADSB_CONFIG] {
+        let cfg = AdsbConfig {
+            pos_sigma_scale: f64::INFINITY,
+            ..cfg
+        };
+        let (m, s) = live_run(&[&|_| {}, &|_| {}], &cfg);
+        assert!(m.is_empty());
+        assert_eq!(s.passed, 0);
+        assert_eq!(s.removed[oa_truth::REM_NACP], 2);
+    }
+}
+
+// REQ: OA-TRK-025
+#[test]
+fn the_scoring_confirmation_window_is_init_n_times_the_init_interval_with_a_one_second_floor() {
+    // Derivation: window = init_n * max(p90, 1 s). DEFAULT_CONFIG init_n is 3: p90 of 40 s gives
+    // 120 s; p90 of 0 is floored to 1 s, giving 3 s. The base's own window is not carried over.
+    let iv = |p90_ns| IntervalStats {
+        n: 1,
+        p50_ns: 10_000_000_000,
+        p90_ns,
+        p99_ns: p90_ns,
+    };
+    let base = oa_track::TrackerConfig {
+        init_confirm_window_ns: 7,
+        init_n: 4,
+        ..oa_track::DEFAULT_CONFIG
+    };
+    assert_eq!(
+        scoring_config(&base, &iv(40_000_000_000)).init_confirm_window_ns,
+        160_000_000_000
+    );
+    assert_eq!(
+        scoring_config(&base, &iv(0)).init_confirm_window_ns,
+        4_000_000_000
+    );
+    assert_eq!(
+        scoring_config(&base, &iv(1_000_000_001)).init_confirm_window_ns,
+        4_000_000_004
+    );
+}

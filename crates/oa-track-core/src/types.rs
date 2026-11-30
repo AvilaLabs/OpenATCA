@@ -849,5 +849,48 @@ mod checkpoint_tests {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY_NS: i64 = 86_400 * 1_000_000_000;
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn check_config_takes_the_default_and_bounds_the_confirmation_window_exactly() {
+        // Derivation: the default configuration is valid (3 s window). The window must be over 0
+        // and at most one day (86 400 s): 0 and -1 are refused, 1 ns and exactly one day are
+        // accepted, one day plus 1 ns is refused, with the error naming the field. A bad value
+        // elsewhere (zero tracks) is refused too, so the check is not a constant success.
+        assert_eq!(check_config(&DEFAULT_CONFIG), Ok(()));
+        for (window, ok) in [
+            (i64::MIN, false),
+            (-1, false),
+            (0, false),
+            (1, true),
+            (DAY_NS - 1, true),
+            (DAY_NS, true),
+            (DAY_NS + 1, false),
+            (i64::MAX, false),
+        ] {
+            let c = TrackerConfig {
+                init_confirm_window_ns: window,
+                ..DEFAULT_CONFIG
+            };
+            let want = if ok {
+                Ok(())
+            } else {
+                Err(TrackError::BadConfig("init_confirm_window_ns"))
+            };
+            assert_eq!(check_config(&c), want, "window {window}");
+        }
+        let c = TrackerConfig {
+            max_tracks: 0,
+            ..DEFAULT_CONFIG
+        };
+        assert_eq!(check_config(&c), Err(TrackError::BadConfig("max_tracks")));
+    }
+}
+
 #[cfg(kani)]
 mod proofs;
