@@ -460,6 +460,50 @@ fn the_scoring_configuration_comes_from_the_measured_intervals() {
     assert!(interval_stats(&[]).is_none());
 }
 
+// Mutation: replace the same-address guard with an unconditional adjacent-gap match.
+// The 24-second cross-address gap must not enter the 12/20-second distribution.
+// REQ: OA-TRK-025
+#[test]
+fn interval_stats_excludes_positive_gaps_between_aircraft() {
+    let (seed, _) = adsb_measurements(
+        &reports(&[row(0, 0x300001, 41.9, -88.3)]),
+        &AdsbConfig::default(),
+    );
+    let first = seed[0];
+    let measurements = [
+        oa_track::Measurement {
+            addr: 0x300001,
+            toa_ns: 0,
+            ..first
+        },
+        oa_track::Measurement {
+            addr: 0x300001,
+            toa_ns: 12_000_000_000,
+            ..first
+        },
+        oa_track::Measurement {
+            addr: 0x300002,
+            toa_ns: 36_000_000_000,
+            ..first
+        },
+        oa_track::Measurement {
+            addr: 0x300002,
+            toa_ns: 56_000_000_000,
+            ..first
+        },
+    ];
+
+    assert_eq!(
+        interval_stats(&measurements),
+        Some(IntervalStats {
+            n: 2,
+            p50_ns: 12_000_000_000,
+            p90_ns: 20_000_000_000,
+            p99_ns: 20_000_000_000,
+        })
+    );
+}
+
 // REQ: OA-TRK-253
 #[test]
 fn interval_stats_survives_extreme_times() {
