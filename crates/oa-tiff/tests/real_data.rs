@@ -1,6 +1,6 @@
 //! Real-data validation against USGS 3DEP 1 arc-second GeoTIFF tiles, the FAA NASR airport
 //! file and the FAA Digital Obstacle File. Reads `OPENATCA_DATA` (the openatca-data directory)
-//! and skips when it is unset or the files are absent. Run with `--nocapture` for the reports.
+//! and fails when it is unset or the files are absent (the tests are `#[ignore]`d; run them with `--ignored`). Run with `--nocapture` for the reports.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,25 +11,18 @@
 use oa_tiff::*;
 use std::path::PathBuf;
 
-fn data_dir() -> Option<PathBuf> {
+fn data_dir() -> PathBuf {
     match std::env::var_os("OPENATCA_DATA") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => {
-            eprintln!("OPENATCA_DATA is not set; skipping real-data test");
-            None
-        }
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => panic!("OPENATCA_DATA is not set; this test needs the real terrain data"),
     }
 }
 
-/// The 3DEP tile directory, if it holds any tiles.
-fn tile_dir() -> Option<PathBuf> {
-    let d = data_dir()?.join("raw/terrain/3dep");
-    if d.is_dir() {
-        Some(d)
-    } else {
-        eprintln!("{} is absent; skipping real-data test", d.display());
-        None
-    }
+/// The 3DEP tile directory.
+fn tile_dir() -> PathBuf {
+    let d = data_dir().join("raw/terrain/3dep");
+    assert!(d.is_dir(), "{} is absent", d.display());
+    d
 }
 
 /// Tile file name for the 1 degree cell whose south-west corner is (`lat`, `lon`).
@@ -87,13 +80,11 @@ fn present_cells(dir: &std::path::Path) -> Vec<(i32, i32)> {
 
 // REQ: OA-TIFF-016
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_tiles_registration_against_neighbours() {
-    let Some(dir) = tile_dir() else { return };
+    let dir = tile_dir();
     let cells = present_cells(&dir);
-    if cells.is_empty() {
-        eprintln!("no 3DEP tiles; skipping");
-        return;
-    }
+    assert!(!cells.is_empty(), "no 3DEP tiles in {}", dir.display());
     let mut pairs_east = 0;
     let mut pairs_north = 0;
     let mut mismatches = 0u64;
@@ -233,17 +224,18 @@ fn outer_zip_entry(zip_path: &std::path::Path, name: &str) -> Vec<u8> {
 /// Airports and obstacles against the terrain, tile by tile (a tile is ~52 MB of f32).
 // REQ: OA-TIFF-017, OA-TIFF-018
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_airports_and_obstacles_against_terrain() {
-    let (Some(root), Some(dir)) = (data_dir(), tile_dir()) else {
-        return;
-    };
+    let (root, dir) = (data_dir(), tile_dir());
     let cells = present_cells(&dir);
     let nasr_zip = root.join("raw/nasr-2026-10-29/NASR_CSV_29_Oct_2026.zip");
     let dof_zip = root.join("raw/dof/DOF_260927.zip");
-    if cells.is_empty() || !nasr_zip.is_file() || !dof_zip.is_file() {
-        eprintln!("terrain, NASR or DOF files absent; skipping");
-        return;
-    }
+    assert!(
+        !cells.is_empty() && nasr_zip.is_file() && dof_zip.is_file(),
+        "terrain tiles, {} or {} are absent",
+        nasr_zip.display(),
+        dof_zip.display()
+    );
     let apt_csv = outer_zip_entry(&nasr_zip, "APT_BASE.csv");
     let airports =
         oa_nasr::apt::parse_airports("APT_BASE.csv", std::io::Cursor::new(apt_csv)).unwrap();
@@ -503,11 +495,11 @@ fn real_airports_and_obstacles_against_terrain() {
 
 // REQ: OA-TIFF-019
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_tile_set_across_a_seam() {
-    let Some(dir) = tile_dir() else { return };
+    let dir = tile_dir();
     let (Some(a), Some(b)) = (load(&dir, 40, -87), load(&dir, 40, -86)) else {
-        eprintln!("tiles n41w087/n41w086 absent; skipping");
-        return;
+        panic!("tiles n41w087/n41w086 are absent from {}", dir.display());
     };
     let set = TileSet {
         tiles: vec![a.clone(), b.clone()],
@@ -548,18 +540,20 @@ fn real_tile_set_across_a_seam() {
 
 // REQ: OA-TIFF-028
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_conservative_against_centre_only() {
-    let Some(dir) = tile_dir() else { return };
+    let dir = tile_dir();
     // A 3 by 3 block of tiles around Chicago: latitude 40 to 43, longitude -89 to -86.
     let mut tiles = Vec::new();
     for lat in 40..43 {
         for lon in -89..-86 {
             match load(&dir, lat, lon) {
                 Some(g) => tiles.push(g),
-                None => {
-                    eprintln!("tile {} absent; skipping", tile_name(lat, lon));
-                    return;
-                }
+                None => panic!(
+                    "tile {} is absent from {}",
+                    tile_name(lat, lon),
+                    dir.display()
+                ),
             }
         }
     }

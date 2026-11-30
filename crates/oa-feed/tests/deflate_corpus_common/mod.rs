@@ -113,7 +113,7 @@ pub fn gunzip(member: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Run a system tool with `input` on stdin. `None` if the tool is not installed.
+/// Run a system tool with `input` on stdin. `None` if the tool is not installed (`gzip` panics).
 pub fn run_tool(cmd: &str, args: &[&str], input: &[u8]) -> Option<std::process::Output> {
     let mut child = match Command::new(cmd)
         .args(args)
@@ -123,6 +123,10 @@ pub fn run_tool(cmd: &str, args: &[&str], input: &[u8]) -> Option<std::process::
         .spawn()
     {
         Ok(c) => c,
+        // CI's runners have gzip, so a missing gzip is a failure, never a skip.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "gzip" => {
+            panic!("gzip is not installed: the system-gzip checks cannot run")
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("{cmd} is not installed: skipping its checks");
             return None;

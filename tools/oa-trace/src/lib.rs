@@ -2,19 +2,33 @@
 //! oa-trace — requirements traceability checker (OA-TRC-001). See docs/M0_DESIGN.md.
 //!
 //! Requirements are list items `- **OA-XXX-NNN**` in `REQUIREMENTS.md`. Rust tests carry a
-//! `// REQ: ID[, ID...]` line directly above `#[test]`; Python tests in `test_*.py` modules carry
-//! `# REQ: ID[, ID...]` directly above `def test_*`. A Kani proof harness carries its Rust tag directly
-//! above `#[kani::proof]` (with an optional `#[kani::unwind(n)]` on either side of it) and
-//! counts as a proof, reported apart from tests. [`analyze`] joins the two.
+//! `// REQ: ID[, ID...]` line above the test; Python tests in `test_*.py` modules carry
+//! `# REQ: ID[, ID...]` directly above `def test_*`. A Kani proof harness carries its Rust tag the same
+//! way and counts as a proof, reported apart from tests.
+//!
+//! A Rust tag attaches to the next code item: comments, blank lines and further attributes
+//! (`#[ignore]`, `#[should_panic]`, `#[cfg(..)]`, an optional `#[kani::unwind(n)]`) may sit between,
+//! and that item must be a `#[test]` or `#[kani::proof]` fn, read by [`rust_items::scan_items`], the
+//! scanner the accreditation checker uses. A tag on a test that never runs (a `cfg(any())` gate at
+//! item, module or file level, or any `#[ignore]` other than the data-run reason) is listed under
+//! "Tags on tests that never run" and gives no coverage. A tag on a test ignored with exactly
+//! [`DATA_RUN_REASON`] is data-run evidence: it links its requirements as a class of its own,
+//! "verified only by a data run, not in CI", and never counts as a test in CI. [`analyze`] joins
+//! the tags to the register.
 
 pub mod accreditation;
 pub mod classcheck;
 pub mod floatscan;
 pub mod hazard_trace;
+pub mod rust_items;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// The `#[ignore]` reason that marks a test as a data run: it runs only on request against the real
+/// data, and fails if the data is missing.
+pub const DATA_RUN_REASON: &str = "needs OPENATCA_DATA real data";
 
 /// A requirement as defined in the register.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +62,27 @@ pub struct TagError {
     pub message: String,
 }
 
+/// A tag on a test that a plain run never reaches.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+// A7.2: cold struct, size guard waived
+pub struct NeverRun {
+    pub id: String,
+    pub test: TestRef,
+    /// `disabled by cfg` or `#[ignore]`.
+    pub why: &'static str,
+}
+
 /// Result of scanning a workspace.
 #[derive(Debug, Default)]
 // A7.2: cold struct, size guard waived
 pub struct Report {
     /// Requirement ID -> tests and proofs naming it (sorted).
     pub covered: BTreeMap<String, Vec<TestRef>>,
-    /// Active requirements with no test and no proof (sorted).
+    /// Requirement ID -> data-run tests naming it (sorted). Not CI coverage.
+    pub data_run: BTreeMap<String, Vec<TestRef>>,
+    /// Active requirements whose only evidence is a data run (sorted).
+    pub data_run_only: Vec<String>,
+    /// Active requirements with no test, no proof and no data run (sorted).
     pub untested: Vec<String>,
     /// Withdrawn requirements (sorted).
     pub withdrawn: Vec<String>,
@@ -67,6 +95,8 @@ pub struct Report {
     /// Historical requirement IDs, never counted as current untested or covered.
     pub historical: Vec<String>,
     pub malformed: Vec<TagError>,
+    /// Tags on tests that never run (disabled by `cfg`, or `#[ignore]`): no coverage.
+    pub never_run: Vec<NeverRun>,
     /// Duplicate ID -> lines where it is defined.
     pub duplicates: BTreeMap<String, Vec<usize>>,
     /// I/O problems (unreadable files); treated as failures.
@@ -141,26 +171,22 @@ pub struct Tag {
     pub test_name: String,
     /// True when the tag sits on a Kani proof harness.
     pub proof: bool,
-}
-
-/// What the attribute lines after a tag make the item: a test, a proof harness, or neither.
-fn tagged_kind(lines: &[&str], i: usize) -> Option<bool> {
-    let next = |k: usize| lines.get(i + k).map(|l| l.trim());
-    match next(1) {
-        Some("#[test]") => Some(false),
-        Some("#[kani::proof]") => Some(true),
-        Some(l) if l.starts_with("#[kani::unwind(") && next(2) == Some("#[kani::proof]") => {
-            Some(true)
-        }
-        _ => None,
-    }
+    /// Why the tagged test never runs (disabled by `cfg`, or `#[ignore]`); `None` when it does.
+    pub never_run: Option<&'static str>,
+    /// True when the test is ignored with exactly [`DATA_RUN_REASON`]: data-run evidence.
+    pub data_run: bool,
 }
 
 /// Extracts tags from one source file; problems go to `errors`.
+///
+/// A tag belongs to the next item of code after it, whatever comments or attributes sit between;
+/// that item must be a `#[test]` or `#[kani::proof]` function, read by the same scanner the
+/// accreditation checker uses. A tag on a disabled or `#[ignore]`d item is returned with
+/// `never_run` set, and the caller gives it no coverage.
 pub fn parse_tags(file: &str, text: &str, errors: &mut Vec<TagError>) -> Vec<Tag> {
-    let lines: Vec<&str> = text.lines().collect();
+    let items = rust_items::scan_items(text);
     let mut tags = Vec::new();
-    for (i, raw) in lines.iter().enumerate() {
+    for (i, raw) in text.lines().enumerate() {
         let Some(list) = raw.trim().strip_prefix("// REQ:") else {
             continue;
         };
@@ -183,26 +209,40 @@ pub fn parse_tags(file: &str, text: &str, errors: &mut Vec<TagError>) -> Vec<Tag
                 err(format!("malformed requirement ID {tok:?}"));
             }
         }
-        let kind = tagged_kind(&lines, i);
-        if kind.is_none() {
-            bad = true;
+        // The item whose attribute run (comments aside) is unbroken from the tag down to its `fn`.
+        let item = rust_items::next_code_line(text, line)
+            .and_then(|next| {
+                items
+                    .iter()
+                    .find(|item| item.fn_line >= next && item.first_line <= next)
+            })
+            .filter(|item| item.test || item.proof);
+        let Some(item) = item else {
             err("tag is not directly followed by #[test] or #[kani::proof]".to_string());
-        }
+            continue;
+        };
         if bad {
             continue;
         }
-        let name = lines
-            .get(i + 2..)
-            .unwrap_or(&[])
-            .iter()
-            .take(8)
-            .find_map(|l| fn_name(l))
-            .unwrap_or_else(|| "<unknown>".to_string());
+        let data_run = item.ignore_line.is_some_and(|at| {
+            text.lines()
+                .nth(at - 1)
+                .is_some_and(|raw| raw.trim() == format!("#[ignore = \"{DATA_RUN_REASON}\"]"))
+        });
+        let never_run = if item.dead() {
+            Some("disabled by cfg")
+        } else if item.ignored && !data_run {
+            Some("#[ignore]")
+        } else {
+            None
+        };
         tags.push(Tag {
             line,
             ids,
-            test_name: name,
-            proof: kind == Some(true),
+            test_name: item.name.clone(),
+            proof: item.proof,
+            never_run,
+            data_run: data_run && never_run.is_none(),
         });
     }
     tags
@@ -249,6 +289,8 @@ fn parse_python_tags(file: &str, text: &str, errors: &mut Vec<TagError>) -> Vec<
                     ids,
                     test_name,
                     proof: false,
+                    never_run: None,
+                    data_run: false,
                 });
             }
         }
@@ -267,25 +309,6 @@ fn python_test_name(line: &str) -> Option<String> {
         Some(name.to_string())
     } else {
         None
-    }
-}
-
-fn fn_name(line: &str) -> Option<String> {
-    let t = line.trim();
-    let idx = if t.starts_with("fn ") {
-        0
-    } else {
-        t.find(" fn ")? + 1
-    };
-    let rest = &t[idx + 3..];
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
     }
 }
 
@@ -373,10 +396,19 @@ pub fn analyze(root: &Path) -> Report {
                     name: tag.test_name.clone(),
                     proof: tag.proof,
                 };
+                if let Some(why) = tag.never_run {
+                    rep.never_run.push(NeverRun {
+                        id: id.clone(),
+                        test: t,
+                        why,
+                    });
+                    continue;
+                }
                 let bucket = match defs.get(id) {
                     None => &mut rep.unknown,
                     Some((_, true, _)) => &mut rep.withdrawn_tested,
                     Some((_, false, true)) => &mut rep.historical_tested,
+                    Some(_) if tag.data_run => &mut rep.data_run,
                     Some(_) => &mut rep.covered,
                 };
                 let v = bucket.entry(id.clone()).or_default();
@@ -392,17 +424,23 @@ pub fn analyze(root: &Path) -> Report {
         .chain(rep.unknown.values_mut())
         .chain(rep.withdrawn_tested.values_mut())
         .chain(rep.historical_tested.values_mut())
+        .chain(rep.data_run.values_mut())
     {
         v.sort();
     }
     rep.malformed.sort();
+    rep.never_run.sort();
     for (id, (_, withdrawn, historical)) in &defs {
         if *withdrawn {
             rep.withdrawn.push(id.clone());
         } else if *historical {
             rep.historical.push(id.clone());
         } else if !rep.covered.contains_key(id) {
-            rep.untested.push(id.clone());
+            if rep.data_run.contains_key(id) {
+                rep.data_run_only.push(id.clone());
+            } else {
+                rep.untested.push(id.clone());
+            }
         }
     }
     rep
@@ -427,6 +465,16 @@ pub fn render_text(rep: &Report) -> String {
         fmt_tests(&mut o, tests);
     }
     o.push_str(&format!(
+        "\nVerified only by a data run, not in CI ({}):\n",
+        rep.data_run_only.len()
+    ));
+    for id in &rep.data_run_only {
+        o.push_str(&format!("  {id}\n"));
+        if let Some(tests) = rep.data_run.get(id) {
+            fmt_tests(&mut o, tests);
+        }
+    }
+    o.push_str(&format!(
         "\nRequirements WITHOUT tests ({}):\n",
         rep.untested.len()
     ));
@@ -444,6 +492,16 @@ pub fn render_text(rep: &Report) -> String {
     o.push_str(&format!("\nMalformed tags ({}):\n", rep.malformed.len()));
     for e in &rep.malformed {
         o.push_str(&format!("  {}:{}: {}\n", e.file, e.line, e.message));
+    }
+    o.push_str(&format!(
+        "\nTags on tests that never run ({}):\n",
+        rep.never_run.len()
+    ));
+    for n in &rep.never_run {
+        o.push_str(&format!(
+            "  {} {}:{} {} ({})\n",
+            n.id, n.test.file, n.test.line, n.test.name, n.why
+        ));
     }
     o.push_str(&format!(
         "\nDuplicate requirement IDs ({}):\n",
@@ -475,6 +533,10 @@ pub fn render_text(rep: &Report) -> String {
         }
     }
     o.push_str(&format!(
+        "\nRequirements verified only by a data run: {}\n",
+        rep.data_run_only.len()
+    ));
+    o.push_str(&format!(
         "\nTraceability (every requirement linked, ids unique; no test or proof run): {}\n",
         if rep.ok() { "PASS" } else { "FAIL" }
     ));
@@ -488,6 +550,7 @@ pub fn render_markdown(rep: &Report) -> String {
     let mut ids: Vec<&String> = rep
         .covered
         .keys()
+        .chain(rep.data_run_only.iter())
         .chain(rep.untested.iter())
         .chain(rep.withdrawn.iter())
         .chain(rep.historical.iter())
@@ -513,6 +576,19 @@ pub fn render_markdown(rep: &Report) -> String {
                 _ => "test linked",
             };
             o.push_str(&format!("| {id} | {status} | {cell} |\n"));
+        } else if let Some(tests) = rep
+            .data_run
+            .get(id)
+            .filter(|_| rep.data_run_only.contains(id))
+        {
+            let cell = tests
+                .iter()
+                .map(|t| format!("`{}` ({}:{})", t.name, t.file, t.line))
+                .collect::<Vec<_>>()
+                .join("<br>");
+            o.push_str(&format!(
+                "| {id} | verified by a data run only, not in CI | {cell} |\n"
+            ));
         } else if rep.withdrawn.contains(id) {
             o.push_str(&format!("| {id} | withdrawn | |\n"));
         } else if rep.historical.contains(id) {
@@ -820,9 +896,136 @@ mod tests {
 
     // REQ: OA-TRC-001
     #[test]
-    fn fn_name_forms() {
-        assert_eq!(fn_name("pub async fn foo_1() {"), Some("foo_1".into()));
-        assert_eq!(fn_name("fn "), None);
-        assert_eq!(fn_name("let x = 1;"), None);
+    fn tags_find_their_test_through_comments_and_other_attributes() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        t.write(
+            "a.rs",
+            "// REQ: OA-AAA-001\n// why this test exists\n#[test]\n#[should_panic]\npub fn t_a() {}\n",
+        );
+        let r = analyze(&t.0);
+        assert!(r.malformed.is_empty(), "{:?}", r.malformed);
+        assert_eq!(r.covered["OA-AAA-001"][0].name, "t_a");
+        assert!(r.never_run.is_empty());
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn tags_on_ignored_or_disabled_tests_give_no_coverage() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        t.write(
+            "ignored.rs",
+            "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"needs data\"]\nfn t_ignored() {}\n",
+        );
+        t.write(
+            "item.rs",
+            "// REQ: OA-AAA-001\n#[cfg(any())]\n#[test]\nfn t_item() {}\n",
+        );
+        t.write(
+            "module.rs",
+            "#[cfg(any())]\nmod m {\n    // REQ: OA-AAA-002\n    #[test]\n    fn t_module() {}\n}\n",
+        );
+        t.write(
+            "file.rs",
+            "#![cfg(any())]\n// REQ: OA-AAA-002\n#[test]\nfn t_file() {}\n",
+        );
+        let r = analyze(&t.0);
+        assert!(r.malformed.is_empty(), "{:?}", r.malformed);
+        assert!(r.covered.is_empty(), "{:?}", r.covered);
+        assert_eq!(r.untested, vec!["OA-AAA-001", "OA-AAA-002"]);
+        let seen: Vec<(&str, &str, &str)> = r
+            .never_run
+            .iter()
+            .map(|n| (n.id.as_str(), n.test.name.as_str(), n.why))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("OA-AAA-001", "t_ignored", "#[ignore]"),
+                ("OA-AAA-001", "t_item", "disabled by cfg"),
+                ("OA-AAA-002", "t_file", "disabled by cfg"),
+                ("OA-AAA-002", "t_module", "disabled by cfg"),
+            ]
+        );
+        let text = render_text(&r);
+        assert!(text.contains("Tags on tests that never run (4):"), "{text}");
+        assert!(text.contains("OA-AAA-001 ignored.rs:1 t_ignored (#[ignore])"));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn tag_on_a_commented_out_test_is_malformed() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        t.write("a.rs", "// REQ: OA-AAA-001\n// #[test]\nfn t_a() {}\n");
+        let r = analyze(&t.0);
+        assert_eq!(r.malformed.len(), 1);
+        assert!(r.covered.is_empty());
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn data_run_tags_are_a_class_of_their_own() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        t.write(
+            "data.rs",
+            "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"needs OPENATCA_DATA real data\"]\nfn t_data() {}\n",
+        );
+        t.write(
+            "both.rs",
+            "// REQ: OA-AAA-002\n#[test]\n#[ignore = \"needs OPENATCA_DATA real data\"]\nfn t_data2() {}\n\n// REQ: OA-AAA-002\n#[test]\nfn t_ci() {}\n",
+        );
+        let r = analyze(&t.0);
+        assert!(r.malformed.is_empty(), "{:?}", r.malformed);
+        assert!(r.never_run.is_empty());
+        assert!(r.untested.is_empty());
+        assert_eq!(r.data_run_only, vec!["OA-AAA-001"]);
+        // Covered holds only CI tests: the data-run-only requirement is absent from it.
+        assert!(!r.covered.contains_key("OA-AAA-001"));
+        assert_eq!(r.covered["OA-AAA-002"].len(), 1);
+        assert_eq!(r.data_run["OA-AAA-001"][0].name, "t_data");
+        assert!(r.ok());
+        let text = render_text(&r);
+        assert!(text.contains("Requirements with tests (1):"), "{text}");
+        assert!(
+            text.contains(
+                "Verified only by a data run, not in CI (1):\n  OA-AAA-001\n    data.rs:1 t_data"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Requirements verified only by a data run: 1\n"),
+            "{text}"
+        );
+        assert!(
+            render_markdown(&r).contains("| OA-AAA-001 | verified by a data run only, not in CI |")
+        );
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn any_other_ignore_reason_gives_no_coverage() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        for (file, reason) in [
+            ("a.rs", "needs OPENATCA_DATA real data and more"),
+            ("b.rs", "slow"),
+        ] {
+            t.write(
+                file,
+                &format!("// REQ: OA-AAA-001\n#[test]\n#[ignore = \"{reason}\"]\nfn t_x() {{}}\n"),
+            );
+        }
+        t.write(
+            "c.rs",
+            "// REQ: OA-AAA-001\n#[test]\n#[ignore]\nfn t_y() {}\n",
+        );
+        let r = analyze(&t.0);
+        assert!(r.data_run.is_empty() && r.covered.is_empty());
+        assert_eq!(r.never_run.len(), 3);
+        assert_eq!(r.untested, vec!["OA-AAA-001", "OA-AAA-002"]);
+        assert!(render_text(&r).contains("Requirements verified only by a data run: 0"));
     }
 }

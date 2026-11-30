@@ -7,8 +7,8 @@
 //! Real SCDS recordings: every `*.oaf` under `OPENATCA_SCDS_REC` is converted to `.oaf.gz`
 //! through the recorder (the same path a live run takes, with the frames' own receive times),
 //! both are replayed, and the summaries must be identical. Prints sizes and ratios. The
-//! converted files go to the build's scratch directory, never beside the data. Skips when the
-//! variable is unset.
+//! converted files go to the build's scratch directory, never beside the data. Fails when the
+//! variable is unset (the test is `#[ignore]`d; run it with `--ignored`).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -47,10 +47,10 @@ fn convert(src: &Path, dir: &Path, feed: &str) -> Vec<PathBuf> {
 
 // REQ: OA-FEED-032
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_recordings_compress_and_replay_identically() {
     let Some(root) = std::env::var_os("OPENATCA_SCDS_REC") else {
-        eprintln!("OPENATCA_SCDS_REC is not set: skipping the real recordings test");
-        return;
+        panic!("OPENATCA_SCDS_REC is not set: this test needs the real SCDS recordings");
     };
     // Sealed entries are skipped and counted, never opened (OA-SEAL-012).
     let walk = oa_sealed::walk_unsealed(Path::new(&root)).unwrap();

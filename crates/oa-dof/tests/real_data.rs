@@ -1,5 +1,5 @@
-//! The real FAA DOF files: reads `OPENATCA_DATA` (the openatca-data directory) and skips when it
-//! is unset or the zip is absent. Run with `--nocapture` for the report.
+//! The real FAA DOF files: reads `OPENATCA_DATA` (the openatca-data directory) and fails when it
+//! is unset or the zip is absent (the test is `#[ignore]`d; run it with `--ignored`). Run with `--nocapture` for the report.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,27 +10,21 @@
 use oa_dof::*;
 use std::path::PathBuf;
 
-fn zip_path() -> Option<PathBuf> {
+fn zip_path() -> PathBuf {
     let d = match std::env::var_os("OPENATCA_DATA") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => {
-            eprintln!("OPENATCA_DATA is not set; skipping real-data test");
-            return None;
-        }
+        _ => panic!("OPENATCA_DATA is not set; this test needs the real DOF zip"),
     };
     let p = d.join("raw/dof/DOF_260927.zip");
-    if p.is_file() {
-        Some(p)
-    } else {
-        eprintln!("{} is absent; skipping real-data test", p.display());
-        None
-    }
+    assert!(p.is_file(), "{} is absent", p.display());
+    p
 }
 
 // REQ: OA-DOF-008
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_dof_parses_without_rejections() {
-    let Some(p) = zip_path() else { return };
+    let p = zip_path();
     let bytes = oa_sealed::open(&p)
         .map_err(oa_zip::ZipError::Io)
         .and_then(oa_zip::read_archive)

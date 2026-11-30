@@ -1,6 +1,6 @@
 //! Builds over the full FAA files. These read the directory named by the `OPENATCA_RAW`
 //! environment variable (it holds `nasr-2026-10-29/`, `cifp-2026-10-29/` and the 2026-10-01
-//! pair) and skip, with a message, when it is unset. Run with `--release --nocapture`.
+//! pair) and fail when it is unset (the tests are `#[ignore]`d; run them with `--ignored`). Run with `--release --nocapture`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -39,13 +39,10 @@ const CIFP_1001: (&str, &str, &str) = (
     "6a84a58d92c598b8effe7daabb85443e90ac216ccc148890df8f13590e5c1b8b",
 );
 
-fn raw() -> Option<PathBuf> {
+fn raw() -> PathBuf {
     match std::env::var_os("OPENATCA_RAW") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => {
-            eprintln!("OPENATCA_RAW is not set; skipping real-data test");
-            None
-        }
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => panic!("OPENATCA_RAW is not set; this test needs the raw FAA files"),
     }
 }
 
@@ -95,8 +92,9 @@ fn find(m: &Model, ident: &str, kind: u8) -> Option<PointIx> {
 
 // REQ: OA-ASP-001, OA-ASP-002, OA-ASP-006
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn zau_builds_from_the_2026_10_29_cycle() {
-    let Some(root) = raw() else { return };
+    let root = raw();
     let start = std::time::Instant::now();
     let out = build(&root, NASR_1029, CIFP_1029);
     let m = &out.model;
@@ -222,8 +220,9 @@ fn zau_builds_from_the_2026_10_29_cycle() {
 
 // REQ: OA-ASP-003
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn no_cross_source_pair_in_zau_is_more_than_a_metre_apart() {
-    let Some(root) = raw() else { return };
+    let root = raw();
     let out = build(&root, NASR_1029, CIFP_1029);
     // Whole-cycle statistics are informational; the ZAU model itself lists every pair over 1 m.
     let m = &out.model;
@@ -246,8 +245,9 @@ fn no_cross_source_pair_in_zau_is_more_than_a_metre_apart() {
 
 // REQ: OA-ASP-005
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn zau_high_and_low_separations_are_reported() {
-    let Some(root) = raw() else { return };
+    let root = raw();
     let out = build(&root, NASR_1029, CIFP_1029);
     let zau: Vec<_> = boundary_separations(&out.model)
         .into_iter()
@@ -263,8 +263,9 @@ fn zau_high_and_low_separations_are_reported() {
 
 // REQ: OA-ASP-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn the_october_diff_is_non_empty_and_plausible() {
-    let Some(root) = raw() else { return };
+    let root = raw();
     let old = build(&root, NASR_1001, CIFP_1001).model;
     let new = build(&root, NASR_1029, CIFP_1029).model;
     assert_eq!(

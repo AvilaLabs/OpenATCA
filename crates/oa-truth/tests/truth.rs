@@ -1,5 +1,5 @@
 //! Truth construction on synthetic traffic with known errors, the query rules, determinism and
-//! the real-data run (skipped when the clip is absent).
+//! the real-data run (`#[ignore]`d; it fails when the clip is absent).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1242,12 +1242,14 @@ fn bad_input_is_refused_with_a_typed_error() {
     assert_eq!(ns(0.0), T0);
 }
 
-/// The ZAU clip, if the environment names it and it exists.
-fn clip() -> Option<Reports> {
+/// The ZAU clip named by `OPENATCA_ADSB_CLIP`; panics when it is unset or unreadable.
+fn clip() -> Reports {
     use oa_adsb::decode_payload;
     use oa_feed::{FrameReader, Kind, MAX_FRAME_LEN};
-    let path = std::env::var("OPENATCA_ADSB_CLIP").ok()?;
-    let bytes = oa_sealed::read(std::path::Path::new(&path)).ok()?;
+    let path = std::env::var("OPENATCA_ADSB_CLIP")
+        .unwrap_or_else(|_| panic!("OPENATCA_ADSB_CLIP is not set: this test needs a real clip"));
+    let bytes = oa_sealed::read(std::path::Path::new(&path))
+        .unwrap_or_else(|e| panic!("OPENATCA_ADSB_CLIP {path} is unreadable: {e}"));
     let mut buf = vec![0u8; MAX_FRAME_LEN];
     let mut rd = FrameReader::new(&mut buf).unwrap();
     let mut out = Reports::default();
@@ -1264,16 +1266,14 @@ fn clip() -> Option<Reports> {
         }
         assert!(took > 0);
     }
-    Some(out)
+    out
 }
 
 // REQ: OA-TRUTH-015
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_clip_builds_a_balanced_deterministic_calibrated_truth() {
-    let Some(r) = clip() else {
-        eprintln!("skipped: OPENATCA_ADSB_CLIP not set or unreadable");
-        return;
-    };
+    let r = clip();
     let (truth, s) = build(&r);
     eprintln!("{s:#?}");
     assert!(balanced(&s));

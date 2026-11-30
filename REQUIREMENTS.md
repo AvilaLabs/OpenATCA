@@ -477,10 +477,15 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
 
 ### Traceability (oa-trace)
 
-- **OA-TRC-001** Lists every requirement without a test or proof and every test or proof tag naming an
-  unknown requirement, and exits non-zero if either list is non-empty. A Kani harness (`// REQ:` above
-  `#[kani::proof]`, with an optional `#[kani::unwind(n)]`) counts as a proof harness and the report marks it
-  as one, apart from tests.
+- **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
+  other attributes.
+  - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown
+    requirement.
+  - **Proof.** A tag on a Kani harness counts as a proof and is listed apart from tests.
+  - **Data run.** A tag on a test ignored with exactly `needs OPENATCA_DATA real data` is a data
+    run. It is listed and counted on its own, never as a test run in CI.
+  - **Never run.** A tag on a test that is ignored for any other reason, or disabled by a `cfg`
+    that can never hold, gives no coverage and is listed.
 - **OA-TRC-100** A `// REQ:` tag above `#[kani::proof]` (or an unwind bound and then the proof, in either
   order) is accepted as a proof harness and listed as one; a tag above an unwind bound with no proof is malformed.
 - **OA-TRC-101** The matrix status of a requirement says only what was checked: "test linked" for a tagged
@@ -758,9 +763,10 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
   window and the tables keep their address and size through pushes, resets and members. (A
   counting allocator needs an `unsafe` impl, which RULESET A0 forbids in this crate, so the check
   is on the buffers themselves.)
-- **OA-ZIP-008** The gzip reader parses every header form (FEXTRA, FNAME, FCOMMENT and FHCRC in
-  any combination), verifies CRC-32 and ISIZE, and reads concatenated members, identically for
-  every chunking from 1 byte up and in agreement with the system `gzip` (skipped if missing).
+- **OA-ZIP-008** The gzip reader parses every header form (FEXTRA, FNAME, FCOMMENT and FHCRC in any
+  combination), verifies CRC-32 and ISIZE, and reads concatenated members, identically for every
+  chunking from 1 byte up and in agreement with the system `gzip`. The test requires the system
+  `gzip`.
 - **OA-ZIP-009** Each kind of gzip damage has its own error: bad magic (first and second byte,
   and at a later member), unsupported method, reserved flags, over-long name, header CRC-16,
   invalid DEFLATE data, CRC-32 and ISIZE; after an error the reader refuses further input.
@@ -968,8 +974,8 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   `gzip -t` accepts and that decodes to the input, and `oa-feed replay` of it prints exactly what
   replay of the raw recording prints.
 - **OA-FEED-032** The real SCDS recordings under `OPENATCA_SCDS_REC` (`*.oaf`) converted to
-  `.oaf.gz` replay to identical summaries; the test reports the compressed sizes and ratios and
-  skips when the variable is unset.
+  `.oaf.gz` replay to identical summaries; the test reports the compressed sizes and ratios.
+  Verified by a data run, not in CI.
 - **OA-FEED-033** Flush timing and recording file names follow the local clock, not frame
   stamps: a frame stamped far in the future does not stop later flushes or name the file, and frames
   whose stamp is over an hour from local time are counted and reported.
@@ -1135,8 +1141,8 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   members with identical output.
 - **OA-DEF-004** The system `gzip -t` and `gzip -dc` accept our output, including concatenated
   members, for all levels and for chunked writes.
-- **OA-DEF-005** The oa-zip inflater decodes the system `gzip` output (levels 1, 6, 9) of the
-  same inputs; the test skips when `gzip` is missing.
+- **OA-DEF-005** The oa-zip inflater decodes the system `gzip` output (levels 1, 6, 9) of the same
+  inputs. The test requires the system `gzip`.
 - **OA-DEF-006** Huffman codes are complete prefix codes of at most 15 bits (7 for the
   code-length code) for any frequencies, including those whose unlimited tree is deeper, and for
   zero or one used symbol.
@@ -1146,9 +1152,9 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   there, closed with an empty final block, decodes (also in system `gzip`) to exactly the data
   written before the flush. A flush with no new input emits nothing.
 - **OA-DEF-009** Every feed directory of the real SWIM sample (`OPENATCA_SCDS`, `*.msg`
-  concatenated) round-trips at levels 1, 6 and 9; the test reports ratio and MB/s per level
-  against `gzip -6` and `xz -6`, requires level 6 to be within 10% of `gzip -6` (release builds),
-  reports level 6 speed against a 30 MB/s target with a warning below it, and skips when the variable is unset.
+  concatenated) round-trips at levels 1, 6 and 9; the test reports ratio and MB/s per level against
+  `gzip -6` and `xz -6`, requires level 6 to be within 10% of `gzip -6` (release builds), reports
+  level 6 speed against a 30 MB/s target with a warning below it. Verified by a data run, not in CI.
 - **OA-DEF-010** Never panics and always round-trips for chunk sizes from 1 byte upward
   (1, 7, 258, 4097, ...), irregular chunking and interspersed flushes, empty writes, and finish
   or flush with nothing written.
@@ -1199,8 +1205,8 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   leaks from one document to the next, including after a failed decode.
 - **OA-FIXM-014** Every real SFDPS message in the local sample (`OPENATCA_SCDS`) decodes; the test
   reports messages, rows, rejections with reasons, field errors by field, top unknown paths,
-  distinct GUFIs and callsigns, rows with a position and throughput (at least 20,000
-  messages/s in a release build), and skips when the variable is unset.
+  distinct GUFIs and callsigns, rows with a position and throughput (at least 20,000 messages/s in a
+  release build). Verified by a data run, not in CI.
 - **OA-FIXM-015** Route text is kept in the bounded string table, entity-decoded; a route longer
   than the limit, or empty, is a field error and takes no table space.
 - **OA-FIXM-016** Field names, bits and display tables agree, and short codes read back as text.
@@ -1345,15 +1351,15 @@ Built on the survey in `docs/TBFM_SURVEY.md` (12,760 real messages, 20 centres).
   working buffer is refused as too long.
 - **OA-TBFM-015** After construction decoding does not grow any column or any parser table,
   across accepted messages, refused messages and capacity overruns.
-- **OA-TBFM-016** Every message of the real TBFM sample (`OPENATCA_SCDS`, directories named
-  `tbfm*`) decodes with no reject and no unknown path; the test reports messages, rows and
-  rejects by reason, field errors by field, distinct flights, GUFIs, airports and meter fixes,
-  and throughput, which must be at least 20,000 messages per second (parse and decode, one
-  thread, release builds); it skips when the variable is unset.
+- **OA-TBFM-016** Every message of the real TBFM sample (`OPENATCA_SCDS`, directories named `tbfm*`)
+  decodes with no reject and no unknown path; the test reports messages, rows and rejects by reason,
+  field errors by field, distinct flights, GUFIs, airports and meter fixes, and throughput, which
+  must be at least 20,000 messages per second (parse and decode, one thread, release builds).
+  Verified by a data run, not in CI.
 - **OA-TBFM-017** Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows'
-  meter fixes and airports are resolved to model points, and the distinct identifiers and rows
-  that resolve are reported for all centres and for the model's own centre; the test skips
-  when either variable is unset.
+  meter fixes and airports are resolved to model points, and the distinct identifiers and rows that
+  resolve are reported for all centres and for the model's own centre. Verified by a data run, not
+  in CI.
 - **OA-TBFM-018** The cross-check resolves a meter fix to a model fix, navaid or terminal
   waypoint and an airport to a model airport by its identifier or alternate identifier (never
   to a runway threshold), counts distinct identifiers and rows per role and per scope (all
@@ -1435,14 +1441,14 @@ the SFDPS `gufi` (they are different kinds of value, survey).
 - **OA-TFMS-016** The decoder never panics: every truncation, byte replacement, deletion and
   insertion of flight and flow documents is decoded or refused, and the columns stay
   consistent.
-- **OA-TFMS-017** Every message of the real TFMS sample (`OPENATCA_SCDS`, directories named
-  `tfms*`) decodes with no reject and no unknown path; the test reports messages, rows by
-  type, rejects by reason, field errors by field, distinct flights and throughput, which must be
-  at least 20,000 messages per second (parse and decode, one thread, release builds); it skips
-  when the variable is unset.
-- **OA-TFMS-018** Against the real SFDPS sample, TFMS flights are linked by GUFI and the overlap
-  is reported as found; no TFMS GUFI equals an SFDPS GUFI and the two matching routes never
-  name different flights; the test skips when the variable is unset.
+- **OA-TFMS-017** Every message of the real TFMS sample (`OPENATCA_SCDS`, directories named `tfms*`)
+  decodes with no reject and no unknown path; the test reports messages, rows by type, rejects by
+  reason, field errors by field, distinct flights and throughput, which must be at least 20,000
+  messages per second (parse and decode, one thread, release builds). Verified by a data run, not in
+  CI.
+- **OA-TFMS-018** Against the real SFDPS sample, TFMS flights are linked by GUFI and the overlap is
+  reported as found; no TFMS GUFI equals an SFDPS GUFI and the two matching routes never name
+  different flights. Verified by a data run, not in CI.
 - **OA-TFMS-019** Counters over many documents (accepted, messages, rows by kind, rejects by
   reason, field errors by field, unknown and ignored paths) are folded by a free function.
 - **OA-TFMS-020** The linkage matches a TFMS flight to the SFDPS flights by its GUFI (equal to
@@ -1533,7 +1539,7 @@ the SFDPS `gufi` (they are different kinds of value, survey).
 - **OA-DSP-020** The PPM writer emits P6 with RGB order, no row padding, and an error, not a
   panic, for a short buffer.
 - **OA-DSP-021** A real ZAU snapshot (`OPENATCA_SNAPSHOT`) renders, every frame has the same hash,
-  and the time per frame at 1920 by 1080 is reported; the test skips when the variable is unset.
+  and the time per frame at 1920 by 1080 is reported. Verified by a data run, not in CI.
 - **OA-DSP-022** `oa-scope render` draws a snapshot to a PPM and reports the frame's SHA-256, and
   a malformed command line is a usage error naming the problem.
 - **OA-DSP-023** Points and legs the map cannot place are counted and said on the screen in the
@@ -1833,10 +1839,10 @@ deterministic flight state comes out.
   on standard error.
   The optional settings precondition verifies a separate versioned digest of the effective
   replay settings and ordered logical feed streams before any recording path is used.
-- **OA-RPL-025** Replaying the real SCDS recordings under `OPENATCA_REC` (SFDPS and TBFM) twice
-  and with another read size gives identical checkpoints and the same final state hash, with no
-  frame, gzip or clock error and TBFM rows linked to SFDPS flights (skipped if unset). The final
-  hash equals that of the earlier all-in-memory replay.
+- **OA-RPL-025** Replaying the real SCDS recordings under `OPENATCA_REC` (SFDPS and TBFM) twice and
+  with another read size gives identical checkpoints and the same final state hash, with no frame,
+  gzip or clock error and TBFM rows linked to SFDPS flights. The final hash equals that of the
+  earlier all-in-memory replay. Verified by a data run, not in CI.
 - **OA-RPL-026** The canonical serialisation of a fixed table state has a pinned golden hash, so
   a change of the serialisation or of what the state holds is a deliberate, visible edit.
 
@@ -1906,15 +1912,14 @@ the FAA event extension).
 - **OA-NOTAM-016** After construction decoding does not grow any column or table, across accepted
   and refused documents; no state leaks from one document to the next or between decoders.
 - **OA-NOTAM-017** Every real FNS message of the local sample (`OPENATCA_SCDS`, directories named
-  `fns*`) decodes with no rejection, no field error and no unknown path; the test reports
-  messages, rows, rejections by reason, field errors by field, feature kinds, rows with geometry
-  and throughput, which must be at least 20,000 messages per second (parse and decode, one
-  thread, release builds); it skips when the variable is unset.
+  `fns*`) decodes with no rejection, no field error and no unknown path; the test reports messages,
+  rows, rejections by reason, field errors by field, feature kinds, rows with geometry and
+  throughput, which must be at least 20,000 messages per second (parse and decode, one thread,
+  release builds). Verified by a data run, not in CI.
 - **OA-NOTAM-018** Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows'
   locations, airports, runways and navaids are resolved to model entries, and the polygons are
   tested against the model's ARTCC boundary; the distinct identifiers and rows that resolve are
-  reported for all rows and for the model's own FIR; the test skips when either variable is
-  unset.
+  reported for all rows and for the model's own FIR. Verified by a data run, not in CI.
 - **OA-NOTAM-019** Field names, bits and display tables agree.
 - **OA-NOTAM-020** The cross-check resolves a location to a model airport (identifier or
   alternate), fix, navaid, terminal waypoint or ARTCC; an airport to a model airport; a runway
@@ -2002,8 +2007,8 @@ ADS-B reports (`docs/ADSB_PAYLOAD.md`) merge with the SWIM recordings in one tim
   recordings the ADS-B feed kind; the binary prints the ADS-B feed line, an `adsb` table line and
   the errors, identical run to run and across read sizes and rotation.
 - **OA-RPL-039** Replaying a real ADS-B clip written by `oa-adsb-clip` (`OPENATCA_ADSB_CLIP`) twice
-  and with another read size gives identical checkpoints and final hash, with no error and no refused
-  aircraft (skipped if unset).
+  and with another read size gives identical checkpoints and final hash, with no error and no
+  refused aircraft. Verified by a data run, not in CI.
 - **OA-RPL-040** An `oa-replay` merge of a one-second-frame ADS-B clip and a SWIM feed gives the
   frames in receive-time order, interleaved at about one-second granularity.
 
@@ -2059,9 +2064,9 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-RPL-057** A mixed SFDPS, TFMS, FNS replay from hand-made recordings gives the same checkpoints,
   errors and final hash whatever the order the files are named in and however they are chunked.
 - **OA-RPL-058** TFMS and FNS STATUS and REJECT frames are counted as other frames and apply nothing.
-- **OA-RPL-059** Replaying the real 2026-11-14 SCDS TFMS and FNS samples (`OPENATCA_DATA`, `.msg` files
-  given synthetic one-second receive times by the test) twice gives identical checkpoints, errors and
-  final hash (skipped if absent).
+- **OA-RPL-059** Replaying the real 2026-11-14 SCDS TFMS and FNS samples (`OPENATCA_DATA`, `.msg`
+  files given synthetic one-second receive times by the test) twice gives identical checkpoints,
+  errors and final hash. Verified by a data run, not in CI.
 - **OA-RPL-060** The TFMS, programme and NOTAM tables allocate nothing after construction: every buffer
   keeps its address and capacity through applying, sweeping and reusing slots.
 
@@ -2352,19 +2357,19 @@ frame of their feed has been fed (as the ADS-B table is).
   3612, pixel-is-area, its nominal degree begins on an integer degree at a pixel corner, shared
   borders with the east and north neighbours coincide in position, agree in value to within a metre
   for all but a fraction of a percent of samples, and match far better than the same overlap shifted
-  by one pixel; skipped when the variable is unset.
+  by one pixel. Verified by a data run, not in CI.
 - **OA-TIFF-017** For every NASR airport inside the loaded tiles the 3DEP elevation at the airport
   reference point is compared with the surveyed field elevation; the test reports count, median,
-  95th percentile and the ten worst per airport kind, and the same comparison with the sampling point
-  moved by half and whole pixels; it requires a median under 15 ft and a 95th percentile under 60 ft
-  for land airports; skipped when the data is absent.
+  95th percentile and the ten worst per airport kind, and the same comparison with the sampling
+  point moved by half and whole pixels; it requires a median under 15 ft and a 95th percentile under
+  60 ft for land airports. Verified by a data run, not in CI.
 - **OA-TIFF-018** For every DOF obstacle inside the loaded tiles `AMSL - AGL` is compared with the
-  3DEP elevation at its position, verified and unverified separately; the test reports median,
-  95th percentile and the ten worst, and requires a median under 25 ft for verified obstacles;
-  skipped when the data is absent.
+  3DEP elevation at its position, verified and unverified separately; the test reports median, 95th
+  percentile and the ten worst, and requires a median under 25 ft for verified obstacles. Verified
+  by a data run, not in CI.
 - **OA-TIFF-019** On two adjacent real tiles a tile set answers elevation points on both sides of
   the shared edge to within a metre of the owning tile, and a radius across the seam returns the
-  highest sample of both tiles; skipped when the data is absent.
+  highest sample of both tiles. Verified by a data run, not in CI.
 
 - **OA-TIFF-020** The `*_conservative` radius queries count a sample when any quad it is a corner
   of touches the circle (the closed square of one full step around its centre, a superset of the
@@ -2392,10 +2397,10 @@ frame of their feed has been fed (as the ADS-B table is).
   margin.
 - **OA-TIFF-027** The same property for polygons against a brute-force reference.
 - **OA-TIFF-028** On a 3 by 3 block of real 3DEP tiles around Chicago (`OPENATCA_DATA`), for 500
-  random points and radii of 1, 3 and 5 nm, every conservative answer is complete and not below
-  the centre-only maximum except for the sphere-versus-ellipsoid radius difference (under 1% of
-  queries); the test reports how often and by how much (in feet) it exceeds it and the query time;
-  skipped when the data is absent.
+  random points and radii of 1, 3 and 5 nm, every conservative answer is complete and not below the
+  centre-only maximum except for the sphere-versus-ellipsoid radius difference (under 1% of
+  queries); the test reports how often and by how much (in feet) it exceeds it and the query time.
+  Verified by a data run, not in CI.
 - **OA-TIFF-029** Before the elevation array is sized from the declared dimensions, every strip or
   tile must lie inside the file and be able to hold what the declaration needs (at least its
   uncompressed size, or its size over 1032 when compressed, the most DEFLATE can reach); a file of
@@ -2465,8 +2470,8 @@ frame of their feed has been fed (as the ADS-B table is).
   input gives a file or an error, and the accepted columns stay the same length with
   lines = accepted + rejected + header.
 - **OA-DOF-008** The real `DOF.DAT` (`OPENATCA_DATA`) parses with no rejected line, the line and
-  obstacle counts agree, the per-state and per-country files are subsets whose total falls short
-  by under 100 obstacles, and positions are inside the world; skipped when the data is absent.
+  obstacle counts agree, the per-state and per-country files are subsets whose total falls short by
+  under 100 obstacles, and positions are inside the world. Verified by a data run, not in CI.
 - **OA-DOF-009** A bounding-box query whose bound is NaN or infinite is refused with a typed error;
   it is never read as 0 degrees or as the whole world.
 - **OA-DOF-010** The seconds field is read with checked arithmetic and held under 60.00, at its edges
@@ -2582,7 +2587,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-ADSB-016** On the real first part of an adsb.lol day archive (`OPENATCA_DATA/raw/adsblol`;
   the first 8 MiB, or all of it with `OPENATCA_ADSB_FULL`) no trace is refused and no row is
   rejected, reports are kept in the ZAU box, and under 0.1 % of consecutive pairs are position
-  jumps; the test prints the counts and skips when the data is absent.
+  jumps; the test prints the counts. Verified by a data run, not in CI.
 - **OA-ADSB-017** `oa-adsb-clip` starts a new frame when the next report is at least
   `--frame-ms` (default 1000) after the frame's first report, stamps each frame with its first
   report's time, and writes every report exactly once and in time order whatever the span.
@@ -2910,19 +2915,19 @@ Everything else is refused with a typed error. Pure core.
   polygon, count no-data samples separately, and the margin is the minimum altitude less the
   higher of the terrain and obstacle maxima; it is an upper bound when the sector has a nodata
   sample or a missing tile (OA-MVA-075).
-- **OA-MVA-015** On the real FAA files (`OPENATCA_DATA/raw/mva`; the test prints the counts and
-  skips when the data is absent) all 35 messages load with no refusal: 423 sectors, 604 rings,
-  altitudes 2,000 to 4,300 ft, and queries at known places answer.
-- **OA-MVA-016** On the real files every ring closes, no polygon crosses itself, and there are
-  no spikes, zero-area rings or holes outside their exterior.
-- **OA-MVA-017** On the real files no gap between the sectors of a chart is 10 raster cells
-  (about 0.1 nm2) or larger, and no overlap is 2 nm2 or larger.
-- **OA-MVA-018** On the real files every sector altitude that appears on its PDF plot equals the
-  XML value, except the two charts recorded as findings (CVG FUS3 and TOL FUS5); the test skips
-  when `pdftotext` is absent.
-- **OA-MVA-019** On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the
-  3DEP terrain and DOF obstacle maxima are found for every sector and every margin is positive;
-  the test skips when the terrain or DOF files are absent.
+- **OA-MVA-015** On the real FAA files (`OPENATCA_DATA/raw/mva`) all 35 messages load with no
+  refusal: 423 sectors, 604 rings, altitudes 2,000 to 4,300 ft, and queries at known places answer.
+  Verified by a data run, not in CI.
+- **OA-MVA-016** On the real files every ring closes, no polygon crosses itself, and there are no
+  spikes, zero-area rings or holes outside their exterior. Verified by a data run, not in CI.
+- **OA-MVA-017** On the real files no gap between the sectors of a chart is 10 raster cells (about
+  0.1 nm2) or larger, and no overlap is 2 nm2 or larger. Verified by a data run, not in CI.
+- **OA-MVA-018** On the real files every sector altitude that appears on its PDF plot equals the XML
+  value, except the two charts recorded as findings (CVG FUS3 and TOL FUS5); the test requires
+  `pdftotext`. Verified by a data run, not in CI.
+- **OA-MVA-019** On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the 3DEP
+  terrain and DOF obstacle maxima are found for every sector and every margin is positive. Verified
+  by a data run, not in CI.
 - **OA-MVA-021** A message named `<FAC>_<SUB>_MVA[_<year>][_v<n>]` (`SAV_LHW_MVA_2022`) loads as
   a sub-area chart of facility FAC with set kind `Sub` and the sub-area kept per sector and per
   chart; the same facility and sub-area twice is a duplicate, another sub-area is not.
@@ -2931,8 +2936,8 @@ Everything else is refused with a typed error. Pure core.
   the model is left unchanged.
 - **OA-MVA-023** Sub-area charts are not part of a FUS3, FUS5 or TAV query; `min_altitude_with_sub`
   returns the higher of the set's answer and the facility's own sub-area charts at the point.
-- **OA-MVA-024** On the real `raw/mva-zjx` files (skipped when absent) all 20 messages load,
-  including `SAV_LHW_MVA` as a sub-area chart with 17 sectors.
+- **OA-MVA-024** On the real `raw/mva-zjx` files all 20 messages load, including `SAV_LHW_MVA` as a
+  sub-area chart with 17 sectors. Verified by a data run, not in CI.
 - **OA-MVA-074** The meridian at 180 degrees east and west is one place: containment, sector
   distance and radius queries give the same answer for a point at +180 and at -180, and a sector
   on either side of the seam is found from either alias (a sector whose own extent crosses the
@@ -3024,12 +3029,13 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   end before its start refuses the whole forecast; duplicate issuances are removed and counted.
 - **OA-AWC-015** No input panics: every prefix of a sample for each product and 400 seeded random byte
   mutations of each give tables or typed errors.
-- **OA-AWC-016** On the real captured files (`OPENATCA_DATA/raw/awc`; skipped with a note when absent)
-  every file parses, every METAR, PIREP and TAF record is accepted, every hazard record is accepted
-  or refused for `reversed-band` only (any other refusal fails the test, and each refused record is
-  printed), a point never disagrees with its `rawSigmet` position, `altim` and `rawOb` never disagree, de-duplication
-  counts balance, and at least 90 % of the stations in the ZAU box have a trusted altimeter in at
-  least 95 % of the hours; the test prints the counts.
+- **OA-AWC-016** On the real captured files (`OPENATCA_DATA/raw/awc`) every file parses, every
+  METAR, PIREP and TAF record is accepted, every hazard record is accepted or refused for
+  `reversed-band` only (any other refusal fails the test, and each refused record is printed), a
+  point never disagrees with its `rawSigmet` position, `altim` and `rawOb` never disagree,
+  de-duplication counts balance, and at least 90 % of the stations in the ZAU box have a trusted
+  altimeter in at least 95 % of the hours; the test prints the counts. Verified by a data run, not
+  in CI.
 - **OA-AWC-017** The retained `oa_awc::summary::scan_dir` API scans the supplied directory, parses recognized
   files by name, and returns record, refusal, duplicate, altimeter-cross-check, station-availability,
   refused-file and skipped-name results. `summary_scans_a_directory_and_reports` covers this API.
@@ -3097,10 +3103,10 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   with a typed error, out-of-range coordinates are removed and counted, empty input gives an empty
   truth, and the gates are the design's values (NACp 8, NIC 7, SIL 3, version 2, 60 s, 120 s,
   10 s, 50 m).
-- **OA-TRUTH-015** On the real ZAU ADS-B clip (skipped when `OPENATCA_ADSB_CLIP` is unset) the
-  accounting balances, the model's 95 % radius covers 85 to 99.5 % of hidden reports, the
-  leave-one-out horizontal p95 is under the 50 m gate, nothing is answered before an aircraft's
-  first report, and two builds are identical.
+- **OA-TRUTH-015** On the real ZAU ADS-B clip the accounting balances, the model's 95 % radius
+  covers 85 to 99.5 % of hidden reports, the leave-one-out horizontal p95 is under the 50 m gate,
+  nothing is answered before an aircraft's first report, and two builds are identical. Verified by a
+  data run, not in CI.
 - **OA-TRUTH-017** An aircraft flying 900 kt in a straight line and reporting 900 kt gives one
   continuous leg with no report removed as a jump, at 1 s and at 3 s between reports.
 - **OA-TRUTH-018** A position jump of 2,782 kt in a 450 kt track is removed and counted, whether or
@@ -3344,9 +3350,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   donor, with a typed error.
 - **OA-SIM-017** Transforms compose, and a detector's flags score against the labels as a confusion matrix
   (true and false positives and negatives, and per attack kind) whose cells sum to the row count.
-- **OA-SIM-018** On a real ZAU clip (skipped when `OPENATCA_SENSORSIM_CLIP` is absent) a terminal and an
-  en-route radar produce plots whose CAT048 output decodes, with a detection rate within one percentage point
-  of the profile's.
+- **OA-SIM-018** On a real ZAU clip a terminal and an en-route radar produce plots whose CAT048
+  output decodes, with a detection rate within one percentage point of the profile's. Verified by a
+  data run, not in CI.
 - **OA-SIM-019** The `oa-sensorsim` binary writes the plots (CSV and CAT048) of an OAF1 clip, gives the same
   bytes for the same arguments, and refuses to run without the bias, coverage and split parameters.
 - **OA-SIM-020** Reading a clip drops only a record that cannot be read (position or flags out of range) and

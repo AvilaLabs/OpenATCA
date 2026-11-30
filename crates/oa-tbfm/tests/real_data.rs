@@ -1,6 +1,6 @@
 //! Whole-corpus tests against real TBFM messages. They need `OPENATCA_SCDS` (a directory searched
-//! recursively for `*.msg` files inside directories named `tbfm*`) and skip when it is unset;
-//! the cross-check also needs `OPENATCA_SNAPSHOT` (an `oa-adapt build` snapshot of one ARTCC).
+//! recursively for `*.msg` files inside directories named `tbfm*`) and fail when it is unset (the tests are
+//! `#[ignore]`d; run them with `--ignored`); the cross-check also needs `OPENATCA_SNAPSHOT` (an `oa-adapt build` snapshot of one ARTCC).
 //! The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
@@ -35,21 +35,18 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }));
 }
 
-fn corpus() -> Option<Vec<Vec<u8>>> {
+fn corpus() -> Vec<Vec<u8>> {
     let Some(dir) = std::env::var_os("OPENATCA_SCDS") else {
-        eprintln!("OPENATCA_SCDS is not set: skipping the real TBFM data test");
-        return None;
+        panic!("OPENATCA_SCDS is not set: this test needs the real TBFM messages");
     };
     let mut files = Vec::new();
     collect(Path::new(&dir), &mut files);
-    if files.is_empty() {
-        eprintln!(
-            "no tbfm*/ *.msg files under {}: skipping",
-            dir.to_string_lossy()
-        );
-        return None;
-    }
-    Some(files.iter().map(|f| oa_sealed::read(f).unwrap()).collect())
+    assert!(
+        !files.is_empty(),
+        "no tbfm*/ *.msg files under {}",
+        dir.to_string_lossy()
+    );
+    files.iter().map(|f| oa_sealed::read(f).unwrap()).collect()
 }
 
 fn decode_all(data: &[Vec<u8>], rows: &mut Rows, keep: bool) -> oa_tbfm::Stats {
@@ -68,8 +65,9 @@ fn decode_all(data: &[Vec<u8>], rows: &mut Rows, keep: bool) -> oa_tbfm::Stats {
 
 // REQ: OA-TBFM-016
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn every_real_tbfm_message_decodes_and_is_reported() {
-    let Some(data) = corpus() else { return };
+    let data = corpus();
     let total: usize = data.iter().map(Vec::len).sum();
 
     // Pass 1, keeping every row, for the distinct counts and the field-error detail.
@@ -224,11 +222,11 @@ fn every_real_tbfm_message_decodes_and_is_reported() {
 
 // REQ: OA-TBFM-017
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_meter_fixes_and_airports_resolve_against_the_model() {
-    let Some(data) = corpus() else { return };
+    let data = corpus();
     let Some(snap) = std::env::var_os("OPENATCA_SNAPSHOT") else {
-        eprintln!("OPENATCA_SNAPSHOT is not set: skipping the model cross-check");
-        return;
+        panic!("OPENATCA_SNAPSHOT is not set: the model cross-check needs an oa-adapt snapshot");
     };
     let model = oa_airspace::snapshot::decode(&oa_sealed::read(snap).unwrap()).unwrap();
     let mut rows = new_rows(200_000, oa_sealed::DropWindow::empty_for_tests_and_fuzz());

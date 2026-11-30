@@ -256,7 +256,7 @@ fn stdin_mode_records_compressed_and_replay_matches_the_raw_recording() {
             assert!(o.status.success());
             assert_eq!(without_mono(&o.stdout), data);
         }
-        Err(e) => eprintln!("gzip not available: {e}"),
+        Err(e) => panic!("gzip is not installed: {e}"),
     }
     // A copy cut short, as a crash would leave it, replays and says so.
     let cut = base.join("cut.oaf.gz");

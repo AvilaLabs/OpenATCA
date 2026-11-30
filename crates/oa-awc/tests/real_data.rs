@@ -1,6 +1,6 @@
 //! Whole-corpus tests against the real AWC files. They need `OPENATCA_DATA` (the openatca-data
-//! directory; the files are read from `raw/awc`) and skip with a printed note when it is unset
-//! or the directory is missing. The data is never copied into the repository.
+//! directory; the files are read from `raw/awc`) and fail when it is unset
+//! or the directory is missing (the tests are `#[ignore]`d; run them with `--ignored`). The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,20 +11,13 @@
 use oa_awc::*;
 use std::path::{Path, PathBuf};
 
-fn awc_dir() -> Option<PathBuf> {
+fn awc_dir() -> PathBuf {
     let Some(d) = std::env::var_os("OPENATCA_DATA") else {
-        eprintln!("OPENATCA_DATA is not set: skipping the real AWC data test");
-        return None;
+        panic!("OPENATCA_DATA is not set: this test needs the real AWC files");
     };
     let dir = PathBuf::from(d).join("raw").join("awc");
-    if !dir.is_dir() {
-        eprintln!(
-            "{} is missing: skipping the real AWC data test",
-            dir.display()
-        );
-        return None;
-    }
-    Some(dir)
+    assert!(dir.is_dir(), "{} is missing", dir.display());
+    dir
 }
 
 /// Hazard files may legitimately hold records we refuse, so the rule is explicit. Every record is
@@ -78,8 +71,9 @@ fn hazard_records_are_accounted_for(dir: &Path, s: &summary::Summary) {
 
 // REQ: OA-AWC-016
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_awc_files_parse_cleanly() {
-    let Some(dir) = awc_dir() else { return };
+    let dir = awc_dir();
     let s = summary::scan_dir(&dir).unwrap();
     eprintln!("{}", summary::format_summary(&s));
     assert!(s.file_errors.is_empty(), "{:?}", s.file_errors);

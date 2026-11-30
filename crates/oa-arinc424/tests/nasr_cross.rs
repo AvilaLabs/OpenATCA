@@ -1,6 +1,7 @@
 //! Optional cross-check of decoded CIFP positions against the NASR CSV files.
 //! Needs `OPENATCA_CIFP` (path to `FAACIFP18`) and `OPENATCA_NASR` (directory holding
-//! `FIX_BASE.csv`, `NAV_BASE.csv`, `APT_RWY_END.csv`, `APT_BASE.csv`); skips when unset.
+//! `FIX_BASE.csv`, `NAV_BASE.csv`, `APT_RWY_END.csv`, `APT_BASE.csv`); the tests are
+//! `#[ignore]`d (run them with `--ignored`) and fail when either is unset.
 //!
 //! This is OA-424-007 evidence at scale: where both sources carry a point, the DMS-derived
 //! position must agree with the FAA's own decimal value to within rounding.
@@ -67,19 +68,18 @@ fn num(row: &HashMap<String, String>, col: &str) -> Option<f64> {
     row.get(col)?.trim().parse().ok()
 }
 
-fn load() -> Option<(Cifp, std::path::PathBuf)> {
+fn load() -> (Cifp, std::path::PathBuf) {
     let (Ok(cifp), Ok(nasr)) = (
         std::env::var("OPENATCA_CIFP"),
         std::env::var("OPENATCA_NASR"),
     ) else {
-        eprintln!("OPENATCA_CIFP / OPENATCA_NASR not set: skipping the CIFP vs NASR cross-check");
-        return None;
+        panic!("OPENATCA_CIFP and OPENATCA_NASR must both be set for the CIFP vs NASR cross-check");
     };
     let f = File::open(&cifp).expect("open OPENATCA_CIFP");
-    Some((
+    (
         parse_reader(BufReader::new(f), &cifp).expect("parse CIFP"),
         nasr.into(),
-    ))
+    )
 }
 
 /// Two decimal-degree values agree when they differ by less than a hundredth of an arc
@@ -94,8 +94,9 @@ fn close(a: f64, b: f64) -> bool {
 
 // REQ: OA-424-002, OA-424-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn waypoints_match_nasr_fixes() {
-    let Some((cifp, nasr)) = load() else { return };
+    let (cifp, nasr) = load();
     let mut fixes: HashMap<(String, String), (f64, f64)> = HashMap::new();
     for r in read_csv(&nasr, "FIX_BASE.csv") {
         if let (Some(lat), Some(lon)) = (num(&r, "LAT_DECIMAL"), num(&r, "LONG_DECIMAL")) {
@@ -139,8 +140,9 @@ fn waypoints_match_nasr_fixes() {
 
 // REQ: OA-424-002, OA-424-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn navaids_match_nasr() {
-    let Some((cifp, nasr)) = load() else { return };
+    let (cifp, nasr) = load();
     // NASR gives a navaid position and, for DME/TACAN, a second position; CIFP carries both
     // a VOR and a DME position, so either CIFP position may match either NASR position.
     let mut by_id: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
@@ -219,8 +221,9 @@ fn navaids_match_nasr() {
 
 // REQ: OA-424-002, OA-424-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn runways_and_airports_match_nasr() {
-    let Some((cifp, nasr)) = load() else { return };
+    let (cifp, nasr) = load();
     // NASR runway ends keyed by (ARPT_ID, RWY_END_ID): runway end and displaced threshold.
     type Ends = HashMap<(String, String), ((f64, f64), Option<(f64, f64)>, f64)>;
     let mut ends: Ends = HashMap::new();
@@ -351,8 +354,9 @@ impl Tally {
 
 // REQ: OA-424-002, OA-424-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn scalar_fields_match_nasr() {
-    let Some((cifp, nasr)) = load() else { return };
+    let (cifp, nasr) = load();
     // Airports: elevation, magnetic variation, name.
     let mut apts: HashMap<String, HashMap<String, String>> = HashMap::new();
     for r in read_csv(&nasr, "APT_BASE.csv") {
@@ -518,8 +522,9 @@ fn scalar_fields_match_nasr() {
 
 // REQ: OA-424-002, OA-424-003, OA-424-007
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn ils_and_airways_match_nasr() {
-    let Some((cifp, nasr)) = load() else { return };
+    let (cifp, nasr) = load();
     // Localizers vs ILS_BASE / ILS_GS, keyed by (airport FAA id, runway end, loc id).
     let mut faa_id: HashMap<(String, String), String> = HashMap::new();
     for a in &cifp.airports {

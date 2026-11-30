@@ -1,6 +1,6 @@
 //! Replay of the real SCDS recordings. Needs `OPENATCA_REC`: a directory holding
-//! `scds-sfdps-20261114T144712Z.oaf` and `scds-tbfm-20261114T143917Z.oaf`; skips when it is
-//! unset. The data is never copied into the repository. The two recordings cover different
+//! `scds-sfdps-20261114T144712Z.oaf` and `scds-tbfm-20261114T143917Z.oaf`; the tests are
+//! `#[ignore]`d (run them with `--ignored`) and fail when it is unset. The data is never copied into the repository. The two recordings cover different
 //! minutes (TBFM from 14:39, SFDPS from 14:47), which is fine: the merge puts them in one
 //! timeline and the flights they share are those alive in both.
 #![allow(
@@ -45,10 +45,10 @@ fn replay(files: &[(FeedKind, PathBuf)], chunk: usize) -> Run {
 
 // REQ: OA-RPL-025
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn the_real_recordings_replay_to_the_same_state_every_time() {
     let Some(dir) = std::env::var_os("OPENATCA_REC") else {
-        eprintln!("OPENATCA_REC is not set: skipping the real recording replay");
-        return;
+        panic!("OPENATCA_REC is not set: this test needs the real SCDS recordings");
     };
     let dir = PathBuf::from(dir);
     let files = vec![
@@ -138,11 +138,11 @@ fn the_real_recordings_replay_to_the_same_state_every_time() {
 
 // REQ: OA-RPL-039
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn a_real_adsb_clip_replays_to_the_same_state_every_time() {
     // OPENATCA_ADSB_CLIP: an OAF clip written by `oa-adsb-clip` from an adsb.lol archive.
     let Some(path) = std::env::var_os("OPENATCA_ADSB_CLIP") else {
-        eprintln!("OPENATCA_ADSB_CLIP is not set: skipping the real ADS-B clip replay");
-        return;
+        panic!("OPENATCA_ADSB_CLIP is not set: this test needs a real ADS-B clip");
     };
     let files = vec![(FeedKind::Adsb, PathBuf::from(path))];
     let a = replay(&files, 64 * 1024);
@@ -166,20 +166,16 @@ fn a_real_adsb_clip_replays_to_the_same_state_every_time() {
     assert_eq!(a.p.checkpoints.to_vec(), b.p.checkpoints.to_vec());
 }
 
-/// The `.msg` files of `OPENATCA_DATA/scds/<dir>`, in name order; `None` (with a note) when the
-/// variable is unset or the directory is absent.
+/// The `.msg` files of `OPENATCA_DATA/scds/<dir>`, in name order; panics when the variable is
+/// unset, `None` when the directory is absent or sealed.
 fn scds_msgs(dir: &str) -> Option<Vec<Vec<u8>>> {
     let Some(root) = std::env::var_os("OPENATCA_DATA") else {
-        eprintln!("OPENATCA_DATA is not set: skipping the real {dir} replay");
-        return None;
+        panic!("OPENATCA_DATA is not set: this test needs the real {dir} messages");
     };
     let d = PathBuf::from(root).join("scds").join(dir);
     // A sealed entry is skipped and counted, never opened (OA-SEAL-012).
     let Ok(walk) = oa_sealed::walk_unsealed(&d) else {
-        eprintln!(
-            "{} is absent or sealed: skipping the real {dir} replay",
-            d.display()
-        );
+        eprintln!("{} is absent or sealed", d.display());
         return None;
     };
     eprintln!("sealed entries skipped: {}", walk.skipped);
@@ -205,15 +201,12 @@ fn feed_msgs(p: &mut Pipeline, f: FeedKind, msgs: &[Vec<u8>], start_ns: i64) -> 
 
 // REQ: OA-RPL-059
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_tfms_and_fns_samples_replay_to_the_same_state_every_time() {
     // The early SCDS samples of 2026-11-14: TFMS from 14:09:43Z, FNS from 14:10:45Z and, to give
     // the TFMS flights something to link to, the SFDPS sample that ends before them.
-    let (Some(tfms), Some(fns)) = (
-        scds_msgs("tfms-20261114T140943Z"),
-        scds_msgs("fns-20261114T141045Z"),
-    ) else {
-        return;
-    };
+    let tfms = scds_msgs("tfms-20261114T140943Z").expect("the TFMS sample directory is absent");
+    let fns = scds_msgs("fns-20261114T141045Z").expect("the FNS sample directory is absent");
     let sfdps = scds_msgs("sfdps-20261114T135147Z").unwrap_or_default();
     const SFDPS_START: i64 = 1_794_664_307 * 1_000_000_000; // 2026-11-14T13:51:47Z
     const TFMS_START: i64 = 1_794_665_383 * 1_000_000_000; // 2026-11-14T14:09:43Z

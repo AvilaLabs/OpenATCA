@@ -1,6 +1,6 @@
 //! Whole-corpus test against real FAA SWIM SFDPS messages. Needs `OPENATCA_SCDS` (a directory
-//! searched recursively for `sfdps-*` subdirectories of `*.msg` files) and skips when it is
-//! unset. The data is never copied into the repository.
+//! searched recursively for `sfdps-*` subdirectories of `*.msg` files) and fails when it is
+//! unset (the test is `#[ignore]`d; run it with `--ignored`). The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -31,10 +31,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 // REQ: OA-FIXM-014
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn every_real_sfdps_message_decodes() {
     let Some(dir) = std::env::var_os("OPENATCA_SCDS") else {
-        eprintln!("OPENATCA_SCDS is not set: skipping the real SFDPS data test");
-        return;
+        panic!("OPENATCA_SCDS is not set: this test needs the real SFDPS messages");
     };
     let mut files = Vec::new();
     collect(Path::new(&dir), &mut files);

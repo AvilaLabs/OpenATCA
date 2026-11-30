@@ -5,6 +5,8 @@ use std::io::Read;
 use std::path::{Component, Path};
 
 use super::hazard_trace::{parse_document, JsonValue};
+use super::rust_items::scan_items;
+use oa_sealed::Sealed;
 
 const ACCREDITATION_TOOL_COUNT: usize = 2;
 const RECORDS: [&str; ACCREDITATION_TOOL_COUNT] = [
@@ -28,11 +30,16 @@ const MAX_EVIDENCE_REFS: usize = 32;
 /// Checks that every cited Rust test function in the accreditation records exists as a test.
 /// Citation syntax is `- Test: `relative/path.rs::function_name``.
 pub fn check(root: &Path) -> Vec<String> {
+    check_with(Sealed::production(), root)
+}
+
+/// [`check`] reading every file through `guard`; tests pass a guard over a scratch data root.
+fn check_with(guard: &Sealed, root: &Path) -> Vec<String> {
     let mut errors = check_record_inventory(root, &RECORDS);
     for &record in &RECORDS {
         let mut record_citations = 0usize;
         let path = root.join(record);
-        let text = match read_bounded_utf8(&path, MAX_RECORD_BYTES) {
+        let text = match read_bounded_utf8(guard, &path, MAX_RECORD_BYTES) {
             Ok(text) => text,
             Err(error) => {
                 errors.push(format!(
@@ -95,7 +102,7 @@ pub fn check(root: &Path) -> Vec<String> {
                     continue;
                 }
             };
-            let source = match read_bounded_utf8(&canonical_source, MAX_CITED_SOURCE_BYTES) {
+            let source = match read_bounded_utf8(guard, &canonical_source, MAX_CITED_SOURCE_BYTES) {
                 Ok(source) => source,
                 Err(error) => {
                     errors.push(format!(
@@ -116,11 +123,11 @@ pub fn check(root: &Path) -> Vec<String> {
             errors.push(format!("{record}: no `- Test:` citations"));
         }
     }
-    errors.extend(check_control_map(root));
+    errors.extend(check_control_map(guard, root));
     errors
 }
 
-/// Require the compiled four-record inventory to exactly match the checked-in Markdown tool
+/// Require the compiled two-record inventory to exactly match the checked-in Markdown tool
 /// records. The directory scan is independent of `RECORDS`, so a duplicated or omitted const
 /// entry cannot make a missing tool record pass.
 fn check_record_inventory(root: &Path, records: &[&str]) -> Vec<String> {
@@ -206,7 +213,7 @@ fn check_record_inventory(root: &Path, records: &[&str]) -> Vec<String> {
     errors
 }
 
-fn check_control_map(root: &Path) -> Vec<String> {
+fn check_control_map(guard: &Sealed, root: &Path) -> Vec<String> {
     let mut errors = Vec::new();
     let path = root.join(CONTROL_MAP);
     let metadata = match fs::symlink_metadata(&path) {
@@ -334,7 +341,7 @@ fn check_control_map(root: &Path) -> Vec<String> {
             ("implemented_refs", implemented_refs),
         ] {
             for (ref_index, reference) in refs.iter().enumerate() {
-                if let Err(error) = check_evidence_ref(root, &canonical_root, reference) {
+                if let Err(error) = check_evidence_ref(guard, root, &canonical_root, reference) {
                     errors.push(format!(
                         "{CONTROL_MAP}: {control_id} {field}[{ref_index}]: {error}"
                     ));
@@ -345,7 +352,12 @@ fn check_control_map(root: &Path) -> Vec<String> {
     errors
 }
 
-fn check_evidence_ref(root: &Path, canonical_root: &Path, value: &JsonValue) -> Result<(), String> {
+fn check_evidence_ref(
+    guard: &Sealed,
+    root: &Path,
+    canonical_root: &Path,
+    value: &JsonValue,
+) -> Result<(), String> {
     let reference = as_object(value).ok_or_else(|| "reference must be an object".to_string())?;
     let kind = as_string(reference.get("kind")).unwrap_or("");
     let file = as_string(reference.get("path")).unwrap_or("");
@@ -358,7 +370,7 @@ fn check_evidence_ref(root: &Path, canonical_root: &Path, value: &JsonValue) -> 
         Ok(_) => return Err("source path escapes workspace".to_string()),
         Err(error) => return Err(format!("cannot resolve {file}: {error}")),
     };
-    let source = read_bounded_utf8(&canonical_source, MAX_CITED_SOURCE_BYTES)
+    let source = read_bounded_utf8(guard, &canonical_source, MAX_CITED_SOURCE_BYTES)
         .map_err(|error| format!("cannot read bounded UTF-8 source {file}: {error}"))?;
     match kind {
         "rust_test" => {
@@ -397,8 +409,8 @@ fn check_evidence_ref(root: &Path, canonical_root: &Path, value: &JsonValue) -> 
 /// Read a regular file into a UTF-8 string without allocating beyond the declared byte cap.
 /// Metadata rejects known oversize files early; the bounded read also handles file growth after
 /// that check. UTF-8 validation occurs only after the cap has been enforced.
-fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, String> {
-    let (mut file, file_bytes) = oa_sealed::Sealed::production()
+fn read_bounded_utf8(guard: &Sealed, path: &Path, max_bytes: usize) -> Result<String, String> {
+    let (mut file, file_bytes) = guard
         .open_regular(path)
         .map_err(|error| error.to_string())?;
     if file_bytes > max_bytes as u64 {
@@ -536,100 +548,10 @@ fn as_number(value: Option<&JsonValue>) -> Option<&str> {
 }
 
 fn contains_test(source: &str, function: &str) -> bool {
-    let sanitized = strip_comments_and_literals(source);
-    let mut attributes = Vec::<String>::new();
-    let mut pending_attribute: Option<String> = None;
-    let mut depth = 0usize;
-    let mut disabled_module_depths = Vec::<usize>::new();
-    let mut unverified_file_gate = false;
-    for line in sanitized.lines() {
-        let mut declaration = line.trim_start();
-        loop {
-            let (attribute, previous_length) = match pending_attribute.take() {
-                Some(mut pending) => {
-                    let previous_length = pending.len();
-                    pending.push_str(declaration);
-                    (pending, previous_length)
-                }
-                None if declaration.starts_with("#[") || declaration.starts_with("#![") => {
-                    (declaration.to_owned(), 0)
-                }
-                None => break,
-            };
-            let Some(close) = attribute.find(']') else {
-                pending_attribute = Some(attribute);
-                declaration = "";
-                break;
-            };
-            let inner = attribute.starts_with("#![");
-            let attr_text = attribute.get(..=close).unwrap_or("").to_owned();
-            if inner {
-                unverified_file_gate |= cfg_is_unverified_gate(&attr_text);
-            } else {
-                attributes.push(attr_text);
-            }
-            let consumed_current = close.saturating_add(1).saturating_sub(previous_length);
-            declaration = declaration
-                .get(consumed_current..)
-                .unwrap_or("")
-                .trim_start();
-            if !declaration.starts_with("#[") && !declaration.starts_with("#![") {
-                break;
-            }
-        }
-        if declaration.is_empty() {
-            continue;
-        }
-        let has_test_attribute = attributes.iter().any(|attribute| attribute == "#[test]");
-        let unverified_here = attributes
-            .iter()
-            .any(|attribute| cfg_is_unverified_gate(attribute));
-        let unverified_parent =
-            unverified_file_gate || disabled_module_depths.iter().any(|base| depth > *base);
-        if let Some(rest) = declaration.strip_prefix("fn ") {
-            let name = rest
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                .next()
-                .unwrap_or("");
-            if name == function {
-                return has_test_attribute && !unverified_here && !unverified_parent;
-            }
-        }
-        let module_has_unverified_gate = module_opens_scope(declaration) && unverified_here;
-        attributes.clear();
-        let open = line.bytes().filter(|byte| *byte == b'{').count();
-        let close = line.bytes().filter(|byte| *byte == b'}').count();
-        if module_has_unverified_gate && open > close {
-            disabled_module_depths.push(depth);
-        }
-        depth = depth.saturating_add(open).saturating_sub(close);
-        disabled_module_depths.retain(|base| depth > *base);
-    }
-    false
-}
-
-fn cfg_is_unverified_gate(attribute: &str) -> bool {
-    let compact: String = attribute
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    (compact.starts_with("#[cfg(")
-        || compact.starts_with("#![cfg(")
-        || compact.starts_with("#[cfg_attr(")
-        || compact.starts_with("#![cfg_attr("))
-        && compact != "#[cfg(test)]"
-        && compact != "#![cfg(test)]"
-}
-
-fn module_opens_scope(line: &str) -> bool {
-    let Some((head, _)) = line.split_once('{') else {
-        return false;
-    };
-    let head = head.trim();
-    head.starts_with("mod ")
-        || head.starts_with("pub mod ")
-        || head.starts_with("pub(crate) mod ")
-        || head.starts_with("pub(super) mod ")
+    scan_items(source)
+        .iter()
+        .find(|item| item.name == function)
+        .is_some_and(|item| item.test && !item.gated())
 }
 
 fn is_normal_relative_path(file: &str) -> bool {
@@ -656,6 +578,10 @@ fn is_test_source_path(file: &str) -> bool {
 /// Validates one named Rust test citation using the same comment/literal-aware parser as the
 /// accreditation citation checker. The path is relative to `root` and must remain inside it.
 pub fn verify_test_reference(root: &Path, reference: &str) -> Result<(), String> {
+    verify_test_reference_with(Sealed::production(), root, reference)
+}
+
+fn verify_test_reference_with(guard: &Sealed, root: &Path, reference: &str) -> Result<(), String> {
     let Some((file, function)) = reference.rsplit_once("::") else {
         return Err("expected relative/path.rs::test_function".into());
     };
@@ -675,141 +601,12 @@ pub fn verify_test_reference(root: &Path, reference: &str) -> Result<(), String>
     if !canonical_path.starts_with(&canonical_root) {
         return Err("test source escapes workspace".into());
     }
-    let source = read_bounded_utf8(&canonical_path, MAX_CITED_SOURCE_BYTES)
+    let source = read_bounded_utf8(guard, &canonical_path, MAX_CITED_SOURCE_BYTES)
         .map_err(|_| "test source is not a bounded UTF-8 file".to_string())?;
     if !contains_test(&source, function) {
         return Err("citation is not a real #[test] function".into());
     }
     Ok(())
-}
-
-/// Blanks Rust comments and string literals while preserving line boundaries for item matching.
-fn strip_comments_and_literals(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut output = bytes.to_vec();
-    let mut index = 0usize;
-    let mut block_depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    while index < bytes.len() {
-        let next = bytes.get(index + 1).copied();
-        if block_depth > 0 {
-            if bytes.get(index) == Some(&b'/') && next == Some(b'*') {
-                block_depth += 1;
-                blank(&mut output, index);
-                blank(&mut output, index + 1);
-                index += 2;
-            } else if bytes.get(index) == Some(&b'*') && next == Some(b'/') {
-                block_depth -= 1;
-                blank(&mut output, index);
-                blank(&mut output, index + 1);
-                index += 2;
-            } else {
-                blank(&mut output, index);
-                index += 1;
-            }
-            continue;
-        }
-        if in_string {
-            let byte = bytes.get(index).copied().unwrap_or_default();
-            blank(&mut output, index);
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            index += 1;
-            continue;
-        }
-        if let Some((quote_index, hash_count)) = raw_string_open(bytes, index) {
-            if let Some(end) = raw_string_end(bytes, quote_index, hash_count) {
-                blank_range(&mut output, index, end);
-                index = end;
-            } else {
-                blank_range(&mut output, index, bytes.len());
-                break;
-            }
-            continue;
-        }
-        if bytes.get(index) == Some(&b'/') && next == Some(b'/') {
-            while index < bytes.len() && bytes.get(index) != Some(&b'\n') {
-                blank(&mut output, index);
-                index += 1;
-            }
-            continue;
-        }
-        if bytes.get(index) == Some(&b'/') && next == Some(b'*') {
-            block_depth = 1;
-            blank(&mut output, index);
-            blank(&mut output, index + 1);
-            index += 2;
-            continue;
-        }
-        if bytes.get(index) == Some(&b'"') {
-            in_string = true;
-            blank(&mut output, index);
-        }
-        index += 1;
-    }
-    String::from_utf8_lossy(&output).into_owned()
-}
-
-fn raw_string_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
-    let previous = start
-        .checked_sub(1)
-        .and_then(|index| bytes.get(index))
-        .copied();
-    if previous.is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-        return None;
-    }
-    let pair_end = start.checked_add(2)?;
-    let prefix_len =
-        if bytes.get(start..pair_end) == Some(b"br") || bytes.get(start..pair_end) == Some(b"cr") {
-            2
-        } else if bytes.get(start) == Some(&b'r') {
-            1
-        } else {
-            return None;
-        };
-    let mut quote_index = start.checked_add(prefix_len)?;
-    let mut hash_count = 0usize;
-    while bytes.get(quote_index) == Some(&b'#') {
-        hash_count = hash_count.checked_add(1)?;
-        quote_index = quote_index.checked_add(1)?;
-    }
-    (bytes.get(quote_index) == Some(&b'"')).then_some((quote_index, hash_count))
-}
-
-fn raw_string_end(bytes: &[u8], quote_index: usize, hash_count: usize) -> Option<usize> {
-    let mut index = quote_index.checked_add(1)?;
-    while index < bytes.len() {
-        if bytes.get(index) == Some(&b'"') {
-            let end = index.checked_add(1)?.checked_add(hash_count)?;
-            let hashes_start = index.checked_add(1)?;
-            let hashes = bytes.get(hashes_start..end)?;
-            if hashes.iter().all(|byte| *byte == b'#') && bytes.get(end) != Some(&b'#') {
-                return Some(end);
-            }
-        }
-        index = index.checked_add(1)?;
-    }
-    None
-}
-
-fn blank_range(bytes: &mut [u8], start: usize, end: usize) {
-    for index in start..end {
-        blank(bytes, index);
-    }
-}
-
-fn blank(bytes: &mut [u8], index: usize) {
-    if let Some(byte) = bytes.get_mut(index) {
-        if *byte != b'\n' && *byte != b'\r' {
-            *byte = b' ';
-        }
-    }
 }
 
 #[cfg(test)]
@@ -822,9 +619,10 @@ mod tests {
     )]
 
     use super::{
-        check, check_record_inventory, contains_ci_step, contains_test, read_bounded_utf8,
-        CONTROL_MAP, MAX_CITED_SOURCE_BYTES, MAX_RECORD_BYTES, RECORDS,
+        check_record_inventory, check_with, contains_ci_step, contains_test, read_bounded_utf8,
+        verify_test_reference_with, CONTROL_MAP, MAX_CITED_SOURCE_BYTES, MAX_RECORD_BYTES, RECORDS,
     };
+    use oa_sealed::Sealed;
     use std::fs;
 
     fn scratch() -> std::path::PathBuf {
@@ -838,12 +636,32 @@ mod tests {
         ));
         fs::create_dir_all(path.join("docs/assurance/accreditation")).unwrap();
         fs::create_dir_all(path.join("docs/security")).unwrap();
+        // The guard's data root lives under the scratch root, so no test needs OPENATCA_DATA.
+        fs::create_dir_all(path.join("data")).unwrap();
+        fs::write(
+            path.join("data/.openatca-data-root"),
+            b"openatca-data-root-v1\n",
+        )
+        .unwrap();
         fs::write(
             path.join(CONTROL_MAP),
             r#"{"schema":"openatca.oscal-control-map","version":1,"controls":[]}"#,
         )
         .unwrap();
         path
+    }
+
+    /// The seal guard over the scratch data root: explicit, so the host's data root is not read.
+    fn guard(root: &std::path::Path) -> Sealed {
+        Sealed::with_root(&root.join("data"))
+    }
+
+    fn check(root: &std::path::Path) -> Vec<String> {
+        check_with(&guard(root), root)
+    }
+
+    fn verify(root: &std::path::Path, reference: &str) -> Result<(), String> {
+        verify_test_reference_with(&guard(root), root, reference)
     }
 
     fn map_with_reference(reference: &str) -> String {
@@ -883,6 +701,7 @@ mod tests {
     fn fifo_cited_source_is_refused_without_waiting_for_a_writer() {
         let root = scratch();
         let path = root.join("source.rs");
+        let guard = guard(&root);
         assert!(std::process::Command::new("mkfifo")
             .arg(&path)
             .status()
@@ -890,7 +709,7 @@ mod tests {
             .success());
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
-            let _ = sender.send(read_bounded_utf8(&path, MAX_CITED_SOURCE_BYTES));
+            let _ = sender.send(read_bounded_utf8(&guard, &path, MAX_CITED_SOURCE_BYTES));
         });
         let result = receiver
             .recv_timeout(std::time::Duration::from_secs(2))
@@ -923,11 +742,14 @@ mod tests {
         let root = scratch();
         let exact = root.join("exact.txt");
         fs::write(&exact, vec![b'a'; 8]).unwrap();
-        assert_eq!(read_bounded_utf8(&exact, 8).as_deref(), Ok("aaaaaaaa"));
+        assert_eq!(
+            read_bounded_utf8(&guard(&root), &exact, 8).as_deref(),
+            Ok("aaaaaaaa")
+        );
 
         let invalid = root.join("invalid.txt");
         fs::write(&invalid, [b'a', 0xff]).unwrap();
-        assert!(read_bounded_utf8(&invalid, 8)
+        assert!(read_bounded_utf8(&guard(&root), &invalid, 8)
             .unwrap_err()
             .contains("invalid utf-8"));
         let _ = fs::remove_dir_all(root);
@@ -955,20 +777,20 @@ mod tests {
             "// #[test]\n// fn comment_fake() {}\nconst TEXT: &str = r###\"#[test]\\nfn raw_fake() {}\"###;\nfn helper() {}\n#[test]\nfn real_test() {}\n",
         )
         .unwrap();
-        assert!(super::verify_test_reference(&root, "tests/example.rs::real_test").is_ok());
+        assert!(verify(&root, "tests/example.rs::real_test").is_ok());
         fs::write(
             &path,
             "#[cfg(any())]\nmod disabled {\n    #[test]\n    fn disabled_test() {}\n}\n#[test]\nfn real_test() {}\n",
         )
         .unwrap();
-        assert!(super::verify_test_reference(&root, "tests/example.rs::disabled_test").is_err());
-        assert!(super::verify_test_reference(&root, "tests/example.rs::comment_fake").is_err());
-        assert!(super::verify_test_reference(&root, "tests/example.rs::raw_fake").is_err());
-        assert!(super::verify_test_reference(&root, "tests/example.rs::helper").is_err());
-        assert!(super::verify_test_reference(&root, "../outside.rs::escape").is_err());
+        assert!(verify(&root, "tests/example.rs::disabled_test").is_err());
+        assert!(verify(&root, "tests/example.rs::comment_fake").is_err());
+        assert!(verify(&root, "tests/example.rs::raw_fake").is_err());
+        assert!(verify(&root, "tests/example.rs::helper").is_err());
+        assert!(verify(&root, "../outside.rs::escape").is_err());
         let non_rust = root.join("tests/reference.txt");
         fs::write(&non_rust, "#[test]\nfn text_fake() {}\n").unwrap();
-        assert!(super::verify_test_reference(&root, "tests/reference.txt::text_fake").is_err());
+        assert!(verify(&root, "tests/reference.txt::text_fake").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1065,7 +887,12 @@ mod tests {
     #[test]
     fn checked_in_accreditation_references_resolve() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert!(check(&root).is_empty(), "{:?}", check(&root));
+        // The checked-in files are read through a guard over a scratch data root.
+        let scratch_root = scratch();
+        let seal = guard(&scratch_root);
+        let errors = check_with(&seal, &root);
+        assert!(errors.is_empty(), "{errors:?}");
+        let _ = fs::remove_dir_all(scratch_root);
 
         let mut duplicate_tool_mutant = RECORDS;
         duplicate_tool_mutant[1] = RECORDS[0];

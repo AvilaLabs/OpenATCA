@@ -1,5 +1,5 @@
 //! Integration tests over the full FAA NASR files. They read the directory named by the
-//! `OPENATCA_NASR` environment variable (the extracted NASR CSV directory) and skip when it is unset.
+//! `OPENATCA_NASR` environment variable (the extracted NASR CSV directory) and fail when it is unset (the tests that need it are `#[ignore]`d; run them with `--ignored`).
 //! Run with `--nocapture` to see the schema-violation and DMS-discrepancy report.
 #![allow(
     clippy::unwrap_used,
@@ -13,13 +13,10 @@ use oa_nasr::{apt, arb, awy, cls, fix, nav, position, procedure, Parsed, Positio
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-fn data_dir() -> Option<PathBuf> {
+fn data_dir() -> PathBuf {
     match std::env::var_os("OPENATCA_NASR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => {
-            eprintln!("OPENATCA_NASR is not set; skipping real-data test");
-            None
-        }
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => panic!("OPENATCA_NASR is not set; this test needs the extracted NASR CSV directory"),
     }
 }
 
@@ -88,8 +85,9 @@ fn kind_name(k: &ViolationKind) -> &'static str {
 
 // REQ: OA-NASR-001
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_schema_validation_report() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     let vals = validations(&dir);
     for v in &vals {
         let mut by_kind: BTreeMap<(&str, &str), u64> = BTreeMap::new();
@@ -146,8 +144,9 @@ fn report<T>(name: &str, p: &Parsed<T>, diff: (f64, f64)) {
 
 // REQ: OA-NASR-002
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_artcc_boundaries() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     let (n, r) = file(&dir, "ARB_BASE");
     let base = arb::parse_base(&n, r).unwrap_or_else(|e| panic!("{e}"));
     report(
@@ -200,8 +199,9 @@ fn real_artcc_boundaries() {
 
 // REQ: OA-NASR-003
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_fixes_navaids_airports() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     let (n, r) = file(&dir, "FIX_BASE");
     let fixes = fix::parse_fixes(&n, r).unwrap_or_else(|e| panic!("{e}"));
     report(
@@ -302,8 +302,9 @@ fn real_fixes_navaids_airports() {
 
 // REQ: OA-NASR-004
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_airways() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     let (bn, br) = file(&dir, "AWY_BASE");
     let (sn, sr) = file(&dir, "AWY_SEG_ALT");
     let aw = awy::parse_airways(&bn, br, &sn, sr).unwrap_or_else(|e| panic!("{e}"));
@@ -340,8 +341,9 @@ fn real_airways() {
 
 // REQ: OA-NASR-005
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_stars_and_dps() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     for (kind, prefix) in [
         (procedure::ProcedureKind::Star, "STAR"),
         (procedure::ProcedureKind::Dp, "DP"),
@@ -375,8 +377,9 @@ fn real_stars_and_dps() {
 
 // REQ: OA-NASR-006
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_class_airspace() {
-    let Some(dir) = data_dir() else { return };
+    let dir = data_dir();
     let (n, r) = file(&dir, "CLS_ARSP");
     let c = cls::parse_class_airspace(&n, r).unwrap_or_else(|e| panic!("{e}"));
     report("CLS_ARSP", &c, (0.0, 0.0));

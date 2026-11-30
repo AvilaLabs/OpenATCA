@@ -1,7 +1,7 @@
 //! Real SWIM data: per feed directory under `OPENATCA_SCDS`, concatenate every `*.msg`
 //! (recursively, in name order), compress at levels 1, 6 and 9, verify each round trip, and
-//! report ratio and speed against `gzip -6` and `xz -6` when those tools exist. Skips when the
-//! variable is unset. The data is never copied into the repository.
+//! report ratio and speed against `gzip -6` and `xz -6` when those tools exist. Fails when the
+//! variable is unset (the test is `#[ignore]`d; run it with `--ignored`). The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,10 +25,10 @@ fn timed_deflate(level: u8, data: &[u8]) -> (f64, Vec<u8>) {
 
 // REQ: OA-DEF-009
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_swim_feeds_compress_and_round_trip() {
     let Some(root) = std::env::var_os("OPENATCA_SCDS") else {
-        eprintln!("OPENATCA_SCDS is not set: skipping the real SWIM data test");
-        return;
+        panic!("OPENATCA_SCDS is not set: this test needs the real SWIM data");
     };
     // The feed directories one level down: a sealed one is skipped and counted.
     let walk_root = oa_sealed::walk_unsealed(Path::new(&root)).unwrap();

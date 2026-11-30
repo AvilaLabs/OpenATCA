@@ -1,6 +1,6 @@
 //! Real-data validation against the FAA MVA and MIA charts (AIXM 5.1 and PDF), the 3DEP tiles
-//! and the Digital Obstacle File. Reads `OPENATCA_DATA` (the openatca-data directory) and skips
-//! when it is unset or the files are absent. Run with `--nocapture` for the reports.
+//! and the Digital Obstacle File. Reads `OPENATCA_DATA` (the openatca-data directory) and fails
+//! when it is unset or the files are absent (the tests are `#[ignore]`d; run them with `--ignored`). Run with `--nocapture` for the reports.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,24 +12,19 @@ use oa_mva::check::{clearance, coverage, pdf, rings};
 use oa_mva::*;
 use std::path::PathBuf;
 
-fn mva_dir() -> Option<PathBuf> {
+fn mva_dir() -> PathBuf {
     let Some(d) = std::env::var_os("OPENATCA_DATA").filter(|d| !d.is_empty()) else {
-        eprintln!("OPENATCA_DATA is not set; skipping real-data test");
-        return None;
+        panic!("OPENATCA_DATA is not set; this test needs the real MVA charts");
     };
     let p = PathBuf::from(d).join("raw/mva");
-    if p.join("ZAU_TAV.xml").is_file() {
-        Some(p)
-    } else {
-        eprintln!("{} is absent; skipping real-data test", p.display());
-        None
-    }
+    assert!(p.join("ZAU_TAV.xml").is_file(), "{} is absent", p.display());
+    p
 }
 
-fn loaded() -> Option<(PathBuf, DirLoad)> {
-    let dir = mva_dir()?;
+fn loaded() -> (PathBuf, DirLoad) {
+    let dir = mva_dir();
     let l = load_directory(&dir).unwrap();
-    Some((dir, l))
+    (dir, l)
 }
 
 fn label(m: &Model, c: usize) -> String {
@@ -43,8 +38,9 @@ fn label(m: &Model, c: usize) -> String {
 
 // REQ: OA-MVA-015
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_charts_all_load_with_no_refusal() {
-    let Some((_, l)) = loaded() else { return };
+    let (_, l) = loaded();
     for (name, r) in &l.files {
         assert!(r.is_ok(), "{name}: {r:?}");
     }
@@ -104,8 +100,9 @@ fn real_charts_all_load_with_no_refusal() {
 
 // REQ: OA-MVA-016
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_rings_close_and_do_not_cross() {
-    let Some((_, l)) = loaded() else { return };
+    let (_, l) = loaded();
     let m = &l.model;
     let (mut most, mut total) = (0u64, 0u64);
     for i in 0..sector_count(m) {
@@ -127,8 +124,9 @@ fn real_rings_close_and_do_not_cross() {
 
 // REQ: OA-MVA-017
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_coverage_has_no_large_gap() {
-    let Some((_, l)) = loaded() else { return };
+    let (_, l) = loaded();
     let m = &l.model;
     let (mut gaps, mut overlaps) = (0, 0);
     let mut worst_gap = 0;
@@ -165,16 +163,16 @@ fn real_coverage_has_no_large_gap() {
 
 // REQ: OA-MVA-018
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_altitudes_agree_with_the_pdf_plots() {
-    let Some((dir, l)) = loaded() else { return };
+    let (dir, l) = loaded();
     // seal-allow: checks that a fixed tool is installed; reads no data
     if std::process::Command::new("pdftotext")
         .arg("-v")
         .output()
         .is_err()
     {
-        eprintln!("pdftotext is not installed: PDF cross-check not verified");
-        return;
+        panic!("pdftotext is not installed: the PDF cross-check cannot run");
     }
     let m = &l.model;
     let (mut matched, mut bad_charts) = (0, Vec::new());
@@ -200,15 +198,18 @@ fn real_altitudes_agree_with_the_pdf_plots() {
 
 // REQ: OA-MVA-019
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_clearance_of_one_chart_against_terrain_and_obstacles() {
-    let Some((_, l)) = loaded() else { return };
+    let (_, l) = loaded();
     let root = PathBuf::from(std::env::var_os("OPENATCA_DATA").unwrap());
     let tiles = root.join("raw/terrain/3dep");
     let zip = root.join("raw/dof/DOF_260927.zip");
-    if !tiles.is_dir() || !zip.is_file() {
-        eprintln!("terrain or DOF absent; skipping");
-        return;
-    }
+    assert!(
+        tiles.is_dir() && zip.is_file(),
+        "terrain tiles {} or DOF {} are absent",
+        tiles.display(),
+        zip.display()
+    );
     let m = &l.model;
     let bytes = oa_sealed::open(&zip)
         .map_err(oa_zip::ZipError::Io)
@@ -250,16 +251,17 @@ fn real_clearance_of_one_chart_against_terrain_and_obstacles() {
 
 // REQ: OA-MVA-024
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_zjx_charts_all_load_including_the_sub_area_chart() {
     let Some(d) = std::env::var_os("OPENATCA_DATA").filter(|d| !d.is_empty()) else {
-        eprintln!("OPENATCA_DATA is not set; skipping real-data test");
-        return;
+        panic!("OPENATCA_DATA is not set; this test needs the real ZJX charts");
     };
     let dir = PathBuf::from(d).join("raw/mva-zjx");
-    if !dir.join("SAV_LHW_MVA.xml").is_file() {
-        eprintln!("{} is absent; skipping real-data test", dir.display());
-        return;
-    }
+    assert!(
+        dir.join("SAV_LHW_MVA.xml").is_file(),
+        "{} is absent",
+        dir.display()
+    );
     let l = load_directory(&dir).unwrap();
     for (name, r) in &l.files {
         assert!(r.is_ok(), "{name}: {r:?}");

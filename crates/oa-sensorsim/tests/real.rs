@@ -1,5 +1,5 @@
-//! A terminal and an en-route radar over a real ZAU clip. Skipped (with a note) when the clip is
-//! absent: set `OPENATCA_SENSORSIM_CLIP` to an OAF1 clip of ADS-B payload frames.
+//! A terminal and an en-route radar over a real ZAU clip. Ignored (run with `--ignored`; it fails when the clip is
+//! absent): set `OPENATCA_SENSORSIM_CLIP` to an OAF1 clip of ADS-B payload frames.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -19,15 +19,12 @@ use oa_truth::{build_truth, DEFAULT_CONFIG};
 
 // REQ: OA-SIM-018
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn radars_over_a_real_clip() {
     let Ok(path) = std::env::var("OPENATCA_SENSORSIM_CLIP") else {
-        eprintln!("OPENATCA_SENSORSIM_CLIP not set: skipping the real-data run");
-        return;
+        panic!("OPENATCA_SENSORSIM_CLIP is not set: this test needs a real ADS-B clip");
     };
-    if !std::path::Path::new(&path).exists() {
-        eprintln!("{path} absent: skipping the real-data run");
-        return;
-    }
+    assert!(std::path::Path::new(&path).exists(), "{path} is absent");
     let (reports, bad, dropped) = read_clip(&path).unwrap();
     assert_eq!((bad, dropped), (0, 0));
     let (truth, ts) = build_truth(&reports, &DEFAULT_CONFIG).unwrap();

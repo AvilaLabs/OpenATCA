@@ -2,7 +2,7 @@
 //!
 //! `fixtures/geodtest_sample.dat` is a 31-line excerpt that always runs. If the environment
 //! variable OPENATCA_GEODTEST names `GeodTest-short.dat` (10,000 lines) or the full `GeodTest.dat`
-//! (500,000 lines, CC0, DOI 10.5281/zenodo.32156) the whole set runs too.
+//! (500,000 lines, CC0, DOI 10.5281/zenodo.32156) the whole set runs too, in the `#[ignore]`d test `full_geodtest_short` (run it with `--ignored`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -126,17 +126,16 @@ fn run(e: &Ellipsoid, cases: &[Case]) -> Maxima {
     m
 }
 
-fn full_set() -> Option<Vec<Case>> {
+fn full_set() -> Vec<Case> {
     match std::env::var("OPENATCA_GEODTEST") {
         Ok(path) => {
             let text = std::fs::read_to_string(&path).expect("read OPENATCA_GEODTEST file");
-            Some(parse(&text))
+            parse(&text)
         }
         Err(_) => {
-            eprintln!(
-                "OPENATCA_GEODTEST not set: skipping the GeodTest-short or full GeodTest run"
-            );
-            None
+            panic!(
+                "OPENATCA_GEODTEST is not set: this test needs GeodTest-short.dat or GeodTest.dat"
+            )
         }
     }
 }
@@ -168,8 +167,9 @@ fn direct_matches_geodtest_sample() {
 
 // REQ: OA-GEO-003, OA-GEO-004, OA-GEO-005
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn full_geodtest_short() {
-    let Some(cases) = full_set() else { return };
+    let cases = full_set();
     assert!(
         cases.len() == 10_000 || cases.len() == 500_000,
         "GeodTest-short (10,000 lines) or GeodTest (500,000 lines), got {}",

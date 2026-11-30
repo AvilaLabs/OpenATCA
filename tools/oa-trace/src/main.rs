@@ -71,7 +71,7 @@ fn main() -> ExitCode {
             println!("  ERROR: {error}");
         }
     }
-    let hazard_errors = oa_trace::hazard_trace::check(&root);
+    let (hazard_errors, hazard_notes) = oa_trace::hazard_trace::check_with_notes(&root);
     if hazard_errors.is_empty() {
         println!("\nHazard trace: declared hazard/requirement/test links pass.");
     } else {
@@ -79,6 +79,9 @@ fn main() -> ExitCode {
         for error in &hazard_errors {
             println!("  {error}");
         }
+    }
+    for note in &hazard_notes {
+        println!("  {note}");
     }
     if rep.ok() && classes.ok() && accreditation.is_empty() && hazard_errors.is_empty() {
         ExitCode::SUCCESS

@@ -13,6 +13,7 @@ for its stated source, bounds, inputs and tools.
 | Method | Establishes | Does not establish |
 |---|---|---|
 | Requirements-based tests | The tested executions meet the requirement, including caller wiring | Behaviour on inputs not run |
+| Data runs | A requirement about real FAA or USGS data holds on that data, when run against it | Anything in CI: CI has no real data. A data run counts only once its result is recorded |
 | Property sweeps | A property over a seeded sample of the whole input domain, with edge cases kept as separate tests | Exhaustive coverage |
 | Kani bounded proofs | A property for every input within the harness's bounds, assumptions and stubs | Anything beyond the bound, or code a stub replaces |
 | Creusot | The contract of `mono_split`, the replay clock helper, under the pinned solver model | The caller, the clock policy or generated machine code |
@@ -21,7 +22,7 @@ for its stated source, bounds, inputs and tools.
 | Fuzzing | No crash or hang on byte-level decoders over the fuzzed inputs | Semantic correctness |
 | Counting allocator | No allocation after initialization on the named routes | Routes not run |
 | Cross-architecture replay | Bit-identical tracker output on x86-64 and aarch64 | Other platforms |
-| Traceability (`oa-trace`) | Every requirement links to a test or proof, and every hazard to its mitigations | That the linked test is sufficient |
+| Traceability (`oa-trace`) | Every requirement links to a test, proof or data run, and every hazard to its mitigations. Data runs and tests that never run are listed apart | That the linked test is sufficient |
 
 **Floating-point checks.** Floating-point geometry and the safety predicates built on it (conflict
 alert, MSAW, runway occupancy) are not proved with Kani as a rule, because bounded proofs over
@@ -144,6 +145,9 @@ python3 tools/test_rust_proof_suite.py
 python3 tools/rust_proof_suite.py --repo "$PWD" --registry "$PWD/tools/rust_proofs.json" \
   --out /tmp/oa-proof-evidence --target-dir /tmp/oa-proof-cache --fail-fast
 ```
+
+A data run: `OPENATCA_DATA=<data root> cargo test -p <package> -- --ignored`. Each data-run test
+fails if its data is absent.
 
 A single harness: `cargo kani -p <package> --harness <name>`. Several harnesses need more than
 4 GB of memory. Run them one at a time.

@@ -1,14 +1,11 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 //! CORE: private guarded archive checks, independent of the reusable codec package.
 use oa_zip::Archive;
 use std::path::{Path, PathBuf};
-fn raw_dir() -> Option<PathBuf> {
+fn raw_dir() -> PathBuf {
     match std::env::var("OPENATCA_RAW") {
-        Ok(p) => Some(PathBuf::from(p)),
-        Err(_) => {
-            eprintln!("skipped: OPENATCA_RAW not set");
-            None
-        }
+        Ok(p) => PathBuf::from(p),
+        Err(_) => panic!("OPENATCA_RAW is not set; this test needs the raw FAA zip files"),
     }
 }
 
@@ -35,8 +32,9 @@ fn compare_zip_to_extracted(raw: &Path, zip_rel: &str, dir_rel: &str) -> (usize,
 
 // REQ: OA-ZIP-001, OA-ZIP-002
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_nasr_zip_matches_extracted_copy() {
-    let Some(raw) = raw_dir() else { return };
+    let raw = raw_dir();
     let (n, total, secs) = compare_zip_to_extracted(
         &raw,
         "nasr-2026-10-29/NASR_CSV_29_Oct_2026.zip",
@@ -58,8 +56,9 @@ fn real_nasr_zip_matches_extracted_copy() {
 
 // REQ: OA-ZIP-001, OA-ZIP-002, OA-ZIP-003
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_cifp_zip_matches_extracted_copy() {
-    let Some(raw) = raw_dir() else { return };
+    let raw = raw_dir();
     let (n, total, secs) =
         compare_zip_to_extracted(&raw, "cifp-2026-10-29/CIFP_261029.zip", "cifp-2026-10-29/x");
     assert_eq!(n, 6);

@@ -1,6 +1,6 @@
 //! The map over a real ZAU snapshot. Reads the snapshot path from `OPENATCA_SNAPSHOT` (build one
-//! with `oa-adapt build --nasr <zip> --cifp <zip> --artcc ZAU --out <file>`) and skips when it is
-//! unset. Reports the time per frame at 1920 by 1080, at 250 NM and 60 NM.
+//! with `oa-adapt build --nasr <zip> --cifp <zip> --artcc ZAU --out <file>`) and fails when it is
+//! unset (the tests are `#[ignore]`d; run them with `--ignored`). Reports the time per frame at 1920 by 1080, at 250 NM and 60 NM.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -31,10 +31,10 @@ fn median(v: &mut [f64]) -> f64 {
 
 // REQ: OA-DSP-021
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn a_real_zau_snapshot_renders_the_map_and_reports_frame_time() {
     let Some(path) = std::env::var_os("OPENATCA_SNAPSHOT") else {
-        eprintln!("OPENATCA_SNAPSHOT is not set; skipping real-data test");
-        return;
+        panic!("OPENATCA_SNAPSHOT is not set; this test needs a real ZAU snapshot file");
     };
     let bytes = oa_sealed::read(std::path::Path::new(&path)).unwrap();
     let model = decode(&bytes).unwrap();
@@ -204,10 +204,10 @@ fn a_real_zau_snapshot_renders_the_map_and_reports_frame_time() {
 
 // REQ: OA-DSP-054
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn a_real_zau_snapshot_fits_the_work_limits_at_8192_by_8192() {
     let Some(path) = std::env::var_os("OPENATCA_SNAPSHOT") else {
-        eprintln!("OPENATCA_SNAPSHOT is not set; skipping real-data test");
-        return;
+        panic!("OPENATCA_SNAPSHOT is not set; this test needs a real ZAU snapshot file");
     };
     let model = decode(&oa_sealed::read(std::path::Path::new(&path)).unwrap()).unwrap();
     let spec = FrameSpec {

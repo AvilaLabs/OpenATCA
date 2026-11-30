@@ -323,6 +323,18 @@ fn reject_unknown_keys(
 
 /// Checks hazard coverage against the requirement register and current test/proof links.
 pub fn check(root: &Path) -> Vec<String> {
+    check_with_notes(root).0
+}
+
+/// [`check`] plus one note per verification ref that rests on a data-run test (not CI evidence):
+/// `data-run evidence: <hazard>, <requirement>, <file>::<test>`.
+pub fn check_with_notes(root: &Path) -> (Vec<String>, Vec<String>) {
+    let mut notes = Vec::new();
+    let errors = check_inner(root, &mut notes);
+    (errors, notes)
+}
+
+fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
     let path = root.join(HAZARD_LOG_PATH);
     let mut errors = Vec::new();
     let file = match fs::File::open(&path) {
@@ -675,6 +687,7 @@ pub fn check(root: &Path) -> Vec<String> {
         if report
             .covered
             .get(requirement)
+            .or_else(|| report.data_run.get(requirement))
             .is_none_or(|refs| refs.is_empty())
         {
             errors.push(format!(
@@ -857,7 +870,17 @@ pub fn check(root: &Path) -> Vec<String> {
                     .iter()
                     .any(|item| !item.proof && item.file == file && item.name == test_name)
             });
-            if !exists {
+            let data_run = !exists
+                && report.data_run.get(requirement).is_some_and(|tests| {
+                    tests
+                        .iter()
+                        .any(|item| item.file == file && item.name == test_name)
+                });
+            if data_run {
+                notes.push(format!(
+                    "data-run evidence: {hazard_id}, {requirement}, {file}::{test_name}"
+                ));
+            } else if !exists {
                 errors.push(format!("hazard {hazard_id}: {file}::{test_name} is not a linked test for {requirement}"));
             }
         }
@@ -1087,6 +1110,32 @@ mod tests {
         let root = TempRoot::new();
         root.write_log(&fixture());
         assert!(check(&root.0).is_empty());
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn a_data_run_verification_ref_is_accepted_and_noted_on_its_own_line() {
+        let root = TempRoot::new();
+        fs::write(
+            root.0.join("tests/safety.rs"),
+            "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"needs OPENATCA_DATA real data\"]\nfn safety_fixture() {}\n",
+        )
+        .unwrap();
+        root.write_log(&fixture());
+        let (errors, notes) = check_with_notes(&root.0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            notes,
+            ["data-run evidence: HZ-SYN-1, OA-AAA-001, tests/safety.rs::safety_fixture"]
+        );
+        // A different ignore reason is not evidence at all.
+        fs::write(
+            root.0.join("tests/safety.rs"),
+            "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"slow\"]\nfn safety_fixture() {}\n",
+        )
+        .unwrap();
+        let (errors, notes) = check_with_notes(&root.0);
+        assert!(!errors.is_empty() && notes.is_empty());
     }
 
     // REQ: OA-MIG-602

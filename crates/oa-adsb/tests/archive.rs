@@ -461,14 +461,14 @@ fn clip_refuses_a_frame_span_outside_1_to_60000_ms() {
 
 // REQ: OA-ADSB-016
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_day_archive_first_part() {
     let Some(root) = std::env::var_os("OPENATCA_DATA") else {
-        eprintln!("skip: OPENATCA_DATA not set");
-        return;
+        panic!("OPENATCA_DATA is not set; this test needs the real adsb.lol day archive");
     };
     let dir = PathBuf::from(root).join("raw/adsblol");
     // Only unsealed days are considered: a sealed day directory or part is skipped and counted,
-    // never opened (OA-SEAL-012), and none left means the test skips.
+    // never opened (OA-SEAL-012), and none left fails the test.
     let part = oa_sealed::walk_unsealed(&dir).ok().and_then(|w| {
         eprintln!("sealed entries skipped: {}", w.skipped);
         let mut v: Vec<PathBuf> = w
@@ -480,8 +480,7 @@ fn real_day_archive_first_part() {
         v.pop()
     });
     let Some(part) = part else {
-        eprintln!("skip: no unsealed *.tar.aa under {}", dir.display());
-        return;
+        panic!("no unsealed *.tar.aa under {}", dir.display());
     };
     // The whole 2 GB part takes minutes without optimisation; by default read a prefix.
     // OPENATCA_ADSB_FULL=1 reads all of it (use a release build).

@@ -1,5 +1,5 @@
 //! Whole-file test against the real FAA CIFP. Needs `OPENATCA_CIFP` (path to `FAACIFP18`);
-//! skips with a message when it is unset.
+//! the test is `#[ignore]`d (run it with `--ignored`) and fails when it is unset.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -18,25 +18,25 @@ use oa_arinc424::{
     PathTerminator, ProcedureKind,
 };
 
-fn load() -> Option<(Cifp, std::time::Duration)> {
+fn load() -> (Cifp, std::time::Duration) {
     let path = std::env::var("OPENATCA_CIFP")
         .ok()
         .filter(|p| !p.is_empty());
     let Some(path) = path else {
-        eprintln!("OPENATCA_CIFP is not set: skipping the full-file CIFP test");
-        return None;
+        panic!("OPENATCA_CIFP is not set: this test needs the real FAA CIFP file");
     };
     let f = File::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     let t = Instant::now();
     let cifp =
         parse_reader(BufReader::with_capacity(1 << 16, f), &path).unwrap_or_else(|e| panic!("{e}"));
-    Some((cifp, t.elapsed()))
+    (cifp, t.elapsed())
 }
 
 // REQ: OA-424-001, OA-424-002, OA-424-003, OA-424-004, OA-424-005, OA-424-006, OA-GEN-003, OA-GEN-004
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn the_real_cifp_parses_with_zero_errors_and_expected_content() {
-    let Some((c, took)) = load() else { return };
+    let (c, took) = load();
     eprintln!(
         "parsed {} records in {took:?}",
         c.counts.values().sum::<usize>()

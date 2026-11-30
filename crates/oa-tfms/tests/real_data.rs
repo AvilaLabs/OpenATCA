@@ -1,6 +1,6 @@
 //! Whole-corpus tests against real TFMS messages. They need `OPENATCA_SCDS` (a directory
 //! searched recursively for `*.msg` files inside directories named `tfms*`; the linkage test
-//! also reads `sfdps*`) and skip when it is unset. The data is never copied into the repository.
+//! also reads `sfdps*`) and fail when it is unset (the tests are `#[ignore]`d; run them with `--ignored`). The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -37,21 +37,18 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<PathBuf>) {
     }));
 }
 
-fn corpus(prefix: &str) -> Option<Vec<Vec<u8>>> {
+fn corpus(prefix: &str) -> Vec<Vec<u8>> {
     let Some(dir) = std::env::var_os("OPENATCA_SCDS") else {
-        eprintln!("OPENATCA_SCDS is not set: skipping the real {prefix} data test");
-        return None;
+        panic!("OPENATCA_SCDS is not set: this test needs the real {prefix} messages");
     };
     let mut files = Vec::new();
     collect(Path::new(&dir), prefix, &mut files);
-    if files.is_empty() {
-        eprintln!(
-            "no {prefix}*/ *.msg files under {}: skipping",
-            dir.to_string_lossy()
-        );
-        return None;
-    }
-    Some(files.iter().map(|f| oa_sealed::read(f).unwrap()).collect())
+    assert!(
+        !files.is_empty(),
+        "no {prefix}*/ *.msg files under {}",
+        dir.to_string_lossy()
+    );
+    files.iter().map(|f| oa_sealed::read(f).unwrap()).collect()
 }
 
 fn new_default_rows() -> Rows {
@@ -83,8 +80,9 @@ fn decode_all(data: &[Vec<u8>], rows: &mut Rows) -> oa_tfms::Stats {
 
 // REQ: OA-TFMS-017
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn every_real_tfms_message_decodes_and_is_reported() {
-    let Some(data) = corpus("tfms") else { return };
+    let data = corpus("tfms");
     let total: usize = data.iter().map(Vec::len).sum();
 
     // Pass 1, one document at a time, keeping distinct sets and the field-error detail.
@@ -239,10 +237,9 @@ fn every_real_tfms_message_decodes_and_is_reported() {
 
 // REQ: OA-TFMS-018
 #[test]
+#[ignore = "needs OPENATCA_DATA real data"]
 fn real_tfms_flights_link_to_real_sfdps_flights() {
-    let (Some(tfms), Some(sfdps)) = (corpus("tfms"), corpus("sfdps")) else {
-        return;
-    };
+    let (tfms, sfdps) = (corpus("tfms"), corpus("sfdps"));
     let mut parser = Parser::new(default_limits()).unwrap();
     let mut rows = new_rows(
         tfms.len() * 24,
