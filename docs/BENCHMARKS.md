@@ -1,10 +1,9 @@
-# Historical benchmark methods and reports
+# Benchmarks
 
-Historical source note: oa-perf command examples and benchmark results below are archived research material, not current product commands or current capability evidence. The former package source is at [train59](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L1); the source move does not bind any run inputs or outputs. For results without a recorded run-source SHA and input binding, both are UNKNOWN; such figures are historical notes, not current product evidence.
-
-Status: first pass, 2026-11-14. SCOPE.md (Requirements context) sets the standard: every function must beat the state
-of the art. This file says what that means in numbers, where each number comes from, and which
-numbers we still need.
+This page sets the bars each OpenATCA function is measured against. It also lists where each
+number comes from, and which numbers are still missing. Milestones and their exit criteria are in
+[ROADMAP.md](ROADMAP.md). The standard of beating the state of the art, not matching it, is in
+[SCOPE.md](../SCOPE.md).
 
 ## 1. Three bars per metric
 
@@ -33,8 +32,7 @@ it is easy scores worse than one that reports evenly with the same error at ever
 numbers stay as the native description of each system's own output and are labelled that way.
 A claim that one system beats another (ERAM against OpenATCA, in particular) must cite the
 common-time numbers instead: both systems scored at the same truth times, on the aircraft and
-grid times where both have a report, with the per-aircraft distribution next to the total (M2
-design, section 3). Availability and data age are reported separately and are not part of it.
+grid times where both have a report, with the per-aircraft distribution next to the total. Availability and data age are reported separately and are not part of it.
 
 ## 2. Truth
 
@@ -73,8 +71,8 @@ means not found yet.
 ### 3.1 Surveillance tracking (M3)
 
 Floor: EUROCONTROL ESASSP, EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1, Table 3
-(5 NM) and Table 4 (3 NM), cooperative surveillance (P, read 2026-11-14; copy in
-`openatca-data/raw/standards/esassp-vol1/`). We target the 3 NM Recommended column throughout,
+(5 NM) and Table 4 (3 NM), cooperative surveillance (P; a copy is held in the
+data repository under `raw/standards/esassp-vol1/`). We target the 3 NM Recommended column throughout,
 since terminal airspace needs it and en route benefits from it.
 
 | Metric (ESASSP id) | 5 NM Mand. / Rec. | **3 NM Mand. / Rec. (our floor)** | Legacy (M2) | Best published |
@@ -95,32 +93,7 @@ since terminal airspace needs it and en route benefits from it.
 | Falsely confirmed tracks near true tracks (R20) | — / ≤2 per hour within 7 NM | — / **≤1 per hour within 9 NM**; our target zero on the recorded day | ERAM swaps (T9) | — |
 | Continuity (R21) | — / ≤2.5×10⁻⁵ critical failures per hour | **same** | — | — |
 | Spoof detection | — | — | unknown | ≥95% detection (NDSS 2021); false positives 0 to 1.06×10⁻³ (LoVe 2023) (S, abstracts) |
-| Capacity | — | — | ERAM: 1,900 tracks, 64 radars per centre (S) | ours: all 20 centres in real time on one machine; measured 7,424 confirmed tracks at about 2 % of one core (below) |
-
-**National load, measured 20 November 2026** (`oa-track-run --realtime`, one thread, on the
-development laptop). Input: one hour of the whole contiguous US from adsb.lol, 17 November 2026
-21:00 to 22:00Z, the busiest hour of that day: 4,505,161 reports from 13,542 aircraft, of which
-4,007,539 passed the quality filter, 1,113 a second on average and 1,591 at most. At the busiest
-second the tracker held 7,424 confirmed and 1,436 tentative tracks, about four times ERAM's limit
-for one centre, with the whole country's ADS-B traffic in one process.
-
-| Measure | Rows discarded (2 runs) | Rows kept (2 runs) |
-|---|---|---|
-| Compute per second of traffic, p50 | 21.2 to 21.4 ms | 19.1 to 21.0 ms |
-| p99 | 24.3 to 24.9 ms | 32.5 to 38.4 ms |
-| Slowest second | 29 to 34 ms | 308 to 636 ms |
-| Share of one core, updates only | 2.09 % | 2.03 to 2.23 % |
-| Share of one core, with reading and decoding | 2.20 to 2.22 % | 2.43 to 2.66 % |
-| Seconds that took longer than a second | 0 | 0 |
-
-Tracker tables: 138.5 MiB for 65,536 track slots; process peak 0.69 GB, most of it the decoded
-clip. Run-to-run spread is small; the slowest seconds with rows kept come from writing about 30
-million output rows, not from tracking. The machine was not quiet (builds and an emulator were
-running), which raises the figures; a quiet re-run on the landed build is owed. The input was
-decoded, sorted and held in memory before timing, and processed on one thread: a live feed adds
-network input, decoding and interrupts, which these figures do not include. Each second's reports
-are timed as one batch processed after the second ends. The clip is
-ADS-B only: radar, which ERAM also tracks, is not in it.
+| Capacity | — | — | ERAM: 1,900 tracks, 64 radars per centre (S) | Target: all 20 centres in real time on one machine (ROADMAP M9) |
 
 ESASSP notes: any flight failing R2, R4, R12 or R13 must be investigated (R22). Track initiation
 has no numeric requirement ("verified by design"). A valid sample is at least 36,000 measurement
@@ -135,7 +108,7 @@ of 3 NM". JO 7210.3EE §3-6: WAM targets may not be used for 3 NM in ERAM.
 
 Error models for simulated radar and multilateration (docs/M3_DESIGN.md §1). These are inputs to
 the simulation, not bars. Most are stated requirements or assumptions, not measurements; each
-simulation run records which row it used. Grades as in §2; "P (quoting X)" means read in the
+simulation run records which row it used. Grades are the source marks of section 3; "P (quoting X)" means read in the
 cited document, which itself quotes X.
 
 | Parameter | Value | Source | Grade |
@@ -210,7 +183,7 @@ the shape of result we want for ground safety nets: lower risk *and* fewer alert
 code verified free of overflow (NASA/TU Wien 2023; P). None published for ERAM or STARS.
 
 Encounter models: MIT LL em-model-manned-bayes v2.1.0, BSD-2-Clause, "Distribution Statement A,
-approved for public release" (fetched 2026-11-14).
+approved for public release".
 
 ### 3.4 Platform (M6, M9)
 
@@ -231,92 +204,3 @@ approved for public release" (fetched 2026-11-14).
 | OpenAP validation numbers | Sun, Hoekstra, Ellerbroek, Aerospace 2020 | Retry the publisher page |
 | ERAM and STARS failover time | Not public | Outreach |
 | Interfacility message set (ERAM to adjacent centres) | NAM Common Coordination ICD Rev E (NAS-IC-21009205); the public ERAM–non-US ICD covers only transport: TCP over VPN, 4-byte hex length header, ≤1,800 bytes, 95th-percentile latency ≤225 ms, recovery within 60 s, availability goal 0.9999 | Look for a public copy of Rev E |
-
-## 5. Synthetic ADS-B dropout continuity run
-
-`oa-perf one --adsb-dropout S` is an opt-in synthetic stress run. It writes a steady-feed control
-and an outage run with the same seed, radar schedule, and confirmed address-bearing cutover cohort.
-The outage withholds ADS-B in measured seconds `[warmup, warmup + S)`; radar plots continue, and
-ADS-B resumes after the interval. Both runs disable early stopping and must complete the full
-measured duration or the comparison is rejected. Output-overflow seconds have an uncertain
-cohort count. The count covers only the confirmed, known-address ADS-B cohort live at cutover;
-it counts non-coasting tracker rows and is a continuity proxy, not a sensor-freshness score.
-Anonymous radar tracks and reacquisition timing are not scored by this mode.
-
-For example, `oa-perf one --n 8192 --warmup 60 --duration 15 --truth-score` enables the fusion
-assignment log (bounded at 4,194,304 rows) and
-scores identity only for confirmed tracks live at the final run time. It reuses the scorer's
-assignment-label majority rule, with cumulative assignment evidence from warm-up and measurement
-filtered to those final keys. The denominator is distinct known truth aircraft offered during
-measurement; duplicate, false-track, false-assignment and swap counts are reported separately.
-The first confirmed appearance distribution samples the tracker once per simulated second from
-run start and covers the primary keys matched at the final snapshot.
-The log is opt-in because it adds memory and timing overhead. Truncated runs, unknown offered
-labels, incomplete assignment columns or log overflow produce an explicit unavailable result.
-This is a final-snapshot identity diagnostic, not a trajectory-accuracy score; it cannot report
-anonymous tracks that ended before the snapshot. With `--adsb-dropout`, both the matched
-steady-feed control and outage run receive the same truth scoring and must complete before either
-result is published.
-
-Add `--assignment-forensics` with `--truth-score` to write a bounded, measured-window CSV for
-every wrong applied plot counted by that score. The sidecar is explicit opt-in, preallocates its
-1,048,576-row columns before processing, is cleared at the warm-up boundary without reallocating,
-and does not feed evidence back into association. Export fails closed on a row-cap refusal,
-misaligned column, assignment-log mismatch, incomplete decision source, unavailable truth score,
-or wrong-row count mismatch. When a requested export is unavailable, `oa-perf` removes a prior
-CSV with the same deterministic name so stale evidence cannot appear current.
-
-The CSV action codes are 1 applied, 2 held, 3 unassigned, 4 refused, 5 hard mismatch, 6 deferred,
-and 7 initiation. Solver paths are 0 unavailable/not applicable, 1 single-pair component, 2 exact
-Hungarian, 3 bounded greedy fallback, and 4 nearest-neighbour. `u32::MAX` marks an unavailable key
-or ordinal and `-1` marks unavailable cost or polar evidence. Initiation rows identify the action
-but currently carry unavailable association costs because the candidate that later confirms does
-not retain those per-hit pair costs.
-
-On 22 November 2026, the command below at 2,048 aircraft produced five measured wrong plots in
-the matched steady-feed control and three during the outage. The sidecar reproduced those counts
-exactly. All eight were completed, uncapped, ordinary association decisions from the exact solver
-in components of four to six vertices; none was ambiguous, held, forced, greedy, or initiated.
-Seven named the true aircraft as the cheapest alternate, with a selected-to-alternate cost gap of
-about 4.1 to 4.9 against the current local ambiguity margin of 4.0. This is synthetic,
-loaded-machine diagnostic evidence, not a qualification result and not a basis for tuning the
-margin to truth labels.
-
-[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 2048 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --assignment-forensics --association-diagnostics  --radar-no-altitude --adsb-dropout 15 --out /tmp/oa-assignment-forensics`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
-
-Add `--initiation-diagnostics` to see how each radar used the shared initiation budget during
-measurement. Each radar reports the work available at the start of its batches, charged work,
-requested and denied retirement reservations, exact pair tests, capped batches, and refused plots.
-Add `--association-diagnostics` to compare the anonymous plots each radar received, how many
-completed candidate gating, and the coarse candidate visits and exact checks they required.
-The `fusion.pairs_rejected_by_altitude` counter records pairs refused by the vertical gate
-before forecasting horizontal motion.
-
-`--radar-no-altitude` removes Mode C altitude from every measured-window radar plot. The generated
-plots are already anonymous. With a mixed-sensor warm-up, this forces anonymous association to use
-the full horizontal forecast path while keeping the seed, aircraft, radar schedule, plot times and
-truth labels unchanged. The report records the start second and exact number of altitudes removed.
-Use a separate output directory for the control and degraded runs.
-
-[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --adsb-frac 1 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --association-diagnostics --radar-no-altitude  --out /tmp/oa-radar-no-altitude`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
-
-Run this radar-only cold start on both revisions with identical traffic settings. The three radars
-cover the same stress area. The score measures identities at 75 seconds of simulated traffic.
-
-[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --adsb-frac 0 --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --initiation-diagnostics --out /tmp/oa-radar-cold-start`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
-
-For a named radar-only stress run, `--radar-only` requires `--layout stress` and at least one
-radar. In this layout the full aircraft cohort is inside radar coverage, so ADS-B is suppressed
-for every generated aircraft regardless of `--adsb-frac`. The generator reports the suppressed
-cohort, distinct aircraft with at least one generated radar plot over every fed second, aircraft
-with no generated plot, unknown plot labels, and generated versus expected ADS-B reports over the
-complete run. These are generator accounting checks; zero ADS-B output does not prove radar-only
-identity success, and a run with refused, capped, omitted or unobserved work still fails the
-capacity criterion. This mode leaves radar Mode C altitudes intact unless
-`--radar-no-altitude` is also requested.
-The run is synthetic: it can expose radar-only tracker diagnostics relevant to Claim 3, but it
-does not establish Claim 2, which requires real radar recordings scored against ADS-B. A single
-run also cannot isolate a height effect without a matched control, and it cannot establish
-real-data radar performance.
-
-[Historical tools/oa-perf/Cargo.toml invocation: `cargo +1.89.0 run --release --locked -p oa-perf -- one  --n 8192 --layout stress --radars e,t,t --seed 20261123  --warmup 60 --duration 15 --no-early-stop --max-tracks 16384 --max-wall 120  --truth-score --initiation-diagnostics --association-diagnostics  --radar-only --out /tmp/oa-radar-only-stress`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/source/b33323b/manifest.json#L296)
