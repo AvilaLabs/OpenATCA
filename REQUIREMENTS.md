@@ -7012,8 +7012,7 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   arguments.
 - **OA-SEAL-004** Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of
   the checker is a usage error.
-- **OA-SEAL-005** Retained command-line recording readers refuse a sealed input or output path with a nonzero exit, a message that
-  names the rule, and nothing written: `oa-track-run` and `oa-track-fusion`. The former [oa-compass](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1), [oa-replay-diff](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1), and [candidate-validator test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-perf-evaluator/manifest.json#L120) checks are historical source only; they do not describe current commands.
+- **OA-SEAL-005** The retained `oa-replay` command-line reader rejects an input path or listed entry that resolves into sealed data with a nonzero status and an error naming `OA-SEAL-001` (`crates/oa-replay/tests/sealed.rs::the_program_exits_2_for_a_link_into_sealed_data`). The retained `oa-flight-sfdps` command refuses sealed recording directories with exit 2 and a `sealed` error (`crates/oa-flight-sfdps/tests/cli.rs::a_sealed_recording_directory_is_refused_with_exit_2`). Historical source only: the removed `oa-track-run` and `oa-track-fusion` CLI refusal behavior is documented by [historical crates/oa-track-tools/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381), [historical crates/oa-track-tools/src/fusion_main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L361) and [historical crates/oa-track-tools/tests/sealed_tracker_tools.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L421). The former oa-compass, oa-replay-diff and candidate-validator checks remain historical references, not current commands.
 - **OA-SEAL-006** Every bin and example target of the workspace, found from the manifests and the source layout, uses the
   sealed guard or is listed with a reason in `crates/oa-sealed/exempt_targets.txt`; a target with neither, a listed target
   that does not exist, and a listed target that uses the guard all fail the test. In the `src/` and `examples/` of every
@@ -7044,13 +7043,7 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   a path the guard has checked as given and as resolved. Not covered: a test module that is declared `#[cfg(test)] mod`
   in a source file is not scanned even when it names the data root, and a file module is matched to its declaration by
   the usual module paths without reading `#[path]`.
-- **OA-SEAL-007** The guard opens a file and then checks the real path of the opened descriptor (`/proc/self/fd`), so a
-  link swapped in after the path check is caught and the file closed; the loaders of `oa-bench` and `oa-replay` run the
-  guard before they stat a listed entry. `Guard.open` retains its generic read behavior; bounded offline readers that
-  require a regular file use the separate `Guard.open_regular_read`, which opens nonblocking, verifies the same
-  descriptor, requires a regular file, then returns it without reading first. An opened regular file whose link count is
-  above 1, or whose metadata cannot be read, is refused (OA-SEAL-002); tests make a hard link to a sealed file under a
-  neutral name and refuse a FIFO without blocking.
+- **OA-SEAL-007** The retained guard checks the path, opens the file and verifies the opened descriptor's resolved path when available; a link swapped into the path is refused (`crates/oa-sealed/tests/guard.rs::a_file_opened_after_a_swapped_in_link_is_caught_on_the_descriptor`). It also refuses a multiply linked file when opened (`crates/oa-sealed/tests/guard.rs::a_file_with_a_second_hard_link_is_refused_when_opened`). The retained `oa-replay::list_recordings` checks the directory and each entry with the guard before testing whether an entry is a file (`crates/oa-replay/src/shell/source.rs::list_recordings`); `crates/oa-replay/tests/sealed.rs::the_source_helpers_refuse_links_into_sealed_data` exercises refusal. Historical source only: the removed `oa-bench` loader's before-stat check is in [historical crates/oa-bench/src/input.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L71) and its loader test in [historical crates/oa-bench/tests/sealed_loaders.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L251).
 - **OA-SEAL-008** The list file is printable ASCII and newline only, each line `word`, one space, `value`; both parsers
   refuse anything else, and the same inputs are refused by both.
 - **OA-SEAL-009** Of the four-day recording `scds/rec-20261119`, the sealed list seals the name prefixes `day2*`, `day3*` and
@@ -7107,90 +7100,7 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   the sort order (Rust and Python).
 - **OA-SEAL-013** Every library function that takes a path and opens it for reading opens it through the guard: `oa_zip::read_archive_file`,
   `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001. The former `oa-replay-diff` readers are historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-replay-diff/manifest.json#L1).
-- **OA-SEAL-014** The readers drop every row or frame whose time falls in a sealed window (OA-SEAL-011) and count it:
-  `oa_bench::input::load_adsb` (a frame with a row in the window is dropped whole and its rows counted;
-  `AdsbClip::sealed_window_dropped`) and `for_each_adsb_frame` (a frame with a row in the
-  window is not passed on), `oa_truth::clip::read_clip` (`read_clip_counted`; a frame with a row in the window is dropped whole,
-  and is in no other count, `oa_adsb::reports_extend_unsealed`), the `oa-replay` recording reader (frames by
-  receive time; `MergeReport::sealed_window_dropped`). A row at the
-  `from` instant of the widened window (the listed start less 15 minutes) and one at the last nanosecond before its `to`
-  (the listed end plus 15 minutes) are dropped; one at `from - 1 ns` and one at `to` are kept. Every
-  tool built on them prints `sealed-window rows dropped: N` (also when N is 0) and, where it writes a report or README,
-  records the line there: oa-bench (report note); oa-replay prints it. The former `oa-compass` README behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1).
-  The message loaders do the same by frame and by record: `oa_bench::input::load_with` (SFDPS, TBFM, TFMS; frames by receive
-  time, and a document with a message whose own time is in the window even when its frame was received outside it (the keys of
-  the list below, which the decoders read; the loader has no key list of its own); `Loaded::sealed_window_dropped`, `Counts::sealed_window_dropped`),
-  the `oa-replay` pipeline (documents by the times of their messages, and an ADS-B frame by its rows, each dropped whole;
-  `Pipeline::sealed_window_dropped`), `oa-feed replay` (frames;
-  `Report::sealed_window_dropped`). The count combines dropped frames and records for these message readers. `oa-flight` (`oa-flight-sfdps`: frames by receive time from the merge, rows by their own time; a run stopped early by `--to` does not count the frames dropped before the stop), and `oa-scope-replay` (clip
-  frames by receive time, and a frame with a row in the window dropped whole and in no decode counter, through
-  `oa_adsb::reports_extend_unsealed` on a per-frame scratch), the
-  `oa-replay` pipeline's ADS-B frames (whole frame, by any row's time; the frame is in no error, frame, message, byte or `fed`
-  count) and FNS rows (issue or cancel time; the validity span is not a message time),
-  the `oa-adsb` archive reader (trace rows; `Stats::sealed_window_dropped`; `oa-adsb-clip` refuses, OA-SEAL-015). The window is a required argument of every decoder, so a caller cannot forget it:
-  `oa_stdds::Limits`, `oa_fixm::Limits` and `oa_notam::Limits` have no `Default` and a constructor `Limits::new(DropWindow)`;
-  `oa_tbfm::new_rows` and `oa_tfms::new_rows` take it as their last argument. `oa_sealed::DropWindow` is the half-open span in
-  Unix ms; `DropWindow::sealed()` is the sealed window (`oa_sealed::sealed_window_ms()`) and is what every tool passes;
-  `DropWindow::empty_for_tests_and_fuzz()` drops nothing and is for tests and fuzz targets only (its name says so). A test per
-  shell asserts the window it passes equals the sealed one (oa-replay `doc_fixm_limits`, `doc_notam_limits` and the TBFM and
-  TFMS row tables, which `oa-bench` and `oa-flight` use through `Reader::drop_windows` and `decoder_limits`, and the retained reader integration tests). A document is dropped whole by the times of its messages. Every decoder's first step is
-  a pre-scan of the whole document (the whole message for stdds), before any counter, row, table or string store is touched. It
-  reads each message's or record's own time by the feed's known path, directly from the parsed tree, in any attribute order:
-  its own times by the feed's known path (the key list below). If any is in the window the whole document
-  is dropped and a sealed outcome carries only the count of its messages (or records): `Stats::sealed_window_dropped` or
-  `Outcome::sealed_dropped`. It is in no other count (no message, document, row, kind, rejection, refused-field,
-  field-error, shape, flag, unknown-path or unknown-root count) and touches no table or string store. No refusal can be
-  caused by an in-window message, because the pre-scan has no record or row limit and runs before the decode. There is no
-  window rollback in any decoder. Every pre-scan reads each value with the decoder's own value reader and parser (the same
-  function, not a copy; the fixm survey calls `oa_fixm::prescan`), so the scan and the decoder cannot differ in what they read. TFMS TMI-list counts are therefore for the whole document, not per entry. The rule for what is a window key: every observation time and every actual-event time the decoder parses into a row or a
-  statistic is a key (a message stamped after the window can report an event inside it); a reference time (an estimate, a
-  schedule or a validity time such as ETA, ETD, STA, effective, begin, end, original and filed times) is not. The keys per feed, exactly as the code reads them: TAIS `track/mrtTime` and `recSAFAReceiptTime` of each `record`
-  (`recSTARSTimestamp` is a time of day, not a time); ASDE-X `time` of each report; SFDPS (fixm) the `timestamp` and
-  `positionTime` attributes of any element, and the `time` attribute of an `actual` element (the actual departure); TBFM
-  the `msgTime` attribute, the envelope time of an `env` (`envTime`) or `mis` (`misTime`) document, and `ctm`; TFMS the
-  attributes `sourceTimeStamp`, `airlineOutTime`, `airlineOffTime`, `airlineOnTime`, `airlineInTime`, `runwayDeparture`,
-  `runwayArrival`, `gateDeparture`, `gateArrival`, `boundaryCrossingTime`, `lastUpdateTime` and `flightCreation`, the
-  `timeValue` of an `etd` with `etdType` ACTUAL or an `eta` with `etaType` ACTUAL, and the element text of `timeAtPosition`, of
-  any element named `time` (an oceanic position's), of `eventTime`, `dateSent` and `lastUpdate` (flow and TMI messages), of
-  `timeOfDeparture` and `timeOfArrival` unless `estimated="true"`, and of `coordinationTime` and `newCoordinationTime` with
-  `type` ACTUAL; NOTAM the text of `issued` and `canceled`. Borderline times, keyed because when unsure a time is keyed (a
-  false drop costs a document of development data; a missed key leaks hold-out data): the TFMS `flightCreation` (when the flight
-  was created in the system, which is the time of the message that created it) and the TBFM `ctm` (a crossing time, which can
-  be an actual one). Not keys, as reference times: ETA, ETD and STA of any other type, `igtd`, the original departure and
-  arrival, the arrival and departure fix times, the `startTime`, `stopTime` and `endTime` of a restriction or advisory, the
-  TBFM schedule and estimate times, and the validity times of a NOTAM. A scan reads a value with the decoder's own reader, so it
-  reads what the decoder reads: character references are decoded and whitespace is trimmed where the decoder trims; text
-  that a comment or CDATA section splits is one value for STDDS and TFMS and is a bad field, not a time, for NOTAM. A repeated
-  element of a key name is read too. The STDDS scan skips a record outside the message's namespace, as the decoder does; the
-  other scans read an element of a key name in any namespace (so such a document is dropped too: the closed failure). A time that cannot be
-  read falls to the receive-time gate of its frame; a document refused whole (not XML, wrong root) has no known time and is
-  counted as refused. Development-day documents near the window edges that carry an in-window message are lost whole, and
-  counted. `DropWindow::sealed()` fails closed: if the sealed list has no window or does not parse it is a window covering
-  all time (`DropWindow::all_time()`); `oa_sealed::sealed_window_ms()` is its span and `Sealed::in_window` (so
-  `in_sealed_window`, the frame and row gates) seals all time for a list with no window line, so the gates and the
-  decoders agree. The millisecond span rounds the start down and the end up, so a window that is not a whole number of
-  milliseconds leaves no gap. The `oa-bench` scan (hints, addresses, handoffs, routes) runs only on documents that passed the pre-scan, and `docs` counts a
-  document after it. The replay pipeline counts a frame and a message only after the decode, and only for a document that
-  was not dropped (`Pipeline::last_doc_dropped`); the byte count of `oa-replay` leaves out the bytes of such a frame, as it
-  does for a frame dropped by receive time. An ADS-B frame with any row in the window is dropped whole in the same way (its rows are counted as dropped; it is in
-  no frame, message, byte or `fed` count). The replay clock and the sweeps use frame receive times, which the gate has
-  checked are outside the widened window; the clock moves for the frame of a dropped document too, and what it prints (the
-  replay time and its own counters) comes from those receive times, not from the document. `oa-feed` health and the
-  `oa-bench` input digests count by receive time and are file identities, covered by the 15-minute margin. The
-  `oa-flight-sfdps` merge report's bytes are not printed. Input digests and byte totals are file identities, not statistics. A recording's byte count (`oa-replay`, `oa-feed replay`) is
-  the bytes after the window gate: the bytes of a frame dropped by receive time are not in it. A failed read still adds what was counted so far and returns an error through `main` instead of unwrapping. A SHA-256 for an input file is a file identity, not a statistic of its contents. `oa-bench` records the line in its report and prints one stderr line at exit. Other message kinds (service status, classified only) carry no row time and go by
-  the receive time of their frame. Retained integration tests assert the FIXM, TBFM, TFMS and NOTAM window stats, `oa-replay` flow rows, and `oa-bench` tables. `oa-scope-replay` prints its line on every exit, an empty window included, and its decoder `records` and
-  `kept` counts are after the window filter. A row or record with no time of its own is kept, backstopped by the receive time of its frame where
-  the reader has one: SFDPS rows without a timestamp, TBFM/TFMS rows without a message time, a TAIS record without
-  `mrtTime`, a raw `.msg` file (no frame header, so nothing to count by receive time). The former `oa-compass slice` export/readback behavior is historical at [train61 source](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-compass-export/manifest.json#L1). The printed line is
-  printed once per run, by an `oa_sealed::DropReport` that retained tools make at the top of the run and add each reader's
-  count to as the reader returns; the line is printed when the report is dropped, so every exit that comes back through
-  `main` prints it: a `?` error, `--hours`, a stop at `--to` (which adds the merge's own count of frames dropped before the
-  stop), a refusal and a failed read. No tool calls `process::exit` after reading has started. The count is the sum of the
-  per-reader counts (`Loaded`, `MergeReport`, clip counts), each input counted once (an input read twice is not counted twice); the process-wide counter
-  (`oa_sealed::window_dropped_total`) is kept only as a test cross-check. A test asserts the line for each tool that has
-  an integration test.
-  Removed readers, examples and standalone shells are historical source only, not current product coverage ([pinned original source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)).
+- **OA-SEAL-014** Retained consumers apply an explicit sealed `DropWindow` before admitting the relevant rows or frames. `oa-replay` drops a whole decoded document when a message time is in the window and drops an ADS-B frame whole when any row time is in it; tests verify non-application and exclusion from other counts (`crates/oa-replay/tests/seal_window.rs::a_row_timed_in_a_window_is_not_applied_though_its_frame_was_received_before_it`, `crates/oa-replay/tests/seal_window.rs::an_adsb_frame_with_a_row_in_a_window_is_dropped_whole_and_is_in_no_other_count`, and `crates/oa-replay/tests/seal_window.rs::every_decoder_of_the_pipeline_is_built_with_the_sealed_window_as_its_drop_window`). Its receive-time gate and from/to boundary are covered by `crates/oa-replay/tests/seal_window.rs::frames_at_from_minus_one_and_at_to_are_kept_and_those_inside_are_dropped_and_counted`. The retained `oa-flight-sfdps`, `oa-feed`, `oa-truth` clip, `oa-scope-replay` clip and `oa-adsb` archive readers each have window-drop/count tests: `crates/oa-flight-sfdps/tests/sfdps.rs::the_replay_drops_sealed_window_frames_and_rows_and_counts_them`; `crates/oa-feed/tests/stdin.rs::replay_counts_bytes_after_the_window_gate`; `crates/oa-truth/src/shell/clip.rs::the_seal_check_counts_rows_and_receive_times_in_the_window` and `crates/oa-truth/src/shell/clip.rs::a_frame_received_in_the_window_is_dropped_whole_whatever_its_rows_say`; `crates/oa-scope-replay/tests/replay.rs::the_clip_reader_drops_sealed_window_frames_and_rows_and_counts_them`; `crates/oa-adsb/tests/archive.rs::the_archive_reader_drops_and_counts_trace_rows_in_a_sealed_window`. Retained FIXM, TBFM, TFMS and NOTAM tests also exercise the window gate before row application or counts (`crates/oa-replay/tests/tfms_fns.rs::a_tfms_flow_timed_in_a_window_is_not_applied_though_its_frame_was_received_before_it` and `crates/oa-replay/tests/tfms_fns.rs::a_document_dropped_whole_is_in_no_frame_message_or_byte_count_for_every_feed`; `crates/oa-replay/tests/fixm_sealed_policy.rs::a_window_that_holds_all_time_drops_every_document_and_the_production_list_drops_the_window`; `crates/oa-replay/tests/notam_sealed_policy.rs::a_window_that_holds_all_time_drops_every_notam_and_the_production_list_drops_its_window`). Historical source only: removed `oa-bench` ADS-B loading and frame-scanning behavior is preserved at [historical crates/oa-bench/src/input.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L71) and [historical crates/oa-bench/tests/seal_window.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L246); the removed SFDPS join is source-only at [historical crates/oa-encounter/src/cycle.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L311). These removed paths receive no current-code verification credit.
 - **OA-SEAL-015** `oa-adsb-clip` creates the sidecar and then the clip, each with `create_new` (`O_EXCL`), so nothing is replaced, truncated or
   followed (a dangling link included) and no second name for an existing file appears; an existing output or `.source` is refused, and a failure removes the files this run created and only those, and refuses to clip a report whose time is in a sealed window: exit 2, nothing written, the count
   printed as `sealed-window rows dropped: N` (the reports are counted, not clipped). Otherwise it writes `<out>.source` next
