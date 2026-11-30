@@ -48,7 +48,7 @@ JPEG 2000, ASTERIX and NAM. They are libraries, not product capabilities.
 |---|---|---|
 | Tests | Unit, integration and real-data tests, run in CI on x86-64 and aarch64 Linux | Real-data tests skip when the data is absent ([DATA.md](../DATA.md)). |
 | Traceability | `oa-trace` fails the build if a requirement in [REQUIREMENTS.md](../REQUIREMENTS.md) has no linked test or proof | It shows that a test exists, not that it is sufficient. |
-| Bounded proofs | Kani harnesses registered in `tools/rust_proofs.json`, run in CI ([Rust assurance](RUST_ASSURANCE.md)) | Each result holds for its stated bounds and assumptions. |
+| Bounded proofs | Kani harnesses registered in `tools/rust_proofs.json`, run in CI ([Verification](VERIFICATION.md)) | Each result holds for its stated bounds and assumptions. |
 | Mutation testing | `cargo mutants` on changed safety sources, in CI | A surviving mutant fails the job unless it is reviewed as equivalent. |
 | Fuzzing | libFuzzer targets over the byte-level decoders ([FUZZING.md](FUZZING.md)) | Most targets have run for hours, not weeks. |
 | Allocation checks | A counting allocator over named tracker routes | Not every hot path is covered. |
