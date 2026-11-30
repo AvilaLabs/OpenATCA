@@ -15,7 +15,7 @@ Each capability requires its own approved test plan and decision.
 
 ## Historical records
 
-- [P-002 scorer record](../historical/p002-scorer.md): historical source only; the source package is archived at the [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L346-L421). Run identity and UNKNOWN bindings remain separate from this source pin.
+- [P-002 scorer record](../historical/p002-scorer.md): historical source only; the source package is archived at the [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346-L421). Run identity and UNKNOWN bindings remain separate from this source pin.
 
 ## Roles and decisions
 

@@ -245,8 +245,8 @@ aggregates (open question below).
 
 | Crate | Role |
 |---|---|
-| Historical `oa-bench` source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L16-L301)) | truth construction, association, metrics, synthetic self-test, report writer (historical design reference) |
-| Historical `oa-bench` binary source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L16-L301)) | `oa-bench --sfdps-dir … --tbfm-dir … --tfms-dir … --adsb … --out …` (not a current executable claim) |
+| Historical `oa-bench` source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) | truth construction, association, metrics, synthetic self-test, report writer (historical design reference) |
+| Historical `oa-bench` binary source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) | `oa-bench --sfdps-dir … --tbfm-dir … --tfms-dir … --adsb … --out …` (not a current executable claim) |
 
 The core is pure: inputs are the replayed message stream and the ADS-B reports; time is an
 input; same inputs give the same report byte for byte.

@@ -168,33 +168,6 @@ fn cpu_use_splits_the_readings_and_divides_by_the_span_of_the_traffic() {
 
 // REQ: OA-TRK-388
 #[test]
-fn the_total_cpu_is_read_before_the_digests_in_the_shell() {
-    // The CLI shell moved to oa-track-tools; keep this assertion with the shared realtime metrics.
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../oa-track-tools/src/main.rs"
-    ))
-    .unwrap();
-    let body = &src[src.find("fn run_realtime_inner").unwrap()
-        ..src
-            .find(
-                "
-fn run(",
-            )
-            .unwrap()];
-    let at = |needle: &str| body.find(needle).unwrap();
-    let flush = at("tracker_flush(&mut t, end, &mut out);");
-    let finished = at("let cpu_finished = cpu_ns();");
-    assert!(flush < finished);
-    assert!(finished < at("run_summary_digest("));
-    assert!(finished < at("spill_finish("));
-    assert!(finished < at("cpu_use(&m, traffic_s)"));
-    // No other reading of the CPU counter comes after it.
-    assert_eq!(body[finished..].matches("cpu_ns()").count(), 1);
-}
-
-// REQ: OA-TRK-388
-#[test]
 fn flags_that_do_not_go_together_are_refused() {
     assert_eq!(check_flags(true, true, true, &[]), None);
     assert_eq!(

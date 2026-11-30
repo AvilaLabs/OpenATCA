@@ -33,7 +33,7 @@ the stated reason written beside each dependency in its Cargo.toml. Remove unuse
 | oa-flight | Authoritative flight state, clearance and handoff operations |
 | oa-flight-sfdps | Normalize supplied SFDPS messages if the recording adapter fits this slice |
 | oa-track | Actual surveillance updates and issue-time predictions |
-| Historical oa-legacy-traj source ([historical source: `tools/oa-legacy-traj/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L506)) | Route forecast and cutoff provenance described by historical source only |
+| Historical oa-legacy-traj source ([historical source: `tools/oa-legacy-traj/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L506)) | Route forecast and cutoff provenance described by historical source only |
 | oa-ca | Actual conflict cycles and alert transitions |
 | oa-msaw | Actual terrain-warning evaluation where adaptation is supplied |
 | oa-safety | Feed availability, net status and visible degradation |

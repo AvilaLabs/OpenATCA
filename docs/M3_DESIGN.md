@@ -46,7 +46,7 @@ answers, used together:
 2. **Simulated radar.** Radar plots are generated from truth with independent noise and bias, so
    a radar-only and a mixed-sensor tracker can be scored without any circularity.
 
-The historical design proposed reusing `oa-bench` ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L16-L301)) unchanged: the tracker's output is fed in as the "legacy" stream. The
+The historical design proposed reusing `oa-bench` ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) unchanged: the tracker's output is fed in as the "legacy" stream. The
 ESASSP indicators that M2 does not yet compute (R2 data age, R5 correlated errors, R6, R19, R20,
 R21) were proposed for the historical `oa-bench` package ({range_url("oa-bench")}) as part of M3, so ERAM and OpenATCA would be scored by the same
 code.
@@ -256,7 +256,7 @@ source is recorded in the [pinned evidence manifest](https://github.com/AvilaLab
 | `oa-track` | IMM filters, association, initiation and drop, fusion, registration, integrity checks |
 | `oa-sensorsim` | simulated radar and multilateration from truth, and injected spoofs |
 | `oa-asterix` | ASTERIX 021, 048, 062 codecs |
-| historical `oa-bench` source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L16-L301)) | gains the ESASSP indicators listed in §2 (design target only) |
+| historical `oa-bench` source ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) | gains the ESASSP indicators listed in §2 (design target only) |
 
 The core is pure, as elsewhere: same inputs give the same tracks, byte for byte.
 

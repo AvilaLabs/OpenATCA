@@ -3,13 +3,13 @@
 **Status:** Historical source-only record; no current scorer package or accredited capability.
 **Accreditation authority:** External; independent accreditation is pending.
 
-Original record source: [historical source: `docs/assurance/accreditation/p002-scorer.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L771).
+Original record source: [historical source: `docs/assurance/accreditation/p002-scorer.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L771).
 
-The source pin below records package provenance only, not a binary, run, or input identity. Existing run-specific SHA-256 values and UNKNOWN bindings in this record retain their original meaning. The removed package snapshot is pinned at the [historical source: `crates/oa-track-tools/Cargo.toml`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L346).
+The source pin below records package provenance only, not a binary, run, or input identity. Existing run-specific SHA-256 values and UNKNOWN bindings in this record retain their original meaning. The removed package snapshot is pinned at the [historical source: `crates/oa-track-tools/Cargo.toml`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346).
 
 ## Intended use and boundary
 
-The former P-002 scoring example is historical source only ([historical source: `crates/oa-track-tools/examples/p002.rs`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/64c44e7/manifest.json#L91); current package source boundary: [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L346-L421)); no P-002 command is shipped in the current product. This proposal scopes any future retrospective comparison to a frozen protocol, dataset cohort, configuration, metrics, exclusions, and uncertainty method. Results would apply only to that cohort and method, and would not establish online accuracy, absolute truth, real-radar-only performance, live latency, operational suitability, or broader superiority.
+The former P-002 scoring example is historical source only ([historical source: `crates/oa-track-tools/examples/p002.rs`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L91); current package source boundary: [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346-L421)); no P-002 command is shipped in the current product. This proposal scopes any future retrospective comparison to a frozen protocol, dataset cohort, configuration, metrics, exclusions, and uncertainty method. Results would apply only to that cohort and method, and would not establish online accuracy, absolute truth, real-radar-only performance, live latency, operational suitability, or broader superiority.
 
 ## Configuration and admission record
 
@@ -41,16 +41,16 @@ change requires a reviewed prospective amendment and a new decision.
 
 ### Source-backed checks and known-answer evidence
 
-- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_hold_out_gate_counts_only_openatca_rows_matched_to_a_grid_sample`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/64c44e7/manifest.json#L91)
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_hold_out_gate_counts_only_openatca_rows_matched_to_a_grid_sample`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L91)
   (OA-TRK-373) checks that hold-out scoring counts only rows matched to the defined grid sample.
-- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_cross_day_rule_is_met_only_on_a_and_b_in_openatcas_favour_and_c_not_against`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/64c44e7/manifest.json#L91)
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_cross_day_rule_is_met_only_on_a_and_b_in_openatcas_favour_and_c_not_against`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L91)
   (OA-TRK-393) checks the stated cross-day rule and pins the generated synthetic report SHA-256
   to `cd54b9880a95154f58dc5316b377eb06c69659af398b38bda23ef54572afc288`. The producer commit, input rows, and three-day rule evaluation in this test are synthetic. No source-bound run record for a historical guarded test request is available, so no test-run pass count is credited.
-- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_reports_the_tool_prints_are_read_exactly`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/64c44e7/manifest.json#L91)
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::the_reports_the_tool_prints_are_read_exactly`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L91)
   checks exact report parsing.
-- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::export_requires_sidecar_and_checks_its_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/64c44e7/manifest.json#L91)
+- Test: [historical source: `crates/oa-track-tools/examples/p002.rs::export_requires_sidecar_and_checks_its_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/64c44e7/manifest.json#L91)
   checks export binding to its required sidecar digest.
-- Test: [historical source: `crates/oa-track-tools/tests/score.rs::the_real_clip_tracker_run_has_the_pinned_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L416)
+- Test: [historical source: `crates/oa-track-tools/tests/score.rs::the_real_clip_tracker_run_has_the_pinned_digest`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L416)
   (OA-TRK-171, OA-TRK-330) conditionally pins an upstream tracker output digest to
   `8892186a0d06e90ebbbf2545c6f2af286a46949c255bedf68b1072fff2607e22`. It returns without
   scoring if `OPENATCA_ADSB_CLIP` is unset and is not evidence of a P-002 score/report golden.

@@ -2,7 +2,7 @@
 
 Status: approved by Connor 2026-11-20; implementation status reviewed 2026-11-24.
 `oa-flight` and `oa-flight-sfdps` implement the flight-state slice. `oa-airspace` now has a
-bounded converter for caller-normalized route instructions, and [historical source: `tools/oa-legacy-traj/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/810c77b4855756cc28ed3312e472aed2eb772f52/source/fb130fd/manifest.json#L506) contained the
+bounded converter for caller-normalized route instructions, and [historical source: `tools/oa-legacy-traj/README.md`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L506) contained the
 earlier arrival experiment and a fixed-capacity shared issue-time trajectory baseline. The package pin is historical source only. These
 components do not close M4: the normalized converter is not a general route parser, the baseline
 is not aircraft-performance/wind/uncertainty qualified, and neither is composed into the
