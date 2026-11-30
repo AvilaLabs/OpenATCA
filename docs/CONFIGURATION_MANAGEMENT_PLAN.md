@@ -1,6 +1,6 @@
 # OpenATCA Configuration Management Plan
 
-Status: draft 1, 2026-11-26. Owner: Avila Labs (maintainer). Applies to the repository
+Owner: Avila Labs (maintainer). This plan applies to the repository
 `AvilaLabs/OpenATCA` and to every release made from it.
 
 This plan says how OpenATCA names, controls, builds, releases and audits what it ships. It is
@@ -120,7 +120,7 @@ release ready to go through it.
 | Functional | `REQUIREMENTS.md`, `SCOPE.md`, the interface requirements in `docs/interfaces/` | Exists; requirement IDs are traced to tests by `oa-trace` |
 | Allocated | Interface control and core API documents (`docs/core-api/`, `docs/INTERFACES.md`), design documents in `docs/design/` | Exists in part; the controlling legacy ICDs that are not public are listed as unknowns |
 | Product | A tagged release: version description document, SBOM, safety tables, verification evidence | Release mechanism exists; first release not yet tagged |
-| Operational | Set by the FAA at the in-service decision, with the technical instruction books and maintenance handbook | FAA step; we supply the manuals (rows I-series) |
+| Operational | Set by the FAA at the in-service decision, with the technical instruction books and maintenance handbook | FAA step; we supply the manuals |
 | Facility | Set by the FAA from the joint acceptance inspection | FAA step |
 
 For each release proposed for the NAS we hand the FAA sponsor a **change package** for the NCP:
@@ -157,8 +157,8 @@ structured method for issuing them. Ours:
 
 - The toolchain is pinned (`rust-toolchain.toml`, 1.89.0); `Cargo.lock` is committed; the build
   runs offline.
-- The [historical `validation/portability-drill-v1.json` report](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201) records a 23-frame digest match and names run source commit
-  [`4793f3d615aef89f2d7d67e324c2fd83b2719afa`](https://github.com/AvilaLabs/OpenATCA/commit/4793f3d615aef89f2d7d67e324c2fd83b2719afa). Its source-snapshot locator is [indexed separately](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L1201); `64c44e7` is the retrieval snapshot, not the run source SHA. The separate [format-j2 Evidence package manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/format-j2/manifest.json) contains no run output and marks run-input hashes unknown, so the historical record is not qualified by that package. No current-release route exists.
+- No export, import or cold-replay route exists yet, so no portability drill has been run on a
+  current build ([EXIT_PLAN.md](EXIT_PLAN.md)).
 - Each release states the commit, toolchain and build host, so a third party can repeat the
   build and compare digests with the release attachments.
 
@@ -222,7 +222,7 @@ The VDD, SBOM and safety tables are attached to the GitHub release by the releas
   specification, a database design description, the VDD and a software user manual. Today the
   requirements, interface and design documents exist in the forms named in section 5.3; the
   software development plan, database design description and user manual are not yet written.
-- Release artifacts are not yet signed. Signing waits on the cryptography decision (row E4).
+- Release artifacts are not yet signed. Signing waits on the cryptography decision.
 - There is one maintainer. Independent review is done today by reviewers who did not write the
   change; a second organisation with commit authority is part of the long-term home question.
 - Which FAA CM records apply to a third-party product entering by the CAP route (Master

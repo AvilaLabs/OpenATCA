@@ -1,7 +1,7 @@
 # Interface discipline
 
-Status: adopted 2026-11-14. Applies to every adapter from M1 onward: anything that receives
-from, or sends to, a system we do not control.
+These rules apply to every adapter: anything that receives from, or sends to, a system
+OpenATCA does not control.
 
 ## Why
 
