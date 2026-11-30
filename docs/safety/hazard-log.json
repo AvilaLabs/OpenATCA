@@ -16866,7 +16866,7 @@
       "id": "OA-CA-036",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
-      "rationale": "Engineering safety candidate: malformed, corrupt, unsupported, or wrong-facility preset components can change the configuration supplied to conflict alert. Current component tests cover v3 package issue/readback, the independent manifest pin, preset facility/schema checks, and application of typed values before `ca_check`; they do not establish package-to-detector runtime wiring, a detector-cycle outcome, or run-output digest/version. The former shell-to-cycle path is historical source only: https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L78. Synthetic component checks do not establish issuer authentication or operational approval."
+      "rationale": "Engineering safety candidate: malformed, corrupt, unsupported, or wrong-facility preset components can change the configuration supplied to conflict alert. Current component tests cover v3 package issue/readback, the independent manifest pin, preset facility/schema checks, and application of typed values to `CaConfig`; they do not establish package-to-detector runtime wiring, a detector-cycle outcome, or run-output digest/version. The former shell-to-cycle path is historical source only: https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L78. Synthetic component checks do not establish issuer authentication or operational approval."
     },
     {
       "id": "OA-ADAPT-004",
