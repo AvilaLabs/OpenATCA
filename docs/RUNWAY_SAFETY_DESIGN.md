@@ -1,8 +1,13 @@
 # Runway safety: design
 
-Status: draft, 2026-11-20. Runway safety came into scope on 2026-11-20 (SCOPE.md, In scope). It
-is built after the M5 airborne safety nets and follows the five rules of `docs/M5_DESIGN.md`.
-Nothing here is built yet.
+Runway safety is in scope (SCOPE.md) and follows the five rules of `docs/M5_DESIGN.md`.
+
+What is built is in `crates/oa-runway`:
+- step 1 of the build order (section 6): runway geometry from NASR and CIFP, and the occupancy
+  test with its proof;
+- two further geometry modules, parallel-final monitoring and assigned-runway verification.
+
+Surface tracking and the runway alerts of section 3 are not built.
 
 ## Goal
 
