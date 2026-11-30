@@ -404,26 +404,35 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
   require exactly the airspace snapshot; version 3 requires that snapshot and one CA preset companion. Unknown schema
   versions, incompatible reader ranges, duplicate or missing components, noncanonical encodings, extra files,
   malformed fields and unsupported paths refuse.
-- **OA-ADAPT-002** Before packaged route conversion admits a model, the loader reads the manifest and required
-  component through guarded descriptors, checks the opened file's bounded inventory identity and declared byte
-  length before allocation/read, hashes and decodes the same snapshot bytes, and matches the decoded facility.
-  Package creation returns its pin only after writes, syncs, and read-back succeed; on error the retained directory
-  is not automatically provisioned. A complete valid byte set after a publisher error could still verify against
-  a separately supplied pin: verification establishes byte consistency, not publication durability. The package
-  is rechecked on every verified route command.
-  Root/file identities and bounded inventory are checked before and after reads, but this is a point-in-time
-  consistency check, not an atomic multi-file filesystem snapshot or lock against hostile replacement/restoration.
-  SHA-256 checks agreement with an independently supplied pin; it does not authenticate an issuer or software.
-- **OA-ADAPT-003** `oa-adapt issue` writes one canonical, bounded issued-manifest schema that records the next
-  positive adaptation version computed by the command, previous manifest SHA-256, change class (`initial`, `routine`, or `field-change`),
-  distinct issuer and approver principal IDs, and a bounded reason. The first issue is version 1 with class
-  `initial`; every subsequent issue must verify the previous package against its separately supplied manifest
-  pin and increment exactly by one; the caller does not supply the new version. A field change uses this same command with class `field-change`. The returned
-  manifest SHA-256 identifies those exact bytes; recorded principal IDs are claims, not authenticated approval.
-  Startup and on-demand processor inventories compare each processor's loaded and on-disk adaptation digest to
-  the issued manifest digest, retaining every expected processor and any mismatch. The current
-  `oa-techops::assess_inventory` result remains `ClaimsMatchUnverified` at best; it is integrity/status evidence,
-  not an authenticated issuer, deployment attestation, or operational certification.
+- **OA-ADAPT-002** Route conversion uses an adaptation package only after it is verified.
+  - **Reading.**
+    - The manifest and component are read through guarded descriptors.
+    - The file's identity and declared length are checked before any allocation.
+    - The same bytes are hashed and decoded, and the decoded facility must match.
+  - **When.** The package is checked again on every verified route command.
+  - **Writing.** Package creation returns its pin only after the writes, syncs and read-back
+    succeed. A directory left by an error is not provisioned.
+  - **Limits.**
+    - Identities are checked before and after the reads, which is a point-in-time check: not an
+      atomic snapshot, and no lock against hostile replacement.
+    - SHA-256 shows agreement with an independently supplied pin. It does not authenticate an
+      issuer, and it does not prove the publication was durable.
+- **OA-ADAPT-003** `oa-adapt issue` writes the issued manifest of each adaptation version.
+  - **The manifest records:**
+    - the version;
+    - the previous manifest's SHA-256;
+    - the change class (`initial`, `routine` or `field-change`);
+    - distinct issuer and approver principal IDs;
+    - a bounded reason.
+  - **Versions.**
+    - The first issue is version 1, class `initial`.
+    - Each later issue verifies the previous package against its pin and adds exactly one.
+    - The command computes the version; the caller never supplies it.
+  - **Inventory.** Startup and on-demand inventories compare each processor's loaded and on-disk
+    adaptation digests with the issued digest. Every expected processor, and every mismatch, is
+    kept.
+  - **Limits.** Principal IDs are claims, not authenticated approval. The best inventory result is
+    `ClaimsMatchUnverified`: integrity evidence, not deployment attestation or certification.
 - **OA-ADAPT-004** `oa-adapt issue --ca-preset` accepts a bounded versioned CA preset only after the shared
   `oa-ca` parser validates its exact facility identity, schema, geometry and numeric bounds. It issues manifest
   schema v3 with strict component identities and byte length/SHA-256 for both the snapshot and preset; v1/v2
@@ -1618,17 +1627,28 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   a window without reports is a plain failure.
 - **OA-DSP-045** Traffic layers draw above the map and below the legend strip's backdrop, so the legend is never covered
   by a target.
-- **OA-DSP-046** The traffic target set cannot hold an inconsistent or invalid target: its columns are private and the
-  only way in is the push, which refuses a target with a position or a history position off the globe, a trail longer
-  than 16, or unknown flag bits (counted, and `TARGETS MALFORMED: N` on the frame, as `TARGETS NOT DRAWN` is for a full
-  set). Nothing is defaulted for a missing column. Every part of a target that cannot be drawn is counted by reason
-  (a track outside [0, 3600), a leader or 95% circle the geodesic or projection could not place, a history dot that does
-  not project, a text that did not fit), an uncertain target with no usable 95% radius shows the tag `R95?`, and the
-  loss total names what was lost. A target carries `CS?` and its hex address when two callsigns were heard for the
-  address at one instant. A position is validated before it can count as off the map: a position off the globe
-  and one that does not project are loss, counted apart from off-map, which is not. An altitude beyond what the data
-  block holds is written `999+` or `-99-` and counted, never shown as a flight level. `Target` has a size guard of 164
-  bytes.
+- **OA-DSP-046** The traffic target set holds only valid targets, and every part it cannot draw is
+  counted.
+  - **Entry.** The columns are private, and the only way in is the push. It refuses:
+    - a position or history position off the globe;
+    - a trail longer than 16;
+    - unknown flag bits.
+    A refusal is counted and shown on the frame as `TARGETS MALFORMED: N`, as `TARGETS NOT DRAWN: N`
+    is for a full set. Nothing is defaulted for a missing column.
+  - **Parts not drawn** are counted by reason:
+    - a track outside [0, 3600);
+    - a leader or 95% circle that cannot be placed;
+    - a history dot that does not project;
+    - a text that does not fit.
+    The loss total names each.
+  - **Off the globe versus off the map.** A position is validated before it can count as off the map.
+    Off the globe, or not projectable, is loss. Off the map is not.
+  - **Tags.**
+    - `R95?`: uncertain, with no usable 95% radius.
+    - `CS?` with the hex address: two callsigns at one instant.
+  - **Altitude.** An altitude the data block cannot hold is written `999+` or `-99-` and counted,
+    never shown as a flight level.
+  - **Size.** `Target` is 164 bytes, checked by a size guard.
 - **OA-DSP-047** The scope replay shows tracker rows as stored, and states how many it drew.
   - **Frame stamp.** The bottom right reads `CURRENT POSITIONS N / DRAWN M`.
     - N counts the latest fresh row with a valid position for each address, before map filtering.
