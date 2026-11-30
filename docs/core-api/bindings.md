@@ -142,4 +142,4 @@ See [the GRIB2 binding contract](formats/grib2-bindings.md) for the precise `ins
 `decode_message` surface, fixed record layout, delegated decoder profile, bounds, failure atomicity,
 and limitations. The synthetic bitmap vector is exercised by Rust, C, and ctypes source tests; no
 publication or Stable designation is made. Relevant existing hazard records: OA-GRIB-001 through
-OA-GRIB-022.
+OA-GRIB-020.

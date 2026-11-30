@@ -29,9 +29,7 @@
 //! Bounds ([`Limits`], defaults below): input bytes, nesting depth, string bytes, node count.
 //! Exceeding one returns an error naming it and the byte offset; nothing is truncated.
 //!
-//! The optional JSONTestSuite corpus reader is historical evidence in the pinned
-//! oa-compass source package (OA-JSON-008 in REQUIREMENTS.md). Synthetic parser
-//! tests remain under this crate. Cold, offline code: A7.2
+//! Synthetic parser tests are in this crate. Cold, offline code: A7.2
 //! applies to the document and limit records; the node columns are one row per value.
 
 mod parse;

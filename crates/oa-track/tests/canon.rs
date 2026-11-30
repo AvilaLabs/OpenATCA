@@ -383,7 +383,6 @@ fn a_rows_header_is_checked_in_full_and_hash_rows_equals_the_digester() {
     assert_ne!(hash_rows(&rows[1..]).unwrap(), hash_rows(&rows).unwrap());
 }
 
-// REQ: OA-RDF-015
 #[test]
 fn spill_columns_holding_raw_nan_bits_come_out_as_the_canonical_nan() {
     // A base that spilled `x.to_bits()` leaves any NaN in the columns; the canon code that reads

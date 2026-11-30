@@ -4572,7 +4572,6 @@ mod tests {
         plots_of_site(&SITE, lines, scans, seed, mode_s)
     }
 
-    // REQ: OA-PRF-014
     #[test]
     fn conversion_refusal_reasons_distinguish_missing_height_from_bad_geometry() {
         let geom = radar_geom(&SITE);

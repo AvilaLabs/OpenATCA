@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-//! The per-second log of `oa-track-run --realtime` (OA-TRK-388).
+//! The per-second real-time log (`oa_track::realtime`).
 
 use oa_track::realtime::{
     busy_line, check_flags, cpu_fallback_note, cpu_use, outside_timers_s, queue_line,
@@ -18,7 +18,6 @@ fn log_of(secs: &[(i64, u32, u64)]) -> SecondLog {
     l
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn confirmed_and_tentative_counts_cover_every_second_including_the_last_and_an_empty_one() {
     let mut l = SecondLog::default();
@@ -46,7 +45,6 @@ fn confirmed_and_tentative_counts_cover_every_second_including_the_last_and_an_e
     assert!((s.reports_mean - 1.5).abs() < 1e-12);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn percentiles_of_zero_one_and_many_seconds() {
     let none = realtime_summary(&SecondLog::default());
@@ -74,7 +72,6 @@ fn percentiles_of_zero_one_and_many_seconds() {
     );
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn a_slow_second_queues_work_behind_it() {
     // 1.5 s of work in the first second, then 0.2 s each: 0.5 s behind after the first, caught up
@@ -100,7 +97,6 @@ fn a_slow_second_queues_work_behind_it() {
     assert!(huge.backlog_max_ns > 0);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn a_dropped_measurement_an_empty_run_a_full_table_and_an_overflow_each_fail_the_run() {
     let ok = log_of(&[(1, 1, 1)]);
@@ -138,7 +134,6 @@ fn a_dropped_measurement_an_empty_run_a_full_table_and_an_overflow_each_fail_the
     assert_eq!(realtime_failure(&ok, 3, 0, 0, 0), None);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn cpu_use_splits_the_readings_and_divides_by_the_span_of_the_traffic() {
     const S: u64 = 1_000_000_000;
@@ -166,7 +161,6 @@ fn cpu_use_splits_the_readings_and_divides_by_the_span_of_the_traffic() {
     assert_eq!(cpu_use(&late_flush, 3600.0), None);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn flags_that_do_not_go_together_are_refused() {
     assert_eq!(check_flags(true, true, true, &[]), None);
@@ -188,7 +182,6 @@ fn flags_that_do_not_go_together_are_refused() {
     }
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn the_run_summary_digest_is_stable_and_sees_the_log_and_the_counters() {
     let mut log = log_new(4);
@@ -209,7 +202,6 @@ fn the_run_summary_digest_is_stable_and_sees_the_log_and_the_counters() {
     assert_ne!(d, run_summary_digest(&log, &stats));
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn the_batch_queue_with_09_s_of_work_a_second_never_runs_late_and_with_11_s_always_does() {
     let n = 50u64;
@@ -224,7 +216,6 @@ fn the_batch_queue_with_09_s_of_work_a_second_never_runs_late_and_with_11_s_alwa
     assert_eq!(slow.wait_bound_ns, 1_000 * MS + n * 100 * MS);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn busy_second_percentiles_leave_out_empty_seconds_and_all_second_ones_count_them() {
     // Seconds 0, 3, 4 busy (10, 20, 30 ms); 1 and 2 empty.
@@ -237,7 +228,6 @@ fn busy_second_percentiles_leave_out_empty_seconds_and_all_second_ones_count_the
     assert_eq!((none.busy_work_p50_ns, none.busy_work_p99_ns), (0, 0));
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn the_per_second_timers_sum_to_at_most_the_window_and_the_difference_is_named() {
     let l = log_of(&[(0, 1, 300 * MS), (1, 1, 200 * MS)]);
@@ -251,7 +241,6 @@ fn the_per_second_timers_sum_to_at_most_the_window_and_the_difference_is_named()
     assert_eq!(outside_timers_s(f64::NAN, sum), None);
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn the_cpu_fallback_is_named_only_when_used() {
     assert_eq!(cpu_fallback_note(0, 5), None);
@@ -263,7 +252,6 @@ fn the_cpu_fallback_is_named_only_when_used() {
         .starts_with("1 of 3 CPU readings"));
 }
 
-// REQ: OA-TRK-388
 #[test]
 fn the_printed_lines_show_na_for_no_busy_seconds_and_an_inconsistent_window() {
     let none = realtime_summary(&SecondLog::default());
