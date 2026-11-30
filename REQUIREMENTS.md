@@ -2708,34 +2708,46 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   inclusive byte range of a message.
 - **OA-GRIB-015** No input makes the decoder panic: every truncation of a message and thousands
   of randomly mutated messages produce a value or a typed error.
-- **OA-GRIB-016** Every RAP and HRRR file under `OPENATCA_DATA/raw` has its inventory read
+- **OA-GRIB-016** HISTORICAL SOURCE ONLY (no current-code verification credit): Every RAP and HRRR file under `OPENATCA_DATA/raw` has its inventory read
   without unpacking (`inspect_stream`): grid first point equals the stated one, parameter and
   level names and order agree with the file's `.idx`; the test reports which packing templates
   the files use and skips when the data is absent.
-- **OA-GRIB-017** On every decodable real field: TMP lies in 180 to 330 K, wind speed is below
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
+- **OA-GRIB-017** HISTORICAL SOURCE ONLY (no current-code verification credit): On every decodable real field: TMP lies in 180 to 330 K, wind speed is below
   120 m/s, there are no missing points, and geopotential height rises as pressure falls at every
   grid point; skips when the data is absent.
-- **OA-GRIB-018** RAP and HRRR 250 mb winds of the same analysis time, sampled at 1,000 points
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
+- **OA-GRIB-018** HISTORICAL SOURCE ONLY (no current-code verification credit): RAP and HRRR 250 mb winds of the same analysis time, sampled at 1,000 points
   inside the HRRR domain, agree as earth-relative vectors with median below 4 m/s and 95th
   percentile below 12 m/s, and agree better than the same comparison of unrotated grid-relative
   components; skips when the data is absent.
-- **OA-GRIB-019** Public ECMWF ecCodes test files (`OPENATCA_DATA/raw/grib2-testdata`) decode
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
+- **OA-GRIB-019** HISTORICAL SOURCE ONLY (no current-code verification credit): Public ECMWF ecCodes test files (`OPENATCA_DATA/raw/grib2-testdata`) decode
   to physical fields: 5.0 temperature, 5.3 order 1 with a bitmap, 5.3 order 2 with a bitmap, 5.3
   order 2 with missing-value management, with exact missing counts and smooth neighbours;
   refusals (rotated grid) are typed; skips when the data is absent.
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
 - **OA-GRIB-020** `inspect_stream` reads sections 1 to 6 of every field, including fields
   whose packing is not supported, and names the packing template number.
-- **OA-GRIB-021** Template 5.40 (JPEG 2000), decoded by `oa-j2k`, gives exactly the packed
+- **OA-GRIB-021** HISTORICAL SOURCE ONLY (no current-code verification credit): Template 5.40 (JPEG 2000), decoded by `oa-j2k`, gives exactly the packed
   integers of the independent oracle: every field of every `OPENATCA_DATA/raw/rap` file (2,516
   fields, 382,399,292 points) is compared sample by sample, before the `R`, `E`, `D` scaling, with
   the same field re-encoded as simple packing after decoding with OpenJPEG outside this
   repository (`derived/grib2-repack/rap`, whose scaling parameters must also be identical); no
   mismatch is allowed, and the test reports the decode time per field; skips when the data is
   absent.
-- **OA-GRIB-022** The public NCEP GEFS file (`raw/grib2-testdata/gep10.t12z.pgrb2af78.grib2`, 43
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
+- **OA-GRIB-022** HISTORICAL SOURCE ONLY (no current-code verification credit): The public NCEP GEFS file (`raw/grib2-testdata/gep10.t12z.pgrb2af78.grib2`, 43
   messages, 51 fields, all template 5.40) decodes with no field skipped, and its fields are
   physical: temperature 180 to 330 K, relative humidity 0 to 100, wind below 120 m/s, geopotential
   height rising as pressure falls at every point; skips when the data is absent.
+  Historical source: [historical crates/oa-wind/tests/grib2_real_data.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L891).
+
 - **OA-GRIB-023** Template 5.40 decodes a hand-built message: the codestream's samples are the
   packed integers and are scaled by `(R + X * 2^E) / 10^D`; a bitmap spreads the values over the
   grid; a field of 0 bits per value is constant and has no codestream.

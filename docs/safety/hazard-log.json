@@ -4310,27 +4310,27 @@
     },
     {
       "id": "OA-GRIB-016",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "Every RAP and HRRR file under `OPENATCA_DATA/raw` has its inventory read without unpacking (`inspect_stream`): grid first point equals the stated one, parameter and level names and order agree with the file's `.idx`; the test reports which packing templates the files use and skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "Every RAP and HRRR file under `OPENATCA_DATA/raw` has its inventory read\n  without unpacking (`inspect_stream`): grid first point equals the stated one, parameter and\n  level names and order agree with the file's `.idx`; the test reports which packing templates\n  the files use and skips when the data is absent."
     },
     {
       "id": "OA-GRIB-017",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "On every decodable real field: TMP lies in 180 to 330 K, wind speed is below 120 m/s, there are no missing points, and geopotential height rises as pressure falls at every grid point; skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "On every decodable real field: TMP lies in 180 to 330 K, wind speed is below\n  120 m/s, there are no missing points, and geopotential height rises as pressure falls at every\n  grid point; skips when the data is absent."
     },
     {
       "id": "OA-GRIB-018",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "RAP and HRRR 250 mb winds of the same analysis time, sampled at 1,000 points inside the HRRR domain, agree as earth-relative vectors with median below 4 m/s and 95th percentile below 12 m/s, and agree better than the same comparison of unrotated grid-relative components; skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "RAP and HRRR 250 mb winds of the same analysis time, sampled at 1,000 points\n  inside the HRRR domain, agree as earth-relative vectors with median below 4 m/s and 95th\n  percentile below 12 m/s, and agree better than the same comparison of unrotated grid-relative\n  components; skips when the data is absent."
     },
     {
       "id": "OA-GRIB-019",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "Public ECMWF ecCodes test files (`OPENATCA_DATA/raw/grib2-testdata`) decode to physical fields: 5.0 temperature, 5.3 order 1 with a bitmap, 5.3 order 2 with a bitmap, 5.3 order 2 with missing-value management, with exact missing counts and smooth neighbours; refusals (rotated grid) are typed; skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "Public ECMWF ecCodes test files (`OPENATCA_DATA/raw/grib2-testdata`) decode\n  to physical fields: 5.0 temperature, 5.3 order 1 with a bitmap, 5.3 order 2 with a bitmap, 5.3\n  order 2 with missing-value management, with exact missing counts and smooth neighbours;\n  refusals (rotated grid) are typed; skips when the data is absent."
     },
     {
       "id": "OA-GRIB-020",
@@ -4340,15 +4340,15 @@
     },
     {
       "id": "OA-GRIB-021",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "Template 5.40 (JPEG 2000), decoded by `oa-j2k`, gives exactly the packed integers of the independent oracle: every field of every `OPENATCA_DATA/raw/rap` file (2,516 fields, 382,399,292 points) is compared sample by sample, before the `R`, `E`, `D` scaling, with the same field re-encoded as simple packing after decoding with OpenJPEG outside this repository (`derived/grib2-repack/rap`, whose scaling parameters must also be identical); no mismatch is allowed, and the test reports the decode time per field; skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "Template 5.40 (JPEG 2000), decoded by `oa-j2k`, gives exactly the packed\n  integers of the independent oracle: every field of every `OPENATCA_DATA/raw/rap` file (2,516\n  fields, 382,399,292 points) is compared sample by sample, before the `R`, `E`, `D` scaling, with\n  the same field re-encoded as simple packing after decoding with OpenJPEG outside this\n  repository (`derived/grib2-repack/rap`, whose scaling parameters must also be identical); no\n  mismatch is allowed, and the test reports the decode time per field; skips when the data is\n  absent."
     },
     {
       "id": "OA-GRIB-022",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "The public NCEP GEFS file (`raw/grib2-testdata/gep10.t12z.pgrb2af78.grib2`, 43 messages, 51 fields, all template 5.40) decodes with no field skipped, and its fields are physical: temperature 180 to 330 K, relative humidity 0 to 100, wind below 120 m/s, geopotential height rising as pressure falls at every point; skips when the data is absent."
+      "function": "historical",
+      "rationale": "Completed optional real-data measurement in the retired wind research tests; source pinned at d56b432c9e2565cb2f6ee67d36f55d50aec13bd1. No current decoder verification credit or new run is claimed.",
+      "register_clause": "The public NCEP GEFS file (`raw/grib2-testdata/gep10.t12z.pgrb2af78.grib2`, 43\n  messages, 51 fields, all template 5.40) decodes with no field skipped, and its fields are\n  physical: temperature 180 to 330 K, relative humidity 0 to 100, wind below 120 m/s, geopotential\n  height rising as pressure falls at every point; skips when the data is absent."
     },
     {
       "id": "OA-GRIB-023",
