@@ -54,12 +54,22 @@ JPEG 2000, ASTERIX and NAM. They are libraries, not product capabilities.
 | Allocation checks | A counting allocator over named tracker routes | Not every hot path is covered. |
 | Determinism | Tracker replay output is compared bit for bit between x86-64 and aarch64 in CI | No other platform is tested. |
 
-## Design rules not yet met
+## Ruleset gaps
+
+These are the rules in [RULESET.md](RULESET.md) that the code does not yet meet.
 
 | Rule | Gap |
 |---|---|
-| Unknown input is never replaced by a safe-looking value (E5, E6) | The audit has found and is fixing such substitutions in the tracker, MSAW and the input path. |
-| Every exclusion reaches a published degraded state | Several counts are kept but not published. |
-| Identity from positive evidence, ambiguity visible (E7) | Ambiguity is counted but not shown on the target. |
-| Bounded work on every path (C7) | Not uniform. |
-| Product code is reached by the product | Some product crates hold code with no product caller. It is being removed or wired in. |
+| S1 An unknown is never made to look safe | The audit has found such substitutions in the tracker, MSAW and the input path, and is fixing them. |
+| S2 No aircraft or alert is removed silently | Several exclusion counts are kept but not published. |
+| S3 Doubt travels with the data | Some flags do not reach the safety nets or the display. |
+| S4 Worse input never hides an aircraft or an alert | The end-to-end test is not yet built. |
+| S5 Safety parameters are never invented | Conflict alert runs on development settings. |
+| S6 Product code is reached by the product | Some product crates hold code with no product caller. |
+| S7 Every dataset is current | AIRAC, obstacle-file and MVA currency are not checked. |
+| S8 A partial input is not presented as complete | Airspace builds and METAR loads accept refused records without publishing them. |
+| V3 Decision coverage | Not yet measured. |
+| A8 Content verified on load | A bare airspace snapshot is not verified against a hash. |
+| B6 Bit-for-bit replay | The regional session's frame index includes wall-clock timings. |
+| C7 Bounded work | Not uniform. The XML parser has a quadratic case. |
+| E7 Ambiguity shown on the target | Ambiguity is counted but not shown. |
