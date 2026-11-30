@@ -190,7 +190,6 @@ fn arbitrary_measurement() -> Measurement {
         lon_e7: kani::any(),
         alt_ft: kani::any(),
         vrate_fpm: kani::any(),
-        vrate_var_fps2: kani::any(),
         addr: kani::any(),
         alt_quant_ft: kani::any(),
         sensor: kani::any(),
@@ -547,7 +546,6 @@ fn assert_measurement_bits(a: &Measurement, b: &Measurement) {
     assert_eq!(a.lon_e7, b.lon_e7);
     assert_eq!(a.alt_ft, b.alt_ft);
     assert_eq!(a.vrate_fpm, b.vrate_fpm);
-    assert_eq!(a.vrate_var_fps2, b.vrate_var_fps2);
     assert_eq!(a.addr, b.addr);
     assert_eq!(a.alt_quant_ft, b.alt_quant_ft);
     assert_eq!(a.sensor, b.sensor);
@@ -584,10 +582,10 @@ fn assert_output_row(out: &TrackOutput, i: usize, row: &OutRow) {
 
 fn assert_output_txn_eq(a: &OutputTxn, b: &OutputTxn) {
     // A new production column must force this exhaustive proof comparison to be updated.
-    let _: &[usize; 18] = &a.lens;
+    let _: &[usize; 19] = &a.lens;
     assert_eq!(a.overflow, b.overflow);
     // Check every current output-column length without a proof-time loop, preserving the
-    // production snapshot's fixed 18-entry representation and the existing harness unwind.
+    // production snapshot's fixed 19-entry representation and the existing harness unwind.
     assert_eq!(a.lens[0], b.lens[0]);
     assert_eq!(a.lens[1], b.lens[1]);
     assert_eq!(a.lens[2], b.lens[2]);
@@ -606,6 +604,7 @@ fn assert_output_txn_eq(a: &OutputTxn, b: &OutputTxn) {
     assert_eq!(a.lens[15], b.lens[15]);
     assert_eq!(a.lens[16], b.lens[16]);
     assert_eq!(a.lens[17], b.lens[17]);
+    assert_eq!(a.lens[18], b.lens[18]);
 }
 
 fn assert_output_len(out: &TrackOutput, n: usize) {

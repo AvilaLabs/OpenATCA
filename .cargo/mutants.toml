@@ -14,5 +14,7 @@ exclude_re = [
   '^crates/oa-runway/src/final_monitor\.rs:267:44: replace < with <= in prepare_pair$',
   '^crates/oa-display/src/core/alert_markers\.rs:301:30: replace > with >= in maximum_header_stats$',
   '^crates/oa-display/src/core/alert_markers\.rs:315:30: replace > with >= in maximum_header_stats$',
+  # At an age of exactly zero, extrapolation is the identity: min(alt, alt + rate * 0) = alt.
+  '^crates/oa-msaw/src/cycle\.rs:238:24: replace > with >= in msaw_plan$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs']

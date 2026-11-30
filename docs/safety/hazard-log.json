@@ -14198,7 +14198,7 @@
         {
           "requirement_id": "OA-MSAW-018",
           "file": "crates/oa-msaw/tests/msaw.rs",
-          "test_name": "an_unknown_vertical_rate_predicts_level_and_is_flagged"
+          "test_name": "an_unknown_vertical_rate_predicts_a_descent_and_is_flagged"
         },
         {
           "requirement_id": "OA-MSAW-019",

@@ -4681,6 +4681,17 @@ mod tests {
         fusion_new(&c, &[SITE]).unwrap()
     }
 
+    #[test]
+    fn owned_bytes_count_every_reserved_scratch_column() {
+        let f = make_fusion(|_| {});
+        let owned = fusion_network_owned_bytes(&f);
+        assert_eq!(f.stats.network_fusion_owned_bytes, owned);
+        let floor = core::mem::size_of::<Fusion>() as u64
+            + (f.scratch.vrate_var_fps2.capacity() * core::mem::size_of::<f32>()) as u64
+            + (f.scratch.t_ns.capacity() * core::mem::size_of::<i64>()) as u64;
+        assert!(owned >= floor, "{owned} < {floor}");
+    }
+
     // REQ: OA-TRK-332
     #[test]
     fn track_collection_reports_forecast_failure_separately_from_absence() {

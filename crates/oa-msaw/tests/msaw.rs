@@ -2078,6 +2078,19 @@ fn a_fresh_altitude_of_unknown_rate_is_carried_on_as_a_1000_fpm_descent() {
 
 // REQ: OA-MSAW-068
 #[test]
+fn an_altitude_newer_than_the_cycle_is_judged_as_measured_not_carried_back() {
+    // An age below zero (the altitude is newer than the cycle time) carries nothing: the floor is
+    // 2500 ft and a climb of 3000 ft/min carried back 4 s would read 2550 - 200 = 2350 ft.
+    let mut r = rig(&cfg());
+    let mut a = tr(1, 40.0, -88.0, 0.0, 0.0, 2550.0, 3000.0);
+    a.alt_age_s = -4.0;
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!((o.stats.alt_extrapolated, o.stats.violations), (0, 0));
+    assert!(msaw_open(&r.st).is_empty());
+}
+
+// REQ: OA-MSAW-068
+#[test]
 fn an_alert_stays_open_while_its_altitude_is_stale_within_the_hold_and_ends_lost_after() {
     let world = airport_world(600, FLOOR_NONE);
     let mut t = tr(9, 40.0, -88.0, 70.0, 0.0, 700.0, 0.0);
