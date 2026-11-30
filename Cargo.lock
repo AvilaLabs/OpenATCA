@@ -56,10 +56,6 @@ name = "oa-arinc424"
 version = "0.0.1"
 
 [[package]]
-name = "oa-asdi"
-version = "0.0.1"
-
-[[package]]
 name = "oa-asterix"
 version = "0.0.1"
 
@@ -290,10 +286,6 @@ dependencies = [
  "oa-audit-core",
  "oa-migration",
 ]
-
-[[package]]
-name = "oa-modes"
-version = "0.0.1"
 
 [[package]]
 name = "oa-msaw"
@@ -558,17 +550,6 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-time-window",
-]
-
-[[package]]
-name = "oa-wind"
-version = "0.0.1"
-dependencies = [
- "oa-adsb",
- "oa-awc",
- "oa-grib2",
- "oa-math",
- "oa-sealed",
 ]
 
 [[package]]
