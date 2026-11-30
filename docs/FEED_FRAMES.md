@@ -77,7 +77,7 @@ so the hours of a suspend are a step.
   offset and counted like the others: the writers (the bridge and `encode_frame`) always write
   zero, so a nonzero value is a frame variant this reader does not know, not one to pass on.
   Unknown flag bits are different: they are carried (see the table).
-* After an error the reader discards one byte and scans for the next `OAF1`, counting every byte
+* After an error the reader discards one byte and scans for the next `OAF1` or `OAF2`, counting every byte
   it discards; the count is part of health. A stream that ends inside a frame is a separate
   `Truncated` error.
 * The reader works in a caller-supplied buffer of at least one maximum frame; it allocates

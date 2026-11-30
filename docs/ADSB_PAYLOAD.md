@@ -24,9 +24,9 @@ of ADS-B reports is a feed of its own kind: one file per feed, as with SFDPS, TB
 * A frame holds the reports from its first report up to, but not including, the first report
   that is at least `--frame-ms` (default 1000) after it, so each frame spans under one second
   of report time by default and `oa-replay` merges ADS-B with the SWIM feeds at that
-  granularity. A frame also ends at 60 000 reports (header plus records stay under the 4 MiB
-  payload limit; 50 000 for `ADS2`, 60 000 for `ADS1`). Readers do not depend on this: a clip with any grouping, such as the earlier
-  one of 60 000 reports per frame, decodes the same.
+  granularity. A frame also ends at 50 000 reports, so header plus records stay under the 4 MiB
+  payload limit (60 000 for the 64-octet `ADS1` records). Readers do not depend on this: a clip
+  with any grouping decodes the same.
 
 ## Versions
 

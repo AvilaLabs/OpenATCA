@@ -15,9 +15,10 @@ divide the workload. It can exist for three other things:
   neighbour's airspace without first building a picture of it.
 - **Independent checking.** Facilities fed the same inputs are to reach the same state bit for bit,
   so a facility whose state differs is found within seconds. Today that holds only for the same
-  build on the same kind of machine: the tracker crates are still `unsplit` (RULESET B9) and call
-  the platform maths library, whose last bit can differ between CPUs and C library versions. It
-  holds across machines once those crates are core (B7), which keeps them off platform maths.
+  build on the same kind of machine: the tracker core (`oa-track-core`) is a core crate, off platform
+  maths, but `oa-track` is still `unsplit` (RULESET B9) and calls the platform maths library, whose
+  last bit can differ between CPUs and C library versions. It holds across machines once that
+  crate is split (B7).
 - **Local survival.** A facility cut off from the shared network keeps working on its own sensors.
 
 Control authority is not part of the network. Exactly one position is responsible for each
@@ -418,7 +419,7 @@ everything at every node.
 - Published fault-rate studies come from server fleets and define their rates differently; no
   probability of undetected corruption is quoted from them.
 - Moving national inputs to every facility must respect the traffic-contract rule (SCOPE
-  principle 2a); multicast distribution, not one copy per site.
+  principle 5); multicast distribution, not one copy per site.
 - Taking over airspace also needs radio frequencies, radar feeds routed to the new site, and
   controllers trained on that airspace. The node design removes the automation and adaptation
   part of that problem only.

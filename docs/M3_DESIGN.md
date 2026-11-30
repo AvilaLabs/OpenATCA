@@ -102,7 +102,7 @@ the output goes back once, by as much as the clock had been forged ahead); `time
   while the radar agrees with it.
 - Plots held for ambiguity are counted per track and per radar, so several radars overlapping a pair
   each hold their own plots. The coarse window of a plot is applied only to the tracks in the cells of a
-  latitude and longitude grid (a quarter degree) that it can reach, in ascending track order, which
+  latitude and longitude grid (cells of 0.05 degree, about 5.6 km) that it can reach, in ascending track order, which
   finds exactly what testing every track finds; the candidates visited and the exact tests are charged to
   one work limit per bucket, and plots are gated for the radar that has spent least first, so a flood
   from one radar does not leave the others' plots ungated.

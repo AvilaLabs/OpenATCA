@@ -1,8 +1,8 @@
 # M5 — Safety nets: design
 
 Status: approved by Connor 2026-11-19, confirmed 2026-11-20; implementation status reviewed
-2026-11-23. Net state, inhibition/display indications, the encounter record, conflict alert and
-MSAW cores and replay tools are built. Full warning-quality evaluation, operational settings,
+2026-11-23. Net state, inhibition/display indications, the conflict alert and MSAW cores and replay
+tools are built. The encounter record is not. Full warning-quality evaluation, operational settings,
 intent integration, APW and approach-path monitoring remain open. See the
 [status](STATUS.md); the build order below specifies the design sequence,
 not a completed M5 qualification.
