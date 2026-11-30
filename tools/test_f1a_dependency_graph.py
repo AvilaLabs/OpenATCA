@@ -204,6 +204,61 @@ class F1aGraphTests(unittest.TestCase):
         core["dependencies"] = [self.edge("shell", str(Path(shell["manifest_path"]).parent), kind="build")]
         self.assertTrue(any("core-to-shell/tool edge forbidden" in e for e in f1a.inspect_metadata(self.metadata(core, shell), self.root)))
 
+    # Mutation: inspect only direct root edges, or include dev edges.
+    # REQ: OA-TRC-266
+    def test_product_runtime_closure_rejects_nested_evaluation_dependencies(self) -> None:
+        packages = {
+            package["name"]: package
+            for package in (self.pkg(name) for name in f1a.PRODUCT_ROOT_PACKAGES)
+        }
+        intermediate = self.pkg("neutral-runtime")
+        bench = self.pkg("oa-bench")
+        runner = self.pkg("oa-analysis-run")
+        packages["oa-regional-session"]["dependencies"] = [self.edge(
+            "neutral-runtime", str(Path(intermediate["manifest_path"]).parent),
+        )]
+        intermediate["dependencies"] = [
+            self.edge("oa-bench", str(Path(bench["manifest_path"]).parent)),
+            self.edge(
+                "oa-analysis-run", str(Path(runner["manifest_path"]).parent),
+                kind="build", target="cfg(unix)",
+            ),
+        ]
+
+        errors = f1a.inspect_metadata(
+            self.metadata(*packages.values(), intermediate, bench, runner), self.root,
+        )
+        self.assertTrue(any(
+            "neutral-runtime -> oa-bench (normal, all-targets): product dependency" in error
+            for error in errors
+        ), errors)
+        self.assertTrue(any(
+            "neutral-runtime -> oa-analysis-run (build, cfg(unix)): product dependency" in error
+            for error in errors
+        ), errors)
+
+    # Mutation: apply the product rule to dev-only edges.
+    # REQ: OA-TRC-266
+    def test_product_runtime_closure_allows_dev_only_evaluation_dependency(self) -> None:
+        packages = {
+            package["name"]: package
+            for package in (self.pkg(name) for name in f1a.PRODUCT_ROOT_PACKAGES)
+        }
+        intermediate = self.pkg("neutral-runtime")
+        bench = self.pkg("oa-bench")
+        packages["oa-regional-session"]["dependencies"] = [self.edge(
+            "neutral-runtime", str(Path(intermediate["manifest_path"]).parent),
+        )]
+        intermediate["dependencies"] = [self.edge(
+            "oa-bench", str(Path(bench["manifest_path"]).parent),
+            kind="dev", target="cfg(unix)",
+        )]
+
+        errors = f1a.inspect_metadata(
+            self.metadata(*packages.values(), intermediate, bench), self.root,
+        )
+        self.assertEqual([], errors)
+
     # REQ: OA-TRC-266
     def test_current_workspace_metadata_check(self) -> None:
         repo = Path(__file__).resolve().parents[1]

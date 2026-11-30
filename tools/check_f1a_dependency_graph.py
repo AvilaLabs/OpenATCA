@@ -25,6 +25,17 @@ GENERIC_APPROVALS = {"approved", "approval", "justification", "yes", "true", "ex
 SECTION = re.compile(r"^\s*\[(.+)]\s*(?:#.*)?$")
 ENTRY = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
 VALID_CLASSES = {"core", "shell", "split", "unsplit"}
+PRODUCT_ROOT_PACKAGES = {
+    "oa-adapt",
+    "oa-certification",
+    "oa-demo-wasm",
+    "oa-display",
+    "oa-regional-session",
+    "oa-scope-replay",
+    "oa-trace",
+    "openatca-core",
+    "openatca-core-ffi",
+}
 
 
 def _section_dependency_binding(
@@ -215,6 +226,33 @@ def inspect_metadata(metadata: dict[str, Any], root: Path) -> list[str]:
                     errors.append(f"{name} -> {depname} ({kind}, {target}): external dependency lacks adjacent F1-APPROVAL reference")
                 elif not is_external and dep.get("name") not in {p.get("name") for p in packages}:
                     errors.append(f"{name} -> {depname} ({kind}, {target}): dependency is neither a workspace package nor an identified external source")
+
+    product_packages = set(PRODUCT_ROOT_PACKAGES)
+    pending = list(PRODUCT_ROOT_PACKAGES)
+    while pending:
+        source_name = pending.pop()
+        for target_name, edge_kind in graph.get(source_name, []):
+            if edge_kind.partition("/")[0] not in {"normal", "build"}:
+                continue
+            if target_name not in product_packages:
+                product_packages.add(target_name)
+                pending.append(target_name)
+
+    for package in packages:
+        source_name = package.get("name")
+        if source_name not in product_packages:
+            continue
+        for dep in package.get("dependencies", []):
+            kind = dep.get("kind") or "normal"
+            dependency_name = dep.get("name")
+            if kind not in {"normal", "build"} or not isinstance(dependency_name, str):
+                continue
+            if dependency_name == "oa-bench" or dependency_name.endswith(("-run", "-tools")):
+                target = dep.get("target") or "all-targets"
+                errors.append(
+                    f"{source_name} -> {dependency_name} ({kind}, {target}): "
+                    "product dependency on an evaluation package is forbidden"
+                )
 
     # DFS reports each back-edge with its dependency kind; all Cargo edge kinds
     # are included, including dev/build and target-qualified edges.
