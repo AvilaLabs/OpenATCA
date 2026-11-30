@@ -1629,19 +1629,35 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   and one that does not project are loss, counted apart from off-map, which is not. An altitude beyond what the data
   block holds is written `999+` or `-99-` and counted, never shown as a flight level. `Target` has a size guard of 164
   bytes.
-- **OA-DSP-047** The bottom-right frame stamp reports `CURRENT POSITIONS N / DRAWN M`: N counts one selected latest fresh, valid-position row per address before map filtering, including off-map rows and rows refused by the target-set capacity; M counts target symbols actually drawn. Stale rows and invalid positions do not enter N. This is the current display input count, not a facility-wide traffic total. Tracker rows are stored as plain columns per address and shown without substitution: columns of
-  different lengths are an error before any row is read, a row with a column missing is refused and counted, rows before
-  the window are counted as before the window (not as loss), and a row past a named capacity (addresses 2^17, rows per
-  address 2^18, rows 2^24) is refused and counted, except that the total-rows cap is checked from the sizes the input declares
-  before any row is stored and aborts the run with an error before the frame loop. The store and the callsigns are built by the shell, once per drain, with the capacities a parameter; the core reads
-  them without allocating. The work of one frame is a fixed number of binary searches per address (the newest row, the
-  callsign, the newest reacquired row, the history dots), stated beside the capacities. Rows of one address at one
-  time keep the order the tracker wrote them and the later one wins. A velocity that is not a number is counted and
-  shown unknown; a history dot whose position is off the globe is dropped and counted, and the target stays. An altitude beyond `i32` feet is clamped to one above the absent value
-  and counted, an altitude flagged present but not a number is counted and shown absent, a speed beyond the field is the
-  largest it holds, a 95% radius that is not a number or does not fit `f32` is unknown (counted) and a reacquired window
-  that could equal the absent age is refused. Time differences that do not fit an `i64` are older than any window and
-  an overflow in the history lookup is counted. The stored `Row` has a size guard of 32 bytes.
+- **OA-DSP-047** The scope replay shows tracker rows as stored, and states how many it drew.
+  - **Frame stamp.** The bottom right reads `CURRENT POSITIONS N / DRAWN M`.
+    - N counts the latest fresh row with a valid position for each address, before map filtering.
+      It includes rows off the map and rows the target set refused.
+    - M counts the symbols drawn.
+    - N is the display's input, not a facility traffic total.
+  - **Store.**
+    - Rows are stored per address as plain columns.
+    - Columns of different lengths are an error before any row is read.
+    - A row with a missing column is refused and counted. Rows before the window are counted as
+      such, not as loss.
+    - **Capacities:** 2^17 addresses, 2^18 rows per address, 2^24 rows in all. A row over a capacity
+      is refused and counted. The total is checked from the declared sizes before any row is stored;
+      an excess aborts the run before the first frame.
+    - The shell builds the store once per drain. The core reads it without allocating, with a fixed
+      number of binary searches per address and frame.
+    - Rows of one address at one time keep the tracker's order, and the later one wins.
+  - **Values that do not fit** are counted and shown as unknown or clamped, never dropped:
+    - a velocity that is not a number is unknown;
+    - an altitude beyond `i32` feet is clamped;
+    - an altitude marked present that is not a number is absent;
+    - a speed beyond the field shows its largest value;
+    - a 95% radius that is not a finite `f32` is unknown.
+  - **Values that are refused or dropped:**
+    - a history dot off the globe is dropped and counted, and the target stays;
+    - a reacquired window that could equal the absent age is refused;
+    - time differences beyond `i64` are older than any window;
+    - an overflow in the history lookup is counted.
+  - **Size.** A stored `Row` is 32 bytes, checked by a size guard.
 - **OA-DSP-048** Callsigns are the newest heard at or before the frame's time, never a later one. Two different
   callsigns for one address at one instant are a conflict, reported as such and the same whatever order the reports
   came in; the conflict stands until the next report with a callsign. Callsign inputs of different lengths are an
@@ -1653,24 +1669,35 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   the same integer parser.
 - **OA-DSP-050** `oa-scope-replay` refuses an `--out-dir` that is not empty unless `--overwrite` is given, which deletes
   only the files the tool writes (`frame-NNNN.ppm` and `hashes.txt`) before the run writes its own.
-- **OA-DSP-051** `oa-scope-replay` ends with a report of what it excluded or lost, each reason named on its own and
-  with its denominator (clip frames by kind, decode, quality-gate removals by reason, tracker refusals by reason, rows
-  by reason, callsigns, every part of a target by reason), and exits with code 3 after writing its output when work
-  was lost, unless `--allow-loss` is given. Exit codes: 0 success, 1 a failure, 2 a usage error (including a duration
-  that is not a multiple of the step), 3 work was lost.
-  **Loss** is work the run was asked to do and did not: damaged clip frames, payloads that could not be decoded,
-  reject frames (messages the bridge refused to frame, so input that never arrived), tracker output rows that
-  overflowed, valid measurements the tracker could not use (no track slot, a numerical failure), rows the store
-  refused (address table, rows per address, a missing column), addresses that could not be put in time order, targets
-  the display refused (full, malformed, columns unreadable), positions off the globe or that do not project, a leader,
-  a circle (or one drawn smaller than true), a history dot or a text that could not be drawn, a stamp clipped, and
-  history dots dropped for a position off the globe.
-  **Not loss**, because the system did what it is for or the screen says so: reports removed by the ADS-B quality gates
-  and records the decoder dropped as invalid, and measurements the tracker refused as invalid or rejected by the jump
-  rule (input that is wrong is refused and counted by reason, not work lost), status frames, clip frames and tracker
-  rows outside the window, tracks that ended, targets off the map, empty callsigns, callsign conflicts (shown as
-  `CS?`), values clamped or shown unknown (velocity or altitude not a number, a 95% radius unknown), and altitudes
-  beyond the data block, written `999+` or `-99-`. There is no limit on a fraction removed by the quality gates.
+- **OA-DSP-051** `oa-scope-replay` ends with a report of everything it excluded or lost, each reason
+  on its own with its denominator.
+  - **Exit codes.**
+    - 0: success.
+    - 1: a failure.
+    - 2: a usage error, including a duration that is not a multiple of the step.
+    - 3: work was lost. The output is still written. `--allow-loss` accepts the loss.
+  - **Loss** is work the run was asked to do and did not do:
+    - damaged clip frames, undecodable payloads, and reject frames;
+    - tracker output overflow;
+    - valid measurements the tracker could not use (no slot, a numerical failure);
+    - rows the store refused;
+    - addresses that could not be put in time order;
+    - targets the display refused;
+    - positions off the globe, or positions that do not project;
+    - any part of a target that could not be drawn (a leader, a circle or a circle drawn too
+      small, a history dot, a text), a clipped stamp, and history dots dropped as off the globe.
+  - **Not loss.** These are cases where the input was wrong and was refused, or the screen shows the
+    result:
+    - ADS-B quality-gate removals;
+    - invalid records and measurements;
+    - jump rejections;
+    - status frames;
+    - data outside the window;
+    - ended tracks;
+    - targets off the map;
+    - empty callsigns;
+    - callsign conflicts (`CS?`);
+    - values shown as clamped or unknown, and altitudes written `999+` or `-99-`.
 - **OA-DSP-052** A full traffic frame allocates nothing after the tables are built: the rows to targets conversion, the
   traffic drawing over a full set (every target state, refusals at capacity, a malformed target) and the whole frame
   chain (a non-empty airspace map, traffic, stamp, pixels and the frame hash) run under the counting allocator of `validation/oa-alloc-check`
@@ -4502,7 +4529,45 @@ scope.
 
 ## M5 close-encounter record (oa-encounter, tools/oa-encounter)
 
-- **OA-ENC-023** The offline A8 probe obtains each active plan's positions only from the shared route walk in `crates/oa-flight/src/trajectory.rs`: the established `issue_trajectory` API and the bounded `trajectory_profile_offsets` plus `issue_trajectory_samples` APIs use the same route-walk implementation. Each profile contains its state epoch, the complete 20-minute horizon at 30-second intervals, and the rounded-millisecond arrival time of every active filed route vertex within that horizon; a partial horizon or any sample gap over 30 seconds is invalid. The established 5-, 10- and 20-minute outputs remain equal to the sampled API at those durations. Pair profiles are evaluated only when their state epochs match; different epochs return `Unavailable` instead of aligning relative durations. Equal-epoch profiles are merged into one sorted absolute-time pair timeline, and both plans are reevaluated at every merged duration. Unavailable or degraded horizons, nonzero `over_capacity_unexamined`, mismatched identity, missing altitude or invalid time axes produce `Unavailable`, never a fallback forecast. For an aircraft pair, adjacent aligned samples are joined by the shared probe's stated segment approximation: project both aircraft into an azimuthal-equidistant chart centred at the first aircraft's segment-start position, then use straight-line relative motion. Actual filed route vertices are included so a pair segment does not span a modeled route turn; between samples this remains a piecewise-linear probe approximation, not an independent route or aircraft-performance model. The probe uses strict `< 9,260 m` horizontal and `< 1,000 ft` vertical limits over the fully covered 20-minute window, reports the earliest integer millisecond inside both strict loss intervals, and reports the minimum horizontal CPA and its corresponding vertical separation over all examined adjacent sample pairs (ties retain the earlier pair). A detached trial-plan input is evaluated against the other active plan without mutating either active input; only the route/plan revision may differ, while the candidate must retain the active aircraft's GUFI, address, centre, observed track, cutoff, ownership, clearance, ETA target and age policy. A caller-supplied SUA geometry with an authoritative half-open active-time interval and MSL floor/ceiling is evaluated only against a complete 20-minute profile with gaps no greater than 30 seconds. The airspace core checks geodesically interpolated positions and linearly interpolated MSL altitude at samples no more than 30 seconds apart. It reports `Entry` only for an interior sampled point inside the geometry and altitude band; a boundary-quantized point, unresolved/tangent segment, schedule coverage beyond a truncated tail, or any other uncertified interval returns `Unavailable`, never `Clear`. Unknown schedule/altitude and oversized geometry also return `Unavailable`. These are offline screening results, not operational separation assurance or independent trajectory truth.
+- **OA-ENC-023** The offline A8 conflict probe forecasts plan-to-plan conflicts, trial plans and
+  special-use airspace entry from the shared route walk only (`crates/oa-flight/src/trajectory.rs`).
+  These are offline screening results, not separation assurance.
+  - **Profiles.**
+    - `issue_trajectory`, `trajectory_profile_offsets` and `issue_trajectory_samples` share one
+      route-walk implementation. The 5-, 10- and 20-minute outputs agree at those durations.
+    - A profile holds its state epoch, the full 20-minute horizon at 30 s intervals, and the arrival
+      time (in whole milliseconds) of every filed route vertex inside it.
+    - A partial horizon, or a sample gap over 30 s, is invalid.
+  - **Pairs.**
+    - Two profiles are compared only when their state epochs match. Otherwise the result is
+      `Unavailable`.
+    - Both plans are evaluated at every time on the merged timeline.
+    - Between samples, both aircraft are projected into an azimuthal-equidistant chart centred on
+      the first aircraft and move in straight lines. Route vertices are samples, so no segment spans
+      a turn. Between them this is a piecewise-linear approximation, not a performance model.
+  - **Conflict.**
+    - Loss is horizontal separation under 9,260 m together with vertical separation under 1,000 ft,
+      over the whole 20 minutes.
+    - The probe reports the earliest millisecond of loss, the minimum horizontal closest approach,
+      and the vertical separation at that point. A tie keeps the earlier pair.
+  - **Unavailable, never a fallback.** Any of these makes the result `Unavailable`:
+    - an unavailable or degraded horizon;
+    - a nonzero `over_capacity_unexamined`;
+    - mismatched identity;
+    - a missing altitude;
+    - an invalid time axis.
+  - **Trial plans.**
+    - A trial plan is evaluated against the other active plan, and neither input changes.
+    - Only the route or plan revision may differ from the active plan. GUFI, address, centre, track,
+      cutoff, ownership, clearance, ETA target and age policy must match.
+  - **Special-use airspace.**
+    - The geometry comes with an active-time interval (half-open) and an MSL floor and ceiling. It
+      is checked against a complete profile, at samples no more than 30 s apart, using geodesic
+      positions and linear altitude.
+    - `Entry` requires a sampled point strictly inside both the geometry and the altitude band.
+    - Every uncertified case is `Unavailable`, never `Clear`: a boundary point, a tangent or
+      unresolved segment, a schedule beyond a truncated tail, an unknown schedule or altitude, or
+      an oversized geometry.
 
 ## M5 — Safety nets: state and inhibitions (oa-safety, oa-display)
 
