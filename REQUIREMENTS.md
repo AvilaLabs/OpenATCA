@@ -1915,22 +1915,27 @@ the FAA event extension).
   a year alone, is still a malformed reference.
 - **OA-NOTAM-025** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
   month; hour 24 is refused.
-- **OA-NOTAM-026** The bounded FAA FNS AIXM 5.1 event encoder round-trips retained event fields,
-  ordered feature time slices, supported per-feature designators/airport indicators and associated
-  polygon geometry; it escapes XML text, round-trips a `PERM` effective end with a concrete
-  event-valid end, and emits GML `indeterminatePosition="unknown"` when the retained model has no
-  concrete permanent end. The pinned GML schema defines `unknown`, `after`, `before` and `now` as
-  distinct positions; unsupported non-unknown indeterminate states are refused rather than
-  collapsed. Its default sixteen-feature-per-row reservation is a memory budget, not an AIXM
-  occurrence limit; a caller may provide a larger total feature capacity. A refusal or undersized
-  destination leaves the caller's output bytes unchanged. Rows retaining `canceled`,
-  `xovernotamID`, or `icaoLocation` are refused because the published FAA FNSE 5.1 EventExtension
-  schema does not declare those elements; the decoded row remains available. A separate test
-  checks emitted fixtures against bounded structural facts from the SHA-pinned AIXM 5.1 core,
-  Event, and FAA FNSE schemas: message/member and Event/time-slice order, retained Event/NOTAM
-  property order, NOTAM type and FNSE classification facets, GML time-position enumeration, and
-  polygon-ring coordinate constraints. This is not a full XSD validator, a general AIXM encoder,
-  a SWIM publisher, or an XSD-conformance claim.
+- **OA-NOTAM-026** The FAA FNS AIXM 5.1 event encoder round-trips what the decoder retains.
+  - **Round trip:**
+    - event fields;
+    - ordered feature time slices;
+    - supported designators and airport indicators;
+    - polygon geometry.
+    XML text is escaped.
+  - **Permanent end.** A `PERM` end with a concrete event-valid end round-trips. With no concrete end,
+    the encoder emits `indeterminatePosition="unknown"`. The other GML indeterminate states (`after`,
+    `before`, `now`) are refused, not collapsed into `unknown`.
+  - **Refused rows.** Rows retaining `canceled`, `xovernotamID` or `icaoLocation` are refused,
+    because the FAA FNSE 5.1 EventExtension schema does not declare them. The decoded row stays
+    available.
+  - **Capacity.** Sixteen features per row is a default memory budget, not an AIXM limit. A caller
+    can supply more.
+  - **Atomic refusal.** A refusal, or a destination that is too small, leaves the output bytes
+    unchanged.
+  - **Schema check.** A test checks emitted fixtures against structural facts of the SHA-pinned AIXM
+    5.1, Event and FNSE schemas: element order, NOTAM type and classification facets, the GML
+    time-position values, and polygon-ring constraints.
+  - **Limits.** Not a full XSD validator, a general AIXM encoder or a SWIM publisher.
 
 - **OA-RPL-027** A frame whose receive time goes backwards inside one stream is not reordered
   (that would need unbounded lookahead): it is emitted in file order and the pipeline counts a time
@@ -3685,21 +3690,23 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   at a plot that depends deterministically on the bucket and radar, spreading completed gate work around
   the scan. When gating completes, the result is independent of that starting point. A solver refusal on
   a complete graph likewise defers every anonymous plot and counts it in `assoc_refused_deferred`.
-- **OA-TRK-300** The coarse window of an association is per track: a track whose window (the coarse
-  margin plus eight standard deviations) is above the standard search radius is on a fixed-capacity wide
-  list included for each anonymous plot; the bounded polar index is queried at the standard radius, so one
-  uncertain track does not widen every query. Width-band upper bounds and outward-padded radial cells
-  select postings, and the exact `coarse_passes` predicate filters them. The ascending index results
-  merged with the ascending wide list are a superset of every eligible track that could pass its own
-  window, as if every eligible track had been tested. This universal superset property is an implementation
-  requirement; finite regression cases do not prove it for all inputs. A track left out for want of
-  wide-list room is counted in `wide_full`; because it could pair with any anonymous plot, the graph is
-  incomplete and OA-TRK-299 defers it whole. An index build or query that reaches `MAX_BUCKET_POLAR_WORK`
-  clears partial results, marks the graph incomplete, and also defers it whole. If a candidate list exceeds
-  its remaining gate-visit share, all candidate distances are ranked by a packed nonnegative distance-bits
-  and track-index key under the separate bounded ordering allowance; only the nearest candidates are
-  gated, in distance then track-number order (OA-TRK-222). These budgets bound charged work; this
-  requirement makes no latency or strict real-time qualification claim.
+- **OA-TRK-300** The coarse association window is per track, so one uncertain track does not widen
+  every query.
+  - **Wide tracks.** A track whose window exceeds the standard search radius goes on a
+    fixed-capacity wide list, which is tested against every anonymous plot. A track's window is the
+    coarse margin plus eight standard deviations.
+  - **Index.** The bounded polar index is queried at the standard radius. Width-band upper bounds
+    and outward-padded radial cells select candidates, and the exact `coarse_passes` predicate
+    filters them.
+  - **Completeness.** The index results merged with the wide list must contain every eligible track
+    that could pass its own window. This is a requirement on the implementation; the regression
+    tests do not prove it for all inputs.
+  - **Incomplete graphs are deferred whole** (OA-TRK-299) in either of these cases:
+    - a track is left off a full wide list (`wide_full`);
+    - an index build or query reaches `MAX_BUCKET_POLAR_WORK`. Partial results are then cleared.
+  - **Over budget.** A candidate list over its gate-visit share is ranked by distance and track
+    index, and only the nearest are gated (OA-TRK-222).
+  - **No timing claim.** These budgets bound charged work. No latency or real-time claim is made.
 - **OA-TRK-301** Initiation tests an anonymous plot against the anonymous candidates near it, found in a
   grid of the candidates by predicted position (cells and a wide list of fixed capacity for the candidates
   whose reach exceeds the standard one), and converts the plot once. The candidates tested for a plot are
@@ -5592,22 +5599,32 @@ FAA value.
 
 ## Raw scope replay restart witness (oa-scope-replay)
 
-- **OA-SCP-200** The opt-in raw-only replay CLI writes and verifies a versioned restart witness
-  binding exact adaptation and clip bytes, declared receipt basis, effective render/raw settings,
-  frame count, and ordered frame indexes, nanosecond timestamps and pixel hashes. Verification
-  checks the bounded witness checksum and metadata before creating output, then compares each
-  recomputed frame before publishing it; a mismatch refuses further frames and identifies that
-  earlier matching frames may already exist. A successful restart reproduces the same ordered
-  hashes. The witness is limited to 1,000,000 bytes and 10,000 frames; unknown fields, partial
-  lists and incorrect times are refused. Lossy replay cannot produce or pass a witness even with
-  `--allow-loss`. Output never overwrites an existing witness or partial: a recovery copy is
-  synced under an exclusive partial name before a distinct final file is exclusively created
-  and synced. The complete recovery copy remains after success; publication deletes neither
-  file. Interrupted final publication may leave an incomplete final name, which strict
-  verification refuses; the complete partial can be explicitly selected for verification. No
-  hard-link exception weakens the shared sealed-data guard. SHA-256 is integrity evidence, not
-  authentication. Replay starts from the beginning;
-  this feature neither restores process state nor provides supervision or failover.
+- **OA-SCP-200** Raw-only scope replay writes and verifies a restart witness.
+  - **The witness binds:**
+    - the adaptation and clip bytes;
+    - the declared receipt basis;
+    - the effective settings;
+    - the frame count;
+    - each frame's index, time (ns) and pixel hash.
+  - **Limits.** At most 1,000,000 bytes and 10,000 frames. Unknown fields, partial lists and wrong
+    times are refused.
+  - **Verification.**
+    - The checksum and metadata are checked before any output is created.
+    - Each recomputed frame is compared before it is published.
+    - A mismatch stops publication. Earlier matching frames may already exist, and the error says
+      so.
+    - A successful restart reproduces the same hashes.
+  - **Loss.** A lossy replay cannot write or pass a witness, even with `--allow-loss`.
+  - **Writing.** Nothing is overwritten.
+    - A recovery copy is synced under an exclusive partial name. Then a distinct final file is
+      created exclusively and synced.
+    - Both files remain after success.
+    - An interrupted final file is refused by strict verification; the complete partial can be
+      selected instead.
+  - **Limits.**
+    - SHA-256 gives integrity, not authentication.
+    - Replay restarts from the beginning, with no process state, supervision or failover.
+    - The sealed-data guard has no hard-link exception.
 
 ## OpenATCA Core (offline surveillance replay)
 
