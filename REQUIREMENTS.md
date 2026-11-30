@@ -832,9 +832,10 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
 - **OA-XML-019** A parser is reusable: tables keep their construction-time capacity across
   parses (no allocation after initialisation), and no state leaks from one message to the next,
   including after a failed parse.
-- **OA-XML-020** Every real SWIM message in the local sample (`OPENATCA_SCDS`) parses; the test
+- **OA-XML-020** HISTORICAL SOURCE ONLY (no current-code verification credit): Every real SWIM message in the local sample (`OPENATCA_SCDS`) parses; the test
   reports file count, maximum depth, maximum element count and throughput, and skips when the
   variable is unset.
+  Historical source tests: [crates/oa-bench/tests/xml_real_data.rs (removed test lines 28)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L301).
 - **OA-XML-021** The element table is a consistent tree: parents, first children and next
   siblings agree, and a walk from the root visits every element once.
 - **OA-XML-022** The namespace bindings in scope at any point (the sum of the declarations over
@@ -3218,325 +3219,413 @@ so `oa-truth` is wired in later without changing the metric code; until then the
 synthetic world only. Tests use hand-made fixtures; the real-sample test reads
 `OPENATCA_DATA/scds/{sfdps,tbfm,tfms}-20261114T*` and skips when absent.
 
-- **OA-BENCH-001** Every statistic reports N, the signed mean, the RMS, and the median, 95th and 99th
+- **OA-BENCH-001** HISTORICAL SOURCE ONLY (no current-code verification credit): Every statistic reports N, the signed mean, the RMS, and the median, 95th and 99th
   percentile and maximum of the absolute values, by the nearest-rank method (rank `ceil(p*n/100)`, 1-based,
   no interpolation); the result does not depend on the order of the values, non-finite values are skipped,
   and an empty set gives N = 0.
-- **OA-BENCH-002** Every paired-sample metric is split by flight phase (climb, cruise, descent, unknown
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 17)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-002** HISTORICAL SOURCE ONLY (no current-code verification credit): Every paired-sample metric is split by flight phase (climb, cruise, descent, unknown
   from the truth vertical rate, 500 fpm), altitude band (breaks at 10,000, 18,000, 29,000 and 41,000 ft),
   coast flag and association method; each split partitions the samples.
-- **OA-BENCH-003** Truth is consumed as `Truth { query(addr, t_ms) -> Result<TruthSample, NoTruth>, legs }`
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 57)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-003** HISTORICAL SOURCE ONLY (no current-code verification credit): Truth is consumed as `Truth { query(addr, t_ms) -> Result<TruthSample, NoTruth>, legs }`
   with `TruthSample` (lat, lon, baro altitude, east and north velocity, vertical rate, 95% horizontal
   uncertainty, leg) and `NoTruth` (unknown aircraft, no bracket, too uncertain, gap); a time with no truth
   is counted in the exclusions table by reason and never filled in, and a sample whose uncertainty exceeds
   the gate (50 m) is excluded as too uncertain.
-- **OA-BENCH-004** SFDPS extraction reads ERAM track samples (flight key, aircraft identification,
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 439)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-004** HISTORICAL SOURCE ONLY (no current-code verification credit): SFDPS extraction reads ERAM track samples (flight key, aircraft identification,
   position time, receive time, position, reported altitude, track velocity, coast flag), the aircraft
   address and the address hint, handoff events with their event kind and both units, and expanded-route
   points (fix, time, coordinates where given) into struct-of-arrays tables, using the `oa-fixm` decoder.
-- **OA-BENCH-005** TBFM extraction keeps ETA at the meter fix and runway and STA at the scheduling fix and
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 59)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-005** HISTORICAL SOURCE ONLY (no current-code verification credit): TBFM extraction keeps ETA at the meter fix and runway and STA at the scheduling fix and
   runway with the meter fix, flight plan identifier and issue time; TFMS extraction keeps estimated
   arrival and departure times with the flight plan identifier, airports and issue time.
-- **OA-BENCH-006** Every table has a stated capacity; a row past it is dropped and counted by table, and a
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 149)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-006** HISTORICAL SOURCE ONLY (no current-code verification credit): Every table has a stated capacity; a row past it is dropped and counted by table, and a
   document the parser or decoder refuses is counted by feed and not ingested.
-- **OA-BENCH-007** Association takes `aircraftAddress` first, the address hint second and the callsign with
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 189)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-007** HISTORICAL SOURCE ONLY (no current-code verification credit): Association takes `aircraftAddress` first, the address hint second and the callsign with
   the gate last; ambiguous flights (two aircraft pass the gate) are not associated and are counted; every
   flight has one outcome, the outcomes are counted, and the samples of unassociated flights are excluded
   by reason.
-- **OA-BENCH-008** The callsign check compares the ERAM position with the truth: a flight with at least
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 406)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-008** HISTORICAL SOURCE ONLY (no current-code verification credit): The callsign check compares the ERAM position with the truth: a flight with at least
   80% of the shared times within 3 NM horizontally and 1,000 ft vertically is associated as method
   callsign; one that fails the check is still associated, under its own method, so it never leaves the
   results; the address needs no such check; the method is stored per pair and every metric can be split
   by it.
-- **OA-BENCH-009** Cross-track error (T1, positive to the right of the truth track) recovers an injected
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 338)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-009** HISTORICAL SOURCE ONLY (no current-code verification credit): Cross-track error (T1, positive to the right of the truth track) recovers an injected
   bias and noise; along-track error (T2) is reported raw and after fitting one constant time offset by
   least squares (`along = tau * speed`), the offset is published, and the corrected error recovers the
   injected noise.
-- **OA-BENCH-010** The fitted offset drifts when a time bin (or, after trimming 5% either side, an
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-010** HISTORICAL SOURCE ONLY (no current-code verification credit): The fitted offset drifts when a time bin (or, after trimming 5% either side, an
   aircraft group) of at least 30 samples differs from the overall offset by more than 1 s; a drifting
   offset withholds the corrected along-track numbers with the reason while the offset and the raw numbers
   stay published; a large steady offset is not drift.
-- **OA-BENCH-011** Speed error (T3), heading error (T3, truth speed above 30 kt) and altitude error (T4)
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 93)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-011** HISTORICAL SOURCE ONLY (no current-code verification credit): Speed error (T3), heading error (T3, truth speed above 30 kt) and altitude error (T4)
   recover injected biases.
-- **OA-BENCH-012** Publication interval (T5, consecutive position times of one flight, repeats and
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 120)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-012** HISTORICAL SOURCE ONLY (no current-code verification credit): Publication interval (T5, consecutive position times of one flight, repeats and
   intervals over 600 s counted apart) and staleness (T6, receive time minus position time, withheld with
   the reason when the recording has no receive time) are measured from the stream.
-- **OA-BENCH-013** Presence (T7: share of truth flight time in the zone with an ERAM position within
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 133)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-013** HISTORICAL SOURCE ONLY (no current-code verification credit): Presence (T7: share of truth flight time in the zone with an ERAM position within
   30 s, legs with no associated flight counting as absent) and initiation delay (T8: first ERAM position
   minus zone entry or takeoff, signed) match the construction.
-- **OA-BENCH-014** Association errors (T9: the ERAM position closer to another aircraft's truth than to its
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 148)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-014** HISTORICAL SOURCE ONLY (no current-code verification credit): Association errors (T9: the ERAM position closer to another aircraft's truth than to its
   own for 3 or more consecutive tested samples) find the deliberate track swap, list it with both
   aircraft, and report none where there is none.
-- **OA-BENCH-015** Meter-fix ETA error (F1) and scheduled-time error (F2) against the truth crossing of
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 192)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-015** HISTORICAL SOURCE ONLY (no current-code verification credit): Meter-fix ETA error (F1) and scheduled-time error (F2) against the truth crossing of
   the fix (closest approach within 2 NM, not at the end of a truth leg) are reported by look-ahead in
   5-minute bins to 60 minutes; a fix never approached and an estimate issued after the crossing are
   excluded and counted.
-- **OA-BENCH-016** TFMS arrival-estimate error against the truth landing (last truth point on the ground
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 217)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-016** HISTORICAL SOURCE ONLY (no current-code verification credit): TFMS arrival-estimate error against the truth landing (last truth point on the ground
   within 1 NM of a destination threshold) and departure-estimate error against the truth takeoff are
   reported by look-ahead. On the ground is judged in feet above mean sea level (OA-BENCH-110).
-- **OA-BENCH-017** Route conformance (R1) reports the truth distance from ERAM's expanded route in force at
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 248)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-017** HISTORICAL SOURCE ONLY (no current-code verification credit): Route conformance (R1) reports the truth distance from ERAM's expanded route in force at
   each sample, the share of flight time beyond 2 NM, and lists each flight with time beyond it (bounded,
   the rest counted).
-- **OA-BENCH-018** Handoff timing (H1) compares the initiation and acceptance event times with the truth
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 261)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-018** HISTORICAL SOURCE ONLY (no current-code verification credit): Handoff timing (H1) compares the initiation and acceptance event times with the truth
   crossing of the boundary between the transferring and receiving unit, signed, by event. A crossing time
   is taken only where the truth is continuous across it (OA-BENCH-100).
-- **OA-BENCH-019** Samples and estimates that cannot be scored are counted in an exclusions table keyed by
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 275)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-019** HISTORICAL SOURCE ONLY (no current-code verification credit): Samples and estimates that cannot be scored are counted in an exclusions table keyed by
   scope and reason (no truth by kind, not associated by outcome, no meter fix, never within 2 NM, no
   route, and others); nothing is dropped silently.
-- **OA-BENCH-020** The report carries the input file hashes, the code version, the replay state hash, the
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 590)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-020** HISTORICAL SOURCE ONLY (no current-code verification credit): The report carries the input file hashes, the code version, the replay state hash, the
   extraction counts, the scope statement (published track, not internal), the statistics definitions, every
   metric with N and its withheld reason if any, and the exclusions table, in plain text and CSV.
-- **OA-BENCH-021** The same inputs give byte-identical text and CSV reports.
-- **OA-BENCH-022** A directory of raw `.msg` files (name order, no receive time, no replay hash) or of
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 115)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-021** HISTORICAL SOURCE ONLY (no current-code verification credit): The same inputs give byte-identical text and CSV reports.
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 173)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-022** HISTORICAL SOURCE ONLY (no current-code verification credit): A directory of raw `.msg` files (name order, no receive time, no replay hash) or of
   `.oaf` recordings (receive times, replay pipeline state hash, identical on repeat) loads; the input hash
   of one file is its SHA-256 and of several is the SHA-256 of the `name:sha256` lines.
-- **OA-BENCH-023** The `oa-bench` binary refuses `--adsb` without `--out` and a non-positive truth gate
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 270)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-023** HISTORICAL SOURCE ONLY (no current-code verification credit): The `oa-bench` binary refuses `--adsb` without `--out` and a non-positive truth gate
   override (exit 2), runs the synthetic world with `--synthetic --out <dir>` writing `report.txt` and `report.csv`
   with every self-test check passing and identical bytes on a repeat, and prints extraction counts with
   `--extract-only`.
-- **OA-BENCH-024** On the real 2026-11-14 sample (skipped when absent) extraction yields the expected
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 199)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-024** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real 2026-11-14 sample (skipped when absent) extraction yields the expected
   counts: 13,268 ERAM track samples, 2,807 handoff events, 265 expanded routes with 1,397 points, 165
   flights with `aircraftAddress`, no capacity drops, and no refused TBFM or TFMS document.
-- **OA-BENCH-025** The synthetic self-test (closed-form truth; injected bias, noise, time offset,
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 495)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-025** HISTORICAL SOURCE ONLY (no current-code verification credit): The synthetic self-test (closed-form truth; injected bias, noise, time offset,
   decimation, receive delay, coasting, dropout, start delay, estimate errors, handoff times, an off-route
   stretch and a track swap) is recovered by every metric within its stated tolerance (26 checks, the last two on the callsign-only aircraft with a 20 km error that stays in the headline).
-- **OA-BENCH-026** A truth built from a plain lookup table and the same legs gives the same paired samples
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 35)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-026** HISTORICAL SOURCE ONLY (no current-code verification credit): A truth built from a plain lookup table and the same legs gives the same paired samples
   and metrics as the closed-form truth, so the interface needs nothing but the query and the legs.
-- **OA-BENCH-027** The address hint associates a flight that has no aircraftAddress, is stored as its own
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 475)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-027** HISTORICAL SOURCE ONLY (no current-code verification credit): The address hint associates a flight that has no aircraftAddress, is stored as its own
   method, and a hint with no truth aircraft is not retried by callsign.
-- **OA-BENCH-028** `oa-truth` query answers map onto the benchmark's truth interface reason for reason:
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 525)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-028** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-truth` query answers map onto the benchmark's truth interface reason for reason:
   unknown aircraft, outside legs, no nearby report and too uncertain each map to the same-named
   benchmark reason with the same meaning; a sample keeps its position, velocity,
   uncertainty and leg, with altitude and vertical rate rounded to whole units.
-- **OA-BENCH-029** Truth legs are `oa-truth`'s legs in index order with their first and last whole
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 137)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-029** HISTORICAL SOURCE ONLY (no current-code verification credit): Truth legs are `oa-truth`'s legs in index order with their first and last whole
   millisecond; the leg callsign is the most frequent callsign among the decoded reports of the address
   inside the leg's span, and `None` when no report carries one.
-- **OA-BENCH-030** The truth gates come from `oa-truth`'s configuration (design: 10 s bracket, 50 m); the
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 188)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-030** HISTORICAL SOURCE ONLY (no current-code verification credit): The truth gates come from `oa-truth`'s configuration (design: 10 s bracket, 50 m); the
   bracket and uncertainty overrides change it, and the report's truth section carries the gates, the
   statistics, the removals by reason, the leave-one-out table and the truth digest.
-- **OA-BENCH-031** An OAF1 ADS-B clip is read through `oa-feed` and `oa-adsb` into reports, counting
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 206)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-031** HISTORICAL SOURCE ONLY (no current-code verification credit): An OAF1 ADS-B clip is read through `oa-feed` and `oa-adsb` into reports, counting
   frames that did not decode, and its SHA-256 is the input hash.
-- **OA-BENCH-032** The airspace lookups come from the M0 model: fixes and navaids by identifier (not
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 250)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-032** HISTORICAL SOURCE ONLY (no current-code verification credit): The airspace lookups come from the M0 model: fixes and navaids by identifier (not
   airports), airports by ICAO and FAA identifier with elevation and thresholds, the model's ARTCC as the
   zone, and the containing ARTCC as the unit where exactly one contains the point (OA-BENCH-111).
-- **OA-BENCH-033** `oa-bench --adsb <clip.oaf>` runs end to end: on a hand-made clip and SFDPS fixture
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 334)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-033** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-bench --adsb <clip.oaf>` runs end to end: on a hand-made clip and SFDPS fixture
   whose track is 500 m left of the truth, T1 recovers -500 m (cross-track, positive right) within 2 m with
   every sample paired; the report holds the truth section, the clip hash and the gate values, a repeat gives
   identical bytes, and an override of the gates is recorded in the header with its reason.
-- **OA-BENCH-034** On the real ADS-B clip and the SCDS sample (skipped when `OPENATCA_DATA` or
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 391)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-034** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real ADS-B clip and the SCDS sample (skipped when `OPENATCA_DATA` or
   `OPENATCA_ADSB_CLIP` is unset), whose times do not overlap, the run completes with no paired samples and
   an exclusions table.
-- **OA-BENCH-035** Association never depends on the error being measured. A callsign flight is kept when
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 494)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-035** HISTORICAL SOURCE ONLY (no current-code verification credit): Association never depends on the error being measured. A callsign flight is kept when
   truth overlaps it in time (at least 5 shared times) and lies within 50 NM of its positions for 80% of
   them; a flight that fails the 3 NM / 1,000 ft check is associated all the same under its own method
   (callsign, failed the check), counted in the headline rows, split out by the method split, and listed
   as a case. Two or more callsign candidates are ambiguous.
-- **OA-BENCH-036** An address or address-hint association is checked without using ERAM's accuracy:
+  Historical source tests: [crates/oa-bench/tests/fairness.rs (removed test lines 94)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L201).
+- **OA-BENCH-036** HISTORICAL SOURCE ONLY (no current-code verification credit): An address or address-hint association is checked without using ERAM's accuracy:
   callsigns that contradict (both known, none of the truth legs agrees) or ERAM positions beyond the 50 NM
   region for more than 20% of the shared times make it implausible; with too few shared times it is
   trusted and counted as unchecked. An implausible flight is not in the primary rows and its cross-track,
   raw along-track and altitude errors are published in separate flagged tables, each flight listed with
   its reason; an address with a believable error is trusted as before.
-- **OA-BENCH-037** The statistics of an empty set have n = 0 and NaN in every other field, never 0.0; the
+  Historical source tests: [crates/oa-bench/tests/fairness.rs (removed test lines 107)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L201).
+- **OA-BENCH-037** HISTORICAL SOURCE ONLY (no current-code verification credit): The statistics of an empty set have n = 0 and NaN in every other field, never 0.0; the
   text report prints such a row as "no data" and the CSV as `NA`; scalars of an empty set (presence, share
   of time beyond the route limit, largest per-flight share, offset deviations with nothing tested) are NaN
   and print the same way; no report contains the text `NaN`.
-- **OA-BENCH-038** Raw along-track error is the primary along-track result and the offset-corrected one
+  Historical source tests: [crates/oa-bench/tests/fairness.rs (removed test lines 123)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L201).
+- **OA-BENCH-038** HISTORICAL SOURCE ONLY (no current-code verification credit): Raw along-track error is the primary along-track result and the offset-corrected one
   is secondary, and says that the fitted offset cannot be told apart from real ERAM lag. The offset is
   published with its sample standard error, its between-aircraft standard error and a 95% half-width
   (1.96 times the larger); the drift test keeps its 5% trim and also publishes the untrimmed largest
   group deviation and the five worst aircraft groups.
-- **OA-BENCH-039** A tracker's output columns are scored by the same code path as ERAM's samples: the
+  Historical source tests: [crates/oa-bench/tests/fairness.rs (removed test lines 170)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L201).
+- **OA-BENCH-039** HISTORICAL SOURCE ONLY (no current-code verification credit): A tracker's output columns are scored by the same code path as ERAM's samples: the
   tracker entry point is the legacy-table adapter followed by the one benchmark function, gives a
   report identical to calling the two directly, and yields the same metrics, in the same order, with the
   same offset scalars and notes as an ERAM run; a tracker that lags the truth shows the lag in the raw
   along-track error.
-- **OA-BENCH-040** A tracker's output scored in address ranges gives the report of the same rows scored
+  Historical source tests: [crates/oa-bench/tests/fairness.rs (removed test lines 198)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L201).
+- **OA-BENCH-040** HISTORICAL SOURCE ONLY (no current-code verification credit): A tracker's output scored in address ranges gives the report of the same rows scored
   in one piece, byte for byte in the text and the CSV, whatever order the flights are in the table and
   whatever order the ranges are added in: the case lists (association, T9) are sorted by severity, truth
   address and time before they are cut to 200, and every sum behind a statistic (means, RMS, the along-track
   offset fit) is exactly rounded, so the order of the values cannot change a bit. T5 is summed from whole
   milliseconds in both paths.
-- **OA-BENCH-041** Scoring in address ranges refuses ranges that overlap, ranges that together leave any
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 237, 285)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-BENCH-041** HISTORICAL SOURCE ONLY (no current-code verification credit): Scoring in address ranges refuses ranges that overlap, ranges that together leave any
   key from 0 to 0xFFFFFFFF uncovered (the radar-only tracks keyed from 0x40000000 included), and a chunk with
   a flight keyed or associated outside its range; no flight or truth leg is counted twice or dropped.
-- **OA-BENCH-042** The headline tables T1, T2-raw and T4 carry the number of flagged flights and of their paired
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 305)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-BENCH-042** HISTORICAL SOURCE ONLY (no current-code verification credit): The headline tables T1, T2-raw and T4 carry the number of flagged flights and of their paired
   samples that they leave out (`flagged_flights_excluded`, `flagged_points_excluded`) and a last row, "all
   associated including flagged", over the headline and the flagged samples together; the other rows are
   unchanged, and the run in ranges gives the same.
-- **OA-BENCH-043** A chunk scored in address ranges is accepted only when its plan-data results (F1 to F3, R1,
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 350)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-BENCH-043** HISTORICAL SOURCE ONLY (no current-code verification credit): A chunk scored in address ranges is accepted only when its plan-data results (F1 to F3, R1,
   H1) equal exactly what a table with no data gives, NaN included; a result that differs only in a NaN is
   refused, not read as empty.
-- **OA-BENCH-044** The association of a run in address ranges is the real one, one entry per flight with the
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 403)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-BENCH-044** HISTORICAL SOURCE ONLY (no current-code verification credit): The association of a run in address ranges is the real one, one entry per flight with the
   chunks' associations in range order, and its counts equal those of the run in one piece; it is never an
   empty stand-in.
-- **OA-BENCH-045** Reading an ADS-B clip drops only a record that cannot be read (position or flags out of
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 441)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-BENCH-045** HISTORICAL SOURCE ONLY (no current-code verification credit): Reading an ADS-B clip drops only a record that cannot be read (position or flags out of
   range), counts it apart from refused frames, and keeps the other records of its frame.
-- **OA-BENCH-050** A route is never joined across a point that cannot be placed: an expanded route with an
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 237)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-050** HISTORICAL SOURCE ONLY (no current-code verification credit): A route is never joined across a point that cannot be placed: an expanded route with an
   unplaced point between two others is excluded and counted (a dogleg whose middle fix is unknown is not
   scored as the straight line, whatever the truth does), while unplaced points at either end only shorten it.
-- **OA-BENCH-051** A fix identifier that names more than one place is never resolved by row order: the airspace
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 147, 160)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-051** HISTORICAL SOURCE ONLY (no current-code verification credit): A fix identifier that names more than one place is never resolved by row order: the airspace
   lookup lists every distinct place (rows at one place are one place), answers a single place only when
   there is one, and counts the ambiguous identifiers; a route chooses the place clearly nearest to the
   previous placed point and otherwise is excluded and counted; a meter fix is the one place inside the zone
   or the estimate is excluded and counted.
-- **OA-BENCH-052** Meter-fix crossings, takeoffs and landings are taken from the one truth leg that overlaps the
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 191, 207, 385)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191); [crates/oa-bench/tests/wire.rs (removed test lines 370)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-052** HISTORICAL SOURCE ONLY (no current-code verification credit): Meter-fix crossings, takeoffs and landings are taken from the one truth leg that overlaps the
   flight plan's active interval the most (the 60 minutes after issue when the plan has no ERAM sample) and
   cached per leg (a meter fix per passage, OA-BENCH-071): one aircraft flying two trips with a perfect estimate for each scores zero error on both.
-- **OA-BENCH-053** A truth leg that begins or ends near a runway threshold with no barometric altitude is not a
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 336)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-053** HISTORICAL SOURCE ONLY (no current-code verification credit): A truth leg that begins or ends near a runway threshold with no barometric altitude is not a
   takeoff or landing: the estimate is excluded and counted with that reason.
-- **OA-BENCH-054** The common-time comparison scores two systems at the same truth times: two systems with the
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 349)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-054** HISTORICAL SOURCE ONLY (no current-code verification credit): The common-time comparison scores two systems at the same truth times: two systems with the
   same error at every instant but different publication rates have different native RMS and equal
   common-time RMS, a grid time counts only when both have a paired sample within the tolerance, and the
   grid times left out are counted (duplicate tracks: OA-BENCH-070).
-- **OA-BENCH-055** The legacy extraction accepts exactly the documents the replay pipeline accepts: both build
+  Historical source tests: [crates/oa-bench/tests/common_time.rs (removed test lines 51, 84)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L176); [crates/oa-bench/tests/validation_contract.rs (removed test lines 37)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L291).
+- **OA-BENCH-055** HISTORICAL SOURCE ONLY (no current-code verification credit): The legacy extraction accepts exactly the documents the replay pipeline accepts: both build
   their parser and decoders from the replay's one definition of the limits (`doc_xml_limits`, `doc_fixm_limits`,
   the table sizes) and both decode as far as the tables fit, so a 2 MiB SFDPS document with ignored text, and
   SFDPS, TBFM and TFMS documents with more rows than a table holds, give the same accepted row counts in both,
   not a whole refused document in one and a kept prefix in the other. The rows past the table are counted
   (`rows_not_decoded`) and the report shows the documents the extraction refused over all feeds.
-- **OA-BENCH-056** A flight plan identifier that more than one flight used never joins an estimate to the first
+  Historical source tests: [crates/oa-bench/tests/population.rs (removed test lines 48, 65, 90, 119)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L231).
+- **OA-BENCH-056** HISTORICAL SOURCE ONLY (no current-code verification credit): A flight plan identifier that more than one flight used never joins an estimate to the first
   flight: the plan index keeps every flight of an identifier (bounded; flights past the bound are counted), and
   an estimate resolves to the one flight whose active interval (the interval of OA-BENCH-052) contains its issue
   time and whose callsign does not contradict the aircraft identification the estimate carries. No such flight,
   or more than one, excludes the estimate with a named reason. The result does not depend on the order the
   flights were ingested in.
-- **OA-BENCH-057** An ADS-B clip that ends inside a frame (a partial header or a partial body) keeps its valid
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 485, 499, 516, 534)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-057** HISTORICAL SOURCE ONLY (no current-code verification credit): An ADS-B clip that ends inside a frame (a partial header or a partial body) keeps its valid
   frames and counts the partial frame with the frames it refused.
-- **OA-BENCH-058** The digest of an input file is computed from the bytes that are ingested, in the same read:
+  Historical source tests: [crates/oa-bench/tests/wire.rs (removed test lines 552)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-058** HISTORICAL SOURCE ONLY (no current-code verification credit): The digest of an input file is computed from the bytes that are ingested, in the same read:
   a file that changes between listing and reading, or while it is read, gives the digest of the bytes scored,
   never of another copy. `.msg` files are hashed as they are read, `.oaf` and `.oaf.gz` recordings as the replay
   merge reads them and the ADS-B clip as its frame loop reads it; a file whose read does not reach its end is an
   error, not a digest. The report notes this for the feed inputs and for the clip. A `.msg` file past the size
   limit is refused (OA-BENCH-092).
-- **OA-BENCH-059** An estimate whose plan identifier names one recorded flight joins it unless both carry an
+  Historical source tests: [crates/oa-bench/tests/input_digest.rs (removed test lines 112, 137, 195, 215)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L221).
+- **OA-BENCH-059** HISTORICAL SOURCE ONLY (no current-code verification credit): An estimate whose plan identifier names one recorded flight joins it unless both carry an
   aircraft identification and the two differ (the identifier was reused by a flight outside the recording): then
   it is excluded with a named reason. There is no time check for a lone flight, so an estimate issued before the
   flight's first ERAM sample still joins.
-- **OA-BENCH-060** An estimate whose plan identifier was used by more flights than the plan index keeps is
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 552)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-060** HISTORICAL SOURCE ONLY (no current-code verification credit): An estimate whose plan identifier was used by more flights than the plan index keeps is
   excluded with a named reason, never resolved against the flights kept; the overflow count is in the report.
-- **OA-BENCH-061** Among several flights of one plan identifier, an estimate goes to the one flight whose callsign
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 578)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-061** HISTORICAL SOURCE ONLY (no current-code verification credit): Among several flights of one plan identifier, an estimate goes to the one flight whose callsign
   equals its aircraft identification (OA-BENCH-090) when exactly one does, even if its issue time is outside that flight's
   active interval (an estimate issued before the flight's first ERAM sample is not handed to the neighbouring
   flight or dropped); otherwise the active interval of OA-BENCH-052, with its 60-minute rule for a flight with
   no ERAM sample, decides.
-- **OA-BENCH-062** The digest covers every byte of every read, including reads after a zero-length read; the
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 604)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-062** HISTORICAL SOURCE ONLY (no current-code verification credit): The digest covers every byte of every read, including reads after a zero-length read; the
   digest of a file whose last read was not a zero-length read is an error, not a digest.
-- **OA-BENCH-070** The common-time comparison never picks a row by its error: among rows of one system for one
+  Historical source tests: [crates/oa-bench/src/input.rs (removed test lines 771)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L71).
+- **OA-BENCH-070** HISTORICAL SOURCE ONLY (no current-code verification credit): The common-time comparison never picks a row by its error: among rows of one system for one
   aircraft at one time (several flight records), it uses the row of the flight with the most paired samples
   for that aircraft over the whole run, the lowest flight index on a tie, whatever the grid phase; every other
   row at that time is counted as a duplicate-track sample and reported beside C1 for each system.
-- **OA-BENCH-071** Each contiguous stretch of a truth leg inside the 2 NM radius of a meter fix is one passage,
+  Historical source tests: [crates/oa-bench/tests/common_time.rs (removed test lines 125, 143)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L176).
+- **OA-BENCH-071** HISTORICAL SOURCE ONLY (no current-code verification credit): Each contiguous stretch of a truth leg inside the 2 NM radius of a meter fix is one passage,
   its time the closest approach within the stretch. An estimate is scored against the first passage that ends
   after its issue time (the passage it is issued in, when issued inside one); the estimated time never chooses
   it. A leg crossing a fix at 11:30 and again at 12:30 scores an estimate issued at 12:05 against 12:30.
   Passages are cached per (leg, fix, passage). F3 takes one takeoff (leg start) and one landing (leg end) per
   leg, so it has no second occurrence in a leg to choose between.
-- **OA-BENCH-072** The report header carries metrics version 2 and a scoring-code digest: SHA-256, in hex, over
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 692, 704)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191).
+- **OA-BENCH-072** HISTORICAL SOURCE ONLY (no current-code verification credit): The report header carries metrics version 2 and a scoring-code digest: SHA-256, in hex, over
   the name, length and text of the metric modules (included at build, hashed at run time), plus the build's
   `OPENATCA_SOURCE_REV` when set. A change to those modules changes the digest.
-- **OA-BENCH-090** Every join on an identifier compares one normal form: leading white space skipped, cut at the
+  Historical source tests: [crates/oa-bench/tests/stats_report.rs (removed test lines 257, 270)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L271).
+- **OA-BENCH-090** HISTORICAL SOURCE ONLY (no current-code verification credit): Every join on an identifier compares one normal form: leading white space skipped, cut at the
   first zero or white space, ASCII upper case, zero padded. That covers callsign against aircraft identification
   (one flight or several), plan identifier in the plan index and in every lookup into it (TBFM, TFMS, the
   matching counts), and fix and airport names against the airspace model. Two accepted spellings of one
   identifier (case, padding) never score differently.
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 716, 741, 757)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191); [crates/oa-bench/tests/wire.rs (removed test lines 570)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
 - **OA-BENCH-091** The extraction counts list what the decoders refused: SFDPS messages rejected by reason and
   field errors in kept rows by field, TBFM flights and TFMS messages refused for a field by field index and by
   reason, each with its total. The arrival assigned-altitude rescan also breaks unsupported FIXM roots down into
   absent roots, other local names and `MessageCollection` roots with a non-NAS namespace, without reporting raw
   names or namespace values. A row or field that did not reach scoring is in one of the counts.
-- **OA-BENCH-092** An input file is bounded. A `.msg` file longer than the replay parser's document limit plus
+- **OA-BENCH-092** HISTORICAL SOURCE ONLY (no current-code verification credit): An input file is bounded. A `.msg` file longer than the replay parser's document limit plus
   64 KiB, by its length or because it grows while read, is not kept: it is read to its end through a fixed
   buffer and refused as a document (OA-BENCH-102). The airspace snapshot is read with a cap against the
   snapshot size limit and refused (the load fails, naming the file) when longer. No read allocates more than
   the limit.
-- **OA-BENCH-100** A handoff crossing time is derived from truth only where the truth is continuous across the
+  Historical source tests: [crates/oa-bench/tests/input_digest.rs (removed test lines 353)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L221).
+- **OA-BENCH-100** HISTORICAL SOURCE ONLY (no current-code verification credit): A handoff crossing time is derived from truth only where the truth is continuous across the
   boundary: the last sample over the transferring unit and the first over the receiving unit are no further
   apart than the truth leg gap (`oa_truth::LEG_GAP_MS`) and the unit is known at every refinement probe.
   Otherwise the handoff is excluded as "crossing inside a truth gap" and counted. With
   several crossings in the window the one nearest the event is used.
-- **OA-BENCH-101** Mean and RMS are summed on values scaled by a power of two near the largest magnitude, so
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 98, 111, 124)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241).
+- **OA-BENCH-101** HISTORICAL SOURCE ONLY (no current-code verification credit): Mean and RMS are summed on values scaled by a power of two near the largest magnitude, so
   finite input gives no overflow or underflow to a perfect value: `[1e200]` has RMS 1e200, values near
   `f64::MAX` and the smallest subnormal give their RMS, and one huge value among ordinary ones is not
   lost. A statistic still not finite is NaN (not computable), never 0.
-- **OA-BENCH-102** A `.msg` file longer than a document can be is counted as a refused document of its feed
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 168, 182, 193, 203)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241).
+- **OA-BENCH-102** HISTORICAL SOURCE ONLY (no current-code verification credit): A `.msg` file longer than a document can be is counted as a refused document of its feed
   with the reason "longer than a document can be" and the load continues; its bytes are all in the input
   digest.
-- **OA-BENCH-103** A fix passage whose stretch inside the radius begins or ends at a hole in the truth has no
+  Historical source tests: [crates/oa-bench/tests/input_digest.rs (removed test lines 294, 307, 319)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L221).
+- **OA-BENCH-103** HISTORICAL SOURCE ONLY (no current-code verification credit): A fix passage whose stretch inside the radius begins or ends at a hole in the truth has no
   closest-approach time. The sum of squared milliseconds behind a histogram RMS that leaves the range of a
   `u128` gives an RMS of NaN, not a wrapped or panicking one.
-- **OA-BENCH-110** The takeoff and landing ground test never compares pressure altitude with field elevation
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 203, 215)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241).
+- **OA-BENCH-110** HISTORICAL SOURCE ONLY (no current-code verification credit): The takeoff and landing ground test never compares pressure altitude with field elevation
   (feet above mean sea level). The truth altitude becomes `pressure_alt + (altimeter inHg - 29.92) * 1000`
   with the field's METAR altimeter setting nearest in time and within 60 minutes (the earlier of two equally
   near; a value outside 27 to 32 inHg is no setting). A field with no such setting excludes the event as
   "no altimeter setting for the field" and counts it; nothing is assumed (`oa-bench --metar <dir>` supplies
   the settings, and without it every such event is excluded).
-- **OA-BENCH-111** A point inside the areas of more than one ARTCC has no unit: facility-name order never
+  Historical source tests: [crates/oa-bench/tests/events.rs (removed test lines 809)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L191); [crates/oa-bench/tests/reference_frames.rs (removed test lines 57, 75, 88, 105)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L236).
+- **OA-BENCH-111** HISTORICAL SOURCE ONLY (no current-code verification credit): A point inside the areas of more than one ARTCC has no unit: facility-name order never
   chooses. A handoff whose truth window holds such a point is excluded from H1 as "truth position inside more
   than one ARTCC area, unit ambiguous" and counted, and the report lists each overlapping facility pair with
   the number of such positions examined.
-- **OA-BENCH-112** Distances and east-north error components use the WGS-84 geodesic inverse and direct
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 245)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241); [crates/oa-bench/tests/wire.rs (removed test lines 596, 605)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L296).
+- **OA-BENCH-112** HISTORICAL SOURCE ONLY (no current-code verification credit): Distances and east-north error components use the WGS-84 geodesic inverse and direct
   solutions of `oa-geo`, not a small-distance tangent plane: 89.99 N at 0 E and 180 E are 2233.9 m apart
   with the other point due north, 90 degrees along the equator is 10 018 754 m, and a mid-latitude pair
   agrees with the old tangent plane to a tenth of a percent. An invalid position gives NaN, which the pairing
   excludes and counts.
-- **OA-BENCH-113** `dist_to_polyline` is the exact WGS-84 geodesic distance to the nearest geodesic segment
+  Historical source tests: [crates/oa-bench/tests/reference_frames.rs (removed test lines 124, 139, 150, 165, 174)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L236).
+- **OA-BENCH-113** HISTORICAL SOURCE ONLY (no current-code verification credit): `dist_to_polyline` is the exact WGS-84 geodesic distance to the nearest geodesic segment
   (`oa_airspace::geom::exact_edge_m`), within 1 m of a dense-sampling brute force on a 600 NM segment.
-- **OA-BENCH-114** The synthetic world's truth velocity (and the velocity of its ERAM stream) is true east and north at
+  Historical source tests: [crates/oa-bench/tests/reference_frames.rs (removed test lines 174)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L236).
+- **OA-BENCH-114** HISTORICAL SOURCE ONLY (no current-code verification credit): The synthetic world's truth velocity (and the velocity of its ERAM stream) is true east and north at
   the aircraft's position, the plane velocity carried through the same geodesic map as the positions: its heading
   equals the heading of the position track to 0.01 degrees.
-- **OA-BENCH-115** The bench publishes `T3-heading-grid`: the heading error regressed on `(lon - mean lon) * sin(lat)`,
+  Historical source tests: [crates/oa-bench/tests/selftest.rs (removed test lines 618)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L256).
+- **OA-BENCH-115** HISTORICAL SOURCE ONLY (no current-code verification credit): The bench publishes `T3-heading-grid`: the heading error regressed on `(lon - mean lon) * sin(lat)`,
   with slope, standard error, count and the reference longitude; slope 1 for an injected error equal to that term, 0
   for none.
-- **OA-BENCH-116** A handoff crossing time is given only where the truth is available and definite at every probe of
+  Historical source tests: [crates/oa-bench/tests/heading_grid.rs (removed test lines 50, 61, 74, 95)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L206).
+- **OA-BENCH-116** HISTORICAL SOURCE ONLY (no current-code verification credit): A handoff crossing time is given only where the truth is available and definite at every probe of
   the search and on both sides of the bracket; a crossing that may lie inside a gap in the truth is excluded and
   counted as "crossing inside a truth gap". Without a gap it is located to 1 s.
-- **OA-BENCH-117** T8 is the time of the first associated position of the leg minus the zone entry, or, for a leg
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 137, 155)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241).
+- **OA-BENCH-117** HISTORICAL SOURCE ONLY (no current-code verification credit): T8 is the time of the first associated position of the leg minus the zone entry, or, for a leg
   that starts inside the zone, minus its observed takeoff (OA-BENCH-125). A value of zero or less is not a delay: it
   is counted as `established_before_entry` and left out of the distribution; a pop-up 20 s after entry gives 20 s.
-- **OA-BENCH-118** `legacy_from_track_samples_by_leg` makes one flight per truth leg of an address (a row goes
+  Historical source tests: [crates/oa-bench/tests/initiation.rs (removed test lines 85, 98)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L216).
+- **OA-BENCH-118** HISTORICAL SOURCE ONLY (no current-code verification credit): `legacy_from_track_samples_by_leg` makes one flight per truth leg of an address (a row goes
   to the latest leg of its address starting at or before its time), so the publication interval (T5) is never
   taken between two trips of one aircraft.
-- **OA-BENCH-119** `check_split` refuses a split of the ADS-B reports into the tracker's set A and the truth's
+  Historical source tests: [crates/oa-bench/tests/tracker_input.rs (removed test lines 169)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L286).
+- **OA-BENCH-119** HISTORICAL SOURCE ONLY (no current-code verification credit): `check_split` refuses a split of the ADS-B reports into the tracker's set A and the truth's
   set B when an (address, time) is in both sets or a set holds two reports of the same address, time and
   content: a typed violation, a hard error of the run and not a warning.
-- **OA-BENCH-120** `score_track_samples` and the `oa-track` scorer build the legacy table by truth leg, so T5
+  Historical source tests: [crates/oa-bench/tests/split_check.rs (removed test lines 31, 40, 58)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L266).
+- **OA-BENCH-120** HISTORICAL SOURCE ONLY (no current-code verification credit): `score_track_samples` and the `oa-track` scorer build the legacy table by truth leg, so T5
   of a scored run is per trip, not pooled across the trips of one address.
-- **OA-BENCH-121** `observation_key` is the one identity of an ADS-B report for the split and its check: address,
+  Historical source tests: [crates/oa-bench/tests/tracker_input.rs (removed test lines 210)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L286).
+- **OA-BENCH-121** HISTORICAL SOURCE ONLY (no current-code verification credit): `observation_key` is the one identity of an ADS-B report for the split and its check: address,
   time and every field scoring or quality handling reads (position, altitudes, vertical rate, speed, track,
   squawk, flags, source, category, NIC, NACp, NACv, SIL, SIL type, version). Reports of one address and time
   that differ in any of them are not copies: they stay together on one side, ordered by the key, so the
   retained evidence and the scores do not depend on input order.
-- **OA-BENCH-122** `load_metar_dir` reads each METAR file once into memory and hashes and parses those bytes, so
+  Historical source tests: [crates/oa-bench/tests/split_check.rs (removed test lines 79)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L266).
+- **OA-BENCH-122** HISTORICAL SOURCE ONLY (no current-code verification credit): `load_metar_dir` reads each METAR file once into memory and hashes and parses those bytes, so
   the reported digest describes the data scored even if the file changes between reads.
-- **OA-BENCH-123** `T3-heading-grid` does not depend on the order of the pairs: longitudes are taken relative to
+  Historical source tests: [crates/oa-bench/tests/input_digest.rs (removed test lines 367)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L221).
+- **OA-BENCH-123** HISTORICAL SOURCE ONLY (no current-code verification credit): `T3-heading-grid` does not depend on the order of the pairs: longitudes are taken relative to
   the smallest longitude of the samples and the samples are summed in sorted order. A cohort spanning more than
   90 degrees of longitude is refused (scalar `refused_span` is 1, no slope), not fitted to an arbitrary anchor.
-- **OA-BENCH-124** `stats_of` keeps in the mean what scaling by a power of two rounds away from values too small
+  Historical source tests: [crates/oa-bench/tests/heading_grid.rs (removed test lines 131)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L206).
+- **OA-BENCH-124** HISTORICAL SOURCE ONLY (no current-code verification credit): `stats_of` keeps in the mean what scaling by a power of two rounds away from values too small
   for the scaled range: `[1e308, -1e308, 1e-300]` has mean 3.33e-301, equal to the exact sum over the count.
-- **OA-BENCH-125** A takeoff in T8 is an observed event: the first airborne ADS-B report after a ground report
+  Historical source tests: [crates/oa-bench/tests/robust.rs (removed test lines 316)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L241).
+- **OA-BENCH-125** HISTORICAL SOURCE ONLY (no current-code verification credit): A takeoff in T8 is an observed event: the first airborne ADS-B report after a ground report
   inside the truth leg (`LegStart::Takeoff`, with the gap back to the last ground report as the stated
   uncertainty, `takeoff_time_uncertainty_s_max`). A leg that begins inside the zone is measured from its takeoff;
   one whose first stated ground state is airborne is excluded and counted as `legs_first_seen_airborne_in_zone`,
   one never airborne as `legs_starting_inside_zone_never_airborne`, one with no ground indication as
   `legs_starting_inside_zone_no_ground_report`. No altitude cutoff is used.
-- **OA-BENCH-126** T7 counts every grid point whose truth query failed, by reason (`truth_grid_points_failed_*`),
+  Historical source tests: [crates/oa-bench/tests/takeoff.rs (removed test lines 98, 110, 120, 130, 147)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L276).
+- **OA-BENCH-126** HISTORICAL SOURCE ONLY (no current-code verification credit): T7 counts every grid point whose truth query failed, by reason (`truth_grid_points_failed_*`),
   with the total and the usable points, and says that presence is conditional on usable truth; a leg with no usable
   truth at any point is counted as `legs_no_usable_truth`, not as never in the zone.
-- **OA-BENCH-127** A pair whose truth ground speed is below 30 kt is left out of the heading statistics with a
+  Historical source tests: [crates/oa-bench/tests/takeoff.rs (removed test lines 166, 199)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L276).
+- **OA-BENCH-127** HISTORICAL SOURCE ONLY (no current-code verification credit): A pair whose truth ground speed is below 30 kt is left out of the heading statistics with a
   counted reason, `T3-heading: truth speed below 30 kt`.
-- **OA-BENCH-128** The airspace lookups keep airports of two ICAO regions that share an identifier apart:
+  Historical source tests: [crates/oa-bench/tests/pair_heading.rs (removed test lines 75, 88)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L226).
+- **OA-BENCH-128** HISTORICAL SOURCE ONLY (no current-code verification credit): The airspace lookups keep airports of two ICAO regions that share an identifier apart:
   thresholds join the airport of their own region, and an identifier naming airports of more than one region is
   not answered and is counted (`ambiguous_airports`).
-- **OA-BENCH-129** Rows, samples and values the benchmark leaves out are counted under a named reason and
+  Historical source tests: [crates/oa-bench/tests/airport_identity.rs (removed test lines 55, 72)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L156).
+- **OA-BENCH-129** HISTORICAL SOURCE ONLY (no current-code verification credit): Rows, samples and values the benchmark leaves out are counted under a named reason and
   reported, not dropped: tracker rows of a flight the table refuses, SFDPS, TBFM and TFMS rows ingest cannot
   place, samples left out of the T2 offset fit and of the common-time comparison (non-finite or slow), and truth
   states with a non-finite or out-of-range altitude or vertical rate, which are refused as `NoTruth::NotFinite`.
-- **OA-BENCH-130** T9 names the nearest other aircraft the same way whatever the order of the legs: of two at the
+  Historical source tests: [crates/oa-bench/tests/counted_drops.rs (removed test lines 31, 73, 100, 135)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L181); [crates/oa-bench/tests/extract.rs (removed test lines 644, 687, 703)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196).
+- **OA-BENCH-130** HISTORICAL SOURCE ONLY (no current-code verification credit): T9 names the nearest other aircraft the same way whatever the order of the legs: of two at the
   same distance, the lower address, with such samples counted (`nearest_tied_samples`). The legs looked at over a
   call are bounded by `SwapConfig::max_leg_visits`; a sample past it is refused and counted
   (`samples_refused_work_budget`). T9 measures nearness, not identity.
-- **OA-BENCH-131** T4 compares ERAM altitude with the truth on ERAM's own reference. A reported value at or
+  Historical source tests: [crates/oa-bench/tests/counted_drops.rs (removed test lines 219, 233)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L181).
+- **OA-BENCH-131** HISTORICAL SOURCE ONLY (no current-code verification credit): T4 compares ERAM altitude with the truth on ERAM's own reference. A reported value at or
   above 18,000 ft is a flight level, compared with the truth pressure altitude as it is. A lower value is an
   altitude set with the local altimeter setting, so the truth is first brought to indicated altitude with
   `pressure altitude + (inHg - 29.92) * 1000` ft, using the setting of the nearest station (by position) that has
@@ -3544,7 +3633,8 @@ synthetic world only. Tests use hand-made fixtures; the real-sample test reads
   counted under `T4` / `no altimeter setting`, never compared uncorrected. T4 reports `compared_as_flight_level`,
   `corrected_with_altimeter`, `excluded_no_altimeter_setting` and `mean_altimeter_correction_ft`; the flagged view
   applies the same correction.
-- **OA-BENCH-132** Where a flight's `aircraftAddress` fails the plausibility check or is unknown to truth, and its
+  Historical source tests: [crates/oa-bench/src/altimeters.rs (removed test lines 217)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L31); [crates/oa-bench/tests/altitude_reference.rs (removed test lines 89, 101, 110, 124)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L161).
+- **OA-BENCH-132** HISTORICAL SOURCE ONLY (no current-code verification credit): Where a flight's `aircraftAddress` fails the plausibility check or is unknown to truth, and its
   `ADSB_02M_*` address hint is a different address, known to truth, that passes the check (not merely unchecked),
   the flight is associated with the hint under its own status and method (`hint over plan`); its pairs are scored
   in the primary rows as that method split, and each such flight is listed with both addresses and the reason the
@@ -3553,16 +3643,21 @@ synthetic world only. Tests use hand-made fixtures; the real-sample test reads
   rule off for protocols frozen before it. The case list holds the first 200 cases by severity; the ASSOC table
   counts the cases left out ("more cases not listed") and the truth addresses associated with more than one ERAM
   flight at the same time (time spans, first to last sample, that overlap; consecutive legs do not), and lists them.
-- **OA-BENCH-133** The flight table keeps the last transponder code an SFDPS message gave
+  Historical source tests: [crates/oa-bench/tests/hint_over_plan.rs (removed test lines 111, 167, 219, 241, 264, 328, 363)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L211).
+- **OA-BENCH-133** HISTORICAL SOURCE ONLY (no current-code verification credit): The flight table keeps the last transponder code an SFDPS message gave
   (`currentBeaconCode`, four octal digits read as a decimal number like the ADS-B squawk) in `Flights::beacon`, and
   `NO_BEACON` when no message carried one; a message without a valid code leaves the stored one.
-- **OA-BENCH-134** `Legacy::beacons` holds one row (flight, message time, code) each time a message gives a flight a
+  Historical source tests: [crates/oa-bench/tests/beacon.rs (removed test lines 26)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L166).
+- **OA-BENCH-134** HISTORICAL SOURCE ONLY (no current-code verification credit): `Legacy::beacons` holds one row (flight, message time, code) each time a message gives a flight a
   code other than the one it had, the first code included, so the code in force at a time is the last row of the
   flight at or before it. The table is capped (`Limits::beacons`); a row that does not fit, or whose message has
   no time, is counted under the notes and not stored.
-- **OA-BENCH-135** A beacon change beyond the cap is counted under the label `DROP_SFDPS_BEACON_FULL` and the flight
+  Historical source tests: [crates/oa-bench/tests/beacon.rs (removed test lines 60)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L166).
+- **OA-BENCH-135** HISTORICAL SOURCE ONLY (no current-code verification credit): A beacon change beyond the cap is counted under the label `DROP_SFDPS_BEACON_FULL` and the flight
   still holds the last code.
-- **OA-BENCH-136** `Legacy::tfms_actual` holds the TFMS arrival times of type ACTUAL, apart from `Legacy::tfms`; a row that does not fit is counted in `overflow_tfms_actual`, and neither the table nor the counter appears in any oa-bench report line.
+  Historical source tests: [crates/oa-bench/tests/beacon.rs (removed test lines 81)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L166).
+- **OA-BENCH-136** HISTORICAL SOURCE ONLY (no current-code verification credit): `Legacy::tfms_actual` holds the TFMS arrival times of type ACTUAL, apart from `Legacy::tfms`; a row that does not fit is counted in `overflow_tfms_actual`, and neither the table nor the counter appears in any oa-bench report line.
+  Historical source tests: [crates/oa-bench/tests/tfms_actual_hidden.rs (removed test lines 21)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L281).
 
 ## Winds aloft (oa-wind)
 
@@ -3828,9 +3923,10 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   copied, and rows the truth cannot answer are counted as dropped.
 - **OA-SIM-041** A fraction outside 0 to 1, a negative or non-finite multiple, bound or latency, an inverted latency
   range or a latency above `MAX_LAG_S` is refused with `BadSpoof`.
-- **OA-SIM-042** With no error injected, a tracker run scored against the exact truth and against the truth rebuilt
+- **OA-SIM-042** HISTORICAL SOURCE ONLY (no current-code verification credit): With no error injected, a tracker run scored against the exact truth and against the truth rebuilt
   from the generated reports gives the same Ticks and Updates position RMS within the stated tolerance (the optimism
   harness, with the clip set; without it the test prints "skipped" and passes).
+  Historical source tests: [crates/oa-track-tools/tests/optimism.rs (removed test lines 235)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L411).
 - **OA-SIM-043** A biased aircraft's magnitude uses one bound for all its rows: the median (upper middle) of its usable
   NACp bounds, so a NACp that changes in flight does not change the offset.
 - **OA-SIM-044** With both fractions at one half, the biased and the lagged sets differ, for each of five seeds.
@@ -4053,31 +4149,38 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-020** The adapter's gates are `oa_truth::quality_check`, the code truth selection uses: on a mixed
   batch the removals by reason (stale flag, source, no quality, NACp, NIC, SIL, version) equal
   `oa-truth`'s.
-- **OA-TRK-021** A tracker's output rows are scored by `oa-bench`'s unchanged metric functions through
+- **OA-TRK-021** HISTORICAL SOURCE ONLY (no current-code verification credit): A tracker's output rows are scored by `oa-bench`'s unchanged metric functions through
   `tracker_input`: a 100 m error in a known direction is recovered from T1 and T2, 2 m/s in speed from T3,
   50 ft from T4, and a copy of truth scores zero.
-- **OA-TRK-022** Track sample columns of different lengths are refused with a typed error.
-- **OA-TRK-023** The scoring split is exact: per aircraft, copies of one observation removed, then the
+  Historical source tests: [crates/oa-bench/tests/tracker_input.rs (removed test lines 86)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L286).
+- **OA-TRK-022** HISTORICAL SOURCE ONLY (no current-code verification credit): Track sample columns of different lengths are refused with a typed error.
+  Historical source tests: [crates/oa-bench/tests/tracker_input.rs (removed test lines 123)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L286).
+- **OA-TRK-023** HISTORICAL SOURCE ONLY (no current-code verification credit): The scoring split is exact: per aircraft, copies of one observation removed, then the
   distinct (time, input index) groups numbered from 0, even to set A (the tracker) and odd to set B
   (truth); the sets share no observation, together every distinct report, and independent of input order.
-- **OA-TRK-024** The quality fields are carried forward over the whole aircraft sequence before the split
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 77)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-024** HISTORICAL SOURCE ONLY (no current-code verification credit): The quality fields are carried forward over the whole aircraft sequence before the split
   (the same 60 s rule and code) and written into both sets, so splitting does not starve the tracker of
   NACp.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 180)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-025** The scoring run's configuration comes from the measured interval distribution of set A:
   the expected interval is the median, the initiation interval the 90th percentile, the drop time truth's
   leg gap (120 s).
-- **OA-TRK-026** Straight and turning are separated as in ESASSP Vol 1 4.2.14: transversal acceleration
+- **OA-TRK-026** HISTORICAL SOURCE ONLY (no current-code verification credit): Straight and turning are separated as in ESASSP Vol 1 4.2.14: transversal acceleration
   (speed times heading rate over a 6 s span of truth) above 1.5 m/s^2 is a turn; heading wraps at north.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 204)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-027** On a synthetic clip with known truth (a straight, a turning and an accelerating aircraft),
   the split, tracker, truth from the other half and the unchanged metrics run end to end: every track is
   confirmed 4 s after its first report, the position error is under 25 m RMS on both the one-second output
   and the report-time rows, both classes are populated and T5 of the output is one second.
-- **OA-TRK-028** `oa-track-run --adsb <clip.oaf> --out <dir>` writes `report.txt`, `report.csv`,
+- **OA-TRK-028** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-track-run --adsb <clip.oaf> --out <dir>` writes `report.txt`, `report.csv`,
   `tracks.csv` and `esassp.csv`, each scored number labelled as on thinned input and not an ESASSP exit
   result, byte-identical output digest across runs; usage errors exit 2 and an unreadable clip exits 1.
-- **OA-TRK-029** On the real ZAU hour (skipped when `OPENATCA_ADSB_CLIP` is unset) the tracker runs with no
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 338)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-029** HISTORICAL SOURCE ONLY (no current-code verification credit): On the real ZAU hour (skipped when `OPENATCA_ADSB_CLIP` is unset) the tracker runs with no
   capacity refusals or lost rows, is reproducible, confirms more than 80 % of its tracks and scores under
   60 m RMS at report times against the other half's truth.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 427)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per
   track and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on
   three aircraft whose reports arrive scrambled by up to 14 positions, with wild positions and exact and
@@ -4092,21 +4195,26 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   rollback pool fit within 2,300 bytes per track plus the raw-altitude history from OA-TRK-355
   (32 bytes per track and 32 bytes per reserved snapshot). At 38,000 tracks without the fixed
   rollback pool, the table still uses less than 2,300 bytes per track.
-- **OA-TRK-043** The chunked benchmark's millisecond histogram gives the statistics of the values it was
+- **OA-TRK-043** HISTORICAL SOURCE ONLY (no current-code verification credit): The chunked benchmark's millisecond histogram gives the statistics of the values it was
   made from: count, median, p95, p99 and maximum exactly, mean and RMS to rounding (bit for bit for whole
   seconds), and adding two histograms gives the histogram of the union.
-- **OA-TRK-044** Scoring a tracker's output in address ranges (one aircraft per range, a few, or all)
+  Historical source tests: [crates/oa-bench/tests/chunked.rs (removed test lines 28)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L171).
+- **OA-TRK-044** HISTORICAL SOURCE ONLY (no current-code verification credit): Scoring a tracker's output in address ranges (one aircraft per range, a few, or all)
   gives exactly the metrics, exclusions, pair count, association counts and ESASSP-style split of scoring
   it in one piece with `run_benchmark`; the ranges tile the address space.
-- **OA-TRK-045** A run whose output is written to column files as it is produced has the digest of the
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 617)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-045** HISTORICAL SOURCE ONLY (no current-code verification credit): A run whose output is written to column files as it is produced has the digest of the
   same rows held in memory, the same counters and the same rows and scores when read back in ranges, and
   removes its files when dropped.
-- **OA-TRK-046** The latency stages are stamped from an injected clock: with a fixed-step clock every
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 652)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-046** HISTORICAL SOURCE ONLY (no current-code verification credit): The latency stages are stamped from an injected clock: with a fixed-step clock every
   stage difference, percentile and the capacity overflow count are exact, a clock that goes backwards is
   counted, and the tracker's output is the output without a clock.
-- **OA-TRK-047** `oa-track-run --no-score` runs the tracker core and the latency replay without truth or
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 704)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-047** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-track-run --no-score` runs the tracker core and the latency replay without truth or
   scoring, writes `core.txt` with throughput with and without the one-second output, per-stage latency,
   and resident memory per phase, and the replay's output digest equals the scoring run's.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 839)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 
 - **OA-TRK-388** `oa-track-run --adsb <clip.oaf> --out <dir> --realtime [--with-output] [--max-tracks <n>]` offers
   every report of the clip to the tracker (no split, no scoring; the configuration is `scoring_config` of the
@@ -4189,8 +4297,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   is refused at configuration. A scan number is computed with checked arithmetic: a plot timed before
   the site's epoch is refused and counted with the plots refused by validation, never given a clamped
   scan number, so radar-only confirmation counts hits one rotation apart.
-- **OA-TRK-288** A latency record whose receive time minus sensor time does not fit a 64-bit integer is
+- **OA-TRK-288** HISTORICAL SOURCE ONLY (no current-code verification credit): A latency record whose receive time minus sensor time does not fit a 64-bit integer is
   refused and counted, not stored with a clamped value.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 812)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-289** The tracker configuration the fusion layer derives from a site passes the tracker's
   validation for every rotation period a site accepts (100 ms to 600 s, both ends included): the drop
   time is never below the clock-step limit it must exceed.
@@ -4223,9 +4332,10 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-295** A filter's carried sine and cosine of its frame origin's latitude stay within 1e-13 of
   those of the origin it labels through thousands of updates, and the frame rebuilt from them
   projects as `frame_new`'s does.
-- **OA-TRK-296** The `oa-track` run checks the split of the clip with `oa_bench::split_check::check_split`
+- **OA-TRK-296** HISTORICAL SOURCE ONLY (no current-code verification credit): The `oa-track` run checks the split of the clip with `oa_bench::split_check::check_split`
   right after `split_reports`; a violation is a hard error of the run. The scorer builds the legacy table by
   truth leg (the chunk ranges are by address, so all legs of an address are in one chunk).
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 1100)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-297** The fusion layer records where a bucket's work goes and what its work limits leave out:
   tracks predicted for association, coarse-window width, wide-list tracks and overflow, emitted coarse
   candidates and visits, exact gate work, polar build/query work and attempted query count, anonymous
@@ -4242,12 +4352,13 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   reference list through any sequence of insert, get, remove and retain: no key is lost or duplicated, `len`
   is the number of held keys, an insert is refused exactly when the key is new and the table is full, and
   nothing panics or indexes out of bounds.
-- **OA-TRK-308** The scoring split treats reports of one address and time that differ in any field scoring or
+- **OA-TRK-308** HISTORICAL SOURCE ONLY (no current-code verification credit): The scoring split treats reports of one address and time that differ in any field scoring or
   quality handling reads (`oa_bench::split_check::observation_key`: flags, source, category, SIL type among them)
   as different observations kept together on one side, in key order; only exact copies are removed. Reversing the
   input rows changes neither the retained evidence nor the scores.
   limit was reached, the coarse visits, exact tests and initiation tests, the candidates alive at most and the
   buckets processed. They are counters only (the layer reads no clock, RULESET B2); none is read back.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 139)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-298** WITHDRAWN: proximity-based candidate merging and cancellation conflicts with E7.
   Replaced by OA-TRK-323 and OA-TRK-324; anonymous hypotheses stay separate and visibly unidentified.
 - **OA-TRK-299** If a work or pair limit leaves any anonymous gate unfinished in one radar-bucket,
@@ -4307,10 +4418,11 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   implementation requirement, not a claim established by a finite test set. The fixed build/query work
   cap and incomplete-graph fallback are OA-TRK-300; this association index does not use geographic
   projection, latitude bands, or longitude seam cells.
-- **OA-TRK-311** A radar-only track keeps its aircraft through the onset of a climb: a level aircraft that
+- **OA-TRK-311** HISTORICAL SOURCE ONLY (no current-code verification credit): A radar-only track keeps its aircraft through the onset of a climb: a level aircraft that
   starts to climb between two scans does not start a second track (the altitude gate of the association is
   widened by a standard deviation of `GATE_VRATE_SIGMA_FPM` of climb rate over the time since the update, at
   most `GATE_MANEUVER_MAX_DT_S`).
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 853)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
 - **OA-TRK-312** A track position that cannot be represented (not a number, past the projection's chart,
   or not within an `i32` of 1e-7 degree) is never a coordinate: a tick or update row for it is not emitted
   and is counted in `TrackerStats::rows_unrepresentable`, and a coordinate conversion in the tracker, the
@@ -4342,10 +4454,11 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   refused and counted before it can enter a pending queue or claim a reserved local radar key.
   Local key exhaustion is refused without wrapping, issuing the absent marker or reusing a key.
 - **OA-TRK-327** A standalone, isolated allocation check runs selected real tracker and fusion, conflict-alert cycle and shared-predictor probe, SUA probe, runway final-monitor and assigned-runway-verification entry points after initialization with an observing global allocator. Its three allocation API controls must be observed; each claimed route and normal, degraded or explicit-overload outcome has exercise evidence; and any observed allocation, counter overflow, failed control or missing route fails the check. Results name the exercised synthetic scope and do not imply coverage of every possible input or real-time crate.
-- **OA-TRK-328** Every fusion-study RMS row reports the sample count for each position, speed
+- **OA-TRK-328** HISTORICAL SOURCE ONLY (no current-code verification credit): Every fusion-study RMS row reports the sample count for each position, speed
   and heading class. The candidate evaluator refuses missing, empty, malformed or inconsistent
   class counts. Different variants' emitted primary-track cohorts remain explicit; adding counts
   never changes the metric's samples, values, thresholds or truth classification.
+  Historical source tests: [crates/oa-track-tools/src/fusion_main.rs (removed test lines 1202)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L361).
 - **OA-TRK-329** The coordinated-turn predictor computes the state mean from ten equally weighted
   spherical-radial points of the stored five-dimensional covariance. A second ten-point set
   applies the existing turn-discovery variance floor only to the predicted uncertainty: its
@@ -4399,26 +4512,35 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   holds more entries than the index has tracks and a buffer sized for the tracks is never grown, whatever
   the pieces of the rectangle share (tracks on the boundary of two pieces included); the tracks listed
   are the same as when the output was sorted and deduplicated afterwards.
-- **OA-TRK-057** The base world has 44 aircraft: 20 straight, 12 turning (1.5, 3 and 6 deg/s, both
+- **OA-TRK-057** HISTORICAL SOURCE ONLY (no current-code verification credit): The base world has 44 aircraft: 20 straight, 12 turning (1.5, 3 and 6 deg/s, both
   directions), 12 climbing or descending at 1,500 fpm, with no same-altitude approach inside 5 NM.
-- **OA-TRK-058** Every pair geometry (crossing and parallel at 3 NM, crossing and same-track at 1,000 ft, and
+  Historical source tests: [crates/oa-track-tools/src/fusion_world.rs (removed test lines 451)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L371).
+- **OA-TRK-058** HISTORICAL SOURCE ONLY (no current-code verification credit): Every pair geometry (crossing and parallel at 3 NM, crossing and same-track at 1,000 ft, and
   the stress geometries) has its stated closest approach.
-- **OA-TRK-059** Every world builds into an exact truth that `oa-bench` accepts.
-- **OA-TRK-060** Scoring a copy of the truth through `oa-bench` metrics gives no error beyond the 1e-7 degree
+  Historical source tests: [crates/oa-track-tools/src/fusion_world.rs (removed test lines 474)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L371).
+- **OA-TRK-059** HISTORICAL SOURCE ONLY (no current-code verification credit): Every world builds into an exact truth that `oa-bench` accepts.
+  Historical source tests: [crates/oa-track-tools/src/fusion_world.rs (removed test lines 514)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L371).
+- **OA-TRK-060** HISTORICAL SOURCE ONLY (no current-code verification credit): Scoring a copy of the truth through `oa-bench` metrics gives no error beyond the 1e-7 degree
   representation; the same copy shifted 100 m scores 100 m; straight and turning rows are both populated.
-- **OA-TRK-061** Identity accounting from simulator labels counts swaps (a label change within a track),
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 78)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-061** HISTORICAL SOURCE ONLY (no current-code verification credit): Identity accounting from simulator labels counts swaps (a label change within a track),
   wrong plots, false plots applied, false tracks (false plots at least as many as true) and duplicate tracks
   on hand-made logs.
-- **OA-TRK-062** The simulated ADS-B has the NACp 10 error (a 2-D RMS of 5.8 m), 25 ft altitude steps,
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 214)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-062** HISTORICAL SOURCE ONLY (no current-code verification credit): The simulated ADS-B has the NACp 10 error (a 2-D RMS of 5.8 m), 25 ft altitude steps,
   millisecond stamps, only equipped aircraft, and is the same for the same seed.
-- **OA-TRK-063** A run is reproducible (output digest, assignments, counters). Radar-only, on a small world
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 277)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-063** HISTORICAL SOURCE ONLY (no current-code verification credit): A run is reproducible (output digest, assignments, counters). Radar-only, on a small world
   with the MSSR profile: every aircraft is tracked, no swap, no false track, no duplicate, and the position
   error of the track is below the raw plots' error against the same exact truth.
-- **OA-TRK-064** Under a 150 m and 0.15 degree bias the registration estimate is within 20 m and 0.03 degree
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 460)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-064** HISTORICAL SOURCE ONLY (no current-code verification credit): Under a 150 m and 0.15 degree bias the registration estimate is within 20 m and 0.03 degree
   of the bias, radar-only aircraft score more than 40 % better with registration than without, and
   ADS-B-equipped aircraft are not made worse.
-- **OA-TRK-065** `oa-track-fusion --out <dir>` writes `report.txt` and `tables.csv` stating the truth, its own
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 501)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-065** HISTORICAL SOURCE ONLY (no current-code verification credit): `oa-track-fusion --out <dir>` writes `report.txt` and `tables.csv` stating the truth, its own
   error (zero), the baselines on identical plots and each table's ESASSP bars; usage errors exit 2.
+  Historical source tests: [crates/oa-track-tools/src/fusion_main.rs (removed test lines 1224)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L361); [crates/oa-track-tools/tests/fusion.rs (removed test lines 553)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
 - **OA-TRK-066** An output row without an altitude has NaN in the altitude, altitude variance and vertical
   rate columns (not 0 ft) and the flag clear; the scorer takes the altitude through
   `scored_altitude_ft`, which gives the absent value for a clear flag or a non-finite column; the
@@ -4515,12 +4637,15 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   one update (no estimate yet) is judged as before.
 - **OA-TRK-151** The matrix solve of the assignment breaks an exact cost tie by the lowest track index: two
   tracks equally good for one plot give it to the lower, whatever the order of the pairs.
-- **OA-TRK-160** A report received before its sensor time is counted as clock skew
+- **OA-TRK-160** HISTORICAL SOURCE ONLY (no current-code verification credit): A report received before its sensor time is counted as clock skew
   (`LatencyLog::sensor_negative`); its signed difference is stored as it is.
-- **OA-TRK-170** The runs of the tracker and of the fusion layer on the real ZAU ADS-B clip (radar plots
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 789)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-170** HISTORICAL SOURCE ONLY (no current-code verification credit): The runs of the tracker and of the fusion layer on the real ZAU ADS-B clip (radar plots
   simulated from its trajectories, one and two radars, with and without ADS-B and registration) have
   fixed output digests: a change of how work is found or bounded does not change what is decided.
-- **OA-TRK-171** The tracker run on the same clip, at report times, has a fixed output digest.
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 680)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
+- **OA-TRK-171** HISTORICAL SOURCE ONLY (no current-code verification credit): The tracker run on the same clip, at report times, has a fixed output digest.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 465)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-172** A radar plot whose time is outside the tracker's own limit on a time of
   applicability (about 146 years either side of the epoch) is refused by validation and counted with the
   other refused plots; plots at the smallest and largest times and one past the limit either way are
@@ -4623,9 +4748,10 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   from the equator to 85 degrees and targets 50 to 600 km away.
 - **OA-TRK-211** At 80 N and 500 km east, where the meridians have converged by 24 degrees, an elongated
   plot covariance accepts a residual along the range axis and rejects the same residual across it.
-- **OA-TRK-212** The simulated ADS-B noise of a sample depends only on the seed, the address and the
+- **OA-TRK-212** HISTORICAL SOURCE ONLY (no current-code verification credit): The simulated ADS-B noise of a sample depends only on the seed, the address and the
   sample's time, so the two legs of one aircraft do not repeat each other's draws and a simulation of a
   subrange reproduces exactly the samples of the full run that it covers.
+  Historical source tests: [crates/oa-track-tools/tests/fusion.rs (removed test lines 391)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L401).
 - **OA-TRK-220** The polar coarse index works in the radar's slant-range and wrapped-azimuth terms, so
   geographic poles and the antimeridian do not create coordinate cells or discontinuities. A track
   with singular or unsupported polar terms is in the always-included posting.
@@ -4635,34 +4761,43 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-222** When the visit budget is shorter than the candidates, the nearest by coarse distance
   (then lowest track number) are tested, not the lowest numbered; the plot is marked capped and the
   incomplete radar-bucket is deferred under OA-TRK-299 rather than applied from a partial graph.
-- **OA-TRK-250** A fusion configuration whose radars share a sensor id is refused, because the tracker
+- **OA-TRK-250** HISTORICAL SOURCE ONLY (no current-code verification credit): A fusion configuration whose radars share a sensor id is refused, because the tracker
   identifies a report by time and sensor id and would drop the second radar's report as a duplicate. The
   study radars carry distinct ids (terminal 1, en route 2); with distinct ids every report of both radars
   is offered and none is dropped as a duplicate.
-- **OA-TRK-251** The ADS-B simulation refuses, before allocating, a reporting period that is zero or
+  Historical source tests: [crates/oa-track-tools/tests/config_limits.rs (removed test lines 56, 70)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L396).
+- **OA-TRK-251** HISTORICAL SOURCE ONLY (no current-code verification credit): The ADS-B simulation refuses, before allocating, a reporting period that is zero or
   negative, a NACp or NACv without a bound, and a run of more than 2^25 samples (a 1 ns period over seconds);
   the study's one-hour clip at one report per second is 657,824 samples and runs.
-- **OA-TRK-252** A synthetic truth refuses a path whose duration is too long to count (including an
+  Historical source tests: [crates/oa-track-tools/tests/config_limits.rs (removed test lines 87, 99, 111, 123, 142, 151)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L396).
+- **OA-TRK-252** HISTORICAL SOURCE ONLY (no current-code verification credit): A synthetic truth refuses a path whose duration is too long to count (including an
   infinite sum), a start time that overflows the clock with the epoch, and an origin that is not a finite
   latitude and longitude, with an error and not a panic.
+  Historical source tests: [crates/oa-track-tools/tests/config_limits.rs (removed test lines 151, 172)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L396).
 - **OA-TRK-253** Interval statistics of measurements at the extremes of the clock, and the fusion tracker
   configuration for a radar period at the largest value, saturate and do not overflow.
-- **OA-TRK-254** A tracker configuration whose output or log table exceeds 2^24 rows is refused; the
+- **OA-TRK-254** HISTORICAL SOURCE ONLY (no current-code verification credit): A tracker configuration whose output or log table exceeds 2^24 rows is refused; the
   registration estimator and the association scratch size their buffers at a stated maximum (4,096
   reference slots; 2^22 tracks, plots or pairs) whatever is asked for.
-- **OA-TRK-270** Reports of one address with the same time and the same position, altitudes, velocity
+  Historical source tests: [crates/oa-track-tools/tests/config_limits.rs (removed test lines 195, 212, 222)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L396).
+- **OA-TRK-270** HISTORICAL SOURCE ONLY (no current-code verification credit): Reports of one address with the same time and the same position, altitudes, velocity
   and quality fields are one observation: one copy is kept, the removed copies are counted and shown in
   the report. The split of [r0,r0,r2,r2,r4,r4] has no observation in both sets.
-- **OA-TRK-271** Duplicating a whole recording gives the same two sets and the same split counts except
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 934, 945)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-271** HISTORICAL SOURCE ONLY (no current-code verification credit): Duplicating a whole recording gives the same two sets and the same split counts except
   the number of copies removed.
-- **OA-TRK-272** Reports of one address and time with different content are a conflict: all stay on the
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 945)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-272** HISTORICAL SOURCE ONLY (no current-code verification credit): Reports of one address and time with different content are a conflict: all stay on the
   side of the first, and the conflicting times and reports are counted. A row that cannot be read is
   left out and counted.
-- **OA-TRK-273** The per-flight position RMS is per truth leg: two trips of one address are two flights,
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 966)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-273** HISTORICAL SOURCE ONLY (no current-code verification credit): The per-flight position RMS is per truth leg: two trips of one address are two flights,
   so a failing short trip is not pooled with a good long one and counts above the R4 value.
-- **OA-TRK-274** `split_reports_with(r, false)` is the split with the halving off: the same copy removal,
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 1010)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
+- **OA-TRK-274** HISTORICAL SOURCE ONLY (no current-code verification credit): `split_reports_with(r, false)` is the split with the halving off: the same copy removal,
   conflict handling and quality handling, every distinct report in the first set, the second empty, and the
   same removal and conflict counts as the halving run.
+  Historical source tests: [crates/oa-track-tools/tests/score.rs (removed test lines 984)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L416).
 - **OA-TRK-260** A plot's position covariance, given in the target's own east-north axes, is mapped into
   the filter's plane as `J R J^T` (J the differential of the projection at the plot) before the gate and
   the update: at 89.99 degrees, 0 to 90 degrees east, the normalised innovation equals the one computed
@@ -5796,18 +5931,20 @@ scope.
   parsing checks the guarded descriptor byte limit, physical record/field/column bounds and sealed
   timestamps before grouping. Provenance records the selected caps and actual CSV sizes. Capacity
   refusal is incomplete; the capacity profile does not alter event or matching definitions.
-- **OA-TRK-405** The opt-in development scoring profile `fixed-10-30-120-v1` sets the expected
+- **OA-TRK-405** HISTORICAL SOURCE ONLY (no current-code verification credit): The opt-in development scoring profile `fixed-10-30-120-v1` sets the expected
   interval to 10 seconds, initiation interval to 30 seconds and drop age to 120 seconds without
   inspecting measurement cadence, reference or SFDPS data. It retains the scoring output capacity
   and other base settings. Changing measurements strictly after a cutoff cannot change this
   profile's configuration or the real tracker output through that cutoff. A synthetic regression
   compares complete tracker state rows from two shared-prefix inputs with different later cadences;
   both inputs extend beyond the cutoff to exclude final-flush artifacts.
-- **OA-TRK-406** Without an explicit timing profile, scoring preserves the existing measured
+  Historical source tests: [crates/oa-track-tools/src/score.rs (removed test lines 416)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L386).
+- **OA-TRK-406** HISTORICAL SOURCE ONLY (no current-code verification credit): Without an explicit timing profile, scoring preserves the existing measured
   median/p90 intervals and one-second empty-distribution fallback; its 120-second drop age remains
   fixed. HISTORICAL SCOPE ONLY: The new profile is development-only: `p002` refuses it without `--development`, with
   frozen/candidate bindings, combine mode or export-only mode; `vs_eram` requires turn export.
-  The former command-mode refusals and report lines are historical source behavior ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)); this tool route is not current product verification.
+  The former command-mode refusals and report lines are historical source behavior (pinned source manifest (historical source reference; see removed-test locators below)); this tool route is not current product verification.
+  Historical source tests: [crates/oa-track-tools/src/score.rs (removed test lines 477)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L386).
 - **OA-TRK-407** HISTORICAL SOURCE ONLY: The opt-in `p002 --oa-publication-grid sfdps-v1` mode requires an explicit
   `--development` run and refuses frozen/candidate, combine, and export-only modes. It quantizes
   only OpenATCA tick rows after the single tracker replay and before legacy adaptation, pairing,
@@ -5831,10 +5968,11 @@ scope.
 - **OA-TRK-410** HISTORICAL SOURCE ONLY: B1/H2 private P010 scoring requires the exact registered full-day/split/window/box contract and explicit timing arm; incompatible hold-out, export, damage, address-drop and dirty-tree options are refused. Private per-arm ledgers are new and empty and are never original hold-out ledgers.
 - **OA-TRK-411** HISTORICAL SOURCE ONLY: B1/H2 P010 eligibility is determined from public set-B truth at UTC minutes, with one unambiguous truth leg, finite position/velocity in the registered box and the P006 pairing direction threshold. Actual-time samples must retain that same leg; addresses, legs, eligible minutes and work have explicit caps and all exclusions are counted.
 - **OA-TRK-412** HISTORICAL SOURCE ONLY: B1/H2/D1 P010 keeps actual local ERAM times inside its score interval for all systems and time fits, reports availability with its scoped denominator and all input-health counters, and distinguishes measurement completion from qualification. Public reproduction has no FAA input; private per-flight evidence never enters the aggregate allowlist. Wrapper input/source/build/binary/archive identities, fresh outputs and resource caps are enforced, with partial failures preserved.
-- **OA-TRK-413** The reusable `oa-track` package has no direct normal Cargo dependency on the private
+- **OA-TRK-413** HISTORICAL SOURCE ONLY (no current-code verification credit): The reusable `oa-track` package has no direct normal Cargo dependency on the private
   benchmark harness (`oa-bench`), simulator (`oa-sensorsim`), or sealed path guard (`oa-sealed`).
   The retained `oa-track-tools` package provides the `oa-track-run` and `oa-track-fusion` executables.
-  Earlier examples and study-specific shells are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json)); the reusable tracker API remains the current product boundary.
+  Earlier examples and study-specific shells are historical source only (pinned source manifest (historical source reference; see removed-test locators below)); the reusable tracker API remains the current product boundary.
+  Historical source tests: [tools/test_tracker_package_boundary.py (removed test lines 52, 62, 89, 105)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L766).
 
 - **OA-CMP-047** HISTORICAL SOURCE ONLY: The sealed hold-out day (2026-11-19, one named constant) is never exported: `--date` of it is
   refused in every date syntax. Any input path the shared sealed list refuses (`oa-sealed`, OA-SEAL-001), and every file the run opens
@@ -5970,27 +6108,48 @@ value is a difference only when strictly greater than it.
 
 ## M5 close-encounter record (oa-encounter, tools/oa-encounter)
 
-- **OA-ENC-001** A pair is in a class when its horizontal separation is strictly under the class's horizontal limit and its vertical separation strictly under the vertical limit; the record volume has the same strict edges, and the class of a finished encounter is the tightest class any tick with a known altitude met.
-- **OA-ENC-002** An encounter starts at the first tick a pair is inside the record volume and ends when the pair has been outside it for the hysteresis (end time the last tick inside); a re-entry within the hysteresis continues the same encounter and a later one is a new encounter.
-- **OA-ENC-003** Each encounter records the time of the closest horizontal approach, the minimum horizontal separation, the vertical separation and the mean altitude at that time, the minimum scaled three-dimensional separation, both tracks' flags and whether either was on the ground at that time.
-- **OA-ENC-004** A pair with both aircraft on the ground inside the record volume is not recorded and is counted; one aircraft on the ground, or an unknown ground state, is recorded.
-- **OA-ENC-005** A pair inside the horizontal radius with an altitude unknown on either track is recorded by horizontal distance, and an encounter with no tick of known altitude is class ALT_UNKNOWN; none is dropped.
-- **OA-ENC-006** The grid scan and the pair evaluation count their work against configured budgets; over budget the pairs are evaluated in order of smallest separation, the remainder is counted as not evaluated, an open encounter whose pair was not evaluated is kept alive and marked, and every shortfall (tracks not scanned, candidates dropped, encounters not opened) is a count.
-- **OA-ENC-007** The record is a deterministic function of the rows: the same rows in any order give the same encounters and counts; rows sharing an address, or with no valid position, are left out and counted.
-- **OA-ENC-008** The grid finds every pair that the exact separation test finds inside the record radius, including across the antimeridian and at high and southern latitudes up to the limit `atan(0.02 / dphi)` (`dphi` the radius over 6,356,752 m, 85.8 degrees for 5 NM), which the core reports; rows above it are used and counted.
-- **OA-ENC-009** The tool refuses, with exit 2 and before opening or creating anything, an input or output path that is, is inside, or resolves (through a link or the nearest existing ancestor of a new directory) into a sealed 2026-11-19 recording; its arguments are strict.
-- **OA-ENC-010** A cycle whose time is not after the previous cycle's is refused and counted, an out-of-range configuration is refused, and a full encounter log counts what it loses.
-- **OA-ENC-011** The tool writes `encounters.csv` and `summary.txt` deterministically, sorted by start time; the summary has counts per class, altitude band, hour and 0.25 degree cell, the work and overflow counts, a degraded state when any shortfall is non-zero and the digest of `encounters.csv`, and contains no aircraft address.
-- **OA-ENC-012** A synthetic close pass run through the tracker and the record gives one encounter of the expected class and distance, repeats exactly, is not recorded at a large vertical separation, and the on-ground state at a tick is the latest report not older than 30 s.
-- **OA-ENC-013** The true minimum horizontal separation of an encounter is found by moving the pair's relative position in a straight line between two consecutive ticks that were both evaluated, and its time is recorded beside the sampled minimum, which is kept; the interpolated minimum is never above the sampled one, and no line is drawn across a tick that was not evaluated. The smallest vertical separation and the vertical rates at the closest approach and their largest magnitude are recorded.
-- **OA-ENC-014** Each encounter has one context at its closest approach: SURFACE (either aircraft on the ground, or within 5 NM of a public airport and under the field elevation plus 200 ft), else DEGRADED_TRACK (either track coasting or uncertain), else AIRBORNE (both altitudes known) or AIRBORNE_ALT_UNKNOWN; the distance classes apply within each context.
-- **OA-ENC-015** The summary leads with AIRBORNE and then AIRBORNE_ALT_UNKNOWN, counts SURFACE and DEGRADED_TRACK with the rule that defines each, lists every encounter at or above 18,000 ft pressure altitude without an address with its breakdown (vertical at the level of 975 ft or more, a climb or descent, anything else), and gives the AIRBORNE vertical separation at the closest approach from 900 to 1,000 ft in 25 ft bins.
-- **OA-ENC-016** For an encounter at or above 18,000 ft the tool finds the smallest separation between the two aircraft's own reports (one aircraft's position at the other's report times, straight between its reports when under 30 s apart (the clip's reports are about 20 s apart at altitude)) during the encounter, and reports none for a pair with no such time.
-- **OA-ENC-017** An AIRBORNE encounter whose vertical separation at the closest approach is at least the record volume's vertical limit less one 25 ft altitude quantum, with both vertical rates known and under 300 fpm, is AT_VERTICAL_MINIMUM: it stays in the record and the CSV (a column), is counted on its own line with its rule and is left out of the AIRBORNE class, band and hour tables.
-- **OA-ENC-018** The airports of the surface rule are the NASR `APT_BASE.csv` rows of site type airport and public use, with position and field elevation, read from the CSV archive; a missing file or a bad archive is an error.
-- **OA-ENC-019** A shortfall never ends or splits an encounter: when the candidate table overflowed, or rows were removed (a duplicate address, no valid position, over capacity), every open encounter not evaluated at the tick whose pair could have been lost to it is kept alive and its unevaluated ticks counted; the counts add up (`evaluated + not_evaluated = candidates`, the dropped ones a part of `not_evaluated`), and a hysteresis of zero or less is refused.
-- **OA-ENC-020** The grid skips, and counts, a pair whose two altitudes are known and not under the record volume's vertical limit apart (strict, as the volume test); an unknown altitude is never skipped, and the record is the same as without the skip.
-- **OA-ENC-021** The core states the latitude limit of the grid test, rows above it are counted, and the summary prints both and calls the record degraded when any is non-zero, as for duplicate and invalid rows.
+- **OA-ENC-001** HISTORICAL SOURCE ONLY (no current-code verification credit): A pair is in a class when its horizontal separation is strictly under the class's horizontal limit and its vertical separation strictly under the vertical limit; the record volume has the same strict edges, and the class of a finished encounter is the tightest class any tick with a known altitude met.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 85)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-002** HISTORICAL SOURCE ONLY (no current-code verification credit): An encounter starts at the first tick a pair is inside the record volume and ends when the pair has been outside it for the hysteresis (end time the last tick inside); a re-entry within the hysteresis continues the same encounter and a later one is a new encounter.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 142)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-003** HISTORICAL SOURCE ONLY (no current-code verification credit): Each encounter records the time of the closest horizontal approach, the minimum horizontal separation, the vertical separation and the mean altitude at that time, the minimum scaled three-dimensional separation, both tracks' flags and whether either was on the ground at that time.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 185)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-004** HISTORICAL SOURCE ONLY (no current-code verification credit): A pair with both aircraft on the ground inside the record volume is not recorded and is counted; one aircraft on the ground, or an unknown ground state, is recorded.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 218)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-005** HISTORICAL SOURCE ONLY (no current-code verification credit): A pair inside the horizontal radius with an altitude unknown on either track is recorded by horizontal distance, and an encounter with no tick of known altitude is class ALT_UNKNOWN; none is dropped.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 249)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-006** HISTORICAL SOURCE ONLY (no current-code verification credit): The grid scan and the pair evaluation count their work against configured budgets; over budget the pairs are evaluated in order of smallest separation, the remainder is counted as not evaluated, an open encounter whose pair was not evaluated is kept alive and marked, and every shortfall (tracks not scanned, candidates dropped, encounters not opened) is a count.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 284)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-007** HISTORICAL SOURCE ONLY (no current-code verification credit): The record is a deterministic function of the rows: the same rows in any order give the same encounters and counts; rows sharing an address, or with no valid position, are left out and counted.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 346)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-008** HISTORICAL SOURCE ONLY (no current-code verification credit): The grid finds every pair that the exact separation test finds inside the record radius, including across the antimeridian and at high and southern latitudes up to the limit `atan(0.02 / dphi)` (`dphi` the radius over 6,356,752 m, 85.8 degrees for 5 NM), which the core reports; rows above it are used and counted.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 398)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-009** HISTORICAL SOURCE ONLY (no current-code verification credit): The tool refuses, with exit 2 and before opening or creating anything, an input or output path that is, is inside, or resolves (through a link or the nearest existing ancestor of a new directory) into a sealed 2026-11-19 recording; its arguments are strict.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 34, 58, 83)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-010** HISTORICAL SOURCE ONLY (no current-code verification credit): A cycle whose time is not after the previous cycle's is refused and counted, an out-of-range configuration is refused, and a full encounter log counts what it loses.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 453)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-011** HISTORICAL SOURCE ONLY (no current-code verification credit): The tool writes `encounters.csv` and `summary.txt` deterministically, sorted by start time; the summary has counts per class, altitude band, hour and 0.25 degree cell, the work and overflow counts, a degraded state when any shortfall is non-zero and the digest of `encounters.csv`, and contains no aircraft address.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 139)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-012** HISTORICAL SOURCE ONLY (no current-code verification credit): A synthetic close pass run through the tracker and the record gives one encounter of the expected class and distance, repeats exactly, is not recorded at a large vertical separation, and the on-ground state at a tick is the latest report not older than 30 s.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 322, 362)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-013** HISTORICAL SOURCE ONLY (no current-code verification credit): The true minimum horizontal separation of an encounter is found by moving the pair's relative position in a straight line between two consecutive ticks that were both evaluated, and its time is recorded beside the sampled minimum, which is kept; the interpolated minimum is never above the sampled one, and no line is drawn across a tick that was not evaluated. The smallest vertical separation and the vertical rates at the closest approach and their largest magnitude are recorded.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 506)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-014** HISTORICAL SOURCE ONLY (no current-code verification credit): Each encounter has one context at its closest approach: SURFACE (either aircraft on the ground, or within 5 NM of a public airport and under the field elevation plus 200 ft), else DEGRADED_TRACK (either track coasting or uncertain), else AIRBORNE (both altitudes known) or AIRBORNE_ALT_UNKNOWN; the distance classes apply within each context.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 385)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-015** HISTORICAL SOURCE ONLY (no current-code verification credit): The summary leads with AIRBORNE and then AIRBORNE_ALT_UNKNOWN, counts SURFACE and DEGRADED_TRACK with the rule that defines each, lists every encounter at or above 18,000 ft pressure altitude without an address with its breakdown (vertical at the level of 975 ft or more, a climb or descent, anything else), and gives the AIRBORNE vertical separation at the closest approach from 900 to 1,000 ft in 25 ft bins.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 425)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-016** HISTORICAL SOURCE ONLY (no current-code verification credit): For an encounter at or above 18,000 ft the tool finds the smallest separation between the two aircraft's own reports (one aircraft's position at the other's report times, straight between its reports when under 30 s apart (the clip's reports are about 20 s apart at altitude)) during the encounter, and reports none for a pair with no such time.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 472)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-017** HISTORICAL SOURCE ONLY (no current-code verification credit): An AIRBORNE encounter whose vertical separation at the closest approach is at least the record volume's vertical limit less one 25 ft altitude quantum, with both vertical rates known and under 300 fpm, is AT_VERTICAL_MINIMUM: it stays in the record and the CSV (a column), is counted on its own line with its rule and is left out of the AIRBORNE class, band and hour tables.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 499)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-018** HISTORICAL SOURCE ONLY (no current-code verification credit): The airports of the surface rule are the NASR `APT_BASE.csv` rows of site type airport and public use, with position and field elevation, read from the CSV archive; a missing file or a bad archive is an error.
+  Historical source tests: [tools/oa-encounter/tests/shell.rs (removed test lines 621)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L496).
+- **OA-ENC-019** HISTORICAL SOURCE ONLY (no current-code verification credit): A shortfall never ends or splits an encounter: when the candidate table overflowed, or rows were removed (a duplicate address, no valid position, over capacity), every open encounter not evaluated at the tick whose pair could have been lost to it is kept alive and its unevaluated ticks counted; the counts add up (`evaluated + not_evaluated = candidates`, the dropped ones a part of `not_evaluated`), and a hysteresis of zero or less is refused.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 558)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-020** HISTORICAL SOURCE ONLY (no current-code verification credit): The grid skips, and counts, a pair whose two altitudes are known and not under the record volume's vertical limit apart (strict, as the volume test); an unknown altitude is never skipped, and the record is the same as without the skip.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 613)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
+- **OA-ENC-021** HISTORICAL SOURCE ONLY (no current-code verification credit): The core states the latitude limit of the grid test, rows above it are counted, and the summary prints both and calls the record degraded when any is non-zero, as for duplicate and invalid rows.
+  Historical source tests: [crates/oa-encounter/tests/encounter.rs (removed test lines 634)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L341).
 - **OA-ENC-022** HISTORICAL SOURCE ONLY: The offline A3 rate join consumes actual `oa-ca` alerts and `oa-encounter` episodes from the same clip; requires matching clip digest and exact 5 NM / 1,000 ft profiles; canonicalizes unordered address pairs; and matches only closed same-pair interval overlap. Encounter class values are exactly `C1` through `C6`, `VOLUME_ONLY`, and `ALT_UNKNOWN`; missing, unknown or misspelled classes are refused before any hit, miss or nuisance classification. Fixed 2026-11-19 UTC bins are half-open `[hour_start,hour_end)` from 00:00 through 23:00 exclusive; episodes are assigned once by onset. A 120-second warmup is applied locally from first usable clip time: an early episode before that context is unresolved, while later fully covered hours remain eligible. Right censoring is also local: events reaching clip coverage end are counted and unresolved for negative labels. Per-hour covered seconds are reported; nuisance alert rate divides covered nuisance episodes by covered hours. Warning sensitivity is matched known-altitude episodes divided by resolved known-altitude episodes (matches plus misses). Global `oa-ca` and `oa-encounter` summary shortfalls conservatively make every label unresolved. Known-altitude encounter-volume episodes without a matching alert are misses only with complete global run summaries, no unevaluated ticks, sufficient local warmup, and no right censoring. Unmatched alerts are nuisance only with complete global run summaries, no unevaluated ticks, sufficient local warmup, no right censoring, and no overlapping `ALT_UNKNOWN` episode. Unknown-altitude labels, unevaluated episodes, global run shortfalls, and event-local coverage gaps remain explicit unresolved counts. Inputs are opened only through the production sealed guard as bounded regular, single-link files; episode timestamps intersecting a guarded holdout window refuse the join. Output is a new private directory with create-new 0600 aggregate files, no pair identifiers/event rows, and no sealed-path bypass. The matching v2 profile has fixed ceilings of 200,000 rows per input CSV, 512 MiB per CSV, and 10,000,000 same-pair interval comparisons; any exceeded ceiling refuses v2 output. A separate after-the-fact count-only diagnostic profile can stream at most 1,000,000 rows per input CSV (still at most 512 MiB), emitting 23 hourly onset counts, coverage and censoring, plus available run shortfall counters. It performs no matching, classification, or rate calculation; every in-window row remains unresolved, degraded run status is preserved, and this diagnostic does not make the unavailable v2 rate result available. Claims are limited to ADS-B-derived encounter-volume coincidence proxies, never independent FAA/human truth or facility false-alert qualification. Synthetic coverage is in [historical source: `tools/oa-encounter/tests/test_a3_rate_join.py`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L476) tests `test_exact_encounter_class_vocabulary_is_accepted`, `test_unknown_missing_and_typo_encounter_classes_refuse_input`, `test_direct_aggregate_refuses_invalid_encounter_class_before_labeling`, `test_closed_interval_endpoint_overlap_is_a_match_and_unordered_pair_matches`, `test_wrong_pair_does_not_match`, `test_altitude_unknown_truth_and_alert_stay_unresolved`, `test_incomplete_run_or_unevaluated_episode_never_creates_negative_claim`, `test_episode_onset_is_counted_once_in_utc_half_open_hour`, `test_unmatched_alert_is_nuisance_only_with_complete_coverage`, `test_clip_without_full_window_and_warmup_makes_negative_claim_unresolved`, `test_missing_preroll_only_affects_near_start_episodes`, `test_right_censoring_is_local_to_the_event_time`, `test_cli_requires_matching_clip_profiles_and_emits_only_aggregate_data`, `test_episode_csv_guard_requires_regular_file`, and `test_episode_interval_guard_rejects_holdout_overlap_including_closed_boundary`, `test_count_only_diagnostic_reports_bounded_unresolved_counts_without_rates`, and `test_count_only_diagnostic_refuses_more_than_fixed_row_limit`, `test_summary_counter_map_stops_before_later_numeric_sections`, and `test_coverage_validation_rejects_nonfinite_and_reversed_timestamps`.
   Additional synthetic coverage checks degraded-summary clip digest preservation and mixed-run unresolved classification in `test_degraded_summary_keeps_clip_digest_and_mixed_runs_stay_unresolved` and `test_different_degraded_clip_digests_never_alias`.
 - **OA-ENC-023** The offline A8 probe obtains each active plan's positions only from the shared route walk in `crates/oa-flight/src/trajectory.rs`: the established `issue_trajectory` API and the bounded `trajectory_profile_offsets` plus `issue_trajectory_samples` APIs use the same route-walk implementation. Each profile contains its state epoch, the complete 20-minute horizon at 30-second intervals, and the rounded-millisecond arrival time of every active filed route vertex within that horizon; a partial horizon or any sample gap over 30 seconds is invalid. The established 5-, 10- and 20-minute outputs remain equal to the sampled API at those durations. Pair profiles are evaluated only when their state epochs match; different epochs return `Unavailable` instead of aligning relative durations. Equal-epoch profiles are merged into one sorted absolute-time pair timeline, and both plans are reevaluated at every merged duration. Unavailable or degraded horizons, nonzero `over_capacity_unexamined`, mismatched identity, missing altitude or invalid time axes produce `Unavailable`, never a fallback forecast. For an aircraft pair, adjacent aligned samples are joined by the shared probe's stated segment approximation: project both aircraft into an azimuthal-equidistant chart centred at the first aircraft's segment-start position, then use straight-line relative motion. Actual filed route vertices are included so a pair segment does not span a modeled route turn; between samples this remains a piecewise-linear probe approximation, not an independent route or aircraft-performance model. The probe uses strict `< 9,260 m` horizontal and `< 1,000 ft` vertical limits over the fully covered 20-minute window, reports the earliest integer millisecond inside both strict loss intervals, and reports the minimum horizontal CPA and its corresponding vertical separation over all examined adjacent sample pairs (ties retain the earlier pair). A detached trial-plan input is evaluated against the other active plan without mutating either active input; only the route/plan revision may differ, while the candidate must retain the active aircraft's GUFI, address, centre, observed track, cutoff, ownership, clearance, ETA target and age policy. A caller-supplied SUA geometry with an authoritative half-open active-time interval and MSL floor/ceiling is evaluated only against a complete 20-minute profile with gaps no greater than 30 seconds. The airspace core checks geodesically interpolated positions and linearly interpolated MSL altitude at samples no more than 30 seconds apart. It reports `Entry` only for an interior sampled point inside the geometry and altitude band; a boundary-quantized point, unresolved/tangent segment, schedule coverage beyond a truncated tail, or any other uncertified interval returns `Unavailable`, never `Clear`. Unknown schedule/altitude and oversized geometry also return `Unavailable`. These are offline screening results, not operational separation assurance or independent trajectory truth.
@@ -6598,12 +6757,13 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   minus stamped), skips frames before the window and ends at the first frame after it, and announces each operation's
   availability time to the caller before applying it, so a question asked as of a time sees only what had aged in.
   The report retains reader errors and sealed-frame counts encountered before a bounded window ends.
-- **OA-FLT-020** The climbing and descending encounters near 1,000 ft (airborne, not at the vertical minimum, 900 ft up to
+- **OA-FLT-020** HISTORICAL SOURCE ONLY (no current-code verification credit): The climbing and descending encounters near 1,000 ft (airborne, not at the vertical minimum, 900 ft up to
   the record volume apart at the closest approach, either aircraft at 300 fpm or more) are each split once, by the
   clearances of the two aircraft in the flight record at the closest approach: cleared 1,000 ft or more apart is a
   level-off, less apart is a climb or descent that does not stop; no record, no altitude and an altitude that is not one
   level (VFR, block, at a fix) are counted apart; the split is given on the assigned altitude and on the interim altitude
   over the assigned one.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 99, 119, 159)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 - **OA-FLT-022** The operations of one message share its time and its message number and are not a tie on a shared stamp: a plan
   made active and then departed in one message, and an owner and the handoff it ends, all apply; another message at the same
   time with another value is still a tie. An owner older than the handoff it would end leaves the handoff and its stamp as they
@@ -6611,20 +6771,24 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   has accepted, is by that unit.
 - **OA-FLT-023** The SFDPS replay tool refuses a recording directory the shared sealed-data guard names, before it lists or
   opens anything, and exits 2; every recording it reads is opened through the same guard.
-- **OA-FLT-024** A question about a flight is answered as of its time: an operation received before it but not yet aged in by the
+- **OA-FLT-024** HISTORICAL SOURCE ONLY (no current-code verification credit): A question about a flight is answered as of its time: an operation received before it but not yet aged in by the
   lag floor is not seen by it, and one that has aged in is.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 378)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 - **OA-FLT-025** The callsign join is tried where the address names no flight, and may override the address flight under OA-FLT-036; it names a flight only when the ADS-B callsign is stable,
   exactly one flight that is flying (a plan proposed, active or departed; not ended, not dropped) states it, and the flight's own
   SFDPS position within 120 s of the question, where it has one, is within 10 NM of the ADS-B position; with no such position the
   join stands and is counted apart as unchecked. Each rejection (no callsign, unstable callsign, no live flight, several live
   flights, position disagrees) is counted.
-- **OA-FLT-026** The callsign join is read as of the closest approach exactly as the address join is: a flight, an identity or a
+- **OA-FLT-026** HISTORICAL SOURCE ONLY (no current-code verification credit): The callsign join is read as of the closest approach exactly as the address join is: a flight, an identity or a
   position that ages in after the question is not used by it.
-- **OA-FLT-027** Where the address and the callsign both name a flight the two are kept and compared, and the counts of the same
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 507)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-027** HISTORICAL SOURCE ONLY (no current-code verification credit): Where the address and the callsign both name a flight the two are kept and compared, and the counts of the same
   flight and of different flights are reported, as the measure of the callsign join's error.
-- **OA-FLT-028** The ADS-B callsign of an aircraft is stable when the reports of the previous 60 s carry one callsign (upper
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 553)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-028** HISTORICAL SOURCE ONLY (no current-code verification credit): The ADS-B callsign of an aircraft is stable when the reports of the previous 60 s carry one callsign (upper
   case, trimmed); none is no callsign and more than one is unstable; the position is the latest report not after the question
   and not older than 60 s, and with none in that span it is the midpoint of the two aircraft of the pair's closest approach.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 593)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 - **OA-FLT-029** The adapter makes a callsign upper case and trimmed, and the replay keeps the latest position of each flight,
   bounded, as of the time it ages in.
 - **OA-FLT-030** Where several flying flights state one callsign, all with the same departure and arrival, the callsign join may take
@@ -6632,27 +6796,34 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   same one whatever the order the flights arrived in, and counts it as one aircraft with several plans; with another route among
   them, or a route not stated, they stay rejected as several live flights.
 - **OA-FLT-031** The replay remembers the time of the latest refile conflict of each flight, bounded.
-- **OA-FLT-032** A disagreement between the address and the callsign is classed (same callsign and route, same callsign and another
+- **OA-FLT-032** HISTORICAL SOURCE ONLY (no current-code verification credit): A disagreement between the address and the callsign is classed (same callsign and route, same callsign and another
   route, different callsigns, other), the distances between the flights' positions and from the ADS-B position are kept, and
   the two flights are looked at again 30 min later for whether either stopped flying; the second look joins nothing.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 706)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 - **OA-FLT-033** The core lists every flight that claims an aircraft address, newest first, by walking the chain of the address
   index, bounded by the table, and counts them all.
-- **OA-FLT-034** The address join walks every claimant of the address, keeps those flying at the query time under the same as-of,
+- **OA-FLT-034** HISTORICAL SOURCE ONLY (no current-code verification credit): The address join walks every claimant of the address, keeps those flying at the query time under the same as-of,
   no-peek rule, takes the one that is flying if only one is, and with none flying finds nothing (counted as address claimants,
   none flying) and the callsign join is tried next.
-- **OA-FLT-035** Among the claimants left after OA-FLT-037 and OA-FLT-038, the address join takes the one whose own position within
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 817)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-035** HISTORICAL SOURCE ONLY (no current-code verification credit): Among the claimants left after OA-FLT-037 and OA-FLT-038, the address join takes the one whose own position within
   120 s is within 10 NM of the ADS-B position; if none or more than one passes, it gives several flying claimants and the callsign
   join is tried next.
-- **OA-FLT-036** Where the address join and the callsign join name different flights, the one whose position check passes is taken;
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 853)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-036** HISTORICAL SOURCE ONLY (no current-code verification credit): Where the address join and the callsign join name different flights, the one whose position check passes is taken;
   if both or neither pass the address flight stands; each case is counted and kept in the cross-check.
-- **OA-FLT-037** With several claimants flying, the claimants whose callsign equals the ADS-B callsign are kept first; if one remains
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 902)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-037** HISTORICAL SOURCE ONLY (no current-code verification credit): With several claimants flying, the claimants whose callsign equals the ADS-B callsign are kept first; if one remains
   it is taken and counted as several flying, callsign decides; a step that would leave none narrows nothing.
-- **OA-FLT-038** Then claimants with a view active or departed are kept over those only proposed; if one remains it is taken and
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 946)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-038** HISTORICAL SOURCE ONLY (no current-code verification credit): Then claimants with a view active or departed are kept over those only proposed; if one remains it is taken and
   counted as several flying, state decides; then the position check; otherwise the claimants stay unresolved.
-- **OA-FLT-039** A dropped flight is not flying; an address whose only claimant is dropped at the query time is counted on its own
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 994, 1104)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
+- **OA-FLT-039** HISTORICAL SOURCE ONLY (no current-code verification credit): A dropped flight is not flying; an address whose only claimant is dropped at the query time is counted on its own
   line. The walk counts every claimant of the chain (time linear in the chain, at most the table) and copies only the flying ones,
   at most 64 (FLYING_CAP, 64 flights of 768 B, 48 KiB per question); an address with more than 64 flying is counted on its own
   line and left unresolved, so the callsign join is tried.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 1031, 1058)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 - **OA-FLT-040** The replay drops the position and the refile time of a flight when the table removes the flight; positions held,
   positions refused (table full), refile times held and refiles refused are printed, also at zero, and so are positions left out for
   a parent-message stamp too far ahead of receipt or a position stamp later than its availability time; the two timestamp
@@ -6661,10 +6832,11 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
 - **OA-FLT-043** H2 optional SFDPS replay observation retains source and receive time separately, identifies rows by stream/decoded-offset/row rather than recorder-sequence equality, and emits normalized operations, exact engine outcomes and resulting owner/handoff/altitude state. It is observed-state compatibility evidence, never independent controller prediction agreement.
 - **OA-FLT-044** H2 replay observations have explicit frame, row, event and output-byte budgets, a 64 GiB aggregate reservation of full opened input-file lengths (compressed on-disk bytes for `.oaf.gz`, plain bytes for `.oaf`), a 64 GiB decoded-byte budget and a 20,000,000 reader-step budget. The reservation is calculated from the actual guarded descriptors before any input bytes are read; per-input `reserved_bytes` is distinct from `bytes` actually read, which may be a prefix at the selected window end. A backwards window is rejected before output creation and by the shared audit replay entry point. A cap or sink failure stops with incomplete evidence and retained counters; a completed calculation means the selected compatibility window completed, not that every source file reached EOF, and does not imply qualified input or controller behavior. Audit state is single-use and starts empty.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
-- **OA-FLT-021** The encounter tool takes a window of reports, the SFDPS recordings and the lag floor (58 s unless given), and
+- **OA-FLT-021** HISTORICAL SOURCE ONLY (no current-code verification credit): The encounter tool takes a window of reports, the SFDPS recordings and the lag floor (58 s unless given), and
   refuses a window that is open at one end or runs backwards.
 
   sniff gzip, and exits 2 for a sealed path (the shared guard) and for a path it cannot open.
+  Historical source tests: [tools/oa-encounter/tests/join.rs (removed test lines 230, 263)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L486).
 
 ## STDDS adsb-flag census (tools/oa-stdds-census)
 
@@ -7088,170 +7260,263 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
 
 ## M4 legacy trajectory measurement (tools/oa-legacy-traj)
 
-- **OA-LTJ-001** The time an aircraft reached a point is the time of closest approach of its ADS-B truth path to the point, interpolated linearly between the two samples either side of it.
-- **OA-LTJ-002** A crossing counts only when the closest approach is within the configured cut distance (development value 2 NM); the closest approach of every (flight, point) searched is counted by distance bucket in the report.
-- **OA-LTJ-003** A passage is at an edge, and not scored (counted as such), only when the segment of its closest approach, or a segment directly next to it, begins or ends at the start or end of the truth path or at a hole in the truth; a path with no sample is counted separately.
-- **OA-LTJ-004** An estimate is scored against one passage of the bound leg, chosen by the rule of OA-LTJ-049 from the passages whose closest approach is not before the time the estimate was issued. When every passage is before it, the last one is taken: the event happened before the message, and the error is kept. The estimated time never chooses the passage.
-- **OA-LTJ-005** The touchdown time is the middle of the gap between the last airborne report and the first ground report, the gap at most the configured limit (development value 30 s); the last airborne report is within the runway radius (5 NM) of the airport reference point; a landing outside either is counted by reason.
-- **OA-LTJ-006** The bin of an estimate is that of its stated lead, the estimate minus the issue time of the message that carried it; the bins are 0-5, 5-10, 10-20, 20-40, 40-60 and 60-120 minutes, lower edge included; a stated lead that is negative or outside them is excluded and counted. The actual time minus the issue time is a sensitivity binning.
-- **OA-LTJ-007** The error is the estimate minus the actual time, in seconds: positive when the estimate is later than what happened.
-- **OA-LTJ-008** Each bin reports n, the median, 95th and 99th percentile of the absolute error (nearest rank, OA-LTJ-025) as the headline columns, the signed median and mean as bias, the signed 5th and 95th percentile as spread, and the RMS and the share over 1,800 s, computed in a fixed order whatever order the values arrive in; the 95th and 99th percentiles and the spread percentiles are printed only for n of 100 or more, else `n<100` (empty in the CSV).
-- **OA-LTJ-009** A flight that carries an aircraft address joins by it when a truth leg of that address overlaps the flight's interval; otherwise it has no truth, and its callsign is not tried.
-- **OA-LTJ-010** A flight without an address joins by callsign when the truth legs with that callsign that overlap its interval are of one aircraft; several aircraft is ambiguous, none is no truth.
-- **OA-LTJ-011** A flight with no address and no callsign, and a flight whose records name more than one address, each have their own join outcome.
-- **OA-LTJ-012** Every flight is counted under one join outcome and every estimate is either in a bin or under one exclusion reason; a flight with no truth is counted and its estimates are excluded, none is dropped; a callsign join that fails the conditions of OA-LTJ-030 counts as no truth.
-- **OA-LTJ-013** The report text and the CSV are a function of the counts alone, and every number carries its n.
-- **OA-LTJ-014** ERAM's predicted time at each point of a converted route is scored against the crossing of the point, by look-ahead from the route message; a point's position is its own coordinates, else the one place its name has in the recordings.
-- **OA-LTJ-015** TBFM's meter-fix and scheduled times are scored against the crossing of the meter fix, and its runway times against the landing at the arrival airport.
-- **OA-LTJ-016** TFMS's arrival estimates are scored against the landing at the arrival airport; its departure estimates are counted and not scored.
-- **OA-LTJ-017** The tool takes the three recording directories, one or more ADS-B clips and the output directory, and refuses a missing, repeated or unknown argument. A NASR archive and a places file are optional. Its usage text prints every default and every fixed setting, and the test checks that text against the values the tool uses.
-- **OA-LTJ-018** Output files are written under a temporary name and renamed only after all are written. On any failure every temporary file is removed, and the error names the files already renamed, which keep their new content; a failed run can therefore leave new and old files side by side, and says so.
-- **OA-LTJ-019** The tool refuses every input and output path that resolves into sealed data, before anything is opened or created.
-- **OA-LTJ-020** An airport's place is taken from NASR (`APT_BASE`, by its FAA identifier and its ICAO identifier) or the places file, never derived from the recordings; an airport with no place is excluded and counted as airport unknown.
-- **OA-LTJ-021** A named point's place is its own coordinates in a route message, else NASR (`FIX_BASE`, `NAV_BASE`, and an airport where a route names one) as overridden by the places file; a name with no place is unknown and counted as an exclusion; a malformed places line is refused naming its line.
-- **OA-LTJ-022** A name with several places takes the one nearest the flight's route and the estimate is counted as ambiguous-resolved: for ERAM, the distance by great circle from the candidate to the nearest of the filed route's neighbouring points with coordinates (two each side in the same route), else of the flight's other route points with coordinates, else of the flown path (thinned to at most 200 places), and the report counts which was used; for TBFM the flown path; the name is refused and counted as ambiguous when its places are more than 500 NM apart or the flight has no reference place.
-- **OA-LTJ-023** Scored rows are in four blocks: address-joined and airborne at issue (the headline), address-joined and not airborne at issue (pre-departure, labelled as including departure delay), and the same two for callsign joins; each block reports as OA-LTJ-008, with the rows kept whose event was before the issue counted per bin. Headline-only diagnostics: the error by actual lead, a histogram, the error against the TFMS actual arrival time, the touchdown at the last airborne and at the first ground report, the gap of the landings used, one row per flight and bin (the last message in the bin) for every kind, and the crossing at the cuts 0.5, 1, 2 and 5 NM.
-- **OA-LTJ-024** `--nasr` reads `FIX_BASE`, `NAV_BASE` and `APT_BASE` from a NASR CSV archive through the sealed-data guard; the report gives, for ERAM name-only route points, TBFM meter-fix and scheduling-fix names and TFMS arrival codes, how many names and occurrences are not found, have one place, have several within 500 NM, or several over 500 NM, and lists the 20 most frequent names not resolvable.
+- **OA-LTJ-001** HISTORICAL SOURCE ONLY (no current-code verification credit): The time an aircraft reached a point is the time of closest approach of its ADS-B truth path to the point, interpolated linearly between the two samples either side of it.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 67)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-002** HISTORICAL SOURCE ONLY (no current-code verification credit): A crossing counts only when the closest approach is within the configured cut distance (development value 2 NM); the closest approach of every (flight, point) searched is counted by distance bucket in the report.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 126)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-003** HISTORICAL SOURCE ONLY (no current-code verification credit): A passage is at an edge, and not scored (counted as such), only when the segment of its closest approach, or a segment directly next to it, begins or ends at the start or end of the truth path or at a hole in the truth; a path with no sample is counted separately.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 158)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-004** HISTORICAL SOURCE ONLY (no current-code verification credit): An estimate is scored against one passage of the bound leg, chosen by the rule of OA-LTJ-049 from the passages whose closest approach is not before the time the estimate was issued. When every passage is before it, the last one is taken: the event happened before the message, and the error is kept. The estimated time never chooses the passage.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 180)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-005** HISTORICAL SOURCE ONLY (no current-code verification credit): The touchdown time is the middle of the gap between the last airborne report and the first ground report, the gap at most the configured limit (development value 30 s); the last airborne report is within the runway radius (5 NM) of the airport reference point; a landing outside either is counted by reason.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 238)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-006** HISTORICAL SOURCE ONLY (no current-code verification credit): The bin of an estimate is that of its stated lead, the estimate minus the issue time of the message that carried it; the bins are 0-5, 5-10, 10-20, 20-40, 40-60 and 60-120 minutes, lower edge included; a stated lead that is negative or outside them is excluded and counted. The actual time minus the issue time is a sensitivity binning.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 336)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-007** HISTORICAL SOURCE ONLY (no current-code verification credit): The error is the estimate minus the actual time, in seconds: positive when the estimate is later than what happened.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 391)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-008** HISTORICAL SOURCE ONLY (no current-code verification credit): Each bin reports n, the median, 95th and 99th percentile of the absolute error (nearest rank, OA-LTJ-025) as the headline columns, the signed median and mean as bias, the signed 5th and 95th percentile as spread, and the RMS and the share over 1,800 s, computed in a fixed order whatever order the values arrive in; the 95th and 99th percentiles and the spread percentiles are printed only for n of 100 or more, else `n<100` (empty in the CSV).
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 409)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-009** HISTORICAL SOURCE ONLY (no current-code verification credit): A flight that carries an aircraft address joins by it when a truth leg of that address overlaps the flight's interval; otherwise it has no truth, and its callsign is not tried.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 470)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-010** HISTORICAL SOURCE ONLY (no current-code verification credit): A flight without an address joins by callsign when the truth legs with that callsign that overlap its interval are of one aircraft; several aircraft is ambiguous, none is no truth.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 486)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-011** HISTORICAL SOURCE ONLY (no current-code verification credit): A flight with no address and no callsign, and a flight whose records name more than one address, each have their own join outcome.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 520, 530)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-012** HISTORICAL SOURCE ONLY (no current-code verification credit): Every flight is counted under one join outcome and every estimate is either in a bin or under one exclusion reason; a flight with no truth is counted and its estimates are excluded, none is dropped; a callsign join that fails the conditions of OA-LTJ-030 counts as no truth.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 294)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-013** HISTORICAL SOURCE ONLY (no current-code verification credit): The report text and the CSV are a function of the counts alone, and every number carries its n.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 530)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-014** HISTORICAL SOURCE ONLY (no current-code verification credit): ERAM's predicted time at each point of a converted route is scored against the crossing of the point, by look-ahead from the route message; a point's position is its own coordinates, else the one place its name has in the recordings.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 331)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-015** HISTORICAL SOURCE ONLY (no current-code verification credit): TBFM's meter-fix and scheduled times are scored against the crossing of the meter fix, and its runway times against the landing at the arrival airport.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 368)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-016** HISTORICAL SOURCE ONLY (no current-code verification credit): TFMS's arrival estimates are scored against the landing at the arrival airport; its departure estimates are counted and not scored.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 398)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-017** HISTORICAL SOURCE ONLY (no current-code verification credit): The tool takes the three recording directories, one or more ADS-B clips and the output directory, and refuses a missing, repeated or unknown argument. A NASR archive and a places file are optional. Its usage text prints every default and every fixed setting, and the test checks that text against the values the tool uses.
+  Historical source tests: [tools/oa-legacy-traj/tests/shell.rs (removed test lines 43)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L616).
+- **OA-LTJ-018** HISTORICAL SOURCE ONLY (no current-code verification credit): Output files are written under a temporary name and renamed only after all are written. On any failure every temporary file is removed, and the error names the files already renamed, which keep their new content; a failed run can therefore leave new and old files side by side, and says so.
+  Historical source tests: [tools/oa-legacy-traj/tests/shell.rs (removed test lines 113, 146, 192)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L616).
+- **OA-LTJ-019** HISTORICAL SOURCE ONLY (no current-code verification credit): The tool refuses every input and output path that resolves into sealed data, before anything is opened or created.
+  Historical source tests: [tools/oa-legacy-traj/tests/shell.rs (removed test lines 165)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L616).
+- **OA-LTJ-020** HISTORICAL SOURCE ONLY (no current-code verification credit): An airport's place is taken from NASR (`APT_BASE`, by its FAA identifier and its ICAO identifier) or the places file, never derived from the recordings; an airport with no place is excluded and counted as airport unknown.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 415)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-021** HISTORICAL SOURCE ONLY (no current-code verification credit): A named point's place is its own coordinates in a route message, else NASR (`FIX_BASE`, `NAV_BASE`, and an airport where a route names one) as overridden by the places file; a name with no place is unknown and counted as an exclusion; a malformed places line is refused naming its line.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 449)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-022** HISTORICAL SOURCE ONLY (no current-code verification credit): A name with several places takes the one nearest the flight's route and the estimate is counted as ambiguous-resolved: for ERAM, the distance by great circle from the candidate to the nearest of the filed route's neighbouring points with coordinates (two each side in the same route), else of the flight's other route points with coordinates, else of the flown path (thinned to at most 200 places), and the report counts which was used; for TBFM the flown path; the name is refused and counted as ambiguous when its places are more than 500 NM apart or the flight has no reference place.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 579)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-023** HISTORICAL SOURCE ONLY (no current-code verification credit): Scored rows are in four blocks: address-joined and airborne at issue (the headline), address-joined and not airborne at issue (pre-departure, labelled as including departure delay), and the same two for callsign joins; each block reports as OA-LTJ-008, with the rows kept whose event was before the issue counted per bin. Headline-only diagnostics: the error by actual lead, a histogram, the error against the TFMS actual arrival time, the touchdown at the last airborne and at the first ground report, the gap of the landings used, one row per flight and bin (the last message in the bin) for every kind, and the crossing at the cuts 0.5, 1, 2 and 5 NM.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 605)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-024** HISTORICAL SOURCE ONLY (no current-code verification credit): `--nasr` reads `FIX_BASE`, `NAV_BASE` and `APT_BASE` from a NASR CSV archive through the sealed-data guard; the report gives, for ERAM name-only route points, TBFM meter-fix and scheduling-fix names and TFMS arrival codes, how many names and occurrences are not found, have one place, have several within 500 NM, or several over 500 NM, and lists the 20 most frequent names not resolvable.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 479)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
 - **OA-LTJ-025** Percentiles are nearest rank, as `oa-bench` defines them: the value at 1-based rank ceil(p n / 100) of the sorted values, with no interpolation.
-- **OA-LTJ-026** A passage in progress at the issue time is chosen by its closest approach like any other; one whose closest approach is before the issue is the last passage and is kept.
-- **OA-LTJ-027** A change from airborne to ground is a landing only when no airborne report follows within 30 s of the last airborne report and that report is below the airport elevation (NASR) plus 1,000 ft or below 80 m/s; refused changes near the airport are counted (touch and go, blip, too high and fast); a landing elsewhere is a diversion exclusion; a leg with no ground report is excluded as `bound leg has no ground report`, checked after the look-ahead range; the landing exclusions are split by whether the bound leg ends inside the clip box or within 10 NM of its edge.
-- **OA-LTJ-028** A row whose event happened before the issue time and whose estimate is not before it is scored, not excluded, and counted per bin.
-- **OA-LTJ-029** Each message binds exactly one truth leg of the flight's own. A leg in progress at the issue time binds only when the aircraft is airborne on it (OA-LTJ-031), it lands after the issue, and it took off within 10 NM of the departure airport or lands within 10 NM of the arrival airport, or, with neither airport known, carries the flight's callsign; a leg that had landed before the issue never binds as in progress. Otherwise the first leg not yet airborne at the issue binds when it starts within 3 h after the issue and took off at the departure airport, or, with the departure airport unknown or not in NASR, carries the flight's callsign; else none (counted as no leg, no leg of the flight's own, or departure past the window). The crossing and the landing are searched only on that leg; joined flights whose interval touched more than one leg are counted.
-- **OA-LTJ-030** A callsign join needs a leg that starts no later than 3 h after the flight's first issue (or is in progress at it) and, when the departure or arrival airport is known, that took off at the departure airport or landed at the arrival airport (within 10 NM of its place); a join refused is counted by the condition that refused it.
+- **OA-LTJ-026** HISTORICAL SOURCE ONLY (no current-code verification credit): A passage in progress at the issue time is chosen by its closest approach like any other; one whose closest approach is before the issue is the last passage and is kept.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 206)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-027** HISTORICAL SOURCE ONLY (no current-code verification credit): A change from airborne to ground is a landing only when no airborne report follows within 30 s of the last airborne report and that report is below the airport elevation (NASR) plus 1,000 ft or below 80 m/s; refused changes near the airport are counted (touch and go, blip, too high and fast); a landing elsewhere is a diversion exclusion; a leg with no ground report is excluded as `bound leg has no ground report`, checked after the look-ahead range; the landing exclusions are split by whether the bound leg ends inside the clip box or within 10 NM of its edge.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 279)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-028** HISTORICAL SOURCE ONLY (no current-code verification credit): A row whose event happened before the issue time and whose estimate is not before it is scored, not excluded, and counted per bin.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 370)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-029** HISTORICAL SOURCE ONLY (no current-code verification credit): Each message binds exactly one truth leg of the flight's own. A leg in progress at the issue time binds only when the aircraft is airborne on it (OA-LTJ-031), it lands after the issue, and it took off within 10 NM of the departure airport or lands within 10 NM of the arrival airport, or, with neither airport known, carries the flight's callsign; a leg that had landed before the issue never binds as in progress. Otherwise the first leg not yet airborne at the issue binds when it starts within 3 h after the issue and took off at the departure airport, or, with the departure airport unknown or not in NASR, carries the flight's callsign; else none (counted as no leg, no leg of the flight's own, or departure past the window). The crossing and the landing are searched only on that leg; joined flights whose interval touched more than one leg are counted.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 677)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601); [tools/oa-legacy-traj/tests/score.rs (removed test lines 531)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-030** HISTORICAL SOURCE ONLY (no current-code verification credit): A callsign join needs a leg that starts no later than 3 h after the flight's first issue (or is in progress at it) and, when the departure or arrival airport is known, that took off at the departure airport or landed at the arrival airport (within 10 NM of its place); a join refused is counted by the condition that refused it.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 572)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
 - **OA-LTJ-031** A row is airborne at issue when the issue time is between the bound leg's first airborne report and its landing (the first ground report of the first change to ground that holds up, OA-LTJ-027), or its last report when it does not land; otherwise it is pre-departure.
-- **OA-LTJ-032** The report header gives, for each system, the flights in the recording, the flights joined to an ADS-B aircraft in the clip and their share, the flights with a scored estimate, and the estimates excluded because the bound leg has no ground report.
+- **OA-LTJ-032** HISTORICAL SOURCE ONLY (no current-code verification credit): The report header gives, for each system, the flights in the recording, the flights joined to an ADS-B aircraft in the clip and their share, the flights with a scored estimate, and the estimates excluded because the bound leg has no ground report.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 897)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
 - **OA-LTJ-033** The NASR archive and the places file go through the sealed-data guard, by the tool's path check and by the readers themselves.
-- **OA-LTJ-034** No two distinct NASR airports share an airport key; a shared key is detected and counted in the report header.
-- **OA-LTJ-035** An in-progress leg that is another flight's is refused and counted, and the message falls through to the flight's own next leg: a turnaround where one fix lies on both the inbound and the outbound legs scores the outbound flight's message against the outbound passage only.
-- **OA-LTJ-036** A leg that landed before the issue time (taxi-in) never binds as in progress; it is counted as refused.
-- **OA-LTJ-037** The airborne span of a leg runs from its first airborne report to the first ground report of the first change to ground that holds up, else to its last report; a leg with no airborne report has none.
-- **OA-LTJ-038** The landing persistence of 30 s is measured from the last airborne report.
-- **OA-LTJ-039** A passage is at an edge only as OA-LTJ-003 says: a path that merely begins or ends within the cut, far from the closest approach, is not.
-- **OA-LTJ-040** For each kind and stated-lead bin the report gives the estimates offered, those with no leg (of which no leg of the flight's own, and departure past the window) and those scored; the landing exclusions are split by where the bound leg ends (OA-LTJ-027); a table gives, per arrival airport (the 30 with most estimates), the estimates offered, scored and the share.
-- **OA-LTJ-041** For every kind the report gives the headline as one message per flight and stated-lead bin (the last message of the flight in the bin, all its rows), beside the message-weighted one.
-- **OA-LTJ-042** A leg ends at the clip box edge when its last place is within 10 NM of an edge of the box.
-- **OA-LTJ-043** The estimate of a name with several places in an ERAM route is resolved against the route's neighbouring points, else the route's other points, else the flown path, and the report counts each.
-- **OA-LTJ-044** A runway or arrival estimate whose stated lead is out of range is excluded for that reason before the ground-report check.
+- **OA-LTJ-034** HISTORICAL SOURCE ONLY (no current-code verification credit): No two distinct NASR airports share an airport key; a shared key is detected and counted in the report header.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 634)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-035** HISTORICAL SOURCE ONLY (no current-code verification credit): An in-progress leg that is another flight's is refused and counted, and the message falls through to the flight's own next leg: a turnaround where one fix lies on both the inbound and the outbound legs scores the outbound flight's message against the outbound passage only.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 717)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601); [tools/oa-legacy-traj/tests/score.rs (removed test lines 743)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-036** HISTORICAL SOURCE ONLY (no current-code verification credit): A leg that landed before the issue time (taxi-in) never binds as in progress; it is counted as refused.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 818)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-037** HISTORICAL SOURCE ONLY (no current-code verification credit): The airborne span of a leg runs from its first airborne report to the first ground report of the first change to ground that holds up, else to its last report; a leg with no airborne report has none.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 850)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-038** HISTORICAL SOURCE ONLY (no current-code verification credit): The landing persistence of 30 s is measured from the last airborne report.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 877)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-039** HISTORICAL SOURCE ONLY (no current-code verification credit): A passage is at an edge only as OA-LTJ-003 says: a path that merely begins or ends within the cut, far from the closest approach, is not.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 903)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-040** HISTORICAL SOURCE ONLY (no current-code verification credit): For each kind and stated-lead bin the report gives the estimates offered, those with no leg (of which no leg of the flight's own, and departure past the window) and those scored; the landing exclusions are split by where the bound leg ends (OA-LTJ-027); a table gives, per arrival airport (the 30 with most estimates), the estimates offered, scored and the share.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 925)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-041** HISTORICAL SOURCE ONLY (no current-code verification credit): For every kind the report gives the headline as one message per flight and stated-lead bin (the last message of the flight in the bin, all its rows), beside the message-weighted one.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 982)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-042** HISTORICAL SOURCE ONLY (no current-code verification credit): A leg ends at the clip box edge when its last place is within 10 NM of an edge of the box.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 1061)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-043** HISTORICAL SOURCE ONLY (no current-code verification credit): The estimate of a name with several places in an ERAM route is resolved against the route's neighbouring points, else the route's other points, else the flown path, and the report counts each.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 814)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-044** HISTORICAL SOURCE ONLY (no current-code verification credit): A runway or arrival estimate whose stated lead is out of range is excluded for that reason before the ground-report check.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 860)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
 - **OA-LTJ-045** The headline crossing is searched at the cuts 0.5, 1, 2 and 5 NM, the headline stays at 2 NM, every row scored at a smaller cut is scored at each larger one (OA-LTJ-048; a violation is counted), and headline crossings whose closest approach is from 2 to 5 NM are reported apart as the abeam table; every cut reports its rows per bin.
 - **OA-LTJ-046** The TBFM `sta_sfx` and `sta_rwy` kinds are labelled a schedule target (metering), not a forecast.
-- **OA-LTJ-048** The passage of a (message, point) is chosen once, among the passages found at the largest cut, by the rule of OA-LTJ-049; each cut scores that passage when its closest approach is within the cut and it is not at an edge, so a row scored at a cut is scored at every larger one.
+- **OA-LTJ-048** HISTORICAL SOURCE ONLY (no current-code verification credit): The passage of a (message, point) is chosen once, among the passages found at the largest cut, by the rule of OA-LTJ-049; each cut scores that passage when its closest approach is within the cut and it is not at an edge, so a row scored at a cut is scored at every larger one.
+  Historical source tests: [tools/oa-legacy-traj/tests/core.rs (removed test lines 1098, 1167)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
 - **OA-LTJ-047** The report gives, for the ERAM headline rows at 60 to 120 minutes under the binding of the earlier rounds (in progress or next leg with no ownership test), what became of each under the present binding, counted by reason.
 - **OA-LTJ-049** A run of consecutive truth segments within the cut is split into passages where the distance to the point rises 0.5 NM above the run's closest approach and then falls 0.5 NM below its largest, so each loop of a hold is its own passage. Of the passages not before the issue the first whose closest approach is within 0.5 NM is chosen; if none, the closest (the earliest on a tie); if none is at or after the issue, the last before it. The report counts the (message, point) rows with more than one passage and those whose choice differs from the runs-not-split closest rule.
-- **OA-LTJ-050** Next to each headline the report gives, per bin, the share of the offered rows excluded as truth path never within the cut, passage at an edge, and no ground report, and the headline recomputed without the rows whose place was resolved against the flown path. Exact duplicate rows (same flight, point, issue time and estimate) are dropped before scoring and counted.
+- **OA-LTJ-050** HISTORICAL SOURCE ONLY (no current-code verification credit): Next to each headline the report gives, per bin, the share of the offered rows excluded as truth path never within the cut, passage at an edge, and no ground report, and the headline recomputed without the rows whose place was resolved against the flown path. Exact duplicate rows (same flight, point, issue time and estimate) are dropped before scoring and counted.
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 912)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
 - **OA-LTJ-051** An in-progress leg is owned by a flight whose departure and arrival airports are both known only when the departure matches (or the leg begins at the clip box edge) and the arrival matches (or the leg ends there), at least one of them matching; the rows whose bound leg this changes are counted. ADS-B legs carry no flight-plan identity, so no binding by GUFI is possible.
-- **OA-LTJ-052** A truth path segment longer than 30 s is a hole for the edge rule and is counted (the truth answers only within 10 s of a report on both sides, so none arises at a step of 30 s or less).
-- **OA-LTJ-053** The opt-in ORD arrival experiment uses the route and flight identity recorded at
+- **OA-LTJ-052** HISTORICAL SOURCE ONLY (no current-code verification credit): A truth path segment longer than 30 s is a hole for the edge rule and is counted (the truth answers only within 10 s of a report on both sides, so none arises at a step of 30 s or less).
+  Historical source tests: [tools/oa-legacy-traj/tests/score.rs (removed test lines 946)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L606).
+- **OA-LTJ-053** HISTORICAL SOURCE ONLY (no current-code verification credit): The opt-in ORD arrival experiment uses the route and flight identity recorded at
   receipt, the latest eligible airborne ADS-B report at or before that issue, and the latest
   available TBFM estimate at the same cutoff. Ambiguous observations are excluded and counted.
   The report is aggregate and states its offered, issued and scored denominators.
-- **OA-LTJ-054** An issued arrival forecast provides 5, 10 and 20 minute positions and a
+  Historical source tests: [tools/oa-legacy-traj/tests/shell.rs (removed test lines 24)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L616).
+- **OA-LTJ-054** HISTORICAL SOURCE ONLY (no current-code verification credit): An issued arrival forecast provides 5, 10 and 20 minute positions and a
   selected-fix ETA when inputs support them. Scoring uses future truth without bridging gaps,
   the first valid post-issue meter passage, and optional comparisons available at issue time.
   A missing measurement remains absent.
-- **OA-LTJ-055** The arrival forecast uses an assigned altitude only from a supported simple
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2656, 2741, 2751, 2812, 2851, 2862, 2897, 2953, 2990, 3055, 3119)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-055** HISTORICAL SOURCE ONLY (no current-code verification credit): The arrival forecast uses an assigned altitude only from a supported simple
   SFDPS assignment received by the issue cutoff. Selection is by source event time among
   available updates. Malformed assignments, valid non-simple replacements, conflicts at the same source stamp,
   uncertain availability that could change the selection, and incomplete bounded history
   withhold the scalar with a named reason. The report counts assignment states per issued forecast.
-- **OA-LTJ-056** The opt-in arrival raw-rate diagnostic counts evidence over the frozen issue
+  Historical source tests: [crates/oa-bench/tests/extract.rs (removed test lines 371)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L196); [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2042, 2143, 2179, 2224, 2274)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-056** HISTORICAL SOURCE ONLY (no current-code verification credit): The opt-in arrival raw-rate diagnostic counts evidence over the frozen issue
   cohort using unique, compatible preceding barometric observations of the same ADS-B source
   class. It considers up to 128 prior rows and uses observations within 10 seconds to compare
   displacement against its illustrative 50-foot tolerance. It uses existing issues and forecasts.
-- **OA-LTJ-057** Arrival prediction and truth interpolation follow the shorter longitude
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 1897)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-057** HISTORICAL SOURCE ONLY (no current-code verification credit): Arrival prediction and truth interpolation follow the shorter longitude
   displacement across the antimeridian. Closest-approach segments also follow the shorter
   displacement across the planar chart boundary opposite the scoring point.
-- **OA-LTJ-058** Arrival scores report along-track and cross-track error at each horizon with
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2419)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516); [tools/oa-legacy-traj/tests/core.rs (removed test lines 83)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L601).
+- **OA-LTJ-058** HISTORICAL SOURCE ONLY (no current-code verification credit): Arrival scores report along-track and cross-track error at each horizon with
   positive values ahead of and to the right of the truth direction. The components resolve
   the same spherical distance. Truth direction requires gap-free support and speed of at
   least 10 m/s. The report counts unavailable directions by reason.
-- **OA-LTJ-200** At a positive issue cutoff, the route selector forecasts the latest received
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 1606, 1639, 1702)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-200** HISTORICAL SOURCE ONLY (no current-code verification credit): At a positive issue cutoff, the route selector forecasts the latest received
   revision for the specified full flight GUFI, independently of candidate order. A selected
   amendment changes the supplied route geometry and its resulting meter ETA.
-- **OA-LTJ-201** Other-GUFI and post-cutoff revisions do not participate in route selection.
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2290)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-201** HISTORICAL SOURCE ONLY (no current-code verification credit): Other-GUFI and post-cutoff revisions do not participate in route selection.
   The forecast envelope and shell report retain the selected plan ID, full GUFI, receive time
   and issue cutoff; future evidence does not alter that issue.
-- **OA-LTJ-202** Available revisions at an equal receive timestamp with differing plan identity
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2320)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-202** HISTORICAL SOURCE ONLY (no current-code verification credit): Available revisions at an equal receive timestamp with differing plan identity
   or route geometry are refused. Identical duplicates are deterministic in the core selector.
-- **OA-LTJ-203** Missing/blank plan identity, missing flight identity, nonpositive receive or cutoff
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2343)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-203** HISTORICAL SOURCE ONLY (no current-code verification credit): Missing/blank plan identity, missing flight identity, nonpositive receive or cutoff
   time, more than 256 selector candidates, or more than 256 fixes in an eligible route is refused
   before unbounded route processing. Only the bounded selected geometry is copied for prediction.
-- **OA-LTJ-204** The shell considers every captured revision of an admitted flight at its issue
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2369)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-204** HISTORICAL SOURCE ONLY (no current-code verification credit): The shell considers every captured revision of an admitted flight at its issue
   cutoff. A latest amendment removing the selected meter or changing the destination out of the
   admitted ORD flow cannot disappear in favor of an older route; that issue is refused.
-- **OA-LTJ-205** Shell cutoff selection preserves the selected revision's geometry and provenance
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2412)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-205** HISTORICAL SOURCE ONLY (no current-code verification credit): Shell cutoff selection preserves the selected revision's geometry and provenance
   together and ignores later revisions. The experiment retains its first-eligible issue per flight;
   it does not update that frozen issue for later in-flight amendments.
-- **OA-LTJ-206** The shell checks raw route spans against the 256-fix limit before route-point
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2473)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-206** HISTORICAL SOURCE ONLY (no current-code verification credit): The shell checks raw route spans against the 256-fix limit before route-point
   resolution or allocation in flow admission and cutoff revision construction.
-- **OA-LTJ-207** Malformed and over-limit route rows are counted and skipped as issue candidates,
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2563)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-207** HISTORICAL SOURCE ONLY (no current-code verification credit): Malformed and over-limit route rows are counted and skipped as issue candidates,
   while retained in the full flight's revision history. A future-only bad revision cannot veto
   an earlier issue; a bad revision available at an attempted cutoff refuses that issue.
-- **OA-LTJ-208** Same-receive-time, same-plan, identical-geometry revisions carrying conflicting
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2595)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-208** HISTORICAL SOURCE ONLY (no current-code verification credit): Same-receive-time, same-plan, identical-geometry revisions carrying conflicting
   selected-fix ERAM estimate payloads are refused in either input order. No estimate is favored
   or used to select forecast geometry.
-- **OA-LTJ-209** Per-flight histories are sorted once within the 500,000 captured-route limit.
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2639)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
+- **OA-LTJ-209** HISTORICAL SOURCE ONLY (no current-code verification credit): Per-flight histories are sorted once within the 500,000 captured-route limit.
   Each issue uses a binary-searched cutoff prefix and refuses more than 256 available revisions
   before examining geometry. Across candidate attempts, revision examinations are bounded by
   the captured-row limit times the revision limit; each examined raw span is bounded at 256 fixes.
+  Historical source tests: [tools/oa-legacy-traj/src/shell/arrival.rs (removed test lines 2687)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L571).
 
-- **OA-LTJ-210** Operational source-ordered route selection is bounded to 256 revisions and
+- **OA-LTJ-210** HISTORICAL SOURCE ONLY (no current-code verification credit): Operational source-ordered route selection is bounded to 256 revisions and
   256 route fixes per cutoff, is independent of candidate input order, and never lets a
   later-received older source event roll back a newer source event already available.
-- **OA-LTJ-211** Within the 256-candidate budget, revisions received after the issue cutoff
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 1794)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-211** HISTORICAL SOURCE ONLY (no current-code verification credit): Within the 256-candidate budget, revisions received after the issue cutoff
   cannot affect selection or cause refusal for malformed revision payload or geometry.
   When a newer source revision is not yet
   received, the latest older source revision available at the cutoff remains selected.
-- **OA-LTJ-212** Contradictory eligible route payloads for the same full GUFI, reporting centre
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 1848)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-212** HISTORICAL SOURCE ONLY (no current-code verification credit): Contradictory eligible route payloads for the same full GUFI, reporting centre
   and source timestamp are explicitly refused independent of input order. Distinct reporting
   centres are independent.
-- **OA-LTJ-213** Equivalent same-source route payload duplicates are harmless. Provenance is
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 1885)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-213** HISTORICAL SOURCE ONLY (no current-code verification credit): Equivalent same-source route payload duplicates are harmless. Provenance is
   chosen deterministically by earliest receive availability, then message identity, retaining
   full GUFI, centre, plan ID, source time, receive availability and message identity.
-- **OA-LTJ-214** The latest eligible source revision is never silently replaced by an older
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 1959)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-214** HISTORICAL SOURCE ONLY (no current-code verification credit): The latest eligible source revision is never silently replaced by an older
   revision when its route is empty, invalid or over the route-fix bound. Identity, centre,
   source/availability timing, revision-capacity and route-capacity failures are explicit.
-- **OA-LTJ-215** Every source-ordered route selection, successful or refused, retains its offered
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2040)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-215** HISTORICAL SOURCE ONLY (no current-code verification credit): Every source-ordered route selection, successful or refused, retains its offered
   denominator. Other-flight, other-centre, future, eligible and unexamined counts partition all
   input candidates; selected, older-source, restated and withheld counts partition eligible
   candidates. Above the global cap no candidate is examined. A refused issue withholds every
   eligible candidate and returns its named reason with the counts.
-- **OA-LTJ-216** Operational route payload equality compares canonical floating-point bits,
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2214)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
+- **OA-LTJ-216** HISTORICAL SOURCE ONLY (no current-code verification credit): Operational route payload equality compares canonical floating-point bits,
   including altitude windows. Signed-zero differences cannot choose a payload by input order:
   they are explicit contradictory evidence. Equivalent invalid NaN payloads compare alike
   after canonicalization and remain subject to forecast validation, rather than producing a
   false same-source conflict solely because NaN is unequal to itself.
+  Historical source tests: [tools/oa-legacy-traj/src/core/arrival.rs (removed test lines 2152)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L516).
 
 ## M4 shared trajectory baseline (tools/oa-legacy-traj)
 
 These requirements describe the bounded, pure issue-time component in `core::trajectory`; they do not qualify it as an operational trajectory service.
 
-- **OA-TRAJ-001** With a valid track and route, the baseline deterministically returns fixed 5-, 10- and 20-minute constant-groundspeed horizon positions and an ETA for the requested exact route fix.
-- **OA-TRAJ-002** A supported clearance can capture the forecast at its altitude only when the observed vertical motion approaches or crosses that boundary; inverted altitude windows are refused as infeasible.
-- **OA-TRAJ-003** Published speed windows are checked against observed groundspeed only when the source is explicitly groundspeed-qualified; indicated-airspeed or unknown-reference constraints degrade as unsupported and never rewrite observed groundspeed.
-- **OA-TRAJ-004** Route, track and clearance evidence is checked against the supplied issue cutoff; track state time and newest measurement time are distinct, freshness uses checked age arithmetic, and missing groundspeed or stale/future evidence has an explicit result.
-- **OA-TRAJ-005** ETA matching uses the complete fix identity including region and scope, and the predictor refuses to extrapolate beyond the filed route end.
-- **OA-TRAJ-006** Forecasting starts at the uniquely resolved exact active cursor bound to the flight key and route payload hash; filed points before it are excluded from forecast geometry and counted.
-- **OA-TRAJ-007** A route longer than the fixed point capacity is refused before scanning and reports every supplied point as unexamined.
-- **OA-TRAJ-008** Missing, ambiguous, future-available or incorrectly bound active cursors are explicitly refused; no proximity-based active-leg inference is used.
-- **OA-TRAJ-009** Horizon and ETA timestamp overflow is detected and reported rather than wrapping.
-- **OA-TRAJ-010** Route revision evidence available by the cutoff is validated as a whole; a malformed eligible amendment withholds selection rather than falling back to an older valid route, while future-available evidence is gated before payload validation.
-- **OA-TRAJ-011** Revision evidence over the fixed candidate capacity is refused before scanning and counts all candidates as unexamined.
-- **OA-TRAJ-012** Foreign route evidence is counted in disjoint GUFI, aircraft-address and reporting-centre categories.
-- **OA-TRAJ-013** Revision selection orders evidence by source time across plan IDs, preserves the selected full key and provenance, chooses exact duplicates deterministically, and refuses same-source conflicting revisions.
-- **OA-TRAJ-014** An absent scope is a valid explicit fix identity, while a surveillance aircraft address that differs from the flight key is refused.
-- **OA-TRAJ-015** Clearance capture does not teleport a level aircraft or reverse vertical motion that is moving away from the cleared boundary; malformed scalar clearance evidence is refused or degraded explicitly.
-- **OA-TRAJ-016** Unsupported route altitude constraints are declared even when outside the displayed horizons, and unsupported speed references are not reported as groundspeed violations.
-- **OA-TRAJ-017** Clearance values whose evidence is unavailable at the issue cutoff cannot affect route-clearance feasibility checks or suppress horizontal forecasts; their altitude outputs remain unavailable and degraded.
-- **OA-TRAJ-018** Repeated exact ETA-target identities are refused as ambiguous, and a vector gap crossed by a horizon remains visible as degraded output with a gap flag; an ETA across a gap is refused.
-- **OA-TRAJ-019** Required alignment bytes are explicit, zero-filled record fields; nonzero bytes in eligible inputs are refused, while future evidence remains gated before reserved-byte validation.
-- **OA-TRAJ-020** An indeterminate antipodal great-circle interpolation is refused as unsupported geometry, with unavailable coordinates; it is not reported as an exhausted route.
+- **OA-TRAJ-001** HISTORICAL SOURCE ONLY (no current-code verification credit): With a valid track and route, the baseline deterministically returns fixed 5-, 10- and 20-minute constant-groundspeed horizon positions and an ETA for the requested exact route fix.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 711)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-002** HISTORICAL SOURCE ONLY (no current-code verification credit): A supported clearance can capture the forecast at its altitude only when the observed vertical motion approaches or crosses that boundary; inverted altitude windows are refused as infeasible.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 727)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-003** HISTORICAL SOURCE ONLY (no current-code verification credit): Published speed windows are checked against observed groundspeed only when the source is explicitly groundspeed-qualified; indicated-airspeed or unknown-reference constraints degrade as unsupported and never rewrite observed groundspeed.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 747)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-004** HISTORICAL SOURCE ONLY (no current-code verification credit): Route, track and clearance evidence is checked against the supplied issue cutoff; track state time and newest measurement time are distinct, freshness uses checked age arithmetic, and missing groundspeed or stale/future evidence has an explicit result.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 859)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-005** HISTORICAL SOURCE ONLY (no current-code verification credit): ETA matching uses the complete fix identity including region and scope, and the predictor refuses to extrapolate beyond the filed route end.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 907)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-006** HISTORICAL SOURCE ONLY (no current-code verification credit): Forecasting starts at the uniquely resolved exact active cursor bound to the flight key and route payload hash; filed points before it are excluded from forecast geometry and counted.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 921)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-007** HISTORICAL SOURCE ONLY (no current-code verification credit): A route longer than the fixed point capacity is refused before scanning and reports every supplied point as unexamined.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 947)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-008** HISTORICAL SOURCE ONLY (no current-code verification credit): Missing, ambiguous, future-available or incorrectly bound active cursors are explicitly refused; no proximity-based active-leg inference is used.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 961)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-009** HISTORICAL SOURCE ONLY (no current-code verification credit): Horizon and ETA timestamp overflow is detected and reported rather than wrapping.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1022)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-010** HISTORICAL SOURCE ONLY (no current-code verification credit): Route revision evidence available by the cutoff is validated as a whole; a malformed eligible amendment withholds selection rather than falling back to an older valid route, while future-available evidence is gated before payload validation.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1038)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-011** HISTORICAL SOURCE ONLY (no current-code verification credit): Revision evidence over the fixed candidate capacity is refused before scanning and counts all candidates as unexamined.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1123)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-012** HISTORICAL SOURCE ONLY (no current-code verification credit): Foreign route evidence is counted in disjoint GUFI, aircraft-address and reporting-centre categories.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1145)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-013** HISTORICAL SOURCE ONLY (no current-code verification credit): Revision selection orders evidence by source time across plan IDs, preserves the selected full key and provenance, chooses exact duplicates deterministically, and refuses same-source conflicting revisions.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1181)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-014** HISTORICAL SOURCE ONLY (no current-code verification credit): An absent scope is a valid explicit fix identity, while a surveillance aircraft address that differs from the flight key is refused.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 634)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-015** HISTORICAL SOURCE ONLY (no current-code verification credit): Clearance capture does not teleport a level aircraft or reverse vertical motion that is moving away from the cleared boundary; malformed scalar clearance evidence is refused or degraded explicitly.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 656)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-016** HISTORICAL SOURCE ONLY (no current-code verification credit): Unsupported route altitude constraints are declared even when outside the displayed horizons, and unsupported speed references are not reported as groundspeed violations.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 691)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-017** HISTORICAL SOURCE ONLY (no current-code verification credit): Clearance values whose evidence is unavailable at the issue cutoff cannot affect route-clearance feasibility checks or suppress horizontal forecasts; their altitude outputs remain unavailable and degraded.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 578)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-018** HISTORICAL SOURCE ONLY (no current-code verification credit): Repeated exact ETA-target identities are refused as ambiguous, and a vector gap crossed by a horizon remains visible as degraded output with a gap flag; an ETA across a gap is refused.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 599)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-019** HISTORICAL SOURCE ONLY (no current-code verification credit): Required alignment bytes are explicit, zero-filled record fields; nonzero bytes in eligible inputs are refused, while future evidence remains gated before reserved-byte validation.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1069)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-020** HISTORICAL SOURCE ONLY (no current-code verification credit): An indeterminate antipodal great-circle interpolation is refused as unsupported geometry, with unavailable coordinates; it is not reported as an exhausted route.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 1111)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
 
-- **OA-TRAJ-021** Route points retain independent altitude and speed constraint channels, including simultaneous restrictions; a supported groundspeed check still runs while altitude is degraded as unsupported.
-- **OA-TRAJ-022** Indicated-airspeed and unknown-reference limits are retained and reported unsupported; they never compare to, replace or flag observed groundspeed.
-- **OA-TRAJ-023** Route evidence after cutoff is gated before constraint or coordinate validation; changing future payload cannot affect issue output.
-- **OA-TRAJ-024** Malformed altitude or speed windows are refused even when the other independent channel is valid.
-- **OA-TRAJ-025** Opt-in vertical reachability uses explicit full-flight-bound performance evidence and sequential rate-limited intervals. Assigned altitude is a level-off target without a fabricated fix deadline; unsupported or missing evidence cannot report a feasible profile.
-- **OA-TRAJ-026** Performance and clearance evidence after cutoff is gated before payload inspection. Eligible evidence has checked timestamps, limits, reserved bytes and fixed-point propagation; zero climb/descent capacity is a valid physical bound.
+- **OA-TRAJ-021** HISTORICAL SOURCE ONLY (no current-code verification credit): Route points retain independent altitude and speed constraint channels, including simultaneous restrictions; a supported groundspeed check still runs while altitude is degraded as unsupported.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 765)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-022** HISTORICAL SOURCE ONLY (no current-code verification credit): Indicated-airspeed and unknown-reference limits are retained and reported unsupported; they never compare to, replace or flag observed groundspeed.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 787)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-023** HISTORICAL SOURCE ONLY (no current-code verification credit): Route evidence after cutoff is gated before constraint or coordinate validation; changing future payload cannot affect issue output.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 806)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-024** HISTORICAL SOURCE ONLY (no current-code verification credit): Malformed altitude or speed windows are refused even when the other independent channel is valid.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 833)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-025** HISTORICAL SOURCE ONLY (no current-code verification credit): Opt-in vertical reachability uses explicit full-flight-bound performance evidence and sequential rate-limited intervals. Assigned altitude is a level-off target without a fabricated fix deadline; unsupported or missing evidence cannot report a feasible profile.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 257, 316)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
+- **OA-TRAJ-026** HISTORICAL SOURCE ONLY (no current-code verification credit): Performance and clearance evidence after cutoff is gated before payload inspection. Eligible evidence has checked timestamps, limits, reserved bytes and fixed-point propagation; zero climb/descent capacity is a valid physical bound.
+  Historical source tests: [tools/oa-legacy-traj/tests/shared_trajectory.rs (removed test lines 387, 440, 484)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L611).
 
 ## Regional offline integration (tools/oa-regional-session)
 
@@ -7394,51 +7659,68 @@ FAA value.
 
 ### The tool (tools/oa-msaw)
 
-- **OA-MSAW-030** The arguments are strict; a sealed input, configuration, output, terrain, obstacle, chart or
+- **OA-MSAW-030** HISTORICAL SOURCE ONLY (no current-code verification credit): The arguments are strict; a sealed input, configuration, output, terrain, obstacle, chart or
   CIFP path exits 2 before anything is opened or created.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 55)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-031** The shared guard refuses sealed folders, links into them and a link swapped after the check.
-- **OA-MSAW-032** Every single-valued configuration key is required (no defaults), an unknown or repeated key or
+- **OA-MSAW-032** HISTORICAL SOURCE ONLY (no current-code verification credit): Every single-valued configuration key is required (no defaults), an unknown or repeated key or
   a value that does not parse is an error naming it, and the core's refusal names its key; corridors,
   CIFP airports and inhibitions are lines of the file, and the file labels its values as not FAA values.
-- **OA-MSAW-033** Terrain is the conservative maximum under the point's circle in whole feet rounded up and
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 160)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-033** HISTORICAL SOURCE ONLY (no current-code verification credit): Terrain is the conservative maximum under the point's circle in whole feet rounded up and
   absent where any sample is missing or nodata; obstacles are the highest top within the circle; the chart is
   the highest FUS3, FUS5 or TAV altitude of the sectors containing the point and absent outside them all.
-- **OA-MSAW-034** A runway end with an approach gets a corridor from its threshold to the final approach fix
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 351)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-034** HISTORICAL SOURCE ONLY (no current-code verification credit): A runway end with an approach gets a corridor from its threshold to the final approach fix
   (5 NM if the CIFP does not place it), a capture box of constant half-width `approach_half_width_nm` (1 NM), with
   the lowest fix altitude its approaches publish; an airport the file lacks is an error.
-- **OA-MSAW-035** The output files are written whole or not at all and a failed run leaves none of an earlier run's.
-- **OA-MSAW-036** Clip rows in a sealed window are dropped and counted, and the count is printed once on every exit.
-- **OA-MSAW-037** Synthetic Guam case through the tracker: the early descent alerts at caution and then warning.
-- **OA-MSAW-038** Synthetic Guam case with an inhibition over the area: no alert, the net reads inhibited for the
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 493)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-035** HISTORICAL SOURCE ONLY (no current-code verification credit): The output files are written whole or not at all and a failed run leaves none of an earlier run's.
+  Historical source tests: [tools/oa-msaw/tests/outputs.rs (removed test lines 110)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L741).
+- **OA-MSAW-036** HISTORICAL SOURCE ONLY (no current-code verification credit): Clip rows in a sealed window are dropped and counted, and the count is printed once on every exit.
+  Historical source tests: [tools/oa-msaw/tests/sealed.rs (removed test lines 18, 120)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L751).
+- **OA-MSAW-037** HISTORICAL SOURCE ONLY (no current-code verification credit): Synthetic Guam case through the tracker: the early descent alerts at caution and then warning.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 740)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-038** HISTORICAL SOURCE ONLY (no current-code verification credit): Synthetic Guam case with an inhibition over the area: no alert, the net reads inhibited for the
   run, and inhibitions.csv shows the inhibition with its end time, reason, author and what it hid; once it
   ends the alert comes and its expiry is recorded.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 929)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-039** With no terrain coverage the tool reports degraded input and issues no alerts for
   the uncovered points. The tool counts and lists tracks without altitude and tracks over budget.
-- **OA-MSAW-040** The files are deterministic and the summary names no aircraft.
-- **OA-MSAW-047** Terrain is reduced once per tile to a grid of 0.002-degree cells and looked up from it; a
+- **OA-MSAW-040** HISTORICAL SOURCE ONLY (no current-code verification credit): The files are deterministic and the summary names no aircraft.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1079)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-047** HISTORICAL SOURCE ONLY (no current-code verification credit): Terrain is reduced once per tile to a grid of 0.002-degree cells and looked up from it; a
   missing neighbour and a nodata sample are counted apart, each tile is reduced alone (no common lattice is
   needed), and a tile is read once.
-- **OA-MSAW-048** Below FL180 the altitude takes the altimeter setting of the nearest METAR station within the
+  Historical source tests: [tools/oa-msaw/tests/terrain.rs (removed test lines 132)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L761).
+- **OA-MSAW-048** HISTORICAL SOURCE ONLY (no current-code verification credit): Below FL180 the altitude takes the altimeter setting of the nearest METAR station within the
   radius with an observation within the age; at and above FL180 it is used as it is.
-- **OA-MSAW-049** With no usable setting the altitude is lowered by the allowance, the track is counted and
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1171)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-049** HISTORICAL SOURCE ONLY (no current-code verification credit): With no usable setting the altitude is lowered by the allowance, the track is counted and
   listed (`QNH_MISSING`) and the net reads degraded.
-- **OA-MSAW-050** The summary gives the one-off load times and peak memory, the CPU seconds per simulated second
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1232)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-050** HISTORICAL SOURCE ONLY (no current-code verification credit): The summary gives the one-off load times and peak memory, the CPU seconds per simulated second
   of the steady state and its split, the alerts per hour by grade, the worst floor kind, the alerts near an
   airport with an approach and a first classification of what the tracks were doing.
-- **OA-MSAW-051** A coarse terrain lookup is never below the fine lookup over the same circle, and gives no
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1266)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-051** HISTORICAL SOURCE ONLY (no current-code verification credit): A coarse terrain lookup is never below the fine lookup over the same circle, and gives no
   answer where the fine lookup has none (dense bounded grids; the fine path is the oracle).
-- **OA-MSAW-052** The chart raster holds, for each 0.002-degree cell, the highest minimum altitude of any sector
+  Historical source tests: [tools/oa-msaw/tests/coarse.rs (removed test lines 56, 236)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L721).
+- **OA-MSAW-052** HISTORICAL SOURCE ONLY (no current-code verification credit): The chart raster holds, for each 0.002-degree cell, the highest minimum altitude of any sector
   touching the cell, and nothing where no sector touches it; never below the sector lookup.
+  Historical source tests: [tools/oa-msaw/tests/coarse.rs (removed test lines 181)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L721).
 - **OA-MSAW-053** A departure corridor and a runway corridor hold the whole-circle rule; a departure that climbs
   normally does not alert and one that levels off below terrain plus the departure clearance does; the chart
   does not apply in either.
 - **OA-MSAW-054** The corridor grid index gives the answer of looking at every corridor.
-- **OA-MSAW-055** A runway end with a SID, or the reverse of an approach end, has a departure corridor from its
+- **OA-MSAW-055** HISTORICAL SOURCE ONLY (no current-code verification credit): A runway end with a SID, or the reverse of an approach end, has a departure corridor from its
   far end; each approach corridor continues along the runway.
-- **OA-MSAW-056** A track is not alerted only when SFDPS has a VFR flight for it, or it has no flight, an ambiguous
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 637)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-056** HISTORICAL SOURCE ONLY (no current-code verification credit): A track is not alerted only when SFDPS has a VFR flight for it, or it has no flight, an ambiguous
   or an inactive one and its beacon code is a VFR code (1200 and the `vfr_beacon_code` lines); every other track is
   alerted, so the SFDPS lag never suppresses an alert; the VFR tracks are evaluated, written to `advisory.csv` and
   counted by reason.
+  Historical source tests: [tools/oa-msaw/tests/eligibility.rs (removed test lines 34, 95)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L726).
 - **OA-MSAW-057** A track predicted below the chart altitude and not below its alert floor is written to
   `below_mva.csv` and counted per hour; it is no alert, and a missing chart sector is counted in the summary only
   and is no shortfall of the net.
@@ -7451,11 +7733,13 @@ FAA value.
 - **OA-MSAW-060** An approach corridor is a capture box of constant half-width `approach_half_width_nm` from the
   threshold to the fix (5 NM when absent or farther); a track outside the box falls to the general rules; the
   departure corridor widens to 2 NM.
-- **OA-MSAW-062** The summary gives distributions of the remaining alerts: depth below the floor, time to violation,
+- **OA-MSAW-062** HISTORICAL SOURCE ONLY (no current-code verification credit): The summary gives distributions of the remaining alerts: depth below the floor, time to violation,
   query radius, distance to the floor-setting cell, and alignment with a runway heading.
-- **OA-MSAW-063** With `--diagnose` the tool writes `diagnosis.txt`: the altitude judged against the geometric one,
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1463)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-063** HISTORICAL SOURCE ONLY (no current-code verification credit): With `--diagnose` the tool writes `diagnosis.txt`: the altitude judged against the geometric one,
   the terms of the query radius, the obstacle and terrain records behind the floors and what the depth is made of,
   and the alerts 500 ft or more below the floor classified and grouped; numbers only, addresses hashed.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1484)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-064** The prediction uses `terminal_lookahead_s` when the track starts inside an aligned
   approach capture box and outside a departure corridor. Otherwise it uses `look_ahead_s`. Both
   include the present position. When `warning_s` is at least `terminal_lookahead_s`, violations found
@@ -7466,8 +7750,9 @@ FAA value.
   an alert regained within the hysteresis continues its episode; the counts of tracks with protection lost and of
   those with an open alert are published whatever the share (Kani on the classification, the plan in a test). An
   unknown age is taken as fresh and counted.
-- **OA-MSAW-066** The summary reports alert episodes (alerts of one track 20 s or less apart count as one) and the
+- **OA-MSAW-066** HISTORICAL SOURCE ONLY (no current-code verification credit): The summary reports alert episodes (alerts of one track 20 s or less apart count as one) and the
   tracks with an alert beside the alert count; the alerts and the hysteresis are unchanged.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1599)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-067** A `gtm_clearance` area's clearance is a lower bound of the terrain floor inside a corridor too;
   the airport area's is not.
 - **OA-MSAW-068** At any age above zero a track is judged at `min(alt, alt + vrate x age)` (a descent, never a
@@ -7483,72 +7768,88 @@ FAA value.
   predicted altitude must be at or below the runway elevation interpolated between the thresholds.
   The net omits the touchdown and subsequent rollout points from floor checks and counts the
   rollout points, including those outside every runway strip.
-- **OA-MSAW-071** The airport area's clearance applies only where the whole query circle is inside the area; a
+- **OA-MSAW-071** HISTORICAL SOURCE ONLY (no current-code verification credit): The airport area's clearance applies only where the whole query circle is inside the area; a
   `gtm_clearance` area applies where the circle overlaps it at all.
-- **OA-MSAW-072** With no setting within the radius and age, the lowest setting of the last 12 h within 200 NM is
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1331)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-072** HISTORICAL SOURCE ONLY (no current-code verification credit): With no setting within the radius and age, the lowest setting of the last 12 h within 200 NM is
   used; only with none the allowance; the track stays flagged and the net InputMissing. `--metar` names a directory
   of hourly files, METAR files, or several of either separated by commas; each path is checked against the sealed days.
-- **OA-MSAW-073** The tool estimates coverage for each loaded obstacle file on a 0.5 degree
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1151, 1889)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-073** HISTORICAL SOURCE ONLY (no current-code verification credit): The tool estimates coverage for each loaded obstacle file on a 0.5 degree
   grid, then takes the union. Coverage includes cells with obstacles and enclosed empty
   cells with obstacle cells within four cells on both sides of their row or column.
   Empty cells with a path to the file's bounding edge through adjacent empty cells
   remain uncovered. The tool counts track rows outside coverage and rejects an empty
   obstacle file. `--dof` accepts a comma-separated list.
-- **OA-MSAW-074** Tracks on the ground are listed per track; an altitude with no barometric measurement behind it is
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1394, 1762, 1817, 1957)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-074** HISTORICAL SOURCE ONLY (no current-code verification credit): Tracks on the ground are listed per track; an altitude with no barometric measurement behind it is
   no altitude, and is counted apart.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1540)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-075** An approach corridor's surface is its procedure's own path: the threshold crossing height over the
   threshold elevation rising at the lowest published vertical angle of the runway end, less `approach_allowance_ft`,
   at the circle's centre; where the CIFP gives neither, 3 degrees and 50 ft, and the runways so are counted. The
   angle is that of the final approach legs only (from the final approach fix, 2 to 6 degrees).
-- **OA-MSAW-076** `--landing-of <alerts.csv>` counts the alerts of another run whose worst point is in the landing
+- **OA-MSAW-076** HISTORICAL SOURCE ONLY (no current-code verification credit): `--landing-of <alerts.csv>` counts the alerts of another run whose worst point is in the landing
   zone, by the corridors and geometry of this run; the diagnosis gives the landing alerts' depth, floor, height and
   distance, flown angle and altimeter, and how many alerts used the lowest-in-12-h setting.
-- **OA-MSAW-077** Where a lookup circle is wholly inside surface-bearing corridors (approach corridors and runway
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1618)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-077** HISTORICAL SOURCE ONLY (no current-code verification credit): Where a lookup circle is wholly inside surface-bearing corridors (approach corridors and runway
   strips) and no departure corridor reaches it, an obstacle whose top is not above the highest of their surfaces,
   less the allowance, at the obstacle's own position does not raise the floor, but only where the tangent of the
   corridors' path angle times that lookup's own radius is not above the allowance; elsewhere every obstacle does.
-- **OA-MSAW-078** An altitude below FL180 with a setting is lowered by the ICAO Doc 8168 cold-temperature correction
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 617, 1716)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-078** HISTORICAL SOURCE ONLY (no current-code verification credit): An altitude below FL180 with a setting is lowered by the ICAO Doc 8168 cold-temperature correction
   from the METAR temperature at the altimeter station, up to 5,000 ft above the station (never raised, flagged);
   with no station temperature, or higher than that, there is no correction, flagged.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1925)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 - **OA-MSAW-079** The approach capture box rules (the terminal look-ahead, the approach surface as a floor, the
   obstacle-under-surface filter) apply only to a track whose ground track is within `capture_heading_deg` of the box's
   inbound course; a runway strip holds a track within it of either direction of the runway. Any other track, a
   reciprocal or crossing one or one too slow to have a ground track, gets the general rules (the full look-ahead,
   terrain and obstacle floors). Where boxes overlap a track takes those it is aligned with. The alert records the
   ground track and the corridors that held its worst point.
-- **OA-MSAW-080** With `cifp_area_margin_nm` and `--cifp`, the approach capture box and runway strip of every runway
+- **OA-MSAW-080** HISTORICAL SOURCE ONLY (no current-code verification credit): With `cifp_area_margin_nm` and `--cifp`, the approach capture box and runway strip of every runway
   end with a published instrument approach at every airport within the area of the run's rows, widened by the margin,
   are built from the CIFP; the airports of the `cifp_airport` lines keep their own, with departure corridors. The
   summary reports the airports, boxes, strips, build time and memory.
-- **OA-MSAW-081** A floor lookup is made at the point itself over its own radius, with no cell and no radius bucket.
-- **OA-MSAW-082** `--rows-of <8 hex digits of an address hash>` writes `rows_of.csv`: that aircraft's clip rows
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 449)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-081** HISTORICAL SOURCE ONLY (no current-code verification credit): A floor lookup is made at the point itself over its own radius, with no cell and no radius bucket.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1367)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-082** HISTORICAL SOURCE ONLY (no current-code verification credit): `--rows-of <8 hex digits of an address hash>` writes `rows_of.csv`: that aircraft's clip rows
   (barometric and geometric altitude, vertical rate and its kind), its measurements and the tracker's rows.
-- **OA-MSAW-041** The 95 % radius of a covariance is the chi-square radius of its larger eigenvalue, and the
+  Historical source tests: [tools/oa-msaw/tests/outputs.rs (removed test lines 18)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L741); [tools/oa-msaw/tests/shell.rs (removed test lines 434)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
+- **OA-MSAW-041** HISTORICAL SOURCE ONLY (no current-code verification credit): The 95 % radius of a covariance is the chi-square radius of its larger eigenvalue, and the
   ground codes of the core are the close-encounter record's.
+  Historical source tests: [tools/oa-msaw/tests/shell.rs (removed test lines 1121)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L756).
 
 ### Offline encounter evaluation (tools/oa-msaw)
 
-- **OA-MSAW-200** The offline evaluator compares independently supplied same-address hazard windows
+- **OA-MSAW-200** HISTORICAL SOURCE ONLY (no current-code verification credit): The offline evaluator compares independently supplied same-address hazard windows
   with a caller-declared complete alert log. Each accepted encounter has exactly one timely, late
   or missed warning-onset outcome, and these counts sum to the encounter denominator. This is a
   synthetic development measure, not operational qualification.
-- **OA-MSAW-201** A warning onset inside the window at its deadline is timely; after the deadline
+  Historical source tests: [tools/oa-msaw/tests/evaluation.rs (removed test lines 64)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L731); [tools/oa-msaw/tests/evaluation_net.rs (removed test lines 99)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L736).
+- **OA-MSAW-201** HISTORICAL SOURCE ONLY (no current-code verification credit): A warning onset inside the window at its deadline is timely; after the deadline
   through the inclusive end is late. A compressed episode with a first warning before the window
   and an end inside or after it does not prove continuing warning: the evaluator refuses an
   ambiguous outcome unless an independent in-window onset already establishes timely credit.
   Neither the episode end nor a loss observation extends warning evidence.
-- **OA-MSAW-202** Nuisance records are supplied alert records whose inclusive alert interval
+  Historical source tests: [tools/oa-msaw/tests/evaluation.rs (removed test lines 119, 142)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L731); [tools/oa-msaw/tests/evaluation_net.rs (removed test lines 114)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L736).
+- **OA-MSAW-202** HISTORICAL SOURCE ONLY (no current-code verification credit): Nuisance records are supplied alert records whose inclusive alert interval
   overlaps no full-address hazard window; the alert record count is reported as their denominator.
+  Historical source tests: [tools/oa-msaw/tests/evaluation.rs (removed test lines 99)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L731).
 - **OA-MSAW-203** Terminal lost-altitude records and records with a recorded loss observation
   inside a same-address hazard window are counted separately. A compressed record's `protect_ns`
   is a point observation; it does not establish an interval or every protection transition.
-- **OA-MSAW-204** An absent evidence source is unavailable, not an empty log. A supplied empty
+- **OA-MSAW-204** HISTORICAL SOURCE ONLY (no current-code verification credit): An absent evidence source is unavailable, not an empty log. A supplied empty
   source has zero rows; metrics requiring both sources remain absent unless both are supplied.
-- **OA-MSAW-205** Evaluation refuses malformed intervals and alert transitions, unknown terminal
+  Historical source tests: [tools/oa-msaw/tests/evaluation.rs (removed test lines 155)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L731).
+- **OA-MSAW-205** HISTORICAL SOURCE ONLY (no current-code verification credit): Evaluation refuses malformed intervals and alert transitions, unknown terminal
   reasons, inconsistent protection timestamps, overlapping same-address truth windows, more than
   100,000 rows per source, or aggregate pairwise work over 10,000,000 comparisons. Work is checked
   with overflow-safe arithmetic before pairwise processing, charging all three hazard-alert
   passes and all unordered hazard-window comparisons. Accepted counts are independent of row order.
+  Historical source tests: [tools/oa-msaw/tests/evaluation.rs (removed test lines 180, 246, 270)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L731).
 
 ## Runway geometry and occupancy (oa-runway)
 
@@ -7794,18 +8095,24 @@ This removed command is historical source only ([pinned source manifest](https:/
 
 ## Reproducible ZAU comparison package (p002 `--export-eram`, `--eram-export`; historical procedure: https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/p002-zau/manifest.json#L122)
 
-- **OA-REP-001** The retained `oa_bench::eram_export::write` API serializes the versioned `oa-eram-export 1` text format: per flight, the address, address hint, normalized callsign and sample count; for each keyed sample, time, position, altitude, velocity and coast flag; and only the sample count for a flight with no key. `manifest_line` returns the sidecar digest line. The former `p002 --export-eram` command and its atomic FILE/FILE.sha256 publication guarantee are historical source only ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91), [historical command test](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126)).
-- **OA-REP-002** The reader refuses a file whose own digest, counts or records are not exactly what the writer writes.
-- **OA-REP-003** A manifest line is `sha256sum` form; a file is checked against exactly one line naming it, and a
+- **OA-REP-001** HISTORICAL SOURCE ONLY (no current-code verification credit): The retained `oa_bench::eram_export::write` API serializes the versioned `oa-eram-export 1` text format: per flight, the address, address hint, normalized callsign and sample count; for each keyed sample, time, position, altitude, velocity and coast flag; and only the sample count for a flight with no key. `manifest_line` returns the sidecar digest line. The former `p002 --export-eram` command and its atomic FILE/FILE.sha256 publication guarantee are historical source only (pinned source manifest (historical source reference; see removed-test locators below), historical command test (historical source reference; see removed-test locators below)).
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 101, 153, 175)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
+- **OA-REP-002** HISTORICAL SOURCE ONLY (no current-code verification credit): The reader refuses a file whose own digest, counts or records are not exactly what the writer writes.
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 205)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
+- **OA-REP-003** HISTORICAL SOURCE ONLY (no current-code verification credit): A manifest line is `sha256sum` form; a file is checked against exactly one line naming it, and a
   mismatch, a missing line or a repeated line is refused.
-- **OA-REP-004** The retained serializer refuses an export containing a sample inside a sealed window through `oa_bench::eram_export::check_unsealed`. The former command-level path checks for recording, export, drop-list and output paths are historical source behavior ([pinned source manifest](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L91)).
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 261)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
+- **OA-REP-004** HISTORICAL SOURCE ONLY (no current-code verification credit): The retained serializer refuses an export containing a sample inside a sealed window through `oa_bench::eram_export::check_unsealed`. The former command-level path checks for recording, export, drop-list and output paths are historical source behavior (pinned source manifest (historical source reference; see removed-test locators below)).
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 286)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
 - **OA-REP-005** HISTORICAL SOURCE ONLY: `p002 --eram-export FILE` replaces `--sfdps-dir` (exactly one) in a development run only; its output
   files are byte for byte those of the run on the recording. The run's own timings and memory go to standard error, not
   into `p002.txt`. Historical evidence source: [crates/oa-track-tools/tests/sealed_tools.rs (historical test source lines 147)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L126).
-- **OA-REP-006** `--drop-addresses FILE` (one 24-bit hex address per line) removes every flight whose address or
+- **OA-REP-006** HISTORICAL SOURCE ONLY (no current-code verification credit): `--drop-addresses FILE` (one 24-bit hex address per line) removes every flight whose address or
   address hint is listed, with its samples, and a run that removes any says how many in its loader notes.
-- **OA-REP-007** The export's summary counts flights by key, samples listed and counted only, coast samples and
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 319)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
+- **OA-REP-007** HISTORICAL SOURCE ONLY (no current-code verification credit): The export's summary counts flights by key, samples listed and counted only, coast samples and
   distinct addresses.
+  Historical source tests: [crates/oa-bench/tests/eram_export.rs (removed test lines 350)](https://github.com/AvilaLabs/OpenATCA-evidence/blob/2176ab74816c56dc70df0766d6356e38d89ec4ff/source/fb130fd/manifest.json#L186).
 - **OA-REP-008** HISTORICAL SOURCE ONLY: [historical source: `tools/reproduce_zau.sh DAY DATA_DIR OUT_DIR`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L981) checks every input against the package manifest,
   refuses a tree that is not at the manifest's commit, runs the clip tool and the scorer, and prints PASS only when
   every output hash matches. The format-1 manifest contains one release-summary URL for its first ADS-B part and an
