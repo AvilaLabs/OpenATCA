@@ -216,7 +216,7 @@ filed.
 published sample once, so they describe what each system emits (the native number) but weight a
 system more in the stretches where it publishes more often. ERAM's irregular SFDPS reports and a
 tracker's one-second ticks would therefore be weighted differently for the very same error at
-every instant. The common-time table (C1, `oa_bench::common_time`) scores both systems at the
+every instant. The historical common-time scorer (C1; [historical crates/oa-bench/src/common_time.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L51)) scored both systems at the
 same truth times: a grid of every 10 s, counting an aircraft at a grid time only when both
 systems have a paired sample within 2 s, taking the error of the nearest sample (nothing is
 interpolated, so no system is credited with reports it did not publish). It gives the horizontal

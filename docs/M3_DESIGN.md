@@ -48,7 +48,7 @@ answers, used together:
 
 The historical design proposed reusing `oa-bench` ([historical source: `crates/oa-bench/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16-L301)) unchanged: the tracker's output is fed in as the "legacy" stream. The
 ESASSP indicators that M2 does not yet compute (R2 data age, R5 correlated errors, R6, R19, R20,
-R21) were proposed for the historical `oa-bench` package ({range_url("oa-bench")}) as part of M3, so ERAM and OpenATCA would be scored by the same
+R21) were proposed for the historical `oa-bench` package ([historical crates/oa-bench/Cargo.toml](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L16)) as part of M3, so ERAM and OpenATCA would be scored by the same
 code.
 
 ## 3. Tracker
