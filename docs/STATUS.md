@@ -31,12 +31,12 @@ confirmed.
 |---|---|---|
 | Airspace model | `oa-airspace`, built by `oa-adapt` from FAA NASR and CIFP | The snapshot's AIRAC cycle is not checked against the session date. |
 | Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Some refused or lost input is counted but not yet published as a degraded state. |
-| Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. Some ADS-B aircraft are not yet tracked: those without barometric altitude, and those below the quality gate. |
+| Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. ADS-B aircraft without barometric altitude are tracked with altitude unknown. Aircraft below the quality gate are not yet tracked. |
 | Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. Ambiguous or expired identity is not marked on the target. |
 | Conflict alert | `oa-ca` | The product runs on development settings, not facility minima. A verified facility preset is required before any operational use. |
 | Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. MVA charts are not loaded. Approach corridors are entered by hand, and there are no departure or runway corridors. |
 | Other safety nets | `oa-safety`, `oa-runway` | Area proximity warning and approach path monitoring are not implemented. |
-| Controller display | `oa-display`, `oa-scope-replay` | Emergency codes, the vertical trend and several track-doubt flags are not shown. |
+| Controller display | `oa-display`, `oa-scope-replay` | Emergency codes, the vertical trend and several track-doubt flags are not shown. An aircraft without altitude is drawn as a symbol with no data block. |
 | Developer library | [`openatca-core`](../crates/openatca-core/README.md) | Experimental offline ADS-B replay API. |
 
 Some crates decode feeds that the product does not yet use: NOTAM, IWXXM, STDDS, GRIB2,
