@@ -1,10 +1,8 @@
 # Node network design
 
-Status: design, 2026-11-19; implementation status reviewed 2026-11-23. Deterministic replay,
-input/state witnesses, raw fallback, an offline monitor and scoped process/transport drills
-exist. A production peer network, supervisor and remotely qualified recovery are not complete.
-[STATUS.md](STATUS.md) lists their current limits.
-SCOPE.md design principle 8 states the principle; this document specifies the target design.
+This is the target design of the network of facility nodes; SCOPE.md design principle 8 states
+the principle. None of the network is built. Deterministic replay, which it relies on, is
+([STATUS.md](STATUS.md)).
 
 ## 1. Why a node network
 

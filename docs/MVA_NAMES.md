@@ -1,10 +1,8 @@
 # MVA / MIA chart naming forms (oa-mva)
 
-Surveyed 2026-11-14 from the `gml:description` of the 55 downloaded messages
-(`raw/mva`: 35, `raw/mva-zjx`: 20) and from the file names linked by the FAA page snapshots
-(`raw/mva/mva_page_snapshot.html`, `mia_page_snapshot.html`; 360 distinct names, of which about 315 are
-the plain forms). Only the downloaded messages' descriptions were read; for the rest the file
-name is the evidence, and a description may differ.
+The forms below come from the `gml:description` of 55 downloaded charts (35 for ZAU and its
+TRACONs, 20 for ZJX) and from the 360 distinct file names on the FAA MVA and MIA chart pages. For
+a chart that was not downloaded, the file name is the only evidence; its description may differ.
 
 | Form | Example (description or file name) | Seen in | oa-mva |
 |---|---|---|---|

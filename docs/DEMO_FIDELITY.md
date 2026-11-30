@@ -234,10 +234,13 @@ adaptation, then review it with working controllers. Record exact manual edition
 facility-specific scope, and controller review for each resolved row. Until then, preserve the
 row's explicit gap and show the corresponding behavior as an OpenATCA difference or leave it out.
 
+## Demo behaviours that are OpenATCA's own
+
+These rows record what the demo does where no ERAM or STARS behaviour is claimed.
+
+| ID | Behaviour | What the demo does | Source | Status |
+|---|---|---|---|---|
 | F2-VIEW-01 | Center, range and pan | Scenario-pinned KORD center; initial60NM; steps20/40/60/90/120/250NM; minus/equals range, arrows pan, Home recenters. | OpenATCA preview behavior, project demo requirement 2026-11-26; no ERAM key mapping claimed | Active engine state, shown in differences list |
-
 | F2-MAP-01 | ORD public procedure map | CIFP_261029.zip, exact archive SHA in generated ord_map.rs; four selected STAR/approach fix sequences, dashed synthetic DCTs, KORD reference point and reciprocal runway threshold centerlines. | PRIMARY-FAA coordinates; OpenATCA rendering | Each fix/name/line and runway has an in-app trace ID; fix names inside12NM are hidden except the selected finals’ CIFP F fixes, symbols retained; no SWIM or inferred sector data |
-
 | F2-LABEL-01 | Label placement and leader | Eight compass directions × two leader lengths (60/160 canvas pixels), lexical callsign order. Shared renderer glyph metrics, 2 px padding, block/fix/target obstacles; fix names yield in airport/IAF-FAF/other priority. Actual geometry tested at 0/5/15/30/60 min. No runway number labels at 60 NM or wider. | OpenATCA behavior, project demo requirement 2026-11-26 | Active; shared native/WASM renderer, no current ERAM placement claim |
-
 | F2-SAFETY-01 | Configured safety nets | Real oa-ca on tracked pairs every scan; explicit development adaptation 3NM/1000ft,60s lookahead,5s hysteresis. MSAW terrain/obstacle/altimeter adaptation, approach-path and area proximity unconfigured. | OpenATCA implementation; task-level FAA alert evidence only | Real CA state/count; grey preview limits; public C90 MVA pin alone is not a terrain warning floor |
