@@ -1,5 +1,5 @@
 //! The element paths and attributes of a FIXM 3.0 + FAA NAS flight message that this crate has
-//! seen in real SFDPS data (see docs/SFDPS_SURVEY.md), relative to the `message` element. A path
+//! seen in real SFDPS data, relative to the `message` element. A path
 //! or attribute outside this table is "unknown" and is counted, never an error. Structure only.
 
 pub(crate) const KNOWN: &[(&str, &[&str])] = &[

@@ -51,7 +51,7 @@ So the design starts from four rules, before any prediction:
 
 | Input | What it gives | Decoded today | Limits |
 |---|---|---|---|
-| SFDPS (FIXM 3.0, `oa-fixm`) | ERAM's flight data: assigned altitude, route, aircraft, departure and arrival, controlling sector, handoffs, status | 27 fields per message (SFDPS_SURVEY) | ERAM output, about 60 s late (UK-004); meanings of the `source` codes unconfirmed |
+| SFDPS (FIXM 3.0, `oa-fixm`) | ERAM's flight data: assigned altitude, route, aircraft, departure and arrival, controlling sector, handoffs, status | 27 fields per message | ERAM output, about 60 s late (UK-004); meanings of the `source` codes unconfirmed |
 | TFMS (`oa-tfms`) | Filed plans, amendments, cancellations, departure and arrival times, ETAs, traffic management programmes | Flight and flow rows (TFMS_SURVEY) | Programmes only as free text; 41% of flights have no `gufi` |
 | TBFM (`oa-tbfm`) | Arrival estimates and scheduled times at meter, delay and scheduling fixes and at the runway | `flt`, `mrp`, `eta`, `sta`, `sch` sections | 12 of ZAU's meter points are adaptation names that are not public |
 | NASR and CIFP (`oa-nasr`, `oa-arinc424`, `oa-airspace`) | Fixes, navaids, airways with MEAs, SIDs, STARs, approaches, special use airspace, FAA preferred IFR routes | Yes (M0); PFR records are snapshot-bound advisory candidates | Radar-vector SIDs have no coded legs (UK-003); PFR condition descriptions without a published machine grammar require coordination and never reject a nonpreferred route |

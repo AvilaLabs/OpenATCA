@@ -1,5 +1,0 @@
-# Historical SFDPS structure-survey source
-
-The pinned source snapshot contains the former FIXM survey example ([source manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L66)) and its command entrypoint ([source manifest entry](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/source/64c44e7/manifest.json#L71)). The [FIXM survey Evidence package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/4e95a3642771666f6bd4278108445830dbdbbffd/packages/runs/fixm-survey/manifest.json) marks the run unqualified: its run-specific input hash is UNKNOWN, and no survey output is included. Accordingly this document makes no quantitative claims about the former sample.
-
-The historical tool performed a structure-only inspection of an SFDPS FIXM input to inform decoder schema work. It did not establish FAA meanings for source codes. Current parser behavior is described and tested in the retained `oa-fixm` crate; this historical survey is not a current command, result, or product capability.

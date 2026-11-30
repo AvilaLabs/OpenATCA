@@ -5951,7 +5951,7 @@ scope.
   - A report that agrees with the expectation leaves the state unchanged. The covariance stays symmetric
     and not negative. A singular innovation covariance changes nothing.
   - Limit: with the ADS-B lag, the shipped gate accepts a report forged 2 km away after a 9 s gap in the
-    track's reports, against 10 s without the lag (docs/TURNS_EXPERIMENTS.md).
+    track's reports, against 10 s without the lag.
 - **OA-TRK-402** HISTORICAL SOURCE ONLY: `turn_diag` reports OpenATCA's and ERAM's cross-track and track-angle error on the common
   samples of a P-002 `samples.csv`: n, median, p95 and RMS of the absolute values, by nearest rank.
   - It bins them by the reference's turn rate, the turn phase, the tracker's turn-model probability, the

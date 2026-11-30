@@ -12,8 +12,8 @@
 //!   syntax, duplicated) is counted, the row is kept with the field marked absent and its bit
 //!   set in the row's error word. Nothing is defaulted silently. A message without a usable
 //!   GUFI or timestamp is rejected whole and counted with its reason.
-//! * Unknown elements and attributes (anything outside the structure seen in real data, see
-//!   `docs/SFDPS_SURVEY.md`) are counted per path in a bounded table; they are never errors.
+//! * Unknown elements and attributes (anything outside the structure seen in real data) are
+//!   counted per path in a bounded table; they are never errors.
 //!   Only the topmost unknown element of a subtree is counted.
 //! * Units are read from the `uom` attributes and converted to the model units (RULESET A9):
 //!   feet, 0.1 knot, 1e-7 degree, Unix milliseconds. An unknown `uom` is a field error.
