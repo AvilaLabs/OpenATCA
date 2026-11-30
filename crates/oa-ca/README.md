@@ -1,8 +1,8 @@
 # oa-ca
 
 Conflict alert: the first of the M5 safety nets (`docs/M5_DESIGN.md` §2). A core crate (`no_std`,
-no `unsafe`), class B1 and B7 of `RULESET.md`. The command-line tool that runs it on a recorded
-clip is `tools/oa-ca`.
+no `unsafe`), class B1 and B7 of `RULESET.md`. The former recorded-clip command shell is historical
+source only in the [pinned source package](https://github.com/AvilaLabs/OpenATCA-evidence/blob/bf3a459ecc4c53bfe3411c1d4b9763962ae0291b/packages/source-packages/b33323b/oa-ca-run/manifest.json#L1); it is not a current product command or executed-run evidence.
 
 ## Use
 
@@ -63,6 +63,9 @@ gap.
 
 ## Verification
 
-Requirements OA-CA-001 to OA-CA-034 in `REQUIREMENTS.md` (there is no OA-CA-020), each with its tests. The solvers have
-Kani harnesses (`solve`), registered with the proof suite (`tools/rust_proof_suite.py`). Their
-results go into `VERIFICATION.md` when they have been run.
+The retained core and runtime clauses are tested by the current core tests and regional-session
+integration tests. The former shell and measurement clauses OA-CA-022/023/024/025/026/030/031 and
+the former OA-CA-032 measurement route are historical source only, as listed in `REQUIREMENTS.md`;
+the package above binds source, not a current command or run. The solvers have Kani harnesses
+(`solve`), registered with the proof suite (`tools/rust_proof_suite.py`). Their results go into
+`VERIFICATION.md` when they have been run.

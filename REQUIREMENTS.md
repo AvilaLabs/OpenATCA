@@ -6854,7 +6854,7 @@ The retired `oa-ca-run` shell clauses OA-CA-022/023/024/025/026/030/031 below ar
   is skipped (an inline one with its body, a file module `mod name;` with the file and every module it declares); no file
   is skipped by its name, and any other `#[cfg(test)]` item is scanned. An allow with no bare call on the line it covers is
   stale and fails, and an allow inside a skipped test module is not counted; the number of allows is pinned exactly in the
-  test (`ALLOW_COUNT`, now 152), not a budget. `tests/`, `benches/` and `build.rs` of every crate are scanned the same way
+  test (`ALLOW_COUNT`, now 140), not a budget. `tests/`, `benches/` and `build.rs` of every crate are scanned the same way
   when the file names the real data root (a string that holds `OPENATCA_`, which covers `OPENATCA_RAW`, `OPENATCA_DATA`,
   `OPENATCA_SCDS`, `OPENATCA_ADSB_CLIP`, `OPENATCA_SNAPSHOT`, `OPENATCA_REC`, `OPENATCA_SENSORSIM_CLIP`, `OPENATCA_NASR`,
   `OPENATCA_CIFP` and any other, or `openatca-data`; a comment or an identifier such as a constant does not count), and a

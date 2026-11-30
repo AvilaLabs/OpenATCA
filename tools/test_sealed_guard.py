@@ -425,6 +425,34 @@ class SealedGuardTests(unittest.TestCase):
         sealed_dir = self.root / "scds/rec-20261119/day2/sfdps/a.bin"
         self.refused(sealed_dir)
 
+    # REQ: OA-SEAL-005
+    def test_the_command_line_checker_exits_2_naming_the_rule(self):
+        # Fake paths that only name a sealed folder: nothing real is touched.
+        r = subprocess.run([sys.executable, "-I", sealed_guard.__file__,
+                            "/nonexistent-fake/scds/stdds-20261119-holdout/x"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("OA-SEAL-001", r.stderr)
+        ok = subprocess.run([sys.executable, "-I", sealed_guard.__file__, str(self.base / "fine")],
+                            env=dict(os.environ, OPENATCA_DATA=str(self.root)),
+                            capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0)
+
+    # REQ: OA-SEAL-007
+    def test_a_file_swapped_in_after_the_check_is_caught_on_the_opened_descriptor(self):
+        os.symlink(self.root / "scds/rec-20261119/day2/sfdps/a.bin", self.base / "late")
+        g = sealed_guard.Guard(root=self.root)
+        g.check = lambda p: None  # as if the link was swapped in after the check
+        with self.assertRaises(sealed_guard.SealedError) as c:
+            g.open(self.base / "late", "rb")
+        self.assertIn("OA-SEAL-001", str(c.exception))
+        # Write modes are not offered; a bad path is a SealedError, not a traceback.
+        with self.assertRaises(ValueError):
+            self.g.open(self.base / "x", "w")
+        for bad in ("a\0b", ""):
+            if bad:
+                self.refused(bad)
+
     # REQ: OA-SEAL-012, OA-SEAL-003
     def test_make_corpora_skips_sealed_directories_and_reads_through_the_guard(self):
         import gzip
