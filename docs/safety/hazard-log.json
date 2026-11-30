@@ -15339,7 +15339,7 @@
         },
         {
           "document": "Historical source provenance only; product source commit 64c44e714bc47bdeb956e671d7e15aa4f06edfde; evidence tree pin 4e95a3642771666f6bd4278108445830dbdbbffd does not contain this source path; not current verification",
-          "locator": "HISTORICAL SOURCE ONLY: OA-TRK-409: removed B1/H2 public-window CLI path and UTC/nanosecond-bound handling in crates/oa-track-tools/src/main.rs; fb130fd package boundary: [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346-L421).; [historical source: `crates/oa-track-tools/`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L346-L421) exact entry: [historical source: `crates/oa-track-tools/src/main.rs`](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381)."
+          "locator": "HISTORICAL SOURCE ONLY: removed OA-TRK-409 B1/H2 public-window CLI UTC/nanosecond handling at [historical crates/oa-track-tools/src/main.rs](https://github.com/AvilaLabs/OpenATCA-evidence/blob/d56b432c9e2565cb2f6ee67d36f55d50aec13bd1/source/fb130fd/manifest.json#L381). This locator grants no current coverage; the retained spill-writer tests are separate."
         }
       ],
       "verification_refs": [
