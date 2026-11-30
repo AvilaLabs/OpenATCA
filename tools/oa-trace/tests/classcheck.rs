@@ -418,8 +418,8 @@ fn the_unsplit_list_is_fixed_and_the_allowlist_file_may_only_shrink() {
         &check_with(&fixture("good"), &[]).failures,
         "fx-old: B9: new unsplit crate"
     ));
-    // the real list: eleven retained names, sorted, none a duplicate
-    assert_eq!(UNSPLIT_ALLOWED.len(), 11);
+    // the real list: ten retained names, sorted, none a duplicate
+    assert_eq!(UNSPLIT_ALLOWED.len(), 10);
     let mut sorted = UNSPLIT_ALLOWED;
     sorted.sort();
     assert_eq!(sorted, UNSPLIT_ALLOWED);

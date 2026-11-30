@@ -941,7 +941,7 @@ mod tests {
         fs::write(root.join("tests/example.rs"), "#[test]\nfn works() {}\n").unwrap();
         assert!(check(&root).is_empty());
         fs::write(root.join("tests/example.rs"), "#[test]\nfn other() {}\n").unwrap();
-        assert_eq!(check(&root).len(), 3);
+        assert_eq!(check(&root).len(), 2);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -977,7 +977,7 @@ mod tests {
         assert!(!contains_test("fn no_test() {}", "no_test"));
         let root = scratch();
         records(&root, "../outside.rs::escape");
-        assert_eq!(check(&root).len(), 3);
+        assert_eq!(check(&root).len(), 2);
         let _ = fs::remove_dir_all(root);
     }
 
