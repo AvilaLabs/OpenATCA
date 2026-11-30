@@ -127,6 +127,42 @@ impl Qnh {
         }
     }
 
+    pub fn checkpoint(&self) -> Option<Self> {
+        let stations = self
+            .stations
+            .iter()
+            .map(|station| {
+                Some(Station {
+                    lat: station.lat,
+                    lon: station.lon,
+                    obs: crate::checkpoint::clone_vec(&station.obs, station.obs.capacity()).ok()?,
+                    elev_ft: station.elev_ft,
+                    temp_c: crate::checkpoint::clone_vec(
+                        &station.temp_c,
+                        station.temp_c.capacity(),
+                    )
+                    .ok()?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut station_table = Vec::new();
+        station_table
+            .try_reserve_exact(self.stations.capacity())
+            .ok()?;
+        if station_table.capacity() < self.stations.capacity() {
+            return None;
+        }
+        station_table.extend(stations);
+        Some(Self {
+            stations: station_table,
+            radius_m: self.radius_m,
+            max_age_s: self.max_age_s,
+            cache: crate::checkpoint::clone_map(&self.cache).ok()?,
+            low_cache: crate::checkpoint::clone_map(&self.low_cache).ok()?,
+            stats: self.stats,
+        })
+    }
+
     /// A set from stations given directly: (latitude, longitude, observations as Unix seconds and
     /// hPa, in time order). For a test.
     pub fn from_stations(stations: Vec<StationSpec>, radius_nm: f64, max_age_s: i64) -> Qnh {

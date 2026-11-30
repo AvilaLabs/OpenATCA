@@ -22,6 +22,19 @@ pub struct ChartRaster {
     blocks: HashMap<(i32, i32), Vec<i16>>,
 }
 
+impl ChartRaster {
+    pub(crate) fn checkpoint(&self) -> Option<Self> {
+        let blocks = crate::checkpoint::clone_map_with(&self.blocks, |values| {
+            crate::checkpoint::clone_vec(values, values.capacity())
+        })
+        .ok()?;
+        Some(Self {
+            model: self.model.clone(),
+            blocks,
+        })
+    }
+}
+
 fn set_of_interest(s: SetKind) -> bool {
     matches!(s, SetKind::Fus3 | SetKind::Fus5 | SetKind::Tav)
 }

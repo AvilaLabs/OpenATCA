@@ -102,6 +102,27 @@ pub struct ObstacleIndex {
     pub files: usize,
 }
 
+impl ObstacleIndex {
+    fn checkpoint(&self) -> Option<Self> {
+        let coverage = match &self.coverage {
+            Some(source) => Some(crate::checkpoint::clone_set(source).ok()?),
+            None => None,
+        };
+        let cells = crate::checkpoint::clone_map_with(&self.cells, |items| {
+            crate::checkpoint::clone_vec(items, items.capacity())
+        })
+        .ok()?;
+        Some(Self {
+            cells,
+            count: self.count,
+            extent: self.extent,
+            regions: self.regions,
+            coverage,
+            files: self.files,
+        })
+    }
+}
+
 /// The cells of the coverage of obstacle data, degrees.
 const COVER_CELL_DEG: f64 = 0.5;
 
@@ -513,6 +534,56 @@ pub struct Floors {
     /// The grid index of those corridors.
     cidx: Option<oa_msaw::CorridorIndex>,
     pub stats: FloorStats,
+}
+
+impl Floors {
+    pub fn checkpoint(&self) -> Option<Self> {
+        let areas = self
+            .areas
+            .iter()
+            .map(|(area, clearance)| Some((checkpoint_area(area)?, *clearance)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            tile_dir: self.tile_dir.clone(),
+            preloaded: self.preloaded,
+            coarse: self.coarse.checkpoint()?,
+            loaded: self.loaded.clone(),
+            absent: self.absent.clone(),
+            refused: self.refused.clone(),
+            terrain_limits: self.terrain_limits,
+            terrain_hashes: crate::checkpoint::clone_vec(
+                &self.terrain_hashes,
+                self.terrain_hashes.capacity(),
+            )
+            .ok()?,
+            obstacles: match &self.obstacles {
+                Some(index) => Some(index.checkpoint()?),
+                None => None,
+            },
+            chart: match &self.chart {
+                Some(chart) => Some(chart.checkpoint()?),
+                None => None,
+            },
+            areas: crate::checkpoint::clone_vec(&areas, self.areas.capacity())?,
+            airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())?,
+            corridors: self.corridors.clone(),
+            cidx: match &self.cidx {
+                Some(index) => Some(index.checkpoint()?),
+                None => None,
+            },
+            stats: self.stats,
+        })
+    }
+}
+
+fn checkpoint_area(area: &Area) -> Option<Area> {
+    Some(match area {
+        Area::Box(south, north, west, east) => Area::Box(*south, *north, *west, *east),
+        Area::Polygon(points) => {
+            Area::Polygon(crate::checkpoint::clone_vec(points, points.capacity()).ok()?)
+        }
+        Area::Circle(lat, lon, radius) => Area::Circle(*lat, *lon, *radius),
+    })
 }
 
 /// Optional bounds for a reusable terrain service. `max_resident_bytes` caps retained coarse
