@@ -483,6 +483,13 @@ fn refuse_filed_route(
     })
 }
 
+fn cursor_refusal(reason: u16) -> RouteStage {
+    RouteStage::Refusal {
+        reason,
+        fence: None,
+    }
+}
+
 pub fn route_refusal_blocks(
     store: &RouteStore,
     selected: t::RevisionEvidence,
@@ -529,54 +536,26 @@ pub fn route_stage_event(
             text,
             ..
         } => {
+            let refuse =
+                |reason| refuse_filed_route(store, event, plan_id, &text, text_len, reason);
             if !valid_refusal_key(event_key(event, plan_id)) {
                 return Err("cannot process filed route without a valid full flight key".into());
             }
             if event.source != SourceKind::Route {
-                return refuse_filed_route(
-                    store,
-                    event,
-                    plan_id,
-                    &text,
-                    text_len,
-                    oa_quarantine::REASON_INPUT_INVALID,
-                );
+                return refuse(oa_quarantine::REASON_INPUT_INVALID);
             }
             let source_ms = match ms(event.source_ns) {
                 Ok(value) => value,
-                Err(_) => {
-                    return refuse_filed_route(
-                        store,
-                        event,
-                        plan_id,
-                        &text,
-                        text_len,
-                        oa_quarantine::REASON_INPUT_INVALID,
-                    )
-                }
+                Err(_) => return refuse(oa_quarantine::REASON_INPUT_INVALID),
             };
             let available_ms = ms(event.receipt_ns)?;
             if store.reclaim_current_by_key
                 && source_ms < candidate_history_watermark(store, available_ms)
             {
-                return refuse_filed_route(
-                    store,
-                    event,
-                    plan_id,
-                    &text,
-                    text_len,
-                    oa_quarantine::REASON_INPUT_INVALID,
-                );
+                return refuse(oa_quarantine::REASON_INPUT_INVALID);
             }
             if source_ms > available_ms || usize::from(text_len) > MAX_FILED_ROUTE_BYTES {
-                return refuse_filed_route(
-                    store,
-                    event,
-                    plan_id,
-                    &text,
-                    text_len,
-                    oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                );
+                return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID);
             }
             if !revision_admission_ok(store, event_key(event, plan_id)) {
                 return Err("route revision/fence capacity exhausted".into());
@@ -587,29 +566,11 @@ pub fn route_stage_event(
             }
             let text_view = match bounded_text(&text, text_len) {
                 Ok(value) => value,
-                Err(_) => {
-                    return refuse_filed_route(
-                        store,
-                        event,
-                        plan_id,
-                        &text,
-                        text_len,
-                        oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                    )
-                }
+                Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
             };
             let plan = match parse_route_steps(text_view) {
                 Ok(value) => value,
-                Err(_) => {
-                    return refuse_filed_route(
-                        store,
-                        event,
-                        plan_id,
-                        &text,
-                        text_len,
-                        oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                    )
-                }
+                Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
             };
             let mut converted = empty_converted_route();
             let report = convert_route(model, &plan, &mut converted);
@@ -622,7 +583,7 @@ pub fn route_stage_event(
                 } else {
                     oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID
                 };
-                return refuse_filed_route(store, event, plan_id, &text, text_len, reason);
+                return refuse(reason);
             }
             let text_sha256 = oa_sha256::sha256(text_view.as_bytes());
             let payload_sha256 =
@@ -632,14 +593,7 @@ pub fn route_stage_event(
                     && revision.evidence.source_ms == source_ms
                     && revision.text_sha256 != text_sha256
             }) {
-                return refuse_filed_route(
-                    store,
-                    event,
-                    plan_id,
-                    &text,
-                    text_len,
-                    oa_quarantine::REASON_IDENTITY_OR_LOCATION_CONFLICT,
-                );
+                return refuse(oa_quarantine::REASON_IDENTITY_OR_LOCATION_CONFLICT);
             }
             let revision = RouteRevision {
                 evidence: t::RevisionEvidence {
@@ -655,14 +609,7 @@ pub fn route_stage_event(
                 converted,
             };
             if !route_revision_admission(store, &revision) {
-                return refuse_filed_route(
-                    store,
-                    event,
-                    plan_id,
-                    &text,
-                    text_len,
-                    oa_quarantine::REASON_INPUT_INVALID,
-                );
+                return refuse(oa_quarantine::REASON_INPUT_INVALID);
             }
             Ok(RouteStage::Revision(revision))
         }
@@ -673,61 +620,32 @@ pub fn route_stage_event(
             fix: text,
         } => {
             if event.source != SourceKind::Route || event.source_ns > event.receipt_ns {
-                return Ok(RouteStage::Refusal {
-                    reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                    fence: None,
-                });
+                return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID));
             }
             let source_ms = match ms(event.source_ns) {
                 Ok(value) => value,
-                Err(_) => {
-                    return Ok(RouteStage::Refusal {
-                        reason: oa_quarantine::REASON_INPUT_INVALID,
-                        fence: None,
-                    })
-                }
+                Err(_) => return Ok(cursor_refusal(oa_quarantine::REASON_INPUT_INVALID)),
             };
             let available_ms = ms(event.receipt_ns)?;
             if store.reclaim_current_by_key
                 && source_ms < candidate_history_watermark(store, available_ms)
             {
-                return Ok(RouteStage::Refusal {
-                    reason: oa_quarantine::REASON_INPUT_INVALID,
-                    fence: None,
-                });
+                return Ok(cursor_refusal(oa_quarantine::REASON_INPUT_INVALID));
             }
             if store.cursors.len() >= MAX_ROUTE_REVISIONS {
-                return Ok(RouteStage::Refusal {
-                    reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                    fence: None,
-                });
+                return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID));
             }
             let text_view = match bounded_text(&text, fix_len) {
                 Ok(value) if usize::from(fix_len) <= MAX_FILED_ROUTE_BYTES => value,
-                _ => {
-                    return Ok(RouteStage::Refusal {
-                        reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                        fence: None,
-                    })
-                }
+                _ => return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID)),
             };
             let plan = match parse_route_steps(text_view) {
                 Ok(value) if value.len == 1 => value,
-                _ => {
-                    return Ok(RouteStage::Refusal {
-                        reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                        fence: None,
-                    })
-                }
+                _ => return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID)),
             };
             let next_fix = match plan.steps.first() {
                 Some(RouteStep::Fix(key)) => fix(*key),
-                _ => {
-                    return Ok(RouteStage::Refusal {
-                        reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-                        fence: None,
-                    })
-                }
+                _ => return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID)),
             };
             Ok(RouteStage::Cursor(
                 t::ActiveRouteCursor {

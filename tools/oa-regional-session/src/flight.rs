@@ -694,13 +694,6 @@ fn flight_apply_validated_event(
     driver.last_receipt_ns = Some(event.receipt_ns);
     let operation = match event.kind {
         EventKind::Flight(operation) => operation,
-        EventKind::Operator(_) => {
-            return FlightApplyOutcome {
-                operation: None,
-                adapter_refusal: None,
-                ignored_non_flight_event: true,
-            };
-        }
         _ => {
             return FlightApplyOutcome {
                 operation: None,
@@ -721,24 +714,8 @@ fn flight_apply_validated_event(
     };
     let existing = flight_get(&driver.table, &key);
     let (kind, state, plan_id, alt, unit_a, unit_b, address, identity) = match operation {
-        FlightOperation::SetPlan { plan_id, status } => {
-            let state = match status {
-                1 => ST_PROPOSED,
-                2 => ST_ACTIVE,
-                other => other,
-            };
-            (
-                OP_SET_PLAN,
-                state,
-                plan_id,
-                None,
-                [0; 8],
-                [0; 8],
-                None,
-                None,
-            )
-        }
-        FlightOperation::SetPlanByKey {
+        FlightOperation::SetPlan { plan_id, status }
+        | FlightOperation::SetPlanByKey {
             plan_id, status, ..
         } => {
             let state = match status {
@@ -813,12 +790,6 @@ fn flight_apply_validated_event(
             None,
             None,
         ),
-        FlightOperation::SetOwner { unit } => {
-            if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) {
-                return record_adapter_refusal(driver, AdapterRefusal::OwnerChangeRequiresTake);
-            }
-            (OP_OWNER, 0, [0; 12], None, unit, [0; 8], None, None)
-        }
         FlightOperation::SetOwnerParts {
             unit_code,
             sector_code,
@@ -829,7 +800,7 @@ fn flight_apply_validated_event(
             }
             (OP_OWNER, 0, [0; 12], None, unit, [0; 8], None, None)
         }
-        FlightOperation::SetOwnerByKey { unit, .. } => {
+        FlightOperation::SetOwner { unit } | FlightOperation::SetOwnerByKey { unit, .. } => {
             if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) {
                 return record_adapter_refusal(driver, AdapterRefusal::OwnerChangeRequiresTake);
             }
