@@ -1,4 +1,5 @@
-"""VDD plus listed links, JSON, README source paths and explicit Cargo references; not all prose or shell forms."""
+"""Check tracked docs/source references and supported commands.
+Historical paths need pinned manifest rows; caps: 512 files, 2 MiB/file, 16 MiB total."""
 from __future__ import annotations
 
 import contextlib
@@ -25,30 +26,54 @@ DOC_EXT = r"(?:rs|py|md|json|toml|yaml|yml|sh|c|h|csv|txt|lock|hex)"
 DOC_PATH_RE = re.compile(r"(?<![\w./-])((?:" + "|".join(re.escape(x) for x in DOC_ROOTS) + r")[\w./+-]+\." + DOC_EXT + r")(?![\w.-])")
 REFERENCE_PATH_RE = re.compile(r"(?<![\w./-])((?:\.\.?/)*[\w+-][\w./+-]*\." + DOC_EXT + r")(?![\w.-])")
 LINK_RE = re.compile(r"\[([^\[\]\n]*)\]\(([^)\n]+)\)")
-EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-f]{40}/[^\s)#]+#L[1-9][0-9]*(?:-L?[1-9][0-9]*)?")
+EVIDENCE_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/blob/[0-9a-fA-F]{40}/[^\s)#]+#L[1-9][0-9]*(?:-L?[1-9][0-9]*)?")
+EVIDENCE_REVISION_RE = re.compile(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([^/?#\s]*)(?:/|$)")
+ACTIVE_MANIFESTS = {"4e95a3642771666f6bd4278108445830dbdbbffd": ("source/64c44e7/manifest.json", "source/0b93616/manifest.json")}
+# S61-pending bindings are not fetched or trusted.
+PENDING_MANIFESTS = {"bf3a459ecc4c53bfe3411c1d4b9763962ae0291b": (
+    "source/b33323b/manifest.json", *(f"packages/source-packages/b33323b/{name}/manifest.json" for name in ("oa-ca-run", "oa-compass-export", "oa-perf-evaluator", "oa-replay-diff")))}
 FENCE_RE = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND_RE = re.compile(r"(?P<cargo>(?<![\w./-])cargo(?:\\\r?\n|[^\n`])*)|(?P<bare>^[ \t]*(?:\$[ \t]*)?[A-Za-z_./][\w./-]*)(?=[ \t\n]|$)", re.M)
 DOC_FILE_CAP, DOC_FILE_BYTES, DOC_TOTAL_BYTES = 512, 2 * 1024 * 1024, 16 * 1024 * 1024
 
 @functools.lru_cache(maxsize=8)
-def _manifest_rows(root, path):
-    if not root or path not in {"source/64c44e7/manifest.json", "source/0b93616/manifest.json"}: return {}
+def _manifest_rows(root, pin, path):
+    if pin not in ACTIVE_MANIFESTS or path not in ACTIVE_MANIFESTS[pin]:
+        raise generate_vdd.VddError(f"unconfigured evidence manifest {pin}:{path}")
+    if not root:
+        raise generate_vdd.VddError(f"configured evidence manifest unavailable {pin}:{path}")
     try:
-        text = generate_vdd._run(Path(root), ["git", "show", "4e95a3642771666f6bd4278108445830dbdbbffd:" + path], cap=DOC_FILE_BYTES).decode("utf-8")
-        return {n: json.loads("{" + line.strip().rstrip(",") + "}")["path"] for n, line in enumerate(text.splitlines(), 1) if line.strip().startswith('"path":')}
-    except (generate_vdd.VddError, OSError, ValueError, KeyError): return {}
+        text = generate_vdd._run(Path(root), ["git", "show", f"{pin}:{path}"], cap=DOC_FILE_BYTES).decode("utf-8")
+        json.loads(text)
+        rows = {n: json.loads("{" + line.strip().rstrip(",") + "}")["path"]
+                for n, line in enumerate(text.splitlines(), 1)
+                if line.strip().startswith('"path":')}
+        if not rows or any(not isinstance(value, str) or not value for value in rows.values()):
+            raise ValueError("manifest has no valid path rows")
+        return rows
+    except (generate_vdd.VddError, OSError, UnicodeError, ValueError, KeyError) as exc:
+        raise generate_vdd.VddError(f"configured evidence manifest invalid {pin}:{path}") from exc
+
+def _preflight_active_manifests(root):
+    for pin, paths in ACTIVE_MANIFESTS.items():
+        for path in paths: _manifest_rows(str(root), pin, path)
 
 def _historical_link(match):
     paths = REFERENCE_PATH_RE.findall(match[1])
     if len(paths) != 1 or not re.search(r"\bhistorical\b", match[1], re.I) or not EVIDENCE_RE.fullmatch(match[2]): return False
     pin, path = match[2].split("/blob/", 1)[1].split("/", 1)
     path, anchor = path.rsplit("#", 1)
-    if pin != "4e95a3642771666f6bd4278108445830dbdbbffd": return False
+    pin = pin.lower()
+    if pin not in ACTIVE_MANIFESTS or path not in ACTIVE_MANIFESTS[pin]: return False
     bounds = [int(n) for n in re.findall(r"\d+", anchor)]
-    rows = _manifest_rows(os.environ.get("OPENATCA_EVIDENCE", ""), path)
+    rows = _manifest_rows(os.environ.get("OPENATCA_EVIDENCE", ""), pin, path)
     return {value for line, value in rows.items() if bounds[0] <= line <= bounds[-1]} == {paths[0]}
 
 def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
+    try:
+        _preflight_active_manifests(os.environ.get("OPENATCA_EVIDENCE", ""))
+    except generate_vdd.VddError as exc:
+        return [str(exc)]
     tracked = None
     if tracked_only:
         tracked = set(filter(None, generate_vdd._git_text(root, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")))
@@ -75,8 +100,13 @@ def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
             errors.append(f"{source.relative_to(root)}: missing {value}")
 
     def scan(text, source, reference=False):
-        for pin in re.findall(r"https://github\.com/AvilaLabs/OpenATCA-evidence/(?:blob|tree)/([0-9a-f]{40})(?:/|$)", text):
-            if pin != "4e95a3642771666f6bd4278108445830dbdbbffd": errors.append(f"{source.relative_to(root)}: unapproved evidence pin {pin}")
+        for match in EVIDENCE_REVISION_RE.finditer(text):
+            pin = match.group(1).lower()
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", pin):
+                errors.append(f"{source.relative_to(root)}: malformed evidence revision {pin or '<empty>'}")
+            elif pin.lower() not in ACTIVE_MANIFESTS:
+                status = "pending, not active" if pin.lower() in PENDING_MANIFESTS else "unapproved"
+                errors.append(f"{source.relative_to(root)}: {status} evidence pin {pin}")
         def link(match):
             label, target = match.groups()
             if _historical_link(match):
@@ -122,18 +152,22 @@ def _documented_command_errors(root, documents, tracked=None):
                 commands.extend((source, fence[1], m.group("bare").strip().lstrip("$ ")) for m in COMMAND_RE.finditer(fence[2].replace("\\\n", " ")) if m.group("bare"))
     if not commands:
         return []
-    targets, defaults, manifests = {}, {}, {}
+    targets, defaults, manifests, versions = {}, {}, {}, {}
     def register(raw):
+        names = set()
         for package in json.loads(raw)["packages"]:
             name = package["name"]
+            names.add(name)
             targets[name] = {"bin": set(), "example": set()}
             defaults[name] = package.get("default_run")
+            versions[name] = package.get("version")
             manifests[Path(package.get("manifest_path", root / "__unknown__")).resolve()] = name
             for target in package["targets"]:
                 relative = Path(target["src_path"]).resolve().relative_to(root.resolve()).as_posix()
                 if tracked is None or relative in tracked:
                     for kind in {"bin", "example"}.intersection(target["kind"]):
                         targets[name][kind].add(target["name"])
+        return names
     register(generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES))
     binaries = set().union(*(value["bin"] for value in targets.values()))
     builtins = {"cd", "echo", "eval", "exit", "export", "read", "set", "shift", "source", "test", "trap", "true", "false", "unset", "wait"}
@@ -160,21 +194,76 @@ def _documented_command_errors(root, documents, tracked=None):
         if subcommand != "run":
             continue
         args = list(prefix)
+        malformed = False
         for i, token in enumerate(args):
             if token == "--":
                 break
             flag, equal, value = token.partition("=")
             if flag in {"-p", "--package", "--bin", "--example", "--manifest-path"}:
-                options[flag] = value if equal else (args[i+1] if i+1 < len(args) else "")
+                value = value if equal else (args[i+1] if i+1 < len(args) and not args[i+1].startswith("-") else "")
+                if not value:
+                    errors.append(f"{source.relative_to(root)}: missing cargo selector value {flag}")
+                    malformed = True
+                elif flag in options:
+                    errors.append(f"{source.relative_to(root)}: duplicate cargo selector {flag}")
+                    malformed = True
+                else:
+                    options[flag] = value
             elif token.startswith("-p"):
-                options["-p"] = token[2:]
-        package = options.get("-p", options.get("--package", "")).split("@", 1)[0]
+                value = token[2:]
+                if not value:
+                    errors.append(f"{source.relative_to(root)}: missing cargo selector value -p")
+                    malformed = True
+                elif "-p" in options:
+                    errors.append(f"{source.relative_to(root)}: duplicate cargo selector -p")
+                    malformed = True
+                else:
+                    options["-p"] = value
+        if "-p" in options and "--package" in options:
+            errors.append(f"{source.relative_to(root)}: conflicting cargo package selectors")
+            malformed = True
+        if "--bin" in options and "--example" in options:
+            errors.append(f"{source.relative_to(root)}: conflicting cargo target selectors")
+            malformed = True
+        if malformed:
+            continue
+        package_spec = options.get("-p", options.get("--package", ""))
+        package, has_version, explicit_version = package_spec.partition("@")
         if not package and "--manifest-path" not in options: continue
-        if not package:
+        manifest_members = None
+        manifest = None
+        if "--manifest-path" in options:
             manifest = (root / options["--manifest-path"]).resolve()
-            if manifest not in manifests and manifest.is_file() and manifest.is_relative_to(root.resolve()) and (tracked is None or manifest.relative_to(root.resolve()).as_posix() in tracked):
-                register(generate_vdd._run(root, ["cargo", "+1.89.0", "metadata", "--manifest-path", str(manifest), "--no-deps", "--locked", "--offline", "--format-version", "1"], cap=generate_vdd.MAX_COMMAND_BYTES))
-            package = manifests.get(manifest, "")
+            valid_manifest = (manifest.is_file() and manifest.is_relative_to(root.resolve())
+                              and (tracked is None or manifest.relative_to(root.resolve()).as_posix() in tracked))
+            if not valid_manifest:
+                errors.append(f"{source.relative_to(root)}: missing cargo manifest {options['--manifest-path']}")
+                continue
+            if manifest in manifests:
+                manifest_members = {manifests[manifest]}
+            else:
+                try:
+                    manifest_members = register(generate_vdd._run(
+                        root, ["cargo", "+1.89.0", "metadata", "--manifest-path", str(manifest),
+                               "--no-deps", "--locked", "--offline", "--format-version", "1"],
+                        cap=generate_vdd.MAX_COMMAND_BYTES,
+                    ))
+                except (generate_vdd.VddError, ValueError, KeyError):
+                    errors.append(f"{source.relative_to(root)}: cannot resolve cargo manifest {options['--manifest-path']}")
+                    continue
+            if package and package not in manifest_members:
+                errors.append(f"{source.relative_to(root)}: package {package} is not in manifest {options['--manifest-path']}")
+                continue
+            if not package:
+                package = manifests.get(manifest, "")
+                if not package and len(manifest_members) == 1:
+                    package = next(iter(manifest_members))
+                if not package:
+                    errors.append(f"{source.relative_to(root)}: cargo manifest requires a package selector {options['--manifest-path']}")
+                    continue
+        if has_version and versions.get(package) != explicit_version:
+            errors.append(f"{source.relative_to(root)}: wrong cargo package version {package}@{explicit_version}")
+            continue
         selected = options.get("--bin", options.get("--example"))
         family = "example" if "--example" in options else "bin"
         valid = package in targets and (selected in targets[package][family] if selected else (defaults[package] in targets[package]["bin"] or len(targets[package]["bin"]) == 1))
@@ -480,11 +569,14 @@ class VddFixture(unittest.TestCase):
         with self.assertRaisesRegex(generate_vdd.VddError, "command output exceeds"):
             generate_vdd._run(self.repo, [sys.executable, "-c", "print('0123456789')"], cap=4)
 
-    def doc_errors(self, files):
+    def doc_errors(self, files, manifest_metadata=None):
         for path, text in files.items():
             self._write(path, json.dumps(text) if isinstance(text, dict) else text)
-        metadata = {"packages": [{"name": "demo-cli", "manifest_path": str(self.repo / "tools/demo-cli/Cargo.toml"), "targets": [{"name": "demo-cli", "kind": ["bin"], "src_path": str(self.repo / "tools/demo-cli/src/main.rs")}]}]}
-        with patch.object(generate_vdd, "_run", return_value=json.dumps(metadata).encode()), patch(__name__ + "._manifest_rows", return_value={4: "tools/old.py", 5: "tools/old.rs", 6: "tools/other.py"}):
+        metadata = {"packages": [{"name": "demo-cli", "version": "9.8.7", "manifest_path": str(self.repo / "tools/demo-cli/Cargo.toml"), "targets": [{"name": "demo-cli", "kind": ["bin"], "src_path": str(self.repo / "tools/demo-cli/src/main.rs")}]}]}
+        def metadata_for(root, argv, **kwargs):
+            selected = manifest_metadata if manifest_metadata and "--manifest-path" in argv else metadata
+            return json.dumps(selected).encode()
+        with patch.object(generate_vdd, "_run", side_effect=metadata_for), patch(__name__ + "._manifest_rows", return_value={4: "tools/old.py", 5: "tools/old.rs", 6: "tools/other.py"}):
             return _doc_path_errors(self.repo)
 
     def test_documentation_paths_are_live_or_explicitly_historical(self):
@@ -545,6 +637,57 @@ class VddFixture(unittest.TestCase):
         ]
         for files, expected in cases:
             with self.subTest(expected=expected): self.assertEqual(self.doc_errors({"tools/demo-cli/README.md": "", "docs/a.md": "", **files}), [expected])
+
+    def test_malformed_and_pending_evidence_revisions_are_refused(self):
+        base = "4e95a3642771666f6bd4278108445830dbdbbffd"
+        revisions = [base[:-1], base + "0", "main", ""]
+        for revision in revisions:
+            token = revision or "<empty>"
+            url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{revision}/source/x.json"
+            with self.subTest(revision=token):
+                self.assertEqual(self.doc_errors({"docs/a.md": f"[source]({url})"}),
+                                 [f"docs/a.md: malformed evidence revision {token}"])
+        pending = "bf3a459ecc4c53bfe3411c1d4b9763962ae0291b"
+        url = f"https://github.com/AvilaLabs/OpenATCA-evidence/blob/{pending}/source/b33323b/manifest.json"
+        self.assertEqual(self.doc_errors({"docs/a.md": f"[package]({url})"}),
+                         [f"docs/a.md: pending, not active evidence pin {pending}"])
+
+    def test_explicit_cargo_manifest_must_match_package_and_selector_values(self):
+        manifest = "validation/oa-feed-work-check/Cargo.toml"
+        self._write(manifest, '[package]\nname = "oa-feed-work-check"\nversion = "0.1.0"\n')
+        selected = self.repo / manifest
+        metadata = {"packages": [{
+            "name": "oa-feed-work-check", "version": "0.1.0", "manifest_path": str(selected),
+            "targets": [{"name": "oa-feed-work-check", "kind": ["bin"],
+                         "src_path": str(self.repo / "validation/oa-feed-work-check/src/main.rs")}],
+        }]}
+        readme = "tools/demo-cli/README.md"
+        files = {readme: (
+            f"```sh\ncargo run --manifest-path {manifest} -p demo-cli --bin demo-cli\n"
+            f"cargo run --manifest-path {manifest} -p --bin demo-cli\n"
+            "cargo run -p demo-cli@9.0.0 --bin demo-cli\n```\n"
+        )}
+        self.assertEqual(self.doc_errors(files, metadata), [
+            f"{readme}: missing cargo selector value -p",
+            f"{readme}: package demo-cli is not in manifest {manifest}",
+            f"{readme}: wrong cargo package version demo-cli@9.0.0",
+        ])
+
+    def test_unused_configured_manifest_failure_is_fatal(self):
+        missing = "source/0b93616/manifest.json"
+        calls = []
+        def manifest_rows(root, pin, path):
+            calls.append((pin, path))
+            if path == missing:
+                raise generate_vdd.VddError(f"configured evidence manifest invalid {pin}:{path}")
+            return {1: "source.rs"}
+        with patch(__name__ + "._manifest_rows", side_effect=manifest_rows):
+            errors = _doc_path_errors(self.repo, tracked_only=True)
+        self.assertEqual(calls, [
+            ("4e95a3642771666f6bd4278108445830dbdbbffd", "source/64c44e7/manifest.json"),
+            ("4e95a3642771666f6bd4278108445830dbdbbffd", missing),
+        ])
+        self.assertEqual(errors, [f"configured evidence manifest invalid 4e95a3642771666f6bd4278108445830dbdbbffd:{missing}"])
 
     def test_current_public_documentation_has_no_missing_live_local_paths(self):
         repo = Path(__file__).resolve().parents[1]
