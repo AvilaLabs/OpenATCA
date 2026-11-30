@@ -1,26 +1,22 @@
 # M3 — Surveillance tracking: design
 
-Status: approved by Connor 2026-11-14.
+This is the tracker design. What is built is in [STATUS.md](STATUS.md).
 
 ## Goal
 
-A multi-sensor tracker that beats every ESASSP 3 NM Recommended value and ERAM's measured
-published track (M2) on the same traffic, with track swaps, false tracks and initiation delay
-measured and published. ROADMAP.md M3; docs/BENCHMARKS.md §3.1; shortcomings LS-101 to LS-104,
-LS-604 and LS-609.
+A multi-sensor tracker that beats every ESASSP 3 NM Recommended value and ERAM's measured track on
+the same traffic, with track swaps, false tracks and initiation delay measured and published
+([ROADMAP.md](ROADMAP.md) M3; [BENCHMARKS.md](BENCHMARKS.md) section 3.1; shortcomings LS-101 to
+LS-104, LS-604 and LS-609).
 
-## The input-rate problem, stated first
+## The input-rate problem
 
-The adsb.lol history we use for M2 is thinned: about one position every 17 s per aircraft on the
-2026-11-13 sample. That is fine as truth for ERAM's published track, but it cannot close M3:
-ESASSP asks for a measurement interval of at most 4 s and an update probability of 99% at a data
-age of 7 s. No tracker meets that from 17 s input, and none should be credited for coasting
-through the gaps. So:
-
-- **Development and every test below** run on adsb.lol replays and on simulated sensors (below).
-- **The M3 exit numbers** need full-rate ADS-B (about 1 report per second): either the OpenSky
-  research licence (application pending) or our own receiver. The receiver is no longer optional
-  by the time M3 closes. It is not needed to start M3.
+The adsb.lol history is thinned to about one position every 17 s per aircraft. ESASSP asks for a
+measurement interval of at most 4 s and an update probability of 99% at a data age of 7 s. No
+tracker meets that from 17 s input, and none is credited for coasting through the gaps.
+Development and testing run on adsb.lol replays and simulated sensors. The M3 exit numbers need
+full-rate ADS-B, about one report per second, from the project's own receiver or a research
+licence.
 
 ## 1. Inputs
 
@@ -202,44 +198,29 @@ every conflict (two plans claiming one track, or one plan on two tracks) is list
 
 ## 6. Interfaces
 
-ASTERIX category 021 (ADS-B), 048 (monoradar) and 062 (system tracks), in and out, as new
-codecs written from the EUROCONTROL specifications. Fetching those specification PDFs is a
-download that needs Connor's approval.
+ASTERIX category 021 (ADS-B), 048 (monoradar) and 062 (system tracks), in and out, written from
+the EUROCONTROL specifications (`oa-asterix`).
 
 ## 7. Performance
 
 ERAM's stated capacity is 1,900 tracks and 64 radars per centre; twenty centres is about 38,000
 tracks. At one ADS-B update per second per track plus radar, that is roughly 50,000 updates per
-second. A two-model IMM update should take a few microseconds (an estimate, to be measured), so the budget should fit one core with room to
-spare; gating uses a uniform grid index, and all tables are struct-of-arrays with fixed
+second. A two-model IMM update is expected to take a few microseconds, which would fit the load
+on one core; gating uses a uniform grid index, and all tables are struct-of-arrays with fixed
 capacity. Latency (measurement time to track output) is measured and published, not estimated.
 
 **Memory.** A track is about 2.1 kB (the columns, the current filter state, one anchor filter
-state and 12 stored measurements), so 38,000 tracks are about 78 MiB; keeping a full filter state
-in every ring slot, as the first version did, was 8.9 kB a track, 323 MiB at that size. The
-price of the anchor is one more filter application per update once the ring is full (measured in
-the M3 report). The scoring harness does not hold the run: the tracker's output goes to column
-files as it is produced and scoring reads it back one address range at a time (a range is closed
-at 131,072 rows; an aircraft is never split), so harness memory is the largest range plus the paired
-samples (about 60 bytes per paired sample, kept because the percentiles of T1 to T4 are exact
-over all of them) and a histogram of the publication interval (whole milliseconds, exact). Peak
-memory still grows with the run through the paired samples, at a few percent of the slope it had.
+state and 12 stored measurements), so 38,000 tracks are about 78 MiB. Keeping one anchor state instead of a
+full filter state in every ring slot (8.9 kB a track) costs one more filter application per
+update once the ring is full.
 
 **Latency instrumentation.** Each measurement carries the stamps of the stages it passes: sensor
 time of applicability, receive time (the frame's), and the shell's monotonic readings at frame
 received, decoded, update called, update returned and output emitted. The clock is the shell's
 and is injected (`oa_track::latency::Clock`; the tests use a fixed-step clock); the tracker never
 sees it. Per-stage p50, p95, p99 and max are published with the per-update processing time. A
-replay is not live: a recording's frame stamp is its first report's time and frames come from a
-file, so replay latency is the code's cost per stage, not what a deployment would see.
-
-**Per-flight diagnostics.** `oa-track-run` writes `outliers.csv` for one-second and report-time
-rows, using the same final paired errors as the aggregate score. A flight is a truth leg, keyed
-by its full aircraft address and leg index. Every leg remains in the file, including legs with
-no pairs, only coasting rows, no finite position errors, or fewer than ten position samples.
-Eligible legs are ranked by position RMS; `outliers-summary.csv` records each denominator and
-exclusion count. The existing 230 m per-flight value is a diagnostic threshold on these
-correlated split-reference errors, not an independent physical-truth acceptance result.
+replay is not live: frames come from a file, so replay latency is the code's cost per stage, not
+what a deployment would see.
 
 ## 8. Code
 
@@ -251,18 +232,3 @@ correlated split-reference errors, not an independent physical-truth acceptance 
 | scoring code (not built) | computes the ESASSP indicators listed in §2 |
 
 The core is pure, as elsewhere: same inputs give the same tracks, byte for byte.
-
-## Build order
-
-1. `oa-track` on ADS-B only, scored with split reports against M2's ERAM numbers. **Built** (OA-TRK-001 to 029): `oa-track-run` scores on thinned input; see the report it writes for the numbers.
-2. `oa-sensorsim` and radar fusion with registration. **Built** (OA-TRK-030 to 057): `oa-track-fusion` scores radar-only and radar plus ADS-B tracking against exact truth (the trajectories the plots were simulated from) beside two baselines on identical plots; see the report it writes for the numbers.
-3. Integrity checks and the spoof test.
-4. `oa-asterix`, after the specification download is approved.
-5. The full ESASSP set on full-rate data, once OpenSky or the receiver provides it.
-
-## Open questions for Connor
-
-1. **Full-rate data for the exit.** The M3 exit needs OpenSky or our own receiver. Nothing is
-   needed now; the decision is due before M3 closes.
-2. **ASTERIX specifications.** Approve downloading EUROCONTROL's public ASTERIX category 021,
-   048 and 062 specifications (PDFs, a few MB) when step 4 starts.

@@ -1,11 +1,6 @@
 # M5 — Safety nets: design
 
-Status: approved by Connor 2026-11-19, confirmed 2026-11-20; implementation status reviewed
-2026-11-23. Net state, inhibition/display indications, the conflict alert and MSAW cores and replay
-tools are built. The encounter record is not. Full warning-quality evaluation, operational settings,
-intent integration, APW and approach-path monitoring remain open. See the
-[status](STATUS.md); the build order below specifies the design sequence,
-not a completed M5 qualification.
+This is the safety-net design. What is built is in [STATUS.md](STATUS.md).
 
 ## Goal
 
@@ -80,13 +75,12 @@ So every safety net here is designed from the start around five rules, before an
 - **Prediction.** Straight-line prediction first. Then turn-aware prediction for a track whose turn
   is under way, and later for a turn the flight plan predicts (M4). JAL 907 is the test: a turning
   aircraft must not delay the alert.
-- **What ADS-B intent gives (measured 2026-11-19, ZAU, 17 November 2026).** Roll angle and track
+- **What ADS-B intent gives** (measured on one ZAU day). Roll angle and track
   rate are almost never present during a turn (63 of 454,000 turning reports). The selected heading
   is present before about a quarter of turn starts, but using it made position error worse, most
   likely because the selected heading is not the heading flown while the flight management system
   steers. Restricted to autopilot on and lateral navigation off, it did no harm but reached under 1%
-  of turn starts. None of these signals is used. The experiment is kept on the tag
-  `archive/intent-null-2026-11-19`.
+  of turn starts. None of these signals is used.
 - **Uncertainty.** The predicted miss distance is judged with each track's covariance, so a poor
   track widens the alert rather than hiding it.
 - **Minima.** From adaptation, per volume: JO 7110.65 §5-5-4 gives 3 NM in terminal airspace within
@@ -111,7 +105,7 @@ So every safety net here is designed from the start around five rules, before an
 - The MVA or MIA is not an alert floor. Legacy MSAW alerts on terrain maps and, on approach, on
   the published minimum descent altitude, not on the MVA, which carries 1,000 to 2,000 ft of
   margin and is routinely flown below on published and visual approaches. A first version that
-  alerted on the MVA gave 639 IFR alerts an hour in ZAU, 595 of them set by the MVA (2026-11-20).
+  alerted on the MVA gave 639 IFR alerts an hour in ZAU, 595 of them set by the MVA.
   A track predicted below the MVA is recorded and counted, not alerted.
 - The replay records violations for identified VFR tracks as advisories unless a service request
   applies. Unmatched tracks without a configured VFR beacon code remain eligible for alerts.
@@ -145,7 +139,7 @@ The exit criteria in ROADMAP.md M5 stand. Added here:
   nuisance alert is counted, classified and reported per hour per position, because a rate per hour
   is what controllers live with (DCA).
 - **Warning time.** Reported as a distribution, not a mean, against the baseline.
-- **Encounter models.** Monte Carlo over the MIT LL models (have, BSD-2-Clause) for missed and
+- **Encounter models.** Monte Carlo over the MIT LL models (BSD-2-Clause) for missed and
   nuisance alerts and the risk ratio.
 - **Reference independence.** Truth for recorded traffic is built from ADS-B, which shares its
   errors with the tracker (UK-008). Alert results are reported separately on the independent subsets
@@ -153,6 +147,9 @@ The exit criteria in ROADMAP.md M5 stand. Added here:
 - **The five rules have their own tests.** A net taken down in a test shows "unavailable" on every
   position. An expired inhibition stops suppressing. A track losing altitude raises its alert. A
   budget overrun shows "degraded" with the count.
+- **Controller input.** The severity grades and their sound need controllers' review (NATCA, or
+  controllers who can be reached). Until then the grades are logic and counts only, and their
+  presentation is an M8 question.
 
 ## 7. Proofs
 
@@ -175,10 +172,3 @@ same geometries; it is not copied in.
 6. Turn-aware prediction: turns under way, then flight-plan turn points once M4 exists.
 7. MSAW, on conservative terrain, obstacles and MVA.
 8. Area proximity warning; approach path monitoring.
-
-## 9. Open for Connor
-
-- Approval of this design, especially the five rules: they make the nets stricter about showing
-  their own state than ERAM and STARS are documented to be, and that adds display work to M5.
-- Controller input on the grades and their sound (NATCA, or controllers we can reach). Until then
-  the grades are logic and counts only, and their presentation is an M8 question.

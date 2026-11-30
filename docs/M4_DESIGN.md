@@ -1,14 +1,6 @@
 # M4 — Flight data processing and trajectory: design
 
-Status: approved by Connor 2026-11-20; implementation status reviewed 2026-11-24.
-`oa-flight` and `oa-flight-sfdps` implement the flight-state slice. `oa-airspace` has a
-bounded converter for caller-normalized route instructions, and `oa-flight` has a fixed-capacity
-issue-time trajectory baseline (`trajectory.rs`). These
-components do not close M4: the normalized converter is not a general route parser, the baseline
-is not aircraft-performance/wind/uncertainty qualified, and neither is composed into the
-operational consumers. Full consumer integration remains open; see the
-[status](STATUS.md) for current limits. The sections below specify the
-target design; their build order is not a completion ledger.
+This is the flight data and trajectory design. What is built is in [STATUS.md](STATUS.md).
 
 ## Goal
 
@@ -52,30 +44,17 @@ So the design starts from four rules, before any prediction:
 | Input | What it gives | Decoded today | Limits |
 |---|---|---|---|
 | SFDPS (FIXM 3.0, `oa-fixm`) | ERAM's flight data: assigned altitude, route, aircraft, departure and arrival, controlling sector, handoffs, status | 33 fields per message | ERAM output, about 60 s late (UK-004); meanings of the `source` codes unconfirmed |
-| TFMS (`oa-tfms`) | Filed plans, amendments, cancellations, departure and arrival times, ETAs, traffic management programmes | Flight and flow rows (TFMS_SURVEY) | Programmes only as free text; 41% of flights have no `gufi` |
+| TFMS (`oa-tfms`) | Filed plans, amendments, cancellations, departure and arrival times, ETAs, traffic management programmes | Flight and flow rows ([TFMS_SURVEY](TFMS_SURVEY.md)) | Programmes only as free text; 41% of flights have no `gufi` |
 | TBFM (`oa-tbfm`) | Arrival estimates and scheduled times at meter, delay and scheduling fixes and at the runway | `flt`, `mrp`, `eta`, `sta`, `sch` sections | 12 of ZAU's meter points are adaptation names that are not public |
 | NASR and CIFP (`oa-nasr`, `oa-arinc424`, `oa-airspace`) | Fixes, navaids, airways with MEAs, SIDs, STARs, approaches, special use airspace, FAA preferred IFR routes | Yes (M0); PFR records are snapshot-bound advisory candidates | Radar-vector SIDs have no coded legs (UK-003); PFR condition descriptions without a published machine grammar require coordination and never reject a nonpreferred route |
 | RAP and HRRR winds (`oa-grib2` decodes them) | Wind and temperature at a point and time | Not built: no wind model | A query outside the data is refused, not extrapolated |
 | ADS-B climbs and descents (our own performance model) | Climb and descent profiles by aircraft type, altitude and temperature, fitted from recorded US traffic, with the FAA registry for the type | Not built | Empirical: no mass or thrust; rare types fall back to their class |
 | NOTAMs (`oa-notam`) | Temporary restrictions and airspace status | Yes | — |
 
-The flight data we hold is a national SFDPS, TFMS, TBFM and FNS recording from 16:13Z on
-14 November to about 16Z on 15 November 2026, alongside the ADS-B days, and it is the development
-data. A second recording of the same four feeds started at 00:17Z on 19 November and runs for four
-days. Their roles were fixed in a hashed protocol before any of it was recorded: 19 November is
-for tuning, and 20 to 22 November are sealed hold-out days, read only to score a frozen candidate.
-Two more windows are scheduled, recording all five SCDS feeds (SFDPS, TFMS, TBFM, FNS and STDDS),
-and both end at a fixed time because the laptop's disk is the only storage:
+The development, tuning and sealed hold-out recordings of SFDPS, TFMS, TBFM, FNS and STDDS are
+private. Their roles were fixed in a hashed protocol before they were recorded ([DATA.md](../DATA.md)).
 
-- **24 November 2026, 00:00Z to 24:00Z: a development day.** It is the first day on which
-  terminal radar (STDDS), the flight data and ADS-B can all be read together, because the 20 to
-  22 November ADS-B days are sealed with the flight-data hold-out.
-- **30 November 05:00Z to 1 December 06:00Z: a flight day.** It covers a domestic flight whose
-  phone GPS log gives one aircraft's position independently of every feed.
-
-Together they are about 30 GB. Each stops all feeds if free disk space falls below 50 GB.
-
-The first measurement is already in the survey. ERAM's assigned altitude is in 92% of SFDPS
+ERAM's assigned altitude is in 92% of SFDPS
 messages (13,719 of 14,851 in the sample), and handoff fields are in about a fifth. The interim
 altitude, block altitudes and altitude-at-fix forms are present but rarer. Most of what the safety
 nets need from flight data, above all the cleared altitude, is therefore available from SFDPS
@@ -204,16 +183,13 @@ there is anything to tune:
 
 The actual path comes from ADS-B truth. Its independence problem (UK-008) matters far less here: a
 trajectory error is measured in hundreds of metres and tens of seconds, and the bias in
-question is tens of metres at most (RT-288 simulation).
+question is tens of metres at most in simulation.
 
 ## Build order
 
 1. **SFDPS flight state.** Decode the altitude forms that are left out today (interim, block,
    altitude at fix, requested), the handoff event and accepting unit, and the ADS-B address SFDPS
-   carries. Build the per-flight record from SFDPS operations, with the measured lag applied. Then
-   rerun the close-encounter record on an hour of 15 November with the assigned altitude, which
-   divides the climbing and descending encounters near 1,000 ft (145 on the development hour)
-   into level-offs and climbs that do not stop.
+   carries. Build the per-flight record from SFDPS operations, with the measured lag applied.
 2. **Legacy measurement** (section 9), on the recorded day.
 3. **The plan model and its properties** (section 2), with the U-2 and duplicate-waypoint replays.
 4. **Route conversion comparison**, extending the implemented normalized converter to the
@@ -227,18 +203,10 @@ question is tens of metres at most (RT-288 simulation).
 
 ## Aircraft performance
 
-Decided by Connor on 2026-11-19: the performance model is our own, fitted to ADS-B climbs and
+The performance model is our own, fitted to ADS-B climbs and
 descents of US traffic. OpenAP's data files are GPL-3.0, and a deployed system would have to ship
 them beside an Apache-2.0 one; its climb and descent data were themselves fitted from ADS-B,
 mostly European. OpenAP is kept as an outside reference that the benchmarks score against, read
 from `openatca-data` and never shipped. The model is empirical (ADS-B carries no mass or thrust),
 and types with too few recorded flights fall back to their class; both limits are measured and
 stated with every result.
-
-## Questions decided by Connor
-
-1. **More flight data.** Decided by Connor 2026-11-20: two bounded windows, a development day
-   on 24 November and the 30 November flight day (section 1), rather than a continuous capture.
-   The 24 November day was first planned as a further sealed day; Connor left the choice to me
-   and I made it a development day, since three sealed flight-data days already exist and no
-   unsealed day yet pairs terminal radar with ADS-B.
