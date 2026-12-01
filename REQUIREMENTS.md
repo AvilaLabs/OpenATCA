@@ -1630,9 +1630,10 @@ the SFDPS `gufi` (they are different kinds of value, survey).
 - **OA-DSP-040** Each target has a velocity leader along its ground track as long as it flies in the configured
   minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots
   in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds
-  of feet and ground speed in knots over ten, each rounded to the nearest, `---` or `--` when absent, then the state
-  tags. An emergency code is shown at every block detail (OA-DSP-084). A target whose display policy is symbol-only has no data block, and a frame is not refused
-  for it; any other target without a block refuses the frame. Data blocks do not yet avoid one another (LS-401, M8).
+  of feet rounded down (OA-DSP-087) with its vertical trend (OA-DSP-086), ground speed in knots over ten rounded to
+  the nearest, `---` or `--` when absent, then the state tags (OA-DSP-085). An emergency code is shown at every
+  block detail (OA-DSP-084). A symbol-only target (neither altitude nor flight data) has no data block unless it
+  carries a doubt tag, and a frame is not refused for it; any other target without a block refuses the frame. Data blocks do not yet avoid one another (LS-401, M8).
 - **OA-DSP-041** A target set at capacity refuses the target, counts it and returns a typed error; it never truncates
   silently, and the frame shows `TARGETS NOT DRAWN: N` in the alert colour. Targets off the map area or under the
   legend strip are counted as off screen, not as refused. The traffic tables are sized for the set's capacity and a
@@ -5229,6 +5230,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
   one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
   shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
+- **OA-DSP-085** Every track doubt reaches the data block, at every block detail.
+  - **Tags.** Each tracker doubt reaches the target as its own flag and is drawn as its own tag:
+    `CST`, `UNC`, `RADAR?`, `MOV?`, `ID?`, `LQ`, `GND`, `GND?` and `R95?`. A full block also
+    carries `CS?` and `REACQ`.
+  - **Detail.** A full block is the callsign, the altitude row, the tag line and the Mode A line.
+    An altitude-only block is the altitude row and the tag line. A symbol-only target has the tag
+    line alone, and no block when it has no tag.
+  - **Placement.** A block is placed whole if it fits. Otherwise it is shortened to the callsign,
+    the altitude with its trend, and the tag line. If that does not fit either, no row is drawn,
+    and a block that held a tag leaves a dashed outline of radius 9 px on its symbol, in the target
+    colour.
+  - **Counts.** Blocks not placed are shown as `DATA BLOCK +<n> NOT PLACED` and blocks shortened as
+    `DATA BLOCK +<m> DECLUTTERED`, each also in the warnings. A shortened or unplaced block is
+    drawn whole again when the obstruction goes.
+- **OA-DSP-086** The vertical trend follows the altitude: an up arrow at or above 500 ft/min, a
+  down arrow at or below -500 ft/min, nothing between, and `?` when the rate is unknown. The shell
+  passes a known rate and marks every other one unknown. An arrow is written whole or refused
+  whole.
+- **OA-DSP-087** The data block never shows an altitude above the measured one: altitude is rounded
+  down to the lower hundred feet (4,949 and 4,950 ft show `049`, 5,000 ft shows `050`, -1 ft shows
+  `-01`), in the stored row as on the block.
+- **OA-DSP-088** The block shows `GND` while the aircraft's ground report is under 15 s old and
+  `GND?` once it expires (OA-REG-022). An airborne position clears it. Ground state from the
+  session replaces only the target's two ground bits.
 - **OA-DSP-089** Banner rows are real conditions only, ordered unavailable, then degraded, then
   the rest. Area proximity and approach path, which this build does not provide, take no row while
   they have never reported and are named once on `NOT PROVIDED: AREA PROXIMITY, APPROACH PATH`; one
@@ -5252,9 +5277,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   without a marker first, then by severity; rows that do not fit are counted as `(+k NOT LISTED)`.
 - **OA-DSP-096** Status-strip notices that share a row are joined with ` | ` in the alert colour and
   fit within the profile's minimum width.
-- **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`) have their own strip row
-  below the notice row, so no notice shares a row with `NOT PROVIDED` or the data age. The strip
-  reserves the top 280 rows.
+- **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
+  DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
+  `NOT PROVIDED` or the data age. The row holds 96 characters, which fits the strip's 778-pixel
+  minimum width. The strip reserves the top 280 rows.
 
 ## Controller interaction (oa-display)
 

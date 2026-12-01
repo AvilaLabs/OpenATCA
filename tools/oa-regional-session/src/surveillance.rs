@@ -2847,22 +2847,26 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
 /// The data-block notice and the track-loss notices the current frame's strip carries, each as it
 /// is drawn (the track-loss parts are joined into their own row).
 fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>), String> {
-    let data_block = if s.data_blocks_not_placed > 0 || s.data_blocks_decluttered > 0 {
-        let notice = oa_display::core::status_strip::data_block_notice_counts(
-            s.data_blocks_not_placed,
-            s.data_blocks_decluttered,
-        )
-        .map_err(err)?;
+    let data_block = if s.data_blocks_not_placed > 0 {
+        let notice =
+            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
+                .map_err(err)?;
         Some(oa_display::core::text::text_str(&notice).to_owned())
     } else {
         None
     };
-    let mut loss = Vec::with_capacity(2);
+    let mut loss = Vec::with_capacity(3);
     if s.notice_tracks_not_shown > 0 {
         loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
     }
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
         loss.push(text);
+    }
+    if s.data_blocks_decluttered > 0 {
+        let notice =
+            oa_display::core::status_strip::declutter_notice_text(s.data_blocks_decluttered)
+                .map_err(err)?;
+        loss.push(oa_display::core::text::text_str(&notice).to_owned());
     }
     Ok((data_block, loss))
 }
@@ -9670,16 +9674,18 @@ mod tests {
         }
     }
 
-    // Derivation: with 2 data blocks not placed, 3 tracks not shown and one lost alerting track
-    // "UAL1", the strip draws the data-block notice (24 characters) on its row and the other two
-    // joined by " | " (18 + 3 + 21 = 42 characters) once, on the track-loss row below it, in the
-    // alert colour, 14 pixels lower (anchors 228 and 242); each part is also in the warnings.
-    // REQ: OA-DSP-096, OA-DSP-097
+    // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost
+    // alerting track "UAL1", the strip draws the data-block notice (24 characters) on its row and
+    // the other three joined by " | " (18 + 3 + 21 + 3 + 25 = 70 characters) once, on the
+    // track-loss row below it, in the alert colour, 14 pixels lower (anchors 228 and 242); each
+    // part is also in the warnings, and no two drawn rows overlap.
+    // REQ: OA-DSP-096, OA-DSP-097, OA-DSP-085
     #[test]
     fn the_strip_notices_go_to_their_own_rows() {
         let mut s = loss_session(4);
         loss_frame(&mut s, 1, &[(0, 1)]);
         s.data_blocks_not_placed = 2;
+        s.data_blocks_decluttered = 5;
         s.notice_tracks_not_shown = 3;
         s.notice_lost_tracks = vec![LostAlertTrack {
             address: 1,
@@ -9687,8 +9693,8 @@ mod tests {
             lost_ns: SECOND_NS,
         }];
         append_data_block_notice(&mut s).expect("the notices fit their rows");
-        let joined = "TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1";
-        assert_eq!(joined.len(), 42);
+        let joined = "TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1 | DATA BLOCK +5 DECLUTTERED";
+        assert_eq!(joined.len(), 70);
         let rows = surveillance_text_rows(&s).unwrap();
         let top_of = |text: &str| {
             let hits: Vec<_> = rows.iter().filter(|row| row.text == text).collect();
@@ -9702,6 +9708,15 @@ mod tests {
         assert!(warnings.iter().any(|w| w == "DATA BLOCK +2 NOT PLACED"));
         for part in joined.split(" | ") {
             assert!(warnings.iter().any(|warning| warning == part), "{part}");
+        }
+        for (i, a) in rows.iter().enumerate() {
+            for b in &rows[i + 1..] {
+                let apart = a.bounds.x1 <= b.bounds.x0
+                    || b.bounds.x1 <= a.bounds.x0
+                    || a.bounds.y1 <= b.bounds.y0
+                    || b.bounds.y1 <= a.bounds.y0;
+                assert!(apart, "{:?} overlaps {:?}", a.text, b.text);
+            }
         }
     }
     // ---- Data block levels: what the placer keeps, shortens and leaves at the symbol. ----
@@ -10343,7 +10358,8 @@ mod tests {
     }
 
     // Mutation killed: print only one of the two counts, or none when only the declutter count is
-    // above zero.
+    // above zero. Each count is its own notice: NOT PLACED on the data-block row, DECLUTTERED
+    // on the track-loss row.
     // REQ: OA-REG-020, OA-DSP-085
     #[test]
     fn the_notice_and_the_warning_name_both_counts() {
@@ -10355,7 +10371,8 @@ mod tests {
         for (not_placed, decluttered, text) in [
             (2, 0, "DATA BLOCK +2 NOT PLACED"),
             (0, 3, "DATA BLOCK +3 DECLUTTERED"),
-            (2, 3, "DATA BLOCK +2 NOT PLACED +3 DECLUTTERED"),
+            (2, 3, "DATA BLOCK +2 NOT PLACED"),
+            (2, 3, "DATA BLOCK +3 DECLUTTERED"),
         ] {
             s.data_blocks_not_placed = not_placed;
             s.data_blocks_decluttered = decluttered;

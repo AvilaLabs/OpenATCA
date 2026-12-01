@@ -222,6 +222,10 @@
     "OA-DSP-039",
     "OA-DSP-040",
     "OA-DSP-084",
+    "OA-DSP-088",
+    "OA-DSP-087",
+    "OA-DSP-086",
+    "OA-DSP-085",
     "OA-DSP-041",
     "OA-DSP-042",
     "OA-DSP-043",
@@ -5894,6 +5898,10 @@
         "OA-DSP-039",
         "OA-DSP-040",
         "OA-DSP-084",
+        "OA-DSP-088",
+        "OA-DSP-087",
+        "OA-DSP-086",
+        "OA-DSP-085",
         "OA-DSP-041",
         "OA-DSP-042",
         "OA-DSP-043",
@@ -6360,61 +6368,6 @@
           "test_name": "codes_one_step_either_side_of_each_emergency_code_show_no_word"
         },
         {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "a_code_that_is_not_observed_never_shows_an_emergency_word"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "emergency_tracks_counts_every_emergency_target_including_off_screen_ones"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "a_non_emergency_code_changes_no_block_text"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "traffic_capacity_holds_the_emergency_word_row_for_every_target"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_question_mark"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "a_conflict_that_includes_an_emergency_code_reaches_the_target_as_that_code"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-track-core/src/tracker.rs",
-          "test_name": "a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "an_emergency_squawk_reaches_the_scope_at_every_block_detail"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "an_ordinary_squawk_shows_only_on_the_full_block_and_no_squawk_shows_nothing"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "a_held_squawk_survives_reports_without_one_and_a_newer_code_replaces_it"
-        },
-        {
-          "requirement_id": "OA-DSP-084",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "declutter_never_removes_the_emergency_word_of_a_block_it_cannot_place"
-        },
-        {
           "requirement_id": "OA-DSP-089",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "functions_never_reported_by_this_build_take_no_row_and_are_named_once"
@@ -6430,21 +6383,6 @@
           "test_name": "one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counted"
         },
         {
-          "requirement_id": "OA-DSP-089",
-          "file": "crates/oa-display/tests/safety.rs",
-          "test_name": "reserved_header_notes_share_the_strip_notice_row_and_never_overlap"
-        },
-        {
-          "requirement_id": "OA-DSP-089",
-          "file": "crates/oa-display/tests/safety.rs",
-          "test_name": "a_degraded_net_is_listed_before_an_inhibited_one_whatever_the_net_order"
-        },
-        {
-          "requirement_id": "OA-DSP-089",
-          "file": "crates/oa-display/tests/safety.rs",
-          "test_name": "the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_status_line"
-        },
-        {
           "requirement_id": "OA-DSP-092",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "data_time_and_age_turn_alert_at_the_frozen_limit_and_not_before"
@@ -6458,16 +6396,6 @@
           "requirement_id": "OA-DSP-092",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "the_data_age_colour_and_the_frozen_banner_change_at_the_same_instant"
-        },
-        {
-          "requirement_id": "OA-DSP-092",
-          "file": "crates/oa-display/tests/safety.rs",
-          "test_name": "reserved_header_notes_share_the_strip_notice_row_and_never_overlap"
-        },
-        {
-          "requirement_id": "OA-DSP-092",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "the_frozen_limit_comes_from_the_profile_and_drives_the_banner_and_the_data_age"
         },
         {
           "requirement_id": "OA-DSP-094",
@@ -6498,41 +6426,6 @@
           "requirement_id": "OA-DSP-090",
           "file": "crates/oa-display/tests/alert_markers.rs",
           "test_name": "doubts_that_do_not_parallel_the_markers_are_refused_without_drawing"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "crates/oa-display/tests/alert_markers.rs",
-          "test_name": "a_callsign_that_is_not_plain_text_falls_back_to_the_address"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "crates/oa-display/tests/alert_markers.rs",
-          "test_name": "producer_refusals_reach_the_heading_when_markers_carry_doubt"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "ca_label_is_short_and_a_doubted_pair_has_a_dashed_connector_over_the_same_span"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "only_the_first_64_doubted_connectors_of_a_frame_are_dashed"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "ca_list_rows_carry_the_identities_the_doubt_and_the_reason"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "doubt_masks_match_the_published_alert_flags_exactly"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "a_frame_lists_every_active_pair_including_the_suppressed_one_and_names_callsigns"
         },
         {
           "requirement_id": "OA-DSP-091",
@@ -6605,16 +6498,6 @@
           "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
         },
         {
-          "requirement_id": "OA-DSP-097",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds"
-        },
-        {
-          "requirement_id": "OA-DSP-097",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "the_strip_notices_go_to_their_own_rows"
-        },
-        {
           "requirement_id": "OA-DSP-072",
           "file": "crates/oa-scope-replay/tests/outage_drill.rs",
           "test_name": "synthetic_raw_fallback_shows_only_the_declared_observation"
@@ -6628,81 +6511,6 @@
           "requirement_id": "OA-DSP-072",
           "file": "crates/oa-scope-replay/tests/raw_banner.rs",
           "test_name": "raw_banner_is_visible_on_a_320_pixel_scope"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/raw_banner.rs",
-          "test_name": "raw_banner_distinguishes_no_fresh_position_from_valid_off_map_evidence"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_fallback_is_as_of_finite_and_visibly_bypasses_tracker_rows"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_fallback_refuses_conflicting_latest_timestamp_and_collapses_duplicates"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_applies_observation_and_declared_receipt_cutoffs"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_shows_a_flagged_fix_and_does_not_conflict_on_a_same_time_flag_difference"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_draws_the_newest_fix_when_it_follows_a_gap_and_counts_it"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_draws_an_aircraft_whose_every_row_carries_the_flag"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_same_time_rows_that_differ_only_in_the_flag_are_not_a_conflict"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_archive_uses_the_latest_time_in_the_batch_and_recorded_counts_future_rows"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_recorded_receipt_clock_regression_refuses_the_picture"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_returns_loss_for_a_contradictory_latest_observation"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_counts_each_full_target_set_refusal_as_loss_once"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_reports_summary_writer_failure"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_refuses_an_oversize_clip_before_creating_outputs"
-        },
-        {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/replay.rs",
-          "test_name": "raw_only_cli_refuses_a_fifo_as_either_input_without_a_writer"
         },
         {
           "requirement_id": "OA-DEMO-003",
@@ -6720,14 +6528,59 @@
           "test_name": "e38_fifteen_minute_fixture_exposes_rendered_text_collisions"
         },
         {
-          "requirement_id": "OA-DEMO-003",
-          "file": "crates/oa-demo-engine/src/core/mod.rs",
-          "test_name": "rendered_block_and_map_geometry_is_independently_collision_free"
+          "requirement_id": "OA-DSP-088",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_ground_state_is_shown_as_gnd_or_gnd_unknown"
         },
         {
-          "requirement_id": "OA-DEMO-003",
-          "file": "crates/oa-demo-engine/src/core/mod.rs",
-          "test_name": "normal_push_requested_frames_have_no_outer_terminal_label_overlap"
+          "requirement_id": "OA-DSP-088",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "effective_flags_replace_only_the_ground_bits"
+        },
+        {
+          "requirement_id": "OA-DSP-088",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_ground_state_of_a_block_follows_the_sessions_ground_field"
+        },
+        {
+          "requirement_id": "OA-DSP-087",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "altitude_is_never_rounded_up"
+        },
+        {
+          "requirement_id": "OA-DSP-087",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "the_stored_altitude_is_rounded_down_not_to_nearest"
+        },
+        {
+          "requirement_id": "OA-DSP-086",
+          "file": "crates/oa-display/src/core/text.rs",
+          "test_name": "an_arrow_is_written_whole_or_refused_whole"
+        },
+        {
+          "requirement_id": "OA-DSP-086",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_vertical_trend_changes_exactly_at_five_hundred_feet_a_minute"
+        },
+        {
+          "requirement_id": "OA-DSP-086",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_trend_follows_the_altitude_on_the_block"
+        },
+        {
+          "requirement_id": "OA-DSP-085",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "every_doubt_flag_is_shown_at_every_block_level"
+        },
+        {
+          "requirement_id": "OA-DSP-085",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_symbol_only_target_without_a_doubt_has_no_block"
+        },
+        {
+          "requirement_id": "OA-DSP-085",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_short_line_carries_r95_unknown_for_an_uncertain_target"
         }
       ],
       "proof_refs": []
@@ -14709,6 +14562,30 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "An emergency code hidden at reduced block detail or by a same-time code conflict would hide an emergency from the controller."
+    },
+    {
+      "id": "OA-DSP-088",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An expired ground report shown as current, or a stale one kept after an airborne position, would misstate where the aircraft is; the tag follows the session's ground state and expiry."
+    },
+    {
+      "id": "OA-DSP-087",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Rounding up would show an aircraft higher than measured, above a floor it may be under; the block rounds down."
+    },
+    {
+      "id": "OA-DSP-086",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An unknown rate shown as level would hide a climb or descent; the trend is drawn only from a known rate and is otherwise `?`."
+    },
+    {
+      "id": "OA-DSP-085",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A doubt dropped at a lower block detail, or a block that cannot be placed and shows nothing, would show a doubtful track as sound; every doubt is drawn as a tag at every detail, and an unplaced block's doubt stays on its symbol."
     },
     {
       "id": "OA-DSP-041",

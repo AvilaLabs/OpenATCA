@@ -36,6 +36,9 @@ const OVERFLOW_ROW_MAX_CHARS: usize = "MSAW +".len()
     + MAX_DECIMAL_U64_DIGITS
     + " WARNING)".len();
 const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
+/// Characters the track-loss row holds: its padded right edge, 6 + 96 * 8 + 4, is the 778-pixel
+/// width the reserved header already needs, so the row never widens the frame.
+const TRACK_LOSS_MAX_CHARS: usize = 96;
 
 /// One stable row in the composed regional status band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,6 +333,10 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
         pitch_px: CONSOLE_ROW_PITCH_PX,
         ..mode_style
     };
+    let track_loss_style = RowStyle {
+        max_chars: TRACK_LOSS_MAX_CHARS,
+        ..notice_style
+    };
     let mut y = STRIP_FIRST_ANCHOR_PX;
     let mode = placement_at(y, mode_style)?;
     y = next_anchor(mode)?;
@@ -347,7 +354,7 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     y = next_anchor(final_overflow)?;
     let data_block_omitted = placement_at(y, notice_style)?;
     y = next_anchor(data_block_omitted)?;
-    let track_loss = placement_at(y, notice_style)?;
+    let track_loss = placement_at(y, track_loss_style)?;
     y = next_anchor(track_loss)?;
     let console_first = placement_at(y, console_style)?;
     y = next_anchor(console_first)?;
@@ -370,36 +377,26 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
 
 /// Render the exact data-block omission text used both by profile admission and presentation.
 pub fn data_block_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
-    data_block_notice_counts(count, 0)
+    counted_notice("DATA BLOCK +", count, " NOT PLACED")
 }
 
-/// The data-block notice for `not_placed` blocks left off (their doubt tags drawn at the symbol)
-/// and `decluttered` blocks placed shortened. `+N NOT PLACED` when only the first is above zero,
-/// `+M DECLUTTERED` when only the second is, both when both are.
-pub fn data_block_notice_counts(
-    not_placed: usize,
-    decluttered: usize,
-) -> Result<TextBuf, DisplayError> {
-    let count = |n: usize| {
-        u64::try_from(n).map_err(|_| DisplayError::TooLarge {
-            what: "data-block notice count",
-            requested: u128::MAX,
-            limit: u64::MAX as u128,
-        })
-    };
-    let (not_placed, decluttered) = (count(not_placed)?, count(decluttered)?);
+/// The notice for `count` data blocks placed shortened (speed and Mode A line dropped). It joins
+/// the track-loss row, because the data-block row has no room for a second count beside the
+/// `NOT PROVIDED` line and the data age.
+pub fn declutter_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
+    counted_notice("DATA BLOCK +", count, " DECLUTTERED")
+}
+
+fn counted_notice(head: &str, count: usize, tail: &str) -> Result<TextBuf, DisplayError> {
+    let count = u64::try_from(count).map_err(|_| DisplayError::TooLarge {
+        what: "data-block notice count",
+        requested: u128::MAX,
+        limit: u64::MAX as u128,
+    })?;
     let mut text = text_new();
-    text_push_str(&mut text, "DATA BLOCK");
-    if not_placed > 0 || decluttered == 0 {
-        text_push_str(&mut text, " +");
-        text_push_dec(&mut text, not_placed, 0);
-        text_push_str(&mut text, " NOT PLACED");
-    }
-    if decluttered > 0 {
-        text_push_str(&mut text, " +");
-        text_push_dec(&mut text, decluttered, 0);
-        text_push_str(&mut text, " DECLUTTERED");
-    }
+    text_push_str(&mut text, head);
+    text_push_dec(&mut text, count, 0);
+    text_push_str(&mut text, tail);
     if text_clipped(&text) {
         return Err(DisplayError::BadView(
             "data-block notice exceeds its renderer reservation",
@@ -422,11 +419,18 @@ pub fn regional_strip_requirements(
         .ok_or(DisplayError::BadView(
             "data-block notice row is unavailable",
         ))?;
-    let notice_text = data_block_notice_counts(profile.max_data_blocks, profile.max_data_blocks)?;
+    let notice_text = data_block_notice_text(profile.max_data_blocks)?;
     let notice_bounds = notice.bounds_for(text_str(&notice_text))?;
     let mut maximum = u32::try_from(notice_bounds.x1)
         .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?;
     maximum = maximum.max(crate::core::safety::reserved_header_maximum_width(&plan)?);
+    // The track-loss row: anything it accepts fits inside its reserved right edge.
+    let track_loss = plan
+        .row(StatusStripRow::TrackLoss)
+        .ok_or(DisplayError::BadView("track-loss row is unavailable"))?;
+    let track_loss_right = u32::try_from(track_loss.reserved_bounds().x1)
+        .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?;
+    maximum = maximum.max(track_loss_right);
 
     let mut maximum_console = text_new();
     for _ in 0..MAX_CONSOLE_BYTES {
@@ -671,55 +675,49 @@ mod tests {
         assert_eq!(bounds.x1, 6 + 27 * 8 + 4);
     }
 
-    // Derivation: the regional session's tracks-not-shown and lost-alert-track notices share the
-    // track-loss row, below the data-block row (which also carries the `NOT PROVIDED` line and the
-    // data age, so nothing else may be written there). The longest the session writes is
-    // "TRACKS NOT SHOWN 4294967295" (27) + " | " (3) + "ALERT TRACK LOST ABCDEF12 +7" (28) = 58
-    // characters; the row holds 64, so its padded right edge is at most 6 + 64 * 8 + 4 = 522, inside
-    // the profile's 778-pixel minimum width and the width of the one-notice row. A 65th character
-    // is refused. The row is 14 pixels below the data-block row (anchors 228 and 242): that row's
-    // padded bottom and this row's padded top are both 240, so the two do not overlap.
+    // Derivation: the regional session's tracks-not-shown, lost-alert-track and declutter notices
+    // share the track-loss row, below the data-block row (which also carries the `NOT PROVIDED`
+    // line and the data age, so nothing else may be written there). The longest the session writes
+    // is "TRACKS NOT SHOWN 4294967295" (27) + " | " (3) + "ALERT TRACK LOST ABCDEF12 +7" (28)
+    // + " | " (3) + "DATA BLOCK +1048576 DECLUTTERED" (31, at most one block per target) = 92
+    // characters; the row holds 96, so its padded right edge is at most 6 + 96 * 8 + 4 = 778, the
+    // profile's minimum width. A 97th character is refused. The row is 14 pixels below the
+    // data-block row (anchors 228 and 242): that row's padded bottom and this row's padded top are
+    // both 240, so the two do not overlap.
     // REQ: OA-DSP-096
     #[test]
     fn the_track_loss_row_holds_the_longest_session_notices_below_the_data_block_row() {
         let plan = regional_status_plan().unwrap();
         let row = plan.row(StatusStripRow::TrackLoss).unwrap();
-        let longest = "TRACKS NOT SHOWN 4294967295 | ALERT TRACK LOST ABCDEF12 +7";
-        assert_eq!(longest.len(), 58);
-        assert_eq!(row.bounds_for(longest).unwrap().x1, 6 + 58 * 8 + 4);
-        assert_eq!(row.bounds_for(&"W".repeat(64)).unwrap().x1, 522);
-        assert!(row.bounds_for(&"W".repeat(65)).is_err());
-        assert_eq!(row.max_chars(), 64);
+        let declutter = declutter_notice_text(crate::core::traffic::MAX_TARGETS).unwrap();
+        assert_eq!(text_str(&declutter), "DATA BLOCK +1048576 DECLUTTERED");
+        let longest = format!(
+            "TRACKS NOT SHOWN 4294967295 | ALERT TRACK LOST ABCDEF12 +7 | {}",
+            text_str(&declutter)
+        );
+        assert_eq!(longest.len(), 92);
+        assert_eq!(row.bounds_for(&longest).unwrap().x1, 6 + 92 * 8 + 4);
+        assert_eq!(row.bounds_for(&"W".repeat(96)).unwrap().x1, 778);
+        assert!(row.bounds_for(&"W".repeat(97)).is_err());
+        assert_eq!(row.max_chars(), 96);
         assert_eq!(row.colour(), palette::ALERT);
         let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
         assert_eq!(above.reserved_bounds().y1, 240);
         assert_eq!(row.reserved_bounds().y0, 240);
+        assert_eq!(above.max_chars(), 64);
     }
 
-    // Mutation: dropping either count, or printing a zero NOT PLACED beside a declutter count,
-    // changes what the controller reads about blocks that were left off or shortened.
-    // `+N NOT PLACED` alone is the long-standing text; `+M DECLUTTERED` alone has no NOT PLACED;
-    // both counts join in that order. 4096 each is the longest: 45 characters.
+    // Mutation: swapping the two words, or dropping the count, changes what the controller reads
+    // about blocks that were left off or shortened. Each count is its own notice.
     // REQ: OA-REG-020
     #[test]
     fn data_block_notice_names_each_count_that_is_above_zero() {
-        let text = |not_placed, decluttered| {
-            text_str(&data_block_notice_counts(not_placed, decluttered).unwrap()).to_string()
-        };
-        assert_eq!(text(0, 0), "DATA BLOCK +0 NOT PLACED");
-        assert_eq!(text(3, 0), "DATA BLOCK +3 NOT PLACED");
-        assert_eq!(text(0, 5), "DATA BLOCK +5 DECLUTTERED");
-        assert_eq!(text(3, 5), "DATA BLOCK +3 NOT PLACED +5 DECLUTTERED");
-        assert_eq!(
-            text(4096, 4096),
-            "DATA BLOCK +4096 NOT PLACED +4096 DECLUTTERED"
-        );
-        assert_eq!(text(4096, 4096).chars().count(), 45);
-        assert_eq!(
-            text_str(&data_block_notice_text(7).unwrap()),
-            text(7, 0),
-            "the one-count form is the not-placed form"
-        );
+        let not_placed = |n| text_str(&data_block_notice_text(n).unwrap()).to_string();
+        let decluttered = |n| text_str(&declutter_notice_text(n).unwrap()).to_string();
+        assert_eq!(not_placed(3), "DATA BLOCK +3 NOT PLACED");
+        assert_eq!(decluttered(5), "DATA BLOCK +5 DECLUTTERED");
+        assert_eq!(not_placed(4096), "DATA BLOCK +4096 NOT PLACED");
+        assert_eq!(decluttered(4096), "DATA BLOCK +4096 DECLUTTERED");
     }
 
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
@@ -771,7 +769,7 @@ mod tests {
                 64,
                 palette::ALERT,
             ),
-            (StatusStripRow::TrackLoss, 242, 8, 10, 64, palette::ALERT),
+            (StatusStripRow::TrackLoss, 242, 8, 10, 96, palette::ALERT),
             (StatusStripRow::Console(0), 256, 7, 9, 64, palette::TEXT),
             (StatusStripRow::Console(1), 269, 7, 9, 64, palette::TEXT),
         ];
