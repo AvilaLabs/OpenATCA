@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+use common::RunCopiedBinary;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -183,7 +186,7 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
             "--out",
             imported.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(
         import_result.status.success(),
@@ -212,7 +215,7 @@ fn synthetic_oaf_import_runs_through_tracking_and_stage_contract() {
             "--out",
             run.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(
         run_result.status.success(),
@@ -489,7 +492,7 @@ fn window_import_is_half_open_streamed_and_emits_an_hour_envelope() {
             "--out",
             imported.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(
         result.status.success(),
@@ -512,7 +515,7 @@ fn window_import_is_half_open_streamed_and_emits_an_hour_envelope() {
             "--out",
             incomplete_pair_output.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(!incomplete_pair.status.success());
     assert!(!incomplete_pair_output.exists());
@@ -572,7 +575,7 @@ fn an_import_that_drops_events_to_the_cap_exits_incomplete_and_says_so() {
                 "--out",
                 out.to_str().unwrap(),
             ])
-            .output()
+            .output_retrying()
             .unwrap();
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(out.exists(), "{total}: {stderr}");
@@ -652,7 +655,7 @@ fn run_window_import_of_positions(
             "--out",
             out.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     (result, out, scratch)
 }

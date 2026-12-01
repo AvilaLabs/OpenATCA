@@ -1,5 +1,8 @@
 #![allow(clippy::expect_used)]
 
+mod common;
+use common::RunCopiedBinary;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::process::Command;
@@ -114,7 +117,7 @@ fn timed_guard_precedes_payload_interpretation_and_output_creation() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
-        .output()
+        .output_retrying()
         .expect("CLI");
     assert!(!result.status.success());
     assert!(
@@ -150,7 +153,7 @@ fn explicit_synthetic_msaw_evaluates_warning_and_closes_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
-        .output()
+        .output_retrying()
         .expect("CLI");
     assert!(
         result.status.success(),
@@ -188,7 +191,7 @@ fn explicit_synthetic_msaw_evaluates_warning_and_closes_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&refused)
-        .output()
+        .output_retrying()
         .expect("refused CLI");
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr)
@@ -246,7 +249,7 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
-        .output()
+        .output_retrying()
         .expect("run first-frame weather admission case");
     assert!(
         result.status.success(),
@@ -291,7 +294,7 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
         .arg(&input)
         .arg("--out")
         .arg(&synthetic_output)
-        .output()
+        .output_retrying()
         .expect("run public synthetic MSAW warning case");
     assert!(
         synthetic_result.status.success(),
@@ -403,7 +406,7 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
             .arg(&input)
             .arg("--out")
             .arg(&output)
-            .output()
+            .output_retrying()
             .expect("CLI");
         assert!(
             result.status.success(),
@@ -440,7 +443,7 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
         .arg(&input)
         .arg("--out")
         .arg(&first)
-        .output()
+        .output_retrying()
         .expect("CLI");
     assert!(!rerun.status.success());
     assert_eq!(
@@ -478,7 +481,7 @@ fn runtime_cli_classifies_more_than_u16_source_only_phases_before_alerting_cutof
         .arg(&input)
         .arg("--out")
         .arg(&output)
-        .output()
+        .output_retrying()
         .expect("run the regional CLI consumer");
     assert!(
         result.status.success(),
@@ -688,7 +691,7 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
-        .output()
+        .output_retrying()
         .expect("run the explicit recorded profile");
     assert!(
         result.status.success(),

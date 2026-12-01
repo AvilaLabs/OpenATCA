@@ -1,6 +1,9 @@
 //! End-to-end evidence for explicit synthetic performance input in the regional CLI.
 #![allow(clippy::expect_used)]
 
+mod common;
+use common::RunCopiedBinary;
+
 use std::fs;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,7 +38,7 @@ fn opt_in_keeps_horizontal_frame_and_publishes_performance_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&baseline_output)
-        .output()
+        .output_retrying()
         .expect("run baseline session");
     assert!(
         baseline.status.success(),
@@ -51,7 +54,7 @@ fn opt_in_keeps_horizontal_frame_and_publishes_performance_evidence() {
         .arg(&performance)
         .arg("--out")
         .arg(&performance_output)
-        .output()
+        .output_retrying()
         .expect("run session with explicit performance input");
     assert!(
         result.status.success(),

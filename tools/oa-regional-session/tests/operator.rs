@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+use common::RunCopiedBinary;
+
 use oa_display::interaction::{FlightIdentity, Intent};
 use oa_regional_session::input::{
     EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind,
@@ -320,7 +323,7 @@ fn fixture_console_journals_fresh_authorized_and_stale_requests() {
             "--script",
             script.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(
         result.status.success(),
@@ -378,7 +381,7 @@ fn full_recorded_batch_keeps_local_command_refusal_visible() {
             "--out",
             output.to_str().unwrap(),
         ])
-        .output()
+        .output_retrying()
         .unwrap();
     assert!(
         result.status.success(),

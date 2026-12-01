@@ -6,9 +6,38 @@
 )]
 
 use std::fs;
+use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Runs a command, retrying while the executable is still busy.
+///
+/// A test that copies a built binary holds a write handle until the copy
+/// ends, and a concurrent fork in another test thread inherits that handle
+/// until its exec, so a run of the copy can fail with ETXTBSY. Retrying on
+/// `ExecutableFileBusy` is the standard answer; any other result returns at once.
+trait RunCopiedBinary {
+    fn output_retrying(&mut self) -> io::Result<Output>;
+}
+
+impl RunCopiedBinary for Command {
+    fn output_retrying(&mut self) -> io::Result<Output> {
+        let mut attempts = 0;
+        loop {
+            match self.output() {
+                Err(error)
+                    if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 200 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => return other,
+            }
+        }
+    }
+}
 
 fn fresh_root() -> PathBuf {
     static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
@@ -108,7 +137,7 @@ fn certify_mode(
         .arg(inputs.observations)
         .arg(exceptions)
         .arg("100000000")
-        .output()
+        .output_retrying()
         .expect("run certification CLI")
 }
 
@@ -247,7 +276,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         .arg("full")
         .arg(&package)
         .arg(oa_sha256::to_hex(&manifest))
-        .output()
+        .output_retrying()
         .expect("run bound PVER CLI");
     assert!(
         pver.status.success(),
@@ -272,7 +301,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         .arg("abbreviated")
         .arg(&package)
         .arg(oa_sha256::to_hex(&manifest))
-        .output()
+        .output_retrying()
         .expect("run abbreviated PVER CLI");
     assert!(
         abbreviated.status.success(),
@@ -394,7 +423,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         .arg(&log)
         .arg(checkpoint.0.to_string())
         .arg(checkpoint.1.clone())
-        .output()
+        .output_retrying()
         .expect("verify and read committed report");
     assert!(
         report.status.success(),
@@ -474,7 +503,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
             .arg("full")
             .arg(&bad_package)
             .arg(oa_sha256::to_hex(&bad_pin))
-            .output()
+            .output_retrying()
             .expect("run PVER refusal CLI");
         assert!(!pver.status.success(), "{label} must refuse PVER");
         fs::write(
@@ -524,7 +553,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         .arg(&log)
         .arg(checkpoint.0.to_string())
         .arg(checkpoint.1.clone())
-        .output()
+        .output_retrying()
         .expect("report over the refused-package records");
     assert!(
         final_report.status.success(),
@@ -585,7 +614,7 @@ fn run_one_outcome(
         .arg(&fixture.log)
         .arg(checkpoint.0.to_string())
         .arg(checkpoint.1)
-        .output()
+        .output_retrying()
         .expect("report");
     assert!(
         report.status.success(),
@@ -657,7 +686,7 @@ fn certification_cli_requires_pinned_configure_principal_before_any_append() {
             .arg("missing-observations")
             .arg("")
             .arg("1000000")
-            .output()
+            .output_retrying()
             .expect("run CLI")
     };
     let denied_role = invoke(oa_sha256::to_hex(&pin));
@@ -708,7 +737,7 @@ fn techops_status_cli_reports_verified_empty_log_and_unverified_bad_config() {
             .arg(&config)
             .arg("1")
             .arg("64")
-            .output()
+            .output_retrying()
             .expect("run status CLI")
     };
 
