@@ -1475,6 +1475,27 @@ fn documents_that_are_not_tfms_or_not_xml_are_refused_by_reason() {
 
 // REQ: OA-TFMS-014
 #[test]
+fn a_document_refused_for_a_full_text_table_can_say_how_many_messages_it_took() {
+    // Two flight messages, the first with route text. Expected: the string table of one byte
+    // refuses the document whole, and `count_messages` finds its two messages (one document
+    // refused, two messages lost); a document of one message counts one; a document with no
+    // message counts zero.
+    let doc = wrap_flight(&[track_route(), modify()].concat());
+    let (r, _) = run_with(&doc, 4, 4, 1);
+    assert_eq!(r.unwrap_err(), DocError::Capacity(CapKind::Strings));
+    let mut p = Parser::new(default_limits()).unwrap();
+    let parsed = p.parse(doc.as_bytes()).unwrap();
+    assert_eq!(oa_tfms::count_messages(&parsed), 2);
+    let one = wrap_flight(&track());
+    let parsed = p.parse(one.as_bytes()).unwrap();
+    assert_eq!(oa_tfms::count_messages(&parsed), 1);
+    let none = wrap_flight("");
+    let parsed = p.parse(none.as_bytes()).unwrap();
+    assert_eq!(oa_tfms::count_messages(&parsed), 0);
+}
+
+// REQ: OA-TFMS-014
+#[test]
 fn capacity_is_stated_and_never_exceeded() {
     let two = wrap_flight(&[track(), modify()].concat());
     let (r, rows) = run_with(&two, 1, 4, 1 << 16);

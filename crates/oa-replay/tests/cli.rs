@@ -631,10 +631,11 @@ fn binary_prints_checkpoints_and_a_summary_that_is_identical_run_to_run() {
         let tp = tb_doc(
             k * 1000,
             "ZTT",
-            &[
-                tb(k * 1000, Some(&format!("KA{:06}AB", k % 7 + 1)), "T00001")
-                    .mrp("MFXA1", "09L", "NEW"),
-            ],
+            &[Tb {
+                aid: "TST1".into(),
+                ..tb(k * 1000, Some(&format!("KA{:06}AB", k % 7 + 1)), "T00001")
+            }
+            .mrp("MFXA1", "09L", "NEW")],
         );
         t.extend(frame(1, k as u64, t0 + k * 1_700_000_000, tp.as_bytes()));
     }

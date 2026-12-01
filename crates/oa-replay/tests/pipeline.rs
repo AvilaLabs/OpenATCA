@@ -49,11 +49,15 @@ fn tbfm_payload(k: i64) -> String {
     let airs: Vec<Tb> = (0..2u32)
         .map(|j| {
             let n = base + j + 1;
-            tb(k * 1000, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
-                .mrp("MFXA1", "09L", "NEW")
-                .eta("MFXA1", 600_000 + k * 1000)
-                .sta("MFXA1", 700_000)
-                .sch("MFXA1", if k % 7 == 0 { "YES" } else { "NO" })
+            // The callsign is the SFDPS flight's: a TBFM row that contradicts it is refused.
+            Tb {
+                aid: format!("TST{n}"),
+                ..tb(k * 1000, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
+            }
+            .mrp("MFXA1", "09L", "NEW")
+            .eta("MFXA1", 600_000 + k * 1000)
+            .sta("MFXA1", 700_000)
+            .sch("MFXA1", if k % 7 == 0 { "YES" } else { "NO" })
         })
         .collect();
     tb_doc(k * 1000, "ZTT", &airs)
@@ -548,7 +552,7 @@ fn corrupted_recordings_never_panic_and_always_leave_a_count() {
         ],
         4096,
     );
-    assert_eq!(errors_total(&clean.errors), 0);
+    assert_eq!(hard_errors(&clean.errors), 0);
     // Every single-byte flip of the SFDPS file, and every truncation: never a panic, never
     // silent (a frame error is counted), never more frames than the clean run.
     // (Every byte of the first frame and its neighbour's header; every fifth byte after.)

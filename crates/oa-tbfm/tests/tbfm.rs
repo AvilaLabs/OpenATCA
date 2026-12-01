@@ -863,7 +863,7 @@ fn unknown_paths_are_counted_not_refused() {
         assert!(o.unknown_paths >= 1, "{xml}");
     }
     // A whole unknown subtree counts once.
-    let (o, _) = ok(&air("<other><a><b><c/></b></a><d/></other>"));
+    let (o, _) = ok(&air(&format!("{FLT}<other><a><b><c/></b></a><d/></other>")));
     assert_eq!(o.unknown_paths, 1);
     // The rows of a message with unknown parts are unchanged by them.
     let (_, plain) = ok(&air(FLT));
@@ -872,8 +872,10 @@ fn unknown_paths_are_counted_not_refused() {
     assert_eq!(row_at(&plain, 0), row_at(&noisy, 0));
     // An element in another namespace is unknown, even with a known local name.
     let xml = air("<flt xmlns=\"urn:example:other\"><aid>TST123</aid></flt>");
+    // Its `air` then has no section the decoder knows, so the flight is refused (OA-TBFM-019)
+    // and its unknown path is rolled back with it: no row, one refusal, no unknown path.
     let (o, rows) = ok(&xml);
-    assert_eq!((o.unknown_paths, rows_len(&rows)), (1, 0));
+    assert_eq!((o.unknown_paths, o.rejected, rows_len(&rows)), (0, 1, 0));
     // A prefixed attribute is unknown; namespace declarations are not paths.
     let xml = air("<flt/>").replace("<tma ", "<tma xmlns:q=\"urn:example:q\" q:msgId=\"9\" ");
     let (o, _) = ok(&xml);
@@ -1133,6 +1135,30 @@ fn airs(bodies: &[&str]) -> String {
         .map(|(i, b)| format!("<air tmaId=\"T{i:05}\" aid=\"TST{i:03}\" airType=\"AMD\">{b}</air>"))
         .collect();
     env("", &body)
+}
+
+// REQ: OA-TBFM-019
+#[test]
+fn an_air_with_no_recognised_section_is_refused_and_counted() {
+    // An `air` whose only child is an unknown element yields no row. Expected: one flight
+    // refused under `airType` as missing, no rows, and the unknown element's count rolled back
+    // with the flight; the sibling flight with a `flt` section is kept (2 messages, 1 row).
+    let none = "<future/>";
+    let good = "<flt><spd>250.5</spd></flt>";
+    let (o, rows) = ok(&airs(&[none, good]));
+    assert_eq!((o.rows, o.rejected), (1, 1));
+    assert_eq!(rows.aid, [n::<8>("TST001")]);
+    let first = o.first_reject.unwrap();
+    assert_eq!(
+        (first.field, first.kind),
+        (Field::AirType, FieldErrorKind::Missing)
+    );
+    assert_eq!(o.reject_fields[Field::AirType as usize], 1);
+    // An `air` with no children at all is the same.
+    let DocError::Field(f) = err(&airs(&[""])) else {
+        panic!("not a field refusal");
+    };
+    assert_eq!((f.field, f.kind), (Field::AirType, FieldErrorKind::Missing));
 }
 
 // REQ: OA-TBFM-019

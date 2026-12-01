@@ -1018,6 +1018,7 @@ fn decode_air(
         }
     }
     let mut c = doc.first_child(air);
+    let mut recognised = false;
     while c != ElemIx::NONE {
         let sec = if in_tbfm(doc, c) {
             match doc.element_name(c) {
@@ -1033,6 +1034,7 @@ fn decode_air(
         };
         match sec {
             Some((code, table)) => {
+                recognised = true;
                 let mut row = b;
                 row.section = code;
                 if code == section::MRP {
@@ -1051,6 +1053,11 @@ fn decode_air(
             None => acc.unknown += 1,
         }
         c = doc.next_sibling(c);
+    }
+    // An `air` with no section the decoder knows yields no row: a flight lost with no trace
+    // unless it is refused here, counted under `airType` as missing its change content.
+    if !recognised {
+        return Err(ferr(Field::AirType, FieldErrorKind::Missing, at));
     }
     Ok(())
 }

@@ -7,7 +7,11 @@
 //! the others, so each time (estimated departure and arrival, actual, scheduled, original,
 //! runway, gate, fix and TMI times) is the latest message that had it. A row whose
 //! `sourceTimeStamp` is older than the flight's latest is refused whole and counted, the same
-//! rule as TBFM (OA-RPL-004); an equal time applies. Identity (acid, departure, arrival, the
+//! rule as TBFM (OA-RPL-004); an equal time applies. One more than 300 s after the frame's receive
+//! time is refused whole too (`source_time_future`) and raises nothing. A row that carries times,
+//! status or other content for a flight whose acid or `gufi` it contradicts is refused whole
+//! (`conflict_refused`); a row of identity alone is not. A time a row replaces takes the row's
+//! type and estimate flag, or none if it has none. Identity (acid, departure, arrival, the
 //! 10-character identifier) fills an empty column and a different value is a counted conflict;
 //! a TMI flight list entry gives its airports as FAA identifiers (`IAD`, where every other message
 //! has `KIAD`), so its airports are not merged (on the 2026-11-14 sample, merging them
@@ -18,7 +22,11 @@
 //! `flightPlan@identifier`, which the flight table indexes, so a flight with a `gufi` is linked
 //! through [`find_plan`]; only a flight with no `gufi` falls back to acid, departure and arrival,
 //! linked when exactly one flight in the flight table has them (a key that names several is
-//! counted as ambiguous and left unlinked). That fallback scans the flight table (at most
+//! counted as ambiguous and left unlinked). Matching text is not identity, so a link made that
+//! way ([`LINK_ACID`]) is re-checked on every row once the flight holds a `gufi`: a `gufi` that
+//! names the linked flight makes it an identifier link, one that names another flight, or a
+//! linked flight that holds a different identifier, drops the link (`link_text_disagree`) and
+//! the identifier link is made instead. That fallback scans the flight table (at most
 //! [`crate::DEFAULT_CAPACITY`] comparisons) on the flight's 1st, 2nd, 4th, 8th ... row while it is
 //! not linked, and only for flights that never carry a `gufi`. The link is the SFDPS GUFI, not a slot, so it survives the
 //! flight table recycling slots; it is retried when the linked flight has been evicted.
@@ -42,11 +50,13 @@
 
 use oa_sha256::Sha256;
 use oa_tfms::rows::flag;
-use oa_tfms::{flag_get, flight_at, flow_at, text, Rows, StrRef, NO_NUM, NO_TIME};
+use oa_tfms::{flag_get, flight_at, flow_at, text, FlightRow, Rows, StrRef, NO_NUM, NO_TIME};
 
 use crate::core::index::{hash_bytes, mix64};
 use crate::core::slots::{new_slots, slot_live, slots_alloc, slots_find, slots_release, Slots};
-use crate::core::table::{find_plan, is_occupied, slot_of_gufi, FlightTable, Slot};
+use crate::core::table::{
+    find_plan, is_occupied, slot_of_gufi, source_time_future, FlightTable, Slot,
+};
 use crate::shell::hash::stale_hash_into;
 
 /// Flights the TFMS table holds: 65,536. A day of the NAS is about 50,000 flights with a TFMS
@@ -76,6 +86,9 @@ pub const TFMS_SWEEP_NS: i64 = 60 * 1_000_000_000;
 
 /// Tag and version of the TFMS flight part of the canonical serialisation.
 pub const TFMS_HASH_TAG: &[u8; 5] = b"OATF1";
+/// Tag of the refusal counters of the TFMS flight part, written after the totals and only when one
+/// of them is not zero, so a replay with none hashes as it did before they existed.
+pub const TFMS_REFUSAL_TAG: &[u8; 5] = b"OATX1";
 /// Tag and version of the TFMS programme part.
 pub const FLOW_HASH_TAG: &[u8; 5] = b"OATW1";
 
@@ -154,6 +167,15 @@ pub struct TfmsStats {
     pub evicted: u64,
     /// Sweeps run.
     pub sweeps: u64,
+    /// Rows refused because their `sourceTimeStamp` is more than [`crate::table::MAX_FUTURE_NS`] after the
+    /// frame's receive time.
+    pub source_time_future: u64,
+    /// Rows with time, status or flow content refused because their acid or identifier
+    /// contradicts the flight's.
+    pub conflict_refused: u64,
+    /// Links made by acid, departure and arrival that the flight's identifier, once held,
+    /// disagreed with: the link was dropped.
+    pub link_text_disagree: u64,
 }
 
 /// What became of one flight row.
@@ -171,6 +193,11 @@ pub enum TfmsApplied {
     NoRef,
     /// The row index was outside the rows (cannot happen from the pipeline).
     BadRow,
+    /// Refused whole: its `sourceTimeStamp` is more than [`crate::table::MAX_FUTURE_NS`] after the frame's
+    /// receive time.
+    SourceFuture,
+    /// Refused whole: it carries content for a flight whose acid or identifier it contradicts.
+    ConflictRefused,
 }
 
 /// The flight table. Plain data (A1); every column has length `slots.capacity`.
@@ -285,6 +312,14 @@ pub fn tfms_linked(t: &TfmsTable) -> usize {
         .count()
 }
 
+/// Flights whose link is of `kind` ([`LINK_PLAN`] or [`LINK_ACID`]): the link by identifier is
+/// identity, the link by text is not, so they are counted apart.
+pub fn tfms_linked_by(t: &TfmsTable, kind: u8) -> usize {
+    (0..t.slots.capacity)
+        .filter(|&i| slot_live(&t.slots, i) && t.link_kind.get(i).copied() == Some(kind))
+        .count()
+}
+
 fn set<T>(col: &mut [T], slot: usize, v: T) {
     if let Some(c) = col.get_mut(slot) {
         *c = v;
@@ -341,6 +376,57 @@ fn fill_name<const N: usize>(col: &mut [[u8; N]], s: usize, v: &[u8], conflicts:
     }
 }
 
+/// Whether `held` and `v` are both set and differ.
+fn name_differs<const N: usize>(col: &[[u8; N]], s: usize, v: &[u8]) -> bool {
+    let new: [u8; N] = pad(v);
+    new != [0; N] && col.get(s).is_some_and(|h| *h != [0; N] && *h != new)
+}
+
+/// How many of the row's acid and identifier contradict the ones the flight holds. These are the
+/// evidence the row is about this flight; the airports are not (FAA and ICAO forms differ).
+fn identity_contradictions(t: &TfmsTable, s: usize, r: &FlightRow) -> u64 {
+    u64::from(name_differs(&t.acid, s, &r.acid)) + u64::from(name_differs(&t.gufi, s, &r.gufi))
+}
+
+/// The row's time columns, in [`tcol`] order.
+fn row_times(r: &FlightRow) -> [i64; tcol::COUNT] {
+    [
+        r.eta_ms,
+        r.etd_ms,
+        r.tod_ms,
+        r.toa_ms,
+        r.orig_dep_ms,
+        r.orig_arr_ms,
+        r.rwy_dep_ms,
+        r.rwy_arr_ms,
+        r.gate_dep_ms,
+        r.gate_arr_ms,
+        r.out_ms,
+        r.off_ms,
+        r.on_ms,
+        r.in_ms,
+        r.arrfix_ms,
+        r.depfix_ms,
+        r.coord_ms,
+        r.tmi_ms,
+    ]
+}
+
+/// Whether the row carries anything beyond identity: a time, a type, a status, a TMI entry, an
+/// estimate flag or a fix name.
+fn has_payload(r: &FlightRow) -> bool {
+    row_times(r).iter().any(|&v| v != NO_TIME)
+        || r.eta_type != 0
+        || r.etd_type != 0
+        || r.status != 0
+        || r.tmi_update != 0
+        || [flag::TOD_EST, flag::TOA_EST]
+            .iter()
+            .any(|&pos| flag_get(r.flags, pos) != flag::ABSENT)
+        || r.arr_fix != [0; 8]
+        || r.dep_fix != [0; 8]
+}
+
 /// Applies flight row `i` of `rows` at replay time `now_ns`. `flights` is the SFDPS flight table
 /// the link is resolved against.
 pub fn apply_tfms_flight(
@@ -356,6 +442,12 @@ pub fn apply_tfms_flight(
     if r.flight_ref == 0 {
         t.stats.no_ref += 1;
         return TfmsApplied::NoRef;
+    }
+    // A time ahead of the frame that carries it is refused before it can make a flight or raise
+    // the held newest time.
+    if source_time_future(r.src_ms, now_ns) {
+        t.stats.source_time_future += 1;
+        return TfmsApplied::SourceFuture;
     }
     let (s, is_new) = match tfms_slot_of(t, r.flight_ref) {
         Some(s) => (s, false),
@@ -377,6 +469,14 @@ pub fn apply_tfms_flight(
         }
         return TfmsApplied::OutOfOrder;
     }
+    // Content for a flight whose acid or identifier the row contradicts is not applied. A row of
+    // identity alone is, and the conflict is counted below.
+    let contradictions = identity_contradictions(t, s, &r);
+    if contradictions > 0 && has_payload(&r) {
+        t.stats.conflicts += contradictions;
+        t.stats.conflict_refused += 1;
+        return TfmsApplied::ConflictRefused;
+    }
     if t.last_src_ms.get(s).is_some_and(|&held| r.src_ms > held) {
         set(&mut t.last_src_ms, s, r.src_ms);
     }
@@ -392,62 +492,7 @@ pub fn apply_tfms_flight(
         fill_name(&mut t.arr, s, &r.arr, &mut conflicts);
     }
     t.stats.conflicts += conflicts;
-    if let Some(row_times) = t.times.get_mut(s) {
-        for (col, v) in [
-            (tcol::ETA, r.eta_ms),
-            (tcol::ETD, r.etd_ms),
-            (tcol::TOD, r.tod_ms),
-            (tcol::TOA, r.toa_ms),
-            (tcol::ORIG_DEP, r.orig_dep_ms),
-            (tcol::ORIG_ARR, r.orig_arr_ms),
-            (tcol::RWY_DEP, r.rwy_dep_ms),
-            (tcol::RWY_ARR, r.rwy_arr_ms),
-            (tcol::GATE_DEP, r.gate_dep_ms),
-            (tcol::GATE_ARR, r.gate_arr_ms),
-            (tcol::OUT, r.out_ms),
-            (tcol::OFF, r.off_ms),
-            (tcol::ON, r.on_ms),
-            (tcol::IN, r.in_ms),
-            (tcol::ARR_FIX, r.arrfix_ms),
-            (tcol::DEP_FIX, r.depfix_ms),
-            (tcol::COORD, r.coord_ms),
-            (tcol::TMI, r.tmi_ms),
-        ] {
-            if v != NO_TIME {
-                if let Some(c) = row_times.get_mut(col) {
-                    *c = v;
-                }
-            }
-        }
-    }
-    if r.eta_ms != NO_TIME && r.eta_type != 0 {
-        set(&mut t.eta_type, s, r.eta_type);
-    }
-    if r.etd_ms != NO_TIME && r.etd_type != 0 {
-        set(&mut t.etd_type, s, r.etd_type);
-    }
-    if r.status != 0 {
-        set(&mut t.status, s, r.status);
-    }
-    if r.tmi_update != 0 {
-        set(&mut t.tmi_update, s, r.tmi_update);
-        set(&mut t.n_fxa, s, r.n_fxa);
-        set(&mut t.fca, s, pad(fca_bytes(rows, r.fca)));
-    }
-    if let Some(f) = t.flags.get_mut(s) {
-        for pos in [flag::TOD_EST, flag::TOA_EST] {
-            let v = flag_get(r.flags, pos);
-            if v != flag::ABSENT {
-                *f = (*f & !(3 << pos)) | (v << pos);
-            }
-        }
-    }
-    if r.arr_fix != [0; 8] {
-        set(&mut t.arr_fix, s, r.arr_fix);
-    }
-    if r.dep_fix != [0; 8] {
-        set(&mut t.dep_fix, s, r.dep_fix);
-    }
+    store_payload(t, s, &r, rows);
     if let Some(c) = t.rows.get_mut(s) {
         *c = c.saturating_add(1);
     }
@@ -460,8 +505,79 @@ pub fn apply_tfms_flight(
     }
 }
 
+/// Stores what the row carries beyond identity. A time the row replaces takes the row's type and
+/// estimate flag, or none: the old value's type does not describe the new one (OA-TFMS-032).
+fn store_payload(t: &mut TfmsTable, s: usize, r: &FlightRow, rows: &Rows) {
+    if let Some(held) = t.times.get_mut(s) {
+        for (c, v) in held.iter_mut().zip(row_times(r)) {
+            if v != NO_TIME {
+                *c = v;
+            }
+        }
+    }
+    if r.eta_ms != NO_TIME {
+        set(&mut t.eta_type, s, r.eta_type);
+    }
+    if r.etd_ms != NO_TIME {
+        set(&mut t.etd_type, s, r.etd_type);
+    }
+    if r.status != 0 {
+        set(&mut t.status, s, r.status);
+    }
+    if r.tmi_update != 0 {
+        set(&mut t.tmi_update, s, r.tmi_update);
+        set(&mut t.n_fxa, s, r.n_fxa);
+        set(&mut t.fca, s, pad(fca_bytes(rows, r.fca)));
+    }
+    if let Some(f) = t.flags.get_mut(s) {
+        for (pos, time) in [(flag::TOD_EST, r.tod_ms), (flag::TOA_EST, r.toa_ms)] {
+            let v = flag_get(r.flags, pos);
+            if v != flag::ABSENT || time != NO_TIME {
+                *f = (*f & !(3 << pos)) | (v << pos);
+            }
+        }
+    }
+    if r.arr_fix != [0; 8] {
+        set(&mut t.arr_fix, s, r.arr_fix);
+    }
+    if r.dep_fix != [0; 8] {
+        set(&mut t.dep_fix, s, r.dep_fix);
+    }
+}
+
 fn fca_bytes(rows: &Rows, s: StrRef) -> &[u8] {
     text(rows, s).as_bytes()
+}
+
+/// The 12-byte flight-plan identifier the flight's `gufi` spells; none if it has none, or if it is
+/// longer than 12 bytes and so cannot equal one.
+fn plan_of(t: &TfmsTable, s: usize) -> Option<[u8; 12]> {
+    let gufi = t.gufi.get(s).copied().unwrap_or([0; 16]);
+    let fits = gufi
+        .get(12..)
+        .is_some_and(|rest| rest.iter().all(|&b| b == 0));
+    (gufi != [0; 16] && fits).then(|| pad(&gufi))
+}
+
+/// Re-checks a link made by acid, departure and arrival against the identifier the flight holds
+/// now (a text match is not identity, OA-TFMS-031). The identifier agrees if it names the linked
+/// flight, which makes the link an identifier link; it disagrees if it names another flight, or
+/// if the linked flight holds a different identifier. With no evidence either way the link stays.
+/// Returns whether the link stays.
+fn text_link_holds(t: &mut TfmsTable, s: usize, flights: &FlightTable, linked: usize) -> bool {
+    let Some(plan) = plan_of(t, s) else {
+        return true;
+    };
+    let held_plan = flights.plan_id.get(linked).copied().unwrap_or([0; 12]);
+    match find_plan(flights, &plan).map(|f| f.0 as usize) {
+        Some(f) if f == linked => {
+            set(&mut t.link_kind, s, LINK_PLAN);
+            t.stats.linked_plan += 1;
+            true
+        }
+        Some(_) => false,
+        None => held_plan == [0; 12] || held_plan == plan,
+    }
 }
 
 /// Resolves slot `s`'s link to the SFDPS flight table (see the module comment).
@@ -469,8 +585,11 @@ fn link_flight(t: &mut TfmsTable, s: usize, flights: &FlightTable) {
     let held = t.link_kind.get(s).copied().unwrap_or(LINK_NONE);
     if held != LINK_NONE {
         let g = t.link.get(s).copied().unwrap_or(0);
-        if slot_of_gufi(flights, g).is_some() {
-            return;
+        if let Some(linked) = slot_of_gufi(flights, g) {
+            if held != LINK_ACID || text_link_holds(t, s, flights, linked) {
+                return;
+            }
+            t.stats.link_text_disagree += 1;
         }
         set(&mut t.link_kind, s, LINK_NONE);
     }
@@ -665,6 +784,16 @@ pub fn tfms_hash_into(h: &mut Sha256, t: &TfmsTable) {
         st.evicted,
     ] {
         put(h, &v.to_le_bytes());
+    }
+    if st.source_time_future + st.conflict_refused + st.link_text_disagree > 0 {
+        put(h, TFMS_REFUSAL_TAG);
+        for v in [
+            st.source_time_future,
+            st.conflict_refused,
+            st.link_text_disagree,
+        ] {
+            put(h, &v.to_le_bytes());
+        }
     }
     for &(k, s) in &order {
         put_id(h, k);

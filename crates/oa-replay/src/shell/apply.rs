@@ -37,8 +37,23 @@
 //!   if SFDPS later reports that flight plan, the flight takes its real GUFI. When `gufi` is
 //!   absent the row links through `(centre, tmaId)`, and if that matches nothing it is counted
 //!   as unlinked and not applied.
-//! * **TBFM `DEL`.** A `DEL` change type, on the `air` or on the `mrp` section, clears the
-//!   metering columns (meter fix, STA, ETA, runway, frozen). It does not remove the flight.
+//! * **Metering state is keyed by meter fix.** A flight holds up to [`METER_SLOTS`] meter fixes,
+//!   each with its own ETA, STA, runway and frozen state ([`crate::table::Meter`]); a section for
+//!   one fix never changes another's. An `mrp`, ETA, STA or schedule section with no fix name
+//!   applies to no fix and is counted (`metering_fix_unknown`); a fifth fix is counted
+//!   (`metering_overflow`) and overwrites nothing. A schedule-flag word that is neither `YES` nor
+//!   `NO` makes the fix's frozen state unknown, not unfrozen.
+//! * **TBFM `DEL`.** A `DEL` change type on the `air` clears every fix; on the `mrp` section it
+//!   clears that section's fix only. It does not remove the flight, and a `DEL` for a flight the
+//!   table does not hold makes none (`delete_unknown`).
+//! * **Cleared values.** An empty `eta_mfx` or `sta_mfx` element removes the held ETA or STA of
+//!   that fix (`metering_cleared`); each held ETA and STA keeps the `msgTime` of the message that
+//!   gave it.
+//! * **Contradiction.** A TBFM row that sets or deletes metering for a flight whose callsign it
+//!   contradicts is not applied (`conflict_refused`); a row of identity alone (`flt`) applies as
+//!   before and the conflict is counted.
+//! * **Future source time.** A TBFM `msgTime` more than 300 s after the frame's receive time is
+//!   refused whole and counted (`source_time_future`); it does not raise the held newest time.
 //! * **Heard again.** A row marked stale by a step of the replay clock stays stale until an
 //!   accepted update carries what the row shows. For SFDPS that is an update whose position was
 //!   not refused as older and that carries a position or a flight status; a refused older
@@ -56,17 +71,18 @@
 //!   source at that time (ties broken by the larger source), so the table state does not depend
 //!   on the order in which commuting updates arrive.
 //!
-//! TBFM `cleared` (empty element) bits are not acted on: the survey leaves open whether an empty
-//! element clears a value (docs/TBFM_SURVEY.md, open question 2).
+//! An empty element is read as clearing the value it names (docs/TBFM_SURVEY.md, open question 2
+//! leaves this unconfirmed); only the ETA and STA are acted on, and the clear is counted.
 
 use oa_fixm::{has_field, Events, Field};
 use oa_tbfm::rows::{change, pt, sch_flag, section};
-use oa_tbfm::{row_at, sch_get, Rows, NO_TIME};
+use oa_tbfm::{is_cleared, row_at, sch_get, Field as TField, Row, Rows, NO_TIME};
 
 use crate::core::table::{
     claim_plan, claim_tma, class_of_status, create_flight, find_gufi, find_plan, find_tma,
-    rekey_flight, slot_mut, slot_ref, FlightTable, Slot, SlotMut, CLASS_MASK, FEED_SFDPS,
-    FEED_TBFM, FROZEN, HAS_ALT, HAS_GS, HAS_POS, HAS_VEL, TBFM_ORIGIN,
+    meter_clear, meter_slot, rekey_flight, slot_mut, slot_ref, source_time_future, FlightTable,
+    Meter, MeterSlot, Slot, SlotMut, BLANK_METER, CLASS_MASK, FEED_SFDPS, FEED_TBFM, HAS_ALT,
+    HAS_GS, HAS_POS, HAS_VEL, METER_SLOTS, TBFM_ORIGIN,
 };
 
 /// What applying one row did.
@@ -86,6 +102,14 @@ pub enum Applied {
     /// The row index is out of range, or the table failed an internal check. Not applied; the
     /// caller counts it as an error.
     BadRow,
+    /// Refused: its message time is more than [`crate::table::MAX_FUTURE_NS`] after the frame's
+    /// receive time. Counted.
+    SourceFuture,
+    /// TBFM only: the row sets or deletes metering for a flight whose callsign it contradicts.
+    /// Counted.
+    ConflictRefused,
+    /// TBFM only: a `DEL` for a flight the table does not hold. No flight is made. Counted.
+    DeleteUnknown,
 }
 
 /// The tag that marks a TBFM-first flight's key: ASCII `TBFM` in the top 32 bits, the 12-byte
@@ -326,62 +350,236 @@ pub fn apply_sfdps(t: &mut FlightTable, ev: &Events, i: usize, now_ns: i64) -> A
     Applied::Applied
 }
 
+/// Whether the row deletes metering: its `air` or its `mrp` section says `DEL`.
+fn is_delete(row: &Row) -> bool {
+    row.air_type == change::DEL || (row.section == section::MRP && row.sect_type == change::DEL)
+}
+
+/// The flight a TBFM row belongs to: found by `gufi` (the flight-plan identifier) or by
+/// `(centre, tmaId)`, or made for an unknown `gufi`. A delete never makes a flight.
+fn tbfm_flight(t: &mut FlightTable, row: &Row, delete: bool) -> Result<Slot, Applied> {
+    if row.gufi == [0; 12] {
+        if row.tma_id == [0; 8] || row.center == [0; 4] {
+            t.stats.tbfm_unlinked += 1;
+            return Err(Applied::Unlinked);
+        }
+        return match find_tma(t, &row.center, &row.tma_id) {
+            Some(s) => {
+                t.stats.tbfm_linked_tma += 1;
+                Ok(s)
+            }
+            None => {
+                t.stats.tbfm_unlinked += 1;
+                Err(Applied::Unlinked)
+            }
+        };
+    }
+    let key = tbfm_key(&row.gufi);
+    if let Some(s) = find_plan(t, &row.gufi).or_else(|| find_gufi(t, key)) {
+        t.stats.tbfm_linked_gufi += 1;
+        return Ok(s);
+    }
+    if delete {
+        // Deleting what the table does not hold makes nothing.
+        t.stats.delete_unknown += 1;
+        return Err(Applied::DeleteUnknown);
+    }
+    let Some(s) = create_flight(t, key) else {
+        t.stats.refused_full += 1;
+        return Err(Applied::TableFull);
+    };
+    if let Some(c) = slot_mut(t, s) {
+        *c.flags |= TBFM_ORIGIN;
+    }
+    claim_plan(t, s, &row.gufi, NO_TIME);
+    t.stats.tbfm_created += 1;
+    Ok(s)
+}
+
+/// What a row's metering content did, beyond the columns it set.
+#[derive(Clone, Copy, Default)]
+struct MeterOut {
+    /// The row carried metering state, so it says the row is current.
+    heard: bool,
+    fix_unknown: u64,
+    overflow: u64,
+    cleared: u64,
+}
+
+fn put_at<T>(a: &mut [T; METER_SLOTS], i: usize, v: T) {
+    if let Some(x) = a.get_mut(i) {
+        *x = v;
+    }
+}
+
+/// A held ETA or STA of one fix: set from the row (with the row's message time), or removed
+/// when the element came empty. A row that has neither leaves it.
+fn meter_time(
+    val: &mut [i64; METER_SLOTS],
+    msg: &mut [i64; METER_SLOTS],
+    i: usize,
+    v: i64,
+    cleared: bool,
+    msg_ms: i64,
+    o: &mut MeterOut,
+) {
+    if v != NO_TIME {
+        put_at(val, i, v);
+        put_at(msg, i, msg_ms);
+    } else if cleared {
+        put_at(val, i, NO_TIME);
+        put_at(msg, i, NO_TIME);
+        o.cleared += 1;
+    }
+}
+
+/// Sets the frozen state of slot `i` from a schedule-flag word: `YES` and `NO` are known, any
+/// other word is unknown (the frozen bit is cleared and the unknown bit set, so it is never read
+/// as unfrozen); no word leaves it.
+fn meter_frozen(m: &mut Meter, i: usize, word: u8) {
+    let bit = 1u8 << i;
+    match word {
+        sch_flag::YES => {
+            m.frozen |= bit;
+            m.frozen_unknown &= !bit;
+        }
+        sch_flag::NO => {
+            m.frozen &= !bit;
+            m.frozen_unknown &= !bit;
+        }
+        sch_flag::UNKNOWN => {
+            m.frozen &= !bit;
+            m.frozen_unknown |= bit;
+        }
+        _ => {}
+    }
+}
+
+/// Applies one row's metering content to the flight's [`Meter`], keyed by the row's meter fix. A
+/// whole-`air` delete clears every fix; an `mrp` delete clears its own fix; an ETA, STA, schedule
+/// or `mrp` section with no fix name applies to none (counted).
+fn apply_metering(m: &mut Meter, row: &Row) -> MeterOut {
+    let mut o = MeterOut::default();
+    if row.air_type == change::DEL {
+        *m = BLANK_METER;
+        o.heard = true;
+        return o;
+    }
+    let sect = row.section;
+    if !matches!(
+        sect,
+        section::MRP | section::ETA | section::STA | section::SCH
+    ) {
+        return o;
+    }
+    if row.mfx == [0; 8] {
+        o.fix_unknown = 1;
+        return o;
+    }
+    let slot = meter_slot(m, &row.mfx);
+    if sect == section::MRP && row.sect_type == change::DEL {
+        if let MeterSlot::Held(i) = slot {
+            meter_clear(m, i);
+        }
+        o.heard = true;
+        return o;
+    }
+    let i = match slot {
+        MeterSlot::Held(i) | MeterSlot::Free(i) => i,
+        MeterSlot::Full => {
+            o.overflow = 1;
+            return o;
+        }
+    };
+    // A row that names a fix says the flight is metered at it.
+    put_at(&mut m.fix, i, row.mfx);
+    o.heard = true;
+    let eta = row.eta_ms.get(pt::MFX).copied().unwrap_or(NO_TIME);
+    // Preserve the source point: an STA for SFX is not an MFX STA. The public FAA example
+    // documents this distinction, and no substitution is made when the MFX value is absent.
+    let sta = row.sta_ms.get(pt::MFX).copied().unwrap_or(NO_TIME);
+    match sect {
+        section::MRP => {
+            if row.rwy != [0; 4] {
+                put_at(&mut m.runway, i, row.rwy);
+            }
+        }
+        section::ETA => {
+            let c = is_cleared(row.cleared, TField::EtaMfx);
+            meter_time(
+                &mut m.eta_ms,
+                &mut m.eta_msg_ms,
+                i,
+                eta,
+                c,
+                row.msg_ms,
+                &mut o,
+            );
+        }
+        section::STA => {
+            let c = is_cleared(row.cleared, TField::StaMfx);
+            meter_time(
+                &mut m.sta_ms,
+                &mut m.sta_msg_ms,
+                i,
+                sta,
+                c,
+                row.msg_ms,
+                &mut o,
+            );
+        }
+        _ => meter_frozen(m, i, sch_get(row.sch, sch_flag::SFZ)),
+    }
+    o
+}
+
+/// Whether the row's callsign differs from the flight's held, non-empty one.
+fn callsign_conflicts(t: &FlightTable, s: Slot, row: &Row) -> bool {
+    let new: [u8; 8] = fit(&row.aid);
+    new != [0; 8] && slot_ref(t, s).is_some_and(|c| *c.callsign != [0; 8] && *c.callsign != new)
+}
+
+/// Counts a callsign conflict of a row whose payload is refused, and the refusal.
+fn refuse_conflict(t: &mut FlightTable, s: Slot) -> Applied {
+    if let Some(c) = slot_mut(t, s) {
+        *c.conflicts = c.conflicts.saturating_add(1);
+    }
+    t.stats.conflicts += 1;
+    t.stats.conflict_refused += 1;
+    Applied::ConflictRefused
+}
+
 /// Applies row `i` of `rows` (a TBFM metering row) at replay time `now_ns`.
 pub fn apply_tbfm(t: &mut FlightTable, rows: &Rows, i: usize, now_ns: i64) -> Applied {
     let Some(row) = row_at(rows, i) else {
         return Applied::BadRow;
     };
-    let has_tma = row.tma_id != [0; 8] && row.center != [0; 4];
-    let slot = if row.gufi != [0; 12] {
-        let key = tbfm_key(&row.gufi);
-        let found = find_plan(t, &row.gufi).or_else(|| find_gufi(t, key));
-        match found {
-            Some(s) => {
-                t.stats.tbfm_linked_gufi += 1;
-                s
-            }
-            None => match create_flight(t, key) {
-                Some(s) => {
-                    if let Some(c) = slot_mut(t, s) {
-                        *c.flags |= TBFM_ORIGIN;
-                    }
-                    claim_plan(t, s, &row.gufi, NO_TIME);
-                    t.stats.tbfm_created += 1;
-                    s
-                }
-                None => {
-                    t.stats.refused_full += 1;
-                    return Applied::TableFull;
-                }
-            },
-        }
-    } else if has_tma {
-        match find_tma(t, &row.center, &row.tma_id) {
-            Some(s) => {
-                t.stats.tbfm_linked_tma += 1;
-                s
-            }
-            None => {
-                t.stats.tbfm_unlinked += 1;
-                return Applied::Unlinked;
-            }
-        }
-    } else {
-        t.stats.tbfm_unlinked += 1;
-        return Applied::Unlinked;
+    if source_time_future(row.msg_ms, now_ns) {
+        t.stats.source_time_future += 1;
+        return Applied::SourceFuture;
+    }
+    let delete = is_delete(&row);
+    let slot = match tbfm_flight(t, &row, delete) {
+        Ok(s) => s,
+        Err(a) => return a,
     };
-
     if let Some(c) = slot_ref(t, slot) {
         if row.msg_ms != NO_TIME && *c.tbfm_msg_ms != NO_TIME && row.msg_ms < *c.tbfm_msg_ms {
             return refuse_out_of_order(t, slot);
         }
     }
-    if has_tma {
+    // A row that sets or deletes metering for a flight whose callsign it contradicts is not
+    // applied: the callsign is the only evidence the row is about this flight. A row of identity
+    // alone (the `flt` section) is applied as before and the conflict counted.
+    let payload = delete || row.section != section::FLT;
+    if payload && callsign_conflicts(t, slot, &row) {
+        return refuse_conflict(t, slot);
+    }
+    if row.tma_id != [0; 8] && row.center != [0; 4] {
         claim_tma(t, slot, &row.center, &row.tma_id);
     }
-
     let mut conflicts = 0u64;
-    {
+    let out = {
         let Some(mut c) = slot_mut(t, slot) else {
             return Applied::BadRow;
         };
@@ -404,64 +602,17 @@ pub fn apply_tbfm(t: &mut FlightTable, rows: &Rows, i: usize, now_ns: i64) -> Ap
             conflicts += ident(c.aircraft_type, &fit::<4>(ty), &mut conf);
         }
         *c.conflicts = conf;
-
-        let deleted = row.air_type == change::DEL
-            || (row.section == section::MRP && row.sect_type == change::DEL);
-        // Whether the row carried metering state (a delete, a meter fix, a runway, a time or a
-        // freeze flag) and so says the row is current, as opposed to identity alone.
-        let mut metering = deleted || row.mfx != [0; 8];
-        if deleted {
-            *c.meter_fix = [0; 8];
-            *c.sta_ms = NO_TIME;
-            *c.eta_ms = NO_TIME;
-            *c.runway = [0; 4];
-            *c.flags &= !FROZEN;
-        } else {
-            if row.mfx != [0; 8] {
-                *c.meter_fix = row.mfx;
-            }
-            match row.section {
-                section::MRP => {
-                    if row.rwy != [0; 4] {
-                        *c.runway = row.rwy;
-                        metering = true;
-                    }
-                }
-                section::ETA => {
-                    if let Some(&v) = row.eta_ms.get(pt::MFX).filter(|&&v| v != NO_TIME) {
-                        *c.eta_ms = v;
-                        metering = true;
-                    }
-                }
-                section::STA => {
-                    // Preserve the source point: an STA for SFX is not an MFX STA. The public
-                    // FAA example documents this distinction, and no substitution is made when
-                    // the MFX value is absent.
-                    if let Some(&v) = row.sta_ms.get(pt::MFX).filter(|&&v| v != NO_TIME) {
-                        *c.sta_ms = v;
-                        metering = true;
-                    }
-                }
-                section::SCH => match sch_get(row.sch, sch_flag::SFZ) {
-                    sch_flag::YES => {
-                        *c.flags |= FROZEN;
-                        metering = true;
-                    }
-                    sch_flag::NO => {
-                        *c.flags &= !FROZEN;
-                        metering = true;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        let out = apply_metering(c.meter, &row);
         if row.msg_ms != NO_TIME && row.msg_ms > *c.tbfm_msg_ms {
             *c.tbfm_msg_ms = row.msg_ms;
         }
-        touch(&mut c, now_ns, FEED_TBFM, [0; 2], metering);
-    }
+        touch(&mut c, now_ns, FEED_TBFM, [0; 2], out.heard);
+        out
+    };
     t.stats.conflicts += conflicts;
+    t.stats.metering_fix_unknown += out.fix_unknown;
+    t.stats.metering_overflow += out.overflow;
+    t.stats.metering_cleared += out.cleared;
     t.stats.tbfm_applied += 1;
     Applied::Applied
 }

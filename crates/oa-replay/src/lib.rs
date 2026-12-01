@@ -58,7 +58,10 @@ pub use clock::{
     clock_observe, clock_observe_mono, Clock, FeedClock, Tick, CLOCK_CONFIRM_FRAMES,
     CLOCK_TOLERANCE_NS, FEED_GAP_MAX_NS,
 };
-pub use errors::{count_error, errors_total, ErrKind, Errors, ERR_COUNT, ERR_NAMES};
+pub use errors::{
+    count_error, doubt_total, errors_total, ignored_total, ErrKind, Errors, DOUBT_KINDS, ERR_COUNT,
+    ERR_NAMES,
+};
 pub use fns::{
     apply_fns, fns_in_force, fns_live, fns_slot_of, fns_stale_count, fns_sweep, new_fns_table,
     FnsApplied, FnsKey, FnsStats, FnsTable, FNS_CAPACITY, FNS_HASH_TAG, FNS_OPEN_AGE_NS,
@@ -86,7 +89,7 @@ pub use table::{
 };
 pub use tfms::{
     apply_tfms_flight, apply_tfms_flow, flow_live, flow_stale_count, flow_sweep, new_flow_table,
-    new_tfms_table, tfms_linked, tfms_live, tfms_slot_of, tfms_stale_count, tfms_sweep,
-    FlowApplied, FlowStats, FlowTable, TfmsApplied, TfmsStats, TfmsTable, FLOW_CAPACITY,
-    FLOW_HASH_TAG, LINK_ACID, LINK_NONE, LINK_PLAN, TFMS_CAPACITY, TFMS_HASH_TAG,
+    new_tfms_table, tfms_linked, tfms_linked_by, tfms_live, tfms_slot_of, tfms_stale_count,
+    tfms_sweep, FlowApplied, FlowStats, FlowTable, TfmsApplied, TfmsStats, TfmsTable,
+    FLOW_CAPACITY, FLOW_HASH_TAG, LINK_ACID, LINK_NONE, LINK_PLAN, TFMS_CAPACITY, TFMS_HASH_TAG,
 };

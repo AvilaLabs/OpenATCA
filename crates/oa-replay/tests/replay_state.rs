@@ -141,9 +141,13 @@ fn an_old_message_does_not_take_a_reused_flight_plan_identifier_back() {
         "ZTT",
         &[tb(4000, Some("KA000001AB"), "T00001").mrp("MFXA1", "09L", "NEW")],
     ));
-    assert_eq!(apply_tbfm(&mut t, &r, 0, 4 * NS), Applied::Applied);
-    assert_eq!(&t.meter_fix[slot(&t, 2)][..5], b"MFXA1");
-    assert_eq!(t.meter_fix[slot(&t, 1)], [0; 8]);
+    // The row's message time is on DAY, so the frame that carries it is too.
+    assert_eq!(
+        apply_tbfm(&mut t, &r, 0, DAY * 1_000_000 + 4 * NS),
+        Applied::Applied
+    );
+    assert_eq!(&t.meter[slot(&t, 2)].fix[0][..5], b"MFXA1");
+    assert_eq!(t.meter[slot(&t, 1)].fix[0], [0; 8]);
     assert_eq!(t.stats.tbfm_linked_gufi, 1);
     assert_eq!(t.stats.tbfm_created, 0);
     // A newer message of flight 1 does take it back.

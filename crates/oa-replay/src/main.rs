@@ -15,9 +15,9 @@ use std::time::Instant;
 use oa_replay::cli::{parse_args, USAGE};
 use oa_replay::report::{drain_checkpoint_lines, write_failure_message, write_summary};
 use oa_replay::{
-    errors_total, frames_total, input_fingerprint::InputFingerprint, list_recordings, new_pipeline,
-    replay_state_digest, run_streams_counted, run_streams_observed, settings_fingerprint,
-    spec_from_paths, Pipeline, NS_PER_S,
+    errors_total, frames_total, ignored_total, input_fingerprint::InputFingerprint,
+    list_recordings, new_pipeline, replay_state_digest, run_streams_counted, run_streams_observed,
+    settings_fingerprint, spec_from_paths, Pipeline, NS_PER_S,
 };
 
 fn main() -> ExitCode {
@@ -198,7 +198,11 @@ fn main() -> ExitCode {
     };
     let fingerprint_quality = input_fingerprint.as_ref().map(|fingerprint| {
         let source_rejected = errors_total(&report.errors);
-        let semantic_errors = errors_total(&p.errors).saturating_sub(source_rejected);
+        // Elements the decoders know and do not store are in every real message: they are counted
+        // in the errors line but do not make the replay partial.
+        let semantic_errors = errors_total(&p.errors)
+            .saturating_sub(source_rejected)
+            .saturating_sub(ignored_total(&p.errors));
         let partial = source_rejected > 0
             || report.sealed_window_dropped > 0
             || p.sealed_window_dropped > 0

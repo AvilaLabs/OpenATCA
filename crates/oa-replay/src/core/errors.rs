@@ -96,10 +96,31 @@ pub enum ErrKind {
     /// A confirmed step of the clock whose size does not fit in 64 bits: not applied, the clock
     /// is kept.
     ClockStepOverflow,
+    /// A TBFM or TFMS row refused because its message time is more than 300 s after the frame's
+    /// receive time.
+    SourceTimeFuture,
+    /// A TBFM or TFMS row refused because its callsign contradicts the flight it links to.
+    ConflictRefused,
+    /// A TBFM schedule-flag word kept as unknown, in an accepted message.
+    TbfmUnknownWord,
+    /// A TBFM speed kept with an unknown unit, in an accepted message.
+    TbfmUnknownUnit,
+    /// TBFM elements, attributes and namespaces the decoder does not know, in accepted messages.
+    TbfmUnknownPath,
+    /// TBFM elements the decoder knows and deliberately does not store, in accepted messages.
+    TbfmIgnoredPath,
+    /// A TFMS vocabulary word kept as unknown, in an accepted document.
+    TfmsUnknownWord,
+    /// A TFMS speed kept with an unknown unit, in an accepted document.
+    TfmsUnknownUnit,
+    /// TFMS elements, attributes and namespaces the decoder does not know, in accepted documents.
+    TfmsUnknownPath,
+    /// TFMS elements the decoder knows and deliberately does not store, in accepted documents.
+    TfmsIgnoredPath,
 }
 
 /// Number of [`ErrKind`] values.
-pub const ERR_COUNT: usize = 44;
+pub const ERR_COUNT: usize = 54;
 
 /// Display names, indexed by `ErrKind as usize`.
 pub const ERR_NAMES: [&str; ERR_COUNT] = [
@@ -147,6 +168,16 @@ pub const ERR_NAMES: [&str; ERR_COUNT] = [
     "fns-field",
     "frame-reserved",
     "clock-step-overflow",
+    "source-time-future",
+    "conflict-refused",
+    "tbfm-unknown-word",
+    "tbfm-unknown-unit",
+    "tbfm-unknown-path",
+    "tbfm-ignored-path",
+    "tfms-unknown-word",
+    "tfms-unknown-unit",
+    "tfms-unknown-path",
+    "tfms-ignored-path",
 ];
 
 /// Counts by [`ErrKind`].
@@ -162,6 +193,36 @@ pub fn count_error(e: &mut Errors, k: ErrKind, n: u64) {
 /// The sum of all counts.
 pub fn errors_total(e: &Errors) -> u64 {
     e.iter().fold(0u64, |a, &b| a.saturating_add(b))
+}
+
+/// What the TBFM and TFMS decoders were unsure of but did not drop: words kept as unknown, speeds
+/// with an unknown unit, unknown paths and ignored paths (OA-TFMS-034).
+pub const DOUBT_KINDS: [ErrKind; 8] = [
+    ErrKind::TbfmUnknownWord,
+    ErrKind::TbfmUnknownUnit,
+    ErrKind::TbfmUnknownPath,
+    ErrKind::TbfmIgnoredPath,
+    ErrKind::TfmsUnknownWord,
+    ErrKind::TfmsUnknownUnit,
+    ErrKind::TfmsUnknownPath,
+    ErrKind::TfmsIgnoredPath,
+];
+
+/// The sum of the counts in [`DOUBT_KINDS`].
+pub fn doubt_total(e: &Errors) -> u64 {
+    DOUBT_KINDS.iter().fold(0u64, |a, &k| {
+        a.saturating_add(e.get(k as usize).copied().unwrap_or(0))
+    })
+}
+
+/// The sum of the counts of elements the decoders know and deliberately do not store. Every real
+/// message has some (free text, adaptation bodies), so they are not what makes a replay partial.
+pub fn ignored_total(e: &Errors) -> u64 {
+    [ErrKind::TbfmIgnoredPath, ErrKind::TfmsIgnoredPath]
+        .iter()
+        .fold(0u64, |a, &k| {
+            a.saturating_add(e.get(k as usize).copied().unwrap_or(0))
+        })
 }
 
 /// The [`ErrKind`] of an SFDPS reject reason index (`oa_fixm::Reject as usize`).

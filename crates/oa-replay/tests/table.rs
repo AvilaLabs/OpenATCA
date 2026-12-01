@@ -10,7 +10,9 @@
 mod common;
 
 use common::*;
-use oa_replay::table::{FEED_SFDPS, FEED_TBFM, FROZEN, HAS_ALT, HAS_POS, NS_PER_S, TBFM_ORIGIN};
+use oa_replay::table::{
+    BLANK_METER, FEED_SFDPS, FEED_TBFM, HAS_ALT, HAS_POS, NS_PER_S, TBFM_ORIGIN,
+};
 use oa_replay::{
     advance_time, apply_sfdps, apply_tbfm, new_table, slot_of_gufi, state_hash, sweep, Applied,
     ConfigError, FlightTable, TableConfig,
@@ -31,6 +33,9 @@ fn sfa(t: &mut FlightTable, m: Sf, now: i64) -> Applied {
 }
 
 fn tba(t: &mut FlightTable, msg_ms: i64, centre: &str, a: Tb, now: i64) -> Vec<Applied> {
+    // The message times are on DAY; `now` counts from DAY too, so the message is not in the
+    // future of the frame that carries it.
+    let now = now + DAY * 1_000_000;
     let r = rows(&tb_doc(msg_ms, centre, &[a]));
     (0..r.section.len())
         .map(|i| apply_tbfm(t, &r, i, now))
@@ -257,8 +262,8 @@ fn tbfm_without_gufi_links_by_centre_and_tma_id_and_counts_unlinked() {
     );
     assert_eq!(r, vec![Applied::Applied]);
     assert_eq!(t.stats.tbfm_linked_tma, 1);
-    let s = (0..16).find(|&i| t.eta_ms[i] != NO_TIME).unwrap();
-    assert_eq!(t.eta_ms[s], DAY + 7000);
+    let s = (0..16).find(|&i| t.meter[i].eta_ms[0] != NO_TIME).unwrap();
+    assert_eq!(t.meter[s].eta_ms[0], DAY + 7000);
     // The same tmaId from another centre is another key.
     let r = tba(
         &mut t,
@@ -282,13 +287,13 @@ fn tbfm_metering_columns_and_frozen_flag() {
         .sch("MFXA1", "YES");
     let r = tba(&mut t, 1000, "ZTT", a, NS);
     assert!(r.iter().all(|&x| x == Applied::Applied));
-    let s = (0..16).find(|&i| t.meter_fix[i] != [0; 8]).unwrap();
-    assert_eq!(name(&t.meter_fix[s]), "MFXA1");
-    assert_eq!(name(&t.runway[s]), "09L");
-    assert_eq!(t.eta_ms[s], DAY + 60_000);
+    let s = (0..16).find(|&i| t.meter[i].fix[0] != [0; 8]).unwrap();
+    assert_eq!(name(&t.meter[s].fix[0]), "MFXA1");
+    assert_eq!(name(&t.meter[s].runway[0]), "09L");
+    assert_eq!(t.meter[s].eta_ms[0], DAY + 60_000);
     // The message's STA is at SFX. Do not substitute it for the absent MFX STA.
-    assert_eq!(t.sta_ms[s], NO_TIME);
-    assert_ne!(t.flags[s] & FROZEN, 0);
+    assert_eq!(t.meter[s].sta_ms[0], NO_TIME);
+    assert_eq!(t.meter[s].frozen, 1);
     assert_eq!(t.tbfm_msg_ms[s], DAY + 1000);
     // sfz NO unfreezes.
     tba(
@@ -298,7 +303,7 @@ fn tbfm_metering_columns_and_frozen_flag() {
         tb(2000, Some("KA000001AB"), "T00001").sch("MFXA1", "NO"),
         2 * NS,
     );
-    assert_eq!(t.flags[s] & FROZEN, 0);
+    assert_eq!(t.meter[s].frozen, 0);
     // An older message is refused whole and counted.
     let r = tba(
         &mut t,
@@ -308,7 +313,7 @@ fn tbfm_metering_columns_and_frozen_flag() {
         3 * NS,
     );
     assert_eq!(r, vec![Applied::OutOfOrder]);
-    assert_eq!(t.eta_ms[s], DAY + 60_000);
+    assert_eq!(t.meter[s].eta_ms[0], DAY + 60_000);
     assert_eq!((t.out_of_order[s], t.stats.out_of_order), (1, 1));
 }
 
@@ -322,7 +327,7 @@ fn tbfm_del_clears_metering_but_keeps_the_flight() {
         .sta("MFXA1", 90_000)
         .sch("MFXA1", "YES");
     tba(&mut t, 1000, "ZTT", a, NS);
-    let s = (0..16).find(|&i| t.meter_fix[i] != [0; 8]).unwrap();
+    let s = (0..16).find(|&i| t.meter[i].fix[0] != [0; 8]).unwrap();
     // DEL on the air element.
     tba(
         &mut t,
@@ -334,10 +339,7 @@ fn tbfm_del_clears_metering_but_keeps_the_flight() {
         2 * NS,
     );
     assert_eq!(t.live, 1, "the flight stays");
-    assert_eq!(t.meter_fix[s], [0; 8]);
-    assert_eq!(t.runway[s], [0; 4]);
-    assert_eq!((t.sta_ms[s], t.eta_ms[s]), (NO_TIME, NO_TIME));
-    assert_eq!(t.flags[s] & FROZEN, 0);
+    assert_eq!(t.meter[s], BLANK_METER);
     // Metering can start again.
     tba(
         &mut t,
@@ -347,7 +349,7 @@ fn tbfm_del_clears_metering_but_keeps_the_flight() {
         3 * NS,
     );
     assert_eq!(
-        (name(&t.meter_fix[s]), t.eta_ms[s]),
+        (name(&t.meter[s].fix[0]), t.meter[s].eta_ms[0]),
         ("MFXB2", DAY + 70_000)
     );
     // DEL of the meter route (mrpType) clears too.
@@ -358,8 +360,7 @@ fn tbfm_del_clears_metering_but_keeps_the_flight() {
         tb(4000, Some("KA000001AB"), "T00001").mrp("MFXB2", "27R", "DEL"),
         4 * NS,
     );
-    assert_eq!(t.meter_fix[s], [0; 8]);
-    assert_eq!(t.eta_ms[s], NO_TIME);
+    assert_eq!(t.meter[s], BLANK_METER);
     assert_eq!(t.live, 1);
 }
 
@@ -532,7 +533,10 @@ fn state_hash_does_not_depend_on_insertion_order() {
                 assert_eq!(sfa(&mut t, m.clone(), 5 * NS), Applied::Applied);
             } else {
                 let r = rows(&tb_doc(9000, "ZTT", &[tbfm[i].clone()]));
-                assert_eq!(apply_tbfm(&mut t, &r, 0, 7 * NS), Applied::Applied);
+                assert_eq!(
+                    apply_tbfm(&mut t, &r, 0, DAY * 1_000_000 + 7 * NS),
+                    Applied::Applied
+                );
             }
         }
         assert_eq!(t.live, 80);
@@ -603,12 +607,18 @@ fn canonical_serialisation_has_a_pinned_golden_hash() {
         6 * NS,
     );
     let hex = oa_sha256::to_hex(&state_hash(&t));
-    assert_eq!(oa_replay::HASH_TAG, b"OATS1");
+    assert_eq!(oa_replay::HASH_TAG, b"OATS2");
     // Re-pinned when each SFDPS flight began to hold the timestamp of its newest message, which
     // is hashed in a block after the flights (OA-RPL-201); the serialisation of the columns is
     // unchanged, so HASH_TAG keeps its version.
+    // Re-pinned with HASH_TAG OATS2 when metering state became one entry per meter fix: the
+    // serialisation of a flight's meter block changed (per slot the fix, ETA and STA with the
+    // message time of each, runway, frozen and frozen-unknown bits) and six counters were added
+    // to the totals. This state's TBFM rows are also applied at replay times on DAY now, since a
+    // message time more than 300 s past the frame's receive time is refused, so the flight's
+    // update time changed too.
     assert_eq!(
         hex,
-        "5ba94b361871858c42cfc9c6bb86b2c63db90dd192c7d834517fd44ba0eff530"
+        "766548f96d0a986aaafabeb894939b9545e0602f113784cd1b853de9e9c5bccc"
     );
 }

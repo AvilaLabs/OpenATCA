@@ -10,9 +10,18 @@
 
 use oa_feed::encode_frame;
 use oa_fixm::{new_events, parse_uuid, Decoder, Events, Limits};
-use oa_replay::{new_pipeline, process_frame, FeedKind, Pipeline, PipelineConfig};
+use oa_replay::{
+    doubt_total, errors_total, new_pipeline, process_frame, Errors, FeedKind, Pipeline,
+    PipelineConfig,
+};
 use oa_tbfm::{decode_bytes, default_limits, new_rows, Rows};
 use oa_xml::Parser;
+
+/// The errors that are not decoder doubt (unknown or ignored words and paths): what the tests
+/// that expect a clean run count. Hand-made TBFM messages carry elements the decoder skips.
+pub fn hard_errors(e: &Errors) -> u64 {
+    errors_total(e) - doubt_total(e)
+}
 
 /// 2026-11-14T00:00:00Z in Unix ms.
 pub const DAY: i64 = 1_794_614_400_000;
@@ -245,6 +254,11 @@ impl Tb {
             "<flt><aid>{}</aid><typ>{typ}</typ></flt>",
             self.aid
         ));
+        self
+    }
+    /// A section written as given, for the shapes the other builders do not make.
+    pub fn raw(mut self, xml: &str) -> Tb {
+        self.sections.push(xml.into());
         self
     }
     pub fn mrp(mut self, mfx: &str, rwy: &str, mrp_type: &str) -> Tb {

@@ -16,12 +16,12 @@ use oa_feed::Kind;
 use oa_notam::{new_decoder, new_notams, new_stats, Limits};
 use oa_replay::tfms::{tcol, TFMS_FLIGHT_MAX_AGE_NS};
 use oa_replay::{
-    apply_fns, apply_tfms_flight, errors_total, flow_live, flow_sweep, fns_in_force, fns_live,
-    fns_slot_of, fns_stale_count, fns_sweep, new_flow_table, new_fns_table, new_pipeline,
-    new_table, new_tfms_table, pipeline_stale_count, process_frame, replay_hash,
-    replay_state_digest, run_streams, snapshot, spec_from_bytes, state_hash, tfms_linked,
-    tfms_live, tfms_slot_of, tfms_stale_count, tfms_sweep, ErrKind, FeedKind, FnsApplied, Pipeline,
-    PipelineConfig, TableConfig, TfmsApplied, ERR_NAMES, LINK_ACID, LINK_PLAN,
+    apply_fns, apply_tfms_flight, flow_live, flow_sweep, fns_in_force, fns_live, fns_slot_of,
+    fns_stale_count, fns_sweep, new_flow_table, new_fns_table, new_pipeline, new_table,
+    new_tfms_table, pipeline_stale_count, process_frame, replay_hash, replay_state_digest,
+    run_streams, snapshot, spec_from_bytes, state_hash, tfms_linked, tfms_live, tfms_slot_of,
+    tfms_stale_count, tfms_sweep, ErrKind, FeedKind, FnsApplied, Pipeline, PipelineConfig,
+    TableConfig, TfmsApplied, ERR_NAMES, LINK_ACID, LINK_PLAN,
 };
 use oa_tfms::{decode_bytes as tfms_decode, default_limits, new_rows as new_tfms_rows, NO_TIME};
 use oa_xml::Parser;
@@ -276,7 +276,7 @@ fn a_tfms_flight_row_keeps_the_latest_estimates_per_flight() {
     assert_eq!(p.rows_applied[FeedKind::Tfms as usize], 2);
     assert_eq!(p.rows_seen[FeedKind::Tfms as usize], 2);
     assert_eq!(p.not_applied, [0; 5]);
-    assert_eq!(errors_total(&p.errors), 0);
+    assert_eq!(hard_errors(&p.errors), 0);
     // A different flight is another slot.
     let c = wrap_flight(&departure(
         7002,
@@ -736,7 +736,7 @@ fn malformed_tfms_payloads_are_counted_by_kind_and_never_applied() {
     assert_eq!(err(&p, ErrKind::TfmsXml), 1);
     assert_eq!(err(&p, ErrKind::TfmsNotTfms), 1);
     assert_eq!(err(&p, ErrKind::TfmsField), 1);
-    assert_eq!(errors_total(&p.errors), 3);
+    assert_eq!(hard_errors(&p.errors), 3);
     assert_eq!(tfms_live(&p.tfms), 0);
     assert_eq!(p.rows_applied[FeedKind::Tfms as usize], 0);
     assert_eq!(p.messages[FeedKind::Tfms as usize], 3);
@@ -759,7 +759,7 @@ fn a_tfms_document_over_the_row_limit_loses_only_the_rows_past_it() {
     assert_eq!(tfms_live(&p.tfms), rows);
     assert_eq!(p.rows_applied[FeedKind::Tfms as usize], rows as u64);
     assert_eq!(err(&p, ErrKind::TfmsCapacity), 300 - rows as u64);
-    assert_eq!(errors_total(&p.errors), 300 - rows as u64);
+    assert_eq!(hard_errors(&p.errors), 300 - rows as u64);
 }
 
 // REQ: OA-RPL-048
@@ -859,7 +859,7 @@ fn new_replacement_and_cancellation_notams_keep_the_notams_in_force() {
     assert_eq!(p.rows_seen[FeedKind::Fns as usize], 7);
     assert_eq!(p.rows_applied[FeedKind::Fns as usize], 6);
     assert_eq!(p.rows_unlinked, 1);
-    assert_eq!(errors_total(&p.errors), 0);
+    assert_eq!(hard_errors(&p.errors), 0);
 }
 
 // REQ: OA-RPL-050
@@ -1837,7 +1837,7 @@ fn the_pipeline_still_hashes_and_counts_status_and_reject_frames_of_the_new_feed
     assert_eq!(p.frames[FeedKind::Tfms as usize], 1);
     assert_eq!(p.other_frames[FeedKind::Fns as usize], 1);
     assert_eq!(p.not_applied, [0; 5]);
-    assert_eq!(errors_total(&p.errors), 0);
+    assert_eq!(hard_errors(&p.errors), 0);
     assert_eq!(
         tfms_live(&p.tfms) + fns_live(&p.fns) + flow_live(&p.flows),
         0
@@ -1941,7 +1941,7 @@ fn ten_digit_flight_references_and_restriction_ids_are_applied_and_kept_apart() 
         );
         feed(&mut p, FeedKind::Tfms, at(3, 1, k as i64), &x);
     }
-    assert_eq!(errors_total(&p.errors), 0, "{:?}", p.errors);
+    assert_eq!(hard_errors(&p.errors), 0, "{:?}", p.errors);
     assert_eq!(flow_live(&p.flows), 2);
 }
 

@@ -483,11 +483,12 @@ fn mixed() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let y = tb_doc(
             k * 1000,
             "ZTT",
-            &[
-                tb(k * 1000, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
-                    .mrp("MFXA1", "09L", "NEW")
-                    .eta("MFXA1", 600_000),
-            ],
+            &[Tb {
+                aid: format!("TST{n}"),
+                ..tb(k * 1000, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
+            }
+            .mrp("MFXA1", "09L", "NEW")
+            .eta("MFXA1", 600_000)],
         );
         t.extend(frame(1, k as u64, T0 + k * 3 * NS, y.as_bytes()));
     }
@@ -539,7 +540,7 @@ fn a_mixed_swim_and_adsb_replay_is_deterministic_in_any_order_and_chunking() {
     assert_eq!(p.rows_applied[f], 200);
     assert_eq!(p.adsb.live, 5);
     assert_eq!(p.errors[ErrKind::AdsbLayout as usize], 1);
-    assert_eq!(errors_total(&p.errors), 1);
+    assert_eq!(hard_errors(&p.errors), 1);
     assert_eq!(p.frames[0], 40);
     assert_eq!(p.frames[1], 40);
     assert_eq!(p.table.live, 4);
@@ -582,9 +583,14 @@ fn a_mixed_swim_and_adsb_replay_is_deterministic_in_any_order_and_chunking() {
     // Pinned from the code before ADS-B existed, and re-pinned when each flight began to hold the
     // timestamp of its newest SFDPS message (hashed after the flights, OA-RPL-201): the same two
     // recordings differ from the earlier hash only by that block.
+    // Re-pinned with HASH_TAG OATS2 (a flight's metering state is one entry per meter fix, with
+    // the message time of each ETA and STA, and six refusal counters joined the totals), and
+    // because the TBFM rows of this recording now carry the SFDPS flight's callsign: a TBFM row
+    // that contradicts it is refused, so the earlier recording's rows (a different callsign for
+    // each flight) would no longer apply, and the callsign conflict counts they made are gone.
     assert_eq!(
         oa_sha256::to_hex(&snapshot(&q).hash),
-        "740b9747393e586486d29fc3ab7b7a4430f3c038eac3a0a177832a085a94b461"
+        "515a40e92ff03ba35b482932fd1fe666ca27b9fd5a37f9f1a2f084158f7ae25a"
     );
     assert_ne!(snapshot(&q).hash, want.hash);
     assert_eq!(q.table.live, p.table.live);
@@ -666,7 +672,7 @@ fn an_ads1_clip_and_the_same_reports_as_ads2_replay_to_the_same_hash() {
         let mut p = small_pipeline(8);
         let frames: Vec<_> = rows.iter().map(|r| (FeedKind::Adsb, T0, mk(r))).collect();
         run_frames(&mut p, &frames);
-        assert_eq!(errors_total(&p.errors), 0);
+        assert_eq!(hard_errors(&p.errors), 0);
         assert_eq!(p.adsb.live, rows.len());
         replay_hash(&p)
     };

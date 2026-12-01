@@ -6,7 +6,7 @@
 //! the layout starts with a version tag, so the hash is the same on every machine and changes
 //! only when the serialisation or the state does. What is hashed:
 //!
-//! 1. the tag `OATS1`, the live count, `next_sweep_ns` and every [`TableStats`] counter;
+//! 1. the tag `OATS2`, the live count, `next_sweep_ns` and every [`TableStats`] counter;
 //! 2. for each live flight in ascending GUFI order, every column (see [`serialise_flight`]).
 //!
 //! The newest SFDPS source time of each flight and the three stale-amendment counters are written
@@ -26,10 +26,12 @@
 
 use oa_sha256::core::sha256::{Digest, Sha256};
 
-use crate::core::table::{is_occupied, slot_ref, FlightTable, Slot, SlotRef, TableStats, NO_TIME};
+use crate::core::table::{
+    is_occupied, slot_ref, FlightTable, Meter, Slot, SlotRef, TableStats, METER_SLOTS, NO_TIME,
+};
 
 /// Tag and version of the canonical serialisation.
-pub const HASH_TAG: &[u8; 5] = b"OATS1";
+pub const HASH_TAG: &[u8; 5] = b"OATS2";
 
 fn put(h: &mut Sha256, b: &[u8]) {
     // The only failure is a message over 2^61 bytes; a table is a few megabytes.
@@ -67,8 +69,36 @@ fn put_stats(h: &mut Sha256, s: &TableStats) {
         s.tbfm_unlinked,
         s.promoted,
         s.key_reassigned,
+        s.metering_fix_unknown,
+        s.metering_overflow,
+        s.metering_cleared,
+        s.conflict_refused,
+        s.source_time_future,
+        s.delete_unknown,
     ] {
         put(h, &v.to_le_bytes());
+    }
+}
+
+/// Writes a flight's metering state with the slots in meter-fix order (free slots last), so the
+/// order in which the fixes arrived does not matter. Per slot: the fix, ETA, its message time,
+/// STA, its message time, the runway, then one byte each for the frozen and frozen-unknown bits.
+fn put_meter(h: &mut Sha256, m: &Meter) {
+    let mut order = [0usize; METER_SLOTS];
+    for (i, o) in order.iter_mut().enumerate() {
+        *o = i;
+    }
+    order.sort_unstable_by_key(|&i| {
+        let f = m.fix.get(i).copied().unwrap_or([0; 8]);
+        (f == [0; 8], f)
+    });
+    for &i in &order {
+        put(h, m.fix.get(i).map_or(&[0; 8], |f| f));
+        for col in [&m.eta_ms, &m.eta_msg_ms, &m.sta_ms, &m.sta_msg_ms] {
+            put(h, &col.get(i).copied().unwrap_or(NO_TIME).to_le_bytes());
+        }
+        put(h, m.runway.get(i).map_or(&[0; 4], |r| r));
+        put(h, &[(m.frozen >> i) & 1, (m.frozen_unknown >> i) & 1]);
     }
 }
 
@@ -94,10 +124,7 @@ fn serialise_flight(h: &mut Sha256, c: &SlotRef<'_>) {
     put(h, c.ctrl);
     put(h, c.tma_center);
     put(h, c.tma_id);
-    put(h, c.meter_fix);
-    put(h, &c.sta_ms.to_le_bytes());
-    put(h, &c.eta_ms.to_le_bytes());
-    put(h, c.runway);
+    put_meter(h, c.meter);
     put(h, &c.tbfm_msg_ms.to_le_bytes());
     put(h, &[*c.flags]);
     put(h, &c.updates.to_le_bytes());

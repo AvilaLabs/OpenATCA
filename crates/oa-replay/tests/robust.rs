@@ -135,9 +135,13 @@ fn ordinary(p: &mut Pipeline) {
             .plan(&format!("KA{n:06}AB"))
             .pos(30.0 + f64::from(n) / 10.0, -80.0, k * 1500);
         feed(p, FeedKind::Sfdps, t, &sf_doc(&[m]));
-        let a = tb(k * 1500, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
-            .mrp("MFXA1", "09L", "NEW")
-            .eta("MFXA1", 600_000 + k * 1500);
+        // The SFDPS flight's callsign: a TBFM row that contradicts it is refused.
+        let a = Tb {
+            aid: format!("TST{n}"),
+            ..tb(k * 1500, Some(&format!("KA{n:06}AB")), &format!("T{n:05}"))
+        }
+        .mrp("MFXA1", "09L", "NEW")
+        .eta("MFXA1", 600_000 + k * 1500);
         feed(p, FeedKind::Tbfm, t + 1, &tb_doc(k * 1500, "ZTT", &[a]));
         if k % 4 == 0 {
             let rows: Vec<Row> = (1..=8u32).map(|a| adsb_row(0xA0_0000 + a, t)).collect();
@@ -168,7 +172,13 @@ fn an_ordinary_replay_hashes_as_it_always_did() {
         // moved only because the replay now ends on a 100 s quiet spell, not a 9 minute one.
         // Re-pinned again when each SFDPS flight began to hold the timestamp of its newest
         // message, hashed in a block after the flights (OA-RPL-201); nothing else changed.
-        "9a55c7888eafb01ecf69cb5c99ab642e032bfd1a2289021b6218292ba9689f31"
+        // Re-pinned with HASH_TAG OATS2: the tag, six more counters in the totals and the
+        // per-fix metering block of every flight are in the serialisation, so every table hashes
+        // differently. The TBFM rows of this replay also carry the SFDPS flight's callsign now
+        // (they carried another, and a TBFM row that contradicts the flight's callsign is
+        // refused), so the flights hold the callsign and metering they did before and not the
+        // callsign conflicts counted then.
+        "3ba76c854b9631562a5e5179cbdb60097cae74bc48269b1878caa62a0e068088"
     );
 }
 

@@ -29,7 +29,7 @@ use crate::core::index::{
 
 /// Default number of flights the table can hold. The NAS carries up to about 5,400 flights in
 /// the air at the busiest moment and SFDPS also publishes proposed flights for the next hours;
-/// 32,768 is about six times the airborne peak, and costs under 10 MB of columns.
+/// 32,768 is about six times the airborne peak, and costs about 11 MB of columns.
 pub const DEFAULT_CAPACITY: usize = 32_768;
 /// Default age, in replay time, after which a silent flight whose state is not known is evicted:
 /// 30 minutes.
@@ -58,7 +58,8 @@ pub const HAS_ALT: u8 = 2;
 pub const HAS_GS: u8 = 4;
 /// `flags` bit: the row has a track velocity.
 pub const HAS_VEL: u8 = 8;
-/// `flags` bit: TBFM says the schedule (STA) is frozen.
+/// `flags` bit, no longer set: TBFM's frozen state is held per meter fix ([`Meter::frozen`] and
+/// [`Meter::frozen_unknown`]), not once per flight.
 pub const FROZEN: u8 = 16;
 /// `flags` bit: the flight was first seen in TBFM, so its key is a tagged flight-plan id, not a
 /// GUFI. SFDPS replaces the key with the real GUFI when it sees the same flight plan.
@@ -188,6 +189,22 @@ pub struct TableStats {
     pub plan_refused_old: u64,
     /// SFDPS rows with no usable timestamp, applied as before (no ordering by source time).
     pub no_source_time: u64,
+    /// TBFM ETA, STA, schedule or meter-route sections with no meter fix name: applied to no
+    /// slot.
+    pub metering_fix_unknown: u64,
+    /// TBFM sections for a meter fix when the flight already holds [`METER_SLOTS`] others: not
+    /// applied, nothing overwritten.
+    pub metering_overflow: u64,
+    /// TBFM ETA or STA values cleared by an empty element and removed from the flight.
+    pub metering_cleared: u64,
+    /// Rows with metering or time content refused because their callsign conflicts with the
+    /// flight's (SFDPS rows are not refused, only TBFM and TFMS).
+    pub conflict_refused: u64,
+    /// Rows refused because their message time is more than [`MAX_FUTURE_NS`] after the frame's
+    /// receive time.
+    pub source_time_future: u64,
+    /// TBFM `DEL` rows for a flight the table does not hold: no flight is made for them.
+    pub delete_unknown: u64,
 }
 
 /// The flight table. Plain data (A1, A3); behaviour is in the free functions of this crate.
@@ -273,14 +290,8 @@ pub struct FlightTable {
     pub tma_center: Vec<[u8; 4]>,
     /// TBFM's own flight id, zero if none.
     pub tma_id: Vec<[u8; 8]>,
-    /// Meter fix.
-    pub meter_fix: Vec<[u8; 8]>,
-    /// Scheduled time of arrival at the meter fix, Unix ms, or [`NO_TIME`].
-    pub sta_ms: Vec<i64>,
-    /// Estimated time of arrival at the meter fix, Unix ms, or [`NO_TIME`].
-    pub eta_ms: Vec<i64>,
-    /// Landing runway.
-    pub runway: Vec<[u8; 4]>,
+    /// Metering state, one entry per meter fix, up to [`METER_SLOTS`] fixes.
+    pub meter: Vec<Meter>,
     /// `msgTime` of the last applied TBFM row, Unix ms, or [`NO_TIME`].
     pub tbfm_msg_ms: Vec<i64>,
 
@@ -294,12 +305,119 @@ pub struct FlightTable {
     pub conflicts: Vec<u32>,
 }
 
+/// Meter fixes one flight holds metering state for. The 12,561-message TBFM sample
+/// (`docs/TBFM_SURVEY.md`, "air messages by airType") has at most four `mrp` sections in one
+/// message (one NEW message), so four fixes cover what was seen; a fifth fix is counted
+/// ([`TableStats::metering_overflow`]) and never overwrites a held one.
+pub const METER_SLOTS: usize = 4;
+
+/// A message source time more than this after the frame's receive time is refused: 300 s in ns.
+pub const MAX_FUTURE_NS: i64 = 300 * NS_PER_S;
+
+/// Whether a message source time (Unix ms) is more than [`MAX_FUTURE_NS`] after the frame's
+/// receive time `now_ns`. An absent time ([`NO_TIME`]) is not in the future; it is ordered (or
+/// refused) by the rules for a row with no time. Exactly [`MAX_FUTURE_NS`] ahead is accepted.
+pub fn source_time_future(src_ms: i64, now_ns: i64) -> bool {
+    src_ms != NO_TIME && src_ms.saturating_mul(1_000_000) > now_ns.saturating_add(MAX_FUTURE_NS)
+}
+
+/// Metering state of one flight, keyed by meter fix: slot `i` is in use when `fix[i]` is not all
+/// zero. TBFM sends one ETA, one STA, one runway and one schedule flag word per meter fix, so a
+/// flight metered at two fixes holds two sets, never a mix. A hot struct (held per flight, written
+/// by every TBFM row).
+// A7: 4 x 8 (fix) + 4 x 8 x 4 (eta, sta and their message times) + 4 x 4 (runway) + 2 (frozen
+// bits) = 178 bytes, 6 bytes of tail padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct Meter {
+    /// Meter fix names; all zero is a free slot.
+    pub fix: [[u8; 8]; METER_SLOTS],
+    /// Estimated time of arrival at the fix, Unix ms, or [`NO_TIME`].
+    pub eta_ms: [i64; METER_SLOTS],
+    /// `msgTime` of the TBFM message that gave `eta_ms`, or [`NO_TIME`].
+    pub eta_msg_ms: [i64; METER_SLOTS],
+    /// Scheduled time of arrival at the fix, Unix ms, or [`NO_TIME`].
+    pub sta_ms: [i64; METER_SLOTS],
+    /// `msgTime` of the TBFM message that gave `sta_ms`, or [`NO_TIME`].
+    pub sta_msg_ms: [i64; METER_SLOTS],
+    /// Landing runway for the fix; all zero if none.
+    pub runway: [[u8; 4]; METER_SLOTS],
+    /// Bit `i`: slot `i`'s schedule is frozen. Meaningful only when bit `i` of `frozen_unknown` is
+    /// clear.
+    pub frozen: u8,
+    /// Bit `i`: slot `i`'s freeze flag was sent with a word that is neither `YES` nor `NO`. The
+    /// state is unknown, not unfrozen; `frozen` bit `i` is clear then.
+    pub frozen_unknown: u8,
+}
+const _: () = assert!(core::mem::size_of::<Meter>() == 184);
+
+/// No metering state.
+pub const BLANK_METER: Meter = Meter {
+    fix: [[0; 8]; METER_SLOTS],
+    eta_ms: [NO_TIME; METER_SLOTS],
+    eta_msg_ms: [NO_TIME; METER_SLOTS],
+    sta_ms: [NO_TIME; METER_SLOTS],
+    sta_msg_ms: [NO_TIME; METER_SLOTS],
+    runway: [[0; 4]; METER_SLOTS],
+    frozen: 0,
+    frozen_unknown: 0,
+};
+
+/// Where a meter fix goes in a [`Meter`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterSlot {
+    /// The fix is held in this slot.
+    Held(usize),
+    /// The fix is not held; this slot is free for it.
+    Free(usize),
+    /// The fix is not held and every slot is taken.
+    Full,
+}
+
+/// The slot of `fix` (which must not be all zero): where it is held, else the first free one.
+pub fn meter_slot(m: &Meter, fix: &[u8; 8]) -> MeterSlot {
+    if let Some(i) = m.fix.iter().position(|f| f == fix) {
+        return MeterSlot::Held(i);
+    }
+    match m.fix.iter().position(|f| *f == [0; 8]) {
+        Some(i) => MeterSlot::Free(i),
+        None => MeterSlot::Full,
+    }
+}
+
+/// Empties slot `i`: the fix and everything held for it.
+pub fn meter_clear(m: &mut Meter, i: usize) {
+    if i >= METER_SLOTS {
+        return;
+    }
+    let (fix, eta, eta_msg, sta, sta_msg, rwy) = (
+        m.fix.get_mut(i),
+        m.eta_ms.get_mut(i),
+        m.eta_msg_ms.get_mut(i),
+        m.sta_ms.get_mut(i),
+        m.sta_msg_ms.get_mut(i),
+        m.runway.get_mut(i),
+    );
+    if let (Some(f), Some(e), Some(em), Some(s), Some(sm), Some(r)) =
+        (fix, eta, eta_msg, sta, sta_msg, rwy)
+    {
+        *f = [0; 8];
+        *e = NO_TIME;
+        *em = NO_TIME;
+        *s = NO_TIME;
+        *sm = NO_TIME;
+        *r = [0; 4];
+    }
+    m.frozen &= !(1 << i);
+    m.frozen_unknown &= !(1 << i);
+}
+
 /// Bytes of column data per flight (A7 budget, stated): identity 16 + 8 + 4 + 12 + 12 + 4 + 12,
-/// position 4 + 4 + 4 + 2 + 2 + 2 + 8, update 8 + 2 + 1 + 8, TBFM 4 + 8 + 8 + 8 + 8 + 4 + 8, flags
-/// and counters 1 + 4 + 4 + 4, SFDPS source time 8. The three indexes add 3 x 2 x 4 = 24 bytes per flight (two 4-byte
-/// cells per flight each, at the 1/2 load sizing, before rounding up to a power of two), so a
-/// default table is about 6.5 MB.
-pub const BYTES_PER_FLIGHT: usize = 182;
+/// position 4 + 4 + 4 + 2 + 2 + 2 + 8, update 8 + 2 + 1 + 8, TBFM 4 + 8 + 184 (the [`Meter`]
+/// of [`METER_SLOTS`] fixes) + 8, flags and counters 1 + 4 + 4 + 4, SFDPS source time 8. The three
+/// indexes add 3 x 2 x 4 = 24 bytes per flight (two 4-byte cells per flight each, at the 1/2
+/// load sizing, before rounding up to a power of two), so a default table is about 12 MB.
+pub const BYTES_PER_FLIGHT: usize = 338;
 
 /// Borrowed view of one slot's columns, read-only.
 pub(crate) struct SlotRef<'a> {
@@ -324,10 +442,7 @@ pub(crate) struct SlotRef<'a> {
     pub ctrl: &'a [u8; 8],
     pub tma_center: &'a [u8; 4],
     pub tma_id: &'a [u8; 8],
-    pub meter_fix: &'a [u8; 8],
-    pub sta_ms: &'a i64,
-    pub eta_ms: &'a i64,
-    pub runway: &'a [u8; 4],
+    pub meter: &'a Meter,
     pub tbfm_msg_ms: &'a i64,
     pub flags: &'a u8,
     pub updates: &'a u32,
@@ -359,10 +474,7 @@ pub(crate) struct SlotMut<'a> {
     pub ctrl: &'a mut [u8; 8],
     pub tma_center: &'a mut [u8; 4],
     pub tma_id: &'a mut [u8; 8],
-    pub meter_fix: &'a mut [u8; 8],
-    pub sta_ms: &'a mut i64,
-    pub eta_ms: &'a mut i64,
-    pub runway: &'a mut [u8; 4],
+    pub meter: &'a mut Meter,
     pub tbfm_msg_ms: &'a mut i64,
     pub flags: &'a mut u8,
     pub updates: &'a mut u32,
@@ -424,10 +536,7 @@ pub fn new_table(cfg: TableConfig) -> Result<FlightTable, ConfigError> {
         ctrl: vec![[0; 8]; n],
         tma_center: vec![[0; 4]; n],
         tma_id: vec![[0; 8]; n],
-        meter_fix: vec![[0; 8]; n],
-        sta_ms: vec![NO_TIME; n],
-        eta_ms: vec![NO_TIME; n],
-        runway: vec![[0; 4]; n],
+        meter: vec![BLANK_METER; n],
         tbfm_msg_ms: vec![NO_TIME; n],
         flags: vec![0; n],
         updates: vec![0; n],
@@ -479,10 +588,7 @@ pub(crate) fn slot_ref(t: &FlightTable, s: Slot) -> Option<SlotRef<'_>> {
         ctrl: t.ctrl.get(i)?,
         tma_center: t.tma_center.get(i)?,
         tma_id: t.tma_id.get(i)?,
-        meter_fix: t.meter_fix.get(i)?,
-        sta_ms: t.sta_ms.get(i)?,
-        eta_ms: t.eta_ms.get(i)?,
-        runway: t.runway.get(i)?,
+        meter: t.meter.get(i)?,
         tbfm_msg_ms: t.tbfm_msg_ms.get(i)?,
         flags: t.flags.get(i)?,
         updates: t.updates.get(i)?,
@@ -517,10 +623,7 @@ pub(crate) fn slot_mut(t: &mut FlightTable, s: Slot) -> Option<SlotMut<'_>> {
         ctrl: t.ctrl.get_mut(i)?,
         tma_center: t.tma_center.get_mut(i)?,
         tma_id: t.tma_id.get_mut(i)?,
-        meter_fix: t.meter_fix.get_mut(i)?,
-        sta_ms: t.sta_ms.get_mut(i)?,
-        eta_ms: t.eta_ms.get_mut(i)?,
-        runway: t.runway.get_mut(i)?,
+        meter: t.meter.get_mut(i)?,
         tbfm_msg_ms: t.tbfm_msg_ms.get_mut(i)?,
         flags: t.flags.get_mut(i)?,
         updates: t.updates.get_mut(i)?,
@@ -553,10 +656,7 @@ fn blank(c: &mut SlotMut<'_>) {
     *c.ctrl = [0; 8];
     *c.tma_center = [0; 4];
     *c.tma_id = [0; 8];
-    *c.meter_fix = [0; 8];
-    *c.sta_ms = NO_TIME;
-    *c.eta_ms = NO_TIME;
-    *c.runway = [0; 4];
+    *c.meter = BLANK_METER;
     *c.tbfm_msg_ms = NO_TIME;
     *c.flags = 0;
     *c.updates = 0;

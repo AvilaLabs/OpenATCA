@@ -235,6 +235,20 @@ fn prescan(doc: &Doc<'_>, window: DropWindow) -> u32 {
     }
 }
 
+/// The messages (`fltdMessage`, `fiMessage` and status output) a parsed document holds: what a
+/// document refused whole for capacity (a full text table) took with it. A message may become
+/// several rows (a TMI flight list), so this is the least number of rows lost, never more.
+pub fn count_messages(doc: &Doc<'_>) -> u32 {
+    let mut n = 0u32;
+    for i in 0..doc.elem_name.len() {
+        let name = doc.element_name(ElemIx(i as u32));
+        if name == b"fltdMessage" || name == b"fiMessage" || name == b"tfmsStatusOutput" {
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
+
 /// The outcome of a document dropped whole by [`prescan`]: only the count, nothing else.
 fn sealed_outcome(messages: u32) -> Outcome {
     Outcome {

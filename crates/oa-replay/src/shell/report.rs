@@ -74,6 +74,34 @@ fn adsb_used(p: &Pipeline) -> bool {
     p.frames.get(FeedKind::Adsb as usize).copied().unwrap_or(0) > 0
 }
 
+/// What the TBFM rows lost or refused, apart from the ones the table line counts.
+fn tbfm_refusal_line(st: &crate::table::TableStats) -> String {
+    format!(
+        "tbfm metering_fix_unknown={} metering_overflow={} metering_cleared={} conflict_refused={} \
+         source_time_future={} delete_unknown={}\n",
+        st.metering_fix_unknown,
+        st.metering_overflow,
+        st.metering_cleared,
+        st.conflict_refused,
+        st.source_time_future,
+        st.delete_unknown
+    )
+}
+
+/// The TFMS links held now, by identifier and by text counted apart, and the TFMS refusals.
+fn tfms_links_line(p: &Pipeline) -> String {
+    let t = &p.tfms.stats;
+    format!(
+        "tfms links by_identifier={} by_text={} text_link_disagree={} source_time_future={} \
+         conflict_refused={}\n",
+        crate::tfms_linked_by(&p.tfms, crate::LINK_PLAN),
+        crate::tfms_linked_by(&p.tfms, crate::LINK_ACID),
+        t.link_text_disagree,
+        t.source_time_future,
+        t.conflict_refused
+    )
+}
+
 pub fn summary(p: &Pipeline, files: usize, bytes: u64) -> String {
     let mut s = String::new();
     s.push_str(&format!(
@@ -112,6 +140,7 @@ pub fn summary(p: &Pipeline, files: usize, bytes: u64) -> String {
         "tbfm linked_gufi={} linked_tma={} created={} unlinked={} promoted={}\n",
         st.tbfm_linked_gufi, st.tbfm_linked_tma, st.tbfm_created, st.tbfm_unlinked, st.promoted
     ));
+    s.push_str(&tbfm_refusal_line(st));
     s.push_str(&format!(
         "table live={} capacity={} evicted={} sweeps={} refused_full={} out_of_order={} conflicts={} key_reassigned={}\n",
         p.table.live,
@@ -154,6 +183,7 @@ pub fn summary(p: &Pipeline, files: usize, bytes: u64) -> String {
             t.conflicts,
             t.evicted
         ));
+        s.push_str(&tfms_links_line(p));
         let w = &p.flows.stats;
         s.push_str(&format!(
             "tfms programmes={} capacity={} applied={} out_of_order={} refused_full={} evicted={}\n",

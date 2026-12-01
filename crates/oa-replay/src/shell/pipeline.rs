@@ -45,9 +45,9 @@ use oa_notam::{
 use oa_sha256::{Digest, Sha256};
 use oa_tbfm::{clear_rows, decode_doc_prefix, new_rows, rows_len, DocError, Rows, MSG_KIND_COUNT};
 use oa_tfms::{
-    clear_rows as clear_tfms_rows, decode_doc_prefix as decode_tfms_doc, flights_len, flows_len,
-    new_rows as new_tfms_rows, DocError as TfmsDocError, Rows as TfmsRows, DEFAULT_FLIGHT_CAPACITY,
-    DEFAULT_FLOW_CAPACITY, DEFAULT_STRING_BYTES,
+    clear_rows as clear_tfms_rows, count_messages, decode_doc_prefix as decode_tfms_doc,
+    flights_len, flows_len, new_rows as new_tfms_rows, DocError as TfmsDocError, Rows as TfmsRows,
+    DEFAULT_FLIGHT_CAPACITY, DEFAULT_FLOW_CAPACITY, DEFAULT_STRING_BYTES,
 };
 use oa_xml::Parser;
 
@@ -715,6 +715,9 @@ fn note(p: &mut Pipeline, feed: FeedKind, a: Applied) {
         Applied::TableFull => bump(&mut p.rows_refused_full, feed, 1),
         Applied::Unlinked => p.rows_unlinked += 1,
         Applied::BadRow => count_error(&mut p.errors, ErrKind::BadRow, 1),
+        Applied::SourceFuture => count_error(&mut p.errors, ErrKind::SourceTimeFuture, 1),
+        Applied::ConflictRefused => count_error(&mut p.errors, ErrKind::ConflictRefused, 1),
+        Applied::DeleteUnknown => p.rows_unlinked += 1,
     }
 }
 
@@ -852,6 +855,15 @@ fn process_tbfm(p: &mut Pipeline, payload: &[u8], now: i64) -> bool {
             count_error(&mut p.errors, ErrKind::TbfmCapacity, u64::from(out.dropped));
             // Flights refused for a field are dropped alone; the rest of the message applies.
             count_error(&mut p.errors, ErrKind::TbfmField, u64::from(out.rejected));
+            // What the decoder was unsure of, not dropped (OA-TFMS-034).
+            for (k, n) in [
+                (ErrKind::TbfmUnknownWord, out.unknown_words),
+                (ErrKind::TbfmUnknownUnit, out.unknown_units),
+                (ErrKind::TbfmUnknownPath, out.unknown_paths),
+                (ErrKind::TbfmIgnoredPath, out.ignored_paths),
+            ] {
+                count_error(&mut p.errors, k, u64::from(n));
+            }
             let k = out.kind as usize;
             if let Some(c) = p.tbfm_kinds.get_mut(k) {
                 *c += 1;
@@ -896,15 +908,28 @@ fn process_tfms(p: &mut Pipeline, payload: &[u8], now: i64) -> bool {
             count_error(&mut p.errors, ErrKind::TfmsCapacity, u64::from(out.dropped));
             // Messages refused for a field are dropped alone; their siblings apply.
             count_error(&mut p.errors, ErrKind::TfmsField, u64::from(out.rejected));
+            // What the decoder was unsure of, not dropped (OA-TFMS-034).
+            for (k, n) in [
+                (ErrKind::TfmsUnknownWord, out.unknown_words),
+                (ErrKind::TfmsUnknownUnit, out.unknown_units),
+                (ErrKind::TfmsUnknownPath, out.unknown_paths),
+                (ErrKind::TfmsIgnoredPath, out.ignored_paths),
+            ] {
+                count_error(&mut p.errors, k, u64::from(n));
+            }
         }
         Err(e) => {
-            let k = match e {
-                TfmsDocError::Xml(_) => ErrKind::TfmsXml,
-                TfmsDocError::NotTfms { .. } => ErrKind::TfmsNotTfms,
-                TfmsDocError::Field(_) => ErrKind::TfmsField,
-                TfmsDocError::Capacity(_) => ErrKind::TfmsCapacity,
+            let (k, n) = match e {
+                TfmsDocError::Xml(_) => (ErrKind::TfmsXml, 1),
+                TfmsDocError::NotTfms { .. } => (ErrKind::TfmsNotTfms, 1),
+                TfmsDocError::Field(_) => (ErrKind::TfmsField, 1),
+                // A document refused whole for capacity loses every message in it.
+                TfmsDocError::Capacity(_) => (
+                    ErrKind::TfmsCapacity,
+                    u64::from(count_messages(&doc)).max(1),
+                ),
             };
-            count_error(&mut p.errors, k, 1);
+            count_error(&mut p.errors, k, n);
             return false;
         }
     }
@@ -917,6 +942,8 @@ fn process_tfms(p: &mut Pipeline, payload: &[u8], now: i64) -> bool {
             TfmsApplied::TableFull => bump(&mut p.rows_refused_full, FeedKind::Tfms, 1),
             TfmsApplied::NoRef => p.rows_unlinked += 1,
             TfmsApplied::BadRow => count_error(&mut p.errors, ErrKind::BadRow, 1),
+            TfmsApplied::SourceFuture => count_error(&mut p.errors, ErrKind::SourceTimeFuture, 1),
+            TfmsApplied::ConflictRefused => count_error(&mut p.errors, ErrKind::ConflictRefused, 1),
         }
     }
     for i in 0..flows_len(&p.tfms_rows.flows) {
