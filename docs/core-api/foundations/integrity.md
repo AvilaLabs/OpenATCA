@@ -15,7 +15,7 @@ smaller cap must enforce it. There is no path-taking API and no implicit file ac
 **Tier/stability proposal.** L0 integrity-only, FIPS 180-4 SHA-256. This is not authentication,
 signature verification, a seal, provenance, or authorization: any party able to replace content
 can recompute the digest. Standard response files and a differential test are present. Before
-Stable, complete the §8 evidence and record exact FIPS edition/test vectors, malformed/maximum
+Stable, complete the [Stable bar](../index.md#what-stable-requires) evidence and record exact FIPS edition/test vectors, malformed/maximum
 length behavior, fuzz and mutation review, Kani for byte/integer logic, cross-architecture output,
 and Rust/Python examples. The one-shot and streaming APIs should be cross-checked over chunk
 boundaries and maximum-length arithmetic.

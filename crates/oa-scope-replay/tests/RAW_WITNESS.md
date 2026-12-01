@@ -68,17 +68,6 @@ the displayed reports. The witness changes no publisher generation, duplicate, o
 fencing rule and provides no authority, peer identity, live feed reconnection, or
 external side-effect guarantee.
 
-## Requirement mapping
+## Requirements
 
-These definitions are scoped to this package and are not yet entered in the root
-requirement registry:
-
-- **OA-DSP-074** A verified OARW001 witness binds exact snapshot and clip bytes, receipt
-  basis, effective settings and ordered frame digests; any mismatch is refused before
-  publication recovery begins.
-- **OA-DSP-075** Recovery accepts only a byte-exact contiguous completed PPM prefix,
-  publishes only its missing suffix with create-new and sync, and refuses tampering,
-  truncation, gaps, wrong provenance or a nonmatching completion manifest.
-- **OA-DSP-076** One same-host publisher holds the local OS lock at a time; interruption
-  releases that lock and preserves completed files for recomputation-based recovery. It
-  provides no distributed or production fencing.
+OA-DSP-074, OA-DSP-075 and OA-DSP-076 in [REQUIREMENTS.md](../../../REQUIREMENTS.md).

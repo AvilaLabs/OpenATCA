@@ -62,10 +62,10 @@ archive.
 
 | Bound | Value |
 |---|---|
-| Stored tracker rows | 2^24 (32 bytes each, 512 MiB) |
+| Stored tracker rows | 2^24 (40 bytes each, 640 MiB) |
 | Addresses | 2^17 |
 | Rows per address | 2^18 |
 | Callsign reports | 2^25 (about 17 bytes each, about 544 MiB) |
 | Raw observations | 65,536 |
 
-At every bound, a run uses about 1.1 GiB. A typical hour uses a few hundred MiB.
+At every bound, a run uses about 1.2 GiB. A typical hour uses a few hundred MiB.

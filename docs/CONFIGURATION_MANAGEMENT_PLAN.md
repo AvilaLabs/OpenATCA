@@ -22,8 +22,8 @@ belongs to the FAA rather than to us, the plan says so and says what we hand ove
    versions and digests. Changing adaptation is not a software change, and the reverse.
 4. **Any release can be rebuilt by someone else.** The toolchain is pinned, the lock file is
    committed, the build needs no network, and the shipped workspace has no third-party crates.
-   The target is that a rebuild on another machine gives the same outputs; so far that has been
-   shown on one host (section 7).
+   The target is that a rebuild on another machine gives the same outputs; this has not yet
+   been tested (section 7).
 5. **Records are generated, not typed.** Version descriptions, the SBOM, safety tables and
    traceability reports come from tools run in CI, so they cannot drift from the code.
 

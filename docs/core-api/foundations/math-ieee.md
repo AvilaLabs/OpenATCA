@@ -26,7 +26,7 @@ rounding.
 its `sqrt(-x)` NaN payload is explicitly target-dependent, so consumers must not call raw result
 bits stable. `oa-math` has a pinned fingerprint and committed reference/identity/boundary tests,
 and the README reports cross-target fingerprint checks for x86-64 and wasm32 but not aarch64.
-That is useful evidence, not the full §8 Stable bundle. Verify reference provenance/licensing,
+That is useful evidence, not the full [Stable bar](../index.md#what-stable-requires). Verify reference provenance/licensing,
 24-hour fuzz, mutation review, no-panic evidence, x86-64+aarch64 bit checks, runnable Rust and
 Python examples, and publishable vectors before the tier becomes Stable.
 

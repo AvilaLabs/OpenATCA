@@ -2,8 +2,9 @@
 
 This distribution contains the provisional `openatca` ctypes wrapper only. It covers selected
 scalar math, SHA-256 integrity digest, WGS-84 geodesy, and bounded XML, JSON, and CSV parsing
-operations from `openatca-core-ffi`. It does not provide the full 0.1 format decoder set or a
-Python binding for the ASTERIX, CIFP, NASR, AIXM, FIXM, or GRIB2 crates.
+operations from `openatca-core-ffi`, ZIP, tar and deflate archive reading, ASTERIX block decoding
+(`AsterixBindings`) and GRIB2 message decoding (`Grib2Bindings`). It has no binding for the CIFP,
+NASR, AIXM or FIXM crates.
 
 The wheel is pure Python and does not contain or build a native library. Build the native C ABI
 separately from `crates/openatca-core-ffi`, then pass its explicit path to `openatca.load(path)`.

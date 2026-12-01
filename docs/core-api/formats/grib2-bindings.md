@@ -77,4 +77,4 @@ regressions exercise its metadata, NaN bitmap preservation, truncation, unsuppor
 capacity atomicity. It is schema-generated synthetic input, not SWIM data. These source changes and
 vectors do not establish an independent ABI review, platform qualification, weather freshness, or
 operational use. HZ-WEATHER-001 concerns the downstream weather/pressure-altitude consumers; this
-standalone decoder does not mitigate that consumer hazard. The §8 Stable bar remains unmet.
+standalone decoder does not mitigate that consumer hazard. The [Stable bar](../index.md#what-stable-requires) remains unmet.

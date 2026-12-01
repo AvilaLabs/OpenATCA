@@ -30,7 +30,8 @@ Every record OpenATCA writes has its specification in this repository:
 - the adaptation snapshot and its manifest;
 - the configuration.
 
-A third party can write a reader from the specification alone.
+The aim is that a third party can write a reader from the specification alone. Today the
+formats are described in docs/M0_DESIGN.md and the source; no standalone specification exists.
 
 ## 3. Builds
 

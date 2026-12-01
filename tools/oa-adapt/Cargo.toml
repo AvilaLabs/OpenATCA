@@ -15,8 +15,7 @@ workspace = true
 oa-audit-core = { path = "../../crates/oa-audit-core" }
 # L13 privileged adaptation issue writes the audit intent durably before creating package files.
 oa-audit-log = { path = "../../crates/oa-audit-log" }
-# F1 / CORE_LIBRARY_SPEC §4: existing private command links relocated from oa-airspace
-# under Connor's authorized library/guard separation; no outside packages are introduced.
+# F1: the command links moved here from oa-airspace, so the library holds no CLI.
 # Model construction and byte parsing remain in the shared operational library.
 oa-airspace = { path = "../../crates/oa-airspace" }
 # F1: steer33 L11/A3 explicitly authorizes issue-time semantic validation of the CA preset with

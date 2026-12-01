@@ -60,7 +60,7 @@ reclassified by changing model settings after observing results.
   by the deterministic synthetic case introduced in source commit
   `8c4a196d826be9cf6b2a14d2e1c7365c7f44e503`. Guarded request
   `openatca-L1-D1-accreditation-20261126-001746-015878` passed formatting, Clippy, and the
-  simulator's 19 tests. This golden is distinct from the same-seed comparison and separate
+  simulator's tests (19 at that commit). This golden is distinct from the same-seed comparison and separate
   round-trip test.
 
 The cited cases validate only the encoded synthetic model behavior, not physical sensor fidelity.

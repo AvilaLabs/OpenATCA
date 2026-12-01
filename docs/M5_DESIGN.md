@@ -154,7 +154,9 @@ The exit criteria in ROADMAP.md M5 stand. Added here:
 ## 7. Proofs
 
 The geometric core of each net (closest approach, the comparison with minima, the terrain clearance
-test) is proved correct and shown free of overflow and division by zero, in the DAIDALUS manner.
+test) is to be shown correct and free of overflow and division by zero, in the DAIDALUS manner.
+Today the integer and state logic has bounded Kani proofs, and the floating-point geometry is
+tested; docs/VERIFICATION.md lists what is proved.
 That means bounded Kani proofs on the implementation, and a written proof of the method checked
 against the implementation's tests. NASA's DAIDALUS (Apache-2.0) is run as an outside oracle on the
 same geometries; it is not copied in.

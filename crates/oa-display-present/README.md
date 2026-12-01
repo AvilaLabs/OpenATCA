@@ -41,7 +41,7 @@ until tested on each target GPU/driver and console setup.
 whole `stride * height` extent before use. Pixel order is XRGB8888 bytes in memory (B,G,R,X on
 little-endian Linux). `decode_evdev_event` expects exactly the 64-bit Linux UAPI `input_event`
 layout (native-endian seconds/useconds, type, code, value). `open_evdev("/dev/input/eventN")`
-reads one record at a time with a caller-supplied timeout capped at one second. `SYN_DROPPED`
+reads one record at a time with a caller-supplied timeout of at most one second; a longer timeout is refused. `SYN_DROPPED`
 emits `SyncLost`; records remain marked `Discarded` until the caller invokes
 `resynchronize(max_records, timeout_ms)`. That method drains every currently queued record through
 `EAGAIN`, then EVIOCGKEY and EVIOCGABS return fixed key and absolute-axis state. It refuses invalid

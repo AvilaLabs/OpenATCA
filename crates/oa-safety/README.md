@@ -36,7 +36,8 @@ The table, not the net, decides what is shown (`net_status`, `net_statuses`):
   while it lasts. The display never shows "no alerts" when the truth is "no alerting".
 
 `state_table_new(stale_limit_ns, future_horizon_ns)` takes both limits from the caller and
-refuses a limit that is not positive.
+refuses a staleness limit that is not positive or a future horizon that is negative. A zero
+horizon is accepted.
 
 ## Inhibitions (`inhibit`, `geom`)
 

@@ -6,7 +6,7 @@ no `unsafe`), class B1 and B7 of `RULESET.md`.
 ## Use
 
 Create the state once with `ca_new(&CaConfig)`. Each cycle, pass the tracker's live tracks to
-`ca_cycle`. It appends started and ended alerts to an `AlertLog` and altitude losses to an
+`ca_cycle`. It appends finished alerts to an `AlertLog` (open alerts are read with `ca_open`) and altitude losses to an
 `EventLog`, and it publishes the net's state to the `oa-safety` table. If the cycle's input is
 refused, call `ca_publish_refused` so the table shows the net as unavailable rather than stale.
 Call `ca_finish` at the end to close the alerts still open.

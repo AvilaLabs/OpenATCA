@@ -50,7 +50,7 @@ reader already failed. EOF before the two-block archive end marker is explicit t
 **Tier/stability proposal.** L0 container codecs, but keep writer and untrusted-input readers
 separate. Current tests/fixtures cover format cases and adversarial archives; source inspection
 does not establish RFC 1951/1952, PKZIP or POSIX/GNU conformance across all edge cases. Complete
-§8 with published-standard vectors, 24-hour fuzz, reviewed mutation outcomes, Kani where integer
+the [Stable bar](../index.md#what-stable-requires) with published-standard vectors, 24-hour fuzz, reviewed mutation outcomes, Kani where integer
 and byte parsing warrants it, no-panic review, cross-architecture results, language examples and
 published safe vectors. Explicitly qualify ZIP64/data descriptors, gzip truncation/concatenation,
 tar extension semantics and archive-wide resource accounting. APIs consult no wall clock, trust

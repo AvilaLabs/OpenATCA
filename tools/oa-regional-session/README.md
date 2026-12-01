@@ -145,8 +145,8 @@ The current MSAW alert markers use the matching current tracker position and ret
 episode severity. A lost-altitude alert or failed provider is labelled protection lost; no
 current position means an unlocated count, never a marker at the alert's historical origin.
 Warning, caution, lost, off-map and unlocated counts remain in a reserved panel beneath the
-standard legend. The regional map begins at row 160; rows 104..160 contain alert counts and
-console text. Alerts whose full marker would cross the map edge count as off-map. A terrain
+standard legend. The status strip reserves the top 266 rows (the 104-row legend, then alert counts and console
+text); the regional map begins at row 266. Alerts whose full marker would cross the map edge count as off-map. A terrain
 reader failure isolates MSAW and leaves tracking, observed conflict alerting and scope running;
 resuming MSAW requires fresh prefix reconstruction. This display has no aural alert or alert
 acknowledgement workflow yet.

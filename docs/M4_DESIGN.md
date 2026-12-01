@@ -140,8 +140,8 @@ tracker. Every consumer reads it through one interface:
 Ownership is a state machine per flight: one owning sector at any moment, a handoff as an explicit
 offered, accepted or refused transition with a timeout, and a point-out as a separate object that
 never changes ownership. Its properties (exactly one owner, no handoff accepted twice, no flight
-left without an owner when a handoff times out) are proved with the same tools as the tracker's
-proofs. The handoff target comes from the trajectory, not from the current altitude alone
+left without an owner when a handoff times out) are to be proved with the same tools as the tracker's
+proofs; no handoff proof exists yet, and the properties are tested. The handoff target comes from the trajectory, not from the current altitude alone
 (LS-601).
 
 ERAM's sector boundaries are not public. They are derived from the ownership changes SFDPS

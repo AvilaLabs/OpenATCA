@@ -13,8 +13,8 @@ System. [docs/STATUS.md](docs/STATUS.md) states what works and what does not.
 ## Why
 
 The automation that separates aircraft over the United States is closed, ageing and hard to
-change. On 13 November 2026, communications between en route centers failed under load and the
-FAA stopped departures across the country for hours. The FAA plans to replace ERAM and STARS with
+change. On 13 November 2026, a communications failure across several en route centers led the
+FAA to stop departures across the country for hours. The FAA plans to replace ERAM and STARS with
 a Common Automation Platform. The GAO puts that phase at about $10 billion, and the FAA's request
 for information asks for open standards, published interfaces, data portability and no vendor
 lock-in.
@@ -90,15 +90,19 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | Area | Crates and tools |
 |---|---|
 | Regional session | `tools/oa-regional-session` |
-| Surveillance | `oa-adsb`, `oa-feed`, `oa-track-core`, `oa-track`, `oa-truth` |
-| Flight data | `oa-flight`, `oa-flight-sfdps`, `oa-fixm`, `oa-xml` |
+| Surveillance | `oa-adsb`, `oa-adsb-model`, `oa-feed`, `oa-track-core`, `oa-track`, `oa-truth` |
+| Flight data | `oa-flight`, `oa-flight-sfdps`, `oa-fixm`, `oa-nam`, `oa-xml` |
 | Safety nets | `oa-ca`, `oa-msaw`, `oa-safety`, `oa-runway` |
-| Airspace, terrain and weather | `oa-airspace`, `oa-adapt`, `oa-nasr`, `oa-arinc424`, `oa-tiff`, `oa-dof`, `oa-awc` |
-| Display | `oa-display`, `oa-display-present`, `oa-scope-replay` |
-| Foundations | `oa-math`, `oa-geo`, `oa-ieee`, `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-sealed` |
-| Libraries not on a live product path | `oa-asterix`, `oa-notam`, `oa-iwxxm`, `oa-stdds`, `oa-grib2`, `oa-j2k`, `oa-nam`, `oa-tfms`, `oa-tbfm`, `oa-mva` |
+| Airspace, terrain and weather | `oa-airspace`, `oa-adapt`, `oa-nasr`, `oa-arinc424`, `oa-tiff`, `oa-dof`, `oa-mva`, `oa-awc` |
+| Display | `oa-display`, `oa-display-present`, `oa-workstation`, `oa-scope-replay` |
+| Migration | `oa-migration`, `oa-migration-shadow`, `oa-migration-switch` |
+| Audit and operations | `oa-audit-core`, `oa-audit-log`, `oa-quarantine`, `oa-sealed`, `oa-techops`, `tools/oa-build-info`, `tools/oa-certification` |
+| Foundations | `oa-math`, `oa-geo`, `oa-ieee`, `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-time-window` |
+| Offline replay and measurement | `oa-replay`, `oa-tfms`, `oa-tbfm`, `oa-notam` |
+| Libraries not on a live product path | `oa-asterix`, `oa-iwxxm`, `oa-stdds`, `oa-grib2`, `oa-j2k` |
+| Simulation and demonstration | `oa-sensorsim` (tests only), `oa-demo-engine`, `oa-demo-scenario`, `tools/oa-demo-wasm` |
 | Assurance | `tools/oa-trace`, the Kani proof registry, fuzz targets |
-| Developer library | [`openatca-core`](crates/openatca-core/README.md): offline ADS-B replay through the tracker |
+| Developer libraries | [`openatca-core`](crates/openatca-core/README.md): offline ADS-B replay through the tracker; `openatca-core-ffi`: the C ABI and the Python wrapper |
 
 ## Building and testing
 
@@ -109,7 +113,7 @@ cargo run -p oa-trace          # every requirement must have a test
 
 Tests that need full FAA datasets read them from paths in environment variables (`OPENATCA_RAW`,
 `OPENATCA_DATA`, `OPENATCA_CIFP`, `OPENATCA_NASR`, `OPENATCA_GEODTEST`, `OPENATCA_ADSB_CLIP`) and
-skip when they are unset. [DATA.md](DATA.md) lists where to download each one.
+are ignored by default. Run them with `cargo test -- --ignored`; they fail when the variable is unset. [DATA.md](DATA.md) lists where to download each one.
 
 ## Data
 

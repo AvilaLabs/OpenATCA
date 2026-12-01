@@ -1,12 +1,11 @@
 # Core library API
 
-These pages describe the parts of OpenATCA that are candidates for a reusable library, following
-the [core library design](CORE_LIBRARY_SPEC.md). No API here is Stable or frozen. A tier below is
-a proposal; what a tier requires is in section 8 of the design.
+These pages describe the parts of OpenATCA that are candidates for a reusable library. No API here
+is Stable or frozen. A tier below is a proposal; what Stable requires is in
+[What Stable requires](#what-stable-requires).
 
-The first release (section 10 of the design) would hold L0 and selected L1 formats, limited to
-what the source implements today. A capability that is not implemented is out of scope, not an
-Experimental feature.
+The first release would hold L0 and selected L1 formats, limited to what the source implements
+today. A capability that is not implemented is out of scope, not an Experimental feature.
 
 ## L0: foundations
 
@@ -55,3 +54,17 @@ none.
 - **Dependencies:** the `oa-*` crates it uses. A public package must not depend on `oa-sealed`,
   scoring or simulation crates.
 - **Vectors:** language-neutral test vectors for each profile, which every binding must pass.
+
+## What Stable requires
+
+A module is Stable only when it has all of the following:
+
+- reference tests against the published standard;
+- at least 24 hours of fuzzing with no finding open;
+- Kani proofs where the module is byte-level or integer logic;
+- reviewed mutation results;
+- no panic on any input;
+- documented limits and editions;
+- identical output on x86-64 and aarch64;
+- API documentation with a runnable example in Rust and Python;
+- published test vectors.

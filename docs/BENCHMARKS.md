@@ -38,7 +38,8 @@ grid times where both have a report, with the per-aircraft distribution next to 
 
 - **ADS-B truth** for the recorded day comes from adsb.lol history (ODbL, redistributable with
   attribution and share-alike), later also from our own receiver. ADS-B is not perfect truth:
-  we keep only reports whose NACp is 8 or better (estimated position uncertainty under 0.05 NM)
+  we keep only reports with NACp 8 or better (estimated position uncertainty under 0.05 NM),
+  NIC 7 or better, SIL 3 and ADS-B version 2,
   and score against a smoothed reference built after the fact from the whole trajectory, never
   against single reports.
 - **Truth and input share data.** OpenATCA's tracker takes in the ADS-B reports that the truth

@@ -27,8 +27,8 @@ system next to it, and it must not be taken down by one.
 
 - **IF-S1 Traffic contract.** Every outbound interface has a written contract: maximum message
   rate, maximum burst, maximum message size, and the message types and versions we may send.
-  The adapter enforces it internally, smoothing bursts into evenly paced output. Exceeding the
-  contract is impossible by construction, not merely unlikely.
+  The adapter is to enforce it internally, smoothing bursts into evenly paced output, so that
+  exceeding the contract is impossible by construction. No outbound adapter is built yet.
 - **IF-S2 Contracts come from measurement.** Limits are set below what the receiving system has
   been observed to handle in shadow mode, never from a guess about its capacity.
 - **IF-S3 No retry storms.** Retries back off exponentially with random spread, are capped in

@@ -76,7 +76,7 @@ Builds:
 - **Trajectory:** one 4D trajectory per flight, shared by every function and carrying its
   uncertainty.
 - **Ownership:** track and sector ownership, with handoffs as a state machine whose properties
-  are proved.
+  are tested, and proved where the state space allows.
 - **Monitoring and probing:**
   - conformance monitoring;
   - a medium-term conflict probe;
@@ -109,8 +109,8 @@ Exit:
   ERAM and STARS parameters.
 - **Recorded traffic:** every recorded loss of separation and low-altitude event is alerted.
   Nuisance alerts are counted and classified.
-- **Proof:** the geometric core of each safety net is proved correct, and its implementation is
-  shown free of overflow.
+- **Proof:** the integer and state logic of each safety net has bounded Kani proofs; the
+  floating-point geometry is tested against a reference (docs/VERIFICATION.md).
 
 ## M6. Resilience and overload
 

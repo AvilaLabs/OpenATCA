@@ -326,9 +326,9 @@ for their own receiver; there is no token or payment.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
-- **Protocol model.** The checkpoint recovery, sink cutover and retry protocols are model-checked
-  in TLA+ before they are built, with a weakened variant of each model that must fail. Earlier
-  bounded models were removed with commit 8f1a66a and are in the git history.
+- **Protocol model.** The checkpoint recovery, sink cutover and retry protocols are to be model-checked
+  in TLA+ before they are built, with a weakened variant of each model that must fail. No model
+  exists in the repository today; earlier bounded models were removed with commit 8f1a66a.
 - **Proofs.** Kani proofs on the Merkle, signature-envelope and parsing code, as for the rest of
   the project (docs/VERIFICATION.md).
 - **Monitor mutation study.** Bugs are planted in the tracker and the share the safety monitor

@@ -2,8 +2,8 @@
 
 This matrix records actual checked-in vector execution coverage. “Not covered” means no vector is
 present and no decoder/adapter result was checked; it is not a conformance claim. The runner is a
-Rust-only checker today, so this matrix does not claim C or Python parity. Matrix scope follows
-`CORE_LIBRARY_SPEC.md` §10; moved or unsupported areas remain explicit.
+Rust-only checker today, so this matrix does not claim C or Python parity. Matrix scope is the first-release scope in `docs/core-api/index.md`; unsupported areas remain
+explicit.
 
 | 0.1 module/profile | Current case IDs | Positive coverage | Refusal coverage | Status / gap |
 |---|---|---|---|---|

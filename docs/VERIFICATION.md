@@ -78,8 +78,9 @@ contract separately.
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
 
-**Disabled entries.** Nine registry entries are disabled, among them the combined rollback
-proofs. Each records its reason; two record none that could be recovered.
+**Disabled entries.** Eleven registry entries are disabled, among them the combined rollback
+proofs and the CAT021 and CAT062 walks. Each records its reason in the registry, and the registry
+gate refuses a disabled entry without one.
 
 ## What the bounded proofs could not reach
 

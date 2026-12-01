@@ -42,8 +42,8 @@ not identities. Authenticating those people is the facility's responsibility (E1
 
 1. **Define the unit.** Record the function, scope (sector or position set), window start and end,
    and the rung. Do this as a unit record, not prose.
-2. **Set the exit criteria.** For each metric in MIGRATION_SPEC section 6 and each shadow
-   comparison in section 7, record the threshold, its direction, the minimum sample and the minimum
+2. **Set the exit criteria.** For each continuity metric and each shadow comparison
+   ([MIGRATION_CORE.md](../MIGRATION_CORE.md)), record the threshold, its direction, the minimum sample and the minimum
    exposure. Agree them with the controllers' representative. Record the policy digest. Once the
    window opens, the criteria do not change. A changed criterion makes a new unit.
 3. **Assemble the evidence package.** No generator for it is built yet. The package
@@ -73,7 +73,7 @@ not identities. Authenticating those people is the facility's responsibility (E1
    from OpenATCA.
 4. Within one update interval, the supervisor and the controller on the position confirm that the
    display shows the same traffic, data blocks and alert states as before the flip.
-5. The flip and its continuity metrics (MIGRATION_SPEC section 6) are recorded with the unit.
+5. The flip and its continuity metrics are recorded with the unit.
 
 ## 5. During a window
 
@@ -106,7 +106,7 @@ The unit's next window does not start until the cause is classified in the evide
 1. At the window's end, the supervisor flips back to legacy unless the unit's rung is S4.
 2. The evidence package is regenerated with the window's live record.
 3. The assessor reviews it against the exit criteria for the next rung.
-4. Promotion follows the ladder in MIGRATION_SPEC section 4, one rung at a time:
+4. Promotion follows the ladder, one rung at a time:
    - S2: one off-peak window.
    - S3: a new window of at least 48 hours, then runs of 24 hours over one to two weeks.
    - S4: a new window of at least 7 days before continuous operation.
@@ -138,6 +138,6 @@ keeps the rest under its own records policy.
 
 It does not authorize any live operation. Live inputs, live windows, the site adaptation, the
 decision authority for each rung, neighbour agreements, and retiring legacy all belong to the FAA
-and the facility (MIGRATION_SPEC section 14). This procedure is what OpenATCA brings to that
+and the facility. This procedure is what OpenATCA brings to that
 decision: a written method, enforced in software where possible, and already exercised in drills
 on recorded traffic.

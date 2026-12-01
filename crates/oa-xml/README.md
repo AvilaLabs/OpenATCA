@@ -4,13 +4,8 @@ This crate parses its documented bounded XML 1.0 subset; it is not a general XML
 serializer. See the [text API profile](https://github.com/AvilaLabs/OpenATCA/blob/main/docs/core-api/foundations/text.md)
 for grammar and error behavior.
 
-**Tier: Preview.** The published Cargo package is `openatca-xml` version `0.1.0`; its Rust library
-name remains `oa_xml`.
-
-```toml
-[dependencies]
-openatca-xml = "0.1.0"
-```
+**Tier: Preview.** The workspace package is `oa-xml` 0.0.1 and is not published. `openatca-xml`
+is the proposed name for a future release.
 
 ```rust
 use oa_xml::{Limits, Parser, XmlError};

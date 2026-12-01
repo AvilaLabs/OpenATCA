@@ -124,7 +124,7 @@ software fault.
 - What the ruleset and tooling supply: requirements traced to tests and proofs (`oa-trace`);
   bounded memory and work, with allocation-free real-time core paths checked under a counting
   allocator; proofs with Kani for parsers, integer arithmetic and state machines; TLA+ models of
-  protocols; fuzzing; mutation testing of the tests themselves; independent review of
+  protocols (planned; none exists today); fuzzing; mutation testing of the tests themselves; independent review of
   safety-related changes; reproducible builds (`docs/CONFIGURATION_MANAGEMENT_PLAN.md`).
 - A Plan for Software Aspects of Approval (PSAA) and a Software Accomplishment Summary are
   produced for the FAA's development assurance approval.

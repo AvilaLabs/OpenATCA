@@ -39,8 +39,9 @@ confirmed.
 | Controller display | `oa-display`, `oa-scope-replay` | Emergency codes, the vertical trend and several track-doubt flags are not shown. An aircraft without altitude is drawn as a symbol with no data block. |
 | Developer library | [`openatca-core`](../crates/openatca-core/README.md) | Experimental offline ADS-B replay API. |
 
-Some crates decode feeds that the product does not yet use: NOTAM, IWXXM, STDDS, GRIB2,
-JPEG 2000, ASTERIX and NAM. They are libraries, not product capabilities.
+Some crates decode feeds that the live product does not use: IWXXM, STDDS, GRIB2, JPEG 2000 and
+ASTERIX. NOTAM, TFMS and TBFM feed only the offline replay. They are libraries, not product
+capabilities.
 
 ## How the code is checked
 

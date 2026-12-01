@@ -27,7 +27,7 @@ legacy systems maintain by hand per facility, we generate, check, hash and diff 
 
 Raw downloads live outside the repository, with their SHA-256 recorded in [DATA.md](../DATA.md).
 Tests that need the full files read the directories named by `OPENATCA_NASR` and `OPENATCA_CIFP`,
-and are skipped when those are unset, as they are in CI. Unit tests use small excerpts of the real
+and are ignored by default, so CI does not run them; run with `--ignored`, they fail when those are unset. Unit tests use small excerpts of the real
 files, committed as fixtures; FAA aeronautical data is public.
 
 ## Crates

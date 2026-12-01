@@ -6,7 +6,8 @@ data plainly).
 Data goes through three plain stages. The model and state become a flat list of drawing commands,
 rebuilt from scratch every frame (`scene::build_scene` into a `list::DisplayList`). The list is drawn
 into a pixel buffer (`raster::render`). The buffer is presented. Presentation (KMS/DRM page
-flipping) is not in this crate: it is the one crate allowed `unsafe` (RULESET A0). Nothing here can
+flipping) is not in this crate: it is in `oa-display-present`, one of the few crates allowed `unsafe`
+(RULESET A0). This crate forbids it. Nothing here can
 reach the screen, so everything here is testable bit for bit, and every frame carries a SHA-256.
 
 Core versus shell (RULESET B1):
@@ -117,7 +118,7 @@ All of it is in the target colour (index 12). Each target also has a velocity le
 (default 1 minute of flight, none without a velocity), history dots in the dim text colour (default
 the last 5 positions) and a data block 14 px right and 30 px above the symbol: callsign (hex address
 without one), altitude in hundreds of feet and ground speed in knots over ten (`---` and `--` when
-absent), then the tags (`CST UNC CS? R95? REACQ`). Data blocks do not yet avoid one another (LS-401).
+absent), then the tags (`CST UNC CS? RADAR? R95? REACQ`). Data blocks do not yet avoid one another (LS-401).
 A frame allocates nothing: the data block text is written into a stack buffer, and the list's tables
 are sized once (checked by `validation/oa-alloc-check`).
 

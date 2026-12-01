@@ -2,14 +2,8 @@
 
 This crate provides a bounded streaming RFC 4180 CSV reader. See the [text API profile](https://github.com/AvilaLabs/OpenATCA/blob/main/docs/core-api/foundations/text.md) for grammar, limits and errors.
 
-**Tier: Preview.** The Cargo distribution package name is `openatca-csv`; the Rust library import
-name remains `oa_csv`.
-
-```toml
-[dependencies]
-# Use this version when the Preview package is available from your configured registry.
-openatca-csv = "0.1.0"
-```
+**Tier: Preview.** The workspace package is `oa-csv` 0.0.1 and is not published. `openatca-csv`
+is the proposed name for a future release.
 
 ```rust
 use oa_csv::{CsvError, Reader};

@@ -95,7 +95,7 @@ extracted `FAACIFP18` entry name and computed SHA-256, airport, procedure kind, 
 transition identifiers, and ordered fix sequence. These identify public navigation geometry
 only. The source archive metadata currently listed in `DATA.md` is cycle 2026-10-29,
 `CIFP_261029.zip`, SHA-256
-`e3ff2b31a4f6ad3eda1342b83ada1ae399aae7bd8c1e67f3cacd5b2886b5e141d`.
+`e3ff2b31a4f6ad3eda1342b83ada1ae399aae7bd8c1e67f3cacd5b288b5e141d`.
 The preparation tool must verify that pin before parsing and report the parser version and
 cycle. No raw archive or extracted CIFP bytes are committed.
 

@@ -31,7 +31,7 @@ order. Child protocol lines are limited to 1 KiB, responses have a 60-second dea
 shutdown is bounded. The test prints the 30-second logical frame gap separately from wall-clock
 time from process kill to the first promoted frame.
 
-This proves deterministic replay and process-loss behavior for this test slice. It does not
+This test shows deterministic replay and process-loss behavior for this synthetic slice. It does not
 implement a production supervisor, durable checkpoint transfer, network feed reconnection,
 fencing, or system-level failover. CA rows are synthetic and independent of the visible tracker
 targets; the tracker/display path remains active on its own synthetic identities. The test-only

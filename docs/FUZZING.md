@@ -130,7 +130,8 @@ edge times of the widened window (the listed one less and plus 15 minutes), frac
 actual-event times (made-up values, from the tests' own fixtures). The oracles also cover the actual-event times of the
 rows (fixm `dep_actual_ms`; TFMS out, off, on, in, runway, gate and boundary times).
 
-Not fuzzed: `oa-dof`, `oa-airspace`, `oa-replay`.
+Not fuzzed: `oa-dof`, `oa-airspace`, `oa-replay`, `oa-iwxxm`, and the crates that decode no
+external input.
 
 ## Seed corpora
 
@@ -164,12 +165,12 @@ are named `ok-*` (must be accepted), `bad-*` (must be refused with an error) and
 for `adsb-trace`, `rowbad-*` (the trace is accepted, at least one row is refused and counted); each
 is under 64 KiB. They come from the tests' own fixtures and from the decoders' grammars; none is a
 recording, apart from the six short AWC excerpts, and no real flight, aircraft or adsb.lol data was
-copied (no LADD list is available to filter it against). Each crate checks its folder with
-`tests/fuzz_seeds.rs`, which runs the same entry points as the fuzz target and asserts the prefix
+copied (no LADD list is available to filter it against). Each decoding crate checks its folder with
+`tests/fuzz_seeds.rs` (FIXM with `crates/oa-replay/tests/fixm_fuzz_seeds.rs`), which runs the same entry points as the fuzz target and asserts the prefix
 of every file, so a decoder change that flips a seed fails `cargo test` instead of silently
 shrinking the corpus. That test is not a fuzz run; it needs no nightly toolchain.
 
-Each seed is under 400 KB. A local corpus that grows large is reduced with `-merge=1`.
+A local corpus that grows large is reduced with `-merge=1`.
 
 ## Results
 

@@ -42,7 +42,7 @@ UTF-8, count mismatch and named limit exceeded. This is a streaming reader, not 
 
 **Tier/stability proposal.** L0 bounded text codecs, with each supported grammar/decision recorded
 separately. Existing JSONTestSuite and adversarial XML/CSV tests are useful evidence but do not
-establish all §8 conditions. For each, publish edition/conformance tables and clean-room vectors;
+establish all [Stable bar](../index.md#what-stable-requires) conditions. For each, publish edition/conformance tables and clean-room vectors;
 run the required fuzz duration; review mutations; establish no-panic and architecture results;
 write runnable Rust/Python examples and publish vectors. XML's chosen subset is not full XML
 validation and should be named accordingly; JSON duplicate-key policy is caller-significant; CSV

@@ -46,15 +46,15 @@ The C ABI cannot make double-free, use-after-free, concurrent free/use, or forge
 
 ## Status and error surface
 
-Codes 0–11 are provisional and appear in `include/openatca.h` and the Python wrapper. They cover
+Codes 0–12 are provisional and appear in `include/openatca.h` and the Python wrapper. They cover
 successful calls, invalid arguments, non-finite values, coordinate ranges, convergence, short
 message buffers, contained panic, invalid core parameters, excessive lengths, unknown operation
-codes, and bounded-allocation failure. Message text is queried through the existing size-query
+codes, bounded-allocation failure and parse errors. Message text is queried through the existing size-query
 and all-or-nothing `oa_core_error_message` interface. Python exposes `OpenAtcaError.code`,
 `location_kind`, `location`, and the optional native message. The existing DEFLATE statuses occupy
 13–17, and tar statuses 18–22. ASTERIX returns the shared generic status (for example,
 `PARSE_ERROR`) while `OaAsterixError.kind` carries the detailed decoder classification 1–23; status
-values 23–31 are currently unassigned. ZIP statuses occupy 32–40 and GRIB2 statuses 48–50. These assignments remain
+values 23–31 are currently unassigned. ZIP statuses occupy 32–40 and GRIB2 statuses 80–82. These assignments remain
 provisional and are mirrored by the Python status-name map.
 
 ## Evidence and remaining work
@@ -63,16 +63,16 @@ The C and Python runners use shared committed synthetic scalar, digest, rhumb, p
 container and ZIP vectors. Existing inverse/direct vectors remain unchanged. Source presence and
 shared vector definitions are not evidence that a native library was built, tests passed, ABI
 layout was independently reviewed, or every supported platform was qualified. Those checks are
-queued for the coordinator after source review; the ABI remains Preview until the §8 evidence and
+not yet done; the ABI remains Preview until the [Stable bar](index.md#what-stable-requires) evidence and
 approval conditions are met. No Stable designation is made here.
 
 ## Planned module expansion
 
-The remaining §10 modules are staged separately. The exact-subset GRIB2 C/ctypes binding is a Preview
+The remaining first-release modules are staged separately. The exact-subset GRIB2 C/ctypes binding is a Preview
 source slice described in [GRIB2 bindings](formats/grib2-bindings.md); its accepted templates,
 bounds, failure atomicity, and synthetic vectors do not claim general GRIB2 support or Stable status.
 
-### Proposed tar metadata binding (Preview; awaiting designated API review)
+### Tar metadata binding (Preview)
 
 Candidate C surface: `oa_tar_parse(input, input_length, max_entries, entries, entry_capacity,
 entry_count, name_pool, name_pool_capacity, name_pool_length, error)` accepts a borrowed tar byte
@@ -92,12 +92,9 @@ capacity is short, `BUFFER_TOO_SMALL` reports exact entry and name-pool sizes. M
 checksum failures, truncated members/end markers, and limit refusals leave caller arrays and size
 metadata unchanged. Python candidate: `Archives.parse_tar(bytes, max_entries=4096)` returns an
 immutable `TarResult.entries` tuple of `TarEntry` records. These names and layouts are
-proposals, not compatibility promises; designated API review remains required before freezing.
-ASTERIX is implemented as a Preview source slice. The remaining modules are staged separately;
-this implementation does not establish independent ABI review, platform qualification, or the
-Stable evidence bar.
+not compatibility promises; API review is required before they are frozen.
 
-### Proposed ZIP metadata and selected-entry binding (Preview; awaiting designated API review)
+### ZIP metadata and selected-entry binding (Preview)
 
 Candidate C functions are `oa_zip_list(input, input_length, entries, entry_capacity,
 entry_count, name_pool, name_pool_capacity, name_pool_length, error)` and
@@ -125,21 +122,12 @@ immutable `ZipResult.entries` / `ZipEntry` values and extracted `bytes`; the nat
 an explicit caller-supplied path. The shared `zip-v1.tsv` vectors are synthetic CC0 inputs covering
 stored/deflated entries, UTF-8 flag behavior, truncated/unsupported/corrupt/unsafe/ratio refusals,
 capacities, and CRC checks across Rust, C, and ctypes. The names and layout remain proposals until
-designated API review. No Stable designation is made; §8 evidence remains outstanding.
+designated API review. No Stable designation is made; [Stable bar](index.md#what-stable-requires) evidence remains outstanding.
 
 
-### Proposed GRIB2 message binding (Preview; awaiting designated API review)
+### GRIB2 message binding (Preview)
 
-See [the GRIB2 binding contract](formats/grib2-bindings.md) for the precise `inspect_message` and
-`decode_message` C/ctypes surface, fixed record layout, exact delegated decoder profile, buffer
-query behavior, bounds, and limitations. The shared synthetic bitmap vector is exercised by Rust, C,
-and Python source tests; no publication or stable ABI claim is made.
-
-
-### Proposed GRIB2 message binding (Preview; awaiting designated API review)
-
-See [the GRIB2 binding contract](formats/grib2-bindings.md) for the precise `inspect_message` and
-`decode_message` surface, fixed record layout, delegated decoder profile, bounds, failure atomicity,
-and limitations. The synthetic bitmap vector is exercised by Rust, C, and ctypes source tests; no
-publication or Stable designation is made. Relevant existing hazard records: OA-GRIB-001 through
-OA-GRIB-020.
+See [the GRIB2 binding contract](formats/grib2-bindings.md) for the `inspect_message` and
+`decode_message` C and ctypes surface, the fixed record layout, the delegated decoder profile,
+bounds, failure atomicity and limitations. The synthetic bitmap vector is exercised by Rust, C and
+ctypes tests. No Stable designation is made. Hazard records: OA-GRIB-001 to OA-GRIB-020.

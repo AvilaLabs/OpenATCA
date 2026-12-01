@@ -23,7 +23,7 @@ depends on `oa-math`/`oa-ieee`.
 
 There is currently no public geodesic line/segment intersections API in `oa-geo`; polygon edge
 intersection is an internal boundary detail, and polygon construction does not test self-crossing.
-“Intersections” in CORE_LIBRARY_SPEC §10 therefore remains a missing L0 capability. It needs a
+Geodesic intersection is therefore not provided. It needs a
 separate API design for finite segments vs infinite geodesics, coincident/overlapping lines,
 multiple/near-antipodal solutions, tolerances, and units before implementation.
 
@@ -37,7 +37,7 @@ conservative containment proof without a caller-supplied margin policy.
 **Tier/stability proposal.** L0 geodesy, but split current capabilities into separately qualified
 contracts: inverse/direct, rhumb, local projection, polygon containment, and future intersections.
 The implementation describes Karney geodesics and has geodtest samples, geodesic/polygon/rhumb
-tests and purity checks. These are not evidence of the complete §8 criteria. Remaining: identify
+tests and purity checks. These are not evidence of the complete [Stable bar](../index.md#what-stable-requires). Remaining: identify
 the published reference edition and test corpus, add edge/degenerate/antipodal and polygon topology
 vectors, establish fuzz/Kani applicability and mutation results, prove no panic, verify
 x86-64/aarch64 identical outputs, and publish Rust/Python examples and vectors. Record geodetic

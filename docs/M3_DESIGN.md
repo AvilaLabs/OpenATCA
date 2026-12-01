@@ -226,7 +226,8 @@ what a deployment would see.
 
 | Crate | Role |
 |---|---|
-| `oa-track` | IMM filters, association, initiation and drop, fusion, registration, integrity checks |
+| `oa-track-core` | IMM filters (`filter.rs`, `hfilter.rs`, `vfilter.rs`) and the fixed-capacity track tables |
+| `oa-track` | association, initiation and drop, fusion, registration, integrity checks |
 | `oa-sensorsim` | simulated radar and multilateration from truth, and injected spoofs |
 | `oa-asterix` | ASTERIX 021, 048, 062 codecs |
 | scoring code (not built) | computes the ESASSP indicators listed in §2 |
