@@ -35,7 +35,7 @@ use crate::hfilter::{
 };
 use crate::params::{
     ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER,
-    VRATE_SIGMA_FPS, V_PRIOR_RATE_STD_FPS,
+    VRATE_VAR_FPS2, V_PRIOR_RATE_STD_FPS,
 };
 use crate::types::{
     to_e7, Measurement, OutRow, PredictError, TrackerConfig, TrackerStats, M_ALT_GEOMETRIC,
@@ -246,13 +246,8 @@ fn has_baro_alt(m: &Measurement) -> bool {
 }
 
 fn vertical_init(m: &Measurement) -> VFilter {
-    let rate =
-        (m.vrate_fpm != NONE_I32 && f64::from(m.vrate_fpm).abs() <= RISKY_VRATE_FPM).then(|| {
-            (
-                f64::from(m.vrate_fpm) / 60.0,
-                VRATE_SIGMA_FPS * VRATE_SIGMA_FPS,
-            )
-        });
+    let rate = (m.vrate_fpm != NONE_I32 && f64::from(m.vrate_fpm).abs() <= RISKY_VRATE_FPM)
+        .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_VAR_FPS2));
     v_init(f64::from(m.alt_ft), alt_var(m), rate)
 }
 
@@ -402,7 +397,7 @@ fn filter_resync(old: &Filter, m: &Measurement) -> Filter {
                 evidence,
                 BaroRateEvidence::NotRisky | BaroRateEvidence::Corroborated
             ))
-        .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_SIGMA_FPS.powi(2)));
+        .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_VAR_FPS2));
         f.v = v_update(&v, Some((f64::from(m.alt_ft), var)), rate);
         let mut history = *old;
         advance_baro_history(&mut history, m, evidence);
@@ -588,12 +583,8 @@ fn apply(
             BaroRateEvidence::NotRisky | BaroRateEvidence::Corroborated
         );
         let mut accepted_alt = has_alt == 0;
-        let rate = (m.vrate_fpm != NONE_I32 && rate_ok).then(|| {
-            (
-                f64::from(m.vrate_fpm) / 60.0,
-                VRATE_SIGMA_FPS * VRATE_SIGMA_FPS,
-            )
-        });
+        let rate = (m.vrate_fpm != NONE_I32 && rate_ok)
+            .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_VAR_FPS2));
         if has_alt == 0 {
             v = vertical_init(m);
             has_alt = 1;
@@ -1606,7 +1597,7 @@ mod tests {
         m.vrate_fpm = -1_500;
         assert_eq!(
             filter_resync(&old, &m).v,
-            expected(&m, Some((-25.0, VRATE_SIGMA_FPS * VRATE_SIGMA_FPS)))
+            expected(&m, Some((-25.0, VRATE_VAR_FPS2)))
         );
         // No rate in the report: none is used.
         m.vrate_fpm = NONE_I32;

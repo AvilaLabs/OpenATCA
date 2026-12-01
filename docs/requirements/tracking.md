@@ -91,10 +91,20 @@
   the expected interval is the median, the initiation interval the 90th percentile, the drop time truth's
   leg gap (120 s).
 - **OA-TRK-027** The retained tracker resynchronization path emits exactly one current report-time row: it
-  carries the resynchronization report time and address, uses the filter state initialized from that report,
+  carries the resynchronization report time and address, uses the horizontal filter state initialized from
+  that report and the vertical channel of OA-TRK-414,
   increments the resynchronization count once, and is not duplicated by a later tick. Current verification:
   `confirmed_in_order_resync_emits_only_its_current_report_row`
   (`crates/oa-track-core/src/tracker.rs:3097-3159`).
+- **OA-TRK-414** By default a track resynchronizes after two consecutive rejected reports, each
+  plausible after the one before and the last plausible after the track's last applied position.
+  A resync restarts the horizontal filter from the report. It keeps the vertical channel and
+  updates it with the report when the report's altitude is within the altitude gate of the
+  prediction; otherwise the vertical channel restarts and its rate is published as unknown until
+  it reconverges. Every offered report is counted in exactly one outcome. On the real-traffic
+  excerpt, at most 5 % of applied reports on confirmed tracks lie outside the 95 % radius of the
+  predicted position covariance plus the measurement covariance, overall, per age bin and per
+  source type.
 
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
   and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three

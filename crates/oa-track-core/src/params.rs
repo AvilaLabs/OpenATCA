@@ -59,6 +59,8 @@ pub const ALT_BASE_SIGMA_FT: f64 = 5.0;
 /// barometric and inertial rates disagree. Set from the residual of reported rate against the
 /// altitude difference rate.
 pub const VRATE_SIGMA_FPS: f64 = 2.0;
+/// The variance of a reported vertical rate, `VRATE_SIGMA_FPS` squared, in (ft/s)^2.
+pub const VRATE_VAR_FPS2: f64 = VRATE_SIGMA_FPS * VRATE_SIGMA_FPS;
 
 // ---- Horizontal motion ----------------------------------------------------------------
 

@@ -187,8 +187,8 @@ pub struct TrackerConfig {
     pub gate_manoeuvre_mps2: f64,
     /// Re-anchor after this many consecutive rejected reports that are each plausible after the
     /// previous rejected one (and the last also plausible after the track's last applied
-    /// position), besides the `RESYNC_AFTER` rule. 0 (the default) is off; otherwise 2 to
-    /// `RESYNC_AFTER`.
+    /// position), besides the `RESYNC_AFTER` rule. 0 is off; otherwise 2 to `RESYNC_AFTER`.
+    /// The default is 2 (OA-TRK-414).
     pub resync_consistent_k: u8,
     /// Large-move rule (RT-239): a report that passes the position gate but lies farther than
     /// this, metres, from the track's predicted position is applied but marked unconfirmed until
