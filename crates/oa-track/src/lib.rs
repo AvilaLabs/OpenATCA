@@ -21,8 +21,6 @@
 
 pub mod adsb;
 pub mod assoc;
-pub mod canon;
-pub mod canon_spill;
 pub mod coarse;
 mod coarse_polar;
 pub mod fixed_map;
@@ -46,10 +44,8 @@ pub mod params {
     };
 }
 pub mod radar;
-pub mod realtime;
 pub mod registration;
 pub mod scoring;
-pub mod spill;
 pub mod synth_truth;
 pub mod types {
     pub use crate::output_hash::{output_hash_into, OUTPUT_HASH_TAG};

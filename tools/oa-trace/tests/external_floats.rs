@@ -162,11 +162,6 @@ const ALLOW: &[Allow] = &[
         reason: "raster samples: a non-finite sample is turned into NaN nodata and counted right after decoding",
     },
     Allow {
-        file: "crates/oa-track/src/spill.rs",
-        needle: "f32::from_le_bytes",
-        reason: "bit-exact round trip of a value this program wrote to its own spill file (NaN marks an absent altitude)",
-    },
-    Allow {
         file: "crates/oa-ca/src/preset.rs",
         needle: "s.parse::<f64>()",
         reason: "parse_f64 immediately rejects parse errors and non-finite preset minima",

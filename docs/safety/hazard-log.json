@@ -11702,41 +11702,6 @@
           "test_name": "contradictory_barometric_rate_is_discarded_without_losing_altitude"
         },
         {
-          "requirement_id": "OA-TRK-360",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "a_row_encodes_to_fixed_width_little_endian_fields_at_fixed_offsets"
-        },
-        {
-          "requirement_id": "OA-TRK-361",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "rows_group_by_second_and_a_change_to_one_second_changes_that_second_and_the_chain_after"
-        },
-        {
-          "requirement_id": "OA-TRK-362",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "the_files_of_a_spilled_run_hold_the_digest_and_the_rows_grouped_by_second"
-        },
-        {
-          "requirement_id": "OA-TRK-363",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "two_tracker_runs_on_the_same_input_write_identical_digests_and_rows"
-        },
-        {
-          "requirement_id": "OA-TRK-370",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "the_field_tables_tile_the_row_and_hex_round_trips_only_lowercase"
-        },
-        {
-          "requirement_id": "OA-TRK-371",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "a_second_or_a_run_past_its_limit_is_an_error_and_is_not_counted"
-        },
-        {
-          "requirement_id": "OA-TRK-372",
-          "file": "crates/oa-track/tests/canon.rs",
-          "test_name": "a_rows_header_is_checked_in_full_and_hash_rows_equals_the_digester"
-        },
-        {
           "requirement_id": "OA-TRK-401",
           "file": "crates/oa-track-core/src/hfilter.rs",
           "test_name": "a_lag_of_zero_is_the_plain_velocity_update_bit_for_bit"
@@ -11745,11 +11710,6 @@
           "requirement_id": "OA-TRK-403",
           "file": "crates/oa-track/src/fusion.rs",
           "test_name": "initiation_retires_complete_evidence_after_search_budget_exhaustion"
-        },
-        {
-          "requirement_id": "OA-TRK-409",
-          "file": "crates/oa-track/src/canon_spill.rs",
-          "test_name": "window_writer_is_half_open_preserves_repeated_rows_and_matches_full_run_subset"
         },
         {
           "requirement_id": "OA-TRK-017",
