@@ -17726,7 +17726,7 @@
       "id": "OA-MSAW-018",
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
-      "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An unknown vertical rate predicts level and is flagged."
+      "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An unknown vertical rate is predicted as a descent of 1,000 ft/min, the conservative side. The alert is flagged rate unknown, its published rate stays unknown, and the track is counted."
     },
     {
       "id": "OA-MSAW-019",

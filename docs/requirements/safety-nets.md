@@ -379,7 +379,7 @@ FAA value.
   stands for, and the violation time lies inside that span.
 - **OA-MSAW-017** The net report gives the reason of highest priority (budget, input) and the count
   of every shortfall of the cycle; rows told lost upstream degrade the next cycle.
-- **OA-MSAW-018** An unknown vertical rate predicts level and is flagged.
+- **OA-MSAW-018** An unknown vertical rate is predicted as a descent of 1,000 ft/min, the conservative side. The alert is flagged rate unknown, its published rate stays unknown, and the track is counted.
 - **OA-MSAW-019** A bad row is counted and listed; a 95 % radius is never shrunk: it is looked up as it is, an unusable one (NaN, negative) or one above 10 km takes 10 km (counted); one above 2 km is flagged `wide_uncertainty` on the track and its alerts and counted, and the net reads degraded when more than `wide_degrade_share` of the airborne tracks of a cycle are.
 - **OA-MSAW-020** The altitude predicted at any time inside the look-ahead is finite for bounded inputs (Kani).
 - **OA-MSAW-021** The floor is monotone in the terrain and the obstacle, so a higher floor never removes an alert (Kani).
