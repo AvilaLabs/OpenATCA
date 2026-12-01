@@ -1331,7 +1331,7 @@ fn clearance_value(view: &SharedFlightView) -> t::Clearance {
 }
 
 // A7.2: cold one-receipt adapter value, used only to call both pure issue-time modes on identical inputs.
-struct PreparedRouteIssue {
+pub(crate) struct PreparedRouteIssue {
     key: t::FlightKey,
     route: t::RouteProvenance,
     cutoff_ms: i64,
@@ -1344,7 +1344,7 @@ struct PreparedRouteIssue {
     points: Vec<t::RoutePoint>,
 }
 
-fn prepared_input(prepared: &PreparedRouteIssue) -> t::TrajectoryIssueInput<'_> {
+pub(crate) fn prepared_input(prepared: &PreparedRouteIssue) -> t::TrajectoryIssueInput<'_> {
     t::TrajectoryIssueInput {
         key: prepared.key,
         route: prepared.route,
@@ -1429,7 +1429,7 @@ impl core::fmt::Display for RouteRefusal {
 
 /// Converts one receipt into the exact issue-time values shared by horizontal and optional
 /// vertical forecasting. Both modes use this selector, cursor, track, clearance and route slice.
-fn prepare_route_issue(
+pub(crate) fn prepare_route_issue(
     store: &RouteStore,
     view: &SharedFlightView,
     observed: &ObservedTrack,

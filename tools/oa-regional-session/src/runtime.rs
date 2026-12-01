@@ -8,6 +8,7 @@ use crate::flight::{
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
+use crate::probe_cycle::{self, ProbeCycle, SuaVolume, MAX_PROBE_SUA_VOLUMES};
 use crate::route::{self, RouteRefusal, RouteStore};
 use crate::session::{
     is_phase_candidate, summarize_input_batch_with_budget, CutoffAudit, CutoffBudget, CutoffClass,
@@ -282,6 +283,8 @@ pub struct RegionalRuntime {
     selected_mode: RegionalAutomationMode,
     last_automation: RegionalAutomationStatus,
     known_flights: Vec<KnownFlight>,
+    /// Special-use volumes the conflict probe tests each active flight against; empty until set.
+    sua_volumes: Vec<SuaVolume>,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
     final_monitor: crate::final_monitor::FinalMonitorSession,
@@ -479,6 +482,10 @@ impl RegionalRuntime {
             known_flights: crate::checkpoint::clone_vec(
                 &self.known_flights,
                 self.known_flights.capacity(),
+            )?,
+            sua_volumes: crate::checkpoint::clone_vec(
+                &self.sua_volumes,
+                self.sua_volumes.capacity(),
             )?,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
@@ -926,6 +933,8 @@ pub struct RegionalFrame {
     /// Bounded address-join counts for the exact rendered frame; unavailable other-centre keys
     /// remain separately represented by `flight_data_unavailable`.
     pub flight_correlation: FlightCorrelationSummary,
+    /// The conflict-probe cycle's aircraft list; `Some` only on cycle frames (OA-REG-060).
+    pub conflict_probe: Option<ProbeCycle>,
     pub flight_report: FlightDriverReport,
     pub refused_legacy_route_events: u64,
     pub controller_views: Vec<oa_display::interaction::TargetView>,
@@ -2392,6 +2401,7 @@ fn regional_new_with_source_identity_and_checkpoint(
             fusion_off: true,
         },
         known_flights: Vec::with_capacity(profile.max_flights),
+        sua_volumes: Vec::with_capacity(MAX_PROBE_SUA_VOLUMES),
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
         final_monitor: final_session,
@@ -3137,6 +3147,14 @@ fn execute(
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
+    let conflict_probe = probe_cycle::run_frame_cycle(
+        &runtime.routes,
+        &flights,
+        &surveillance.tracks,
+        batch.receipt_ns,
+        runtime.frame_sequence,
+        &runtime.sua_volumes,
+    )?;
     if runtime.profile.surveillance.render_scope {
         surveillance.frame_sha256 = present_runtime_controls(runtime)?;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
@@ -3156,6 +3174,7 @@ fn execute(
             flight_data_as_of,
             flight_data_unavailable,
             flight_correlation,
+            conflict_probe,
             flight_report: flight::flight_driver_report(&runtime.flights),
             refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
             controller_views: runtime.views.clone(),
@@ -3550,6 +3569,26 @@ pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32
 pub fn regional_deselect(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     runtime.ownership_flight = None;
     regional_clear_selection(runtime)
+}
+
+/// Replace the special-use volumes the conflict probe tests against, at most
+/// `MAX_PROBE_SUA_VOLUMES`. The schedule is caller data; no feed supplies it yet. A refusal leaves
+/// the held volumes unchanged.
+pub fn regional_set_sua_volumes(
+    runtime: &mut RegionalRuntime,
+    volumes: Vec<SuaVolume>,
+) -> Result<(), String> {
+    if runtime.failed {
+        return Err("session failed; reconstruct from the admitted input prefix".into());
+    }
+    if volumes.len() > MAX_PROBE_SUA_VOLUMES {
+        return Err(format!(
+            "special-use volumes exceed the {MAX_PROBE_SUA_VOLUMES} the conflict probe holds"
+        ));
+    }
+    runtime.sua_volumes.clear();
+    runtime.sua_volumes.extend(volumes);
+    Ok(())
 }
 
 pub fn regional_enable_msaw(
