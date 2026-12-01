@@ -5289,7 +5289,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
   DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
   `NOT PROVIDED` or the data age. The row holds 96 characters, which fits the strip's 778-pixel
-  minimum width. The strip reserves the top 280 rows.
+  minimum width. The strip reserves the top 244 rows.
 
 ## Controller interaction (oa-display)
 
@@ -5475,6 +5475,9 @@ FAA value.
 
 ## Runway geometry and occupancy (oa-runway)
 
+`oa-runway` is a library. No product binary runs it; the requirements below hold for the library
+alone.
+
 - **OA-RWY-001** An airport's local east-north plane is a tangent plane about its reference point with the WGS-84
   local scales and a curvature term. It is defined on the disc within 20 km of the origin, for an origin up to 80
   degrees of latitude; a point outside the disc, a non-finite point or an origin outside those limits gives no
@@ -5550,12 +5553,7 @@ FAA value.
   threshold limits is a warning; a predicted linear
   entry within the configured lookahead is a caution; a track remaining on its own course is clear. The default
   cadence is 1.2 s and default caution horizon is 10 s. These are this monitor's engineering policy. Tested by
-  `on_course_clear`, `drift_caution_then_warning`, `configured_runtime_warning_reaches_frame_and_raster_consumer`,
-  `configured_runtime_withholds_stale_and_unusable_prediction_alerts`, and the retained end-to-end
-  tracker-to-final-monitor cadence cases `synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning`,
-  `jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap`, and
-  `exact_4_8s_radial_reports_track_a_blunder_without_degradation` in
-  `tools/oa-regional-session/tests/parallel_final.rs`.
+  `on_course_clear` and `drift_caution_then_warning`.
 - **OA-RWY-016** The parallel-final monitor evaluates tracker predictions against the
   no-transgression zone (NTZ).
   - **Input.** Bounded tracker-prediction columns, validated as a complete set before any output
@@ -5577,16 +5575,9 @@ FAA value.
     saturate.
   - **Blunder.** A 30° inward blunder that reaches the NTZ within the prediction horizon is
     cautioned.
-  - **Tests.**
-    - The tests tagged with this ID in `oa-runway`.
-    - Three integration cases in `tools/oa-regional-session/tests/parallel_final.rs`, which feed
-      tracker output into the monitor.
+  - **Tests.** The tests tagged with this ID in `oa-runway`.
 - **OA-RWY-017** A prediction report at least 4.8 s old sets the degraded output flag; the 4.8 s value is a
-  development threshold, not a statement of facility adaptation. Tested by `stale_prediction_sets_degraded` and
-  `configured_runtime_clears_stale_warning_and_recovers_on_fresh_source`, and the 4.8 s integration
-  cases `jittered_4_8s_beam_reports_degrade_only_after_an_actual_over_limit_gap` and
-  `exact_4_8s_radial_reports_track_a_blunder_without_degradation` in
-  `tools/oa-regional-session/tests/parallel_final.rs`.
+  development threshold, not a statement of facility adaptation. Tested by `stale_prediction_sets_degraded`.
 - **OA-RWY-018** A parallel-final pair below its configured minimum separation is refused before evaluation.
   Tested by `close_parallel_finals_are_refused`.
 - **OA-RWY-019** A track beyond either longitudinal end of the final-monitor segment is not warned for NTZ overlap,

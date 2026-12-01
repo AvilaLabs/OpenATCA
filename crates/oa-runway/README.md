@@ -3,7 +3,7 @@
 Runway geometry per airport, and the test of whether a target occupies a runway or its approach
 and departure areas. This is build step 1 of `docs/RUNWAY_SAFETY_DESIGN.md`. It is a core crate
 (`no_std`, no `unsafe`, no I/O), classes B1 and B7 of `docs/RULESET.md`. The shell reads NASR and
-CIFP and passes the plain values in; this crate reads nothing.
+CIFP and passes the plain values in; this crate reads nothing. No product binary runs it.
 
 - `plane` is the airport's local east-north plane: a disc of 20 km about the reference point, for
   an origin up to 80 degrees of latitude. A point's distance from the origin is within 1.5 m of

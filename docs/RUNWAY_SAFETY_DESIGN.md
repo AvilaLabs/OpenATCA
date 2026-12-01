@@ -7,6 +7,8 @@ What is built is in `crates/oa-runway`:
   test with its proof;
 - two further geometry modules, parallel-final monitoring and assigned-runway verification.
 
+No product binary runs the crate.
+
 Surface tracking and the runway alerts of section 3 are not built.
 
 ## Goal
