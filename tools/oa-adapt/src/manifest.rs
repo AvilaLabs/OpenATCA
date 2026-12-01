@@ -400,22 +400,23 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     } else {
         None
     };
-    let pver_catalog =
-        if version == PVER_CATALOG_MANIFEST_VERSION || v5_flags & V5_PVER_CATALOG != 0 {
-            let len = u64_at(bytes, &mut offset)?;
-            let digest = field(bytes, &mut offset, 32)?
-                .try_into()
-                .map_err(|_| VerifyError::Truncated)?;
-            if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
-                return Err(VerifyError::Oversize("PVER catalog"));
-            }
-            Some(PverCatalogMeta {
-                len,
-                sha256: digest,
-            })
-        } else {
-            None
-        };
+    let has_pver_catalog =
+        version == PVER_CATALOG_MANIFEST_VERSION || v5_flags & V5_PVER_CATALOG != 0;
+    let pver_catalog = if has_pver_catalog {
+        let len = u64_at(bytes, &mut offset)?;
+        let digest = field(bytes, &mut offset, 32)?
+            .try_into()
+            .map_err(|_| VerifyError::Truncated)?;
+        if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
+            return Err(VerifyError::Oversize("PVER catalog"));
+        }
+        Some(PverCatalogMeta {
+            len,
+            sha256: digest,
+        })
+    } else {
+        None
+    };
     let final_monitor = if version == FINAL_MONITOR_MANIFEST_VERSION {
         let len = u64_at(bytes, &mut offset)?;
         let digest = field(bytes, &mut offset, 32)?
@@ -1719,6 +1720,120 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn shaped(version: u16, issue: bool, ca: bool, pver: bool, fm: bool) -> Manifest {
+        let digest = [7u8; 32];
+        Manifest {
+            schema_version: version,
+            reader_min: READER_API,
+            reader_max: READER_API,
+            release: "r1".into(),
+            facility: "ZAU".into(),
+            change_ref: "chg".into(),
+            snapshot_len: 1,
+            snapshot_sha256: digest,
+            issue: issue.then(|| IssueMetadata {
+                adaptation_version: 1,
+                previous_manifest_sha256: digest,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "a".into(),
+                approver_principal_id: "b".into(),
+                reason: "why".into(),
+            }),
+            ca_preset: ca.then_some(CaPresetMeta {
+                len: 1,
+                sha256: digest,
+            }),
+            pver_catalog: pver.then_some(PverCatalogMeta {
+                len: 1,
+                sha256: digest,
+            }),
+            final_monitor: fm.then_some(FinalMonitorMeta {
+                len: 1,
+                sha256: digest,
+            }),
+        }
+    }
+
+    // Mutation killed: drop or weaken any one clause of the version/companion shape rule.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn each_manifest_version_holds_only_its_own_issue_block_and_companions() {
+        // (version, issue, ca, pver, final monitor): the shapes each version may hold.
+        for (version, issue, ca, pver, fm) in [
+            (1, false, false, false, false),
+            (2, true, false, false, false),
+            (3, true, true, false, false),
+            (4, true, false, true, false),
+            (4, true, true, true, false),
+            (5, true, false, false, true),
+            (5, true, true, false, true),
+            (5, true, false, true, true),
+            (5, true, true, true, true),
+        ] {
+            assert_eq!(
+                check_manifest_shape(&shaped(version, issue, ca, pver, fm)),
+                Ok(()),
+                "v{version} {issue} {ca} {pver} {fm}"
+            );
+        }
+        // One fault each: a legacy manifest with an issue block, an issued one without it, a
+        // companion the version does not carry, or a companion it must carry and lacks.
+        for (version, issue, ca, pver, fm) in [
+            (1, true, false, false, false),
+            (2, false, false, false, false),
+            (3, true, false, false, false),
+            (3, false, true, false, false),
+            (2, true, true, false, false),
+            (4, true, false, false, false),
+            (4, false, false, true, false),
+            (2, true, false, true, false),
+            (1, false, false, false, true),
+            (2, true, false, false, true),
+            (3, true, true, false, true),
+            (4, true, false, true, true),
+            (5, true, false, false, false),
+            (5, false, false, false, true),
+        ] {
+            assert_eq!(
+                check_manifest_shape(&shaped(version, issue, ca, pver, fm)),
+                Err(VerifyError::InvalidField("manifest issue schema")),
+                "v{version} {issue} {ca} {pver} {fm}"
+            );
+        }
+        for version in [0, 6, u16::MAX] {
+            assert_eq!(
+                check_manifest_shape(&shaped(version, true, false, false, false)),
+                Err(VerifyError::UnsupportedManifestVersion(version))
+            );
+        }
+        // The text-field bounds are each exact.
+        let at_limit = |mutate: &dyn Fn(&mut Manifest)| {
+            let mut manifest = shaped(2, true, false, false, false);
+            mutate(&mut manifest);
+            check_manifest_shape(&manifest)
+        };
+        assert_eq!(
+            at_limit(&|m| m.release = "r".repeat(MAX_RELEASE_BYTES)),
+            Ok(())
+        );
+        assert!(at_limit(&|m| m.release = "r".repeat(MAX_RELEASE_BYTES + 1)).is_err());
+        assert_eq!(
+            at_limit(&|m| m.facility = "F".repeat(MAX_FACILITY_BYTES)),
+            Ok(())
+        );
+        assert!(at_limit(&|m| m.facility = "F".repeat(MAX_FACILITY_BYTES + 1)).is_err());
+        assert_eq!(
+            at_limit(&|m| m.change_ref = "c".repeat(MAX_CHANGE_REF_BYTES)),
+            Ok(())
+        );
+        assert!(at_limit(&|m| m.change_ref = "c".repeat(MAX_CHANGE_REF_BYTES + 1)).is_err());
+        assert!(at_limit(&|m| {
+            m.reader_min = 2;
+            m.reader_max = 1;
+        })
+        .is_err());
+    }
 
     // Mutation killed: change the package size limit by dropping or combining one component's
     // allowance, or let the flag mask drift from the two v5 companions.
