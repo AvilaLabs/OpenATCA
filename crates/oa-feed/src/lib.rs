@@ -43,5 +43,5 @@ pub use crate::core::reader::{
     frame_work_refusal_retryable, BufferTooSmall, FrameReader, FrameWorkBudget, FrameWorkKind,
     FrameWorkRefusal, FrameWorkStats, DEFAULT_FRAME_WORK_LIMIT,
 };
-pub use crate::shell::stream::read_frames;
+pub use crate::shell::stream::{frames_in_window, read_frames, windows_overlap, WindowCounts};
 pub use crate::shell::summary::format_summary;

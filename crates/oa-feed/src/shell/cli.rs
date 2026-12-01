@@ -9,7 +9,11 @@
 //! oa-feed replay <file.oaf | file.oaf.gz>...
 //! oa-feed measure-rate <raw-file.oaf>...
 //! oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>
+//! oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>
 //! ```
+//!
+//! `slice` copies the frames received in the half-open range, byte for byte, to a new file; it
+//! refuses a damaged input, an existing output and a range that reaches into a sealed window.
 //!
 //! `--record` writes gzip-compressed `.oaf.gz` files, `--record-raw` plain `.oaf`. The optional
 //! `--sync-closed-segments` requests synchronous file and directory-entry sync on Linux whenever
@@ -99,6 +103,13 @@ pub enum Command {
         from_unix_secs: i64,
         to_unix_secs: i64,
     },
+    /// Copy the frames of one raw `.oaf` received in a half-open UTC range to a new file.
+    Slice {
+        input: PathBuf,
+        out: PathBuf,
+        from_unix_secs: i64,
+        to_unix_secs: i64,
+    },
     /// Print usage.
     Help,
 }
@@ -107,7 +118,7 @@ pub enum Command {
 pub const USAGE: &str =
     "usage:\n  oa-feed (--env <file> [--jar <jar>] [--java <java>] | --stdin) [--feed <name>] \
 [--record <dir> | --record-raw <dir>] [--sync-closed-segments] [--stop-on-recording-failure] [--max-bytes <n>] [--rotate-bytes <n>] [--duration <s>] \
-[--summary-every <s>] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>";
+[--summary-every <s>] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>\n  oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>";
 
 /// Parses arguments (without the program name).
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -148,6 +159,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
     if args.first().map(String::as_str) == Some("recordings") {
         return parse_recordings_query(args);
+    }
+    if args.first().map(String::as_str) == Some("slice") {
+        return parse_slice(args);
     }
     while let Some(a) = it.next() {
         let mut value = |name: &str| {
@@ -346,6 +360,59 @@ fn parse_recordings_query(args: &[String]) -> Result<Command, String> {
     Ok(Command::ListRecordings {
         dir: dir.ok_or("recordings query needs a directory")?,
         feed,
+        from_unix_secs,
+        to_unix_secs,
+    })
+}
+
+fn parse_slice(args: &[String]) -> Result<Command, String> {
+    let (mut from, mut to, mut out, mut input) = (None, None, None, None);
+    let mut i = 1;
+    while i < args.len() {
+        let a = args.get(i).map(String::as_str).unwrap_or_default();
+        let mut value = |name: &str| {
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match a {
+            "--from" if from.is_none() => {
+                from = Some(
+                    value("--from")?
+                        .parse::<i64>()
+                        .map_err(|_| "--from needs Unix seconds")?,
+                );
+            }
+            "--to" if to.is_none() => {
+                to = Some(
+                    value("--to")?
+                        .parse::<i64>()
+                        .map_err(|_| "--to needs Unix seconds")?,
+                );
+            }
+            "--out" if out.is_none() => out = Some(PathBuf::from(value("--out")?)),
+            other if !other.starts_with('-') && input.is_none() => {
+                input = Some(PathBuf::from(other));
+            }
+            other => return Err(format!("unexpected or repeated slice argument {other}")),
+        }
+        i += 1;
+    }
+    let from_unix_secs = from.ok_or("slice needs --from")?;
+    let to_unix_secs = to.ok_or("slice needs --to")?;
+    if from_unix_secs >= to_unix_secs {
+        return Err("slice range must be nonempty and half-open".into());
+    }
+    // The range is converted to nanoseconds by the caller; refuse what cannot be.
+    if from_unix_secs.checked_mul(1_000_000_000).is_none()
+        || to_unix_secs.checked_mul(1_000_000_000).is_none()
+    {
+        return Err("slice range is too large to convert to nanoseconds".into());
+    }
+    Ok(Command::Slice {
+        input: input.ok_or("slice needs an input file")?,
+        out: out.ok_or("slice needs --out")?,
         from_unix_secs,
         to_unix_secs,
     })

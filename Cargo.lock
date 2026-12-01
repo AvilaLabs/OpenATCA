@@ -198,6 +198,7 @@ version = "0.0.1"
 dependencies = [
  "oa-deflate",
  "oa-sealed",
+ "oa-sha256",
  "oa-zip",
 ]
 

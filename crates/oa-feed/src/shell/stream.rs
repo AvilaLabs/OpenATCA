@@ -6,7 +6,7 @@
 //! that did not finish) is reported by [`FrameReader::finish`] and counted here with the other
 //! damaged frames, never dropped silently.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 use crate::frame::{Frame, MAX_FRAME_LEN};
 use crate::reader::{FrameReader, FrameWorkBudget};
@@ -57,4 +57,67 @@ pub fn read_frames<R: Read>(src: &mut R, f: &mut dyn FnMut(&Frame<'_>)) -> io::R
         bad += 1;
     }
     Ok(bad)
+}
+
+/// What [`frames_in_window`] read and copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowCounts {
+    /// Well-formed frames read.
+    pub read: u64,
+    /// Frames copied: those received in the window.
+    pub kept: u64,
+    /// Bytes written to the output.
+    pub bytes: u64,
+}
+
+/// Copies, byte for byte, every frame of `src` received in the half-open window
+/// `from_ns <= recv_unix_ns < to_ns` (Unix ns) to `out`, in stream order, and counts what it
+/// read and kept. An empty window (`from_ns == to_ns`) copies nothing; an inverted one
+/// (`from_ns > to_ns`) is refused before anything is read. A damaged frame anywhere in `src`,
+/// or one cut short at its end, is refused with `InvalidData` after the stream is read, so a cut
+/// that is not whole is never reported as good; what was already written stays with the caller
+/// to discard.
+pub fn frames_in_window<R: Read, W: Write>(
+    src: &mut R,
+    out: &mut W,
+    from_ns: i64,
+    to_ns: i64,
+) -> io::Result<WindowCounts> {
+    if from_ns > to_ns {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the window is inverted: from is after to",
+        ));
+    }
+    let mut counts = WindowCounts::default();
+    let mut write_err: Option<io::Error> = None;
+    let damaged = read_frames(src, &mut |fr| {
+        counts.read += 1;
+        if write_err.is_some() || fr.recv_unix_ns < from_ns || fr.recv_unix_ns >= to_ns {
+            return;
+        }
+        match out.write_all(fr.raw) {
+            Ok(()) => {
+                counts.kept += 1;
+                counts.bytes += u64::try_from(fr.raw.len()).unwrap_or(u64::MAX);
+            }
+            Err(e) => write_err = Some(e),
+        }
+    })?;
+    if let Some(e) = write_err {
+        return Err(e);
+    }
+    if damaged > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{damaged} damaged frame(s) in the input"),
+        ));
+    }
+    Ok(counts)
+}
+
+/// Whether the half-open spans `[from_ns, to_ns)` and `[other_from_ns, other_to_ns)` share an
+/// instant. Used to refuse a cut that reaches into a sealed window.
+pub fn windows_overlap(from_ns: i64, to_ns: i64, other_from_ns: i64, other_to_ns: i64) -> bool {
+    from_ns < other_to_ns && other_from_ns < to_ns
 }

@@ -1,6 +1,6 @@
 //! Five minutes of real adsb.lol traffic (2026-11-14 21:00:00Z to 21:05:00Z, the ZAU box, one
 //! second frames, 681 aircraft) through the tracker path of `oa-scope-replay`, in normal CI: no
-//! `OPENATCA_DATA`, no `#[ignore]`. The excerpt is committed under `vectors/adsblol` with its
+//! `OPENATCA_DATA`, no `#[ignore]`. The excerpt is committed under `testdata/adsblol` with its
 //! hash, window and counts in `MANIFEST.tsv`; adsb.lol gave written permission on 2026-11-30
 //! (ODbL 1.0, credited). The test reads it directly, not through the sealed guard, because the
 //! guard needs a data root that CI does not have; the excerpt is a development day, and the test
@@ -9,9 +9,9 @@
 //! The path is the one `oa-scope-replay` runs on a clip: the live ADS-B adapter, the interval
 //! distribution of the measurements, `scoring_config`, one tracker. The accuracy measured is the
 //! tracker's own prediction error: before each report is applied, the confirmed track of that
-//! aircraft is predicted to the report's time and compared with the position the report gives.
-//! No earlier real-data test measures this, so the bounds below are the measured values plus
-//! 10 %; every count is pinned exactly from the first run.
+//! aircraft is predicted to the report's time and compared with the position the report gives;
+//! only reports the tracker applied are scored. No earlier real-data test measures this, so
+//! p50 and p95 are the measured values plus 10 %; every count is pinned exactly.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -40,7 +40,7 @@ const M_PER_DEG: f64 = 111_194.9;
 
 fn vectors(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vectors/adsblol")
+        .join("../../testdata/adsblol")
         .join(name);
     // seal-allow: a committed public excerpt (ODbL), read in CI where no data root or guard exists
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -60,8 +60,32 @@ fn manifest() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// What the tracker did with one report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Applied to the track's filter.
+    Applied,
+    /// Position innovation too large; not applied.
+    JumpRejected,
+    /// Same time and sensor as the newest update; dropped.
+    Duplicate,
+    /// Refused by validation.
+    Refused,
+}
+
+/// A report that met a confirmed track: its prediction error and what became of it.
+#[derive(Clone, Copy, Debug)]
+struct Compared {
+    err_m: f64,
+    /// Time since the track's newest update, ns.
+    age_ns: i64,
+    outcome: Outcome,
+}
+
 /// What one run measured.
 struct Run {
+    /// Every report that met a confirmed track, in time order.
+    compared: Vec<Compared>,
     /// Prediction errors in metres, sorted.
     errors: Vec<f64>,
     /// Reports with no live track of their address (the first report of a track).
@@ -99,21 +123,45 @@ fn run(reports: &Reports) -> Run {
     let mut scored = BTreeSet::new();
     let mut per: BTreeMap<u32, u64> = BTreeMap::new();
     let mut last = 0;
+    let mut compared = Vec::new();
+    let mut pending = None;
     for m in &meas {
         *per.entry(m.addr).or_default() += 1;
         last = m.toa_ns;
         match tracker_predict(&t, m.addr, m.toa_ns) {
             None => no_track += 1,
             Some((_, false, _)) => tentative += 1,
-            Some((row, true, _)) => {
+            Some((row, true, last_ns)) => {
                 let dn = f64::from(row.lat_e7 - m.lat_e7) * 1e-7 * M_PER_DEG;
                 let cos = (f64::from(m.lat_e7) * 1e-7).to_radians().cos();
                 let de = f64::from(row.lon_e7 - m.lon_e7) * 1e-7 * M_PER_DEG * cos;
-                errors.push(dn.hypot(de));
-                scored.insert(m.addr);
+                pending = Some((dn.hypot(de), m.addr, m.toa_ns, m.toa_ns - last_ns));
             }
         }
+        let before = *tracker_stats(&t);
         tracker_update(&mut t, m, &mut out);
+        if let Some((err_m, addr, toa_ns, age_ns)) = pending.take() {
+            let after = tracker_stats(&t);
+            let outcome = if after.duplicates > before.duplicates {
+                Outcome::Duplicate
+            } else if after.jump_rejected > before.jump_rejected {
+                Outcome::JumpRejected
+            } else if after.refused.iter().sum::<u64>() > before.refused.iter().sum::<u64>() {
+                Outcome::Refused
+            } else {
+                assert!(after.applied > before.applied, "{addr:06x} at {toa_ns}");
+                Outcome::Applied
+            };
+            if outcome == Outcome::Applied {
+                errors.push(err_m);
+                scored.insert(addr);
+            }
+            compared.push(Compared {
+                err_m,
+                age_ns,
+                outcome,
+            });
+        }
         if output_len(&out) > 4096 {
             output_hash_into(&mut h, &out);
             output_clear(&mut out);
@@ -136,6 +184,7 @@ fn run(reports: &Reports) -> Run {
     }
     never.retain(|a, _| !confirmed.contains(a));
     Run {
+        compared,
         errors,
         no_track,
         tentative,
@@ -318,10 +367,32 @@ fn check_no_track_lost(a: &Run) {
     assert_eq!(st.rows_unrepresentable + st.nan_covariance, 0);
 
     // Reports scored against a track, and those that could not be.
+    let count = |o| a.compared.iter().filter(|c| c.outcome == o).count();
     assert_eq!(
-        a.errors.len(),
+        count(Outcome::Applied),
+        25_683,
+        "compared and applied (scored)"
+    );
+    assert_eq!(
+        count(Outcome::JumpRejected),
+        73,
+        "compared, position innovation too large (not scored)"
+    );
+    assert_eq!(
+        count(Outcome::Duplicate),
+        107,
+        "compared, duplicate (not scored)"
+    );
+    assert_eq!(count(Outcome::Refused), 3, "compared, refused (not scored)");
+    assert_eq!(
+        a.compared.len(),
         25_866,
         "reports compared with a confirmed track"
+    );
+    assert_eq!(
+        a.errors.len(),
+        25_683,
+        "errors scored: the applied reports only"
     );
     assert_eq!(
         a.no_track, 726,
@@ -329,25 +400,42 @@ fn check_no_track_lost(a: &Run) {
     );
     assert_eq!(a.tentative, 679, "reports of a track still tentative");
     assert_eq!(
-        a.errors.len() as u64 + a.no_track + a.tentative,
+        a.compared.len() as u64 + a.no_track + a.tentative,
         27_271,
         "every report is scored or counted"
     );
 }
 
 fn check_accuracy(a: &Run) {
-    // Accuracy: the track's prediction against the next reported position, in metres. Bounds
-    // are the first run (p50 7.520, p95 49.713, max 4868.394) plus 10 %: no earlier real-data
-    // test pins these. The maximum is a report far from its track: the tracker rejected 73
-    // such jumps (above) and re-initialised one filter.
-    let (p50, p95, max) = (
-        pct(&a.errors, 50),
-        pct(&a.errors, 95),
-        *a.errors.last().unwrap(),
+    // Accuracy of the applied reports: the track's prediction, made before the report is
+    // applied, against the position the report gives, in metres. Reports the tracker did not
+    // apply (jump-rejected, duplicate, refused) are counted above and not scored. No earlier
+    // real-data test pins these, so p50 and p95 are the first run (7.486 and 48.104) plus 10 %.
+    let (p50, p95) = (pct(&a.errors, 50), pct(&a.errors, 95));
+    assert!(p50 > 0.0 && p50 <= 7.487 * 1.1, "p50 {p50}");
+    assert!(p95 <= 48.105 * 1.1, "p95 {p95}");
+    // Open finding TRK-F1 (2026-12-01): applied reports 0.5-1.5 km off a track updated under
+    // 10 s earlier. Under investigation; these pins lock current behaviour and must change when
+    // the finding is resolved.
+    // p99 and the maximum are pinned to a micrometre (the float maths is not bit-reproducible
+    // across platforms). The maximum, 4868.39 m (address a0b43c, 181 s into the window), is a
+    // report applied 88 s after its track's previous update, as an unconfirmed move.
+    let (p99, max) = (pct(&a.errors, 99), *a.errors.last().unwrap());
+    assert!((p99 - 199.999_768_205_041_16).abs() < 1e-6, "p99 {p99}");
+    assert!((max - 4_868.393_710_025_901).abs() < 1e-6, "max {max}");
+    assert_eq!(
+        a.stats.moves_unconfirmed, 36,
+        "applied reports taken as unconfirmed moves"
     );
-    assert!(p50 > 0.0 && p50 <= 7.521 * 1.1, "p50 {p50}");
-    assert!(p95 <= 49.714 * 1.1, "p95 {p95}");
-    assert!(max <= 4868.4 * 1.1, "max {max}");
+    let near = a
+        .compared
+        .iter()
+        .filter(|c| c.outcome == Outcome::Applied && c.err_m > 500.0 && c.age_ns < 10_000_000_000)
+        .count();
+    assert_eq!(
+        near, 24,
+        "applied reports over 500 m whose track was updated under 10 s before"
+    );
 }
 
 // REQ: OA-RPL-039, OA-TRK-025, OA-TRUTH-015

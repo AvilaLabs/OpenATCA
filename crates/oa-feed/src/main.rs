@@ -9,7 +9,7 @@
 //! file is passed to the bridge as a path and never opened here, so no credential enters this
 //! process.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command as Proc, ExitCode, Stdio};
 use std::sync::mpsc::{
@@ -26,8 +26,8 @@ use oa_feed::replay::{
     replay_files_counted, replay_files_counted_with_rate, GzNoteKind, HourlyRateMeter,
 };
 use oa_feed::{
-    encode_frame_mono, format_summary, frame_work_refusal_retryable, FrameReader, FrameWorkBudget,
-    FrameWorkRefusal, MAX_FRAME_LEN,
+    encode_frame_mono, format_summary, frame_work_refusal_retryable, frames_in_window,
+    windows_overlap, FrameReader, FrameWorkBudget, FrameWorkRefusal, WindowCounts, MAX_FRAME_LEN,
 };
 use oa_zip::TruncStage;
 
@@ -135,6 +135,24 @@ fn main() -> ExitCode {
         }
         Ok(Command::Replay(files)) => replay(&files),
         Ok(Command::MeasureRate(files)) => measure_rate(&files),
+        Ok(Command::Slice {
+            input,
+            out,
+            from_unix_secs,
+            to_unix_secs,
+        }) => match slice(&input, &out, from_unix_secs, to_unix_secs) {
+            Ok(c) => {
+                println!(
+                    "slice frames_read={} frames_kept={} bytes={}",
+                    c.read, c.kept, c.bytes
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("oa-feed: slice refused: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(Command::ListRecordings {
             dir,
             feed,
@@ -174,6 +192,40 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Copies the frames of `input` received in `[from, to)` seconds to the new file `out`. The
+/// input goes through the sealed guard, a range that reaches into a sealed window is refused, and
+/// an output that cannot be made whole is removed.
+fn slice(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    from_secs: i64,
+    to_secs: i64,
+) -> Result<WindowCounts, String> {
+    let ns = |s: i64| s.checked_mul(1_000_000_000).ok_or("range overflows");
+    let (from_ns, to_ns) = (ns(from_secs)?, ns(to_secs)?);
+    if oa_sealed::sealed_windows()
+        .iter()
+        .any(|w| windows_overlap(from_ns, to_ns, w.from_ns, w.to_ns))
+    {
+        return Err("the range reaches into a sealed window (OA-SEAL-001)".into());
+    }
+    oa_sealed::refuse(out)?;
+    let mut src = oa_sealed::open(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    // seal-allow: creates the slice's own output file (create_new); reads nothing
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut w = io::BufWriter::new(file);
+    let done =
+        frames_in_window(&mut src, &mut w, from_ns, to_ns).and_then(|c| w.flush().map(|()| c));
+    done.map_err(|e| {
+        let _ = std::fs::remove_file(out);
+        e.to_string()
+    })
 }
 
 fn measure_rate(files: &[PathBuf]) -> ExitCode {
