@@ -5090,6 +5090,22 @@ fn display_list_columns_consistent(list: &DisplayList) -> bool {
         ])
 }
 
+/// Test-only: replaces the age at which a measurement is marked old (OA-DSP-099); `i64::MAX`
+/// means the mark can never fire. Not a preset field.
+#[cfg(test)]
+pub(crate) fn surveillance_set_meas_old_ns_for_test(s: &mut Surveillance, meas_old_ns: i64) {
+    s.scope.cfg.convert.meas_old_ns = meas_old_ns;
+}
+
+/// Test-only: the conflict-alert net's state at `now_ns`, as text.
+#[cfg(test)]
+pub(crate) fn surveillance_ca_net_state_for_test(s: &Surveillance, now_ns: i64) -> String {
+    format!(
+        "{:?}",
+        oa_safety::net::net_status(&s.states, &s.inhibits, NetId::ConflictAlert, now_ns).state
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn surveillance_overlay_primitive_counts(s: &Surveillance) -> OverlayPrimitiveCounts {
     OverlayPrimitiveCounts {
@@ -11863,5 +11879,102 @@ mod tests {
         assert!(
             on.lines > 0 && on.rects > 0 && on.circles > 0 && on.texts > 0 && on.text_bytes > 0
         );
+    }
+
+    // The session's scope path and the standalone conversion agree on the flag and the age of
+    // every target: fresh, old, 99+ and unknown (no time, or a time after the frame).
+    // REQ: OA-DSP-099
+    #[test]
+    fn the_session_and_the_standalone_conversion_give_the_same_measurement_marks() {
+        use oa_scope_replay::rows::{targets_at, DEFAULT_CONVERT};
+        const S: i64 = 1_000_000_000;
+        let now = 1_000 * S;
+        // (address, newest measurement time): fresh, old 45 s, 150 s, none, after the frame.
+        let cases: [(u32, i64); 5] = [
+            (0x10, now - S),
+            (0x11, now - 45 * S),
+            (0x12, now - 150 * S),
+            (0x13, 0),
+            (0x14, now + S),
+        ];
+        let mut snapshot = output_new(8);
+        let mut tracks = Vec::new();
+        for (k, &(address, measured_ns)) in (0..).zip(&cases) {
+            let mut row = rate_row(O_HAS_ALT, 0.0, 1.0);
+            row.t_ns = now;
+            row.addr = address;
+            row.lat_e7 = 410_000_000 + 2_000_000 * k;
+            row.lon_e7 = -870_000_000;
+            oa_track::output_push(&mut snapshot, &row);
+            tracks.push(ObservedTrack {
+                state_ns: now,
+                newest_source_ns: measured_ns,
+                address,
+                lat_e7: row.lat_e7,
+                lon_e7: row.lon_e7,
+                altitude_ft: 5_000,
+                vertical_rate_fpm: 0,
+                east_mmps: 0,
+                north_mmps: 0,
+                r95_mm: 10_000,
+            });
+        }
+        let mut s = new_surveillance();
+        render_scope_frame(
+            &mut s,
+            ScopeRenderContext {
+                time_ns: now,
+                include_surveillance: true,
+                ownership: None,
+                snapshot: &snapshot,
+                tracks: &tracks,
+                ca_presented: &[],
+                ca_suppressed_open: &[],
+                feeds: &[],
+                traffic_block_policies: None,
+                msaw: None,
+            },
+        )
+        .expect("scope frame");
+        let session = targets_columns(&s.scope.set);
+        // The standalone path: the same rows, the measurement times as its own column.
+        let measured: Vec<i64> = cases.iter().map(|c| c.1).collect();
+        let mut buf = ColumnBuf::default();
+        let mut cols = row_columns(&snapshot, &mut buf);
+        cols.meas_ns = Some(&measured);
+        let mut store = RowStore::default();
+        store_add(&mut store, &cols, now).expect("rows");
+        assert_eq!(store_finish(&mut store), 0);
+        let mut set = oa_display::core::traffic::targets_new(8).expect("set");
+        targets_at(
+            &store,
+            &Callsigns::default(),
+            now,
+            &DEFAULT_CONVERT,
+            &s.scope.view.proj,
+            &mut set,
+        );
+        let standalone = targets_columns(&set);
+        assert_eq!(session.addr, standalone.addr);
+        assert_eq!(session.flags, standalone.flags);
+        assert_eq!(session.meas_age_s, standalone.meas_age_s);
+        use oa_display::core::traffic::{
+            MEAS_AGE_99_PLUS, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
+        };
+        assert_eq!(
+            session
+                .flags
+                .iter()
+                .map(|f| f & (T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN))
+                .collect::<Vec<_>>(),
+            [
+                0,
+                T_MEASUREMENT_OLD,
+                T_MEASUREMENT_OLD,
+                T_MEASUREMENT_AGE_UNKNOWN,
+                T_MEASUREMENT_AGE_UNKNOWN
+            ]
+        );
+        assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
     }
 }

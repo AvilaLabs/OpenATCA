@@ -82,3 +82,152 @@ fn tracks_that_keep_reporting_never_show_old() {
     let rows = tag_rows_after(&all, 40);
     assert!(!shows(&rows, "OLD") && !shows(&rows, "OLD?"), "{rows:?}");
 }
+
+// ---- the mark does not touch conflict alert ----
+
+const S: i64 = 1_000_000_000;
+/// Two co-located pairs: (0, 1) and (2, 3).
+const PAIR_TRACKS: [u32; 4] = [0, 1, 2, 3];
+
+fn pair_runtime() -> RegionalRuntime {
+    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.max_tracks = 4;
+    profile.surveillance.max_candidate_pairs = 6;
+    profile.surveillance.max_open_alerts = 4;
+    profile.max_flights = 4;
+    let model = synthetic_model().expect("public synthetic adaptation");
+    let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode synthetic model");
+    let cfg = SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 90.0,
+    };
+    regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", cfg, profile)
+        .expect("four-track runtime")
+}
+
+/// A stationary report of aircraft `k` at 20,000 ft; aircraft 2p and 2p+1 stand together.
+fn pair_report(runtime: &RegionalRuntime, second: i64, k: u32) -> NormalizedEvent {
+    let time_ns = second * S;
+    NormalizedEvent {
+        receipt_ns: time_ns,
+        input_receipt_ns: time_ns,
+        source_ns: time_ns,
+        sequence: u64::try_from(second).unwrap() * 100 + u64::from(k),
+        source_message_id: None,
+        source: SourceKind::Surveillance,
+        identity: Identity {
+            flight_gufi: 0,
+            aircraft_address: 0x00ac_0000 + k,
+        },
+        centre: runtime.centre,
+        kind: EventKind::Position {
+            latitude_e7: 410_000_000,
+            longitude_e7: -870_000_000 + 5_000_000 * i32::try_from(k / 2).unwrap(),
+            altitude_ft: Some(20_000),
+            east_mmps: 0,
+            north_mmps: 0,
+            vertical_rate_fpm: Some(0),
+            track_callsign: None,
+            accuracy: crate::input::PositionAccuracy::FIXED_10M,
+            squawk: None,
+        },
+    }
+}
+
+/// Aircraft 1 reports through 5 s and then falls silent while it coasts; the others report every
+/// second to 40 s. Everything the conflict alert produces, and the drawn text rows, per frame.
+fn run_pairs(meas_old_ns: Option<i64>) -> Vec<(String, Vec<String>, usize)> {
+    let mut runtime = pair_runtime();
+    if let Some(ns) = meas_old_ns {
+        surveillance::surveillance_set_meas_old_ns_for_test(&mut runtime.surveillance, ns);
+    }
+    let mut out = Vec::new();
+    for second in 1..=40 {
+        let events = PAIR_TRACKS
+            .iter()
+            .filter(|&&k| !(k == 1 && second > 5))
+            .map(|&k| pair_report(&runtime, second, k))
+            .collect();
+        let frame = regional_step(
+            &mut runtime,
+            &ReceiptBatch {
+                receipt_ns: second * S,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .expect("frame");
+        let s = &frame.surveillance;
+        let ca = format!(
+            "{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{}|{}",
+            s.ca_open,
+            s.ca_closed,
+            s.ca_altitude_lost,
+            s.ca_suppressed,
+            s.ca_suppressed_overflow,
+            s.ca_stats,
+            s.ca_product,
+            s.ca_work_short,
+            s.ca_input_short,
+            surveillance::surveillance_ca_net_state_for_test(&runtime.surveillance, second * S),
+        );
+        let state = format!("{ca}|{:?}|{:?}|{:?}", s.tracks, s.flags, s.track_loss);
+        let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
+            .expect("runtime text rows")
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        out.push((
+            oa_sha256::to_hex(&oa_sha256::sha256(state.as_bytes())),
+            rows,
+            s.ca_open.len(),
+        ));
+    }
+    out
+}
+
+/// `row` without an `OLD nn` mark; `None` when nothing else is left of it.
+fn without_old(row: &str) -> Option<String> {
+    let mut words = Vec::new();
+    let mut skip = false;
+    for word in row.split(' ') {
+        if skip {
+            skip = false;
+        } else if word == "OLD" {
+            skip = true;
+        } else {
+            words.push(word);
+        }
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+// One of a conflict pair goes 35 s without a measurement while it coasts. With the mark on and
+// with a boundary it can never reach: the alerts, the net state, the tracks and the tracker's
+// flags are identical in every frame, and the frames differ only by the `OLD` tag.
+// REQ: OA-DSP-099
+#[test]
+fn the_old_mark_changes_nothing_in_conflict_alert_and_only_the_tag_in_the_frame() {
+    let marked = run_pairs(None);
+    let never = run_pairs(Some(i64::MAX));
+    assert_eq!(marked.len(), never.len());
+    for (second, (a, b)) in (1..).zip(marked.iter().zip(&never)) {
+        assert_eq!(a.0, b.0, "conflict alert state at {second} s");
+        let strip = |rows: &[String]| -> Vec<String> {
+            rows.iter().filter_map(|r| without_old(r)).collect()
+        };
+        assert_eq!(strip(&a.1), strip(&b.1), "frame at {second} s");
+    }
+    let last = |frames: &[(String, Vec<String>, usize)]| frames.last().unwrap().1.clone();
+    assert!(
+        last(&marked).iter().any(|row| row.ends_with("OLD 35")),
+        "{:?}",
+        last(&marked)
+    );
+    assert!(
+        marked.last().unwrap().2 > 0 && never.last().unwrap().2 > 0,
+        "the pair is still in conflict while one track coasts"
+    );
+    assert!(!last(&never).iter().any(|row| row.contains("OLD")));
+}

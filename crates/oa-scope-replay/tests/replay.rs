@@ -3461,10 +3461,70 @@ fn an_unknown_measurement_age_is_marked_and_never_read_as_fresh() {
     assert_eq!(aged_flags(None, 0), unknown, "no column");
     assert_eq!(aged_flags(Some(T0 + 1), 0), unknown, "later than the frame");
     assert_eq!(aged_flags(Some(i64::MIN), 0), unknown, "overflow");
+    // A lag the row's 32-bit millisecond field cannot hold (about 49.7 days) is unknown too.
+    assert_eq!(aged_flags(Some(-S), 0), unknown, "lag beyond the field");
+    assert_eq!(aged_flags(Some(1), 0), unknown, "lag beyond the field");
     assert_eq!(
-        aged_flags(Some(-S), 0),
+        aged_flags(Some(T0 - 100_000 * S), 0),
         (T_MEASUREMENT_OLD, MEAS_AGE_99_PLUS)
     );
+}
+
+// The row keeps the lag in whole milliseconds, rounded down; that must not move the 30 s mark.
+// REQ: OA-DSP-099
+#[test]
+fn rounding_the_lag_down_does_not_move_the_thirty_second_boundary() {
+    assert_eq!(meas_lag_of(T0, T0 - 30 * S), 30_000);
+    assert_eq!(meas_lag_of(T0, T0 - 29_999_500_000), 29_999);
+    assert_eq!(aged_flags(Some(T0 - 30 * S), 0), (T_MEASUREMENT_OLD, 30));
+    assert_eq!(aged_flags(Some(T0 - 29_999_500_000), 0), (0, 0));
+    assert_eq!(
+        aged_flags(Some(T0 - 30_000_999_999), 0),
+        (T_MEASUREMENT_OLD, 30)
+    );
+    // Sentinel cases of the lag itself.
+    assert_eq!(meas_lag_of(T0, 0), MEAS_LAG_UNKNOWN);
+    assert_eq!(meas_lag_of(T0, T0 + 1), MEAS_LAG_UNKNOWN);
+    assert_eq!(meas_lag_of(i64::MAX, i64::MIN), MEAS_LAG_UNKNOWN);
+    let max_ms = i64::from(u32::MAX) - 1;
+    assert_eq!(meas_lag_of(T0, T0 - max_ms * 1_000_000), u32::MAX - 1);
+    assert_eq!(
+        meas_lag_of(T0, T0 - (max_ms + 1) * 1_000_000),
+        MEAS_LAG_UNKNOWN
+    );
+}
+
+// The age is the row's age at the frame plus the lag behind the row.
+// REQ: OA-DSP-099
+#[test]
+fn the_age_at_a_later_frame_adds_the_frames_distance_from_the_row() {
+    let store = aged_store(Some(T0 - 28 * S), 0);
+    let mut set = targets_new(2).unwrap();
+    // Ended rows are not shown (stale 3 s), so widen the stale window to ask 2 s later.
+    let cfg = ConvertConfig {
+        stale_ns: 10 * S,
+        ..DEFAULT_CONVERT
+    };
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0 + S,
+        &cfg,
+        &proj(),
+        &mut set,
+    );
+    assert_eq!(targets_columns(&set).flags[0], 0, "29 s");
+    targets_clear(&mut set);
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0 + 2 * S,
+        &cfg,
+        &proj(),
+        &mut set,
+    );
+    assert_eq!(targets_columns(&set).flags[0], T_MEASUREMENT_OLD, "30 s");
+    assert_eq!(targets_columns(&set).meas_age_s[0], 30);
 }
 
 // A track can be coasting and old at once; neither bit hides the other.

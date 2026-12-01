@@ -148,6 +148,23 @@ pub struct RowColumns<'a> {
     pub meas_ns: Option<&'a [i64]>,
 }
 
+/// [`Row::meas_lag_ms`] when the measurement time is not known.
+pub const MEAS_LAG_UNKNOWN: u32 = u32::MAX;
+
+/// The lag of a measurement at `meas_ns` behind a row at `t_ns`, whole milliseconds rounded down,
+/// or [`MEAS_LAG_UNKNOWN`] for no time (0), a measurement after the row, an overflow, or a lag the
+/// field cannot hold.
+pub fn meas_lag_of(t_ns: i64, meas_ns: i64) -> u32 {
+    if meas_ns == 0 {
+        return MEAS_LAG_UNKNOWN;
+    }
+    t_ns.checked_sub(meas_ns)
+        .filter(|&d| d >= 0)
+        .and_then(|d| u32::try_from(d / 1_000_000).ok())
+        .filter(|&ms| ms != MEAS_LAG_UNKNOWN)
+        .unwrap_or(MEAS_LAG_UNKNOWN)
+}
+
 /// One stored row, the columns the display needs, ready to show (fixed point where it is state).
 /// Plain data (A1).
 ///
@@ -155,25 +172,26 @@ pub struct RowColumns<'a> {
 /// drawn circle; every other column is fixed point.
 // Budget: one per kept tracker row, built per row on the way into the columns of an address
 // (the store itself is struct-of-arrays, A3). 40 bytes packed with no padding after field
-// reordering (56 with the measurement time below). A7.1: +8 bytes over the former 32-byte record carries the code, source time, and
+// reordering. A7.1: +8 bytes over the former 32-byte record carries the code, source time, and
 // conflict state so the display shows the observation age without claiming it is current.
 // A7.1: +8 bytes (two for the vertical rate, six of alignment padding) so the display can show a
 // trend or say the rate is unknown.
-// A7.1: +8 bytes (the six bytes of padding are not enough for a time) carry the time of the newest
-// measurement, so the display can show its age (OA-DSP-099).
+// A7.1: the measurement lag (4 bytes) takes four of the six bytes of padding, so the display can
+// show the age of the newest measurement (OA-DSP-099): still 48.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Row {
     pub t_ns: i64,
     pub ident_ns: i64,
-    /// Time of the newest measurement applied to the track, Unix ns; 0 when there is none.
-    pub meas_ns: i64,
     pub lat_e7: i32,
     pub lon_e7: i32,
     /// Feet, or [`NO_ALT`]; a real altitude is never `NO_ALT`.
     pub alt_ft: i32,
     /// 95% radius, metres; NaN when it could not be computed.
     pub r95_m: f32,
+    /// Whole milliseconds (rounded down) from the newest measurement applied to the track to
+    /// `t_ns`, or [`MEAS_LAG_UNKNOWN`].
+    pub meas_lag_ms: u32,
     pub ident: u16,
     /// Ground speed 0.1 kt, or [`NO_U16`].
     pub gs_dkt: u16,
@@ -185,7 +203,7 @@ pub struct Row {
     pub flags: u8,
     pub ident_conflict: u8,
 }
-const _: () = assert!(core::mem::size_of::<Row>() == 56);
+const _: () = assert!(core::mem::size_of::<Row>() == 48);
 
 /// The rows of one address in columns (A3), sharing an index; in time order once `store_finish`
 /// (shell) has run. Visible to this crate only, for the shell's builder (A4, A5).
@@ -195,7 +213,7 @@ pub(crate) struct AddrRows {
     pub(crate) t_ns: Vec<i64>,
     pub(crate) ident: Vec<u16>,
     pub(crate) ident_ns: Vec<i64>,
-    pub(crate) meas_ns: Vec<i64>,
+    pub(crate) meas_lag_ms: Vec<u32>,
     pub(crate) ident_conflict: Vec<u8>,
     pub(crate) lat_e7: Vec<i32>,
     pub(crate) lon_e7: Vec<i32>,
@@ -469,7 +487,7 @@ fn row_at(v: &AddrRows, i: usize) -> Option<Row> {
         t_ns: *v.t_ns.get(i)?,
         ident: *v.ident.get(i)?,
         ident_ns: *v.ident_ns.get(i)?,
-        meas_ns: *v.meas_ns.get(i)?,
+        meas_lag_ms: *v.meas_lag_ms.get(i)?,
         ident_conflict: *v.ident_conflict.get(i)?,
         lat_e7: *v.lat_e7.get(i)?,
         lon_e7: *v.lon_e7.get(i)?,
@@ -537,11 +555,14 @@ fn target_of(
     // The age of the newest measurement applied to the track, never of the predicted state. A
     // missing time (0), one after the frame, or an age that does not fit is unknown, never fresh.
     let mut meas_age_s = 0;
-    let age_ns = if row.meas_ns == 0 {
-        None
-    } else {
-        t_ns.checked_sub(row.meas_ns).filter(|&a| a >= 0)
-    };
+    // The row is at or before the frame, so the age is the row's age plus the lag behind it.
+    let age_ns = (row.meas_lag_ms != MEAS_LAG_UNKNOWN)
+        .then(|| {
+            t_ns.checked_sub(row.t_ns)
+                .filter(|&a| a >= 0)?
+                .checked_add(i64::from(row.meas_lag_ms) * 1_000_000)
+        })
+        .flatten();
     match age_ns {
         None => flags |= T_MEASUREMENT_AGE_UNKNOWN,
         Some(a) if a >= cfg.meas_old_ns => {

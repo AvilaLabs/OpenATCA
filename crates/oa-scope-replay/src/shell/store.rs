@@ -8,9 +8,9 @@
 //! constants of the core.
 
 use crate::core::rows::{
-    alt_to_ft, velocity_of, CallsignStats, Callsigns, Row, RowColumns, RowStore, RowsError,
-    StoreStats, MAX_CALLSIGN_REPORTS, MAX_ROWS_PER_ADDRESS, MAX_STORE_ADDRESSES, MAX_STORE_ROWS,
-    RF_HAS_ALT, RF_REACQUIRED,
+    alt_to_ft, meas_lag_of, velocity_of, CallsignStats, Callsigns, Row, RowColumns, RowStore,
+    RowsError, StoreStats, MAX_CALLSIGN_REPORTS, MAX_ROWS_PER_ADDRESS, MAX_STORE_ADDRESSES,
+    MAX_STORE_ROWS, RF_HAS_ALT, RF_REACQUIRED,
 };
 use oa_display::core::traffic::{NO_ALT, NO_U16};
 use oa_track::{ident_conflict_emergency, IDENT_CONFLICT_MAX, NO_IDENT, NO_IDENT_NS};
@@ -175,7 +175,7 @@ pub fn store_add_with(
             t_ns,
             ident,
             ident_ns,
-            meas_ns,
+            meas_lag_ms: meas_lag_of(t_ns, meas_ns),
             ident_conflict,
             lat_e7,
             lon_e7,
@@ -199,7 +199,7 @@ pub fn store_add_with(
         v.t_ns.push(row.t_ns);
         v.ident.push(row.ident);
         v.ident_ns.push(row.ident_ns);
-        v.meas_ns.push(row.meas_ns);
+        v.meas_lag_ms.push(row.meas_lag_ms);
         v.ident_conflict.push(row.ident_conflict);
         v.lat_e7.push(row.lat_e7);
         v.lon_e7.push(row.lon_e7);
@@ -246,7 +246,7 @@ pub fn store_finish(store: &mut RowStore) -> u64 {
         let ok = gather(&mut v.t_ns, &order)
             && gather(&mut v.ident, &order)
             && gather(&mut v.ident_ns, &order)
-            && gather(&mut v.meas_ns, &order)
+            && gather(&mut v.meas_lag_ms, &order)
             && gather(&mut v.ident_conflict, &order)
             && gather(&mut v.lat_e7, &order)
             && gather(&mut v.lon_e7, &order)
