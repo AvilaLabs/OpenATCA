@@ -380,6 +380,9 @@ pub struct Surveillance {
     /// The selected flight's ownership, set by the runtime before each control redraw; none draws
     /// no line. It is overlay input only: the observed frame and its base never carry it.
     ownership: Option<OwnershipLine>,
+    /// The conflict probe's strip notice, set by the runtime: kept across presentations until the
+    /// next probe cycle sets it again.
+    probe_notice: Option<&'static str>,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
@@ -718,6 +721,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         data_blocks_decluttered: source.data_blocks_decluttered,
         ownership_clipped: source.ownership_clipped,
         ownership: source.ownership,
+        probe_notice: source.probe_notice,
         priority_text_start: source.priority_text_start,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
@@ -1375,6 +1379,8 @@ pub(crate) fn status_aux_text_rows() -> Result<usize, String> {
         .and_then(|rows| rows.checked_add(1))
         // The track-loss notice row.
         .and_then(|rows| rows.checked_add(1))
+        // The probe notice.
+        .and_then(|rows| rows.checked_add(1))
         // The alert-control notice, on the mode row.
         .and_then(|rows| rows.checked_add(1))
         .and_then(|rows| rows.checked_add(NOTE_TEXT_ROWS))
@@ -1389,10 +1395,14 @@ pub(crate) fn status_aux_text_bytes() -> Result<usize, String> {
     let loss = plan
         .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
         .ok_or("track-loss notice row is unavailable")?;
+    let probe = plan
+        .row(oa_display::core::status_strip::StatusStripRow::ProbeNotice)
+        .ok_or("probe notice row is unavailable")?;
     STATUS_AUX_TEXT_BYTES
         .checked_add(notice.max_chars())
         .and_then(|bytes| bytes.checked_add(loss.max_chars()))
         .and_then(|bytes| bytes.checked_add(crate::alert_control::NOTICE_MAX_CHARS))
+        .and_then(|bytes| bytes.checked_add(probe.max_chars()))
         .and_then(|bytes| bytes.checked_add(NOTE_TEXT_BYTES))
         .ok_or_else(|| "operator status text reservation overflow".into())
 }
@@ -1560,6 +1570,7 @@ pub fn surveillance_new_with_profile_and_ca(
         data_blocks_decluttered: 0,
         ownership_clipped: false,
         ownership: None,
+        probe_notice: None,
         priority_text_start: None,
         traffic_blocks: Vec::new(),
         block_grid: BlockGrid::new(
@@ -3558,6 +3569,9 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         }
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     }
+    if let Some(text) = s.probe_notice {
+        push_strip_notice(s, StatusStripRow::ProbeNotice, text)?;
+    }
     Ok(())
 }
 
@@ -3782,6 +3796,7 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     let (data_block, loss) = strip_notice_parts(s)?;
     warnings.extend(data_block);
     warnings.extend(loss);
+    warnings.extend(s.probe_notice.map(str::to_owned));
     Ok(warnings)
 }
 
@@ -5398,6 +5413,12 @@ pub fn surveillance_present_controls(
         None,
     )
     .map(|(digest, _)| digest)
+}
+
+/// Set the notice the next presentation writes in the mode row's free part (the conflict probe's
+/// degraded and unloaded-airspace state). Not a frame; the next presentation draws it.
+pub(crate) fn surveillance_set_probe_notice(s: &mut Surveillance, notice: Option<&'static str>) {
+    s.probe_notice = notice;
 }
 
 pub(crate) fn surveillance_present_controls_with_mode(
@@ -13440,5 +13461,37 @@ mod reserved_tables_tests {
             .filter(|l| l.contains(": Vec::with_capacity("))
             .count();
         assert_eq!(direct, 0);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod status_reservation_tests {
+    use super::*;
+
+    // The operator status reservation counts the probe notice row and its text beside the existing
+    // notice rows.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_status_reservation_counts_the_probe_notice_row_and_text() {
+        let plan = regional_status_plan().unwrap();
+        let probe = plan
+            .row(oa_display::core::status_strip::StatusStripRow::ProbeNotice)
+            .unwrap()
+            .max_chars();
+        let loss = plan
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let omitted = plan
+            .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
+            .unwrap()
+            .max_chars();
+        assert_eq!(
+            status_aux_text_bytes().unwrap(),
+            STATUS_AUX_TEXT_BYTES + omitted + loss + probe + NOTE_TEXT_BYTES
+        );
+        // 28 rows before the probe notice row was added, and one for it.
+        assert_eq!(status_aux_text_rows().unwrap(), 29);
     }
 }

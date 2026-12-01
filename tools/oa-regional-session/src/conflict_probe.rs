@@ -9,10 +9,11 @@ use oa_airspace::core::geom::Area;
 use oa_ca::probe::{probe_pair, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
 use oa_flight::trajectory as t;
 
-pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 75_656;
+pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 97_896;
 
-/// Fixed startup-owned workspace. At 75,656 bytes it holds two bounded route-profile offset sets,
-/// their shared pair timeline, two predictor output sets, and two aligned SoA trajectories.
+/// Fixed startup-owned workspace. At 97,896 bytes it holds two bounded route-profile offset sets,
+/// their shared pair timeline, two predictor output sets, two aligned SoA trajectories for the
+/// pair's merged timeline, and two single-flight trajectories for `probe_active_pair`.
 #[repr(C)]
 pub struct ConflictProbeScratch {
     offsets_a: [i64; t::MAX_PROFILE_SAMPLES],
@@ -22,8 +23,26 @@ pub struct ConflictProbeScratch {
     samples_b: [t::HorizonOutput; t::MAX_PAIR_PROFILE_SAMPLES],
     trajectory_a: ProbeTrajectory,
     trajectory_b: ProbeTrajectory,
+    sampled_a: ProbeTrajectory,
+    sampled_b: ProbeTrajectory,
 }
 const _: () = assert!(core::mem::size_of::<ConflictProbeScratch>() == CONFLICT_PROBE_SCRATCH_BYTES);
+
+/// An empty trajectory, for fixed tables sized at start.
+pub const EMPTY_PROBE_TRAJECTORY: ProbeTrajectory = ProbeTrajectory {
+    gufi: [0; 16],
+    aircraft_address: 0,
+    centre: [0; 4],
+    plan_id: [0; 12],
+    reserved_key_align: [0; 4],
+    state_ms: 0,
+    sample_count: 0,
+    reserved_sample_count: [0; 6],
+    time_ms: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
+    lat_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
+    lon_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
+    altitude_ft: [t::NO_ALTITUDE_FT; oa_ca::probe::PROBE_MAX_SAMPLES],
+};
 
 impl ConflictProbeScratch {
     /// Allocate no memory; construct this once in caller-owned startup storage and reuse it.
@@ -40,28 +59,16 @@ impl ConflictProbeScratch {
             refusal: t::Refusal::None,
             reserved: [0; 2],
         };
-        const EMPTY_TRAJECTORY: ProbeTrajectory = ProbeTrajectory {
-            gufi: [0; 16],
-            aircraft_address: 0,
-            centre: [0; 4],
-            plan_id: [0; 12],
-            reserved_key_align: [0; 4],
-            state_ms: 0,
-            sample_count: 0,
-            reserved_sample_count: [0; 6],
-            time_ms: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
-            lat_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
-            lon_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
-            altitude_ft: [t::NO_ALTITUDE_FT; oa_ca::probe::PROBE_MAX_SAMPLES],
-        };
         Self {
             offsets_a: [0; t::MAX_PROFILE_SAMPLES],
             offsets_b: [0; t::MAX_PROFILE_SAMPLES],
             pair_offsets: [0; t::MAX_PAIR_PROFILE_SAMPLES],
             samples_a: [EMPTY_HORIZON; t::MAX_PAIR_PROFILE_SAMPLES],
             samples_b: [EMPTY_HORIZON; t::MAX_PAIR_PROFILE_SAMPLES],
-            trajectory_a: EMPTY_TRAJECTORY,
-            trajectory_b: EMPTY_TRAJECTORY,
+            trajectory_a: EMPTY_PROBE_TRAJECTORY,
+            trajectory_b: EMPTY_PROBE_TRAJECTORY,
+            sampled_a: EMPTY_PROBE_TRAJECTORY,
+            sampled_b: EMPTY_PROBE_TRAJECTORY,
         }
     }
 }
@@ -83,6 +90,15 @@ fn seed_trajectory(input: &t::TrajectoryIssueInput<'_>, output: &mut ProbeTrajec
     output.reserved_sample_count = [0; 6];
 }
 
+/// A predictor sample is usable when it is available, at the offset asked, at the time that offset
+/// gives from the state epoch, and has its reserved bytes clear.
+fn horizon_sample_ok(sample: &t::HorizonOutput, offset: i64, state_ms: i64) -> bool {
+    sample.available == t::Availability::Available
+        && sample.horizon_ms == offset
+        && state_ms.checked_add(offset) == Some(sample.predicted_time_ms)
+        && sample.reserved == [0; 2]
+}
+
 fn fill_trajectory(
     input: &t::TrajectoryIssueInput<'_>,
     offsets: &[i64],
@@ -97,11 +113,7 @@ fn fill_trajectory(
         return false;
     }
     for (index, (offset, sample)) in offsets.iter().zip(samples).enumerate() {
-        if sample.available != t::Availability::Available
-            || sample.horizon_ms != *offset
-            || input.track.state_ms.checked_add(*offset) != Some(sample.predicted_time_ms)
-            || sample.reserved != [0; 2]
-        {
+        if !horizon_sample_ok(sample, *offset, input.track.state_ms) {
             return false;
         }
         let (Some(time), Some(lat), Some(lon), Some(alt)) = (
@@ -210,14 +222,287 @@ fn build_pair(
     probe_pair(&scratch.trajectory_a, &scratch.trajectory_b)
 }
 
-/// Run the shared predictor for both active plans on their common 30-second/route-vertex time
-/// axis, then compare the aligned samples. The caller supplies one startup-owned scratch value.
+/// Sample one active flight's route profile into `out`, using the given offset and output
+/// workspace. False on any refusal; `out` is then seeded and empty.
+fn sample_into(
+    input: &t::TrajectoryIssueInput<'_>,
+    offsets: &mut [i64],
+    samples: &mut [t::HorizonOutput],
+    out: &mut ProbeTrajectory,
+) -> bool {
+    seed_trajectory(input, out);
+    let (profile, count) = t::trajectory_profile_offsets(input, offsets);
+    if profile.eta.refusal != t::Refusal::None {
+        return false;
+    }
+    let (Some(offsets), Some(samples)) = (offsets.get(..count), samples.get_mut(..count)) else {
+        return false;
+    };
+    let evaluated = t::issue_trajectory_samples(input, offsets, samples);
+    evaluated.eta.refusal == t::Refusal::None && fill_trajectory(input, offsets, samples, out)
+}
+
+/// Sample one active flight into a caller-owned trajectory slot (a fixed table entry), so a cycle
+/// samples each flight once. False on any refusal.
+pub fn sample_active_trajectory_into(
+    input: &t::TrajectoryIssueInput<'_>,
+    scratch: &mut ConflictProbeScratch,
+    out: &mut ProbeTrajectory,
+) -> bool {
+    sample_into(input, &mut scratch.offsets_a, &mut scratch.samples_a, out)
+}
+
+/// The pair workspace: every scratch field except the two single-flight trajectories.
+struct PairBuffers<'s> {
+    offsets_a: &'s mut [i64; t::MAX_PROFILE_SAMPLES],
+    offsets_b: &'s mut [i64; t::MAX_PROFILE_SAMPLES],
+    pair_offsets: &'s mut [i64; t::MAX_PAIR_PROFILE_SAMPLES],
+    samples_a: &'s mut [t::HorizonOutput; t::MAX_PAIR_PROFILE_SAMPLES],
+    samples_b: &'s mut [t::HorizonOutput; t::MAX_PAIR_PROFILE_SAMPLES],
+    trajectory_a: &'s mut ProbeTrajectory,
+    trajectory_b: &'s mut ProbeTrajectory,
+}
+
+impl ConflictProbeScratch {
+    fn pair_buffers(&mut self) -> PairBuffers<'_> {
+        PairBuffers {
+            offsets_a: &mut self.offsets_a,
+            offsets_b: &mut self.offsets_b,
+            pair_offsets: &mut self.pair_offsets,
+            samples_a: &mut self.samples_a,
+            samples_b: &mut self.samples_b,
+            trajectory_a: &mut self.trajectory_a,
+            trajectory_b: &mut self.trajectory_b,
+        }
+    }
+}
+
+/// The sample time offsets of an already-sampled trajectory, into `out`.
+fn own_offsets(trajectory: &ProbeTrajectory, out: &mut [i64]) -> Option<usize> {
+    let count = usize::from(trajectory.sample_count);
+    for (slot, time) in out.iter_mut().zip(trajectory.time_ms.iter()).take(count) {
+        *slot = time.checked_sub(trajectory.state_ms)?;
+    }
+    (count <= out.len()).then_some(count)
+}
+
+/// True when `own`'s sample `index` (within its sample count, never a stale entry past it) is at
+/// time `offset` from its state epoch.
+fn own_has(own: &ProbeTrajectory, index: usize, offset: i64) -> bool {
+    own.time_ms
+        .get(..usize::from(own.sample_count))
+        .and_then(|times| times.get(index))
+        .is_some_and(|time| time.checked_sub(own.state_ms) == Some(offset))
+}
+
+/// Fill `out` with `side`'s samples on the merged timeline: its own samples where it has the
+/// offset, the predictor's where only the other flight has it (`missing` offsets, evaluated into
+/// `results`). Every sample the predictor gives is checked as `fill_trajectory` checks it.
+fn fill_merged(
+    input: &t::TrajectoryIssueInput<'_>,
+    own: &ProbeTrajectory,
+    merged: &[i64],
+    missing: &mut [i64],
+    results: &mut [t::HorizonOutput],
+    out: &mut ProbeTrajectory,
+) -> bool {
+    seed_trajectory(input, out);
+    let state_ms = own.state_ms;
+    let (mut next_own, mut missing_count) = (0usize, 0usize);
+    for offset in merged {
+        if own_has(own, next_own, *offset) {
+            next_own += 1;
+        } else {
+            let Some(slot) = missing.get_mut(missing_count) else {
+                return false;
+            };
+            *slot = *offset;
+            missing_count += 1;
+        }
+    }
+    let (Some(missing), Some(results)) = (
+        missing.get(..missing_count),
+        results.get_mut(..missing_count),
+    ) else {
+        return false;
+    };
+    if missing_count > 0
+        && t::issue_trajectory_samples(input, missing, results)
+            .eta
+            .refusal
+            != t::Refusal::None
+    {
+        return false;
+    }
+    let (mut next_own, mut next_result) = (0usize, 0usize);
+    for (index, offset) in merged.iter().enumerate() {
+        let (time, lat, lon, alt) = if own_has(own, next_own, *offset) {
+            let picked = (
+                own.time_ms.get(next_own),
+                own.lat_e7.get(next_own),
+                own.lon_e7.get(next_own),
+                own.altitude_ft.get(next_own),
+            );
+            next_own += 1;
+            let (Some(time), Some(lat), Some(lon), Some(alt)) = picked else {
+                return false;
+            };
+            (*time, *lat, *lon, *alt)
+        } else {
+            let Some(sample) = results.get(next_result) else {
+                return false;
+            };
+            next_result += 1;
+            if !horizon_sample_ok(sample, *offset, state_ms) {
+                return false;
+            }
+            (
+                sample.predicted_time_ms,
+                sample.lat_e7,
+                sample.lon_e7,
+                sample.altitude_ft,
+            )
+        };
+        let (Some(t_out), Some(lat_out), Some(lon_out), Some(alt_out)) = (
+            out.time_ms.get_mut(index),
+            out.lat_e7.get_mut(index),
+            out.lon_e7.get_mut(index),
+            out.altitude_ft.get_mut(index),
+        ) else {
+            return false;
+        };
+        *t_out = time;
+        *lat_out = lat;
+        *lon_out = lon;
+        *alt_out = alt;
+    }
+    out.sample_count = match u16::try_from(merged.len()) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    true
+}
+
+fn probe_sampled(
+    a_input: &t::TrajectoryIssueInput<'_>,
+    a: &ProbeTrajectory,
+    b_input: &t::TrajectoryIssueInput<'_>,
+    b: &ProbeTrajectory,
+    buffers: PairBuffers<'_>,
+) -> ProbeResult {
+    seed_trajectory(a_input, buffers.trajectory_a);
+    seed_trajectory(b_input, buffers.trajectory_b);
+    // One synchronized state epoch, as `build_pair` requires.
+    if a_input.track.state_ms != b_input.track.state_ms {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    }
+    let (Some(a_count), Some(b_count)) = (
+        own_offsets(a, &mut buffers.offsets_a[..]),
+        own_offsets(b, &mut buffers.offsets_b[..]),
+    ) else {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    };
+    let (Some(a_offsets), Some(b_offsets)) = (
+        buffers.offsets_a.get(..a_count),
+        buffers.offsets_b.get(..b_count),
+    ) else {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    };
+    let Some(count) = merge_offsets(a_offsets, b_offsets, buffers.pair_offsets) else {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    };
+    let Some(merged) = buffers.pair_offsets.get(..count) else {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    };
+    if fill_merged(
+        a_input,
+        a,
+        merged,
+        &mut buffers.offsets_a[..],
+        &mut buffers.samples_a[..],
+        buffers.trajectory_a,
+    ) && fill_merged(
+        b_input,
+        b,
+        merged,
+        &mut buffers.offsets_b[..],
+        &mut buffers.samples_b[..],
+        buffers.trajectory_b,
+    ) {
+        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+    }
+    // A refused merge compares empty trajectories, which the probe refuses, as `build_pair` does.
+    seed_trajectory(a_input, buffers.trajectory_a);
+    seed_trajectory(b_input, buffers.trajectory_b);
+    probe_pair(buffers.trajectory_a, buffers.trajectory_b)
+}
+
+/// Compare two flights already sampled once each (`sample_active_trajectory_into`). The flights'
+/// samples are put on their common time axis: a sample both flights have is reused, and only the
+/// route vertices one flight alone has are evaluated by the predictor for the other. The result
+/// equals `probe_active_pair` on the same inputs.
+pub fn probe_sampled_pair(
+    a_input: &t::TrajectoryIssueInput<'_>,
+    a: &ProbeTrajectory,
+    b_input: &t::TrajectoryIssueInput<'_>,
+    b: &ProbeTrajectory,
+    scratch: &mut ConflictProbeScratch,
+) -> ProbeResult {
+    probe_sampled(a_input, a, b_input, b, scratch.pair_buffers())
+}
+
+/// Sample both active plans once, then compare them on their common 30-second/route-vertex time
+/// axis (`probe_sampled_pair`). The caller supplies one startup-owned scratch value.
 pub fn probe_active_pair(
     a: &t::TrajectoryIssueInput<'_>,
     b: &t::TrajectoryIssueInput<'_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
-    build_pair(a, b, scratch)
+    // Differently timed tracks are refused as before, without sampling.
+    if a.track.state_ms != b.track.state_ms {
+        return build_pair(a, b, scratch);
+    }
+    let sampled_a = sample_into(
+        a,
+        &mut scratch.offsets_a,
+        &mut scratch.samples_a,
+        &mut scratch.sampled_a,
+    );
+    let sampled_b = sample_into(
+        b,
+        &mut scratch.offsets_b,
+        &mut scratch.samples_b,
+        &mut scratch.sampled_b,
+    );
+    if !(sampled_a && sampled_b) {
+        return build_pair(a, b, scratch);
+    }
+    let ConflictProbeScratch {
+        sampled_a,
+        sampled_b,
+        offsets_a,
+        offsets_b,
+        pair_offsets,
+        samples_a,
+        samples_b,
+        trajectory_a,
+        trajectory_b,
+    } = scratch;
+    probe_sampled(
+        a,
+        sampled_a,
+        b,
+        sampled_b,
+        PairBuffers {
+            offsets_a,
+            offsets_b,
+            pair_offsets,
+            samples_a,
+            samples_b,
+            trajectory_a,
+            trajectory_b,
+        },
+    )
 }
 
 /// Evaluate a detached amendment for `trial_side` (0 or 1) against the other active plan.
@@ -794,5 +1079,192 @@ mod tests {
         let mut scratch = ConflictProbeScratch::new();
         let out = probe_active_pair(&a, &b, &mut scratch);
         assert_eq!(out.status, oa_ca::probe::ProbeStatus::Loss);
+    }
+
+    // The pair comparison on flights sampled once each is bit-identical to sampling the pair on
+    // its merged timeline: the same result, and the same merged trajectories, on random pairs,
+    // most with route vertices that differ between the two flights.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_pair_of_sampled_flights_equals_the_pair_sampled_together_on_random_pairs() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |low: i64, high: i64| -> i64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            low + i64::try_from((state >> 33) % u64::try_from(high - low + 1).unwrap()).unwrap()
+        };
+        let (mut with_vertices, mut losses, mut compared) = (0, 0, 0);
+        for round in 0..300u32 {
+            let mut routes = [[point(0); 7]; 2];
+            let mut lengths = [0usize; 2];
+            for side in 0..2 {
+                lengths[side] = usize::try_from(next(1, 6)).unwrap();
+                // Side 0 flies east from near 0, side 1 west from near 3 million: they meet.
+                let mut lon = if side == 0 { 600_000i64 } else { 2_400_000i64 };
+                for (index, slot) in routes[side].iter_mut().enumerate().take(lengths[side]) {
+                    let step = next(300_000, 1_500_000);
+                    lon = if side == 0 { lon + step } else { lon - step };
+                    let mut vertex = point(i32::try_from(lon).unwrap());
+                    vertex.lat_e7 = i32::try_from(next(-100_000, 100_000)).unwrap();
+                    vertex.fix.ident.bytes[0] = b'A' + u8::try_from(index).unwrap();
+                    vertex.fix.ident.bytes[1] = b'0' + u8::try_from(side).unwrap();
+                    *slot = vertex;
+                }
+                // Every route ends beyond the 20-minute horizon, as a route must to be sampled.
+                let mut end = point(if side == 0 { 200_000_000 } else { -200_000_000 });
+                end.fix.ident.bytes[0] = b'Z';
+                routes[side][lengths[side]] = end;
+                lengths[side] += 1;
+            }
+            let a_route = &routes[0][..lengths[0]];
+            let b_route = &routes[1][..lengths[1]];
+            let mut a = issue(
+                1,
+                1,
+                *b"PLAN-A\0\0\0\0\0\0",
+                i32::try_from(next(0, 400_000)).unwrap(),
+                0,
+                10_000,
+                0,
+                a_route,
+            );
+            let mut b = issue(
+                2,
+                2,
+                *b"PLAN-B\0\0\0\0\0\0",
+                i32::try_from(next(2_500_000, 3_500_000)).unwrap(),
+                0,
+                i32::try_from(10_000 + next(-900, 900)).unwrap(),
+                0,
+                b_route,
+            );
+            a.track.lat_e7 = i32::try_from(next(-300_000, 300_000)).unwrap();
+            b.track.lat_e7 = i32::try_from(next(-300_000, 300_000)).unwrap();
+            a.route_cursor.as_mut().unwrap().next_fix = a_route[0].fix;
+            b.route_cursor.as_mut().unwrap().next_fix = b_route[0].fix;
+            if round % 7 == 0 {
+                b.track.state_ms += 1_000;
+            }
+            let mut together = ConflictProbeScratch::new();
+            let mut sampled = ConflictProbeScratch::new();
+            let mut table = [EMPTY_PROBE_TRAJECTORY; 2];
+            let expected = build_pair(&a, &b, &mut together);
+            let ok_a = sample_active_trajectory_into(&a, &mut sampled, &mut table[0]);
+            let ok_b = sample_active_trajectory_into(&b, &mut sampled, &mut table[1]);
+            if !(ok_a && ok_b) {
+                continue;
+            }
+            let (first, second) = table.split_at_mut(1);
+            let actual = probe_sampled_pair(&a, &first[0], &b, &second[0], &mut sampled);
+            assert_eq!(actual, expected, "round {round}");
+            assert_eq!(sampled.trajectory_a, together.trajectory_a, "round {round}");
+            assert_eq!(sampled.trajectory_b, together.trajectory_b, "round {round}");
+            let mut wrapper = ConflictProbeScratch::new();
+            assert_eq!(
+                probe_active_pair(&a, &b, &mut wrapper),
+                expected,
+                "round {round}"
+            );
+            compared += 1;
+            with_vertices += usize::from(sampled.trajectory_a.sample_count > 41);
+            losses += usize::from(expected.status == oa_ca::probe::ProbeStatus::Loss);
+        }
+        assert!(compared >= 200, "{compared}");
+        assert!(with_vertices >= 150, "{with_vertices}");
+        assert!(losses >= 20, "{losses}");
+    }
+
+    // A sample past the trajectory's count is stale table data and is never read as its own.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_stale_entry_past_the_sample_count_is_not_the_flights_sample() {
+        let mut trajectory = EMPTY_PROBE_TRAJECTORY;
+        trajectory.state_ms = 1_000_000;
+        trajectory.sample_count = 2;
+        trajectory.time_ms[0] = 1_000_000;
+        trajectory.time_ms[1] = 1_030_000;
+        trajectory.time_ms[2] = 1_060_000;
+        assert!(own_has(&trajectory, 0, 0));
+        assert!(own_has(&trajectory, 1, 30_000));
+        assert!(!own_has(&trajectory, 1, 0));
+        assert!(!own_has(&trajectory, 2, 60_000));
+        assert!(!own_has(&trajectory, 3_000, 0));
+    }
+
+    // Each way a predictor sample can be unusable refuses it, and only that.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_predictor_sample_is_usable_only_when_every_check_holds() {
+        let good = t::HorizonOutput {
+            horizon_ms: 30_000,
+            predicted_time_ms: 1_030_000,
+            lat_e7: 1,
+            lon_e7: 2,
+            altitude_ft: 3,
+            groundspeed_mmps: 4,
+            flags: 0,
+            available: t::Availability::Available,
+            refusal: t::Refusal::None,
+            reserved: [0; 2],
+        };
+        assert!(horizon_sample_ok(&good, 30_000, 1_000_000));
+        let unavailable = t::HorizonOutput {
+            available: t::Availability::Unavailable,
+            ..good
+        };
+        let wrong_horizon = t::HorizonOutput {
+            horizon_ms: 60_000,
+            ..good
+        };
+        let wrong_time = t::HorizonOutput {
+            predicted_time_ms: 1_030_001,
+            ..good
+        };
+        let reserved = t::HorizonOutput {
+            reserved: [0, 1],
+            ..good
+        };
+        for bad in [unavailable, wrong_horizon, wrong_time, reserved] {
+            assert!(!horizon_sample_ok(&bad, 30_000, 1_000_000));
+        }
+        // An offset that overflows the state epoch is refused, not wrapped.
+        assert!(!horizon_sample_ok(&good, i64::MAX, 1));
+    }
+
+    // A flight that cannot be sampled (its route ends inside the horizon) makes the pair what it
+    // always was, not a result built from the half-filled table.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_pair_with_an_unsampleable_flight_is_what_the_pair_probe_always_gave() {
+        let short_route = [point(1_000_000)];
+        let mut end = point(200_000_000);
+        end.fix.ident.bytes[0] = b'Z';
+        let long_route = [end];
+        let mut a = issue(1, 1, *b"PLAN-A\0\0\0\0\0\0", 0, 0, 10_000, 0, &short_route);
+        let mut b = issue(
+            2,
+            2,
+            *b"PLAN-B\0\0\0\0\0\0",
+            3_000_000,
+            0,
+            10_000,
+            0,
+            &long_route,
+        );
+        a.route_cursor.as_mut().unwrap().next_fix = short_route[0].fix;
+        b.route_cursor.as_mut().unwrap().next_fix = long_route[0].fix;
+        let mut scratch = ConflictProbeScratch::new();
+        let mut out = EMPTY_PROBE_TRAJECTORY;
+        assert!(!sample_active_trajectory_into(&a, &mut scratch, &mut out));
+        let expected = build_pair(&a, &b, &mut ConflictProbeScratch::new());
+        assert_eq!(
+            probe_active_pair(&a, &b, &mut ConflictProbeScratch::new()),
+            expected
+        );
+        assert_eq!(
+            probe_active_pair(&b, &a, &mut ConflictProbeScratch::new()),
+            build_pair(&b, &a, &mut ConflictProbeScratch::new())
+        );
     }
 }

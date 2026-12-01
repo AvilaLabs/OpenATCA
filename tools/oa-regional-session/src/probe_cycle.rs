@@ -18,8 +18,8 @@
 //! facility minima or an operational claim.
 
 use crate::conflict_probe::{
-    probe_active_pair, probe_sua, sample_active_trajectory, ConflictProbeScratch, SuaRefusal,
-    SuaStatus,
+    probe_sampled_pair, probe_sua, sample_active_trajectory_into, ConflictProbeScratch, SuaRefusal,
+    SuaStatus, EMPTY_PROBE_TRAJECTORY,
 };
 use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 use crate::route;
@@ -30,6 +30,7 @@ use oa_airspace::core::geom::{boundary_area, Area};
 use oa_airspace::core::model::{self, Model};
 use oa_ca::probe::{ProbeStatus, ProbeTrajectory, PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT};
 use oa_flight::trajectory as t;
+use std::collections::BinaryHeap;
 
 /// A probe cycle runs on every frame whose sequence is a multiple of this. Frames come at the
 /// one-second cadence and the track feed reports about every 4.8 s, so five frames is one cycle
@@ -39,6 +40,24 @@ pub const PROBE_CYCLE_FRAMES: u64 = 5;
 /// refuses a flight beyond its own capacity before the probe sees it, so a flight is over
 /// capacity for the probe only when it is over capacity for the session.
 pub const MAX_PROBE_FLIGHTS: usize = MAX_OFFLINE_DRIVER_FLIGHTS;
+/// Worst measured cost of one full pair evaluation (`probe_sampled_pair`), microseconds, on the
+/// development laptop in the optimized test profile: two flights that each file 255 route
+/// vertices inside the 20-minute horizon, so the pair's common timeline holds about 550 samples
+/// (the 553-sample limit). Measured at 11.7 to 12.1 ms over repeated runs of
+/// `measure_pair_cost`; 12.2 ms is taken. A pair with no vertices costs about 0.4 to 0.7 ms.
+const WORST_PAIR_COST_US: u64 = 12_200;
+/// The cost estimate is doubled for margin: other machines and the shared 4-core budget.
+const PAIR_COST_MARGIN: u64 = 2;
+/// Core time one probe cycle may spend on full pair evaluations: one core-second.
+const PAIR_WORK_BUDGET_US: u64 = 1_000_000;
+/// Most full pair evaluations in one probe cycle. Derivation: 1,000,000 us of core time divided by
+/// (12,200 us worst measured pair cost x 2 margin) = 40.98, rounded down to 40. At the worst
+/// measured cost 40 pairs take 0.49 s; with the margin, at most 0.98 s. Over this many pairs the
+/// cycle evaluates the closest first and counts and lists the rest (`pairs_deferred`). The
+/// prefilter's box scan over all pairs and the once-per-flight sampling are outside this budget
+/// and are bounded by the flight table (see the measured cycle times).
+pub const MAX_PROBE_PAIRS_PER_CYCLE: usize =
+    (PAIR_WORK_BUDGET_US / (WORST_PAIR_COST_US * PAIR_COST_MARGIN)) as usize;
 /// Most special-use volumes the session holds. A centre's own set is some tens; one flight is
 /// tested against each volume whose box its path box meets.
 pub const MAX_PROBE_SUA_VOLUMES: usize = 1_024;
@@ -118,7 +137,14 @@ pub enum NotProbed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeTarget {
     Aircraft(t::FlightKey),
-    Airspace { index: u16, designation: String },
+    /// This flight's pairs the cycle did not evaluate, for lack of pair budget: how many.
+    DeferredPairs {
+        count: u32,
+    },
+    Airspace {
+        index: u16,
+        designation: String,
+    },
 }
 
 /// How far an alert is established.
@@ -130,6 +156,8 @@ pub enum AlertStatus {
     ScheduleUnknown,
     /// The airspace query could not decide this flight against this volume; the reason is why.
     Unresolved(SuaRefusal),
+    /// Pairs of this flight were not evaluated this cycle; none of them is reported clear.
+    NotEvaluated,
 }
 
 /// One predicted loss of separation or airspace entry within the 20-minute horizon, or an
@@ -175,6 +203,14 @@ pub struct SuaRefusalCounts {
     pub unsampled_possible_entry: u32,
 }
 
+/// Whether the cycle did all its work. Degraded carries every shortfall: the pairs not evaluated
+/// for lack of budget and the pairs the probe refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeState {
+    Complete,
+    Degraded { shortfall: u32 },
+}
+
 /// The published result of one probe cycle. A7.2: cold shell evidence, bounded by the constants.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeCycle {
@@ -189,6 +225,10 @@ pub struct ProbeCycle {
     pub pairs_probed: u32,
     /// Pairs the probe refused (for example a time-axis or position it cannot compare).
     pub pairs_refused: u32,
+    /// Pairs that passed the prefilter and were not evaluated for lack of pair budget. They are
+    /// never read as clear: each of their flights carries `AlertStatus::NotEvaluated`.
+    pub pairs_deferred: u32,
+    pub state: ProbeState,
     /// Pairs whose boxes cannot come within the probe's reach, so no probe was run.
     pub pairs_prefiltered: u32,
     pub sua_volumes: u32,
@@ -443,16 +483,273 @@ fn probe_volumes(
     }
 }
 
-/// Probe each flight against every volume and every other flight. The first `capacity` flights
-/// are probed; the rest are listed as over capacity.
+/// A pair that passed the prefilter. Ordered best first: smallest current separation, then the
+/// lower flight address, then the higher, then table order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate {
+    key: u64,
+    low: u32,
+    high: u32,
+    first: u32,
+    second: u32,
+}
+
+/// Fixed startup-owned storage for the probe: one sampled trajectory per flight the session can
+/// hold, the flights' boxes and deferred-pair counts, and the bounded pair selection. Nothing here
+/// is allocated or grown after `new`; the published cycle and the cycle's inputs are the shell's
+/// per-cycle evidence and allocate as before.
+pub struct ProbeWorkspace {
+    capacity: usize,
+    pair_capacity: usize,
+    trajectories: Box<[ProbeTrajectory]>,
+    probeable: Vec<u32>,
+    boxes: Vec<FlightBox>,
+    deferred: Vec<u32>,
+    heap: BinaryHeap<Candidate>,
+    order: Vec<Candidate>,
+    scratch: Box<ConflictProbeScratch>,
+}
+
+impl ProbeWorkspace {
+    /// Storage for `capacity` flights and `pair_capacity` pair evaluations per cycle.
+    pub fn new(capacity: usize, pair_capacity: usize) -> Self {
+        Self {
+            capacity,
+            pair_capacity,
+            trajectories: vec![EMPTY_PROBE_TRAJECTORY; capacity].into_boxed_slice(),
+            probeable: Vec::with_capacity(capacity),
+            boxes: Vec::with_capacity(capacity),
+            deferred: Vec::with_capacity(capacity),
+            heap: BinaryHeap::with_capacity(pair_capacity),
+            order: Vec::with_capacity(pair_capacity),
+            scratch: Box::new(ConflictProbeScratch::new()),
+        }
+    }
+
+    /// Most flights probed in one cycle.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+}
+
+/// Ordering key for the pair budget: the squared separation of the two flights' current
+/// positions, in units of e7 degrees squared, with the east-west part scaled by the cosine step
+/// of their mean latitude. It orders pairs; it is not a distance measure.
+fn separation_key(a: &ProbeTrajectory, b: &ProbeTrajectory) -> u64 {
+    let (a_lat, a_lon) = (i64::from(a.lat_e7[0]), i64::from(a.lon_e7[0]));
+    let (b_lat, b_lon) = (i64::from(b.lat_e7[0]), i64::from(b.lon_e7[0]));
+    let d_lat = (a_lat - b_lat).unsigned_abs();
+    let raw_lon = (a_lon - b_lon).unsigned_abs();
+    let d_lon = raw_lon.min(3_600_000_000 - raw_lon);
+    let cosine = cos_floor_hundredths(i64::midpoint(a_lat.abs(), b_lat.abs())).unsigned_abs();
+    let east = d_lon * cosine / 100;
+    // At most 1.8e9 squared plus 1.55e9 squared: inside u64.
+    d_lat * d_lat + east * east
+}
+
+fn defer(deferred: &mut [u32], candidate: &Candidate) {
+    defer_pair(
+        deferred,
+        candidate.first as usize,
+        candidate.second as usize,
+    );
+}
+
+fn defer_pair(deferred: &mut [u32], first: usize, second: usize) {
+    for slot in [first, second] {
+        if let Some(count) = deferred.get_mut(slot) {
+            bump(count);
+        }
+    }
+}
+
+/// Sample each flight once into the workspace table and test it against the volumes; list every
+/// flight on its aircraft row, with its reason when it cannot be probed.
+fn sample_flights(
+    cycle: &mut ProbeCycle,
+    flights: &[CycleFlight<'_>],
+    volumes: &[SuaVolume],
+    workspace: &mut ProbeWorkspace,
+) {
+    let ProbeWorkspace {
+        capacity,
+        trajectories,
+        probeable,
+        boxes,
+        scratch,
+        ..
+    } = workspace;
+    probeable.clear();
+    boxes.clear();
+    for (index, flight) in flights.iter().enumerate() {
+        let mut row = ProbeAircraft {
+            key: flight.key,
+            not_probed: None,
+            alerts: Vec::new(),
+        };
+        let slot = probeable.len();
+        if index >= *capacity {
+            row.not_probed = Some(NotProbed::OverCapacity);
+            bump(&mut cycle.not_probed.over_capacity);
+        } else if let Some(input) = flight.input.as_ref() {
+            let sampled = trajectories
+                .get_mut(slot)
+                .is_some_and(|out| sample_active_trajectory_into(input, scratch, out));
+            match trajectories.get(slot) {
+                Some(trajectory) if sampled => {
+                    let extent = FlightBox::of(trajectory);
+                    probe_volumes(cycle, &mut row, trajectory, &extent, volumes);
+                    probeable.push(u32::try_from(index).unwrap_or(u32::MAX));
+                    boxes.push(extent);
+                }
+                _ => {
+                    row.not_probed = Some(NotProbed::NoTrajectory);
+                    bump(&mut cycle.not_probed.no_trajectory);
+                }
+            }
+        } else {
+            row.not_probed = Some(NotProbed::RouteNotResolved);
+            bump(&mut cycle.not_probed.route_not_resolved);
+        }
+        cycle.aircraft.push(row);
+    }
+    cycle.probed_flights = count_of(probeable.len());
+}
+
+/// Screen every pair by its boxes and keep the `budget` closest of those that pass; count the
+/// rest as deferred, on the cycle and on each of their two flights.
+fn select_pairs(cycle: &mut ProbeCycle, budget: usize, workspace: &mut ProbeWorkspace) {
+    let ProbeWorkspace {
+        pair_capacity,
+        trajectories,
+        probeable,
+        boxes,
+        deferred,
+        heap,
+        order,
+        ..
+    } = workspace;
+    deferred.clear();
+    deferred.resize(probeable.len(), 0);
+    heap.clear();
+    let budget = budget.min(*pair_capacity);
+    for first in 0..probeable.len() {
+        for second in first + 1..probeable.len() {
+            let (Some(a_box), Some(b_box)) = (boxes.get(first), boxes.get(second)) else {
+                continue;
+            };
+            if !boxes_may_conflict(a_box, b_box) {
+                bump(&mut cycle.pairs_prefiltered);
+                continue;
+            }
+            let (Some(a), Some(b)) = (trajectories.get(first), trajectories.get(second)) else {
+                continue;
+            };
+            let key = separation_key(a, b);
+            // A full selection rejects a farther pair without building it.
+            if heap.len() >= budget && heap.peek().is_some_and(|worst| key > worst.key) {
+                defer_pair(deferred, first, second);
+                bump(&mut cycle.pairs_deferred);
+                continue;
+            }
+            let candidate = Candidate {
+                key,
+                low: a.aircraft_address.min(b.aircraft_address),
+                high: a.aircraft_address.max(b.aircraft_address),
+                first: u32::try_from(first).unwrap_or(u32::MAX),
+                second: u32::try_from(second).unwrap_or(u32::MAX),
+            };
+            if heap.len() < budget {
+                heap.push(candidate);
+            } else if let Some(mut worst) = heap.peek_mut() {
+                if candidate < *worst {
+                    let evicted = *worst;
+                    *worst = candidate;
+                    defer(deferred, &evicted);
+                } else {
+                    defer(deferred, &candidate);
+                }
+                bump(&mut cycle.pairs_deferred);
+            } else {
+                defer(deferred, &candidate);
+                bump(&mut cycle.pairs_deferred);
+            }
+        }
+    }
+    order.clear();
+    order.extend(heap.drain());
+    order.sort_unstable();
+}
+
+/// Evaluate the selected pairs, closest first, and add each loss to both flights' rows.
+fn evaluate_pairs(
+    cycle: &mut ProbeCycle,
+    flights: &[CycleFlight<'_>],
+    workspace: &mut ProbeWorkspace,
+) {
+    let ProbeWorkspace {
+        trajectories,
+        probeable,
+        order,
+        scratch,
+        ..
+    } = workspace;
+    for candidate in order.iter() {
+        let (Some(&row_a), Some(&row_b)) = (
+            probeable.get(candidate.first as usize),
+            probeable.get(candidate.second as usize),
+        ) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            flights.get(row_a as usize).and_then(|f| f.input.as_ref()),
+            flights.get(row_b as usize).and_then(|f| f.input.as_ref()),
+        ) else {
+            continue;
+        };
+        let (Some(a_trajectory), Some(b_trajectory)) = (
+            trajectories.get(candidate.first as usize),
+            trajectories.get(candidate.second as usize),
+        ) else {
+            continue;
+        };
+        let result = probe_sampled_pair(a, a_trajectory, b, b_trajectory, scratch);
+        match result.status {
+            ProbeStatus::Unavailable => bump(&mut cycle.pairs_refused),
+            ProbeStatus::Clear => bump(&mut cycle.pairs_probed),
+            ProbeStatus::Loss => {
+                bump(&mut cycle.pairs_probed);
+                let time_to_loss_ms = result.first_loss_ms.saturating_sub(a.track.state_ms);
+                for (row, other) in [(row_a, b.key), (row_b, a.key)] {
+                    push_alert(
+                        &mut cycle.aircraft,
+                        row as usize,
+                        ProbeAlert {
+                            target: ProbeTarget::Aircraft(other),
+                            status: AlertStatus::Predicted,
+                            time_to_loss_ms: Some(time_to_loss_ms),
+                            min_horizontal_m: Some(result.cpa_horizontal_m),
+                            min_vertical_ft: Some(result.cpa_vertical_ft),
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Probe each flight against every volume and every other flight. The first `workspace.capacity()`
+/// flights are probed; the rest are listed as over capacity. At most `pair_budget` pairs are
+/// evaluated in full; over budget the pairs of smallest current separation are evaluated, and the
+/// rest are counted and listed on their flights as not evaluated.
 pub(crate) fn probe_cycle(
     frame_sequence: u64,
     state_ms: i64,
     flights: &[CycleFlight<'_>],
-    capacity: usize,
+    pair_budget: usize,
     volumes: &[SuaVolume],
     sua_not_loaded: SuaNotLoaded,
-    scratch: &mut ConflictProbeScratch,
+    workspace: &mut ProbeWorkspace,
 ) -> ProbeCycle {
     let sua_inactive = volumes
         .iter()
@@ -468,6 +765,8 @@ pub(crate) fn probe_cycle(
         not_probed: NotProbedCounts::default(),
         pairs_probed: 0,
         pairs_refused: 0,
+        pairs_deferred: 0,
+        state: ProbeState::Complete,
         pairs_prefiltered: 0,
         sua_volumes: count_of(volumes.len()),
         sua_inactive: count_of(sua_inactive),
@@ -476,65 +775,27 @@ pub(crate) fn probe_cycle(
         sua_not_loaded,
         aircraft: Vec::with_capacity(flights.len()),
     };
-    let mut probeable: Vec<(usize, &t::TrajectoryIssueInput<'_>, FlightBox)> =
-        Vec::with_capacity(flights.len().min(capacity));
-    for (index, flight) in flights.iter().enumerate() {
-        let mut row = ProbeAircraft {
-            key: flight.key,
-            not_probed: None,
-            alerts: Vec::new(),
-        };
-        if index >= capacity {
-            row.not_probed = Some(NotProbed::OverCapacity);
-            bump(&mut cycle.not_probed.over_capacity);
-        } else if let Some(input) = flight.input.as_ref() {
-            match sample_active_trajectory(input, scratch) {
-                None => {
-                    row.not_probed = Some(NotProbed::NoTrajectory);
-                    bump(&mut cycle.not_probed.no_trajectory);
-                }
-                Some(trajectory) => {
-                    let extent = FlightBox::of(trajectory);
-                    probe_volumes(&mut cycle, &mut row, trajectory, &extent, volumes);
-                    probeable.push((index, input, extent));
-                }
-            }
-        } else {
-            row.not_probed = Some(NotProbed::RouteNotResolved);
-            bump(&mut cycle.not_probed.route_not_resolved);
+    sample_flights(&mut cycle, flights, volumes, workspace);
+    select_pairs(&mut cycle, pair_budget, workspace);
+    evaluate_pairs(&mut cycle, flights, workspace);
+    for (slot, &count) in workspace.deferred.iter().enumerate() {
+        if let (true, Some(&row)) = (count > 0, workspace.probeable.get(slot)) {
+            push_alert(
+                &mut cycle.aircraft,
+                row as usize,
+                ProbeAlert {
+                    target: ProbeTarget::DeferredPairs { count },
+                    status: AlertStatus::NotEvaluated,
+                    time_to_loss_ms: None,
+                    min_horizontal_m: None,
+                    min_vertical_ft: None,
+                },
+            );
         }
-        cycle.aircraft.push(row);
     }
-    cycle.probed_flights = count_of(probeable.len());
-    for (slot, &(first, a, a_box)) in probeable.iter().enumerate() {
-        for &(second, b, b_box) in probeable.iter().skip(slot + 1) {
-            if !boxes_may_conflict(&a_box, &b_box) {
-                bump(&mut cycle.pairs_prefiltered);
-                continue;
-            }
-            let result = probe_active_pair(a, b, scratch);
-            match result.status {
-                ProbeStatus::Unavailable => bump(&mut cycle.pairs_refused),
-                ProbeStatus::Clear => bump(&mut cycle.pairs_probed),
-                ProbeStatus::Loss => {
-                    bump(&mut cycle.pairs_probed);
-                    let time_to_loss_ms = result.first_loss_ms.saturating_sub(a.track.state_ms);
-                    for (row, other) in [(first, b.key), (second, a.key)] {
-                        push_alert(
-                            &mut cycle.aircraft,
-                            row,
-                            ProbeAlert {
-                                target: ProbeTarget::Aircraft(other),
-                                status: AlertStatus::Predicted,
-                                time_to_loss_ms: Some(time_to_loss_ms),
-                                min_horizontal_m: Some(result.cpa_horizontal_m),
-                                min_vertical_ft: Some(result.cpa_vertical_ft),
-                            },
-                        );
-                    }
-                }
-            }
-        }
+    let shortfall = cycle.pairs_deferred.saturating_add(cycle.pairs_refused);
+    if shortfall > 0 {
+        cycle.state = ProbeState::Degraded { shortfall };
     }
     for row in &mut cycle.aircraft {
         row.alerts
@@ -543,8 +804,9 @@ pub(crate) fn probe_cycle(
     cycle
 }
 
-/// Run the cycle for one published frame, or return `None` off-cycle. `flights` and `observed`
-/// are the frame's rows, aligned by index. An active flight is a track with a matched flight view;
+/// Run the cycle for one published frame, or return `None` off-cycle. `sua` is the held volumes
+/// and the count of those not loaded. `flights` and `observed` are the frame's rows, aligned by
+/// index. An active flight is a track with a matched flight view;
 /// the runtime matches one only for an active or departed plan.
 pub(crate) fn run_frame_cycle(
     store: &route::RouteStore,
@@ -552,8 +814,8 @@ pub(crate) fn run_frame_cycle(
     observed: &[ObservedTrack],
     cutoff_ns: i64,
     frame_sequence: u64,
-    volumes: &[SuaVolume],
-    sua_not_loaded: SuaNotLoaded,
+    (volumes, sua_not_loaded): (&[SuaVolume], SuaNotLoaded),
+    workspace: &mut ProbeWorkspace,
 ) -> Result<Option<ProbeCycle>, String> {
     if frame_sequence % PROBE_CYCLE_FRAMES != 0 {
         return Ok(None);
@@ -576,15 +838,14 @@ pub(crate) fn run_frame_cycle(
             input: issue.as_ref().map(route::prepared_input),
         })
         .collect();
-    let mut scratch = Box::new(ConflictProbeScratch::new());
     Ok(Some(probe_cycle(
         frame_sequence,
         state_ms,
         &cycle_flights,
-        MAX_PROBE_FLIGHTS,
+        MAX_PROBE_PAIRS_PER_CYCLE,
         volumes,
         sua_not_loaded,
-        &mut scratch,
+        workspace,
     )))
 }
 
@@ -659,6 +920,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
+    use crate::conflict_probe::{probe_active_pair, sample_active_trajectory};
     use oa_airspace::core::geom::build_area_e7;
     use oa_flight::trajectory::*;
 
@@ -816,16 +1078,26 @@ mod tests {
         }
     }
 
-    fn cycle_of(flights: &[CycleFlight<'_>], capacity: usize, volumes: &[SuaVolume]) -> ProbeCycle {
+    /// The cycle with room for `capacity` flights and `budget` pair evaluations.
+    fn cycle_with(
+        flights: &[CycleFlight<'_>],
+        capacity: usize,
+        budget: usize,
+        volumes: &[SuaVolume],
+    ) -> ProbeCycle {
         probe_cycle(
             5,
             1_000_000,
             flights,
-            capacity,
+            budget,
             volumes,
             SuaNotLoaded::default(),
-            &mut ConflictProbeScratch::new(),
+            &mut ProbeWorkspace::new(capacity, budget),
         )
+    }
+
+    fn cycle_of(flights: &[CycleFlight<'_>], capacity: usize, volumes: &[SuaVolume]) -> ProbeCycle {
+        cycle_with(flights, capacity, 64, volumes)
     }
 
     // REQ: OA-REG-060
@@ -876,6 +1148,8 @@ mod tests {
             (0, 1, 0)
         );
         assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
+        // A pair the probe refused is a shortfall, not a clean cycle.
+        assert_eq!(cycle.state, ProbeState::Degraded { shortfall: 1 });
     }
 
     // Both of a closing pair's rows carry the other flight, and a third flight that never
@@ -903,7 +1177,7 @@ mod tests {
                 .iter()
                 .map(|alert| match &alert.target {
                     ProbeTarget::Aircraft(key) => key.aircraft_address,
-                    ProbeTarget::Airspace { .. } => 0,
+                    ProbeTarget::Airspace { .. } | ProbeTarget::DeferredPairs { .. } => 0,
                 })
                 .collect()
         };
@@ -1316,6 +1590,213 @@ mod tests {
                 cycle.pairs_refused
             ),
             (1, 0, 0)
+        );
+    }
+
+    fn deferred_counts(cycle: &ProbeCycle) -> Vec<u32> {
+        cycle
+            .aircraft
+            .iter()
+            .map(|row| {
+                row.alerts
+                    .iter()
+                    .map(|alert| match alert.target {
+                        ProbeTarget::DeferredPairs { count } => count,
+                        _ => 0,
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// Four flights at lat 0 on `lons` (e7), all eastbound at one speed.
+    fn row_of_flights<'a>(lons: &[i32], points: &'a [RoutePoint]) -> Vec<TrajectoryIssueInput<'a>> {
+        lons.iter()
+            .enumerate()
+            .map(|(index, lon)| flight(u32::try_from(index).unwrap() + 1, *lon, 1_000_000, points))
+            .collect()
+    }
+
+    // Exactly at the budget every pair is evaluated and the cycle is complete; one over, one pair
+    // is deferred, the cycle is degraded with that count, and both its flights say so.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_cycle_exactly_at_the_pair_budget_is_complete_and_one_over_is_degraded() {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(&[0, 4_000_000, 8_000_000, 8_050_000], &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let full = cycle_with(&flights, 4, 6, NO_VOLUMES);
+        assert_eq!((full.pairs_probed, full.pairs_deferred), (6, 0));
+        assert_eq!(full.state, ProbeState::Complete);
+        assert!(deferred_counts(&full).iter().all(|count| *count == 0));
+        let over = cycle_with(&flights, 4, 5, NO_VOLUMES);
+        assert_eq!((over.pairs_probed, over.pairs_deferred), (5, 1));
+        assert_eq!(over.state, ProbeState::Degraded { shortfall: 1 });
+        // The pair left out is the farthest apart, flights 1 and 4.
+        assert_eq!(deferred_counts(&over), vec![1, 0, 0, 1]);
+        for row in [&over.aircraft[0], &over.aircraft[3]] {
+            // Flight 4 also has the dated alert of its close pair with flight 3, listed first.
+            let last = row.alerts.last().unwrap();
+            assert_eq!(last.status, AlertStatus::NotEvaluated);
+            assert_eq!(last.target, ProbeTarget::DeferredPairs { count: 1 });
+            assert_eq!(last.time_to_loss_ms, None);
+        }
+    }
+
+    // Over budget the pairs of smallest separation are evaluated first, wherever they are in the
+    // table.
+    // REQ: OA-REG-061
+    #[test]
+    fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(&[0, 4_000_000, 8_000_000, 8_050_000], &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let one = cycle_with(&flights, 4, 1, NO_VOLUMES);
+        assert_eq!((one.pairs_probed, one.pairs_deferred), (1, 5));
+        // Flights 3 and 4 are the closest pair: they were evaluated, the others deferred.
+        assert_eq!(deferred_counts(&one), vec![3, 3, 2, 2]);
+        let three = cycle_with(&flights, 4, 3, NO_VOLUMES);
+        // The next closest are 1-2, 2-3 (4 million apart) and then 3-4 is first; flights 1-3 and
+        // 2-4 follow at about 8 and 4 million: the three nearest are 3-4, 2-3 and 2-4 or 1-2.
+        assert_eq!(three.pairs_probed, 3);
+        assert_eq!(three.pairs_deferred, 3);
+        assert_eq!(deferred_counts(&three).iter().sum::<u32>(), 6);
+    }
+
+    // Equal separations are broken by the lower flight address, then the higher.
+    // REQ: OA-REG-061
+    #[test]
+    fn equal_separations_are_broken_by_the_lower_address_then_the_higher() {
+        let points = [point(200_000_000)];
+        // Flight 1 in the middle; 2 and 3 equally far either side; 2 and 3 are twice as far apart.
+        let inputs = row_of_flights(&[0, 100_000, -100_000], &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let cycle = cycle_with(&flights, 3, 1, NO_VOLUMES);
+        // Flights 1-2 (addresses 1, 2) beat 1-3 (1, 3), and both beat 2-3.
+        assert_eq!(deferred_counts(&cycle), vec![1, 1, 2]);
+        // Table order does not decide it: the same flights listed in another order.
+        let reordered = [flights[2].key, flights[0].key, flights[1].key];
+        let shuffled: Vec<_> = [&inputs[2], &inputs[0], &inputs[1]]
+            .into_iter()
+            .map(|input| entry(input))
+            .collect();
+        let cycle = cycle_with(&shuffled, 3, 1, NO_VOLUMES);
+        let by_key = |key| {
+            cycle
+                .aircraft
+                .iter()
+                .position(|row| row.key == key)
+                .unwrap()
+        };
+        assert_eq!(deferred_counts(&cycle)[by_key(reordered[0])], 2);
+        assert_eq!(deferred_counts(&cycle)[by_key(reordered[1])], 1);
+        assert_eq!(deferred_counts(&cycle)[by_key(reordered[2])], 1);
+    }
+
+    // A deferred pair is never reported clear: with no budget a converging pair has no alert and
+    // no clear count, and each of its flights says its pairs were not evaluated.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_deferred_converging_pair_is_never_reported_clear() {
+        let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
+        let a = flight(1, 0, 1_000_000, &east);
+        let b = flight(2, 2_000_000, 1_000_000, &west);
+        let flights = [entry(&a), entry(&b)];
+        let none = cycle_with(&flights, 2, 0, NO_VOLUMES);
+        assert_eq!((none.pairs_probed, none.pairs_refused), (0, 0));
+        assert_eq!(none.pairs_deferred, 1);
+        assert_eq!(none.state, ProbeState::Degraded { shortfall: 1 });
+        for row in &none.aircraft {
+            assert!(row
+                .alerts
+                .iter()
+                .all(|alert| alert.status == AlertStatus::NotEvaluated));
+            assert_eq!(row.alerts.len(), 1);
+            assert_eq!(
+                row.alerts[0].target,
+                ProbeTarget::DeferredPairs { count: 1 }
+            );
+        }
+        // With the budget the same pair alerts, and nothing is deferred.
+        let done = cycle_with(&flights, 2, 1, NO_VOLUMES);
+        assert_eq!(done.pairs_deferred, 0);
+        assert!(done
+            .aircraft
+            .iter()
+            .all(|row| row.alerts.len() == 1 && row.alerts[0].status == AlertStatus::Predicted));
+    }
+
+    // A flight's not-evaluated entry sorts after its dated alerts and its unresolved ones.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_not_evaluated_entry_is_listed_after_dated_and_unresolved_alerts() {
+        let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
+        let a = flight(1, 0, 1_000_000, &east);
+        let b = flight(2, 2_000_000, 1_000_000, &west);
+        let c = flight(3, 6_000_000, 1_000_000, &west);
+        let mut unresolved = volume_of(crossing_area(), SuaSchedule::Continuous);
+        unresolved.floor_msl_ft = model::ALT_UNKNOWN;
+        let dated = volume_of(crossing_area(), SuaSchedule::Unknown);
+        let flights = [entry(&a), entry(&b), entry(&c)];
+        let cycle = cycle_with(&flights, 3, 1, &[unresolved, dated]);
+        let alerts = &cycle.aircraft[0].alerts;
+        let statuses: Vec<_> = alerts.iter().map(|alert| alert.status).collect();
+        assert_eq!(
+            statuses,
+            vec![
+                AlertStatus::Predicted,
+                AlertStatus::ScheduleUnknown,
+                AlertStatus::Unresolved(SuaRefusal::UnknownAltitude),
+                AlertStatus::NotEvaluated,
+            ]
+        );
+    }
+
+    // Flights far apart are prefiltered, not deferred, and do not use the budget.
+    // REQ: OA-REG-061
+    #[test]
+    fn prefiltered_pairs_do_not_use_the_pair_budget() {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(&[0, 0], &points);
+        let mut far_spec = spec(3, 500_000_000, 1_000_000);
+        far_spec.lat_e7 = 400_000_000;
+        let far = flight_of(&far_spec, &points);
+        let flights = [entry(&inputs[0]), entry(&inputs[1]), entry(&far)];
+        let cycle = cycle_with(&flights, 3, 1, NO_VOLUMES);
+        assert_eq!(cycle.pairs_prefiltered, 2);
+        assert_eq!((cycle.pairs_probed, cycle.pairs_deferred), (1, 0));
+        assert_eq!(cycle.state, ProbeState::Complete);
+    }
+
+    // The ordering key: the separation of the current positions, east-west scaled by the cosine
+    // step of the mean latitude, across the antimeridian the short way.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_separation_key_orders_by_north_south_and_scaled_east_west_distance() {
+        let at = |lat: i32, lon: i32| {
+            let mut t = EMPTY_PROBE_TRAJECTORY;
+            t.lat_e7[0] = lat;
+            t.lon_e7[0] = lon;
+            t
+        };
+        assert_eq!(separation_key(&at(0, 0), &at(0, 0)), 0);
+        assert_eq!(separation_key(&at(0, 0), &at(3_000, 0)), 9_000_000);
+        // At the equator the east-west part is scaled by the 0.86 floor of the cosine.
+        assert_eq!(separation_key(&at(0, 0), &at(0, 3_000)), 2_580 * 2_580);
+        // Symmetric.
+        assert_eq!(
+            separation_key(&at(100, -200), &at(-300, 400)),
+            separation_key(&at(-300, 400), &at(100, -200))
+        );
+        // Across the antimeridian the short way: 0.0001 degree apart, not 359.9999.
+        assert_eq!(
+            separation_key(&at(0, 1_799_999_000), &at(0, -1_799_999_000)),
+            separation_key(&at(0, 0), &at(0, 2_000)),
+        );
+        // At 60 degrees north the same longitude difference counts for less than at the equator.
+        assert!(
+            separation_key(&at(600_000_000, 0), &at(600_000_000, 3_000))
+                < separation_key(&at(0, 0), &at(0, 3_000))
         );
     }
 
@@ -1774,6 +2255,86 @@ mod tests {
         assert_eq!(load.not_loaded.no_outline, 0);
     }
 
+    /// A route of `vertices` filed vertices about 470 m apart (inside the 20-minute horizon at
+    /// 100 m/s), shifted east by `shift_e7`, then an end far beyond it.
+    fn vertex_route(vertices: usize, shift_e7: i32) -> Vec<RoutePoint> {
+        let mut points: Vec<RoutePoint> = (1..=vertices)
+            .map(|index| {
+                let mut vertex = point(42_000 * i32::try_from(index).unwrap() + shift_e7);
+                vertex.fix.ident.bytes[0] = b'A' + u8::try_from(index % 26).unwrap();
+                vertex.fix.ident.bytes[1] = b'a' + u8::try_from(index / 26).unwrap();
+                vertex
+            })
+            .collect();
+        let mut end = point(200_000_000);
+        end.fix.ident.bytes[0] = b'Z';
+        points.push(end);
+        points
+    }
+
+    // Per-pair and per-flight cost; run with `--ignored --nocapture`. Not a requirement test: the
+    // numbers derive MAX_PROBE_PAIRS_PER_CYCLE.
+    #[test]
+    #[ignore]
+    fn measure_pair_cost() {
+        use std::time::Instant;
+        for (label, vertices) in [
+            ("no vertices", 0usize),
+            ("64 vertices each", 64),
+            ("255 vertices each", 255),
+        ] {
+            let a_route = vertex_route(vertices, 0);
+            let b_route = vertex_route(vertices, 21_000);
+            let mut a_spec = spec(1, 0, 1_000_000);
+            let mut b_spec = spec(2, 0, 1_000_000);
+            a_spec.lat_e7 = 0;
+            b_spec.lat_e7 = 20_000;
+            let mut a = flight_of(&a_spec, &a_route);
+            let mut b = flight_of(&b_spec, &b_route);
+            a.route_cursor.as_mut().unwrap().next_fix = a_route[0].fix;
+            b.route_cursor.as_mut().unwrap().next_fix = b_route[0].fix;
+            let mut scratch = ConflictProbeScratch::new();
+            let mut table = [EMPTY_PROBE_TRAJECTORY; 2];
+            let reps = 200u32;
+            let started = Instant::now();
+            for _ in 0..reps {
+                assert!(crate::conflict_probe::sample_active_trajectory_into(
+                    &a,
+                    &mut scratch,
+                    &mut table[0]
+                ));
+            }
+            let sample = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            assert!(crate::conflict_probe::sample_active_trajectory_into(
+                &b,
+                &mut scratch,
+                &mut table[1]
+            ));
+            let started = Instant::now();
+            let mut last = None;
+            for _ in 0..reps {
+                last = Some(probe_sampled_pair(
+                    &a,
+                    &table[0],
+                    &b,
+                    &table[1],
+                    &mut scratch,
+                ));
+            }
+            let pair = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            let started = Instant::now();
+            for _ in 0..reps {
+                last = Some(probe_active_pair(&a, &b, &mut scratch));
+            }
+            let together = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            eprintln!(
+                "{label:18}: sample one flight {sample:7.3} ms, pair on sampled flights {pair:7.3} ms, pair sampling both {together:7.3} ms, merged samples {}, status {:?}",
+                table[0].sample_count,
+                last.unwrap().status,
+            );
+        }
+    }
+
     // Worst-case and realistic cycle times; run with `--ignored --nocapture`. Not a requirement
     // test: the numbers are for the A8 capacity report.
     #[test]
@@ -1782,13 +2343,10 @@ mod tests {
         use std::time::Instant;
         let mut rng = Lcg(0x71ae);
         for &(label, count, spread) in &[
-            ("dense", 32usize, false),
-            ("dense", 128, false),
-            ("dense", 256, false),
-            ("dense", 512, false),
-            ("spread", 32, true),
-            ("spread", 512, true),
+            ("dense", 512usize, false),
+            ("dense", 8_192, false),
             ("spread", 4_096, true),
+            ("spread", 8_192, true),
         ] {
             let specs: Vec<(Spec, [RoutePoint; 1])> = (0..count)
                 .map(|i| {
@@ -1799,7 +2357,12 @@ mod tests {
                         s.lat_e7 = i32::try_from(rng.between(350_000_000, 470_000_000)).unwrap();
                         s.lon_e7 =
                             i32::try_from(rng.between(-1_000_000_000, -880_000_000)).unwrap();
-                        let dest = point_at(s.lat_e7 + 10_000_000, s.lon_e7 + 10_000_000);
+                        // Ten degrees away on a random heading: the route ends beyond the horizon.
+                        let heading = (rng.between(0, 359) as f64).to_radians();
+                        let dest = point_at(
+                            s.lat_e7 + (heading.cos() * 100_000_000.0) as i32,
+                            s.lon_e7 + (heading.sin() * 100_000_000.0) as i32,
+                        );
                         let _ = p;
                         (s, [dest])
                     } else {
@@ -1829,16 +2392,51 @@ mod tests {
                 })
                 .collect();
             let started = Instant::now();
-            let cycle = cycle_of(&flights, MAX_PROBE_FLIGHTS, NO_VOLUMES);
+            let cycle = cycle_with(&flights, count, MAX_PROBE_PAIRS_PER_CYCLE, NO_VOLUMES);
             let elapsed = started.elapsed();
             eprintln!(
-                "{label:6} flights {count:5}: {:9.3} ms; probed {} pairs ({} refused), prefiltered {}, rows with alerts {}",
+                "{label:6} flights {count:5}: {:9.3} ms; evaluated {} pairs ({} refused), deferred {}, prefiltered {}, state {:?}, rows with alerts {}",
                 elapsed.as_secs_f64() * 1e3,
                 cycle.pairs_probed,
                 cycle.pairs_refused,
+                cycle.pairs_deferred,
                 cycle.pairs_prefiltered,
+                cycle.state,
                 cycle.aircraft.iter().filter(|r| !r.alerts.is_empty()).count(),
             );
         }
+    }
+
+    // The workspace reports the capacity it was sized with.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_workspace_reports_its_capacity() {
+        assert_eq!(ProbeWorkspace::new(7, 3).capacity(), 7);
+        assert_eq!(ProbeWorkspace::new(2, 3).capacity(), 2);
+    }
+
+    // A later pair that ties the kept pair on separation and has the lower address replaces it, and
+    // a closer later pair replaces a farther kept one; the selection never exceeds the budget.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_later_closer_or_tied_lower_pair_replaces_the_kept_pair_within_the_budget() {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(&[0, 100_000, -100_000], &points);
+        let flights: Vec<_> = [&inputs[2], &inputs[0], &inputs[1]]
+            .into_iter()
+            .map(|input| entry(input))
+            .collect();
+        let cycle = cycle_with(&flights, 3, 1, NO_VOLUMES);
+        assert_eq!(cycle.pairs_probed + cycle.pairs_refused, 1);
+        assert_eq!(cycle.pairs_deferred, 2);
+        // Table order is flights 3, 1, 2: pair (1, 2) is kept, so flight 3 has both deferred pairs.
+        assert_eq!(deferred_counts(&cycle), vec![2, 1, 1]);
+        // A farther pair listed first is replaced by a closer one listed after it.
+        let far = row_of_flights(&[0, 300_000, 100_000], &points);
+        let flights: Vec<_> = far.iter().map(entry).collect();
+        let cycle = cycle_with(&flights, 3, 1, NO_VOLUMES);
+        assert_eq!(cycle.pairs_probed + cycle.pairs_refused, 1);
+        assert_eq!(cycle.pairs_deferred, 2);
+        assert_eq!(deferred_counts(&cycle), vec![1, 2, 1]);
     }
 }

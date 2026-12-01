@@ -39,6 +39,11 @@ const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
 /// Characters the track-loss row holds: its padded right edge, 6 + 96 * 8 + 4, is the 778-pixel
 /// width the reserved header already needs, so the row never widens the frame.
 const TRACK_LOSS_MAX_CHARS: usize = 96;
+/// Left edge of the probe notice, right of the longest mode label (54 characters end at pixel
+/// 388). The notice's padded right edge, 448 + 2 + 41 * 7 = 737, is inside the 778-pixel profile
+/// width.
+const PROBE_NOTICE_X_PX: i32 = 448;
+const PROBE_NOTICE_MAX_CHARS: usize = 41;
 
 /// One stable row in the composed regional status band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +58,9 @@ pub enum StatusStripRow {
     /// The tracks the nets or the scope did not see and the alerting tracks lost: its own row, as
     /// the data-block row also carries the `NOT PROVIDED` line and the data age.
     TrackLoss,
+    /// The conflict probe's degraded and unloaded-airspace notice, in the mode row's free right
+    /// part: the track-loss row has no room left for it.
+    ProbeNotice,
     Console(usize),
 }
 
@@ -188,6 +196,7 @@ pub struct RegionalStatusPlan {
     final_overflow: StatusStripPlacement,
     data_block_omitted: StatusStripPlacement,
     track_loss: StatusStripPlacement,
+    probe_notice: StatusStripPlacement,
     console: [StatusStripPlacement; 2],
     top_inset_px: u32,
 }
@@ -204,6 +213,7 @@ impl RegionalStatusPlan {
             StatusStripRow::FinalOverflow => Some(self.final_overflow),
             StatusStripRow::DataBlockOmitted => Some(self.data_block_omitted),
             StatusStripRow::TrackLoss => Some(self.track_loss),
+            StatusStripRow::ProbeNotice => Some(self.probe_notice),
             StatusStripRow::Console(index) => self.console.get(index).copied(),
         }
     }
@@ -270,7 +280,15 @@ struct RowStyle {
 }
 
 fn placement_at(y_px: i32, style: RowStyle) -> Result<StatusStripPlacement, DisplayError> {
-    let anchor = (STRIP_X_PX * 16, y_px * 16);
+    placement_at_x(STRIP_X_PX, y_px, style)
+}
+
+fn placement_at_x(
+    x_px: i32,
+    y_px: i32,
+    style: RowStyle,
+) -> Result<StatusStripPlacement, DisplayError> {
+    let anchor = (x_px * 16, y_px * 16);
     let bounds = text_block_bounds_px(
         anchor,
         style.size,
@@ -280,7 +298,7 @@ fn placement_at(y_px: i32, style: RowStyle) -> Result<StatusStripPlacement, Disp
         style.pitch_px,
     );
     Ok(StatusStripPlacement {
-        x_px: STRIP_X_PX,
+        x_px,
         y_px,
         size: style.size,
         pitch_px: style.pitch_px,
@@ -354,6 +372,15 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     y = next_anchor(final_overflow)?;
     let data_block_omitted = placement_at(y, notice_style)?;
     y = next_anchor(data_block_omitted)?;
+    let probe_notice = placement_at_x(
+        PROBE_NOTICE_X_PX,
+        STRIP_FIRST_ANCHOR_PX,
+        RowStyle {
+            max_chars: PROBE_NOTICE_MAX_CHARS,
+            colour: palette::ALERT,
+            ..mode_style
+        },
+    )?;
     let track_loss = placement_at(y, track_loss_style)?;
     y = next_anchor(track_loss)?;
     let console_first = placement_at(y, console_style)?;
@@ -370,9 +397,22 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
         final_overflow,
         data_block_omitted,
         track_loss,
+        probe_notice,
         console: [console_first, console_second],
         top_inset_px,
     })
+}
+
+/// The probe notice for a degraded conflict probe and/or special-use volumes the session did not
+/// load; `None` when neither holds. Each part is a state, not a count: the counts are published
+/// with the probe cycle.
+pub const fn probe_notice_text(degraded: bool, sua_not_loaded: bool) -> Option<&'static str> {
+    match (degraded, sua_not_loaded) {
+        (true, true) => Some("PROBE DEGRADED | SUA NOT LOADED"),
+        (true, false) => Some("PROBE DEGRADED"),
+        (false, true) => Some("SUA NOT LOADED"),
+        (false, false) => None,
+    }
 }
 
 /// Render the exact data-block omission text used both by profile admission and presentation.
@@ -431,6 +471,13 @@ pub fn regional_strip_requirements(
     let track_loss_right = u32::try_from(track_loss.reserved_bounds().x1)
         .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?;
     maximum = maximum.max(track_loss_right);
+    let probe_notice = plan
+        .row(StatusStripRow::ProbeNotice)
+        .ok_or(DisplayError::BadView("probe notice row is unavailable"))?;
+    maximum = maximum.max(
+        u32::try_from(probe_notice.reserved_bounds().x1)
+            .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?,
+    );
 
     let mut maximum_console = text_new();
     for _ in 0..MAX_CONSOLE_BYTES {
@@ -705,6 +752,70 @@ mod tests {
         assert_eq!(above.reserved_bounds().y1, 240);
         assert_eq!(row.reserved_bounds().y0, 240);
         assert_eq!(above.max_chars(), 64);
+    }
+
+    // Derivation: the probe notice sits in the mode row to the right of the longest mode label
+    // ("MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF", 54 characters, padded right edge
+    // 8 + 2 + 54 * 7 = 388, as the mode row's glyphs are 7 pixels wide). The notice starts at 448
+    // and holds 41 characters at the same size, so its padded right edge is 448 + 2 + 41 * 7 = 737,
+    // inside the profile's 778-pixel minimum width.
+    // The longest text, both parts, is 31 characters.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_probe_notice_fits_right_of_the_longest_mode_label_within_778_pixels() {
+        let plan = regional_status_plan().unwrap();
+        let notice = plan.row(StatusStripRow::ProbeNotice).unwrap();
+        let mode = plan.row(StatusStripRow::Mode).unwrap();
+        assert_eq!((notice.y_px(), notice.size()), (mode.y_px(), mode.size()));
+        assert_eq!(notice.colour(), palette::ALERT);
+        assert_eq!(notice.max_chars(), 41);
+        assert_eq!(notice.bounds_for(&"W".repeat(41)).unwrap().x1, 737);
+        assert!(notice.bounds_for(&"W".repeat(42)).is_err());
+        let longest = probe_notice_text(true, true).unwrap();
+        assert_eq!(longest, "PROBE DEGRADED | SUA NOT LOADED");
+        assert_eq!(longest.len(), 31);
+        let right = notice.bounds_for(longest).unwrap();
+        assert!(right.x1 <= 737);
+        let labels = [
+            RegionalOperatorMode::FlightDataOnly,
+            RegionalOperatorMode::Surveillance,
+            RegionalOperatorMode::SurveillanceLost,
+        ];
+        let widest = labels
+            .iter()
+            .map(|m| {
+                mode.bounds_for(regional_operator_mode_label(*m))
+                    .unwrap()
+                    .x1
+            })
+            .max()
+            .unwrap();
+        assert_eq!(widest, 8 + 2 + 54 * 7);
+        assert!(widest < right.x0, "{widest} {}", right.x0);
+        // The profile width the strip needs does not grow.
+        let needed = regional_strip_requirements(RegionalStripProfile {
+            max_data_blocks: 1,
+            msaw_marker_budget: None,
+        })
+        .unwrap();
+        assert!(
+            needed.minimum_width_px() <= 778,
+            "{}",
+            needed.minimum_width_px()
+        );
+    }
+
+    // Mutation: each state reads as its own words; neither is dropped when both hold.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_probe_notice_names_each_state_and_is_absent_when_neither_holds() {
+        assert_eq!(probe_notice_text(false, false), None);
+        assert_eq!(probe_notice_text(true, false), Some("PROBE DEGRADED"));
+        assert_eq!(probe_notice_text(false, true), Some("SUA NOT LOADED"));
+        assert_eq!(
+            probe_notice_text(true, true),
+            Some("PROBE DEGRADED | SUA NOT LOADED")
+        );
     }
 
     // Mutation: swapping the two words, or dropping the count, changes what the controller reads

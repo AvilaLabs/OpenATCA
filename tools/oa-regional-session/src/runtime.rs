@@ -8,7 +8,10 @@ use crate::flight::{
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
-use crate::probe_cycle::{self, ProbeCycle, SuaNotLoaded, SuaVolume, MAX_PROBE_SUA_VOLUMES};
+use crate::probe_cycle::{
+    self, ProbeCycle, ProbeState, ProbeWorkspace, SuaNotLoaded, SuaVolume,
+    MAX_PROBE_PAIRS_PER_CYCLE, MAX_PROBE_SUA_VOLUMES,
+};
 use crate::route::{self, RouteRefusal, RouteStore};
 use crate::session::{
     is_phase_candidate, summarize_input_batch_with_budget, CutoffAudit, CutoffBudget, CutoffClass,
@@ -287,6 +290,11 @@ pub struct RegionalRuntime {
     /// airspace model at start, or the set supplied by `regional_set_sua_volumes`.
     sua_volumes: Vec<SuaVolume>,
     sua_not_loaded: SuaNotLoaded,
+    /// Fixed probe storage, owned from start. It is scratch with no state between cycles, so a
+    /// staged checkpoint clone shares it rather than copying it.
+    probe_workspace: std::sync::Arc<std::sync::Mutex<ProbeWorkspace>>,
+    /// The last probe cycle was degraded: shown on the strip until a cycle completes.
+    probe_degraded: bool,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
     final_monitor: crate::final_monitor::FinalMonitorSession,
@@ -490,6 +498,8 @@ impl RegionalRuntime {
                 self.sua_volumes.capacity(),
             )?,
             sua_not_loaded: self.sua_not_loaded,
+            probe_workspace: std::sync::Arc::clone(&self.probe_workspace),
+            probe_degraded: self.probe_degraded,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
             final_monitor: self.final_monitor.checkpoint()?,
@@ -1843,6 +1853,11 @@ fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     let ownership = selected_ownership(runtime);
     surveillance::surveillance_set_ownership(&mut runtime.surveillance, ownership);
+    let unloaded = runtime.sua_not_loaded != SuaNotLoaded::default();
+    surveillance::surveillance_set_probe_notice(
+        &mut runtime.surveillance,
+        oa_display::core::status_strip::probe_notice_text(runtime.probe_degraded, unloaded),
+    );
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
     let presented = if runtime.final_monitor.is_configured() {
@@ -2407,6 +2422,11 @@ fn regional_new_with_source_identity_and_checkpoint(
         known_flights: Vec::with_capacity(profile.max_flights),
         sua_volumes: sua.volumes,
         sua_not_loaded: sua.not_loaded,
+        probe_workspace: std::sync::Arc::new(std::sync::Mutex::new(ProbeWorkspace::new(
+            profile.max_flights,
+            MAX_PROBE_PAIRS_PER_CYCLE,
+        ))),
+        probe_degraded: false,
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
         final_monitor: final_session,
@@ -3152,15 +3172,24 @@ fn execute(
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
-    let conflict_probe = probe_cycle::run_frame_cycle(
-        &runtime.routes,
-        &flights,
-        &surveillance.tracks,
-        batch.receipt_ns,
-        runtime.frame_sequence,
-        &runtime.sua_volumes,
-        runtime.sua_not_loaded,
-    )?;
+    let conflict_probe = {
+        let mut workspace = runtime
+            .probe_workspace
+            .lock()
+            .map_err(|_| "conflict probe workspace is unavailable")?;
+        probe_cycle::run_frame_cycle(
+            &runtime.routes,
+            &flights,
+            &surveillance.tracks,
+            batch.receipt_ns,
+            runtime.frame_sequence,
+            (&runtime.sua_volumes, runtime.sua_not_loaded),
+            &mut workspace,
+        )?
+    };
+    if let Some(cycle) = conflict_probe.as_ref() {
+        runtime.probe_degraded = matches!(cycle.state, ProbeState::Degraded { .. });
+    }
     if runtime.profile.surveillance.render_scope {
         surveillance.frame_sha256 = present_runtime_controls(runtime)?;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;

@@ -6,9 +6,9 @@ use oa_airspace::core::geom::build_area_e7;
 use oa_flight::trajectory::{great_circle_m, Place};
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
-    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeTarget, SuaSchedule, SuaVolume,
-    MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES, PROBE_DEVELOPMENT_HORIZONTAL_M,
-    PROBE_DEVELOPMENT_VERTICAL_FT,
+    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaNotLoaded,
+    SuaSchedule, SuaVolume, MAX_PROBE_PAIRS_PER_CYCLE, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
+    PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
     regional_new, regional_set_sua_volumes, regional_step, RegionalFrame, RegionalRuntime,
@@ -17,6 +17,8 @@ use oa_regional_session::surveillance::{ObservedTrack, SurveillanceConfig};
 use oa_regional_session::{parse_event_line, NormalizedEvent, ReceiptBatch};
 
 const SECOND: i64 = 1_000_000_000;
+// Ten flights make 45 pairs, more than the cycle's budget.
+const _: () = assert!(MAX_PROBE_PAIRS_PER_CYCLE < 45);
 const EAST_ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
 const EAST_HASH: &str = "2f6fb15ca1faf3d7d3f4f082096b670efc91dbe6f4d44c0ac4a57c713e181840";
 const WEST_ROUTE: &str = "FIX:FIXB:K1:1:- DCT:FIXA:K1:1:-";
@@ -300,7 +302,7 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
         let alert = &alerts[0];
         let key = match &alert.target {
             ProbeTarget::Aircraft(key) => Some(key),
-            ProbeTarget::Airspace { .. } => None,
+            ProbeTarget::Airspace { .. } | ProbeTarget::DeferredPairs { .. } => None,
         }
         .expect("an aircraft alert");
         assert_eq!(key.aircraft_address, other.address);
@@ -561,4 +563,139 @@ fn a_flights_alerts_are_listed_soonest_first() {
     assert!(matches!(alerts[0].target, ProbeTarget::Aircraft(_)));
     assert!(matches!(alerts[1].target, ProbeTarget::Airspace { .. }));
     assert!(alerts[0].time_to_loss_ms < alerts[1].time_to_loss_ms);
+}
+
+/// A runtime whose model holds one special-use boundary the probe cannot load (incomplete).
+fn runtime_with_unloadable_sua() -> RegionalRuntime {
+    use oa_airspace::core::model as md;
+    let mut model = synthetic_model().unwrap();
+    let name = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+    model.strings.text.push_str("R9999");
+    model
+        .strings
+        .offsets
+        .push(u32::try_from(model.strings.text.len()).unwrap());
+    let first = u32::try_from(model.segments.via.len()).unwrap();
+    for (lat, lon) in [(409_000_000, -866_000_000), (411_000_000, -865_000_000)] {
+        model.segments.via.push(md::via::GEODESIC);
+        model.segments.lat.push(lat);
+        model.segments.lon.push(lon);
+        model.segments.arc_lat.push(md::POS_NONE);
+        model.segments.arc_lon.push(md::POS_NONE);
+        model.segments.radius_m.push(0);
+        model.segments.bearing_cdeg.push(md::NONE_U16);
+    }
+    let b = &mut model.boundaries;
+    b.source.push(md::boundary_source::CIFP_UR);
+    b.stratum.push(md::stratum::SUA_RESTRICTED);
+    b.edge_interp.push(0);
+    b.multiple.push(0);
+    b.facility.push(name);
+    b.name.push(md::StrIx::NONE);
+    b.floor_ft.push(0);
+    b.ceiling_ft.push(5_000);
+    b.vertices.push(md::Span {
+        start: md::VertexIx::new(0),
+        len: 0,
+    });
+    b.segs.push(md::Span {
+        start: md::SegIx::new(first),
+        len: 2,
+    });
+    md::bit_push(&mut b.floor_agl, false);
+    md::bit_push(&mut b.ceiling_agl, false);
+    b.time_code.push(md::time_code::UNKNOWN);
+    b.level.push(md::level::LOW);
+    md::bit_push(&mut b.incomplete, true);
+    let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
+    regional_new(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        SurveillanceConfig {
+            centre_lat_e7: 410000000,
+            centre_lon_e7: -860000000,
+            range_nm: 180.0,
+        },
+    )
+    .unwrap()
+}
+
+fn strip_notices(frame: &RegionalFrame) -> Vec<&str> {
+    frame
+        .surveillance
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|text| text.starts_with("PROBE ") || text.starts_with("SUA "))
+        .collect()
+}
+
+// A degraded probe cycle reaches the status strip text, on the cycle frame and the frames after it
+// until a complete cycle; a complete cycle shows no notice.
+// REQ: OA-REG-061
+#[test]
+fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
+    // Ten flights that pass the prefilter make 45 pairs, five over the budget.
+    let specs: Vec<Spec> = (0..10)
+        .map(|index| east_flight(index + 1, 41.0 + 0.002 * index as f64, -87.0))
+        .collect();
+    let mut engine = runtime();
+    let frames = run(&mut engine, &specs, 7);
+    let cycle = frames[4].conflict_probe.as_ref().expect("a cycle frame");
+    let deferred = u32::try_from(45 - MAX_PROBE_PAIRS_PER_CYCLE).unwrap();
+    assert_eq!(cycle.pairs_deferred, deferred);
+    assert_eq!(
+        cycle.state,
+        ProbeState::Degraded {
+            shortfall: deferred
+        }
+    );
+    // Every flight with a deferred pair says so on its row.
+    assert!(cycle.aircraft.iter().any(|row| row
+        .alerts
+        .iter()
+        .any(|alert| alert.status == AlertStatus::NotEvaluated)));
+    assert!(strip_notices(&frames[3]).is_empty());
+    assert_eq!(strip_notices(&frames[4]), vec!["PROBE DEGRADED"]);
+    // The notice stays on the frames after the cycle, which the next cycle refreshes.
+    assert_eq!(strip_notices(&frames[5]), vec!["PROBE DEGRADED"]);
+    assert_ne!(
+        frames[3].surveillance.frame_sha256,
+        frames[4].surveillance.frame_sha256
+    );
+    // Few flights: a complete cycle, no notice.
+    let mut engine = runtime();
+    let frames = run(&mut engine, &specs[..3], 5);
+    let cycle = cycle_frame(&frames);
+    assert_eq!(
+        (cycle.pairs_deferred, cycle.state),
+        (0, ProbeState::Complete)
+    );
+    assert!(strip_notices(&frames[4]).is_empty());
+}
+
+// A special-use volume the session could not load is counted and shown on the strip from the first
+// frame, with or without a degraded cycle.
+// REQ: OA-REG-061
+#[test]
+fn an_unloaded_special_use_volume_reaches_the_status_strip_text() {
+    let mut engine = runtime_with_unloadable_sua();
+    let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
+    let cycle = cycle_frame(&frames);
+    assert_eq!(
+        cycle.sua_not_loaded,
+        SuaNotLoaded {
+            over_capacity: 0,
+            no_outline: 1
+        }
+    );
+    assert_eq!(cycle.sua_volumes, 0);
+    assert_eq!(strip_notices(&frames[0]), vec!["SUA NOT LOADED"]);
+    assert_eq!(strip_notices(&frames[4]), vec!["SUA NOT LOADED"]);
+    // Supplying volumes ends the unloaded state and its notice.
+    let mut engine = runtime_with_unloadable_sua();
+    regional_set_sua_volumes(&mut engine, vec![volume(SuaSchedule::Inactive)]).unwrap();
+    let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
+    assert!(strip_notices(&frames[4]).is_empty());
 }
