@@ -224,13 +224,19 @@ pub fn ecef(lat_deg: f64, lon_deg: f64, h_m: f64) -> [f64; 3] {
     ]
 }
 
+/// The starting latitude (radians) of [`geodetic_of_ecef`]: the latitude of a point on the
+/// ellipsoid at distance `r` from the polar axis and height `z` above the equatorial plane.
+fn latitude_guess(r: f64, z: f64) -> f64 {
+    oa_math::atan2(z, r * (1.0 - WGS84_E2))
+}
+
 /// Earth-centred earth-fixed metres to geodetic `(lat_deg, lon_deg, height_m)` by fixed-point
 /// iteration on the latitude (converges to under 1e-9 rad in 5 steps; stopped at 1e-13).
 pub fn geodetic_of_ecef(p: &[f64; 3]) -> (f64, f64, f64) {
     let [x, y, z] = *p;
     let r = oa_math::hypot(x, y);
     let lon = oa_math::atan2(y, x);
-    let mut lat = oa_math::atan2(z, r * (1.0 - WGS84_E2));
+    let mut lat = latitude_guess(r, z);
     let height = |lat: f64| -> (f64, f64) {
         let s = oa_math::sin(lat);
         let n = WGS84_A / oa_ieee::sqrt(1.0 - WGS84_E2 * s * s);
@@ -1371,5 +1377,16 @@ mod tests {
             }
             assert!((he - h).abs() < 1.0e-6, "h {h}: {he}");
         }
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn latitude_guess_is_the_ellipsoid_tangent_and_near_the_geodetic_latitude() {
+        let (r, z) = (4_000_000.0_f64, 5_000_000.0_f64);
+        let want = (z / (r * (1.0 - 0.006_694_379_990_141_316))).atan();
+        assert!((latitude_guess(r, z) - want).abs() < 1.0e-12);
+        let p = ecef(45.0, 10.0, 0.0);
+        let g = latitude_guess(oa_math::hypot(p[0], p[1]), p[2]).to_degrees();
+        assert!((g - 45.0).abs() < 0.05, "{g}");
     }
 }
