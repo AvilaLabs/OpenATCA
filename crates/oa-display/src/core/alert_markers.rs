@@ -27,6 +27,10 @@ pub const ALERT_TEXTS_PER_MARKER: usize = 1;
 pub const ALERT_HEADER_TEXTS: usize = 1;
 /// MSAW header reservation at the 128-marker count bound.
 pub const MSAW_HEADER_TEXT_BYTES: usize = 64;
+/// Maximum final-degraded header size at the 128-marker count bounds.
+pub const FINAL_MONITOR_HEADER_TEXT_BYTES: usize = 77;
+/// Largest typed alert header reservation, retained for callers reserving either mode.
+pub const ALERT_HEADER_TEXT_BYTES: usize = FINAL_MONITOR_HEADER_TEXT_BYTES;
 /// Bytes of an identity label: a callsign (eight characters) or an address in hex (at most eight
 /// digits).
 pub const IDENTITY_TEXT_BYTES: usize = 8;
@@ -43,10 +47,17 @@ const ALERT_OUTER_RADIUS_PX: i32 = 16;
 const ALERT_INNER_RADIUS_PX: i32 = 12;
 const MIN_ALERT_VIEW_WIDTH: u32 = 500;
 
+#[derive(Clone, Copy)]
+enum AlertHeaderSource {
+    Msaw,
+    FinalMonitor { degraded: bool },
+}
+
 /// Typed heading and overflow identity used by admission and frame presentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertRenderKind {
     Msaw,
+    FinalMonitor { degraded: bool },
 }
 
 /// Per-cycle MSAW alerts refused by the producer's retained open table, split by core grade.
@@ -66,6 +77,15 @@ struct ProducerRefusalInput {
     ungraded: u64,
 }
 const _: () = assert!(core::mem::size_of::<ProducerRefusalInput>() == 24);
+
+impl From<AlertRenderKind> for AlertHeaderSource {
+    fn from(kind: AlertRenderKind) -> Self {
+        match kind {
+            AlertRenderKind::Msaw => Self::Msaw,
+            AlertRenderKind::FinalMonitor { degraded } => Self::FinalMonitor { degraded },
+        }
+    }
+}
 
 /// Fixed display-list and geometry needs for one alert family at an admitted input/allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,12 +201,24 @@ struct ValidatedMarkerSet {
 
 #[derive(Clone, Copy)]
 struct AlertPresentationMode<'a> {
+    header_source: AlertHeaderSource,
     /// Doubt of the visible markers, parallel to them; `None` draws every ring solid.
     doubts: Option<&'a [MarkerDoubt]>,
 }
 
 fn bad_alert(what: &'static str) -> DisplayError {
     DisplayError::BadView(what)
+}
+
+fn final_monitor_severity(value: u8) -> Result<FinalMonitorSeverity, DisplayError> {
+    match value {
+        0 => Ok(FinalMonitorSeverity::Caution),
+        1 => Ok(FinalMonitorSeverity::Warning),
+        2 => Ok(FinalMonitorSeverity::ProtectionLost),
+        _ => Err(bad_alert(
+            "final monitor severity must be zero, one, or two",
+        )),
+    }
 }
 
 fn ensure_room(
@@ -225,13 +257,23 @@ fn increment(counter: &mut u64) -> Result<(), DisplayError> {
     Ok(())
 }
 
-fn header(stats: MarkerStats) -> crate::core::text::TextBuf {
+fn header(stats: MarkerStats, source: AlertHeaderSource) -> crate::core::text::TextBuf {
     let mut text = text_new();
-    text_push_str(&mut text, "MSAW WARNING ");
+    match source {
+        AlertHeaderSource::Msaw => text_push_str(&mut text, "MSAW"),
+        AlertHeaderSource::FinalMonitor { degraded: false } => text_push_str(&mut text, "FINAL"),
+        AlertHeaderSource::FinalMonitor { degraded: true } => {
+            text_push_str(&mut text, "FINAL DEGRADED")
+        }
+    }
+    text_push_str(&mut text, " WARNING ");
     text_push_dec(&mut text, stats.warning, 0);
     text_push_str(&mut text, " CAUTION ");
     text_push_dec(&mut text, stats.caution, 0);
-    text_push_str(&mut text, " LOST ");
+    match source {
+        AlertHeaderSource::Msaw => text_push_str(&mut text, " LOST "),
+        AlertHeaderSource::FinalMonitor { .. } => text_push_str(&mut text, " PROTECTION LOST "),
+    }
     text_push_dec(&mut text, stats.protection_lost, 0);
     text_push_str(&mut text, " OFF ");
     text_push_dec(&mut text, stats.off_map, 0);
@@ -240,12 +282,26 @@ fn header(stats: MarkerStats) -> crate::core::text::TextBuf {
     text
 }
 
-fn partial_header(has_protection_lost: bool) -> crate::core::text::TextBuf {
+fn partial_header(
+    source: AlertHeaderSource,
+    has_protection_lost: bool,
+) -> crate::core::text::TextBuf {
     let mut text = text_new();
-    if has_protection_lost {
-        text_push_str(&mut text, "MSAW PROTECTION LOST PARTIAL");
-    } else {
-        text_push_str(&mut text, "MSAW PARTIAL");
+    match source {
+        AlertHeaderSource::Msaw if has_protection_lost => {
+            text_push_str(&mut text, "MSAW PROTECTION LOST PARTIAL")
+        }
+        AlertHeaderSource::Msaw => text_push_str(&mut text, "MSAW PARTIAL"),
+        AlertHeaderSource::FinalMonitor { degraded: false } => {
+            if has_protection_lost {
+                text_push_str(&mut text, "FINAL PROTECTION LOST PARTIAL")
+            } else {
+                text_push_str(&mut text, "FINAL PARTIAL")
+            }
+        }
+        AlertHeaderSource::FinalMonitor { degraded: true } => {
+            text_push_str(&mut text, "FINAL DEGRADED PROTECTION LOST PARTIAL");
+        }
     }
     text
 }
@@ -265,12 +321,19 @@ fn required_row_width_px(
     })
 }
 
-fn overflow_text(omitted: u64, refused_warning: u64) -> crate::core::text::TextBuf {
+fn overflow_text(
+    source: AlertHeaderSource,
+    omitted: u64,
+    refused_warning: u64,
+) -> crate::core::text::TextBuf {
     let mut text = text_new();
-    text_push_str(&mut text, "MSAW +");
+    match source {
+        AlertHeaderSource::Msaw => text_push_str(&mut text, "MSAW +"),
+        AlertHeaderSource::FinalMonitor { .. } => text_push_str(&mut text, "FINAL +"),
+    }
     text_push_dec(&mut text, omitted, 0);
     text_push_str(&mut text, " NOT SHOWN");
-    if refused_warning > 0 {
+    if matches!(source, AlertHeaderSource::Msaw) && refused_warning > 0 {
         text_push_str(&mut text, " (");
         text_push_dec(&mut text, refused_warning, 0);
         text_push_str(&mut text, " WARNING)");
@@ -278,7 +341,7 @@ fn overflow_text(omitted: u64, refused_warning: u64) -> crate::core::text::TextB
     text
 }
 
-fn maximum_header_stats(total: usize) -> MarkerStats {
+fn maximum_header_stats(source: AlertHeaderSource, total: usize) -> MarkerStats {
     let mut category_best = MarkerStats::default();
     let mut category_len = 0;
     for warning in 0..=total {
@@ -290,7 +353,7 @@ fn maximum_header_stats(total: usize) -> MarkerStats {
                 protection_lost: u64::try_from(lost).unwrap_or(u64::MAX),
                 ..MarkerStats::default()
             };
-            let candidate_len = text_str(&header(candidate)).len();
+            let candidate_len = text_str(&header(candidate, source)).len();
             if candidate_len > category_len {
                 category_best = candidate;
                 category_len = candidate_len;
@@ -304,7 +367,7 @@ fn maximum_header_stats(total: usize) -> MarkerStats {
             let mut candidate = category_best;
             candidate.off_map = u64::try_from(off_map).unwrap_or(u64::MAX);
             candidate.unlocated = u64::try_from(unlocated).unwrap_or(u64::MAX);
-            let candidate_len = text_str(&header(candidate)).len();
+            let candidate_len = text_str(&header(candidate, source)).len();
             if candidate_len > best_len {
                 best = candidate;
                 best_len = candidate_len;
@@ -312,6 +375,15 @@ fn maximum_header_stats(total: usize) -> MarkerStats {
         }
     }
     best
+}
+
+/// Lines one marker of this family can need: MSAW markers draw a dashed ring for doubt, final
+/// monitor markers carry no doubt.
+fn dash_lines_per_marker(source: AlertHeaderSource) -> usize {
+    match source {
+        AlertHeaderSource::Msaw => ALERT_LINES_PER_MARKER,
+        AlertHeaderSource::FinalMonitor { .. } => 0,
+    }
 }
 
 /// Derive the family's display-list needs and minimum view geometry from its real headings.
@@ -329,24 +401,32 @@ pub fn alert_render_budget(
             limit: MAX_ALERT_MARKERS as u128,
         });
     }
-    let AlertRenderKind::Msaw = kind;
+    let source = AlertHeaderSource::from(kind);
     let plan = regional_status_plan()?;
-    let (heading_row, overflow_row) = alert_status_rows(&plan)?;
+    let (heading_row, overflow_row) = alert_status_rows(&plan, source)?;
     let draws = marker_budget;
     let mut minimum_width_px = 0;
     let mut header_bytes = 0;
     for total in 0..=draws {
-        let heading = header(maximum_header_stats(total));
+        let heading = header(maximum_header_stats(source, total), source);
         minimum_width_px = minimum_width_px.max(required_row_width_px(heading_row, &heading)?);
         header_bytes = header_bytes.max(text_str(&heading).len());
     }
     for has_protection_lost in [false, true] {
-        let partial = partial_header(has_protection_lost);
+        let partial = partial_header(source, has_protection_lost);
         minimum_width_px = minimum_width_px.max(required_row_width_px(heading_row, &partial)?);
         header_bytes = header_bytes.max(text_str(&partial).len());
     }
     // The displayed omitted count is exact for every supported target's representable slice size.
-    let overflow = overflow_text(u64::MAX, u64::MAX);
+    let overflow = overflow_text(
+        source,
+        u64::MAX,
+        if matches!(source, AlertHeaderSource::Msaw) {
+            u64::MAX
+        } else {
+            0
+        },
+    );
     minimum_width_px = minimum_width_px.max(required_row_width_px(overflow_row, &overflow)?);
     let overflow_bytes = text_str(&overflow).len();
     let circles = draws
@@ -356,8 +436,9 @@ pub fn alert_render_budget(
             requested: u128::MAX,
             limit: u128::from(u32::MAX),
         })?;
+    // Only MSAW markers carry doubt, so only they reserve dashes.
     let lines = draws
-        .checked_mul(ALERT_LINES_PER_MARKER)
+        .checked_mul(dash_lines_per_marker(source))
         .ok_or(DisplayError::TooLarge {
             what: "alert line budget",
             requested: u128::MAX,
@@ -372,9 +453,13 @@ pub fn alert_render_budget(
             requested: u128::MAX,
             limit: u128::from(u32::MAX),
         })?;
+    let reserved_header_bytes = match source {
+        AlertHeaderSource::Msaw => MSAW_HEADER_TEXT_BYTES,
+        AlertHeaderSource::FinalMonitor { .. } => FINAL_MONITOR_HEADER_TEXT_BYTES,
+    };
     let text_bytes = draws
         .checked_mul(ALERT_TEXT_BYTES_PER_MARKER)
-        .and_then(|count| count.checked_add(header_bytes.max(MSAW_HEADER_TEXT_BYTES)))
+        .and_then(|count| count.checked_add(header_bytes.max(reserved_header_bytes)))
         .and_then(|count| count.checked_add(overflow_bytes))
         .ok_or(DisplayError::TooLarge {
             what: "alert text byte budget",
@@ -390,6 +475,31 @@ pub fn alert_render_budget(
         minimum_top_inset_px: plan.top_inset_px(),
     })
 }
+
+/// Final-monitor severity in the presentation packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FinalMonitorSeverity {
+    Caution = 0,
+    Warning = 1,
+    ProtectionLost = 2,
+}
+const _: () = assert!(core::mem::size_of::<FinalMonitorSeverity>() == 1);
+
+/// Plain final-monitor packet. Unknown positions use the shared E7 sentinels; this presentation
+/// adapter has no dependency on oa-runway or its decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct FinalMonitorMarker {
+    pub address: u32,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    /// Encoded `FinalMonitorSeverity` discriminant; unknown values are refused.
+    pub severity: u8,
+    pub position_known: u8,
+    pub reserved: [u8; 2],
+}
+const _: () = assert!(core::mem::size_of::<FinalMonitorMarker>() == 16);
 
 /// Append current alert markers and their bounded count header to an existing display list.
 ///
@@ -412,6 +522,7 @@ pub fn append_alert_markers(
         projection,
         markers,
         TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
             marker_budget: MAX_ALERT_MARKERS,
             overflow_reserved: false,
             producer_omitted: ProducerRefusalInput::default(),
@@ -436,6 +547,7 @@ pub fn append_alert_markers_with_doubt(
         projection,
         markers,
         TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
             marker_budget,
             overflow_reserved: true,
             producer_omitted: ProducerRefusalInput {
@@ -445,6 +557,83 @@ pub fn append_alert_markers_with_doubt(
             doubts: Some(doubts),
         },
     )
+}
+
+/// Validate every final-monitor marker, draw the allocated prefix, and report omitted rows.
+/// The borrowed producer slice may exceed [`MAX_ALERT_MARKERS`]; only rendered scratch is capped.
+pub fn append_final_monitor_frame_with_budget(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[FinalMonitorMarker],
+    degraded: bool,
+    marker_budget: usize,
+) -> Result<MarkerStats, DisplayError> {
+    append_final_monitor_frame_impl(list, projection, markers, degraded, marker_budget, true)
+}
+
+fn append_final_monitor_frame_impl(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[FinalMonitorMarker],
+    degraded: bool,
+    marker_budget: usize,
+    overflow_reserved: bool,
+) -> Result<MarkerStats, DisplayError> {
+    let plan = regional_status_plan()?;
+    if projection.top_inset < plan.top_inset_px() || projection.height <= projection.top_inset {
+        return Err(bad_alert(
+            "final monitor markers do not fit the reserved view",
+        ));
+    }
+    if marker_budget > MAX_ALERT_MARKERS {
+        return Err(DisplayError::TooLarge {
+            what: "final monitor draw budget",
+            requested: marker_budget as u128,
+            limit: MAX_ALERT_MARKERS as u128,
+        });
+    }
+    let source = AlertHeaderSource::FinalMonitor { degraded };
+    let validated = validate_and_project_markers(
+        projection,
+        markers.len(),
+        markers.iter().map(final_marker_as_alert),
+        marker_budget,
+        ProducerRefusalInput::default(),
+        overflow_reserved,
+        None,
+    )?;
+    let visible = validated
+        .states
+        .get(..validated.visible_count)
+        .ok_or_else(|| bad_alert("final monitor visible state extent"))?;
+    append_validated_markers(
+        list,
+        projection,
+        visible,
+        validated.stats,
+        &validated.projected,
+        validated.refused_warning,
+        AlertPresentationMode {
+            header_source: source,
+            doubts: None,
+        },
+    )
+}
+
+fn final_marker_as_alert(marker: &FinalMonitorMarker) -> Result<AlertMarker, DisplayError> {
+    let severity = final_monitor_severity(marker.severity)?;
+    Ok(AlertMarker {
+        address: marker.address,
+        lat_e7: marker.lat_e7,
+        lon_e7: marker.lon_e7,
+        state: match severity {
+            FinalMonitorSeverity::Caution => MarkerState::Caution,
+            FinalMonitorSeverity::Warning => MarkerState::Warning,
+            FinalMonitorSeverity::ProtectionLost => MarkerState::ProtectionLost,
+        },
+        position_known: marker.position_known,
+        reserved: marker.reserved,
+    })
 }
 
 fn validate_marker_position(
@@ -678,16 +867,17 @@ where
 fn checked_header(
     projection: &Projection,
     stats: MarkerStats,
+    source: AlertHeaderSource,
     plan: &RegionalStatusPlan,
 ) -> Result<(crate::core::text::TextBuf, StatusStripPlacement), DisplayError> {
     // An alert that is off the map is counted in the heading ("OFF n") and the counts stay; only
     // a row lost for another reason (budget, producer refusal, no position) makes it partial.
     let text = if stats.omitted > stats.off_map {
-        partial_header(stats.protection_lost > 0)
+        partial_header(source, stats.protection_lost > 0)
     } else {
-        header(stats)
+        header(stats, source)
     };
-    let (placement, _) = alert_status_rows(plan)?;
+    let (placement, _) = alert_status_rows(plan, source)?;
     if projection.width < required_row_width_px(placement, &text)? {
         return Err(bad_alert("alert count heading does not fit the view width"));
     }
@@ -696,12 +886,19 @@ fn checked_header(
 
 fn alert_status_rows(
     plan: &RegionalStatusPlan,
+    source: AlertHeaderSource,
 ) -> Result<(StatusStripPlacement, StatusStripPlacement), DisplayError> {
+    let (heading, overflow) = match source {
+        AlertHeaderSource::Msaw => (StatusStripRow::MsawHeading, StatusStripRow::MsawOverflow),
+        AlertHeaderSource::FinalMonitor { .. } => {
+            (StatusStripRow::FinalHeading, StatusStripRow::FinalOverflow)
+        }
+    };
     let heading = plan
-        .row(StatusStripRow::MsawHeading)
+        .row(heading)
         .ok_or_else(|| bad_alert("alert heading row is unavailable"))?;
     let overflow = plan
-        .row(StatusStripRow::MsawOverflow)
+        .row(overflow)
         .ok_or_else(|| bad_alert("alert overflow row is unavailable"))?;
     Ok((heading, overflow))
 }
@@ -726,11 +923,16 @@ fn append_status_text(
 fn reserve_marker_output(
     list: &DisplayList,
     marker_count: usize,
+    source: AlertHeaderSource,
     header_bytes: usize,
     overflow_bytes: usize,
     dashes: bool,
 ) -> Result<(), DisplayError> {
-    let header_bytes = header_bytes.max(MSAW_HEADER_TEXT_BYTES);
+    let reserved_header_bytes = match source {
+        AlertHeaderSource::Msaw => MSAW_HEADER_TEXT_BYTES,
+        AlertHeaderSource::FinalMonitor { .. } => FINAL_MONITOR_HEADER_TEXT_BYTES,
+    };
+    let header_bytes = header_bytes.max(reserved_header_bytes);
     let needed_circles =
         marker_count
             .checked_mul(ALERT_CIRCLES_PER_MARKER)
@@ -865,6 +1067,7 @@ fn append_marker_geometry(
 // A7.2: cold struct, size guard waived (one per call).
 #[derive(Clone, Copy)]
 struct TitledOptions<'a> {
+    header_source: AlertHeaderSource,
     marker_budget: usize,
     overflow_reserved: bool,
     producer_omitted: ProducerRefusalInput,
@@ -878,6 +1081,7 @@ fn append_alert_markers_titled(
     options: TitledOptions<'_>,
 ) -> Result<MarkerStats, DisplayError> {
     let TitledOptions {
+        header_source,
         marker_budget,
         overflow_reserved,
         producer_omitted,
@@ -928,6 +1132,7 @@ fn append_alert_markers_titled(
         &validated.projected,
         validated.refused_warning,
         AlertPresentationMode {
+            header_source,
             doubts: doubts.and(validated.doubts.get(..validated.visible_count)),
         },
     )
@@ -946,9 +1151,10 @@ fn append_validated_markers(
         return Err(bad_alert("alert markers cannot append to a faulted list"));
     }
     let plan = regional_status_plan()?;
-    let (header_text, heading_row) = checked_header(projection, stats, &plan)?;
-    let (_, overflow_row) = alert_status_rows(&plan)?;
-    let overflow = (stats.omitted > 0).then(|| overflow_text(stats.omitted, refused_warning));
+    let (header_text, heading_row) = checked_header(projection, stats, mode.header_source, &plan)?;
+    let (_, overflow_row) = alert_status_rows(&plan, mode.header_source)?;
+    let overflow = (stats.omitted > 0)
+        .then(|| overflow_text(mode.header_source, stats.omitted, refused_warning));
     let overflow_bytes = overflow.as_ref().map_or(0, |text| text_str(text).len());
     if let Some(text) = overflow.as_ref() {
         if crate::core::text::text_clipped(text)
@@ -962,6 +1168,7 @@ fn append_validated_markers(
     reserve_marker_output(
         list,
         drawn_states.len(),
+        mode.header_source,
         text_str(&header_text).len(),
         overflow_bytes,
         mode.doubts.is_some(),
@@ -1017,8 +1224,8 @@ mod header_budget_tests {
 
     // Longest heading over every warning/caution/lost split of `total` combined with every
     // off-map/unlocated split of `total`, found by plain enumeration of the digit widths.
-    fn brute_force_longest_header(total: usize) -> usize {
-        let fixed = text_str(&header(MarkerStats::default())).len() - 5;
+    fn brute_force_longest_header(source: AlertHeaderSource, total: usize) -> usize {
+        let fixed = text_str(&header(MarkerStats::default(), source)).len() - 5;
         let mut longest = 0;
         for warning in 0..=total {
             for caution in 0..=total - warning {
@@ -1040,13 +1247,23 @@ mod header_budget_tests {
     // REQ: OA-DSP-077
     #[test]
     fn maximum_header_stats_reaches_the_longest_heading_for_every_total() {
-        for total in [0, 1, 9, 10, 128] {
-            let stats = maximum_header_stats(total);
-            assert_eq!(
-                text_str(&header(stats)).len(),
-                brute_force_longest_header(total),
-                "total {total}"
-            );
+        for (source_index, source) in [
+            AlertHeaderSource::Msaw,
+            AlertHeaderSource::FinalMonitor { degraded: false },
+            AlertHeaderSource::FinalMonitor { degraded: true },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for total in [0, 1, 9, 10, 128] {
+                let stats = maximum_header_stats(source, total);
+                assert_eq!(
+                    text_str(&header(stats, source)).len(),
+                    brute_force_longest_header(source, total),
+                    "source {} total {total}",
+                    source_index
+                );
+            }
         }
     }
 
@@ -1055,8 +1272,19 @@ mod header_budget_tests {
     #[test]
     fn maximum_header_stats_for_the_full_budget_has_the_pinned_heading() {
         assert_eq!(
-            text_str(&header(maximum_header_stats(MAX_ALERT_MARKERS))),
+            text_str(&header(
+                maximum_header_stats(AlertHeaderSource::Msaw, MAX_ALERT_MARKERS),
+                AlertHeaderSource::Msaw
+            )),
             "MSAW WARNING 10 CAUTION 10 LOST 108 OFF 10 UNLOCATED 100"
+        );
+        let degraded = AlertHeaderSource::FinalMonitor { degraded: true };
+        assert_eq!(
+            text_str(&header(
+                maximum_header_stats(degraded, MAX_ALERT_MARKERS),
+                degraded
+            )),
+            "FINAL DEGRADED WARNING 10 CAUTION 10 PROTECTION LOST 108 OFF 10 UNLOCATED 100"
         );
     }
 
