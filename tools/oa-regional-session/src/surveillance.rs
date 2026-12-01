@@ -5841,7 +5841,6 @@ mod tests {
                     .count(),
                 33
             );
-            assert!(imported.counts.receipt_group_events_refused < imported.recording.total_frames);
             assert_eq!(
                 imported
                     .events

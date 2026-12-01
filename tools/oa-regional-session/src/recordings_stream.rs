@@ -4,6 +4,7 @@
 //! gzip and OAF buffers are fixed-size. At most one current frame plus bounded chunk output is
 //! retained per input file while a deterministic k-way merge feeds the caller.
 
+use crate::feed_gap::{FeedGate, GateError};
 use crate::recordings_reader::{RecordedFrame, RecordingSource};
 use oa_feed::{FrameError, FrameReader, FrameWorkBudget, FrameWorkStats, Kind, MAX_FRAME_LEN};
 use oa_zip::{GzipReader, InflateLimits};
@@ -92,14 +93,29 @@ pub struct NormalizedInputCounts {
     pub outside_window_events: u64,
     /// Excluded pre-start ADS-B rows processed only to warm carried quality state.
     pub adsb_warmup_events: u64,
-    /// Current ADS-B rows processed without retaining new per-address quality state at the cap.
-    pub adsb_quality_cache_capacity_refused: u64,
-    pub receipt_groups_over_capacity: u64,
-    pub receipt_group_events_refused: u64,
+    /// ADS-B rows that carried quality fields the full quality cache could not keep. They are
+    /// tracked on their own fields, never dropped for it.
+    pub quality_cache_full: u64,
+    /// Frames that were not OAF messages, and frames whose metadata was invalid: refused.
+    pub nonmessage_frames_refused: u64,
+    pub invalid_frame_metadata: u64,
+    /// Frames refused for their receipt time: negative, zero, in the sealed window, overflowing
+    /// the issue cutoff, or with a sealed issue cutoff.
+    pub cutoff_negative_refused: u64,
+    pub cutoff_zero_refused: u64,
+    pub cutoff_sealed_receipt_refused: u64,
+    pub cutoff_overflow_refused: u64,
+    pub cutoff_sealed_issue_refused: u64,
+    /// Outages of this source's feed (no group for longer than the frame-gap limit), each marked
+    /// by a `FEED DOWN` and `FEED UP` pair in the normalized output.
+    pub feed_outages: u64,
     pub quarantine_rows: u64,
     pub quarantine_reason_counts: [u64; oa_quarantine::REASON_COUNTER_COUNT],
     pub adsb_rows_in: u64,
     pub adsb_rows_dropped: u64,
+    pub adsb_payload_refused: u64,
+    pub adsb_rows_over_capacity: u64,
+    pub adsb_output_capacity_refusals: u64,
     pub adsb_quality_removed: [u64; 13],
     pub adsb_ground_excluded: u64,
     pub adsb_unknown_ground_refused: u64,
@@ -147,6 +163,58 @@ pub struct NormalizedInputCounts {
     pub sfdps_unknown_overflow: u64,
     pub sfdps_unbound_flight_updates: u64,
     pub sfdps_output_capacity_refusals: u64,
+}
+
+impl NormalizedInputCounts {
+    /// What this source's feed lost to a source time after receipt. ADS-B keeps rows stamped up
+    /// to `MAX_SOURCE_AHEAD_NS` after receipt and refuses the rest; SFDPS refuses every such row.
+    pub fn feed_loss(&self, adsb: bool) -> crate::recordings::FeedLoss {
+        if adsb {
+            crate::recordings::FeedLoss {
+                feed: "adsb",
+                after_receipt: self.source_after_receipt,
+                refused: self.adsb_source_ahead_refused,
+                total: self.adsb_rows_in,
+            }
+        } else {
+            crate::recordings::FeedLoss {
+                feed: "sfdps",
+                after_receipt: self.source_after_receipt,
+                refused: self.source_after_receipt,
+                total: self.sfdps_rows_decoded,
+            }
+        }
+    }
+}
+
+impl NormalizedStreamSummary {
+    /// Why the import is INCOMPLETE, one reason per cause, or empty when no item was dropped to a
+    /// cap and no feed lost more than half its rows to a source time after receipt.
+    pub fn incomplete_reasons(&self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        let capacity = self
+            .source_counts
+            .iter()
+            .map(|source| {
+                source
+                    .adsb_output_capacity_refusals
+                    .saturating_add(source.sfdps_output_capacity_refusals)
+            })
+            .fold(self.unprocessed_frames, u64::saturating_add);
+        if capacity > 0 {
+            reasons.push(format!("capacity_dropped={capacity}"));
+        }
+        for (source, adsb) in self.source_counts.iter().zip([true, false]) {
+            let loss = source.feed_loss(adsb);
+            if loss.incomplete() {
+                reasons.push(format!(
+                    "{}_source_after_receipt_refused={}/{}",
+                    loss.feed, loss.refused, loss.total
+                ));
+            }
+        }
+        reasons
+    }
 }
 
 const MAX_PENDING_NORMALIZED_EVENTS: usize = crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION;
@@ -1054,10 +1122,23 @@ fn accumulate_adapter_diagnostics(
                 .ok_or(concat!(stringify!($field), " aggregate overflow"))?;
         };
     }
+    add!(nonmessage_frames_refused);
+    add!(invalid_frame_metadata);
+    add!(cutoff_negative_refused);
+    add!(cutoff_zero_refused);
+    add!(cutoff_sealed_receipt_refused);
+    add!(cutoff_overflow_refused);
+    add!(cutoff_sealed_issue_refused);
     match source_index {
         0 => {
             add!(adsb_rows_in);
             add!(adsb_rows_dropped);
+            add!(adsb_payload_refused);
+            add!(adsb_rows_over_capacity);
+            source.adsb_output_capacity_refusals = source
+                .adsb_output_capacity_refusals
+                .checked_add(adapter.output_capacity_refusals)
+                .ok_or("adsb_output_capacity_refusals aggregate overflow")?;
             add!(adsb_ground_excluded);
             add!(adsb_unknown_ground_refused);
             add!(adsb_surface_obstacle_no_baro);
@@ -1165,7 +1246,8 @@ struct NormalizedStreamState<F> {
     pending_adsb_frames: HashMap<AdsbFrameKey, PendingAdsbFrameCounts>,
     pending_arrival_order: u64,
     pending_adsb_arrival_order: u64,
-    normalized_sequences: [u64; 5],
+    sequencer: StreamSequencer,
+    gate: FeedGate,
     quality_cache: oa_track::adsb::AdsbQualityCache,
     counts: NormalizedAdapterCounts,
     visit: F,
@@ -1201,7 +1283,8 @@ where
             pending_adsb_frames: HashMap::new(),
             pending_arrival_order: 0,
             pending_adsb_arrival_order: 0,
-            normalized_sequences: [0; 5],
+            sequencer: StreamSequencer::default(),
+            gate: FeedGate::new(centre),
             quality_cache: oa_track::adsb::AdsbQualityCache::default(),
             counts: NormalizedAdapterCounts::default(),
             visit,
@@ -1388,18 +1471,10 @@ where
         source_counts.max_candidate_events_per_frame = source_counts
             .max_candidate_events_per_frame
             .max(adapter_counts.candidate_events_before_receipt_filter);
-        source_counts.receipt_groups_over_capacity = source_counts
-            .receipt_groups_over_capacity
-            .checked_add(adapter_counts.receipt_groups_over_capacity)
-            .ok_or("source over-capacity-group count overflow")?;
-        source_counts.receipt_group_events_refused = source_counts
-            .receipt_group_events_refused
-            .checked_add(adapter_counts.receipt_group_events_refused)
-            .ok_or("source refused-event count overflow")?;
-        source_counts.adsb_quality_cache_capacity_refused = source_counts
-            .adsb_quality_cache_capacity_refused
-            .checked_add(adapter_counts.adsb_quality_cache_capacity_refused)
-            .ok_or("ADS-B quality-cache capacity count overflow")?;
+        source_counts.quality_cache_full = source_counts
+            .quality_cache_full
+            .checked_add(adapter_counts.quality_cache_full)
+            .ok_or("ADS-B quality-cache-full count overflow")?;
         source_counts.quarantine_rows = source_counts
             .quarantine_rows
             .checked_add(
@@ -1581,13 +1656,15 @@ where
     fn flush_to(&mut self, watermark_ns: i64) -> Result<(), String> {
         let pending_heap = &mut self.pending_heap;
         let pending_group = &mut self.pending_group;
-        let normalized_sequences = &mut self.normalized_sequences;
+        let sequencer = &mut self.sequencer;
+        let gate = &mut self.gate;
         let visit = &mut self.visit;
         flush_watermarked_groups(
             pending_heap,
             watermark_ns,
             pending_group,
-            normalized_sequences,
+            sequencer,
+            gate,
             visit,
         )
     }
@@ -1598,6 +1675,25 @@ where
             return Err("ADS-B report watermark state was not fully drained".into());
         }
         self.flush_to(i64::MAX)?;
+        let sequencer = &mut self.sequencer;
+        let visit = &mut self.visit;
+        self.gate
+            .finish(&mut |event, origin, _| sequencer.emit(event, origin, visit))
+            .map_err(gate_error)?;
+        // The DOWN and UP rows the gate wrote are normalized events of the output.
+        self.counts.normalized_events = self
+            .counts
+            .normalized_events
+            .checked_add(self.gate.synthesized())
+            .ok_or("normalized event count overflow")?;
+        for (source_counts, outages) in self
+            .counts
+            .source_counts
+            .iter_mut()
+            .zip(self.gate.outages())
+        {
+            source_counts.feed_outages = outages;
+        }
         Ok(NormalizedStreamSummary {
             recording,
             normalized_events: self.counts.normalized_events,
@@ -1609,20 +1705,33 @@ where
     }
 }
 
-fn flush_normalized_group(
-    pending: &mut Vec<(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-    )>,
-    normalized_sequences: &mut [u64; 5],
-    visit: &mut impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-    ) -> Result<(), String>,
-) -> Result<(), String> {
-    pending.sort_by_key(|(event, _)| (event.source, event.sequence));
-    let mut current_message: Option<(u64, u64)> = None;
-    for (mut event, provenance) in pending.drain(..) {
+fn gate_error(error: GateError<String>) -> String {
+    match error {
+        GateError::Emit(message) => message,
+        GateError::Allocation => "feed outage hold allocation refused".into(),
+        GateError::Capacity => "feed outage hold capacity exceeded".into(),
+        GateError::Invariant => "feed outage hold invariant".into(),
+    }
+}
+
+/// Output sequence numbers per source (surveillance, flight, route, weather, adaptation) and the
+/// flight message being renumbered, applied in output order.
+#[derive(Default)]
+struct StreamSequencer {
+    next: [u64; 5],
+    current_message: Option<(u64, u64)>,
+}
+
+impl StreamSequencer {
+    fn emit(
+        &mut self,
+        mut event: crate::input::NormalizedEvent,
+        provenance: crate::recordings::EventProvenance,
+        visit: &mut impl FnMut(
+            crate::input::NormalizedEvent,
+            crate::recordings::EventProvenance,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
         let sequence_index = match event.source {
             crate::input::SourceKind::Surveillance => 0,
             crate::input::SourceKind::Flight => 1,
@@ -1630,7 +1739,8 @@ fn flush_normalized_group(
             crate::input::SourceKind::Weather => 3,
             crate::input::SourceKind::Adaptation => 4,
         };
-        let next_sequence = normalized_sequences
+        let next_sequence = self
+            .next
             .get_mut(sequence_index)
             .ok_or("normalized sequence source index invariant")?;
         event.sequence = *next_sequence;
@@ -1640,28 +1750,46 @@ fn flush_normalized_group(
         if event.source == crate::input::SourceKind::Flight {
             event.source_message_id = match event.source_message_id {
                 Some(source_message_id) => {
-                    let normalized_id = match current_message {
+                    let normalized_id = match self.current_message {
                         Some((prior_id, normalized_id)) if prior_id == source_message_id => {
                             normalized_id
                         }
                         _ => {
-                            current_message = Some((source_message_id, event.sequence));
+                            self.current_message = Some((source_message_id, event.sequence));
                             event.sequence
                         }
                     };
                     Some(normalized_id)
                 }
                 None => {
-                    current_message = None;
+                    self.current_message = None;
                     None
                 }
             };
         } else {
-            current_message = None;
+            self.current_message = None;
         }
-        visit(event, provenance)?;
+        visit(event, provenance)
     }
-    Ok(())
+}
+
+fn flush_normalized_group(
+    pending: &mut Vec<(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+    )>,
+    sequencer: &mut StreamSequencer,
+    gate: &mut FeedGate,
+    visit: &mut impl FnMut(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+    ) -> Result<(), String>,
+) -> Result<(), String> {
+    pending.sort_by_key(|(event, _)| (event.source, event.sequence));
+    gate.push_group(pending, &mut |event, origin, _| {
+        sequencer.emit(event, origin, visit)
+    })
+    .map_err(gate_error)
 }
 
 fn flush_watermarked_groups(
@@ -1671,7 +1799,8 @@ fn flush_watermarked_groups(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
     )>,
-    normalized_sequences: &mut [u64; 5],
+    sequencer: &mut StreamSequencer,
+    gate: &mut FeedGate,
     visit: &mut impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
@@ -1698,7 +1827,7 @@ fn flush_watermarked_groups(
                 .ok_or("normalized watermark queue lost an event")?;
             group.push((entry.event, entry.provenance));
         }
-        flush_normalized_group(group, normalized_sequences, visit)?;
+        flush_normalized_group(group, sequencer, gate, visit)?;
     }
     Ok(())
 }
@@ -3635,8 +3764,6 @@ mod tests {
             adsb.max_candidate_events_per_frame,
             adsb.candidate_events_before_receipt_filter
         );
-        assert!(adsb.receipt_groups_over_capacity < adsb.message_frames);
-        assert!(adsb.receipt_group_events_refused < adsb.candidate_events_before_receipt_filter);
         assert!(summary.quarantine_rows < adsb.candidate_events_before_receipt_filter);
         assert!(adsb.quarantine_rows < adsb.candidate_events_before_receipt_filter);
         assert_eq!(visited, summary.normalized_events);
@@ -3669,8 +3796,6 @@ mod tests {
         });
         let _ = fs::remove_file(&path);
         let summary = result?;
-        assert_eq!(summary.source_counts[0].receipt_groups_over_capacity, 0);
-        assert_eq!(summary.source_counts[0].receipt_group_events_refused, 0);
         assert_eq!(summary.normalized_events, 300);
         assert_eq!(visited, 300);
         Ok(())
@@ -3763,7 +3888,7 @@ mod tests {
             adsb_rows_order_refused: 140,
             adsb_velocity_unavailable: 147,
             adsb_quality_removed: [0; 13],
-            adsb_quality_cache_capacity_refused: 154,
+            quality_cache_full: 154,
             adsb_unknown_gufi_positions: 161,
             sfdps_payload_refused: 168,
             sfdps_timestamp_precision_refused: 175,
@@ -3793,19 +3918,19 @@ mod tests {
             unsupported_operations: core::array::from_fn(|i| i as u64 + 3),
             invalid_operation_time: 336,
             source_after_receipt: 343,
+            adsb_source_after_receipt: 7_343,
+            sfdps_source_after_receipt: 8_343,
             invalid_operation_identity: 350,
             invalid_operation_centre: 357,
             invalid_operation_address: 364,
             unbound_flight_updates: 371,
             invalid_position_rows: 378,
             output_capacity_refusals: 385,
-            receipt_groups_over_capacity: 392,
-            receipt_group_events_refused: 399,
             candidate_events_before_receipt_filter: 406,
-            receipt_groups_over_frame_capacity: 413,
-            receipt_frame_capacity_events_refused: 420,
             receipt_gap_groups_refused: 427,
             receipt_gap_events_refused: 434,
+            adsb_feed_outages: 9_434,
+            sfdps_feed_outages: 10_434,
             unprocessed_frames: 441,
             events_emitted: 448,
         }
@@ -3841,7 +3966,7 @@ mod tests {
             adsb_rows_order_refused: _,
             adsb_velocity_unavailable: _,
             adsb_quality_removed: _,
-            adsb_quality_cache_capacity_refused: _,
+            quality_cache_full: _,
             adsb_unknown_gufi_positions: _,
             sfdps_payload_refused,
             sfdps_timestamp_precision_refused,
@@ -3871,19 +3996,19 @@ mod tests {
             unsupported_operations: _,
             invalid_operation_time,
             source_after_receipt,
+            adsb_source_after_receipt: _,
+            sfdps_source_after_receipt: _,
             invalid_operation_identity,
             invalid_operation_centre,
             invalid_operation_address,
             unbound_flight_updates,
             invalid_position_rows: _,
             output_capacity_refusals,
-            receipt_groups_over_capacity: _,
-            receipt_group_events_refused: _,
             candidate_events_before_receipt_filter: _,
-            receipt_groups_over_frame_capacity: _,
-            receipt_frame_capacity_events_refused: _,
             receipt_gap_groups_refused: _,
             receipt_gap_events_refused: _,
+            adsb_feed_outages: _,
+            sfdps_feed_outages: _,
             unprocessed_frames: _,
             events_emitted: _,
         } = *adapter;
@@ -3937,9 +4062,18 @@ mod tests {
             max_candidate_events_per_frame: _,
             outside_window_events: _,
             adsb_warmup_events: _,
-            adsb_quality_cache_capacity_refused: _,
-            receipt_groups_over_capacity: _,
-            receipt_group_events_refused: _,
+            quality_cache_full: _,
+            nonmessage_frames_refused: _,
+            invalid_frame_metadata: _,
+            cutoff_negative_refused: _,
+            cutoff_zero_refused: _,
+            cutoff_sealed_receipt_refused: _,
+            cutoff_overflow_refused: _,
+            cutoff_sealed_issue_refused: _,
+            feed_outages: _,
+            adsb_payload_refused: _,
+            adsb_rows_over_capacity: _,
+            adsb_output_capacity_refusals: _,
             quarantine_rows: _,
             quarantine_reason_counts: _,
             adsb_rows_in: _,
@@ -4075,6 +4209,202 @@ mod tests {
                 assert_eq!(*b, 2 * a, "{name}[{kind}] is carried through the aggregate");
             }
         }
+        Ok(())
+    }
+
+    // Derivation: the adapter counts from `sample_adapter_counts` (each a distinct value) are
+    // accumulated twice at each source. The counts that were set but never aggregated are the
+    // frame and cutoff refusals (every source) and the ADS-B payload, row-capacity and output
+    // refusals (source 0): each must come out as exactly twice the per-frame value, and the
+    // ADS-B-only ones must stay 0 at source 1.
+    // REQ: OA-REG-033
+    #[test]
+    fn every_refusal_count_of_the_adapter_reaches_the_aggregate() -> Result<(), Box<dyn Error>> {
+        let adapter = sample_adapter_counts();
+        for source_index in [0usize, 1] {
+            let mut aggregate = NormalizedInputCounts::default();
+            for _ in 0..2 {
+                accumulate_adapter_diagnostics(&mut aggregate, &adapter, source_index)?;
+            }
+            for (name, one, both) in [
+                (
+                    "nonmessage_frames_refused",
+                    adapter.nonmessage_frames_refused,
+                    aggregate.nonmessage_frames_refused,
+                ),
+                (
+                    "invalid_frame_metadata",
+                    adapter.invalid_frame_metadata,
+                    aggregate.invalid_frame_metadata,
+                ),
+                (
+                    "cutoff_negative_refused",
+                    adapter.cutoff_negative_refused,
+                    aggregate.cutoff_negative_refused,
+                ),
+                (
+                    "cutoff_zero_refused",
+                    adapter.cutoff_zero_refused,
+                    aggregate.cutoff_zero_refused,
+                ),
+                (
+                    "cutoff_sealed_receipt_refused",
+                    adapter.cutoff_sealed_receipt_refused,
+                    aggregate.cutoff_sealed_receipt_refused,
+                ),
+                (
+                    "cutoff_overflow_refused",
+                    adapter.cutoff_overflow_refused,
+                    aggregate.cutoff_overflow_refused,
+                ),
+                (
+                    "cutoff_sealed_issue_refused",
+                    adapter.cutoff_sealed_issue_refused,
+                    aggregate.cutoff_sealed_issue_refused,
+                ),
+            ] {
+                assert!(one > 0, "{name}: the sample gives it a value");
+                assert_eq!(both, 2 * one, "{name} at source {source_index}");
+            }
+            let adsb_only = [
+                aggregate.adsb_payload_refused,
+                aggregate.adsb_rows_over_capacity,
+                aggregate.adsb_output_capacity_refusals,
+            ];
+            if source_index == 0 {
+                assert_eq!(
+                    adsb_only,
+                    [
+                        2 * adapter.adsb_payload_refused,
+                        2 * adapter.adsb_rows_over_capacity,
+                        2 * adapter.output_capacity_refusals
+                    ]
+                );
+                assert_eq!(aggregate.sfdps_output_capacity_refusals, 0);
+            } else {
+                assert_eq!(adsb_only, [0, 0, 0]);
+                assert_eq!(
+                    aggregate.sfdps_output_capacity_refusals,
+                    2 * adapter.output_capacity_refusals
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // Derivation: the share is `after_receipt / rows`. ADS-B with 10 rows, 3 stamped late of which
+    // 2 refused: 30.0%, 2 of 10 refused is not more than half, OK. With 6 refused of 10: INCOMPLETE.
+    // SFDPS refuses every late row, so 5 late of 10 is exactly half (OK) and 6 of 10 is INCOMPLETE.
+    // A source with no rows shows `-` and is never INCOMPLETE.
+    // REQ: OA-REG-034
+    #[test]
+    fn the_stream_summary_reports_the_per_feed_share_and_flags_a_feed_over_half() {
+        let counts = |rows: u64, late: u64, refused: u64| NormalizedInputCounts {
+            adsb_rows_in: rows,
+            sfdps_rows_decoded: rows,
+            source_after_receipt: late,
+            adsb_source_ahead_refused: refused,
+            ..NormalizedInputCounts::default()
+        };
+        let adsb = counts(10, 3, 2).feed_loss(true);
+        assert_eq!(adsb.share_text(), "3/10\t30.0%");
+        assert!(!adsb.incomplete());
+        assert!(counts(10, 6, 6).feed_loss(true).incomplete());
+        assert!(!counts(10, 5, 5).feed_loss(false).incomplete());
+        assert!(counts(10, 6, 6).feed_loss(false).incomplete());
+        let none = counts(0, 0, 0).feed_loss(false);
+        assert_eq!(none.share_text(), "0/0\t-");
+        assert!(!none.incomplete());
+    }
+
+    /// The `(receipt second, sequence, P/D/U)` of each streamed event, and the summary.
+    type OutageRun = (Vec<(i64, u64, char)>, super::NormalizedStreamSummary);
+
+    fn outage_stream_events(seconds: &[i64]) -> Result<OutageRun, Box<dyn Error>> {
+        use super::stream_normalized_events;
+        const EPOCH_NS: i64 = 1_893_456_000_000_000_000;
+        let path = temporary_path("feed_outage")?;
+        let frames = seconds
+            .iter()
+            .enumerate()
+            .map(|(index, second)| {
+                let receipt_ns = EPOCH_NS + second * 1_000_000_000;
+                let row = crate::recordings::test_support::valid_adsb_row(
+                    receipt_ns,
+                    0xABCDEF,
+                    419_000_000 + index as i32 * 1_000,
+                    -873_000_000,
+                );
+                crate::recordings::test_support::adsb_frame(
+                    1,
+                    0,
+                    index as u64 + 1,
+                    receipt_ns,
+                    None,
+                    index as u64 * 1_000,
+                    &[row],
+                )
+                .map_err(std::io::Error::other)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        write_adsb_fixture_stream(&path, &frames)?;
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let mut rows = Vec::new();
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+            let label = match event.kind {
+                crate::input::EventKind::FeedState {
+                    available: true, ..
+                } => 'U',
+                crate::input::EventKind::FeedState { .. } => 'D',
+                _ => 'P',
+            };
+            rows.push((
+                (event.receipt_ns - EPOCH_NS) / 1_000_000_000,
+                event.sequence,
+                label,
+            ));
+            Ok(())
+        });
+        let _ = fs::remove_file(&path);
+        Ok((rows, result?))
+    }
+
+    // Derivation: positions at 1 s, 2 s, 70 s and 71 s. The surveillance feed has no group from
+    // 2 s to 70 s (68 s, over the 60 s limit): DOWN at 2 s, UP at 70 s, both with the importer's
+    // reason, and the output sequences run 0..5 in file order with the two rows in them. The
+    // summary counts the outage once and the two rows among the normalized events. One step either
+    // side of the limit: 1 s then 61 s (60 s) has none; 1 s then 62 s (61 s) has one.
+    // REQ: OA-REG-035
+    #[test]
+    fn the_window_importer_writes_feed_down_and_up_at_the_exact_times() -> Result<(), Box<dyn Error>>
+    {
+        let (rows, summary) = outage_stream_events(&[1, 2, 70, 71])?;
+        assert_eq!(
+            rows,
+            vec![
+                (1, 0, 'P'),
+                (2, 1, 'P'),
+                (2, 2, 'D'),
+                (70, 3, 'U'),
+                (70, 4, 'P'),
+                (71, 5, 'P'),
+            ]
+        );
+        assert_eq!(summary.source_counts[0].feed_outages, 1);
+        assert_eq!(summary.source_counts[1].feed_outages, 0);
+        assert_eq!(summary.normalized_events, 6);
+        let (at_limit, summary) = outage_stream_events(&[1, 61])?;
+        assert_eq!(at_limit, vec![(1, 0, 'P'), (61, 1, 'P')]);
+        assert_eq!(summary.source_counts[0].feed_outages, 0);
+        let (over_limit, summary) = outage_stream_events(&[1, 62])?;
+        assert_eq!(
+            over_limit,
+            vec![(1, 0, 'P'), (1, 1, 'D'), (62, 2, 'U'), (62, 3, 'P')]
+        );
+        assert_eq!(summary.source_counts[0].feed_outages, 1);
         Ok(())
     }
 }

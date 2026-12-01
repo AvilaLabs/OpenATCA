@@ -227,8 +227,10 @@ pub struct RecordedAdapterCounts {
     pub adsb_velocity_unavailable: u64,
     /// Thirteen oa-truth quality refusal reasons, in the decoder's stable reason order.
     pub adsb_quality_removed: [u64; 13],
-    /// Rows whose current quality passed but whose source state could not be retained at cache cap.
-    pub adsb_quality_cache_capacity_refused: u64,
+    /// ADS-B rows that carried quality fields a full quality cache could not keep for the aircraft.
+    /// The row is not dropped for it: it is tracked on its own fields, flagged low quality when
+    /// those do not meet the bar. A row with no quality fields has nothing to keep and is not counted.
+    pub quality_cache_full: u64,
     pub adsb_unknown_gufi_positions: u64,
     /// ADS-B rows whose squawk is present but not four octal digits (a digit 8 or 9, or above
     /// 7777): published without a code, never with a guessed one.
@@ -261,21 +263,27 @@ pub struct RecordedAdapterCounts {
     pub sfdps_unknown_overflow: u64,
     pub unsupported_operations: [u64; OP_COUNT],
     pub invalid_operation_time: u64,
+    /// Rows with a source time after their frame's receipt, on both feeds: the ADS-B rows (kept
+    /// within [`MAX_SOURCE_AHEAD_NS`]) and the SFDPS rows (refused whole). The two feeds' own
+    /// counts are the next two fields.
     pub source_after_receipt: u64,
+    pub adsb_source_after_receipt: u64,
+    pub sfdps_source_after_receipt: u64,
     pub invalid_operation_identity: u64,
     pub invalid_operation_centre: u64,
     pub invalid_operation_address: u64,
     pub unbound_flight_updates: u64,
     pub invalid_position_rows: u64,
     pub output_capacity_refusals: u64,
-    pub receipt_groups_over_capacity: u64,
-    pub receipt_group_events_refused: u64,
-    /// Candidate normalized events before over-capacity same-receipt groups are refused.
+    /// Candidate normalized events before the receipt-gap filter refuses any group.
     pub candidate_events_before_receipt_filter: u64,
-    pub receipt_groups_over_frame_capacity: u64,
-    pub receipt_frame_capacity_events_refused: u64,
     pub receipt_gap_groups_refused: u64,
     pub receipt_gap_events_refused: u64,
+    /// Surveillance-feed outages (no group for longer than the frame-gap limit) the importer marked
+    /// with a `FEED DOWN` and `FEED UP` pair, by [`crate::feed_gap`].
+    pub adsb_feed_outages: u64,
+    /// The same for the flight-data feed.
+    pub sfdps_feed_outages: u64,
     pub unprocessed_frames: u64,
     pub events_emitted: u64,
 }
@@ -306,7 +314,7 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         adsb_rows_order_refused: 0,
         adsb_velocity_unavailable: 0,
         adsb_quality_removed: [0; 13],
-        adsb_quality_cache_capacity_refused: 0,
+        quality_cache_full: 0,
         adsb_unknown_gufi_positions: 0,
         adsb_squawk_invalid: 0,
         sfdps_payload_refused: 0,
@@ -337,21 +345,112 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         unsupported_operations: [0; OP_COUNT],
         invalid_operation_time: 0,
         source_after_receipt: 0,
+        adsb_source_after_receipt: 0,
+        sfdps_source_after_receipt: 0,
         invalid_operation_identity: 0,
         invalid_operation_centre: 0,
         invalid_operation_address: 0,
         unbound_flight_updates: 0,
         invalid_position_rows: 0,
         output_capacity_refusals: 0,
-        receipt_groups_over_capacity: 0,
-        receipt_group_events_refused: 0,
         candidate_events_before_receipt_filter: 0,
-        receipt_groups_over_frame_capacity: 0,
-        receipt_frame_capacity_events_refused: 0,
         receipt_gap_groups_refused: 0,
         receipt_gap_events_refused: 0,
+        adsb_feed_outages: 0,
+        sfdps_feed_outages: 0,
         unprocessed_frames: 0,
         events_emitted: 0,
+    }
+}
+
+/// What one feed lost to a source time after its receipt. The adapters hold no tolerance for the
+/// recorder clock beyond [`MAX_SOURCE_AHEAD_NS`] on ADS-B rows: a row stamped after its receipt is
+/// counted here, and a feed that loses more than half its rows this way is reported INCOMPLETE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedLoss {
+    pub feed: &'static str,
+    /// Rows stamped after their receipt, kept or refused.
+    pub after_receipt: u64,
+    /// Rows refused for it.
+    pub refused: u64,
+    /// Rows the feed carried.
+    pub total: u64,
+}
+
+impl FeedLoss {
+    /// True when more than half the feed's rows were refused for a source time after receipt.
+    pub fn incomplete(&self) -> bool {
+        self.total > 0 && self.refused.saturating_mul(2) > self.total
+    }
+
+    /// `after/total` and its percentage to one decimal, or `-` when the feed carried no rows.
+    pub fn share_text(&self) -> String {
+        if self.total == 0 {
+            return format!("{}/0\t-", self.after_receipt);
+        }
+        let tenths = u128::from(self.after_receipt).saturating_mul(1000) / u128::from(self.total);
+        format!(
+            "{}/{}\t{}.{}%",
+            self.after_receipt,
+            self.total,
+            tenths / 10,
+            tenths % 10
+        )
+    }
+
+    /// The report lines of one feed: its share and whether the feed is INCOMPLETE.
+    pub fn report_lines(&self, label: &str) -> String {
+        format!(
+            "{label}_source_after_receipt_share\t{}\n{label}_source_after_receipt_status\t{}\trefused={}\n",
+            self.share_text(),
+            if self.incomplete() { "INCOMPLETE" } else { "OK" },
+            self.refused
+        )
+    }
+}
+
+impl RecordedAdapterCounts {
+    /// Items the event cap refused: ADS-B and SFDPS rows over `max_events`, and the frames never
+    /// processed because the output was already full. Any nonzero value makes the import INCOMPLETE.
+    pub fn capacity_dropped(&self) -> u64 {
+        self.output_capacity_refusals
+            .saturating_add(self.unprocessed_frames)
+    }
+
+    /// The source-after-receipt loss of the ADS-B and SFDPS feeds, in that order.
+    pub fn feed_losses(&self) -> [FeedLoss; 2] {
+        [
+            FeedLoss {
+                feed: "adsb",
+                after_receipt: self.adsb_source_after_receipt,
+                refused: self.adsb_source_ahead_refused,
+                total: self.adsb_rows_in,
+            },
+            FeedLoss {
+                feed: "sfdps",
+                after_receipt: self.sfdps_source_after_receipt,
+                refused: self.sfdps_source_after_receipt,
+                total: self.sfdps_rows_decoded,
+            },
+        ]
+    }
+
+    /// Why the import is INCOMPLETE, one reason per cause, or empty when nothing was lost to a cap
+    /// or to the source-after-receipt rule.
+    pub fn incomplete_reasons(&self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if self.capacity_dropped() > 0 {
+            reasons.push(format!("capacity_dropped={}", self.capacity_dropped()));
+        }
+        for loss in self.feed_losses() {
+            if loss.incomplete() {
+                reasons.push(format!(
+                    "{}_source_after_receipt_refused={}/{}",
+                    loss.feed, loss.refused, loss.total
+                ));
+            }
+        }
+        reasons
     }
 }
 
@@ -779,13 +878,123 @@ pub fn adapt_recorded_frames(
     max_events: usize,
     adsb_centre: [u8; 4],
 ) -> Result<RecordedAdaptation, AdapterError> {
-    adapt_recorded_frames_with_sequence_starts(
+    let mut out = adapt_recorded_frames_with_sequence_starts(
         frames,
         recording_counts,
         max_events,
         adsb_centre,
         [0, 0],
-    )
+    )?;
+    mark_feed_outages(&mut out, adsb_centre)?;
+    Ok(out)
+}
+
+/// Output events with the importer's own `FEED` rows renumbered into each source's sequence.
+struct FeedMarked {
+    events: Vec<NormalizedEvent>,
+    provenance: Vec<EventProvenance>,
+    shift: [u64; 2],
+    last: [u64; 2],
+}
+
+impl FeedMarked {
+    fn push(
+        &mut self,
+        mut event: NormalizedEvent,
+        origin: EventProvenance,
+        synthetic: bool,
+    ) -> Result<(), AdapterError> {
+        if let Some(slot) = crate::feed_gap::feed_slot(event.source) {
+            let shift = self.shift.get_mut(slot).ok_or(AdapterError::WorkBudget)?;
+            let last = self.last.get_mut(slot).ok_or(AdapterError::WorkBudget)?;
+            if synthetic {
+                // One past the source's previous row; every later source row moves up with it.
+                event.sequence = last.checked_add(1).ok_or(AdapterError::CountOverflow)?;
+                *shift = shift.checked_add(1).ok_or(AdapterError::CountOverflow)?;
+            } else {
+                event.sequence = event
+                    .sequence
+                    .checked_add(*shift)
+                    .ok_or(AdapterError::CountOverflow)?;
+                event.source_message_id = event
+                    .source_message_id
+                    .map(|id| id.checked_add(*shift).ok_or(AdapterError::CountOverflow))
+                    .transpose()?;
+            }
+            *last = event.sequence;
+        }
+        self.events
+            .try_reserve(1)
+            .map_err(|_| AdapterError::AllocationRefused)?;
+        self.provenance
+            .try_reserve(1)
+            .map_err(|_| AdapterError::AllocationRefused)?;
+        self.events.push(event);
+        self.provenance.push(origin);
+        Ok(())
+    }
+}
+
+/// Writes `FEED DOWN` and `FEED UP` rows for every feed outage in the accepted timeline (RULESET
+/// S1, S2): a feed with no receipt group for longer than the frame-gap limit is down from its last
+/// data until it returns. Source rows keep their order; each source's sequences are renumbered so
+/// the new rows fit between them.
+fn mark_feed_outages(out: &mut RecordedAdaptation, centre: [u8; 4]) -> Result<(), AdapterError> {
+    use crate::feed_gap::{FeedGate, GateError};
+    if out.events.len() != out.provenance.len() {
+        return Err(AdapterError::UnsupportedEvent);
+    }
+    let events = core::mem::take(&mut out.events);
+    let provenance = core::mem::take(&mut out.provenance);
+    let mut marked = FeedMarked {
+        events: Vec::new(),
+        provenance: Vec::new(),
+        shift: [0; 2],
+        last: [0; 2],
+    };
+    marked
+        .events
+        .try_reserve_exact(events.len())
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    marked
+        .provenance
+        .try_reserve_exact(events.len())
+        .map_err(|_| AdapterError::AllocationRefused)?;
+    let mut gate = FeedGate::new(centre);
+    let mut group = Vec::new();
+    {
+        let mut emit = |event, origin, synthetic| marked.push(event, origin, synthetic);
+        let map_error = |error: GateError<AdapterError>| match error {
+            GateError::Emit(error) => error,
+            GateError::Allocation => AdapterError::AllocationRefused,
+            GateError::Capacity => AdapterError::WorkBudget,
+            GateError::Invariant => AdapterError::UnsupportedEvent,
+        };
+        let mut rows = events.into_iter().zip(provenance).peekable();
+        while let Some(first) = rows.next() {
+            let receipt = first.0.receipt_ns;
+            group
+                .try_reserve(1)
+                .map_err(|_| AdapterError::AllocationRefused)?;
+            group.push(first);
+            while let Some(next) = rows.next_if(|(event, _)| event.receipt_ns == receipt) {
+                group
+                    .try_reserve(1)
+                    .map_err(|_| AdapterError::AllocationRefused)?;
+                group.push(next);
+            }
+            gate.push_group(&mut group, &mut emit).map_err(map_error)?;
+        }
+        gate.finish(&mut emit).map_err(map_error)?;
+    }
+    out.events = marked.events;
+    out.provenance = marked.provenance;
+    let [adsb, sfdps] = gate.outages();
+    out.counts.adsb_feed_outages = adsb;
+    out.counts.sfdps_feed_outages = sfdps;
+    out.counts.events_emitted =
+        u64::try_from(out.events.len()).map_err(|_| AdapterError::CountOverflow)?;
+    Ok(())
 }
 
 /// Internal whole-batch adapter with explicit output sequence starts.
@@ -1754,6 +1963,11 @@ fn admit_adsb_reports(
         if row.time_ns > context.frame.receipt_ns {
             context.out.counts.source_after_receipt =
                 context.out.counts.source_after_receipt.saturating_add(1);
+            context.out.counts.adsb_source_after_receipt = context
+                .out
+                .counts
+                .adsb_source_after_receipt
+                .saturating_add(1);
         }
         // One bound on every path: a row stamped more than 2 s after its receipt is refused.
         let ahead = row.time_ns.saturating_sub(context.frame.receipt_ns);
@@ -2075,10 +2289,10 @@ fn adapt_adsb_rows(
     {
         *dst = dst.saturating_add(src);
     }
-    context.out.counts.adsb_quality_cache_capacity_refused = context
+    context.out.counts.quality_cache_full = context
         .out
         .counts
-        .adsb_quality_cache_capacity_refused
+        .quality_cache_full
         .saturating_add(stats.quality_state_capacity_refused);
     context.out.counts.adsb_squawk_invalid = context
         .out
@@ -2319,7 +2533,10 @@ fn sort_and_validate_receipt_groups_with_quarantine(
             end += 1;
         }
         let group_len = end - start;
-        if let Some(previous) = previous_receipt {
+        // Each gap is measured from the last group seen, accepted or not, so one outage refuses
+        // the one group that follows it and is counted once; it does not refuse the rest.
+        let previous_seen = previous_receipt.replace(receipt);
+        if let Some(previous) = previous_seen {
             let gap = receipt
                 .checked_sub(previous)
                 .ok_or(AdapterError::CountOverflow)?;
@@ -2350,7 +2567,6 @@ fn sort_and_validate_receipt_groups_with_quarantine(
         write = write
             .checked_add(group_len)
             .ok_or(AdapterError::CountOverflow)?;
-        previous_receipt = Some(receipt);
         start = end;
     }
     out.events.truncate(write);
@@ -2664,6 +2880,7 @@ fn adapt_sfdps_frame(
             .try_reserve_exact(ops.len())
             .map_err(|_| AdapterError::AllocationRefused)?;
         let mut unsupported = false;
+        let mut row_after_receipt = false;
         let mut refusal_reasons = 0u16;
         for (operation_index, op) in ops.iter().enumerate() {
             match normalized_flight_operation(NormalizedFlightOperationInput {
@@ -2695,8 +2912,7 @@ fn adapt_sfdps_frame(
                         continue;
                     }
                     if source_ns > frame.receipt_ns {
-                        out.counts.source_after_receipt =
-                            out.counts.source_after_receipt.saturating_add(1);
+                        row_after_receipt = true;
                         unsupported = true;
                         refusal_reasons |= REASON_INPUT_INVALID;
                         continue;
@@ -2752,6 +2968,12 @@ fn adapt_sfdps_frame(
                     refusal_reasons |= REASON_ALTITUDE_ROUTE_INVALID;
                 }
             }
+        }
+        if row_after_receipt {
+            // The row is refused whole, once, however many of its operations are stamped late.
+            out.counts.source_after_receipt = out.counts.source_after_receipt.saturating_add(1);
+            out.counts.sfdps_source_after_receipt =
+                out.counts.sfdps_source_after_receipt.saturating_add(1);
         }
         if unsupported {
             out.counts.sfdps_rows_refused = out.counts.sfdps_rows_refused.saturating_add(1);
@@ -3178,6 +3400,8 @@ fn serialize_recorded_event_row(event: &NormalizedEvent) -> Result<String, Adapt
         (SourceKind::Surveillance, EventKind::Ground) => ("SURVEILLANCE", "GROUND"),
         (SourceKind::Surveillance, EventKind::GroundUnknown) => ("SURVEILLANCE", "GROUND_UNKNOWN"),
         (SourceKind::Flight, EventKind::Flight(_)) => ("FLIGHT", "FLIGHT"),
+        (SourceKind::Surveillance, EventKind::FeedState { .. }) => ("SURVEILLANCE", "FEED"),
+        (SourceKind::Flight, EventKind::FeedState { .. }) => ("FLIGHT", "FEED"),
         _ => return Err(AdapterError::UnsupportedEvent),
     };
     if !crate::input::is_valid_centre_code(&event.centre)
@@ -3253,6 +3477,14 @@ fn append_recorded_event_payload(
             {
                 return Err(AdapterError::InvalidField);
             }
+        }
+        EventKind::FeedState { available, reason }
+            if matches!(event.source, SourceKind::Surveillance | SourceKind::Flight)
+                && event.identity.flight_gufi == 0
+                && event.identity.aircraft_address == 0 =>
+        {
+            write!(out, "\t{}\t{reason}", if available { "UP" } else { "DOWN" })
+                .map_err(|_| AdapterError::CountOverflow)?;
         }
         EventKind::Flight(op) if event.source == SourceKind::Flight => {
             match op {
@@ -4222,8 +4454,9 @@ mod tests {
 
         assert_eq!(got.counts.sfdps_rows_decoded, 4_097);
         assert_eq!(got.counts.sfdps_rows_not_decoded_capacity, 1);
-        assert!(got.counts.receipt_groups_over_capacity < got.counts.sfdps_rows_decoded);
-        assert!(got.counts.receipt_group_events_refused < got.counts.sfdps_rows_decoded);
+        // The two frames are one second apart: no receipt group is lost to the gap rule.
+        assert_eq!(got.counts.receipt_gap_groups_refused, 0);
+        assert_eq!(got.counts.receipt_gap_events_refused, 0);
         assert_eq!(got.events.len() as u64, got.counts.sfdps_rows_decoded);
         assert_eq!(got.counts.events_emitted, got.counts.sfdps_rows_decoded);
         assert_eq!(
@@ -5460,7 +5693,6 @@ mod tests {
         let ground_time = scenario.ground_receipt;
         let clear_receipt = scenario.clear_receipt;
         let imported = adapt_phase_fixture(&scenario.frames);
-        assert!(imported.counts.receipt_group_events_refused < imported.recording.total_frames);
         assert_eq!(
             imported
                 .events
@@ -6167,8 +6399,9 @@ mod tests {
         sort_and_validate_receipt_groups(&mut output).unwrap();
         let expected_count = crate::session::MAX_EVENTS_PER_RECEIPT + 1;
         assert_eq!(output.events.len(), expected_count);
-        assert!(output.counts.receipt_groups_over_capacity < expected_count as u64);
-        assert!(output.counts.receipt_group_events_refused < expected_count as u64);
+        // One receipt group, so the gap rule refuses nothing: the oversized group is transported.
+        assert_eq!(output.counts.receipt_gap_groups_refused, 0);
+        assert_eq!(output.counts.receipt_gap_events_refused, 0);
         assert_eq!(output.counts.events_emitted, expected_count as u64);
     }
 
@@ -6253,5 +6486,404 @@ mod tests {
             let text = serialize_recorded_events(&adapted.events).expect("serializes");
             assert_eq!(text.contains("\tSQUAWK\t"), expected.is_some(), "{raw}");
         }
+    }
+
+    fn event_at(source: SourceKind, receipt_ns: i64, sequence: u64) -> NormalizedEvent {
+        NormalizedEvent {
+            receipt_ns,
+            input_receipt_ns: receipt_ns,
+            source_ns: receipt_ns,
+            ..event(source, sequence)
+        }
+    }
+
+    fn adaptation_of(events: Vec<NormalizedEvent>, origin: RecordingSource) -> RecordedAdaptation {
+        let provenance = events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| provenance(origin, event.receipt_ns, index as u32))
+            .collect();
+        RecordedAdaptation {
+            events,
+            provenance,
+            counts: zero_recorded_adapter_counts(),
+            recording: RecordingCounts::default(),
+            quarantine: Vec::new(),
+            quarantine_stats: zero_quarantine_stats(),
+        }
+    }
+
+    // Derivation: groups at 1 s, 62 s, 63 s, 64 s. The 62 s group is 61 s after the last group
+    // (over the 60 s limit) and is refused once. The 63 s group is 1 s after the 62 s group seen,
+    // and the 64 s group 1 s after that: both are accepted. Measured from the last accepted group
+    // (1 s), every later group would be 62 s or more away and refused to the end of the recording.
+    // REQ: OA-REG-030
+    #[test]
+    fn traffic_after_one_outage_over_sixty_seconds_is_accepted_and_the_gap_is_counted_once() {
+        let s = 1_000_000_000i64;
+        let events = [(1, 1), (62, 2), (63, 3), (64, 4)]
+            .map(|(second, sequence)| event_at(SourceKind::Surveillance, second * s, sequence))
+            .to_vec();
+        let mut output = adaptation_of(events, RecordingSource::Adsb);
+        sort_and_validate_receipt_groups(&mut output).unwrap();
+        assert_eq!(
+            output
+                .events
+                .iter()
+                .map(|e| (e.receipt_ns / s, e.sequence))
+                .collect::<Vec<_>>(),
+            vec![(1, 1), (63, 3), (64, 4)]
+        );
+        assert_eq!(output.counts.receipt_gap_groups_refused, 1);
+        assert_eq!(output.counts.receipt_gap_events_refused, 1);
+        assert_eq!(output.counts.events_emitted, 3);
+    }
+
+    // Derivation: gaps of 60 s - 1 ns and 60 s are within the limit (a gap is refused only when it
+    // is more than 60 s); 60 s + 1 ns is refused. Each case is a first group at 1 s and a second
+    // group the stated gap later, so the second is kept, kept, refused.
+    // REQ: OA-REG-030
+    #[test]
+    fn the_receipt_gap_limit_is_inclusive_with_one_step_either_side() {
+        let first = 1_000_000_000i64;
+        for (gap, kept) in [
+            (crate::surveillance::MAX_FRAME_GAP_NS - 1, 2usize),
+            (crate::surveillance::MAX_FRAME_GAP_NS, 2),
+            (crate::surveillance::MAX_FRAME_GAP_NS + 1, 1),
+        ] {
+            let events = vec![
+                event_at(SourceKind::Surveillance, first, 1),
+                event_at(SourceKind::Surveillance, first + gap, 2),
+            ];
+            let mut output = adaptation_of(events, RecordingSource::Adsb);
+            sort_and_validate_receipt_groups(&mut output).unwrap();
+            assert_eq!(output.events.len(), kept, "gap {gap}");
+            assert_eq!(
+                output.counts.receipt_gap_groups_refused,
+                u64::from(kept == 1),
+                "gap {gap}"
+            );
+        }
+    }
+
+    /// A plausible recording epoch (2030); the adapters refuse implausibly early source times.
+    const TEST_EPOCH_NS: i64 = 1_893_456_000_000_000_000;
+
+    fn capped_row_frame(rows: usize) -> (RecordedFrame, RecordingCounts) {
+        let receipt_ns = TEST_EPOCH_NS + 100_000_000_000i64;
+        let rows: Vec<oa_adsb::Row> = (0..rows)
+            .map(|index| {
+                test_support::valid_adsb_row(
+                    receipt_ns - 500_000_000,
+                    0x0A_0000 + index as u32,
+                    419_000_000,
+                    -873_000_000,
+                )
+            })
+            .collect();
+        let frame = test_support::adsb_frame(1, 0, 1, receipt_ns, None, 0, &rows).unwrap();
+        let counts = RecordingCounts {
+            total_decoded_bytes: u64::try_from(frame.payload.len()).unwrap(),
+            ..RecordingCounts::default()
+        };
+        (frame, counts)
+    }
+
+    // Derivation: a cap of 3 events and one frame of 2, 3 and 4 distinct aircraft rows, each row
+    // one event. 2 and 3 rows fit (under the cap and at it): nothing is refused and the import is
+    // not incomplete. The 4th row is the one event over the cap: it is refused, counted once in
+    // `output_capacity_refusals`, and the import is INCOMPLETE with that count.
+    // REQ: OA-REG-031
+    #[test]
+    fn events_dropped_at_the_cap_make_the_import_incomplete_with_their_count() {
+        for (rows, dropped) in [(2usize, 0u64), (3, 0), (4, 1)] {
+            let (frame, counts) = capped_row_frame(rows);
+            let got = adapt_recorded_frames(&[frame], counts, 3, *b"ZAU1").unwrap();
+            assert_eq!(
+                got.events.len() as u64,
+                rows as u64 - dropped,
+                "{rows} rows"
+            );
+            assert_eq!(got.counts.output_capacity_refusals, dropped, "{rows} rows");
+            assert_eq!(got.counts.capacity_dropped(), dropped, "{rows} rows");
+            let reasons = got.counts.incomplete_reasons();
+            if dropped == 0 {
+                assert!(reasons.is_empty(), "{rows} rows: {reasons:?}");
+            } else {
+                assert_eq!(reasons, vec!["capacity_dropped=1".to_owned()]);
+            }
+        }
+    }
+
+    // Derivation: a frame the cap leaves unprocessed (SFDPS frame after the output is full) counts
+    // as a drop as well; `unprocessed_frames` 2 and `output_capacity_refusals` 3 give 5.
+    // REQ: OA-REG-031
+    #[test]
+    fn frames_left_unprocessed_at_the_cap_count_as_dropped() {
+        let mut counts = zero_recorded_adapter_counts();
+        counts.unprocessed_frames = 2;
+        counts.output_capacity_refusals = 3;
+        assert_eq!(counts.capacity_dropped(), 5);
+        assert_eq!(
+            counts.incomplete_reasons(),
+            vec!["capacity_dropped=5".to_owned()]
+        );
+    }
+
+    // Derivation: the four receipt-group counters named an oversized or over-frame-capacity group
+    // refused by the importer. The importer refuses neither (OA-RPL-037: an oversized cutoff is
+    // transported for the runtime to classify; the runtime owns frame capacity), so they could
+    // never be above 0 and are deleted; the gap counters are the receipt-group losses that exist.
+    // The counts print by field name, so a deleted name is absent and the live ones are driven.
+    // REQ: OA-REG-032
+    #[test]
+    fn receipt_group_counters_with_no_event_are_gone_and_the_live_ones_are_driven() {
+        let text = format!("{:?}", zero_recorded_adapter_counts());
+        for deleted in [
+            "receipt_groups_over_capacity",
+            "receipt_group_events_refused",
+            "receipt_groups_over_frame_capacity",
+            "receipt_frame_capacity_events_refused",
+        ] {
+            assert!(!text.contains(deleted), "{deleted} still exists");
+        }
+        let s = 1_000_000_000i64;
+        let events = vec![
+            event_at(SourceKind::Surveillance, s, 1),
+            event_at(SourceKind::Surveillance, 70 * s, 2),
+            event_at(SourceKind::Surveillance, 70 * s, 3),
+        ];
+        let mut output = adaptation_of(events, RecordingSource::Adsb);
+        sort_and_validate_receipt_groups(&mut output).unwrap();
+        assert_eq!(output.counts.receipt_gap_groups_refused, 1);
+        assert_eq!(output.counts.receipt_gap_events_refused, 2);
+    }
+
+    // Derivation: a cache of capacity 1 holds aircraft A after its first frame (its row carries
+    // NIC, NACp, SIL and version). Aircraft B arrives with the cache full, a NIC but no NACp, and
+    // aircraft C with no quality fields at all. Each is a new aircraft the full cache cannot keep
+    // state for, so each is counted once in `quality_cache_full` (2 in all; A is not counted).
+    // Neither is dropped: both positions are events, evaluated on their own row without carry,
+    // and both fail the 91.227 bar (NACp unknown) so both are flagged low quality. A is OK.
+    // REQ: OA-REG-033
+    #[test]
+    fn a_new_aircraft_at_a_full_quality_cache_is_counted_and_tracked_low_quality() {
+        let receipt = |second: i64| TEST_EPOCH_NS + second * 1_000_000_000;
+        let row_a = test_support::valid_adsb_row(receipt(1), 0x0A_0001, 419_000_000, -873_000_000);
+        let mut row_b =
+            test_support::valid_adsb_row(receipt(2), 0x0A_0002, 419_100_000, -873_000_000);
+        row_b.nac_p = oa_adsb::NONE_U8;
+        let mut row_c =
+            test_support::valid_adsb_row(receipt(3), 0x0A_0003, 419_200_000, -873_000_000);
+        row_c.nic = oa_adsb::NONE_U8;
+        row_c.nac_p = oa_adsb::NONE_U8;
+        row_c.sil = oa_adsb::NONE_U8;
+        row_c.version = oa_adsb::NONE_U8;
+        let frames: Vec<RecordedFrame> = [row_a, row_b, row_c]
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                test_support::adsb_frame(
+                    1,
+                    0,
+                    index as u64 + 1,
+                    row.time_ns,
+                    None,
+                    index as u64 * 1_000,
+                    core::slice::from_ref(row),
+                )
+                .unwrap()
+            })
+            .collect();
+        let counts = RecordingCounts {
+            total_decoded_bytes: frames.iter().map(|f| f.payload.len() as u64).sum(),
+            total_frames: 3,
+            ..RecordingCounts::default()
+        };
+        let mut cache = oa_track::adsb::AdsbQualityCache::new(1);
+        let got = adapt_recorded_frames_with_sequence_starts_and_quality(
+            &frames,
+            counts,
+            16,
+            *b"ZAU1",
+            [0, 0],
+            &mut cache,
+        )
+        .unwrap();
+        let low_quality = got
+            .events
+            .iter()
+            .map(|event| match event.kind {
+                EventKind::Position { accuracy, .. } => {
+                    (event.identity.aircraft_address, accuracy.low_quality)
+                }
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            low_quality,
+            vec![(0x0A_0001, false), (0x0A_0002, true), (0x0A_0003, true)]
+        );
+        assert_eq!(got.counts.quality_cache_full, 2);
+        assert_eq!(got.counts.adsb_quality_removed, [0; 13]);
+        assert_eq!(cache.len(), 1);
+    }
+
+    // Derivation: 4 ADS-B rows, each in its own frame, each a distinct aircraft, with source time
+    // 3 s after receipt (over the 2 s tolerance: refused) for the first `late` of them. 0 late
+    // rows: no count, 0.0%, OK. 1 late row of 4: counted once, 25.0%, OK. 2 of 4 (exactly half):
+    // 50.0%, still OK. 3 of 4 (more than half): 75.0% and INCOMPLETE for the ADS-B feed. A feed
+    // that carried no rows has the share `-` and is never INCOMPLETE.
+    // REQ: OA-REG-034
+    #[test]
+    fn source_after_receipt_is_counted_per_feed_and_more_than_half_lost_is_incomplete() {
+        for (late, share, incomplete) in [
+            (0usize, "0/4\t0.0%", false),
+            (1, "1/4\t25.0%", false),
+            (2, "2/4\t50.0%", false),
+            (3, "3/4\t75.0%", true),
+        ] {
+            let frames: Vec<RecordedFrame> = (0..4usize)
+                .map(|index| {
+                    let receipt = TEST_EPOCH_NS + (index as i64 + 10) * 1_000_000_000;
+                    let ahead = if index < late { 3_000_000_000 } else { 0 };
+                    let row = test_support::valid_adsb_row(
+                        receipt + ahead,
+                        0x0B_0000 + index as u32,
+                        419_000_000,
+                        -873_000_000,
+                    );
+                    test_support::adsb_frame(
+                        1,
+                        0,
+                        index as u64 + 1,
+                        receipt,
+                        None,
+                        index as u64 * 1_000,
+                        &[row],
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let counts = RecordingCounts {
+                total_decoded_bytes: frames.iter().map(|f| f.payload.len() as u64).sum(),
+                total_frames: 4,
+                ..RecordingCounts::default()
+            };
+            let got = adapt_recorded_frames(&frames, counts, 16, *b"ZAU1").unwrap();
+            assert_eq!(got.counts.adsb_source_after_receipt, late as u64, "{late}");
+            assert_eq!(got.counts.source_after_receipt, late as u64, "{late}");
+            let [adsb, sfdps] = got.counts.feed_losses();
+            assert_eq!(adsb.share_text(), share, "{late}");
+            assert_eq!(adsb.incomplete(), incomplete, "{late}");
+            // The SFDPS feed carried nothing.
+            assert_eq!(sfdps.share_text(), "0/0\t-");
+            assert!(!sfdps.incomplete());
+            assert_eq!(
+                got.counts.incomplete_reasons().is_empty(),
+                !incomplete,
+                "{late}"
+            );
+            assert!(adsb.report_lines("adsb").contains(if incomplete {
+                "adsb_source_after_receipt_status\tINCOMPLETE"
+            } else {
+                "adsb_source_after_receipt_status\tOK"
+            }));
+        }
+    }
+
+    // Derivation: events of the surveillance feed at 1 s and 2 s, then at 70 s and 71 s. The 70 s
+    // group is 68 s after the 2 s group seen (over 60 s), so it is refused and counted once; the
+    // 71 s group is 1 s after it and is kept. The feed has no kept group from 2 s to 71 s: DOWN at
+    // 2 s (its last data) and UP at 71 s (where data resumes), reason 2, then the 71 s position.
+    // Surveillance sequences were 0, 1, (2 refused), 3; the DOWN and UP take 2 and 3 and the
+    // later position moves up by the two inserted rows, to 5. The serialized rows parse back and
+    // are accepted by the session in order. A 60 s gap (1 s then 61 s) has no outage.
+    // REQ: OA-REG-035
+    #[test]
+    fn the_batch_importer_writes_feed_down_and_up_at_the_exact_times() {
+        let s = 1_000_000_000i64;
+        let rows_at = |seconds: &[i64]| {
+            let frames: Vec<RecordedFrame> = seconds
+                .iter()
+                .enumerate()
+                .map(|(index, second)| {
+                    let row = test_support::valid_adsb_row(
+                        TEST_EPOCH_NS + second * s,
+                        0x0C_0000,
+                        419_000_000 + index as i32 * 1_000,
+                        -873_000_000,
+                    );
+                    test_support::adsb_frame(
+                        1,
+                        0,
+                        index as u64 + 1,
+                        TEST_EPOCH_NS + second * s,
+                        None,
+                        index as u64 * 1_000,
+                        &[row],
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let counts = RecordingCounts {
+                total_decoded_bytes: frames.iter().map(|f| f.payload.len() as u64).sum(),
+                total_frames: seconds.len() as u64,
+                ..RecordingCounts::default()
+            };
+            adapt_recorded_frames(&frames, counts, 16, *b"ZAU1").unwrap()
+        };
+        let got = rows_at(&[1, 2, 70, 71]);
+        assert_eq!(got.counts.receipt_gap_groups_refused, 1);
+        assert_eq!(got.counts.adsb_feed_outages, 1);
+        assert_eq!(got.counts.sfdps_feed_outages, 0);
+        let shape: Vec<(i64, u64, &str)> = got
+            .events
+            .iter()
+            .map(|event| {
+                let what = match event.kind {
+                    EventKind::FeedState {
+                        available: false,
+                        reason,
+                    } => {
+                        assert_eq!(reason, crate::feed_gap::FEED_REASON_RECORDING_GAP);
+                        "DOWN"
+                    }
+                    EventKind::FeedState {
+                        available: true, ..
+                    } => "UP",
+                    _ => "POS",
+                };
+                ((event.receipt_ns - TEST_EPOCH_NS) / s, event.sequence, what)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (1, 0, "POS"),
+                (2, 1, "POS"),
+                (2, 2, "DOWN"),
+                (71, 3, "UP"),
+                (71, 5, "POS"),
+            ]
+        );
+        assert_eq!(got.provenance.len(), got.events.len());
+        assert_eq!(got.counts.events_emitted, 5);
+        let text = serialize_recorded_events(&got.events).unwrap();
+        assert!(text.contains(
+            "\tSURVEILLANCE\t00000000000000000000000000000000\t000000\tZAU1\tFEED\tDOWN\t2\n"
+        ));
+        let mut cursor = crate::session::session_cursor_new();
+        for line in text.lines().skip(1) {
+            let event = crate::input::parse_event_line(line).unwrap();
+            crate::session::push_event(&mut cursor, event).unwrap();
+        }
+        // One step either side of the 60 s limit, at whole-second receipts.
+        let at_limit = rows_at(&[1, 61]);
+        assert_eq!(at_limit.counts.adsb_feed_outages, 0);
+        assert_eq!(at_limit.events.len(), 2);
+        let over_limit = rows_at(&[1, 62, 63]);
+        assert_eq!(over_limit.counts.adsb_feed_outages, 1);
+        assert_eq!(over_limit.events.len(), 4);
     }
 }

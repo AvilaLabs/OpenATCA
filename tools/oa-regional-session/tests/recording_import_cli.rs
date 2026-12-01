@@ -518,3 +518,248 @@ fn window_import_is_half_open_streamed_and_emits_an_hour_envelope() {
     assert!(!incomplete_pair_output.exists());
     fs::remove_dir_all(Path::new(&scratch)).unwrap();
 }
+
+/// One ADS-B capture file of `total` distinct aircraft, one ground report each (the shortest
+/// normalized row, so 100,000 of them stay under the 16 MiB session-input limit), in frames of at
+/// most 50,000 rows, all received at `receipt_ns` with source times 0.5 s before it.
+fn write_adsb_capture_of_aircraft(path: &Path, receipt_ns: i64, total: usize) {
+    let mut bytes = Vec::new();
+    let mut sequence = 0u64;
+    let mut index = 0usize;
+    while index < total {
+        let rows = (total - index).min(50_000);
+        let batch: Vec<oa_adsb::Row> = (index..index + rows)
+            .map(|aircraft| {
+                let mut row = adsb_row(receipt_ns - 500_000_000, 41.9, -88.3);
+                row.icao = 0x0A_0000 + aircraft as u32;
+                row.flags |= oa_adsb::F_GROUND;
+                row.baro_alt_ft = oa_adsb::NONE_I32;
+                row.gs_dkt = 100;
+                row
+            })
+            .collect();
+        sequence += 1;
+        bytes.extend(encoded_adsb_capture(sequence, receipt_ns, &batch, None));
+        index += rows;
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+// Derivation: the whole-recording importer caps its output at 100,000 events
+// (`MAX_RECORDING_FRAMES`), one event per ground report here. A capture of 99,999 aircraft is one under the cap and one of 100,000
+// is at it: both import with the success status, the `COMPLETE` marker and an `OK` import status.
+// A capture of 100,001 is one over: 100,000 events are written and the one more is counted in
+// `capacity_dropped`, so the run exits with status 3 (never 0), writes `INCOMPLETE` in place of
+// `COMPLETE`, and both the report and the manifest say INCOMPLETE with that count.
+// REQ: OA-REG-031
+#[test]
+fn an_import_that_drops_events_to_the_cap_exits_incomplete_and_says_so() {
+    const EPOCH_NS: i64 = 1_893_456_000_000_000_000;
+    let scratch = scratch_dir();
+    fs::create_dir(&scratch).unwrap();
+    let importer = scratch.join("regional-recording-import");
+    install_importer(&importer);
+    for (total, dropped) in [(99_999usize, 0u64), (100_000, 0), (100_001, 1)] {
+        let capture = scratch.join(format!("capture-{total}.oaf"));
+        write_adsb_capture_of_aircraft(&capture, EPOCH_NS + 100_000_000_000, total);
+        let out = scratch.join(format!("out-{total}"));
+        let result = Command::new(&importer)
+            .args([
+                "--adsb",
+                capture.to_str().unwrap(),
+                "--centre",
+                "ZAU1",
+                "--out",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(out.exists(), "{total}: {stderr}");
+        let report = fs::read_to_string(out.join("counts.tsv")).unwrap();
+        let manifest = fs::read_to_string(out.join("manifest.tsv")).unwrap();
+        if dropped == 0 {
+            assert!(result.status.success(), "{total}: {stderr}");
+            assert!(out.join("COMPLETE").is_file());
+            assert!(!out.join("INCOMPLETE").exists());
+            assert!(report.lines().any(|line| line == "import_status\tOK"));
+            assert!(manifest.lines().any(|line| line == "import_status\tOK"));
+        } else {
+            assert_eq!(result.status.code(), Some(3), "{total}: {stderr}");
+            assert!(stderr.contains("INCOMPLETE capacity_dropped=1"), "{stderr}");
+            assert!(out.join("INCOMPLETE").is_file());
+            assert!(!out.join("COMPLETE").exists());
+            let status = "import_status\tINCOMPLETE\tcapacity_dropped=1";
+            assert!(report.lines().any(|line| line == status), "{report}");
+            assert!(manifest.lines().any(|line| line == status), "{manifest}");
+            assert!(report.lines().any(|line| line == "capacity_dropped\t1"));
+        }
+        fs::remove_file(&capture).unwrap();
+    }
+    fs::remove_dir_all(Path::new(&scratch)).unwrap();
+}
+
+/// Runs the window importer on one ADS-B file with a position frame at each of `seconds` after
+/// the window start, each row stamped `ahead_ns` after its receipt where `late` says so.
+fn run_window_import_of_positions(
+    seconds: &[i64],
+    late: impl Fn(usize) -> bool,
+) -> (std::process::Output, PathBuf, PathBuf) {
+    const START_NS: i64 = 1_794_614_400_000_000_000 + 14 * 3_600_000_000_000;
+    let scratch = scratch_dir();
+    fs::create_dir(&scratch).unwrap();
+    let importer = scratch.join("regional-recording-import");
+    install_importer(&importer);
+    let mut bytes = Vec::new();
+    for (index, second) in seconds.iter().enumerate() {
+        let receipt_ns = START_NS + second * 1_000_000_000;
+        let ahead = if late(index) { 3_000_000_000 } else { 0 };
+        let row = adsb_row(receipt_ns + ahead, 41.9 + index as f64 * 0.001, -88.3);
+        bytes.extend(encoded_adsb_capture(
+            index as u64 + 1,
+            receipt_ns,
+            &[row],
+            None,
+        ));
+    }
+    let capture = scratch.join("positions.oaf");
+    fs::write(&capture, bytes).unwrap();
+    // The window import needs both feeds: one SFDPS message at 1 s.
+    let flights = scratch.join("flights.oaf");
+    let xml = r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX1" source="TH" system="SLC" timestamp="2026-11-14T14:00:00.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><controllingUnit unitIdentifier="ZXX1"/></flight></message></ns5:MessageCollection>"#;
+    let flight_receipt_ns = START_NS + 1_000_000_000;
+    write_oaf(
+        &flights,
+        oa_feed::Kind::Message as u8,
+        1,
+        flight_receipt_ns,
+        flight_receipt_ns / 1_000_000,
+        xml.as_bytes(),
+    );
+    let out = scratch.join("window");
+    let result = Command::new(&importer)
+        .args([
+            "--sfdps",
+            flights.to_str().unwrap(),
+            "--adsb",
+            capture.to_str().unwrap(),
+            "--start",
+            &START_NS.to_string(),
+            "--end",
+            &(START_NS + 600_000_000_000).to_string(),
+            "--centre",
+            "ZAU1",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    (result, out, scratch)
+}
+
+// Derivation: positions at 1 s, 2 s, 70 s and 71 s into the window. The surveillance feed has no
+// group from 2 s to 70 s (68 s, over the 60 s limit), so the normalized rows carry `FEED DOWN 2`
+// at 2 s and `FEED UP 2` at 70 s, exactly once, and the report counts the outage. The flight feed
+// (one message at 1 s) is silent for the 69 s to the 70 s group: DOWN at 1 s, no UP. Nothing was
+// lost: the run exits 0, writes `HOUR_COMPLETE` and says `import_status OK`. The counts that were
+// aggregated but never written are in the report by name (here all 0) and the four receipt-group
+// counters that named no event are not.
+// REQ: OA-REG-035, OA-REG-033
+#[test]
+fn a_window_import_marks_a_feed_outage_and_writes_every_refusal_count() {
+    let (result, out, scratch) = run_window_import_of_positions(&[1, 2, 70, 71], |_| false);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let normalized = fs::read_to_string(out.join("normalized.tsv")).unwrap();
+    let start_ns = 1_794_614_400_000_000_000i64 + 14 * 3_600_000_000_000;
+    let feed_rows: Vec<(i64, String)> = normalized
+        .lines()
+        .filter(|line| line.contains("\tFEED\t"))
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let field = |index: usize| *fields.get(index).unwrap();
+            (
+                (field(1).parse::<i64>().unwrap() - start_ns) / 1_000_000_000,
+                format!("{} {} {}", field(4), field(9), field(10)),
+            )
+        })
+        .collect();
+    // The single SFDPS message at 1 s is the flight feed's last data: it is silent for the 69 s
+    // to the 70 s group, so it is DOWN from 1 s and, with no more data, never UP.
+    assert_eq!(
+        feed_rows,
+        vec![
+            (1, "FLIGHT DOWN 2".to_owned()),
+            (2, "SURVEILLANCE DOWN 2".to_owned()),
+            (70, "SURVEILLANCE UP 2".to_owned())
+        ]
+    );
+    let report = fs::read_to_string(out.join("counts.tsv")).unwrap();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(lines.contains(&"adsb_feed_outages\t1"));
+    assert!(lines.contains(&"sfdps_feed_outages\t1"));
+    assert!(lines.contains(&"import_status\tOK"));
+    for name in [
+        "adsb_adsb_payload_refused",
+        "adsb_adsb_rows_over_capacity",
+        "adsb_adsb_output_capacity_refusals",
+        "adsb_quality_cache_full",
+        "adsb_nonmessage_frames_refused",
+        "adsb_invalid_frame_metadata",
+        "adsb_cutoff_negative_refused",
+        "adsb_cutoff_zero_refused",
+        "adsb_cutoff_sealed_receipt_refused",
+        "adsb_cutoff_overflow_refused",
+        "adsb_cutoff_sealed_issue_refused",
+    ] {
+        assert!(
+            lines.contains(&format!("{name}\t0").as_str()),
+            "{name} is written"
+        );
+    }
+    assert!(!report.contains("receipt_groups_over_capacity"));
+    assert!(!report.contains("receipt_group_events_refused"));
+    assert!(out.join("HOUR_COMPLETE").is_file());
+    fs::remove_dir_all(Path::new(&scratch)).unwrap();
+}
+
+// Derivation: four positions, each stamped 3 s after its receipt (over the 2 s tolerance) for the
+// first 0, 2 or 3 of them. The report shows each feed's share of rows stamped after receipt:
+// 0/4 (0.0%), 2/4 (50.0%, exactly half, still OK) and 3/4 (75.0%). Only the last is more than
+// half: the run says INCOMPLETE for the ADS-B feed in the report and the manifest, exits 3 and
+// writes `HOUR_INCOMPLETE` in place of `HOUR_COMPLETE`.
+// REQ: OA-REG-034
+#[test]
+fn a_feed_that_loses_more_than_half_its_rows_to_source_after_receipt_is_incomplete() {
+    for (late_rows, share, incomplete) in [
+        (0usize, "adsb_source_after_receipt_share\t0/4\t0.0%", false),
+        (2, "adsb_source_after_receipt_share\t2/4\t50.0%", false),
+        (3, "adsb_source_after_receipt_share\t3/4\t75.0%", true),
+    ] {
+        let (result, out, scratch) =
+            run_window_import_of_positions(&[1, 2, 3, 4], |index| index < late_rows);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let report = fs::read_to_string(out.join("counts.tsv")).unwrap();
+        let manifest = fs::read_to_string(out.join("hour-manifest.tsv")).unwrap();
+        assert!(report.lines().any(|line| line == share), "{report}");
+        if incomplete {
+            let status = "import_status\tINCOMPLETE\tadsb_source_after_receipt_refused=3/4";
+            assert_eq!(result.status.code(), Some(3), "{stderr}");
+            assert!(report.lines().any(|line| line == status), "{report}");
+            assert!(manifest.lines().any(|line| line == status), "{manifest}");
+            assert!(report
+                .lines()
+                .any(|line| line.starts_with("adsb_source_after_receipt_status\tINCOMPLETE")));
+            assert!(out.join("HOUR_INCOMPLETE").is_file());
+            assert!(!out.join("HOUR_COMPLETE").exists());
+        } else {
+            assert!(result.status.success(), "{stderr}");
+            assert!(report.lines().any(|line| line == "import_status\tOK"));
+            assert!(out.join("HOUR_COMPLETE").is_file());
+        }
+        fs::remove_dir_all(Path::new(&scratch)).unwrap();
+    }
+}

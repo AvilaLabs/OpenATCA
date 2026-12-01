@@ -12,6 +12,7 @@ mod checkpoint;
 pub mod cli;
 pub mod commands;
 pub mod conflict_probe;
+pub mod feed_gap;
 pub mod flight;
 pub mod input;
 mod map;

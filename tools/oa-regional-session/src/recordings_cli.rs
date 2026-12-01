@@ -131,8 +131,11 @@ fn flight_event_is_out_of_scope(
     event: &crate::input::NormalizedEvent,
     scope: Option<[u8; 4]>,
 ) -> bool {
+    // A feed-state row is about the whole feed, not one centre's flights: it is never scoped out.
     scope.is_some_and(|centre| {
-        event.source == crate::input::SourceKind::Flight && event.centre != centre
+        event.source == crate::input::SourceKind::Flight
+            && event.centre != centre
+            && !matches!(event.kind, crate::input::EventKind::FeedState { .. })
     })
 }
 

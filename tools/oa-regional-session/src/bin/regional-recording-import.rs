@@ -28,6 +28,32 @@ const MAX_REPORT_BYTES: usize = 64 * 1024;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_EXECUTABLE_BYTES: u64 = 128 * 1024 * 1024;
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
+/// Exit status of an import that wrote its evidence but lost data to a cap or to the
+/// source-after-receipt rule: never the success status, and distinct from a refused run (2).
+const EXIT_INCOMPLETE: i32 = 3;
+
+/// The report and manifest line that states whether the import lost data, and why.
+fn import_status(reasons: &[String]) -> String {
+    if reasons.is_empty() {
+        "import_status\tOK\n".to_owned()
+    } else {
+        format!("import_status\tINCOMPLETE\t{}\n", reasons.join(";"))
+    }
+}
+
+/// The marker file that closes an evidence bundle; an incomplete import never carries the
+/// complete marker.
+fn marker_name(
+    reasons: &[String],
+    complete: &'static str,
+    incomplete: &'static str,
+) -> &'static str {
+    if reasons.is_empty() {
+        complete
+    } else {
+        incomplete
+    }
+}
 
 // A7.2: cold shell command-line values, with at most thirty-two source paths.
 struct Arguments {
@@ -285,18 +311,6 @@ fn append_window_source_report(
     .map_err(|_| "hour report formatting failed")?;
     writeln!(
         report,
-        "{label}_receipt_groups_over_capacity\t{}",
-        source.receipt_groups_over_capacity
-    )
-    .map_err(|_| "hour report formatting failed")?;
-    writeln!(
-        report,
-        "{label}_receipt_group_events_refused\t{}",
-        source.receipt_group_events_refused
-    )
-    .map_err(|_| "hour report formatting failed")?;
-    writeln!(
-        report,
         "{label}_quarantine_rows\t{}",
         source.quarantine_rows
     )
@@ -325,6 +339,30 @@ fn append_window_source_report(
     for (field, value) in [
         ("adsb_rows_in", source.adsb_rows_in),
         ("adsb_rows_dropped", source.adsb_rows_dropped),
+        ("adsb_payload_refused", source.adsb_payload_refused),
+        ("adsb_rows_over_capacity", source.adsb_rows_over_capacity),
+        (
+            "adsb_output_capacity_refusals",
+            source.adsb_output_capacity_refusals,
+        ),
+        ("quality_cache_full", source.quality_cache_full),
+        (
+            "nonmessage_frames_refused",
+            source.nonmessage_frames_refused,
+        ),
+        ("invalid_frame_metadata", source.invalid_frame_metadata),
+        ("cutoff_negative_refused", source.cutoff_negative_refused),
+        ("cutoff_zero_refused", source.cutoff_zero_refused),
+        (
+            "cutoff_sealed_receipt_refused",
+            source.cutoff_sealed_receipt_refused,
+        ),
+        ("cutoff_overflow_refused", source.cutoff_overflow_refused),
+        (
+            "cutoff_sealed_issue_refused",
+            source.cutoff_sealed_issue_refused,
+        ),
+        ("feed_outages", source.feed_outages),
         ("adsb_ground_excluded", source.adsb_ground_excluded),
         (
             "adsb_unknown_ground_refused",
@@ -519,12 +557,14 @@ fn serialize_window_report(output: &WindowRecordingCliOutput) -> Result<String, 
     .map_err(|_| "hour report formatting failed")?;
     writeln!(report, "unprocessed_frames\t{}", summary.unprocessed_frames)
         .map_err(|_| "hour report formatting failed")?;
-    for (label, source) in [
-        ("adsb", &summary.source_counts[0]),
-        ("sfdps", &summary.source_counts[1]),
+    for (label, source, adsb) in [
+        ("adsb", &summary.source_counts[0], true),
+        ("sfdps", &summary.source_counts[1], false),
     ] {
         append_window_source_report(&mut report, label, source)?;
+        report.push_str(&source.feed_loss(adsb).report_lines(label));
     }
+    report.push_str(&import_status(&summary.incomplete_reasons()));
     writeln!(report, "frames\t{}", counts.frames).map_err(|_| "hour report formatting failed")?;
     writeln!(report, "messages\t{}", counts.messages)
         .map_err(|_| "hour report formatting failed")?;
@@ -636,6 +676,7 @@ fn serialize_window_manifest(
         MAX_WINDOW_OUTPUT_BYTES,
         MAX_WINDOW_OUTPUT_BYTES
     );
+    manifest.push_str(&import_status(&output.summary.incomplete_reasons()));
     append_stream_metadata(&mut manifest, &output.summary, "input_stream")?;
     if manifest.len() > MAX_MANIFEST_BYTES {
         return Err("hour manifest exceeds the 1 MiB limit".into());
@@ -703,7 +744,8 @@ fn publish_window_bundle(
     directory
         .sync_all()
         .map_err(|error| format!("sync hour output directory: {error}"))?;
-    let complete_path = output_dir.join("HOUR_COMPLETE");
+    let reasons = output.summary.incomplete_reasons();
+    let complete_path = output_dir.join(marker_name(&reasons, "HOUR_COMPLETE", "HOUR_INCOMPLETE"));
     let complete = format!("{}\n", oa_sha256::to_hex(&manifest_hash));
     write_new(&complete_path, complete.as_bytes())?;
     verify_file(
@@ -723,7 +765,7 @@ fn run_window_import(
     window_ns: (i64, i64),
     flight_centre_scope: Option<[u8; 4]>,
     output_dir: &Path,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     oa_sealed::refuse(output_dir)
         .map_err(|error| format!("guarded hour output directory: {error}"))?;
     let executable_sha = executable_digest()?;
@@ -742,7 +784,7 @@ fn run_window_import(
         output.summary.recording.counts.frames,
         output_dir.display()
     );
-    Ok(())
+    Ok(output.summary.incomplete_reasons())
 }
 
 fn create_output_dir(path: &Path) -> Result<(), String> {
@@ -750,7 +792,7 @@ fn create_output_dir(path: &Path) -> Result<(), String> {
     fs::create_dir(path).map_err(|error| format!("create new output directory: {error}"))
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<Vec<String>, String> {
     let args = parse_arguments()?;
     let centre = args.centre.ok_or("--centre is required")?;
     let output_path = args.output.as_ref().ok_or("--out is required")?;
@@ -791,6 +833,20 @@ fn run() -> Result<(), String> {
     .map_err(|_| "report formatting failed")?;
     writeln!(report, "adapter_counts\t{:?}", output.adaptation.counts)
         .map_err(|_| "report formatting failed")?;
+    let counts = &output.adaptation.counts;
+    for (field, value) in [
+        ("capacity_dropped", counts.capacity_dropped()),
+        ("quality_cache_full", counts.quality_cache_full),
+        ("adsb_feed_outages", counts.adsb_feed_outages),
+        ("sfdps_feed_outages", counts.sfdps_feed_outages),
+    ] {
+        writeln!(report, "{field}\t{value}").map_err(|_| "report formatting failed")?;
+    }
+    for loss in counts.feed_losses() {
+        report.push_str(&loss.report_lines(loss.feed));
+    }
+    let reasons = counts.incomplete_reasons();
+    report.push_str(&import_status(&reasons));
     writeln!(
         report,
         "quarantine_stats\t{:?}",
@@ -888,6 +944,7 @@ fn run() -> Result<(), String> {
         oa_regional_session::recordings::MAX_QUARANTINE_RECORDS,
         MAX_QUARANTINE_BYTES
     );
+    manifest.push_str(&import_status(&reasons));
     for stream in &output.streams {
         let source = match stream.source {
             RecordingSource::Adsb => "ADSB",
@@ -944,7 +1001,7 @@ fn run() -> Result<(), String> {
     directory
         .sync_all()
         .map_err(|error| format!("sync output directory: {error}"))?;
-    let complete_path = output_path.join("COMPLETE");
+    let complete_path = output_path.join(marker_name(&reasons, "COMPLETE", "INCOMPLETE"));
     let complete = format!("{}\n", oa_sha256::to_hex(&manifest_hash));
     let complete_result = write_new(&complete_path, complete.as_bytes())
         .and_then(|_| {
@@ -974,12 +1031,22 @@ fn run() -> Result<(), String> {
         output.frame_count,
         output_path.display()
     );
-    Ok(())
+    Ok(reasons)
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("regional-recording-import: {error}");
-        std::process::exit(2);
+    match run() {
+        Ok(reasons) if reasons.is_empty() => {}
+        Ok(reasons) => {
+            eprintln!(
+                "regional-recording-import: INCOMPLETE {}; the evidence is written without its complete marker",
+                reasons.join("; ")
+            );
+            std::process::exit(EXIT_INCOMPLETE);
+        }
+        Err(error) => {
+            eprintln!("regional-recording-import: {error}");
+            std::process::exit(2);
+        }
     }
 }
