@@ -300,6 +300,32 @@ fn issue_cli_bounds_its_argument_count_at_nineteen_to_twenty_two_pairs() {
     assert!(!refused_for_count(&full));
 }
 
+// Mutation killed: accept an unknown flag, or refuse one of the three optional companion flags.
+// REQ: OA-ADAPT-004
+#[test]
+fn issue_cli_knows_exactly_the_three_companion_flags() {
+    let refusal = |name: &str, flag: &str| {
+        let scratch = Scratch::new(name);
+        let missing = scratch.path("not-there");
+        let (list, _) = issue_arguments(&scratch, &args(&[flag, missing.to_str().unwrap()]));
+        let mut stdout = Vec::new();
+        run(&list, &mut stdout).unwrap_err().to_string()
+    };
+    for (name, flag) in [
+        ("issue-flag-ca", "--ca-preset"),
+        ("issue-flag-pver", "--pver-catalog"),
+        ("issue-flag-final", "--final-monitor"),
+    ] {
+        let error = refusal(name, flag);
+        assert!(
+            !error.contains("unknown issue argument"),
+            "{flag} is a known flag: {error}"
+        );
+    }
+    let error = refusal("issue-flag-unknown", "--final-monitors");
+    assert!(error.contains("unknown issue argument"), "{error}");
+}
+
 // REQ: OA-RWY-014, OA-ADAPT-004
 #[test]
 fn issue_cli_refuses_a_final_monitor_body_for_another_facility() {

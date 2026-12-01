@@ -39,7 +39,7 @@ const MAX_RELEASE_BYTES: usize = 64;
 const MAX_FACILITY_BYTES: usize = 64;
 const V5_CA_PRESET: u8 = 0b01;
 const V5_PVER_CATALOG: u8 = 0b10;
-const V5_KNOWN_FLAGS: u8 = V5_CA_PRESET | V5_PVER_CATALOG;
+const V5_KNOWN_FLAGS: u8 = 0b11;
 const MAX_CHANGE_REF_BYTES: usize = 128;
 const MAX_PRINCIPAL_ID_BYTES: usize = 64;
 const MAX_ISSUE_REASON_BYTES: usize = 256;
@@ -1719,6 +1719,19 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Mutation killed: change the package size limit by dropping or combining one component's
+    // allowance, or let the flag mask drift from the two v5 companions.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn the_package_limit_sums_each_component_allowance_and_the_flag_mask_covers_both_flags() {
+        assert_eq!(
+            MAX_PACKAGE_BYTES,
+            MAX_SNAPSHOT_BYTES as u64 + 1024 + oa_ca::CA_PRESET_MAX_BYTES as u64 + 16 * 1024 + 4096
+        );
+        assert_eq!(V5_KNOWN_FLAGS, V5_CA_PRESET | V5_PVER_CATALOG);
+        assert_eq!(V5_CA_PRESET & V5_PVER_CATALOG, 0);
+    }
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
