@@ -422,9 +422,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         let digest = field(bytes, &mut offset, 32)?
             .try_into()
             .map_err(|_| VerifyError::Truncated)?;
-        if len == 0 || len > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64 {
-            return Err(VerifyError::Oversize("final-monitor adaptation"));
-        }
+        // The length bound is `push_companions`' check: the parser re-encodes what it read.
         Some(FinalMonitorMeta {
             len,
             sha256: digest,
@@ -1720,6 +1718,37 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Mutation killed: move the final-monitor length bound by one, or accept an empty companion.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn the_final_monitor_companion_length_is_bounded_exactly_in_both_directions() {
+        let max = oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64;
+        let with_len = |len: u64| {
+            let mut manifest = shaped(5, true, false, false, true);
+            manifest.final_monitor = Some(FinalMonitorMeta {
+                len,
+                sha256: [3u8; 32],
+            });
+            manifest
+        };
+        let bytes = encode_manifest(&with_len(max)).expect("the largest companion encodes");
+        assert_eq!(parse_manifest(&bytes), Ok(with_len(max)));
+        let refusal = VerifyError::Oversize("final-monitor adaptation");
+        let oversize = Err(refusal.clone());
+        assert_eq!(encode_manifest(&with_len(0)), oversize);
+        assert_eq!(encode_manifest(&with_len(max + 1)), oversize);
+        // A manifest read from bytes holding either bad length is refused the same way.
+        for bad in [0, max + 1] {
+            let mut patched = bytes.clone();
+            let at = patched
+                .windows(8)
+                .position(|window| window == max.to_le_bytes())
+                .expect("the length field is in the manifest");
+            patched[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(parse_manifest(&patched), Err(refusal.clone()));
+        }
+    }
 
     fn shaped(version: u16, issue: bool, ca: bool, pver: bool, fm: bool) -> Manifest {
         let digest = [7u8; 32];
