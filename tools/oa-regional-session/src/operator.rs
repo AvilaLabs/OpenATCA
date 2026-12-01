@@ -1047,7 +1047,7 @@ fn init_runner(
                 crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
             ) {
                 Ok(runtime) => runtime,
-                Err(_) => {
+                Err(reason) => {
                     fs::create_dir(output).map_err(|e| e.to_string())?;
                     let refusal = crate::processor_inventory::startup_refusal_report(
                         *processor_id,
@@ -1058,9 +1058,9 @@ fn init_runner(
                         &output.join("processor-report.tsv"),
                         refusal.as_bytes(),
                     )?;
-                    return Err(
-                        "verified adaptation model did not activate; no runtime started".into(),
-                    );
+                    return Err(format!(
+                        "verified adaptation model did not activate; no runtime started: {reason}"
+                    ));
                 }
             };
             let report = crate::processor_inventory::check_active_runtime_adaptation(

@@ -1015,7 +1015,17 @@ pub(crate) fn alert_family_text_reservation() -> Result<(usize, usize), String> 
     use oa_display::core::alert_markers::{alert_render_budget, AlertRenderKind};
 
     let msaw = alert_render_budget(AlertRenderKind::Msaw, 0).map_err(err)?;
-    Ok((msaw.texts, msaw.text_bytes))
+    let final_monitor =
+        alert_render_budget(AlertRenderKind::FinalMonitor { degraded: true }, 0).map_err(err)?;
+    let rows = msaw
+        .texts
+        .checked_add(final_monitor.texts)
+        .ok_or("alert family text-row reservation overflow")?;
+    let bytes = msaw
+        .text_bytes
+        .checked_add(final_monitor.text_bytes)
+        .ok_or("alert family text-byte reservation overflow")?;
+    Ok((rows, bytes))
 }
 
 pub fn surveillance_new(model: Model, cfg: SurveillanceConfig) -> Result<Surveillance, String> {
@@ -1160,6 +1170,7 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
             oa_display::core::status_strip::RegionalStripProfile {
                 max_data_blocks: profile.max_tracks,
                 msaw_marker_budget: None,
+                final_monitor_marker_budget: None,
             },
         )
         .map_err(err)?;
@@ -1241,8 +1252,8 @@ fn new_regional_scope(
             + oa_display::core::alert_markers::MAX_ALERT_MARKERS
                 * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER,
         rects: 1,
-        // Runtime admission checks the MSAW marker maximum against this per-profile row and header
-        // allowance.
+        // The marker reservation is shared by MSAW and final-monitor. Runtime admission checks
+        // their combined maximum against this existing per-profile row and header allowance.
         circles: profile.max_tracks * oa_display::core::alert_markers::ALERT_CIRCLES_PER_MARKER,
         polylines: 0,
         poly_vertices: 0,
@@ -4431,7 +4442,9 @@ pub fn surveillance_present_controls(
             oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
         ),
         console,
+        None,
     )
+    .map(|(digest, _)| digest)
 }
 
 pub(crate) fn surveillance_present_controls_with_mode(
@@ -4440,7 +4453,30 @@ pub(crate) fn surveillance_present_controls_with_mode(
     mode: &str,
     console: &str,
 ) -> Result<[u8; 32], String> {
-    surveillance_present_controls_inner(s, interaction, mode, console)
+    surveillance_present_controls_inner(s, interaction, mode, console, None)
+        .map(|(digest, _)| digest)
+}
+
+pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
+    s: &mut Surveillance,
+    interaction: &oa_display::interaction::InteractionState,
+    mode: &str,
+    console: &str,
+    markers: &[oa_display::core::alert_markers::FinalMonitorMarker],
+    degraded: bool,
+    marker_budget: usize,
+) -> Result<([u8; 32], oa_display::core::alert_markers::MarkerStats), String> {
+    let (digest, stats) = surveillance_present_controls_inner(
+        s,
+        interaction,
+        mode,
+        console,
+        Some((markers, degraded, marker_budget)),
+    )?;
+    Ok((
+        digest,
+        stats.ok_or("final-monitor presentation statistics are unavailable")?,
+    ))
 }
 
 fn surveillance_present_controls_inner(
@@ -4448,7 +4484,18 @@ fn surveillance_present_controls_inner(
     interaction: &oa_display::interaction::InteractionState,
     mode: &str,
     console: &str,
-) -> Result<[u8; 32], String> {
+    final_monitor: Option<(
+        &[oa_display::core::alert_markers::FinalMonitorMarker],
+        bool,
+        usize,
+    )>,
+) -> Result<
+    (
+        [u8; 32],
+        Option<oa_display::core::alert_markers::MarkerStats>,
+    ),
+    String,
+> {
     if !s.profile.render_scope {
         return Err("analysis-only profile does not produce a rendered control frame".into());
     }
@@ -4502,6 +4549,22 @@ fn surveillance_present_controls_inner(
         oa_display::core::safety::build_surveillance_lost(&mut s.scope.list, &s.scope.view.proj)
             .map_err(err)?;
     }
+    // Appended after the frame's priority-text start, so the final-monitor heading, markers and
+    // labels are obstacles to the data blocks placed below, as every other alert text is.
+    let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
+        Some(
+            oa_display::core::alert_markers::append_final_monitor_frame_with_budget(
+                &mut s.scope.list,
+                &s.scope.view.proj,
+                markers,
+                degraded,
+                marker_budget,
+            )
+            .map_err(err)?,
+        )
+    } else {
+        None
+    };
     let priority_text_start = s
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
@@ -4531,7 +4594,7 @@ fn surveillance_present_controls_inner(
     replay_raster(&mut s.scope).map_err(err)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
-    Ok(digest)
+    Ok((digest, final_monitor_stats))
 }
 
 fn truncate_to_overlay_base(list: &mut DisplayList, base: OverlayBase) {
@@ -5287,7 +5350,7 @@ mod tests {
         ))
     }
 
-    // Mutation killed: place mode, MSAW, or safety text on a shared status row.
+    // Mutation killed: place mode, MSAW, final-monitor, or safety text on a shared status row.
     // REQ: OA-DSP-078, OA-REG-019
     #[test]
     fn composed_reserved_status_headers_have_disjoint_renderer_bounds() {
@@ -5333,13 +5396,24 @@ mod tests {
         let operator_console = "C".repeat(128);
         let mode_text = crate::runtime::automation_status_label(automation);
         assert!(mode_text.len() <= 64);
-        surveillance_present_controls_with_mode(
+        let final_marker = oa_display::core::alert_markers::FinalMonitorMarker {
+            address: SPARSE_TEST_ADDRESS,
+            lat_e7: oa_display::core::alert_markers::NO_POSITION_E7,
+            lon_e7: oa_display::core::alert_markers::NO_POSITION_E7,
+            severity: oa_display::core::alert_markers::FinalMonitorSeverity::ProtectionLost as u8,
+            position_known: 0,
+            reserved: [0; 2],
+        };
+        surveillance_present_controls_with_final_monitor_budget(
             &mut session,
             &oa_display::interaction::interaction_new(),
             mode_text,
             &operator_console,
+            &[final_marker],
+            true,
+            oa_display::core::alert_markers::MAX_ALERT_MARKERS,
         )
-        .expect("compose mode, MSAW, and compact safety headers");
+        .expect("compose mode, both alerts, and compact safety headers");
 
         let list = &session.scope.list;
         let rows = 0..list.texts.start.len();
@@ -5368,10 +5442,23 @@ mod tests {
             .iter()
             .map(|row| one_line_bounds(list, *row).expect("operator text bounds"))
             .collect();
+        let final_row = rows
+            .clone()
+            .find(|row| {
+                text_at(list, *row).starts_with("FINAL ")
+                    && text_at(list, *row).contains("PROTECTION LOST")
+            })
+            .expect("final-monitor protection-lost header remains present");
+        let final_bounds = one_line_bounds(list, final_row).expect("final header bounds");
+        let final_y = *list.texts.y.get(final_row).expect("final row y");
         let msaw_row = rows
             .clone()
             .find(|row| text_at(list, *row).starts_with("MSAW WARNING "))
             .expect("legacy synthetic MSAW count header remains present");
+        assert!(
+            list.texts.y.get(msaw_row).is_some_and(|y| *y < final_y),
+            "MSAW header stays above final-monitor header"
+        );
         let msaw = one_line_bounds(list, msaw_row).expect("MSAW summary header bounds");
         let plan = regional_status_plan().expect("status plan");
         let safety: Vec<_> = (0..2)
@@ -5392,7 +5479,7 @@ mod tests {
         assert!(safety.len() >= 2, "compact safety rows must be included");
         let all_rows: Vec<_> = mode_bounds
             .into_iter()
-            .chain([msaw])
+            .chain([msaw, final_bounds])
             .chain(safety)
             .collect();
         for (index, first) in all_rows.iter().enumerate() {
@@ -9739,7 +9826,7 @@ mod tests {
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost
     // alerting track "UAL1", the strip draws the data-block notice (24 characters) on its row and
     // the other three joined by " | " (18 + 3 + 21 + 3 + 25 = 70 characters) once, on the
-    // track-loss row below it, in the alert colour, 14 pixels lower (anchors 192 and 206); each
+    // track-loss row below it, in the alert colour, 14 pixels lower (anchors 228 and 242); each
     // part is also in the warnings, and no two drawn rows overlap.
     // REQ: OA-DSP-096, OA-DSP-097, OA-DSP-085
     #[test]
@@ -9763,8 +9850,8 @@ mod tests {
             assert_eq!(hits.len(), 1, "{text} drawn once");
             hits[0].bounds.y0
         };
-        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 190);
-        assert_eq!(top_of(joined), 204);
+        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 226);
+        assert_eq!(top_of(joined), 240);
         assert_eq!(drawn_colour(&s, joined), Some(oa_display::palette::ALERT));
         let warnings = surveillance_current_warnings(&s).unwrap();
         assert!(warnings.iter().any(|w| w == "DATA BLOCK +2 NOT PLACED"));

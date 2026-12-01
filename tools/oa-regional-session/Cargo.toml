@@ -39,6 +39,8 @@ oa-adapt = { path = "../oa-adapt" }
 oa-sealed = { path = "../../crates/oa-sealed" }
 # Execute the existing terrain-warning core on the same regional observation epoch.
 oa-msaw = { path = "../../crates/oa-msaw" }
+# Parallel-final monitor core, its adaptation format and its tangent-plane geometry.
+oa-runway = { path = "../../crates/oa-runway" }
 # Existing MSAW configuration and METAR parser.
 oa-awc = { path = "../../crates/oa-awc" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.

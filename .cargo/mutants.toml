@@ -12,9 +12,9 @@ exclude_re = [
   '^crates/oa-runway/src/plane\.rs:161:(30|56): replace \|\| with && in true_velocity_to_local$',
   '^crates/oa-runway/src/plane\.rs:171:(34|55): replace && with \|\| in true_velocity_to_local$',
   '^crates/oa-runway/src/plane\.rs:171:(49|71): replace > with >= in true_velocity_to_local$',
-  '^crates/oa-runway/src/final_monitor\.rs:267:44: replace < with <= in prepare_pair$',
-  '^crates/oa-display/src/core/alert_markers\.rs:301:30: replace > with >= in maximum_header_stats$',
-  '^crates/oa-display/src/core/alert_markers\.rs:315:30: replace > with >= in maximum_header_stats$',
+  '^crates/oa-runway/src/final_monitor\.rs:286:44: replace < with <= in prepare_pair$',
+  '^crates/oa-display/src/core/alert_markers\.rs:357:30: replace > with >= in maximum_header_stats$',
+  '^crates/oa-display/src/core/alert_markers\.rs:371:30: replace > with >= in maximum_header_stats$',
   # At an age of exactly zero, extrapolation is the identity: min(alt, alt + rate * 0) = alt.
   '^crates/oa-msaw/src/cycle\.rs:238:24: replace > with >= in msaw_plan$',
 ]

@@ -57,6 +57,7 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.max_tracks,
             msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
         },
     )
     .unwrap();
@@ -146,6 +147,7 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.surveillance.max_tracks,
             msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
         },
     )
     .unwrap();
@@ -453,12 +455,13 @@ fn mixed_grade_open_table_refusal_is_disclosed_by_runtime_notice() {
     );
 }
 
-// The smallest rendered canvas: the 244 px strip plus the 76 px selection reserve.
+// The smallest rendered canvas: the 280 px strip (the 244 px of the earlier alert rows plus the
+// 36 px of the final-monitor heading and overflow rows) plus the 76 px selection reserve.
 const COMPACT_WIDTH: u32 = 800;
-const COMPACT_HEIGHT: u32 = 320;
-// The shortened block's lowest row would meet the bottom caption at 320 px, so the declutter
-// scene uses the 356 px canvas of the previous minimum.
-const DECLUTTER_HEIGHT: u32 = 356;
+const COMPACT_HEIGHT: u32 = 356;
+// The shortened block's lowest row would meet the bottom caption at the minimum height, so the
+// declutter scene uses a canvas 36 px taller, as it did above the previous minimum.
+const DECLUTTER_HEIGHT: u32 = 392;
 
 fn dimensioned_runtime(
     mut profile: RegionalRunProfile,
@@ -1052,10 +1055,11 @@ fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
     assert_eq!(overflow_count(&rows, "W"), 128);
 }
 
-// The compact canvas cannot place every block. Of the 129 blocks, 6 are not placed: the notice
-// counts exactly those (129 - 6 = 123 blocks drawn, no row of the other six drawn), and each of
-// the six held the `UNC LQ` tag, so each leaves UNPLACED_MARK_LINES dashes on its symbol (the
+// The compact canvas cannot place every block. Of the 129 blocks, 7 are not placed: the notice
+// counts exactly those (129 - 7 = 122 blocks drawn, no row of the other seven drawn), and each of
+// the seven held the `UNC LQ` tag, so each leaves UNPLACED_MARK_LINES dashes on its symbol (the
 // review canvas, where nothing is unplaced, has that many fewer target lines on the symbol layer).
+// The 280 px strip, 36 px above the one without final-monitor rows, leaves one block fewer room.
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
@@ -1063,19 +1067,19 @@ fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
     let runtime = composed_overflow_runtime(1_000);
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    assert_eq!(overflow_count(&rows, "DATA BLOCK +6 NOT PLACED"), 1);
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +7 NOT PLACED"), 1);
     assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
-    assert_eq!(composed_blocks_drawn(&runtime), (123, 123));
+    assert_eq!(composed_blocks_drawn(&runtime), (122, 122));
     let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
-    assert!(warnings.iter().any(|w| w == "DATA BLOCK +6 NOT PLACED"));
+    assert!(warnings.iter().any(|w| w == "DATA BLOCK +7 NOT PLACED"));
     assert_eq!(
         surveillance::surveillance_symbol_layer_target_lines(&runtime.surveillance)
             - surveillance::surveillance_symbol_layer_target_lines(&review.surveillance),
-        6 * oa_display::core::traffic::UNPLACED_MARK_LINES
+        7 * oa_display::core::traffic::UNPLACED_MARK_LINES
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
-        "DATA BLOCK +6 NOT PLACED",
+        "DATA BLOCK +7 NOT PLACED",
         oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
     );
 }

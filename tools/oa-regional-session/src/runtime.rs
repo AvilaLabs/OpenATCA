@@ -279,6 +279,9 @@ pub struct RegionalRuntime {
     known_flights: Vec<KnownFlight>,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
+    final_monitor: crate::final_monitor::FinalMonitorSession,
+    /// The monitor's latest frame, drawn again by every control redraw until the next frame.
+    final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame,
 }
 
 /// Cumulative scalar totals for unmatched or stale phase candidates.
@@ -322,6 +325,8 @@ impl RegionalRuntime {
             )?,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
+            final_monitor: self.final_monitor.checkpoint()?,
+            final_monitor_display: self.final_monitor_display.checkpoint()?,
         })
     }
 }
@@ -568,6 +573,9 @@ pub struct RegionalFrame {
     pub controller_selection: Option<oa_display::interaction::FlightIdentity>,
     pub console_text: String,
     pub quarantine: RuntimeQuarantineReport,
+    /// The parallel-final monitor's result for this frame: `NotConfigured` when the issued
+    /// adaptation names no pair, never an empty healthy result.
+    pub final_monitor: crate::final_monitor::RegionalFinalMonitorFrame,
 }
 
 struct ExecutedCutoff {
@@ -1036,12 +1044,17 @@ struct AlertFamilyDemand {
 
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
+    final_demand: Option<AlertFamilyDemand>,
     msaw_demand: Option<AlertFamilyDemand>,
 ) -> Result<(), String> {
+    let final_rows = final_demand.map_or(0, |demand| demand.marker_budget);
     let msaw_rows = msaw_demand.map_or(0, |demand| demand.marker_budget);
-    if msaw_rows > profile.max_tracks {
+    let total_rows = final_rows
+        .checked_add(msaw_rows)
+        .ok_or("composed alert row count overflow")?;
+    if total_rows > profile.max_tracks {
         return Err(format!(
-            "MSAW alert rows {msaw_rows} exceed shared profile reservation {}",
+            "composed MSAW/final alert rows {total_rows} exceed shared profile reservation {}",
             profile.max_tracks
         ));
     }
@@ -1054,10 +1067,14 @@ fn validate_alert_composition(
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.max_tracks,
             msaw_marker_budget: msaw_demand.map(|demand| demand.marker_budget),
+            final_monitor_marker_budget: final_demand.map(|demand| demand.marker_budget),
         },
     )
     .map_err(|error| format!("regional strip width: {error:?}"))?;
-    let budgets = [requirements.msaw_budget()];
+    let budgets = [
+        requirements.final_monitor_budget(),
+        requirements.msaw_budget(),
+    ];
     let required_width = requirements.minimum_width_px();
     if profile.frame_width < required_width {
         return Err(format!(
@@ -1176,12 +1193,38 @@ fn flight_key_from_view(view: &SharedFlightView) -> Option<oa_flight::FlightKey>
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
-    match surveillance::surveillance_present_controls_with_mode(
-        &mut runtime.surveillance,
-        &runtime.interaction,
-        mode,
-        console,
-    ) {
+    let presented = if runtime.final_monitor.is_configured() {
+        let degraded = matches!(
+            runtime.final_monitor_display.status,
+            crate::final_monitor::FinalMonitorStatus::Degraded(_)
+        );
+        runtime
+            .final_monitor_display
+            .markers()
+            .and_then(|markers| {
+                surveillance::surveillance_present_controls_with_final_monitor_budget(
+                    &mut runtime.surveillance,
+                    &runtime.interaction,
+                    mode,
+                    console,
+                    &markers,
+                    degraded,
+                    runtime.final_monitor.marker_budget(),
+                )
+            })
+            .map(|(digest, stats)| {
+                runtime.final_monitor_display.display_stats = Some(stats);
+                digest
+            })
+    } else {
+        surveillance::surveillance_present_controls_with_mode(
+            &mut runtime.surveillance,
+            &runtime.interaction,
+            mode,
+            console,
+        )
+    };
+    match presented {
         Ok(digest) => Ok(digest),
         Err(reason) => {
             runtime.failed = true;
@@ -1201,12 +1244,14 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
 ) -> Result<RegionalRuntime, String> {
     let identity = package.identity();
     let ca_preset = issued_ca_preset(&identity.facility, package.ca_preset_bytes())?;
+    let final_monitor = issued_final_monitor(&identity.facility, package.final_monitor_bytes())?;
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model: package.model().clone(),
             expected_snapshot_sha256: identity.snapshot_sha256,
             issued_manifest_sha256: Some(identity.manifest_sha256),
             ca_preset: Some(ca_preset),
+            final_monitor,
         },
         centre,
         cfg,
@@ -1424,6 +1469,7 @@ pub(crate) fn regional_new_with_ca_preset_and_profile_for_test(
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
             ca_preset: Some(issued_ca_preset("ZAU", Some(preset_bytes))?),
+            final_monitor: None,
         },
         centre,
         cfg,
@@ -1505,6 +1551,7 @@ fn regional_new_with_profile_and_namespace(
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
             ca_preset: None,
+            final_monitor: None,
         },
         centre,
         cfg,
@@ -1529,6 +1576,7 @@ fn regional_new_with_profile_and_namespace_and_audit_checkpoint(
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
             ca_preset: None,
+            final_monitor: None,
         },
         centre,
         cfg,
@@ -1545,6 +1593,28 @@ struct RegionalModelSource {
     /// The facility preset of an issued package and the SHA-256 of its exact bytes. `None` for a
     /// snapshot or synthetic session, which runs on development settings.
     ca_preset: Option<(oa_ca::CaPreset, [u8; 32])>,
+    /// The final-monitor adaptation of an issued package and the SHA-256 of its exact bytes.
+    /// `None` for a package that carries none and for snapshot or synthetic sessions: no pair is
+    /// configured and no monitor runs.
+    final_monitor: Option<(oa_runway::adaptation::FinalAdaptation, [u8; 32])>,
+}
+
+/// The final-monitor adaptation of an issued package, parsed for the package's own facility.
+/// A package without one configures no pair; one the parser refuses refuses startup.
+fn issued_final_monitor(
+    facility: &str,
+    bytes: Option<&[u8]>,
+) -> Result<Option<(oa_runway::adaptation::FinalAdaptation, [u8; 32])>, String> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let adaptation =
+        oa_runway::adaptation::final_adaptation_parse(bytes, facility).map_err(|reason| {
+            format!(
+                "issued package final-monitor adaptation refused for facility {facility}: {reason}"
+            )
+        })?;
+    Ok(Some((adaptation, oa_sha256::sha256(bytes))))
 }
 
 /// Startup refusal text for an issued package that carries no CA preset.
@@ -1577,6 +1647,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         expected_snapshot_sha256,
         issued_manifest_sha256,
         ca_preset,
+        final_monitor,
     } = source;
     if !crate::input::is_valid_centre_code(&centre) {
         return Err(
@@ -1619,6 +1690,22 @@ fn regional_new_with_source_identity_and_checkpoint(
     if route_bytes > route::MAX_CURRENT_ROUTE_POOL_BYTES {
         return Err("route startup reservation exceeds fixed 320 MiB budget".into());
     }
+    let final_session = match &final_monitor {
+        Some((adaptation, sha)) => crate::final_monitor::FinalMonitorSession::configure(
+            &model,
+            adaptation,
+            *sha,
+            profile
+                .surveillance
+                .max_tracks
+                .min(oa_display::core::alert_markers::MAX_ALERT_MARKERS),
+        )?,
+        None => crate::final_monitor::FinalMonitorSession::not_configured(),
+    };
+    let final_demand = final_session.is_configured().then(|| AlertFamilyDemand {
+        marker_budget: final_session.marker_budget(),
+    });
+    validate_alert_composition(profile.surveillance, final_demand, None)?;
     Ok(RegionalRuntime {
         surveillance: surveillance::surveillance_new_with_profile_and_ca(
             model.clone(),
@@ -1662,6 +1749,8 @@ fn regional_new_with_source_identity_and_checkpoint(
         known_flights: Vec::with_capacity(profile.max_flights),
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
+        final_monitor: final_session,
+        final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame::not_configured(),
     })
 }
 
@@ -1675,6 +1764,12 @@ pub fn regional_quarantine_stats(
 /// The conflict-alert settings the session runs on: facility preset or development settings.
 pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRunSettings {
     surveillance::surveillance_ca_run_settings(&runtime.surveillance)
+}
+
+/// The final-monitor lines of the run settings: that no pair was configured and no monitor ran,
+/// or each pair with the values it ran on and the digest of the adaptation it came from.
+pub fn regional_final_monitor_settings_text(runtime: &RegionalRuntime) -> String {
+    runtime.final_monitor.settings_text()
 }
 
 /// Fingerprint captured from the model accepted by the runtime constructor.
@@ -2253,6 +2348,7 @@ fn execute(
     flight_correlation.positive_address_claims_for_runtime_centre =
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
+    runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
     if runtime.profile.surveillance.render_scope {
         surveillance.frame_sha256 = present_runtime_controls(runtime)?;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
@@ -2288,6 +2384,7 @@ fn execute(
                 records: quarantine_records,
                 source_stats: quarantine_stats(&runtime.quarantine_queue)?,
             },
+            final_monitor: runtime.final_monitor_display.checkpoint()?,
         }),
         audit,
     })
@@ -2537,12 +2634,15 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
 
 fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
     let profile = runtime.profile.surveillance;
+    let final_rows = runtime.final_monitor.marker_budget();
+    let remaining = profile
+        .max_tracks
+        .checked_sub(final_rows)
+        .ok_or("final-monitor rows exceed the selected profile track capacity")?;
     let max_rows = if profile.render_scope {
-        profile
-            .max_tracks
-            .min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
+        remaining.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
     } else {
-        profile.max_tracks
+        remaining
     };
     if max_rows == 0 {
         return Err("MSAW has no remaining shared alert rows in this rendered profile".into());
@@ -2570,7 +2670,13 @@ pub fn regional_attach_msaw(
     }
     let marker_budget = alert_limit.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS);
     let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand { marker_budget });
-    validate_alert_composition(runtime.profile.surveillance, msaw_demand)?;
+    let final_demand = runtime
+        .final_monitor
+        .is_configured()
+        .then(|| AlertFamilyDemand {
+            marker_budget: runtime.final_monitor.marker_budget(),
+        });
+    validate_alert_composition(runtime.profile.surveillance, final_demand, msaw_demand)?;
     surveillance::surveillance_enable_msaw(&mut runtime.surveillance, service, marker_budget)
 }
 
@@ -2580,6 +2686,7 @@ mod transaction_tests {
 
     mod alert_control_tests;
     mod block_overflow_tests;
+    mod final_monitor_tests;
     mod flight_doubt_tests;
     mod overflow_pixels;
     mod track_loss_tests;
@@ -4647,25 +4754,25 @@ mod transaction_tests {
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn rendered_profile_uses_shared_selection_height_and_first_fit_is_interactive() {
-        for height in [300, 319] {
+        for height in [300, 355] {
             let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
             profile.surveillance.frame_height = height;
             let error = try_runtime_with_profile(profile)
                 .err()
                 .expect("short rendered profile must refuse before accepting input");
             assert!(
-                error.contains("below the status/selection minimum 320"),
+                error.contains("rendered selection requires frame height 356 px"),
                 "height {height} must refuse for the selection-height limit; got: {error}"
             );
         }
 
-        // Independent geometry oracle: 244 px plan inset + 34 px padded two-line block
-        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve = 320 px.
+        // Independent geometry oracle: 280 px plan inset + 34 px padded two-line block
+        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve = 356 px.
         // This does not derive the expected edge from the admission helper.
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_height = 320;
+        profile.surveillance.frame_height = 356;
         let mut runtime = try_runtime_with_profile(profile)
-            .expect("first independently calculated 320 px fit is admitted");
+            .expect("first independently calculated 356 px fit is admitted");
         let frame = seed_low_altitude_population(&mut runtime);
         assert!(frame.surveillance.raster_rendered);
         let target = frame

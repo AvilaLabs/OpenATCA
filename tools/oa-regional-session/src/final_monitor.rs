@@ -1,0 +1,1162 @@
+//! The parallel-final monitor in the regional session. The pairs, their NTZ width and their timing
+//! come from the issued adaptation (`OAFM-1`, `oa_runway::adaptation`); the runway geometry comes
+//! from the landing thresholds of the adapted NASR/CIFP model. On every tracker frame each pair
+//! is handed the tracks on its final segment and its alerts and degraded aircraft go to the
+//! display. A session with no pair runs no monitor and says so on every frame.
+
+use crate::surveillance::{ObservedTrack, ProductAvailability, SurveillanceFrame};
+use oa_airspace::model::{point_kind, str_or_empty, Model};
+use oa_runway::adaptation::{
+    prepare_threshold_pair, reciprocal_end, FinalAdaptation, PairSpec, ThresholdEnd,
+};
+use oa_runway::final_monitor as core;
+use oa_runway::plane::{plane_new, to_local, true_velocity_to_local, Geo, Plane};
+use oa_runway::runway::EndName;
+
+/// Marker rows reserved for one pair: two finals of at most eight aircraft each on the segment.
+/// Our own capacity choice; an aircraft beyond it is counted in the `FINAL +n NOT SHOWN` row, and
+/// the monitor still evaluates it (its own bound is [`core::MAX_TRACKS`] per pair).
+pub const FINAL_MARKER_ROWS_PER_PAIR: usize = 16;
+
+/// The tracker's output period. The monitor is evaluated on every tracker frame, so a configured
+/// evaluation interval above it would skip frames and is refused at startup.
+const TRACKER_OUTPUT_PERIOD_NS: u64 = 1_000_000_000;
+
+/// Whether the monitor ran on a frame, and if not why not. `NotConfigured` is not an empty
+/// healthy result: the session names no pair and no monitor runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalMonitorStatus {
+    NotConfigured,
+    Available,
+    Degraded(FinalMonitorDegradation),
+}
+
+/// Why the monitor could not evaluate a pair on a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalMonitorDegradation {
+    /// The frame carries no tracker product: the surveillance feed is lost or withheld.
+    SurveillanceUnavailable,
+    /// A track's uncertainty exceeds the pair's adapted clearance.
+    UnusableUncertainty,
+    /// A selected prediction is 4.8 s old or older.
+    StalePrediction,
+    /// The frames themselves are more than 4.8 s apart.
+    InputCadence,
+    StalePredictionAndInputCadence,
+    /// A track could not be placed in the pair's plane, or its time is invalid.
+    InvalidPrediction,
+    /// The core refused the update for another reason, or its output could not be read.
+    CoreRefusal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalFinalMonitorAlert {
+    pub address: u32,
+    pub pair_id: core::FinalPairId,
+    pub severity: core::FinalSeverity,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub seconds_to_entry_milli: u32,
+}
+
+/// An aircraft on a pair's final segment the monitor could not evaluate on this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalFinalMonitorDegradedTrack {
+    pub address: u32,
+    pub pair_id: core::FinalPairId,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalFinalMonitorTiming {
+    pub observed_input_interval_ns: u64,
+    pub observed_evaluation_interval_ns: u64,
+    pub prediction_age_ns: u64,
+}
+
+/// One pair's result on one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionalFinalMonitorPair {
+    pub id: core::FinalPairId,
+    pub status: FinalMonitorStatus,
+    /// Tracks on the pair's final segment handed to the monitor.
+    pub tracks: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionalFinalMonitorFrame {
+    /// `Degraded` when any pair is; the first degraded pair gives the reason.
+    pub status: FinalMonitorStatus,
+    pub pairs: Vec<RegionalFinalMonitorPair>,
+    /// One per aircraft: its most severe alert over every pair.
+    pub alerts: Vec<RegionalFinalMonitorAlert>,
+    /// Aircraft on a degraded pair's segment with no alert from another pair.
+    pub degraded: Vec<RegionalFinalMonitorDegradedTrack>,
+    /// The longest intervals and the oldest prediction over the pairs that ran.
+    pub timing: Option<RegionalFinalMonitorTiming>,
+    /// Renderer accounting for omitted markers; the raw lists above stay complete.
+    pub display_stats: Option<oa_display::core::alert_markers::MarkerStats>,
+}
+
+impl RegionalFinalMonitorFrame {
+    pub(crate) fn not_configured() -> Self {
+        Self {
+            status: FinalMonitorStatus::NotConfigured,
+            pairs: Vec::new(),
+            alerts: Vec::new(),
+            degraded: Vec::new(),
+            timing: None,
+            display_stats: None,
+        }
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<Self, String> {
+        Ok(Self {
+            status: self.status,
+            pairs: crate::checkpoint::clone_vec(&self.pairs, self.pairs.capacity())?,
+            alerts: crate::checkpoint::clone_vec(&self.alerts, self.alerts.capacity())?,
+            degraded: crate::checkpoint::clone_vec(&self.degraded, self.degraded.capacity())?,
+            timing: self.timing,
+            display_stats: self.display_stats,
+        })
+    }
+
+    /// The display packets: one marker per alerting aircraft, then one protection-lost marker per
+    /// degraded aircraft. Every marker has a known position.
+    pub(crate) fn markers(
+        &self,
+    ) -> Result<Vec<oa_display::core::alert_markers::FinalMonitorMarker>, String> {
+        use oa_display::core::alert_markers::{FinalMonitorMarker, FinalMonitorSeverity};
+        let mut markers = Vec::new();
+        markers
+            .try_reserve_exact(self.alerts.len() + self.degraded.len())
+            .map_err(|_| "final-monitor marker allocation refused")?;
+        for alert in &self.alerts {
+            markers.push(FinalMonitorMarker {
+                address: alert.address,
+                lat_e7: alert.lat_e7,
+                lon_e7: alert.lon_e7,
+                severity: alert.severity as u8,
+                position_known: 1,
+                reserved: [0; 2],
+            });
+        }
+        for track in &self.degraded {
+            markers.push(FinalMonitorMarker {
+                address: track.address,
+                lat_e7: track.lat_e7,
+                lon_e7: track.lon_e7,
+                severity: FinalMonitorSeverity::ProtectionLost as u8,
+                position_known: 1,
+                reserved: [0; 2],
+            });
+        }
+        Ok(markers)
+    }
+}
+
+/// One adapted pair with its geometry, plane and timing state.
+#[derive(Clone)]
+struct ConfiguredPair {
+    spec: PairSpec,
+    pair: core::FinalPair,
+    plane: Plane,
+    state: core::FinalMonitorState,
+    /// The alerts of the last due evaluation, shown again on a frame that is not due.
+    latest: Vec<RegionalFinalMonitorAlert>,
+    loss: Option<FinalMonitorDegradation>,
+}
+
+/// A track on a pair's segment, in the pair's plane.
+#[derive(Clone, Copy)]
+struct FeedTrack {
+    address: u32,
+    east_m: f64,
+    north_m: f64,
+    velocity_east_mps: f64,
+    velocity_north_mps: f64,
+    r95_m: f64,
+    lat_e7: i32,
+    lon_e7: i32,
+    newest_source_ns: i64,
+}
+
+struct PairFrame {
+    status: FinalMonitorStatus,
+    alerts: Vec<RegionalFinalMonitorAlert>,
+    degraded: Vec<RegionalFinalMonitorDegradedTrack>,
+    timing: Option<RegionalFinalMonitorTiming>,
+    tracks: u16,
+}
+
+/// The session's monitor: every adapted pair, or none.
+pub struct FinalMonitorSession {
+    pairs: Vec<ConfiguredPair>,
+    marker_budget: usize,
+    /// SHA-256 of the exact adaptation bytes the pairs came from.
+    adaptation_sha256: Option<[u8; 32]>,
+}
+
+fn end_text(name: EndName) -> String {
+    name.iter()
+        .take_while(|byte| **byte != 0)
+        .map(|byte| char::from(*byte))
+        .collect()
+}
+
+/// The one landing threshold of an airport's runway end in the adapted model.
+fn model_threshold(model: &Model, airport: &str, end: EndName) -> Result<Geo, String> {
+    let wanted = end_text(end);
+    let mut found = None;
+    for (index, kind) in model.points.kind.iter().enumerate() {
+        if *kind != point_kind::THRESHOLD {
+            continue;
+        }
+        let name_matches = model
+            .points
+            .ident
+            .get(index)
+            .is_some_and(|ident| str_or_empty(&model.strings, *ident) == wanted);
+        let airport_matches = model
+            .points
+            .scope
+            .get(index)
+            .is_some_and(|scope| str_or_empty(&model.strings, *scope) == airport);
+        if !name_matches || !airport_matches {
+            continue;
+        }
+        let (Some(lat), Some(lon)) = (model.points.lat.get(index), model.points.lon.get(index))
+        else {
+            return Err("adapted model threshold columns disagree".into());
+        };
+        if found
+            .replace(Geo {
+                lat_deg: f64::from(*lat) / 1.0e7,
+                lon_deg: f64::from(*lon) / 1.0e7,
+            })
+            .is_some()
+        {
+            return Err(format!(
+                "the adapted model holds more than one landing threshold for {airport} {wanted}"
+            ));
+        }
+    }
+    found.ok_or_else(|| {
+        format!("the adapted model holds no landing threshold for {airport} {wanted}")
+    })
+}
+
+fn threshold_end(
+    model: &Model,
+    airport: &str,
+    runway_id: u32,
+    end: EndName,
+) -> Result<ThresholdEnd, String> {
+    let opposite = reciprocal_end(end).ok_or_else(|| {
+        format!(
+            "{airport} {} has no reciprocal end to give its runway direction",
+            end_text(end)
+        )
+    })?;
+    Ok(ThresholdEnd {
+        runway_id,
+        end_name: end,
+        threshold: model_threshold(model, airport, end)?,
+        opposite: model_threshold(model, airport, opposite)?,
+    })
+}
+
+fn configure_pair(
+    model: &Model,
+    spec: &PairSpec,
+    runway_ids: (u32, u32),
+) -> Result<ConfiguredPair, String> {
+    let label = format!(
+        "final-monitor pair {} {}/{}",
+        spec.airport_str(),
+        end_text(spec.first_end),
+        end_text(spec.second_end)
+    );
+    if spec.config.update_ns > TRACKER_OUTPUT_PERIOD_NS {
+        return Err(format!(
+            "{label} refused: update interval {} ms is above the tracker output period of {} ms, so frames would be skipped",
+            spec.config.update_ns / 1_000_000,
+            TRACKER_OUTPUT_PERIOD_NS / 1_000_000
+        ));
+    }
+    let first = threshold_end(model, spec.airport_str(), runway_ids.0, spec.first_end)
+        .map_err(|reason| format!("{label} refused: {reason}"))?;
+    let second = threshold_end(model, spec.airport_str(), runway_ids.1, spec.second_end)
+        .map_err(|reason| format!("{label} refused: {reason}"))?;
+    let pair = prepare_threshold_pair(first, second, spec.extension_m, spec.config)
+        .map_err(|error| format!("{label} refused: {}", error.reason()))?;
+    let origin = pair
+        .projection_origin
+        .ok_or_else(|| format!("{label} refused: the pair has no projection origin"))?;
+    let plane = plane_new(origin.lat_deg, origin.lon_deg)
+        .ok_or_else(|| format!("{label} refused: the projection plane is invalid"))?;
+    // The core validates a pair's geometry against its own limits on the first update; do it now
+    // with no tracks, so a pair it would refuse refuses the session start and not the first frame.
+    let mut probe = core::FinalMonitorState::new();
+    let mut none_u32: [u32; 0] = [];
+    let mut none_ids: [core::FinalPairId; 0] = [];
+    let mut none_severity: [core::FinalSeverity; 0] = [];
+    let mut none_i32_a: [i32; 0] = [];
+    let mut none_i32_b: [i32; 0] = [];
+    let mut none_time: [u32; 0] = [];
+    let empty_f64: [f64; 0] = [];
+    let empty_i32: [i32; 0] = [];
+    let empty_u32: [u32; 0] = [];
+    core::update(
+        pair,
+        &mut probe,
+        1,
+        1,
+        core::PredictedTracks {
+            addresses: &empty_u32,
+            east_m: &empty_f64,
+            north_m: &empty_f64,
+            velocity_east_mps: &empty_f64,
+            velocity_north_mps: &empty_f64,
+            r95_m: &empty_f64,
+            lat_e7: &empty_i32,
+            lon_e7: &empty_i32,
+        },
+        core::FinalAlertBuffer {
+            addresses: &mut none_u32,
+            pair_ids: &mut none_ids,
+            severity: &mut none_severity,
+            lat_e7: &mut none_i32_a,
+            lon_e7: &mut none_i32_b,
+            seconds_to_entry_milli: &mut none_time,
+        },
+    )
+    .map_err(|error| format!("{label} refused by the monitor core: {error:?}"))?;
+    Ok(ConfiguredPair {
+        spec: *spec,
+        pair,
+        plane,
+        state: core::FinalMonitorState::new(),
+        latest: Vec::new(),
+        loss: None,
+    })
+}
+
+fn degradation(result: core::UpdateResult) -> FinalMonitorDegradation {
+    match (result.input_cadence_degraded, result.prediction_stale) {
+        (true, true) => FinalMonitorDegradation::StalePredictionAndInputCadence,
+        (true, false) => FinalMonitorDegradation::InputCadence,
+        (false, true) => FinalMonitorDegradation::StalePrediction,
+        (false, false) => FinalMonitorDegradation::CoreRefusal,
+    }
+}
+
+impl ConfiguredPair {
+    /// The tracks on the pair's segment, sorted by address, or why they cannot be handed over.
+    fn feed(&self, tracks: &[ObservedTrack]) -> Result<Vec<FeedTrack>, FinalMonitorDegradation> {
+        let mut feed = Vec::new();
+        feed.try_reserve_exact(tracks.len())
+            .map_err(|_| FinalMonitorDegradation::CoreRefusal)?;
+        for track in tracks {
+            if track.address == 0 {
+                return Err(FinalMonitorDegradation::InvalidPrediction);
+            }
+            let geo = Geo {
+                lat_deg: f64::from(track.lat_e7) / 1.0e7,
+                lon_deg: f64::from(track.lon_e7) / 1.0e7,
+            };
+            // A position beyond the plane's extent is beyond the segment: it cannot alert.
+            let Some(local) = to_local(&self.plane, geo) else {
+                continue;
+            };
+            if !core::in_final_corridor(&self.pair, local.east_m, local.north_m) {
+                continue;
+            }
+            if track.newest_source_ns < 0 {
+                return Err(FinalMonitorDegradation::InvalidPrediction);
+            }
+            let velocity = true_velocity_to_local(
+                &self.plane,
+                geo,
+                f64::from(track.east_mmps) / 1000.0,
+                f64::from(track.north_mmps) / 1000.0,
+            )
+            .ok_or(FinalMonitorDegradation::InvalidPrediction)?;
+            feed.push(FeedTrack {
+                address: track.address,
+                east_m: local.east_m,
+                north_m: local.north_m,
+                velocity_east_mps: velocity.east_m,
+                velocity_north_mps: velocity.north_m,
+                r95_m: f64::from(track.r95_mm) / 1000.0,
+                lat_e7: track.lat_e7,
+                lon_e7: track.lon_e7,
+                newest_source_ns: track.newest_source_ns,
+            });
+        }
+        feed.sort_by_key(|track| track.address);
+        if feed.windows(2).any(|rows| {
+            rows.first()
+                .zip(rows.get(1))
+                .is_some_and(|(left, right)| left.address == right.address)
+        }) {
+            return Err(FinalMonitorDegradation::InvalidPrediction);
+        }
+        Ok(feed)
+    }
+
+    fn degrade(
+        &mut self,
+        reason: FinalMonitorDegradation,
+        feed: &[FeedTrack],
+        timing: Option<RegionalFinalMonitorTiming>,
+    ) -> PairFrame {
+        self.latest.clear();
+        self.loss = Some(reason);
+        PairFrame {
+            status: FinalMonitorStatus::Degraded(reason),
+            alerts: Vec::new(),
+            degraded: feed
+                .iter()
+                .map(|track| RegionalFinalMonitorDegradedTrack {
+                    address: track.address,
+                    pair_id: self.pair.id,
+                    lat_e7: track.lat_e7,
+                    lon_e7: track.lon_e7,
+                })
+                .collect(),
+            timing,
+            tracks: u16::try_from(feed.len()).unwrap_or(u16::MAX),
+        }
+    }
+
+    /// One frame for this pair. An aircraft whose newest prediction input is older than 4.8 s is
+    /// degraded on its own: it is left out of the evaluation and listed, so a stale aircraft can
+    /// neither suppress the alerts of a fresh one nor be shown as healthy. The fresh aircraft are
+    /// evaluated and any alert they have is kept.
+    fn evaluate(&mut self, frame: &SurveillanceFrame, surveillance_unavailable: bool) -> PairFrame {
+        if surveillance_unavailable {
+            return self.degrade(FinalMonitorDegradation::SurveillanceUnavailable, &[], None);
+        }
+        let feed = match self.feed(&frame.tracks) {
+            Ok(feed) => feed,
+            Err(reason) => return self.degrade(reason, &[], None),
+        };
+        let Ok(now_ns) = u64::try_from(frame.time_ns) else {
+            return self.degrade(FinalMonitorDegradation::InvalidPrediction, &feed, None);
+        };
+        let (stale, fresh): (Vec<FeedTrack>, Vec<FeedTrack>) = feed
+            .iter()
+            .partition(|track| prediction_age_ns(now_ns, track) > core::DEGRADED_AFTER_NS);
+        let mut result = self.evaluate_fresh(now_ns, &fresh);
+        if stale.is_empty() {
+            return result;
+        }
+        let oldest = stale
+            .iter()
+            .map(|track| prediction_age_ns(now_ns, track))
+            .max()
+            .unwrap_or(0);
+        result.timing = longer(
+            result.timing,
+            Some(RegionalFinalMonitorTiming {
+                observed_input_interval_ns: 0,
+                observed_evaluation_interval_ns: 0,
+                prediction_age_ns: oldest,
+            }),
+        );
+        if result.status == FinalMonitorStatus::Available {
+            result.status = FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction);
+        }
+        result.tracks = u16::try_from(feed.len()).unwrap_or(u16::MAX);
+        result
+            .degraded
+            .extend(stale.iter().map(|track| RegionalFinalMonitorDegradedTrack {
+                address: track.address,
+                pair_id: self.pair.id,
+                lat_e7: track.lat_e7,
+                lon_e7: track.lon_e7,
+            }));
+        result
+    }
+
+    /// The core update on the fresh aircraft, and the frame it gives. With none the core still
+    /// runs so its input clock and cadence check see every frame.
+    fn evaluate_fresh(&mut self, now_ns: u64, feed: &[FeedTrack]) -> PairFrame {
+        let report_ns = feed
+            .iter()
+            .filter_map(|track| u64::try_from(track.newest_source_ns).ok())
+            .min()
+            .unwrap_or(now_ns);
+        let columns = Columns::new(feed);
+        let rows = feed.len();
+        let mut out = AlertColumns::new(self.pair.id, rows);
+        let result = core::update(
+            self.pair,
+            &mut self.state,
+            now_ns,
+            report_ns,
+            columns.as_tracks(),
+            out.as_buffer(),
+        );
+        let result = match result {
+            Ok(result) => result,
+            Err(core::UpdateError::UnusableUncertainty) => {
+                return self.degrade(FinalMonitorDegradation::UnusableUncertainty, feed, None);
+            }
+            Err(_) => return self.degrade(FinalMonitorDegradation::CoreRefusal, feed, None),
+        };
+        let timing = Some(RegionalFinalMonitorTiming {
+            observed_input_interval_ns: result.observed_input_interval_ns,
+            observed_evaluation_interval_ns: result.observed_interval_ns,
+            prediction_age_ns: result.prediction_age_ns,
+        });
+        if result.degraded {
+            return self.degrade(degradation(result), feed, timing);
+        }
+        if result.due {
+            match out.alerts(usize::from(result.alerts)) {
+                Some(latest) => {
+                    self.latest = latest;
+                    self.loss = None;
+                }
+                None => return self.degrade(FinalMonitorDegradation::CoreRefusal, feed, timing),
+            }
+        } else if let Some(reason) = self.loss {
+            return PairFrame {
+                status: FinalMonitorStatus::Degraded(reason),
+                alerts: Vec::new(),
+                degraded: Vec::new(),
+                timing,
+                tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+            };
+        }
+        PairFrame {
+            status: FinalMonitorStatus::Available,
+            alerts: self.latest.clone(),
+            degraded: Vec::new(),
+            timing,
+            tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+        }
+    }
+}
+
+/// How old a track's newest prediction input is at `now_ns`.
+fn prediction_age_ns(now_ns: u64, track: &FeedTrack) -> u64 {
+    now_ns.saturating_sub(u64::try_from(track.newest_source_ns).unwrap_or(0))
+}
+
+/// The structure-of-arrays the monitor core reads, built from the aircraft on the segment.
+struct Columns {
+    addresses: Vec<u32>,
+    east_m: Vec<f64>,
+    north_m: Vec<f64>,
+    velocity_east_mps: Vec<f64>,
+    velocity_north_mps: Vec<f64>,
+    r95_m: Vec<f64>,
+    lat_e7: Vec<i32>,
+    lon_e7: Vec<i32>,
+}
+
+impl Columns {
+    fn new(feed: &[FeedTrack]) -> Self {
+        Self {
+            addresses: feed.iter().map(|track| track.address).collect(),
+            east_m: feed.iter().map(|track| track.east_m).collect(),
+            north_m: feed.iter().map(|track| track.north_m).collect(),
+            velocity_east_mps: feed.iter().map(|track| track.velocity_east_mps).collect(),
+            velocity_north_mps: feed.iter().map(|track| track.velocity_north_mps).collect(),
+            r95_m: feed.iter().map(|track| track.r95_m).collect(),
+            lat_e7: feed.iter().map(|track| track.lat_e7).collect(),
+            lon_e7: feed.iter().map(|track| track.lon_e7).collect(),
+        }
+    }
+
+    fn as_tracks(&self) -> core::PredictedTracks<'_> {
+        core::PredictedTracks {
+            addresses: &self.addresses,
+            east_m: &self.east_m,
+            north_m: &self.north_m,
+            velocity_east_mps: &self.velocity_east_mps,
+            velocity_north_mps: &self.velocity_north_mps,
+            r95_m: &self.r95_m,
+            lat_e7: &self.lat_e7,
+            lon_e7: &self.lon_e7,
+        }
+    }
+}
+
+/// The caller-owned alert output the core fills, one slot per aircraft handed to it.
+struct AlertColumns {
+    addresses: Vec<u32>,
+    pair_ids: Vec<core::FinalPairId>,
+    severity: Vec<core::FinalSeverity>,
+    lat_e7: Vec<i32>,
+    lon_e7: Vec<i32>,
+    seconds_to_entry_milli: Vec<u32>,
+}
+
+impl AlertColumns {
+    fn new(id: core::FinalPairId, rows: usize) -> Self {
+        Self {
+            addresses: vec![0; rows],
+            pair_ids: vec![id; rows],
+            severity: vec![core::FinalSeverity::Caution; rows],
+            lat_e7: vec![0; rows],
+            lon_e7: vec![0; rows],
+            seconds_to_entry_milli: vec![0; rows],
+        }
+    }
+
+    fn as_buffer(&mut self) -> core::FinalAlertBuffer<'_> {
+        core::FinalAlertBuffer {
+            addresses: &mut self.addresses,
+            pair_ids: &mut self.pair_ids,
+            severity: &mut self.severity,
+            lat_e7: &mut self.lat_e7,
+            lon_e7: &mut self.lon_e7,
+            seconds_to_entry_milli: &mut self.seconds_to_entry_milli,
+        }
+    }
+
+    /// The first `count` alerts the core wrote, or `None` if a column is shorter than that.
+    fn alerts(&self, count: usize) -> Option<Vec<RegionalFinalMonitorAlert>> {
+        let mut alerts = Vec::new();
+        alerts.try_reserve_exact(count).ok()?;
+        for index in 0..count {
+            alerts.push(RegionalFinalMonitorAlert {
+                address: *self.addresses.get(index)?,
+                pair_id: *self.pair_ids.get(index)?,
+                severity: *self.severity.get(index)?,
+                lat_e7: *self.lat_e7.get(index)?,
+                lon_e7: *self.lon_e7.get(index)?,
+                seconds_to_entry_milli: *self.seconds_to_entry_milli.get(index)?,
+            });
+        }
+        Some(alerts)
+    }
+}
+
+fn longer(
+    left: Option<RegionalFinalMonitorTiming>,
+    right: Option<RegionalFinalMonitorTiming>,
+) -> Option<RegionalFinalMonitorTiming> {
+    match (left, right) {
+        (Some(a), Some(b)) => Some(RegionalFinalMonitorTiming {
+            observed_input_interval_ns: a
+                .observed_input_interval_ns
+                .max(b.observed_input_interval_ns),
+            observed_evaluation_interval_ns: a
+                .observed_evaluation_interval_ns
+                .max(b.observed_evaluation_interval_ns),
+            prediction_age_ns: a.prediction_age_ns.max(b.prediction_age_ns),
+        }),
+        (Some(a), None) => Some(a),
+        (None, other) => other,
+    }
+}
+
+/// An aircraft in two pairs shows once, at its worse alert: a warning over a caution.
+fn merge_alert(alerts: &mut Vec<RegionalFinalMonitorAlert>, alert: RegionalFinalMonitorAlert) {
+    match alerts.iter_mut().find(|held| held.address == alert.address) {
+        Some(held) if alert.severity as u8 > held.severity as u8 => *held = alert,
+        Some(_) => {}
+        None => alerts.push(alert),
+    }
+}
+
+impl FinalMonitorSession {
+    /// A session whose adaptation names no pair: no monitor runs.
+    pub fn not_configured() -> Self {
+        Self {
+            pairs: Vec::new(),
+            marker_budget: 0,
+            adaptation_sha256: None,
+        }
+    }
+
+    /// Derive every adapted pair from the model's landing thresholds. The first pair the geometry
+    /// or the core refuses refuses the whole session, with its reason; nothing is started on the
+    /// pairs that remain. `max_markers` bounds the marker rows the profile can hold.
+    pub fn configure(
+        model: &Model,
+        adaptation: &FinalAdaptation,
+        adaptation_sha256: [u8; 32],
+        max_markers: usize,
+    ) -> Result<Self, String> {
+        let mut pairs = Vec::new();
+        pairs
+            .try_reserve_exact(adaptation.pairs().len())
+            .map_err(|_| "final-monitor pair allocation refused")?;
+        for (index, spec) in adaptation.pairs().iter().enumerate() {
+            let first = u32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(2))
+                .and_then(|id| id.checked_add(1))
+                .ok_or("final-monitor runway identifier overflow")?;
+            pairs.push(configure_pair(model, spec, (first, first + 1))?);
+        }
+        if pairs.is_empty() {
+            return Ok(Self {
+                pairs,
+                marker_budget: 0,
+                adaptation_sha256: Some(adaptation_sha256),
+            });
+        }
+        let marker_budget = pairs
+            .len()
+            .saturating_mul(FINAL_MARKER_ROWS_PER_PAIR)
+            .min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
+            .min(max_markers);
+        Ok(Self {
+            pairs,
+            marker_budget,
+            adaptation_sha256: Some(adaptation_sha256),
+        })
+    }
+
+    pub fn is_configured(&self) -> bool {
+        !self.pairs.is_empty()
+    }
+
+    /// The marker rows reserved for this session's alerts and degraded aircraft.
+    pub fn marker_budget(&self) -> usize {
+        self.marker_budget
+    }
+
+    /// The pairs' identities in adaptation order.
+    pub fn pair_ids(&self) -> Vec<core::FinalPairId> {
+        self.pairs.iter().map(|pair| pair.pair.id).collect()
+    }
+
+    /// The run-settings lines: that no monitor ran, or each pair with the values it ran on.
+    pub fn settings_text(&self) -> String {
+        if self.pairs.is_empty() {
+            let mut text = String::from("FINAL_monitor\tnot configured\nFINAL_pairs\t0\n");
+            if let Some(sha) = self.adaptation_sha256 {
+                text.push_str(&format!(
+                    "FINAL_adaptation_sha256\t{}\n",
+                    oa_sha256::to_hex(&sha)
+                ));
+            }
+            return text;
+        }
+        let mut text = format!(
+            "FINAL_monitor\tconfigured\nFINAL_pairs\t{}\n",
+            self.pairs.len()
+        );
+        if let Some(sha) = self.adaptation_sha256 {
+            text.push_str(&format!(
+                "FINAL_adaptation_sha256\t{}\n",
+                oa_sha256::to_hex(&sha)
+            ));
+        }
+        for (index, configured) in self.pairs.iter().enumerate() {
+            let spec = &configured.spec;
+            text.push_str(&format!(
+                "FINAL_pair_{}\t{} {}/{} ntz_ft {} lookahead_ms {} update_ms {} min_separation_ft {} extension_m {}\n",
+                index + 1,
+                spec.airport_str(),
+                end_text(spec.first_end),
+                end_text(spec.second_end),
+                spec.config.ntz_width_ft,
+                spec.config.lookahead_ns / 1_000_000,
+                spec.config.update_ns / 1_000_000,
+                spec.config.minimum_separation_ft,
+                spec.extension_m,
+            ));
+        }
+        text
+    }
+
+    /// Evaluate every pair on one tracker frame.
+    pub fn evaluate(&mut self, frame: &SurveillanceFrame) -> RegionalFinalMonitorFrame {
+        if self.pairs.is_empty() {
+            return RegionalFinalMonitorFrame::not_configured();
+        }
+        let unavailable = frame.track_product != ProductAvailability::Available;
+        let mut out = RegionalFinalMonitorFrame {
+            status: FinalMonitorStatus::Available,
+            pairs: Vec::with_capacity(self.pairs.len()),
+            alerts: Vec::new(),
+            degraded: Vec::new(),
+            timing: None,
+            display_stats: None,
+        };
+        let mut degraded = Vec::new();
+        for configured in &mut self.pairs {
+            let result = configured.evaluate(frame, unavailable);
+            out.pairs.push(RegionalFinalMonitorPair {
+                id: configured.pair.id,
+                status: result.status,
+                tracks: result.tracks,
+            });
+            if out.status == FinalMonitorStatus::Available {
+                out.status = result.status;
+            }
+            out.timing = longer(out.timing, result.timing);
+            for alert in result.alerts {
+                merge_alert(&mut out.alerts, alert);
+            }
+            degraded.extend(result.degraded);
+        }
+        for track in degraded {
+            let alerting = out
+                .alerts
+                .iter()
+                .any(|alert| alert.address == track.address);
+            let listed = out
+                .degraded
+                .iter()
+                .any(|held| held.address == track.address);
+            if !alerting && !listed {
+                out.degraded.push(track);
+            }
+        }
+        out.alerts.sort_by_key(|alert| alert.address);
+        out.degraded.sort_by_key(|track| track.address);
+        out
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<Self, String> {
+        let mut pairs = Vec::new();
+        pairs
+            .try_reserve_exact(self.pairs.len())
+            .map_err(|_| "final-monitor checkpoint allocation refused")?;
+        for source in &self.pairs {
+            pairs.push(ConfiguredPair {
+                spec: source.spec,
+                pair: source.pair,
+                plane: source.plane,
+                state: source.state,
+                latest: crate::checkpoint::clone_vec(&source.latest, source.latest.capacity())?,
+                loss: source.loss,
+            });
+        }
+        Ok(Self {
+            pairs,
+            marker_budget: self.marker_budget,
+            adaptation_sha256: self.adaptation_sha256,
+        })
+    }
+}
+
+/// Test-only adapted-model builders shared by the unit and session tests.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) mod test_support {
+    use oa_airspace::model::{self, Meta, Model};
+
+    /// NASR 2026-10-29 landing thresholds of KORD (no displacement on these four ends), in E7.
+    pub(crate) const KORD_THRESHOLDS_E7: [(&str, i32, i32); 4] = [
+        ("27R", 420_028_308, -878_990_833),
+        ("09L", 420_028_321, -879_266_761),
+        ("27L", 419_839_003, -878_901_549),
+        ("09R", 419_838_937, -879_315_691),
+    ];
+
+    /// An adapted model holding the given landing thresholds (airport, end, lat, lon in E7).
+    pub(crate) fn model_with_thresholds(thresholds: &[(&str, &str, i32, i32)]) -> Model {
+        let mut model = model::empty_model(Meta {
+            nasr_effective: 20_261_029,
+            cifp_cycle: 2611,
+            artcc: "ZAU".to_owned(),
+            buffer_m: 0,
+            nasr_sha256: [0x11; 32],
+            cifp_sha256: [0x22; 32],
+        });
+        // The model keeps its points sorted by identifier, then scope.
+        let mut sorted = thresholds.to_vec();
+        sorted.sort_by_key(|(airport, end, _, _)| (*end, *airport));
+        for (airport, end, lat, lon) in sorted {
+            let mut intern = |text: &str| {
+                let index = model::StrIx::new(
+                    u32::try_from(model.strings.offsets.len() - 1).expect("string index"),
+                );
+                model.strings.text.push_str(text);
+                model
+                    .strings
+                    .offsets
+                    .push(u32::try_from(model.strings.text.len()).expect("string length"));
+                index
+            };
+            let ident = intern(end);
+            let scope = intern(airport);
+            model.points.kind.push(model::point_kind::THRESHOLD);
+            model.points.lat.push(lat);
+            model.points.lon.push(lon);
+            model.points.elev_ft.push(model::ELEV_NONE);
+            model.points.ident.push(ident);
+            model.points.alt_ident.push(model::StrIx::NONE);
+            model.points.region.push(model::StrIx::NONE);
+            model.points.scope.push(scope);
+            model.points.name.push(model::StrIx::NONE);
+            model::bit_push(&mut model.points.src_nasr, true);
+            model::bit_push(&mut model.points.src_cifp, false);
+            model::bit_push(&mut model.points.in_area, true);
+            model::bit_push(&mut model.points.cls_b, false);
+            model::bit_push(&mut model.points.cls_c, false);
+            model::bit_push(&mut model.points.cls_d, false);
+            model::bit_push(&mut model.points.cls_e, false);
+        }
+        model
+    }
+
+    /// KORD with all four runway ends of the two 27/09 parallels.
+    pub(crate) fn kord_model() -> Model {
+        let ends: Vec<_> = KORD_THRESHOLDS_E7
+            .iter()
+            .map(|(end, lat, lon)| ("KORD", *end, *lat, *lon))
+            .collect();
+        model_with_thresholds(&ends)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::test_support::{kord_model, model_with_thresholds};
+    use super::*;
+    use oa_runway::adaptation::final_adaptation_parse;
+
+    const BODY: &[u8] = b"OAFM-1\nfacility=ZAU\npair=KORD,27L,27R,ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=10000\n";
+
+    fn pair_id() -> core::FinalPairId {
+        core::FinalPairId {
+            first_runway_id: 1,
+            first_end_name: *b"27L",
+            second_runway_id: 2,
+            second_end_name: *b"27R",
+        }
+    }
+
+    fn alert(address: u32, severity: core::FinalSeverity) -> RegionalFinalMonitorAlert {
+        RegionalFinalMonitorAlert {
+            address,
+            pair_id: pair_id(),
+            severity,
+            lat_e7: 420_000_000 + address as i32,
+            lon_e7: -878_000_000,
+            seconds_to_entry_milli: 1_234,
+        }
+    }
+
+    fn timing(input: u64, evaluation: u64, age: u64) -> Option<RegionalFinalMonitorTiming> {
+        Some(RegionalFinalMonitorTiming {
+            observed_input_interval_ns: input,
+            observed_evaluation_interval_ns: evaluation,
+            prediction_age_ns: age,
+        })
+    }
+
+    // Mutation killed: keep the first alert of an aircraft whatever its severity, replace a
+    // warning by a caution, or list one aircraft twice.
+    // REQ: OA-RWY-017, OA-RWY-030
+    #[test]
+    fn an_aircraft_in_two_pairs_shows_once_at_its_worse_alert() {
+        let mut alerts = Vec::new();
+        merge_alert(&mut alerts, alert(7, core::FinalSeverity::Caution));
+        merge_alert(&mut alerts, alert(8, core::FinalSeverity::Warning));
+        merge_alert(&mut alerts, alert(7, core::FinalSeverity::Warning));
+        merge_alert(&mut alerts, alert(8, core::FinalSeverity::Caution));
+        merge_alert(&mut alerts, alert(8, core::FinalSeverity::Warning));
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].address, 7);
+        assert_eq!(alerts[0].severity, core::FinalSeverity::Warning);
+        assert_eq!(alerts[1].address, 8);
+        assert_eq!(alerts[1].severity, core::FinalSeverity::Warning);
+    }
+
+    // Mutation killed: take the shorter interval or age, or drop one side's timing.
+    // REQ: OA-RWY-016
+    #[test]
+    fn the_frame_timing_is_the_longest_of_each_interval_over_the_pairs() {
+        assert_eq!(longer(None, None), None);
+        assert_eq!(longer(timing(1, 2, 3), None), timing(1, 2, 3));
+        assert_eq!(longer(None, timing(4, 5, 6)), timing(4, 5, 6));
+        assert_eq!(longer(timing(1, 5, 3), timing(4, 2, 6)), timing(4, 5, 6));
+        assert_eq!(longer(timing(4, 2, 6), timing(1, 5, 3)), timing(4, 5, 6));
+    }
+
+    // Mutation killed: reorder alerts and degraded aircraft, drop a position, or give a degraded
+    // aircraft any severity but protection lost.
+    // REQ: OA-RWY-017, OA-RWY-016, OA-DSP-085
+    #[test]
+    fn markers_carry_each_alert_then_each_degraded_aircraft() {
+        use oa_display::core::alert_markers::FinalMonitorSeverity;
+        let frame = RegionalFinalMonitorFrame {
+            status: FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction),
+            pairs: Vec::new(),
+            alerts: vec![
+                alert(5, core::FinalSeverity::Caution),
+                alert(6, core::FinalSeverity::Warning),
+            ],
+            degraded: vec![RegionalFinalMonitorDegradedTrack {
+                address: 9,
+                pair_id: pair_id(),
+                lat_e7: 419_900_000,
+                lon_e7: -878_100_000,
+            }],
+            timing: None,
+            display_stats: None,
+        };
+        let markers = frame.markers().unwrap();
+        let view: Vec<_> = markers
+            .iter()
+            .map(|marker| {
+                (
+                    marker.address,
+                    marker.lat_e7,
+                    marker.lon_e7,
+                    marker.severity,
+                    marker.position_known,
+                )
+            })
+            .collect();
+        assert_eq!(
+            view,
+            [
+                (
+                    5,
+                    420_000_005,
+                    -878_000_000,
+                    FinalMonitorSeverity::Caution as u8,
+                    1
+                ),
+                (
+                    6,
+                    420_000_006,
+                    -878_000_000,
+                    FinalMonitorSeverity::Warning as u8,
+                    1
+                ),
+                (
+                    9,
+                    419_900_000,
+                    -878_100_000,
+                    FinalMonitorSeverity::ProtectionLost as u8,
+                    1
+                ),
+            ]
+        );
+        assert!(RegionalFinalMonitorFrame::not_configured()
+            .markers()
+            .unwrap()
+            .is_empty());
+    }
+
+    // Mutation killed: let a checkpoint share or lose a field of the frame.
+    // REQ: OA-RWY-030
+    #[test]
+    fn a_frame_checkpoint_is_an_equal_independent_copy() {
+        let mut frame = RegionalFinalMonitorFrame::not_configured();
+        frame.status = FinalMonitorStatus::Available;
+        frame.alerts.push(alert(3, core::FinalSeverity::Warning));
+        frame.timing = timing(1, 2, 3);
+        let copy = frame.checkpoint().unwrap();
+        assert_eq!(copy, frame);
+        frame.alerts.clear();
+        assert_eq!(copy.alerts.len(), 1);
+    }
+
+    // Mutation killed: reverse the severity tie in the degradation reason or lose either flag.
+    // REQ: OA-RWY-016
+    #[test]
+    fn the_degradation_reason_names_which_core_flags_fired() {
+        let result = |input_cadence_degraded, prediction_stale| core::UpdateResult {
+            input_cadence_degraded,
+            prediction_stale,
+            examined: 0,
+            alerts: 0,
+            degraded: true,
+            due: true,
+            observed_interval_ns: 0,
+            observed_input_interval_ns: 0,
+            prediction_age_ns: 0,
+        };
+        assert_eq!(
+            degradation(result(true, true)),
+            FinalMonitorDegradation::StalePredictionAndInputCadence
+        );
+        assert_eq!(
+            degradation(result(true, false)),
+            FinalMonitorDegradation::InputCadence
+        );
+        assert_eq!(
+            degradation(result(false, true)),
+            FinalMonitorDegradation::StalePrediction
+        );
+        assert_eq!(
+            degradation(result(false, false)),
+            FinalMonitorDegradation::CoreRefusal
+        );
+    }
+
+    // Mutation killed: pick another airport's threshold, take the wrong end, or accept two
+    // thresholds for one end.
+    // REQ: OA-RWY-014, OA-RWY-018
+    #[test]
+    fn a_threshold_is_found_by_airport_and_end_and_must_be_unique() {
+        let model = model_with_thresholds(&[
+            ("KORD", "27L", 419_839_003, -878_901_549),
+            ("KMDW", "27L", 417_900_000, -877_700_000),
+            ("KORD", "27R", 420_028_308, -878_990_833),
+        ]);
+        let ord = model_threshold(&model, "KORD", *b"27L").unwrap();
+        assert_eq!((ord.lat_deg, ord.lon_deg), (41.9839003, -87.8901549));
+        let mdw = model_threshold(&model, "KMDW", *b"27L").unwrap();
+        assert_eq!((mdw.lat_deg, mdw.lon_deg), (41.79, -87.77));
+        assert!(model_threshold(&model, "KORD", *b"09L")
+            .unwrap_err()
+            .contains("no landing threshold for KORD 09L"));
+        let twice = model_with_thresholds(&[
+            ("KORD", "27L", 419_839_003, -878_901_549),
+            ("KORD", "27L", 419_839_004, -878_901_548),
+        ]);
+        assert!(model_threshold(&twice, "KORD", *b"27L").is_err());
+    }
+
+    // Mutation killed: derive the pair from the wrong ends, or allow more rows than the profile.
+    // REQ: OA-RWY-014, OA-RWY-018
+    #[test]
+    fn configure_derives_each_pair_and_bounds_its_marker_rows() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        assert!(session.is_configured());
+        assert_eq!(session.marker_budget(), FINAL_MARKER_ROWS_PER_PAIR);
+        assert_eq!(session.pair_ids().len(), 1);
+        let id = session.pair_ids()[0];
+        assert_eq!((id.first_runway_id, id.second_runway_id), (1, 2));
+        assert_eq!((id.first_end_name, id.second_end_name), (*b"27L", *b"27R"));
+        // The profile allows fewer rows than the pair asks for.
+        let small = FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 5).unwrap();
+        assert_eq!(small.marker_budget(), 5);
+        // A body with no pair configures nothing and publishes that.
+        let none = final_adaptation_parse(b"OAFM-1\nfacility=ZAU\n", "ZAU").unwrap();
+        let empty = FinalMonitorSession::configure(&kord_model(), &none, [7; 32], 128).unwrap();
+        assert!(!empty.is_configured());
+        assert_eq!(empty.marker_budget(), 0);
+        assert!(empty.pair_ids().is_empty());
+        assert!(empty
+            .settings_text()
+            .starts_with("FINAL_monitor\tnot configured\n"));
+        assert!(FinalMonitorSession::not_configured()
+            .settings_text()
+            .starts_with("FINAL_monitor\tnot configured\n"));
+    }
+
+    // Mutation killed: let the checkpoint of a configured session drop a pair or its state.
+    // REQ: OA-RWY-030
+    #[test]
+    fn a_session_checkpoint_keeps_every_pair_and_the_budget() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let copy = session.checkpoint().unwrap();
+        assert_eq!(copy.pair_ids(), session.pair_ids());
+        assert_eq!(copy.marker_budget(), session.marker_budget());
+        assert_eq!(copy.settings_text(), session.settings_text());
+    }
+}
