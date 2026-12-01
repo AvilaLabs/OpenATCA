@@ -93,6 +93,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-040** The frame index and compact report carry the track feed state, the track, CA and
   MSAW product states, the withheld counts, source clock regressions, off-map alerts and the CA work
   and input shortfalls.
+- **OA-REG-061** The `scale_tracks` profile holds 12,288 simultaneous tracks. On the pinned
+  10,000-aircraft load, every frame keeps all 10,000 tracks with every loss and refusal count at
+  zero, and a 60 s receipt gap at that load is accepted. Drawing the scope at this load is not
+  covered.
 
 ## Recorded-day streaming (oa-regional-session)
 

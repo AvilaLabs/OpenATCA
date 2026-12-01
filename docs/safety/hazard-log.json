@@ -1037,7 +1037,8 @@
     "OA-REG-036",
     "OA-REG-040",
     "OA-REG-032",
-    "OA-REG-033"
+    "OA-REG-033",
+    "OA-REG-061"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -10893,7 +10894,8 @@
         "OA-TRK-354",
         "OA-TRK-355",
         "OA-TRK-401",
-        "OA-TRK-403"
+        "OA-TRK-403",
+        "OA-REG-061"
       ],
       "source_refs": [
         {
@@ -18432,6 +18434,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Refusal counts kept but never published hid lost input (RULESET S2)."
+    },
+    {
+      "id": "OA-REG-061",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "A track table too small for the traffic drops aircraft from the scope and the nets; the scale profile shows 10,000 simultaneous tracks held with no loss."
     }
   ],
   "unresolved_requirement_assessments": []
