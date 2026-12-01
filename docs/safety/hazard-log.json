@@ -1038,7 +1038,8 @@
     "OA-REG-040",
     "OA-REG-032",
     "OA-REG-033",
-    "OA-REG-061"
+    "OA-REG-061",
+    "OA-CA-060"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5045,7 +5046,8 @@
         "OA-L23-002",
         "OA-RWY-020",
         "OA-RWY-021",
-        "OA-ENC-023"
+        "OA-ENC-023",
+        "OA-CA-060"
       ],
       "source_refs": [
         {
@@ -5390,6 +5392,26 @@
           "requirement_id": "OA-RWY-015",
           "file": "crates/oa-display/tests/alert_markers.rs",
           "test_name": "budget_prioritizes_warning_and_protection_lost_at_the_tail"
+        },
+        {
+          "requirement_id": "OA-CA-060",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_pair_suppression_is_audited_first_stays_detected_and_is_counted_then_expires"
+        },
+        {
+          "requirement_id": "OA-CA-060",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_command_whose_audit_record_cannot_be_written_does_not_take_effect"
+        },
+        {
+          "requirement_id": "OA-CA-060",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_as_refused"
+        },
+        {
+          "requirement_id": "OA-CA-060",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "an_expired_control_is_shown_as_ended_for_sixty_seconds"
         }
       ],
       "proof_refs": [
@@ -18455,6 +18477,12 @@
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
       "rationale": "A track table too small for the traffic drops aircraft from the scope and the nets; the scale profile shows 10,000 simultaneous tracks held with no loss."
+    },
+    {
+      "id": "OA-CA-060",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "An operator suppression or inhibit hides alerts from the controller; an unaudited, unlimited or silently ended control would suppress a real conflict without a record."
     }
   ],
   "unresolved_requirement_assessments": []

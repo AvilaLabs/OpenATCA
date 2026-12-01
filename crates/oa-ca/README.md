@@ -38,6 +38,32 @@ in the crate; the tests use made-up values.
    the count when a budget ran out or input was missing, and `unavailable` when the cycle was
    refused.
 
+## Facility preset
+
+`ca_preset_parse` reads a facility's conflict-alert preset (`preset.rs`). It is text, one field per
+line, in this order:
+
+| Line | Meaning |
+|---|---|
+| `OACA-PRESET-1` | Format version |
+| `facility=<ID>` | Facility identifier, upper-case letters and digits. It must match the package's facility |
+| `default=<volume>` | The volume used for a pair outside every listed volume |
+| `max_alert_suppression_ns=<n>\|none` | Longest pair or group suppression. `none` means suppression is not admitted |
+| `allow_military_group_suppression=true\|false` | Whether a military group may be suppressed |
+| `inhibit_max_duration_ns=<n>\|none` | Optional. Longest area inhibit, at least 1 |
+| `inhibit_max_start_ahead_ns=<n>\|none` | Optional. Furthest an area inhibit may start after the command, at least 0 |
+| `inhibit_max_extent_e7=<n>\|none` | Optional. Widest area inhibit in latitude or longitude, in 1e-7 degree, at least 1 |
+| `volume=<volume>` | Zero to 32 further volumes, in priority order |
+
+The three inhibit lines may each be left out, but those present keep this order. A missing or
+`none` limit admits no area inhibit: the facility has issued no limit, and none is invented.
+
+A volume is `box,<lat min>,<lat max>,<lon min>,<lon max>,<alt low ft>,<alt high ft>,<horizontal m>,<vertical ft>`
+or `polygon,<alt low ft>,<alt high ft>,<horizontal m>,<vertical ft>,<lat>:<lon>,...`, with
+coordinates in 1e-7 degree. Any other line, field or order is refused with its reason.
+
+The preset carries no look-ahead or hysteresis. Those are session values.
+
 ## Bounded work
 
 The grid scan has a budget of band steps, cell probes and tracks visited, and the exact test a

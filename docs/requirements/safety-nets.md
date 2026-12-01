@@ -327,10 +327,14 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   for the package's facility and runs conflict alert on its default volume and ordered volumes
   (`ca_preset_apply`). A package without a preset, a preset for another facility, or a preset that fails
   parsing or the volume checks refuses startup; there is no fallback to development settings. The preset
-  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 3 s), and its
-  alert-control policy (suppression limit, military group suppression) is parsed but not applied. The run
+  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 3 s). Its
+  alert-control policy limits operator suppressions and inhibits (OA-CA-060). The run
   settings record the volumes and look-ahead in use, `CA_source` (`preset` or `development`) and, for a
   preset, its SHA-256.
+- **OA-CA-060** Operators suppress a conflict alert pair or group, inhibit an area, or remove
+  either only by a command naming a principal with the operate or configure role and a reason. The command is in the audit log before it takes effect, and one outside the
+  preset's limits is refused and logged. While a control is in force or ended in the last 60 s, the
+  strip shows `CA SUPPRESSIONS a INHIBITS b ENDED c`.
 
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
