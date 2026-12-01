@@ -1906,6 +1906,7 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
             Step::Applied => t.stats.replayed += 1,
             Step::Resynced if k == 0 => {
                 disturbed = true;
+                t.stats.applied += 1;
                 t.stats.refiltered += 1;
             }
             Step::Resynced | Step::Begun | Step::Rejected | Step::Moved => disturbed = true,

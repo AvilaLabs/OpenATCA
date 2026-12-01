@@ -548,25 +548,29 @@ fn apply(
         x.get(1).copied().unwrap_or(0.0),
     );
     if !(px.is_finite() && py.is_finite() && x.iter().all(|v| v.is_finite())) {
-        *f = filter_resync(f, m);
+        *f = filter_init(m, f.h_mode);
+        f.reacq = 1;
         stats.resyncs += 1;
         return Applied::Resync;
     }
     let Some(fix) = unproject_fix(&frame, px, py) else {
-        *f = filter_resync(f, m);
+        *f = filter_init(m, f.h_mode);
+        f.reacq = 1;
         stats.resyncs += 1;
         return Applied::Resync;
     };
     let (la, lo) = (fix.lat_deg, fix.lon_deg);
     let (Some(lat_e7), Some(lon_e7)) = (to_e7(la), to_e7(lo)) else {
-        *f = filter_resync(f, m);
+        *f = filter_init(m, f.h_mode);
+        f.reacq = 1;
         stats.resyncs += 1;
         return Applied::Resync;
     };
     let frame2 = frame_at_fix(&fix, deg(lat_e7), deg(lon_e7));
     let (sx, sy) = project(&frame2, la, lo);
     let Some(d) = try_frame_change(&frame, px, py, &frame2, sx, sy) else {
-        *f = filter_resync(f, m);
+        *f = filter_init(m, f.h_mode);
+        f.reacq = 1;
         stats.resyncs += 1;
         return Applied::Resync;
     };
@@ -1586,5 +1590,34 @@ mod tests {
         let mut fresh = filter_init(&resync_report(&old, 5_000), 0);
         fresh.reacq = 1;
         assert_eq!(new, fresh);
+    }
+
+    // The carried channel is updated with the report exactly as an ordinary report would update
+    // it: its altitude, and its rate when the rate is not contradicted by the altitude it comes
+    // with (and none when the report has none).
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn a_resync_updates_the_carried_channel_as_an_ordinary_report_would() {
+        let (lat, lon) = (41.9, -88.3);
+        let old = descending_track(lat, lon);
+        // Three seconds at 1,500 fpm: 75 ft down from the last altitude, which the rate agrees with.
+        let alt = old.last_baro_alt_ft - 75;
+        let expected = |m: &Measurement, rate: Option<(f64, f64)>| {
+            let dt = (m.toa_ns - old.t_ns) as f64 / NS_PER_S as f64;
+            let pred = v_predict(&old.v, dt, dwell_decay(dt));
+            v_update(&pred, Some((f64::from(m.alt_ft), alt_var(m))), rate)
+        };
+        let mut m = resync_report(&old, alt);
+        m.vrate_fpm = -1_500;
+        assert_eq!(
+            filter_resync(&old, &m).v,
+            expected(&m, Some((-25.0, VRATE_SIGMA_FPS * VRATE_SIGMA_FPS)))
+        );
+        // No rate in the report: none is used.
+        m.vrate_fpm = NONE_I32;
+        assert_eq!(filter_resync(&old, &m).v, expected(&m, None));
+        // A rate the altitude contradicts (it says a climb, the altitude a descent) is not used.
+        m.vrate_fpm = 3_000;
+        assert_eq!(filter_resync(&old, &m).v, expected(&m, None));
     }
 }
