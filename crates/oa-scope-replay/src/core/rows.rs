@@ -151,7 +151,7 @@ pub struct RowColumns<'a> {
 /// [`Row::meas_lag_ms`] when the measurement time is not known.
 pub const MEAS_LAG_UNKNOWN: u32 = u32::MAX;
 
-/// The lag of a measurement at `meas_ns` behind a row at `t_ns`, whole milliseconds rounded down,
+/// The lag of a measurement at `meas_ns` behind a row at `t_ns`, whole milliseconds rounded UP (a doubt mark must never be late: the age computed from it is never younger than the true age, so the mark may appear up to 1 ms early, never late),
 /// or [`MEAS_LAG_UNKNOWN`] for no time (0), a measurement after the row, an overflow, or a lag the
 /// field cannot hold.
 pub fn meas_lag_of(t_ns: i64, meas_ns: i64) -> u32 {
@@ -160,7 +160,7 @@ pub fn meas_lag_of(t_ns: i64, meas_ns: i64) -> u32 {
     }
     t_ns.checked_sub(meas_ns)
         .filter(|&d| d >= 0)
-        .and_then(|d| u32::try_from(d / 1_000_000).ok())
+        .and_then(|d| u32::try_from(d / 1_000_000 + i64::from(d % 1_000_000 != 0)).ok())
         .filter(|&ms| ms != MEAS_LAG_UNKNOWN)
         .unwrap_or(MEAS_LAG_UNKNOWN)
 }
@@ -189,7 +189,7 @@ pub struct Row {
     pub alt_ft: i32,
     /// 95% radius, metres; NaN when it could not be computed.
     pub r95_m: f32,
-    /// Whole milliseconds (rounded down) from the newest measurement applied to the track to
+    /// Whole milliseconds (rounded up) from the newest measurement applied to the track to
     /// `t_ns`, or [`MEAS_LAG_UNKNOWN`].
     pub meas_lag_ms: u32,
     pub ident: u16,

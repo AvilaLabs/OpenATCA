@@ -249,6 +249,21 @@ fn aged_store(meas_ns: Option<i64>, flags: u16) -> RowStore {
     s
 }
 
+/// The flags and the age shown by `store` at the frame time `at`.
+fn marked_at(store: &RowStore, at: i64) -> (u16, u16) {
+    let mut set = targets_new(2).unwrap();
+    targets_at(
+        store,
+        &Callsigns::default(),
+        at,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    let c = targets_columns(&set);
+    (c.flags[0], c.meas_age_s[0])
+}
+
 /// The flags and the age shown for a row at `T0` whose newest measurement was `meas_ns`.
 fn aged_flags(meas_ns: Option<i64>, flags: u16) -> (u16, u16) {
     let store = aged_store(meas_ns, flags);
@@ -3438,7 +3453,9 @@ fn the_stored_altitude_is_rounded_down_not_to_nearest() {
 fn the_measurement_age_mark_starts_at_thirty_seconds() {
     let ms = S / 1000;
     assert_eq!(aged_flags(Some(T0), 0), (0, 0));
-    assert_eq!(aged_flags(Some(T0 - 29_999 * ms), 0), (0, 0));
+    // 29.998 s, not 29.999 s: the lag is kept in whole ms rounded up so that the mark is never
+    // late, and the mark may then appear up to 1 ms early; 29.998 s is clear of that margin.
+    assert_eq!(aged_flags(Some(T0 - 29_998 * ms), 0), (0, 0));
     assert_eq!(aged_flags(Some(T0 - 30 * S), 0), (T_MEASUREMENT_OLD, 30));
     assert_eq!(
         aged_flags(Some(T0 - 99_900 * ms), 0),
@@ -3470,14 +3487,21 @@ fn an_unknown_measurement_age_is_marked_and_never_read_as_fresh() {
     );
 }
 
-// The row keeps the lag in whole milliseconds, rounded down; that must not move the 30 s mark.
+// The row keeps the lag in whole milliseconds, rounded up, so the mark is never late: it may
+// appear up to 1 ms early.
 // REQ: OA-DSP-099
 #[test]
-fn rounding_the_lag_down_does_not_move_the_thirty_second_boundary() {
+fn rounding_the_lag_up_never_makes_the_thirty_second_mark_late() {
+    let ms = S / 1000;
     assert_eq!(meas_lag_of(T0, T0 - 30 * S), 30_000);
-    assert_eq!(meas_lag_of(T0, T0 - 29_999_500_000), 29_999);
+    assert_eq!(meas_lag_of(T0, T0 - 29_999_500_000), 30_000);
     assert_eq!(aged_flags(Some(T0 - 30 * S), 0), (T_MEASUREMENT_OLD, 30));
-    assert_eq!(aged_flags(Some(T0 - 29_999_500_000), 0), (0, 0));
+    assert_eq!(aged_flags(Some(T0 - 29_998 * ms), 0), (0, 0));
+    // A frame later than the row: true age 30.0005 s marks, and so does exactly 30.000 s (a lag
+    // rounded down would have read 29.9995 s there).
+    let (store, at) = (aged_store(Some(T0 - 29_999_500_000), 0), T0 + S / 1000);
+    assert_eq!(marked_at(&store, at), (T_MEASUREMENT_OLD, 30));
+    assert_eq!(marked_at(&store, T0 + 500_000), (T_MEASUREMENT_OLD, 30));
     assert_eq!(
         aged_flags(Some(T0 - 30_000_999_999), 0),
         (T_MEASUREMENT_OLD, 30)
