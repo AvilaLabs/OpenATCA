@@ -231,6 +231,68 @@ which is how Google and Meta found theirs. The test is the fault-injection run i
 machine made to compute wrong on every cycle, with the time to detect, the time to a verified
 picture on screen and the number of wrong frames shown measured.
 
+## 6a. Security
+
+The code is public; the network is not. Who may join is decided by keys, not by secrecy of the
+software, as with any well-designed cryptographic system. Decisions BC-01 to BC-34 in
+[design/BITCOIN_CORE_LESSONS.md](design/BITCOIN_CORE_LESSONS.md) give the reasoning and sources.
+
+### Who may join
+
+- **Membership is a signed list.** The aviation authority issues each facility node a key and
+  publishes a membership list signed by several of its own officers, m of n, on offline hardware
+  (BC-28). A node accepts a peer only if the peer's key is on the current list.
+- **Adding power is slow; removing it is fast.** A new member or key takes effect only after a
+  stated delay, during which any other signer can veto it. A revocation takes effect at once.
+- **Keys never leave hardware.** A node's signing key is held in a hardware security module, so
+  copying the node's disk does not copy its identity.
+- **Links are private and authenticated.** Facility nodes talk only over the operational network,
+  never the internet, and every link is mutually authenticated and encrypted with facility keys
+  (BC-10). A machine without a listed key cannot open a connection, whatever software it runs.
+- **Observer nodes have no path in.** They run on a separate, public network on public ADS-B.
+  Nothing connects them to a facility node in either direction, so running the same software
+  grants them nothing. Their checkpoints are public evidence, never an input to an operational
+  node.
+
+### What a node can send, and what a receiving node does with it
+
+A facility node sends its peers two things only: signed checkpoints, and, on request, copies of
+inputs it recorded. It never sends a track, an alert, a command or anything a receiving node
+displays. Peer data is evidence, never input.
+
+- **A false checkpoint** can do no more than raise a mismatch. It is signed, so its sender is
+  known; witnessing (section 5) shows if the sender tells different peers different things; and
+  the sender is set aside at once, with the evidence recorded (BC-06). No node changes its own
+  picture because a peer disagrees with it.
+- **A false copy of an input** is refused. A node accepts a fetched input only if its hash matches
+  the input hash in a checkpoint that at least two peers, agreeing with each other, have signed.
+  Otherwise it fetches from the source or from another peer, one at a time (BC-09).
+- **A false snapshot** is refused the same way, and an accepted one serves no position until a
+  replay from the node's own record reaches the same state (BC-16).
+
+### What an attacker who controls a node can do
+
+The worst single case is an attacker who has taken over one facility's node, by a stolen key, an
+insider or a software flaw.
+
+- **Other facilities are unaffected.** They compute their own pictures from their own sources and
+  take nothing from the compromised node but checkpoints, which they compare.
+- **That facility's controllers are told.** A node that shows a false picture produces a state its
+  peers do not, so its own controllers see PICTURE UNVERIFIED and the picture moves to an agreeing
+  machine (section 6).
+- **The record shows what happened.** The node cannot rewrite its log without breaking the
+  consistency proofs its peers already hold.
+
+### What remains
+
+| Threat | Why the network alone does not stop it | Defence |
+|---|---|---|
+| False surveillance at the source (spoofed or jammed ADS-B) | Every node sees the same false input and agrees on it | Surveillance defences: per-source capacity, independence counted by operator and sensor, radar cross-check (BC-01, BC-04, BC-05; DS-09 to DS-11) |
+| A stolen key used before it is revoked | The key signs validly | Hardware key storage, immediate revocation, and comparison, which still catches a false state |
+| Malicious code in a release | Every node runs it | Reproducible builds signed by independent builders, signed landings, vendored and checked outside code (BC-22 to BC-27) |
+| A bug every node shares | Identical nodes agree on it | Section 7 |
+| Several facilities compromised together | Agreeing liars can outnumber one honest node | Correctness is decided by replay, not by count: any machine can replay the recorded inputs and show which state is right, and the people responsible decide on that evidence (section 6) |
+
 ## 7. What replication does not catch
 
 Identical deterministic nodes agree on a shared bug, and they fail together on a shared poison
@@ -302,7 +364,8 @@ count as evidence. This picture cue is not a feed-outage classification.
 
 Comparison windows need clocks that agree. Each node takes authenticated network time (NTS,
 RFC 8915) from several independent sources, carries it through outages on a local oscillator, and
-checks its clock against the times in its peers' checkpoints. Where trustworthy time comes from
+checks its clock against the times in its peers' checkpoints. A disagreement raises an alarm; it
+never moves the clock (BC-17). Where trustworthy time comes from
 when GNSS is jammed or spoofed is open (docs/UNKNOWNS.md, UK-005); NTS does not stop delay
 attacks.
 
