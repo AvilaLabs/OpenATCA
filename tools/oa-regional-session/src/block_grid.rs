@@ -35,8 +35,8 @@ const _: () = assert!(BLOCK_GRID_CELL_PX as u32 == CELL_PX_U32);
 /// Most cells one target's block and symbol can be listed in, from the widest block there can be:
 /// the longest row of a block is the 50 byte tag line (traffic.rs), 50 * 10 + 4 = 504 px, which
 /// at 32 px cells covers at most 17 columns (504 / 32 rounded up, plus one for the offset), by 3
-/// rows for a block of four rows (60 px), plus 2 by 2 for the symbol.
-const ENTRIES_PER_TARGET: usize = 17 * 3 + 2 * 2;
+/// rows for a block of four rows (58 px), plus 4 for the symbol (2 columns by 2 rows).
+const ENTRIES_PER_TARGET: usize = 17 * 3 + 4;
 /// Entries for the warning text and the map labels, whose count the targets do not bound. A scope
 /// carries at most [`MAX_TEXT_ROWS`] text rows; a row lists in one to a few cells, so this holds
 /// that many at 2.6 cells each. A scope that needs more fails its frame with the capacity error.
@@ -211,7 +211,12 @@ impl BlockGrid {
                     .get(kind * cells + row * self.cols + col)
                     .copied()
                     .unwrap_or(NIL);
-                while at != NIL {
+                // A chain holds each entry of this pass at most once, so it is no longer than the
+                // entries are many; the bound only stops a chain left over from an earlier pass.
+                for _ in 0..self.entries.len() {
+                    if at == NIL {
+                        break;
+                    }
                     // A chain holds only slots this pass pushed, so the entry is always there.
                     let Some(entry) = usize::try_from(at)
                         .ok()
@@ -469,7 +474,7 @@ mod tests {
     // Derivation: the widest block is a 50 byte tag line, 50 * 10 + 4 = 504 px; at 32 px cells it
     // starts in one of 504 / 32 = 15.75, rounded up to 16, columns and may cross into a 17th; its
     // four rows are 58 px, 2 cells high plus one for where it starts, 3; the symbol (19 px) is in
-    // at most 2 columns by 2 rows. So 17 * 3 + 2 * 2 = 55 listings.
+    // at most 2 columns by 2 rows, 4. So 17 * 3 + 4 = 55 listings.
     // REQ: OA-REG-019
     #[test]
     fn one_target_is_budgeted_the_listings_of_its_widest_block_and_its_symbol() {
