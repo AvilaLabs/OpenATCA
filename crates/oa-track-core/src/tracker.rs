@@ -3391,7 +3391,12 @@ mod tests {
     // REQ: OA-TRK-231
     #[test]
     fn a_late_report_leaves_the_rejection_streak_chronological_arrival_gives() {
-        let c = cfg(2, 1);
+        // The streak of refusals alone: the consistent-run resync is off here (k = 0), as its
+        // premise is the run of RESYNC_AFTER refusals (k = 2 is the default since OA-TRK-414).
+        let c = TrackerConfig {
+            resync_consistent_k: 0,
+            ..cfg(2, 1)
+        };
         let (chrono, late) = streak_world(3);
         assert_same_outcome(&c, &chrono, &late);
         let s = snap(&run(&c, &late));
@@ -3402,7 +3407,12 @@ mod tests {
     // REQ: OA-TRK-231
     #[test]
     fn a_late_report_gives_the_resync_chronological_arrival_gives() {
-        let c = cfg(2, 1);
+        // The streak of refusals alone: the consistent-run resync is off here (k = 0), as its
+        // premise is the run of RESYNC_AFTER refusals (k = 2 is the default since OA-TRK-414).
+        let c = TrackerConfig {
+            resync_consistent_k: 0,
+            ..cfg(2, 1)
+        };
         let (chrono, late) = streak_world(5);
         assert_same_outcome(&c, &chrono, &late);
         let t = run(&c, &late);

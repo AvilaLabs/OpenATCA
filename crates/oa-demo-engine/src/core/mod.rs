@@ -109,6 +109,11 @@ impl DemoEngineConfig {
     ) -> Self {
         let mut tracker = DEFAULT_CONFIG;
         tracker.max_tracks = MAX_AIRCRAFT;
+        // The consistent-run resync stays off here (the default is 2 since OA-TRK-414): with it
+        // on, the synthetic normal push shows 27 false conflict alert cycles, where aircraft about
+        // 1,150 ft apart (both descending at 1,283 fpm) read as 238 ft apart on tracks whose
+        // vertical rate reads -253 fpm after a resync.
+        tracker.resync_consistent_k = 0;
         tracker.out_capacity = TRACK_OUTPUT_CAPACITY;
         tracker.log_capacity = FLIGHT_LOG_CAPACITY;
         let interval_ns = i64::from(sample_interval_ms) * 1_000_000;

@@ -19,9 +19,9 @@
     clippy::panic
 )]
 
-use oa_adsb::{reports_extend, reports_len, Reports};
+use oa_adsb::{reports_extend, reports_len, reports_row, Reports};
 use oa_sha256::{sha256, to_hex, Sha256};
-use oa_track::adsb::{adsb_measurements, LIVE_ADSB_CONFIG};
+use oa_track::adsb::{adsb_measurements_with_cache_indexed, AdsbQualityCache, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
 use oa_track::{
     output_clear, output_hash_into, output_len, output_new, tracker_advance, tracker_flush,
@@ -67,6 +67,9 @@ enum Outcome {
     Applied,
     /// Position innovation too large; not applied.
     JumpRejected,
+    /// Position innovation too large, and the filter restarted at the report (counted both as a
+    /// jump rejection and as applied).
+    Resynced,
     /// Same time and sensor as the newest update; dropped.
     Duplicate,
     /// Refused by validation.
@@ -80,6 +83,36 @@ struct Compared {
     /// Time since the track's newest update, ns.
     age_ns: i64,
     outcome: Outcome,
+    /// Whether the report lies outside the 95 % radius of the predicted position covariance plus
+    /// the report's own measurement variance (the innovation consistency test).
+    outside_innovation_r95: bool,
+    /// The age bin and the source type of the report, as `age_bin` and `source_name` give them.
+    age_bin: &'static str,
+    source: &'static str,
+}
+
+/// The age of the track's newest update at the report, as a bin name.
+fn age_bin(age_ns: i64) -> &'static str {
+    match age_ns {
+        ..2_000_000_000 => "age <2s",
+        2_000_000_000..5_000_000_000 => "age 2-5s",
+        5_000_000_000..9_000_000_000 => "age 5-9s",
+        _ => "age >=9s",
+    }
+}
+
+/// A report's source type: ADS-B, ADS-R, TIS-B or MLAT, with or without a reported NACp (a
+/// position variance under 100,000 m2 is the reported accuracy; the unknown one is far larger).
+fn source_name(source: u8, with_nacp: bool) -> &'static str {
+    match (with_nacp, source) {
+        (true, 0 | 1) => "NACp / ADS-B",
+        (true, _) => "NACp / other",
+        (false, 0 | 1) => "no NACp / ADS-B",
+        (false, 2 | 9) => "no NACp / ADS-R",
+        (false, 3 | 10 | 11) => "no NACp / TIS-B",
+        (false, 5) => "no NACp / MLAT",
+        (false, _) => "no NACp / other",
+    }
 }
 
 /// What one run measured.
@@ -100,6 +133,10 @@ struct Run {
     confirmed: BTreeSet<u32>,
     /// Addresses whose every track ended unconfirmed, with the end reasons of those tracks.
     never: BTreeMap<u32, Vec<u8>>,
+    /// Reports, on any track, counted both as a jump rejection and as applied (a restart).
+    jump_resyncs: u64,
+    /// Reports that moved none of the applied, duplicate, jump-rejected or refused counts.
+    counted_nowhere: u64,
     /// Digest of every tracker output row, in order.
     hash: String,
     stats: oa_track::TrackerStats,
@@ -111,7 +148,10 @@ struct Run {
 }
 
 fn run(reports: &Reports) -> Run {
-    let (meas, ast) = adsb_measurements(reports, &LIVE_ADSB_CONFIG);
+    let mut quality = AdsbQualityCache::new(usize::MAX);
+    let (indexed, ast) =
+        adsb_measurements_with_cache_indexed(reports, &LIVE_ADSB_CONFIG, &mut quality);
+    let meas: Vec<_> = indexed.iter().map(|(_, m)| *m).collect();
     let cfg = match interval_stats(&meas) {
         Some(iv) => scoring_config(&DEFAULT_CONFIG, &iv),
         None => DEFAULT_CONFIG,
@@ -125,25 +165,52 @@ fn run(reports: &Reports) -> Run {
     let mut last = 0;
     let mut compared = Vec::new();
     let mut pending = None;
-    for m in &meas {
+    let (mut jump_resyncs, mut counted_nowhere) = (0, 0);
+    for (idx, m) in &indexed {
         *per.entry(m.addr).or_default() += 1;
         last = m.toa_ns;
         match tracker_predict(&t, m.addr, m.toa_ns) {
             None => no_track += 1,
             Some((_, false, _)) => tentative += 1,
             Some((row, true, last_ns)) => {
+                let cov = [
+                    row.pos_cov_m2[0] + m.pos_cov_m2[0],
+                    row.pos_cov_m2[1],
+                    row.pos_cov_m2[2] + m.pos_cov_m2[2],
+                ];
                 let dn = f64::from(row.lat_e7 - m.lat_e7) * 1e-7 * M_PER_DEG;
                 let cos = (f64::from(m.lat_e7) * 1e-7).to_radians().cos();
                 let de = f64::from(row.lon_e7 - m.lon_e7) * 1e-7 * M_PER_DEG * cos;
-                pending = Some((dn.hypot(de), m.addr, m.toa_ns, m.toa_ns - last_ns));
+                let err = dn.hypot(de);
+                let age = m.toa_ns - last_ns;
+                let with_nacp = m.pos_cov_m2[0] < 100_000.0;
+                let source = reports_row(reports, *idx).unwrap().source;
+                let cls = (
+                    err > oa_track::r95_m_of(&cov),
+                    age_bin(age),
+                    source_name(source, with_nacp),
+                );
+                pending = Some((err, m.addr, m.toa_ns, age, cls));
             }
         }
         let before = *tracker_stats(&t);
         tracker_update(&mut t, m, &mut out);
-        if let Some((err_m, addr, toa_ns, age_ns)) = pending.take() {
-            let after = tracker_stats(&t);
+        let after = tracker_stats(&t);
+        if after.applied == before.applied
+            && after.duplicates == before.duplicates
+            && after.jump_rejected == before.jump_rejected
+            && after.refused.iter().sum::<u64>() == before.refused.iter().sum::<u64>()
+        {
+            counted_nowhere += 1;
+        }
+        if after.jump_rejected > before.jump_rejected && after.applied > before.applied {
+            jump_resyncs += 1;
+        }
+        if let Some((err_m, addr, toa_ns, age_ns, cls)) = pending.take() {
             let outcome = if after.duplicates > before.duplicates {
                 Outcome::Duplicate
+            } else if after.jump_rejected > before.jump_rejected && after.applied > before.applied {
+                Outcome::Resynced
             } else if after.jump_rejected > before.jump_rejected {
                 Outcome::JumpRejected
             } else if after.refused.iter().sum::<u64>() > before.refused.iter().sum::<u64>() {
@@ -160,6 +227,9 @@ fn run(reports: &Reports) -> Run {
                 err_m,
                 age_ns,
                 outcome,
+                outside_innovation_r95: cls.0,
+                age_bin: cls.1,
+                source: cls.2,
             });
         }
         if output_len(&out) > 4096 {
@@ -192,6 +262,8 @@ fn run(reports: &Reports) -> Run {
         reports: per,
         confirmed,
         never,
+        jump_resyncs,
+        counted_nowhere,
         hash: to_hex(&h.finalize()),
         stats: *tracker_stats(&t),
         log_len: log.addr.len(),
@@ -300,10 +372,13 @@ fn check_aircraft(a: &Run, m: &BTreeMap<String, String>) {
     assert_eq!(a.confirmed.len(), 665, "aircraft with a confirmed track");
 }
 
-fn check_refusals(st: &oa_track::TrackerStats) {
+fn check_refusals(a: &Run) {
+    let st = &a.stats;
+    // applied (27,085 to 27,118), jump_rejected (73 to 54) and resyncs (1 to 15) changed because
+    // resync_consistent_k is now 2 in DEFAULT_CONFIG: consistent refusals restart the filter.
     // The tracker's refusals and rejections, by reason.
     assert_eq!(st.offered, 27_271, "measurements offered");
-    assert_eq!(st.applied, 27_085, "measurements applied to a filter");
+    assert_eq!(st.applied, 27_118, "measurements applied to a filter");
     let mut refused = BTreeMap::new();
     for (i, n) in st.refused.iter().enumerate() {
         if *n > 0 {
@@ -320,7 +395,7 @@ fn check_refusals(st: &oa_track::TrackerStats) {
         "same time and sensor as the newest update"
     );
     assert_eq!(
-        st.jump_rejected, 73,
+        st.jump_rejected, 54,
         "position innovation too large, not applied"
     );
     assert_eq!(
@@ -332,16 +407,26 @@ fn check_refusals(st: &oa_track::TrackerStats) {
         "geometric altitudes not used"
     );
     assert_eq!(
-        st.resyncs, 1,
-        "filters re-initialised after repeated rejections"
+        st.resyncs, 15,
+        "filters re-initialised: after repeated rejections or consistent ones, or a failed update"
     );
     assert_eq!(st.late_window + st.late_ring, 0, "reports too old to apply");
     assert_eq!(st.capacity_refused + st.numerical_refused, 0);
     // Nothing was lost beside those counts: every offered measurement is applied, refused, a
-    // duplicate or a rejected jump (alt_rejected is in `applied`: the position was applied).
+    // duplicate or a rejected jump (alt_rejected is in `applied`: the position was applied). A
+    // rejected jump that restarted the filter is in both `jump_rejected` and `applied`.
+    assert_eq!(
+        a.jump_resyncs, 15,
+        "rejected jumps that restarted the filter"
+    );
+    // One report (a9b76b, 234 s into the window) moves none of the counts. With the resync off
+    // the one restart's double count balanced it, so the identity held without either; why the
+    // report is counted nowhere is not known (reported as a finding, not fixed here).
+    assert_eq!(a.counted_nowhere, 1, "reports counted in none of them");
     let refused_total: u64 = st.refused.iter().sum();
     assert_eq!(
-        st.applied + refused_total + st.duplicates + st.jump_rejected,
+        st.applied + refused_total + st.duplicates + st.jump_rejected - a.jump_resyncs
+            + a.counted_nowhere,
         st.offered
     );
 }
@@ -367,16 +452,23 @@ fn check_no_track_lost(a: &Run) {
     assert_eq!(st.rows_unrepresentable + st.nan_covariance, 0);
 
     // Reports scored against a track, and those that could not be.
+    // The scored (25,683 to 25,702) and jump-rejected (73 to 39 plus 15 restarted) counts changed
+    // for the same reason (resync_consistent_k 2); the compared total did not.
     let count = |o| a.compared.iter().filter(|c| c.outcome == o).count();
     assert_eq!(
         count(Outcome::Applied),
-        25_683,
+        25_702,
         "compared and applied (scored)"
     );
     assert_eq!(
         count(Outcome::JumpRejected),
-        73,
+        39,
         "compared, position innovation too large (not scored)"
+    );
+    assert_eq!(
+        count(Outcome::Resynced),
+        15,
+        "compared, position innovation too large and the filter restarted at the report (not scored)"
     );
     assert_eq!(
         count(Outcome::Duplicate),
@@ -391,7 +483,7 @@ fn check_no_track_lost(a: &Run) {
     );
     assert_eq!(
         a.errors.len(),
-        25_683,
+        25_702,
         "errors scored: the applied reports only"
     );
     assert_eq!(
@@ -415,13 +507,15 @@ fn check_accuracy(a: &Run) {
     assert!(p50 > 0.0 && p50 <= 7.487 * 1.1, "p50 {p50}");
     assert!(p95 <= 48.105 * 1.1, "p95 {p95}");
     // Open finding TRK-F1 (2026-12-01): applied reports 0.5-1.5 km off a track updated under
-    // 10 s earlier. Under investigation; these pins lock current behaviour and must change when
-    // the finding is resolved.
+    // 10 s earlier. The consistent-run resync (`resync_consistent_k` 2, now the default) took the
+    // p99 from 199.999768 to 195.751503 m and those reports from 24 to 22; the rows without NACp
+    // are still modelled at sigma 378 m, so tracks lag them after a turn. These pins lock current
+    // behaviour and must change when the rest of the finding is resolved.
     // p99 and the maximum are pinned to a micrometre (the float maths is not bit-reproducible
     // across platforms). The maximum, 4868.39 m (address a0b43c, 181 s into the window), is a
     // report applied 88 s after its track's previous update, as an unconfirmed move.
     let (p99, max) = (pct(&a.errors, 99), *a.errors.last().unwrap());
-    assert!((p99 - 199.999_768_205_041_16).abs() < 1e-6, "p99 {p99}");
+    assert!((p99 - 195.751_503_460_054_17).abs() < 1e-6, "p99 {p99}");
     assert!((max - 4_868.393_710_025_901).abs() < 1e-6, "max {max}");
     assert_eq!(
         a.stats.moves_unconfirmed, 36,
@@ -433,12 +527,66 @@ fn check_accuracy(a: &Run) {
         .filter(|c| c.outcome == Outcome::Applied && c.err_m > 500.0 && c.age_ns < 10_000_000_000)
         .count();
     assert_eq!(
-        near, 24,
+        near, 22,
         "applied reports over 500 m whose track was updated under 10 s before"
     );
 }
 
-// REQ: OA-RPL-039, OA-RPL-278, OA-TRK-025, OA-TRUTH-015
+/// The smallest number of reports in a bin for its share to be asserted.
+const MIN_BIN: usize = 30;
+/// The most reports on confirmed tracks that may lie outside the innovation's 95 % radius.
+const MAX_OUTSIDE_SHARE: f64 = 0.05;
+
+/// The innovation consistency of the applied reports on confirmed tracks: the share whose
+/// distance from the track's prediction exceeds the 95 % radius of the predicted position
+/// covariance plus the report's own measurement variance. A calibrated filter has 5 % outside,
+/// so at most 5 % is the acceptance measure, overall, per age bin and per source type (the
+/// radius alone is the wrong test: a noisy report against a radius of a few metres). Bins under
+/// `MIN_BIN` reports are skipped, and the skip is asserted. Every measured share is also pinned.
+fn check_innovation_consistency(a: &Run) {
+    let mut bins: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for c in a.compared.iter().filter(|c| c.outcome == Outcome::Applied) {
+        for key in ["ALL", c.age_bin, c.source] {
+            let e = bins.entry(key).or_default();
+            e.0 += 1;
+            e.1 += usize::from(c.outside_innovation_r95);
+        }
+    }
+    // (bin, reports, share outside); a bin of fewer than `MIN_BIN` reports has no share.
+    let pinned: &[(&str, usize, Option<f64>)] = &[
+        ("ALL", 25_702, Some(0.025_523_305_579_332_35)),
+        ("NACp / ADS-B", 23_382, Some(0.027_884_697_630_656_06)),
+        ("age 2-5s", 6_877, Some(0.024_720_081_430_856_477)),
+        ("age 5-9s", 3_495, Some(0.006_008_583_690_987_125)),
+        ("age <2s", 9_827, Some(0.044_672_840_134_323_8)),
+        ("age >=9s", 5_503, Some(0.004_724_695_620_570_598)),
+        ("no NACp / ADS-B", 435, Some(0.004_597_701_149_425_287)),
+        ("no NACp / ADS-R", 1_579, Some(0.000_633_312_222_925_902_5)),
+        ("no NACp / MLAT", 45, Some(0.022_222_222_222_222_223)),
+        ("no NACp / TIS-B", 251, Some(0.0)),
+        ("no NACp / other", 10, None),
+    ];
+    assert_eq!(
+        bins.keys().copied().collect::<Vec<_>>(),
+        pinned.iter().map(|p| p.0).collect::<Vec<_>>(),
+        "bins"
+    );
+    for (key, n, share) in pinned {
+        let (count, outside) = bins[key];
+        assert_eq!(count, *n, "{key}: reports");
+        let measured = outside as f64 / count as f64;
+        match share {
+            None => assert!(count < MIN_BIN, "{key}: skipped with {count} reports"),
+            Some(s) => {
+                assert!(count >= MIN_BIN, "{key}: {count} reports");
+                assert!(measured <= MAX_OUTSIDE_SHARE, "{key}: {measured}");
+                assert!((measured - s).abs() < 1e-9, "{key}: {measured}");
+            }
+        }
+    }
+}
+
+// REQ: OA-RPL-039, OA-RPL-278, OA-TRK-025, OA-TRK-414, OA-TRUTH-015
 #[test]
 fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     let reports = load_excerpt();
@@ -446,14 +594,16 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     let a = run(&reports);
     let b = run(&reports);
     check_aircraft(&a, &m);
-    check_refusals(&a.stats);
+    check_refusals(&a);
     check_no_track_lost(&a);
     check_accuracy(&a);
+    check_innovation_consistency(&a);
     // The same run twice gives the same output rows, and the digest is pinned.
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "4fc49b572ae0d6db902c875e81f3442cb65a606fd8035c08e5400c5c5466c082",
+        a.hash, "7c41f0b719e34d714265cad2b561fa3a4ea045b288cc09c07b69e70169c636e2",
+        // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG.
         "digest of every tracker output row"
     );
 }

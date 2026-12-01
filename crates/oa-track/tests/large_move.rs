@@ -78,6 +78,17 @@ fn off() -> TrackerConfig {
     }
 }
 
+/// The default configuration with the consistent-run resync off (k = 0): the large-move rule
+/// alone, as the tests of its own outcomes are written. Since OA-TRK-414 the default is k = 2,
+/// where a run of consistent refusals restarts the filter and ends the move (see
+/// `with_the_default_resync_a_consistent_run_ends_the_move_by_resynchronising`).
+fn move_rule_only() -> TrackerConfig {
+    TrackerConfig {
+        resync_consistent_k: 0,
+        ..big_config()
+    }
+}
+
 /// The index of the row at `t_ns` that is not a tick (the update row).
 fn update_row(o: &TrackOutput, t_ns: i64) -> usize {
     (0..o.t_ns.len())
@@ -200,8 +211,12 @@ fn a_genuine_reacquisition_is_confirmed_and_its_rows_are_main_s_but_for_the_mark
             ms.push(report_of(&mut rng, t, &after(t)));
         }
         let end = t_back + 20.0;
-        let (s, out) = stats_of(&big_config(), &ms, end);
-        let (m, main_out) = stats_of(&off(), &ms, end);
+        let (s, out) = stats_of(&move_rule_only(), &ms, end);
+        let main = TrackerConfig {
+            confirm_moves: false,
+            ..move_rule_only()
+        };
+        let (m, main_out) = stats_of(&main, &ms, end);
         println!(
             "gap {gap}: unconfirmed {} confirmed {} rolled back {} undecided {}",
             s.moves_unconfirmed, s.moves_confirmed, s.moves_rolled_back, s.moves_undecided
@@ -522,7 +537,7 @@ fn a_forger_who_repeats_the_same_false_place_is_confirmed_by_the_second_report()
     // resynchronisation onto a consistent run of reports the gate refuses (resync: in
     // `a_track_that_ends_or_restarts...`); each ends the move in its own counted outcome.
     let mut rng = Rng(7);
-    let mut l = Live::new(&big_config());
+    let mut l = Live::new(&move_rule_only());
     l.feed(&genuine(&mut rng, &seconds(0.0, 20.0)));
     for k in 0..8 {
         let tt = 40.0 + f64::from(k);
@@ -1062,4 +1077,49 @@ fn a_new_move_decided_inside_an_earlier_resync_mark_is_not_held_marked() {
     l.feed(&[still(&mut rng, 122.0, 2_000.0)]);
     assert_eq!(l.last_flags() & O_MOVE_UNCONFIRMED, 0);
     balanced(&l.t);
+}
+
+// REQ: OA-TRK-348, OA-TRK-349, OA-TRK-414
+#[test]
+fn with_the_default_resync_a_consistent_run_ends_the_move_by_resynchronising() {
+    // The default (k = 2, OA-TRK-414): after a gap, a genuine aircraft that reappears 1.5 km
+    // off is taken as a large move; its next report is refused by the gate, and the two
+    // consistent reports restart the filter at the new place. The move ends as a resync
+    // (`moves_abandoned_resync`, the rows marked `moves_resync_marked`), not as a confirmed one;
+    // the track is the genuine one and ends unmarked.
+    for gap in [15.0, 30.0, 50.0] {
+        let mut rng = Rng(11);
+        let mut ms = genuine(&mut rng, &seconds(0.0, 20.0));
+        let t_back = 20.0 + gap;
+        let after = |t: f64| Truth {
+            e: 200.0 * t_back,
+            n: 1_500.0 + 200.0 * (t - t_back),
+            ve: 0.0,
+            vn: 200.0,
+            alt_ft: 35_000.0,
+            vrate_fpm: 0.0,
+        };
+        for t in seconds(t_back, t_back + 10.0) {
+            ms.push(report_of(&mut rng, t, &after(t)));
+        }
+        let (s, out) = stats_of(&big_config(), &ms, t_back + 20.0);
+        // Only the short gap leaves the gate refusing the genuine reports; after the longer gaps
+        // the gate has widened and the move is confirmed as without the resync.
+        let expected = if gap == 15.0 { (1, 0, 1) } else { (1, 1, 0) };
+        assert_eq!(
+            (
+                s.moves_unconfirmed,
+                s.moves_confirmed,
+                s.moves_abandoned_resync
+            ),
+            expected,
+            "gap {gap}: {s:?}"
+        );
+        assert_eq!(s.resyncs, expected.2, "gap {gap}");
+        assert_eq!(
+            out.flags.last().unwrap() & O_MOVE_UNCONFIRMED,
+            0,
+            "gap {gap}"
+        );
+    }
 }

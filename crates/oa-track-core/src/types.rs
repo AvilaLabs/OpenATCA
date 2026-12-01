@@ -242,7 +242,7 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     reacquire_gap_ns: crate::params::REACQUIRE_GAP_NS,
     vel_gate_chi2: crate::params::VEL_GATE_CHI2,
     gate_manoeuvre_mps2: crate::params::GATE_MANOEUVRE_MPS2,
-    resync_consistent_k: 0,
+    resync_consistent_k: 2,
     confirm_move_m: crate::params::CONFIRM_MOVE_M,
     confirm_agree_m: crate::params::CONFIRM_AGREE_M,
     confirm_window_ns: crate::params::CONFIRM_WINDOW_NS,

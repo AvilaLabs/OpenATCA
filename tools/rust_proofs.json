@@ -526,7 +526,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1456,7 +1456,7 @@
     },
     {
       "id": "large-move-decision-rejected-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected (the moved track differs from the snapshot in every group), current filter symbolic: the vertical filter, trigonometry and every scalar of the current filter are as before but for its run of refusals (one more). The horizontal half is proved by large-move-decision-rejected-current-filter-horizontal and the snapshot by large-move-decision-rejected-current-filter-snapshot.",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected (the moved track differs from the snapshot in every group), current filter symbolic: the vertical filter, trigonometry and every scalar of the current filter are as before but for its run of refusals (one more) and the start of a consistent run (the report). The horizontal half is proved by large-move-decision-rejected-current-filter-horizontal and the snapshot by large-move-decision-rejected-current-filter-snapshot.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter",
       "enabled": true,
@@ -1466,7 +1466,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1490,7 +1490,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1514,7 +1514,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1538,7 +1538,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1562,7 +1562,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -1586,7 +1586,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -2008,7 +2008,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -2032,7 +2032,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -2056,7 +2056,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -2080,7 +2080,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],
@@ -2104,7 +2104,7 @@
       ],
       "stubbing": true,
       "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection and one more in the filter's run of refusals). Holds for the default configuration (resync_consistent_k 0, rej_h below RESYNC_AFTER).",
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
       ],

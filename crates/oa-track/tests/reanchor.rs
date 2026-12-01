@@ -198,8 +198,10 @@ fn the_first_gap_that_lets_a_forged_report_through_the_shipped_gate_moves_with_t
 #[test]
 fn the_options_have_their_defaults_and_are_checked() {
     let d = TrackerConfig::default();
-    // The manoeuvre allowance is on by default (A5, OA-TRK-346), the consistent-run resync off.
-    assert_eq!((d.gate_manoeuvre_mps2, d.resync_consistent_k), (5.0, 0));
+    // The manoeuvre allowance is on by default (A5, OA-TRK-346), and so is the consistent-run
+    // resync at k = 2 (OA-TRK-414: refusing correct reports for 8 s is worse than restarting the
+    // filter).
+    assert_eq!((d.gate_manoeuvre_mps2, d.resync_consistent_k), (5.0, 2));
     // The other defaults of OA-TRK-346: gate 400, the steady-flight velocity noise.
     assert_eq!(d.vel_gate_chi2, 400.0);
     assert_eq!(

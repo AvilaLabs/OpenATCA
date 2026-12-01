@@ -1432,23 +1432,36 @@ fn any_miss(_: &Filter, _: &Measurement) -> f64 {
     kani::any()
 }
 
+/// What `reject_jump` does to the filter when the refused report neither completes the run of
+/// `RESYNC_AFTER` refusals nor continues a run of consistent ones (`resync_consistent_k` is 2 in
+/// the default configuration, and the filter's run of consistent refusals is empty, so this
+/// report starts one): one more in the run of refusals, and the report remembered as the start
+/// of the consistent run.
+fn refuse_as_the_real_path(f: &mut Filter, m: &Measurement) {
+    f.rej_h = f.rej_h.saturating_add(1);
+    f.rej_c = 1;
+    f.rej_t_ns = m.toa_ns;
+    f.rej_lat_e7 = m.lat_e7;
+    f.rej_lon_e7 = m.lon_e7;
+}
+
 /// What the real `Rejected` path of `decide` does to the track: one more jump rejection counted
-/// and one more in the filter's run of refusals (`reject_jump` with no consistent-run rule).
-fn decide_rejected_as_the_real_path(t: &mut Tracker, slot: usize, _: &Measurement) -> Step {
+/// and the filter's refusal bookkeeping (`refuse_as_the_real_path`).
+fn decide_rejected_as_the_real_path(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
     t.stats.jump_rejected += 1;
-    t.cur[slot].rej_h = t.cur[slot].rej_h.saturating_add(1);
+    refuse_as_the_real_path(&mut t.cur[slot], m);
     Step::Rejected
 }
 
 /// The same refusal of `filter_apply` (the counter goes to the scratch statistics it is given).
 fn filter_apply_rejects_as_the_real_path(
     f: &mut Filter,
-    _: &Measurement,
+    m: &Measurement,
     stats: &mut TrackerStats,
     _: &TrackerConfig,
 ) -> Applied {
     stats.jump_rejected += 1;
-    f.rej_h = f.rej_h.saturating_add(1);
+    refuse_as_the_real_path(f, m);
     Applied::Rejected
 }
 
@@ -1498,9 +1511,11 @@ fn not_applied_scenario(
     // The track since moved: different from the snapshot in every group.
     t.cur[PROOF_SLOT] = if part == Part::Current {
         let f = arbitrary_filter();
-        // The default configuration: the run of refusals is below the resynchronising one
-        // (`resync_consistent_k` is 0 and `rej_h` < `RESYNC_AFTER`), so a refusal stays one.
-        kani::assume(f.rej_h < RESYNC_AFTER);
+        // The default configuration (`resync_consistent_k` is 2): the refused report is the
+        // first of a run of consistent refusals (`rej_c` is 0) and does not complete the run of
+        // `RESYNC_AFTER`, so a refusal stays one and the filter is not restarted.
+        kani::assume(f.rej_c == 0);
+        kani::assume(f.rej_h.saturating_add(1) < RESYNC_AFTER);
         f
     } else {
         let mut f = blank_filter();
@@ -1609,9 +1624,9 @@ fn not_applied_scenario(
 // without a run to show that they fit. Loops over the ring are bounded by the constant
 // `RING_DEPTH` (12): the harnesses set no unwind bound of their own, and Kani's unwinding
 // assertions fail the proof if a loop needs more. The stubs hold for the default configuration:
-// `resync_consistent_k` is 0 (off) and the run of refusals is below `RESYNC_AFTER`, so the
-// refused report does not resynchronise the filter (that case is the resynchronisation test, an
-// integration test). Not covered by any of them (integration tests only): a report that is
+// `resync_consistent_k` is 2 and the refused report is the first of a run of consistent refusals
+// (`rej_c` is 0) that does not complete the run of `RESYNC_AFTER`, so the refused report does
+// not resynchronise the filter (that case is the resynchronisation test, an integration test). Not covered by any of them (integration tests only): a report that is
 // applied, a report that is a large move, ticks and forecasts of the marked track, and the late
 // replay.
 // REQ: OA-TRK-354
@@ -1745,12 +1760,14 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
 fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter()
 {
     let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, original) = not_applied_scenario(&mut t, Part::Current);
+    let (before, after, _, m, original) = not_applied_scenario(&mut t, Part::Current);
     // The current filter's run of refusals grew by one; the rest of it is as it was. The
     // horizontal half and the snapshot are proved by the two harnesses after this one: one
     // harness for all of it needs more memory than a CI runner has (13.7 GB peak).
     let mut expected = before.cur;
     expected.rej_h = expected.rej_h.saturating_add(1);
+    (expected.rej_c, expected.rej_t_ns) = (1, m.toa_ns);
+    (expected.rej_lat_e7, expected.rej_lon_e7) = (m.lat_e7, m.lon_e7);
     assert_filter_bits_rest(&after.cur, &expected);
     kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter reaches its end");
 }

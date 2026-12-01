@@ -1302,12 +1302,17 @@ mod tests {
         );
         assert_eq!((st.jump_rejected, st.resyncs), (2, 1));
         assert_eq!((f.lat_e7, f.rej_c), (at(330.0, 21).lat_e7, 0));
-        // The default configuration refuses both and keeps the run.
+        // With the rule off (k = 0, the default until OA-TRK-414) both are refused and the run is
+        // kept.
+        let off = TrackerConfig {
+            resync_consistent_k: 0,
+            ..vg(f64::INFINITY)
+        };
         let mut g = f0;
         let mut s2 = TrackerStats::default();
         for t in [20, 21] {
             assert_eq!(
-                filter_apply(&mut g, &at(330.0, t), &mut s2, &vg(f64::INFINITY)),
+                filter_apply(&mut g, &at(330.0, t), &mut s2, &off),
                 Applied::Rejected
             );
         }
@@ -1325,5 +1330,36 @@ mod tests {
             Applied::Rejected
         );
         assert_eq!((s3.resyncs, h.rej_c), (0, 1));
+    }
+
+    // The model of the refusal the Kani harnesses of `update_in_order_held` stub in
+    // (`refuse_as_the_real_path` in tracker/proofs.rs), checked against the real code: with the
+    // default k = 2, a refused report that starts a run of consistent refusals and does not
+    // complete the run of RESYNC_AFTER leaves the filter as the model says.
+    // REQ: OA-TRK-354, OA-TRK-414
+    #[test]
+    fn a_first_refusal_with_the_default_resync_is_what_the_proofs_model() {
+        let (lat, lon) = (41.9, -88.3);
+        let frame = frame_new(lat, lon);
+        let (la, lo) = unproject(&frame, 330.0, 0.0).unwrap();
+        let mut m = meas(la, lo, 20, [25.0, 0.0, 25.0]);
+        m.flags = M_HAS_VEL;
+        m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let cfg = TrackerConfig {
+            resync_consistent_k: 2,
+            ..vg(f64::INFINITY)
+        };
+        for rej_h in 0..RESYNC_AFTER - 1 {
+            let mut f = still_track(lat, lon);
+            f.rej_h = rej_h;
+            let mut st = TrackerStats::default();
+            assert_eq!(filter_apply(&mut f, &m, &mut st, &cfg), Applied::Rejected);
+            assert_eq!(st.jump_rejected, 1);
+            assert_eq!(f.rej_h, rej_h + 1);
+            assert_eq!(
+                (f.rej_c, f.rej_t_ns, f.rej_lat_e7, f.rej_lon_e7),
+                (1, m.toa_ns, m.lat_e7, m.lon_e7)
+            );
+        }
     }
 }
