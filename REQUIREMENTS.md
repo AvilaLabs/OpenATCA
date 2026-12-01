@@ -2395,112 +2395,30 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-TIFF-010** Enforces stated limits (file, dimension, pixel count, segment, tag value count,
   IFD entries, ASCII length) and never panics: every truncation, byte inversion and seeded random
   input gives a grid or an error; a repeated tag is refused.
-- **OA-TIFF-011** `grid_elevation_at` interpolates bilinearly, is exact at samples, reproduces a
-  plane exactly, reports points beyond the outermost samples as outside, and reports a cell with
-  any nodata corner as no data rather than averaging the rest.
-- **OA-TIFF-012** `grid_max_in_radius` returns the highest valid sample within a great-circle
-  radius with its position, counts valid and nodata samples, reports whether the circle's edge lies
-  inside the data, and refuses a bad centre or a radius that is not positive, finite and within the
-  limit.
-- **OA-TIFF-013** `grid_max_in_polygon` does the same inside a polygon (even-odd in the
-  latitude/longitude plane, concave polygons included), and refuses polygons with fewer than three
-  or too many vertices, non-finite vertices or a span over 180 degrees of longitude.
-- **OA-TIFF-014** A tile set answers elevation, radius and polygon queries across tile edges for
-  both overlapping tiles and abutting tiles whose lattices line up, agrees with the same query on
-  the undivided grid, does not invent a value across tiles that do not line up, and prefers a tile
-  with data over one with nodata.
-- **OA-TIFF-015** Tile sets over the tile limit are refused, empty sets answer outside, and
-  polygons over the vertex limit are refused.
 - **OA-TIFF-016** On the real USGS 3DEP 1 arc-second tiles (`OPENATCA_DATA`) every tile is 3612 by
   3612, pixel-is-area, its nominal degree begins on an integer degree at a pixel corner, shared
   borders with the east and north neighbours coincide in position, agree in value to within a metre
   for all but a fraction of a percent of samples, and match far better than the same overlap shifted
   by one pixel. Verified by a data run, not in CI.
-- **OA-TIFF-017** For every NASR airport inside the loaded tiles the 3DEP elevation at the airport
-  reference point is compared with the surveyed field elevation; the test reports count, median,
-  95th percentile and the ten worst per airport kind, and the same comparison with the sampling
-  point moved by half and whole pixels; it requires a median under 15 ft and a 95th percentile under
-  60 ft for land airports. Verified by a data run, not in CI.
-- **OA-TIFF-018** For every DOF obstacle inside the loaded tiles `AMSL - AGL` is compared with the
-  3DEP elevation at its position, verified and unverified separately; the test reports median, 95th
-  percentile and the ten worst, and requires a median under 25 ft for verified obstacles. Verified
-  by a data run, not in CI.
-- **OA-TIFF-019** On two adjacent real tiles a tile set answers elevation points on both sides of
-  the shared edge to within a metre of the owning tile, and a radius across the seam returns the
-  highest sample of both tiles. Verified by a data run, not in CI.
 
-- **OA-TIFF-020** The `*_conservative` radius queries count a sample when any quad it is a corner
-  of touches the circle (the closed square of one full step around its centre, a superset of the
-  `PixelIsArea` pixel and valid for `PixelIsPoint`), so no interpolation between samples can exceed
-  the result; a high sample clipped by the circle edge is found, a query smaller than one cell
-  returns the corners of the cell it lies in, and a sample two steps out is not counted.
-- **OA-TIFF-021** The conservative radius is a WGS 84 geodesic distance bounded below with the
-  smallest meridian and prime-vertical radii over the latitude band the radius can reach, so a
-  sample within the true distance always counts and over-inclusion is bounded (documented, tested
-  against Vincenty's inverse formula at 0.5, 20, 41 and 60 degrees); a circle reaching a pole or
-  crossing the antimeridian is refused with a typed error.
-- **OA-TIFF-022** The conservative polygon queries count a sample when its footprint touches the
-  polygon (edge contact, containment either way, concave polygons, polygons smaller than a cell).
-- **OA-TIFF-023** The conservative queries across a tile set (abutting and overlapping tiles)
-  return what the undivided grid returns; for overlapping tiles a valid sample beats nodata.
-- **OA-TIFF-024** A conservative result is never a bare number: it is complete or incomplete, and
-  an incomplete one carries the count of nodata samples, the count of missing samples (the area
-  leaves the loaded data, including past the outermost samples), the number of whole-degree squares
-  holding them, and the highest valid sample as a lower bound only.
-- **OA-TIFF-025** Conservative queries refuse an empty tile set, tiles that do not share one
-  lattice, too many tiles, too large a region, a bad radius, a bad centre and bad polygons.
-- **OA-TIFF-026** On random small grids the conservative radius maximum is never below a
-  brute-force reference (bilinear and nearest-sample surfaces sampled at 1/16 of a step, inside the
-  circle by WGS 84 distance) and never above the best sample within the documented over-inclusion
-  margin.
-- **OA-TIFF-027** The same property for polygons against a brute-force reference.
-- **OA-TIFF-028** On a 3 by 3 block of real 3DEP tiles around Chicago (`OPENATCA_DATA`), for 500
-  random points and radii of 1, 3 and 5 nm, every conservative answer is complete and not below the
-  centre-only maximum except for the sphere-versus-ellipsoid radius difference (under 1% of
-  queries); the test reports how often and by how much (in feet) it exceeds it and the query time.
-  Verified by a data run, not in CI.
 - **OA-TIFF-029** Before the elevation array is sized from the declared dimensions, every strip or
   tile must lie inside the file and be able to hold what the declaration needs (at least its
   uncompressed size, or its size over 1032 when compressed, the most DEFLATE can reach); a file of
   a few hundred bytes declaring 8192 by 8192 is refused with a typed error and nothing allocated.
 - **OA-TIFF-030** The Orientation tag is honoured by refusal: absent or 1 (top-left) is read, any
   other value is refused with a typed `Unsupported` error rather than placing terrain wrongly.
-- **OA-TIFF-080** A point at exactly +180 or -180 degrees longitude (the same meridian) gets the
-  same elevation answer from a tile that holds either alias.
 - **OA-TIFF-081** A Float32 `GDAL_NODATA` sentinel is parsed to f32 and compared with the samples
   in that type, so a sample equal to the sentinel is nodata (`-123.456`, `-3.4028235e38`).
 - **OA-TIFF-082** A non-finite sample in a file (+/-infinity) is nodata and counted, and a
   bilinear query next to it answers `NoData`, never a known elevation.
-- **OA-TIFF-083** A non-finite sample in a `Grid` built by a caller reads as NaN through
-  `grid_sample`, and the point and polygon queries treat it as nodata; no query returns
-  `Metres(NaN)` or an infinite peak.
-- **OA-TIFF-084** A conservative maximum over samples that are non-finite is `Incomplete`
-  with those samples counted as nodata, never `Complete`.
 - **OA-TIFF-085** A NaN or infinite double in a tag (pixel scale, tie points, transformation) is a bad
   value at the point it is read, not a coordinate.
 - **OA-TIFF-086** A `GDAL_NODATA` text that parses to an infinity (`inf`, `1e999`) is refused; only a
   finite number or the text `nan` is a nodata value.
-- **OA-TIFF-087** A conservative query whose work (lattice cells times the larger of 1 and the polygon
-  vertices, plus the tiles) is over `MAX_QUERY_WORK` is refused with `TooMuchWork` before any cell is
-  visited.
-- **OA-TIFF-088** The work estimate of a conservative query includes one lookup in each candidate tile
-  for every lattice cell, so overlapping tiles raise it; the estimate is never below the work the
-  query counts as it runs, and an over-budget query is refused before any cell is visited.
 - **OA-TIFF-089** The GeoTIFF vertical units key (4099) is read: metre or absent leaves samples as they
   are, international foot (9002) and US survey foot (9003) are converted to metres with the exact
   factors 0.3048 and 1200/3937, nodata is matched before conversion, and any other unit is refused
   with `GeoRef`. The vertical datum is checked under OA-TIFF-097.
-- **OA-TIFF-090** A plain (centre-in-area) polygon query whose cell tests times the polygon vertices are
-  over `MAX_QUERY_WORK` is refused with `TooMuchWork` before any cell is visited.
-- **OA-TIFF-091** The plain radius query charges its cell tests to `MAX_QUERY_WORK` and adds the
-  cells of every tile it scans, so overlapping tiles cannot multiply the work; over the limit it is
-  refused with `TooMuchWork` before the cells of the tile that crosses it are visited.
-- **OA-TIFF-092** A scan whose bounding box has a bound that is NaN or infinite is refused with a
-  typed error; it never scans a widened box.
-- **OA-TIFF-093** A grid with fewer than two samples a side, or a lattice that is not finite and
-  positive, is refused by the plain queries with `BadGrid` and never panics a point lookup.
-- **OA-TIFF-094** A conservative query whose box sits at a lattice index too large to hold is
-  refused with `TooManySamples`, not clamped to a box that finds nothing.
 - **OA-TIFF-095** The file the fuzzer found overflowing an offset product (committed as a seed) is read
   and queried without a panic.
 - **OA-TIFF-096** A file with no declared nodata and any elevation outside -457.2 to 8,991.6 m, after
@@ -2759,8 +2677,6 @@ frame of their feed has been fed (as the ADS-B table is).
   decoder refuses the payload.
 - **OA-ADSB-172** The trace decoder refuses and counts (`REJ_TIME`) a row whose absolute time (base plus offset) is
   outside `TIME_MIN_NS..TIME_MAX_NS`, so every row it produces is one the payload reader accepts.
-- **OA-ADSB-174** Bounded public V2 snapshots retain full source identity and available quality fields, estimate source time only from envelope time minus explicit position age, count every exclusion, and never fall back to a historical position. Required source arrays follow the V2Response_AcItem schema; contradictory source flags cannot be admitted as direct ADS-B.
-- **OA-ADSB-175** Snapshot decoding refuses oversized structures, row arrays, inconsistent counts, duplicate keys and invalid or sealed envelope timestamps before admitting rows; sealed row timestamps are separately dropped and counted.
 - **OA-ADSB-176** A squawk is read once, in `oa-adsb`, as four octal digits: `7700` is code 0o7700. A
   value with a digit 8 or 9 or above 7777 is no code and is counted as `squawk_invalid`; the position
   is kept and tracked without a code. Every reader of a squawk uses this conversion.
@@ -4014,15 +3930,6 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-078** A late report applied by re-filtering keeps the track's run of rejected reports when the
   replay itself had no rejection, restart or resync (OA-TRK-231), so the rejection that would have
   re-initialised the filter still does.
-- **OA-TRK-079** A spill refuses a directory that exists and has anything in it, creates its column files
-  new, and on drop removes only those files (by name) and then the directory if it is empty; a file put
-  into the directory meanwhile survives.
-- **OA-TRK-280** A spill that fails partway through creating its column files removes only the files that call
-  created, and the directory only if that call created it: files another writer made in the same directory
-  survive.
-- **OA-TRK-080** Reading a spilled run checks every column file's size against the row count and refuses a
-  truncated or extended column of any of the 15, with a typed error naming the column and the bytes found
-  and expected.
 - **OA-TRK-081** A plot in the overhead cone (within about three degrees of the vertical, where the
   height barely depends on the elevation) is converted, by bisection on the elevation, to within 5 mm of
   the point it was made from; a plot whose altitude is higher than its range reaches by up to 500 m (the
@@ -4041,8 +3948,6 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-TRK-085** Every live track up to the configured capacity takes part in association: the
   association's limit is not below the tracker's capacity, and a tracker configured for more than the
   limit is refused when the fusion layer is made.
-- **OA-TRK-086** The digest of a spilled run equals the digest of the same rows in memory when rows have
-  no altitude: the altitude columns of such a row hash as zero in both.
 - **OA-TRK-087** A report the tracker did not take (a repeat, or one refused for its covariance) does not
   count toward a track's eligibility as a registration reference.
 - **OA-TRK-088** A bucket already processed is not processed again: inputs for it that arrive after the
@@ -4609,26 +4514,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 
 ## Historical release replay comparison (oa-track canonical output)
 
-- **OA-TRK-360** A tracker output row has one canonical byte form of 96 bytes: track address, time,
-  position, velocity, turn rate, altitude terms, position and velocity covariance terms, model
-  probabilities, flags, source-observed Mode 3/A code, its source time and same-time conflict state,
-  every field little-endian at a fixed offset (`oa_track::canon`), floats as
-  their IEEE bits with every NaN made the one fixed NaN first (`oa_math::canon_nan_f32`, whose sign and payload
-  would otherwise differ between machines), nothing else zeroed or normalised. The same row
-  gives the same bytes on every call, and the form built from a row in memory equals the form built
-  from the column files of a spilled run.
-- **OA-TRK-361** The digest of an output second is the SHA-256 of the canonical rows whose time
-  falls in that Unix second, in the order the tracker emitted them; the chain hash of a second is the
-  SHA-256 of the chain hash before it (32 zero bytes at the start), the second, its digest and its row
-  count. A change to one second changes that second's digest and every chain hash from it on, and
-  leaves the digests of the other seconds unchanged.
-- **OA-TRK-362** The retained `write_canon` serializer writes the digest and canonical row files for a spilled
-  run when output paths are supplied: the test verifies the digest header and rows, terminal digest, binary
-  header, and rows grouped by ascending second while preserving emission order within each second. Current
-  verification: `the_files_of_a_spilled_run_hold_the_digest_and_the_rows_grouped_by_second`
-  (`crates/oa-track/tests/canon.rs:189-230`).
 
-- **OA-TRK-363** Two runs of the tracker on the same input write byte-identical digest and rows files.
 
 ## Historical COMPASS export (oa-compass)
 
@@ -4637,15 +4523,6 @@ and of ERAM tracks as raw ASTERIX CAT062 Ed 1.21 for OpenATS COMPASS. The conver
 a record is core (`src/core`); the encoder glue, the files and the binary are shell. CAT021 export is not in
 scope.
 
-- **OA-TRK-370** The canonical row layout is tied to the spill column table at compile time: the
-  fields tile bytes 0 to 84 of the row once each, entry `i` of the field table is column `i`, and
-  every field range is checked before use, so there is no write that lands nowhere. Hex hashes
-  parse only as 64 lowercase digits.
-- **OA-TRK-371** A digest accepts at most 2^20 seconds and 2^20 rows in one second; a row that
-  would pass either is an error and is not counted, and the rows-file writer therefore never holds
-  a whole oversized second.
-- **OA-TRK-372** The header of a rows file is checked in full (magic, version, row size, exact
-  length), and the hash of a second's rows is computable from the rows alone (`hash_rows`).
 
 ## Independent track-set accuracy scoring
 
@@ -4665,8 +4542,6 @@ scope.
     and not negative. A singular innovation covariance changes nothing.
   - Limit: with the ADS-B lag, the shipped gate accepts a report forged 2 km away after a 9 s gap in the
     track's reports, against 10 s without the lag.
-- **OA-TRK-409** The retained canonical spill window writer emits only rows in the half-open requested
-  interval, preserves repeated rows, and matches the corresponding subset from a full run.
 
 ## M5 close-encounter record (oa-encounter, tools/oa-encounter)
 
@@ -4802,10 +4677,6 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   area exactly at the extent is accepted, one unit more is not.
 - **OA-SAF-019** Suppressions lost to a full log mark the net degraded (`SuppressionLogFull`, with
   the count) for the rest of the session (OA-SAF-024); the total lost stays counted.
-- **OA-SAF-020** The independent offline track monitor checks up to 128 caller-paired observations
-  and claims against an explicit clock and local-frame motion envelope. It distinguishes a
-  contradiction from missing, duplicate, stale, future, or unsupported evidence. A capacity refusal
-  leaves the output untouched. The mutation fixture reports detected and in-envelope missed changes.
 - **OA-SAF-021** A pair suppression names two distinct nonzero aircraft addresses, one existing
   alert's exact start time, a finite start/end window, reason and author. Addresses are canonicalized;
   only that alert instance is suppressed. Invalid or overlong requests and a full bounded table are
@@ -5250,15 +5121,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   has accepted, is by that unit.
 - **OA-FLT-023** The SFDPS replay tool refuses a recording directory the shared sealed-data guard names, before it lists or
   opens anything, and exits 2; every recording it reads is opened through the same guard.
-- **OA-FLT-025** `flights_flying_by_callsign` returns how many flights state a callsign and are flying
-  (a plan proposed, active or departed; not ended, not dropped), and the first of them. An empty
-  callsign names no flight. The join of an ADS-B track to a flight by callsign is not built.
 - **OA-FLT-029** The adapter makes a callsign upper case and trimmed, and the replay keeps the latest position of each flight,
   bounded, as of the time it ages in.
-- **OA-FLT-030** Where several flying flights state one callsign, all with the same departure and arrival, the callsign join may take
-  the one with the newest plan stamp (the later stamped time of any plan view, then the later message, then the larger GUFI), the
-  same one whatever the order the flights arrived in, and counts it as one aircraft with several plans; with another route among
-  them, or a route not stated, they stay rejected as several live flights.
 - **OA-FLT-031** The replay remembers the time of the latest refile conflict of each flight, bounded.
 - **OA-FLT-033** The core lists every flight that claims an aircraft address, newest first, by walking the chain of the address
   index, bounded by the table, and counts them all.
@@ -5529,11 +5393,6 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   and an off-map alert keeps the WARNING and CAUTION counts with `OFF n` (OA-DSP-093).
 - **OA-DSP-078** Explicit scene and replay top insets preserve the default 104 pixel view, validate additional reserved header space before allocation, and clip map primitives to the resulting map viewport.
 
-- **OA-DSP-079** The metering field compares exact supplied Unix-millisecond STA and ETA values using `STA - ETA`; the inclusive ±60,000 ms window is the only within-window classification.
-- **OA-DSP-080** A paired value outside the window preserves the signed difference and distinguishes early (ETA before STA) from late (ETA after STA).
-- **OA-DSP-081** Missing STA and ETA remain absent, including when both are missing; a later supplied schedule is compared against the current supplied ETA without substituting another meter point.
-- **OA-DSP-082** Difference and aggregate-counter overflow are explicit; a counter overflow refuses the observation without changing any counter.
-- **OA-DSP-083** A meter list refuses capacities above its fixed limit and refuses a push at capacity without changing prior rows; clearing permits reuse within the same allocation.
 - **OA-DSP-084** Codes 7500, 7600 and 7700 draw `HIJK`, `RDOF` and `EMRG` in the alert colour at every
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
   one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
