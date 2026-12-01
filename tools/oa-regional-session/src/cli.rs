@@ -3070,7 +3070,9 @@ mod recorded_hour_tests {
         let tick_ns = start + crate::surveillance::SECOND_NS;
         let window = RecordedHourWindow::new(start, tick_ns)?;
         let output_id = WARMUP_OUTPUT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let output = std::env::temp_dir().join(format!("oa-hour-audit-{output_id}"));
+        let output =
+            std::env::temp_dir().join(format!("oa-hour-audit-{}-{output_id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output);
         std::fs::create_dir(&output)
             .map_err(|error| format!("create temporary hour output: {error}"))?;
         let mut runtime = synthetic_hour_runtime();
