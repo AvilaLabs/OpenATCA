@@ -188,8 +188,8 @@ phrase "verified in test" does not appear in a monitoring plan.
 
 ## 12. Where this stands
 
-- The hazard log's status is `DRAFT_NOT_ASSESSED`. It holds 20 hazards at function level:
-  12 Catastrophic and 8 Hazardous, all with severity as an engineering candidate. They are
+- The hazard log's status is `DRAFT_NOT_ASSESSED`. It holds 21 hazards at function level:
+  12 Catastrophic and 9 Hazardous, all with severity as an engineering candidate. They are
   coarse; the SSHA and SHA will split them.
 - Likelihood, external barrier credit and assurance levels are not yet assigned.
 - Traceability is complete: every active safety requirement links to a hazard and to an exact

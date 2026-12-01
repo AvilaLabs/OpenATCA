@@ -37,7 +37,7 @@ The system is not in operational use. It runs on recorded and synthetic traffic.
 - **Determinism.** Tracker output is bit-identical on x86-64 and AArch64.
 - **Requirements.** 1,559 requirements in [REQUIREMENTS.md](../../REQUIREMENTS.md), each linked to
   at least one test or proof.
-- **Hazards.** 20 hazards in the [hazard log](../safety/hazard-log.json), each naming the
+- **Hazards.** 21 hazards in the [hazard log](../safety/hazard-log.json), each naming the
   requirements that mitigate it.
 
 ## 3. Assurance levels
