@@ -248,12 +248,11 @@ impl BlockGrid {
         self.visit(kind, query, |id, col, row| {
             if let Some(item) = items.get(id) {
                 let other = bounds(item);
-                let area = overlap_area(query, other);
-                if area > 0
-                    && cell_index(query.x0.max(other.x0), self.cols) == col
+                // No overlap adds nothing, in whichever cell it is met.
+                if cell_index(query.x0.max(other.x0), self.cols) == col
                     && cell_index(query.y0.max(other.y0), self.rows) == row
                 {
-                    sum = sum.saturating_add(area);
+                    sum = sum.saturating_add(overlap_area(query, other));
                 }
             }
             false
@@ -463,6 +462,14 @@ mod tests {
             y1: 90,
         };
         grid.insert(BLOCK_KIND_PLACED, 0, empty).unwrap();
+        assert!(grid.entries.is_empty());
+        let flat = TextBounds {
+            x0: 50,
+            y0: 50,
+            x1: 90,
+            y1: 50,
+        };
+        grid.insert(BLOCK_KIND_PLACED, 0, flat).unwrap();
         assert!(grid.entries.is_empty());
         let copy = grid.empty_like().unwrap();
         assert_eq!(copy.entry_capacity, 10 * ENTRIES_PER_TARGET + 100);
