@@ -356,6 +356,7 @@ class VddFixture(unittest.TestCase):
         self.assertIn("Traceability (every requirement linked", text)
         self.assertIn(hashlib.sha256(self.trace.read_bytes()).hexdigest(), text)
 
+    # REQ: OA-TRC-268
     def test_a_trace_report_that_records_a_failure_is_refused(self):
         passing = self.trace.read_text(encoding="utf-8")
         failing = {
@@ -379,6 +380,7 @@ class VddFixture(unittest.TestCase):
         self.trace.write_text(passing, encoding="utf-8")
         generate_vdd._trace_summary(self.trace)
 
+    # REQ: OA-TRC-268
     def test_a_trace_report_without_its_closing_sections_is_refused(self):
         self.trace.write_text(
             "Requirements with tests (1):\n  OA-GEN-001\n\nRequirements WITHOUT tests (0):\n\n"

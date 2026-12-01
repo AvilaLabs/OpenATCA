@@ -457,6 +457,26 @@ fn the_unsplit_list_is_fixed_and_the_allowlist_file_may_only_shrink() {
     assert_eq!(sorted, UNSPLIT_ALLOWED);
 }
 
+// REQ: OA-TRC-267
+#[test]
+fn a_name_in_the_fixed_list_that_is_not_unsplit_is_a_stale_entry() {
+    // the real list names oa-track; the clean fixture has no such crate
+    let rep = check(&fixture("good"));
+    assert!(
+        has(
+            &rep.failures,
+            "oa-track: B9: named in UNSPLIT_ALLOWED in classcheck.rs but not declared unsplit"
+        ),
+        "{:#?}",
+        rep.failures
+    );
+    // a fixed list that names exactly the unsplit crate raises no stale entry
+    assert!(!has(
+        &check_with(&fixture("good"), &["fx-old"]).failures,
+        "stale entry"
+    ));
+}
+
 // REQ: OA-TRC-208
 #[test]
 fn the_cargo_toml_reader_finds_name_class_dependencies_and_members() {
