@@ -402,12 +402,7 @@ fn filter_resync(old: &Filter, m: &Measurement) -> Filter {
                 evidence,
                 BaroRateEvidence::NotRisky | BaroRateEvidence::Corroborated
             ))
-        .then(|| {
-            (
-                f64::from(m.vrate_fpm) / 60.0,
-                VRATE_SIGMA_FPS * VRATE_SIGMA_FPS,
-            )
-        });
+        .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_SIGMA_FPS.powi(2)));
         f.v = v_update(&v, Some((f64::from(m.alt_ft), var)), rate);
         let mut history = *old;
         advance_baro_history(&mut history, m, evidence);
