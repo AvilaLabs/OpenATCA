@@ -1052,6 +1052,99 @@ fn producer_refusals_reach_the_heading_when_markers_carry_doubt() {
         .any(|text| text == "MSAW +3 NOT SHOWN (1 WARNING)"));
 }
 
+// Mutation killed: delete `graded: producer_refusals` from the doubt-aware producer input.
+// REQ: OA-DSP-090
+#[test]
+fn graded_producer_refusals_alone_reach_stats_and_overflow_text_with_doubt() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let mut list = list_for_render_budget(budget);
+    let stats = append_alert_markers_with_doubt(
+        &mut list,
+        &view,
+        &[],
+        &[],
+        1,
+        ProducerRefusalCounts {
+            caution: 2,
+            warning: 3,
+        },
+    )
+    .unwrap();
+    assert_eq!(stats.examined, 0);
+    assert_eq!(stats.drawn, 0);
+    assert_eq!(stats.caution, 0);
+    assert_eq!(stats.warning, 0);
+    assert_eq!(stats.protection_lost, 0);
+    assert_eq!(stats.omitted, 5);
+    assert!(texts(&list)
+        .iter()
+        .any(|text| text == "MSAW +5 NOT SHOWN (3 WARNING)"));
+}
+
+// Mutation killed: delete `graded: producer_refusals` from the doubt-aware producer input.
+// REQ: OA-DSP-090
+#[test]
+fn producer_refusals_add_to_the_omitted_total_beside_drawn_doubted_markers() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let mut list = list_for_render_budget(budget);
+    let markers = [
+        marker(1, MarkerState::Warning, CENTRE.0, CENTRE.1),
+        marker(2, MarkerState::Caution, CENTRE.0, CENTRE.1),
+    ];
+    let stats = append_alert_markers_with_doubt(
+        &mut list,
+        &view,
+        &markers,
+        &[true, false],
+        2,
+        ProducerRefusalCounts {
+            caution: 4,
+            warning: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(stats.examined, 2);
+    assert_eq!(stats.drawn, 2);
+    assert_eq!(stats.warning, 1);
+    assert_eq!(stats.caution, 1);
+    assert_eq!(stats.omitted, 6);
+    assert!(texts(&list)
+        .iter()
+        .any(|text| text == "MSAW +6 NOT SHOWN (2 WARNING)"));
+}
+
+// Mutation killed: wrap producer refusal counts instead of refusing a sum past u64.
+// REQ: OA-DSP-090
+#[test]
+fn producer_refusal_counts_that_overflow_u64_are_refused_with_doubt() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let mut list = list_for_render_budget(budget);
+    let error = append_alert_markers_with_doubt(
+        &mut list,
+        &view,
+        &[],
+        &[],
+        1,
+        ProducerRefusalCounts {
+            caution: u64::MAX,
+            warning: 1,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        DisplayError::TooLarge {
+            what: "producer refusal count",
+            limit,
+            ..
+        } if limit == u128::from(u64::MAX)
+    ));
+    assert!(texts(&list).is_empty());
+}
+
 // Mutation killed: treat an off-map alert as a partial heading that replaces the counts.
 // REQ: OA-DSP-093
 #[test]
