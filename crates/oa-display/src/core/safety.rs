@@ -28,7 +28,9 @@
 //!   refused state reports or clipped texts (counts of each that is not zero).
 //! * One line per net that is not plainly running: name, state, reason, area, count, age of the
 //!   state, and the number of inhibitions in force. A net whose suppressions were lost to a full
-//!   log reads degraded (`SUPPRESSION LOG FULL`).
+//!   log reads degraded (`SUPPRESSION LOG FULL`). A net with other degradations in force besides
+//!   the one its line names has a second line right after it, `<NET> ALSO: <REASON> <count>, ...`
+//!   (see [`net_also_line`]), so no reason hides behind another.
 //! * One line per feed that is not live: `SLOW`/`LOST` with message age, `NO MESSAGE SEEN`,
 //!   `REJECTED <count>` when only source frames were rejected, `CLOCK MISMATCH`, `DISCONNECTED`,
 //!   or a visible `>49D` lower bound if the age field is too small. A STATUS heartbeat does not
@@ -75,8 +77,8 @@ use oa_safety::inhibit::{
     text_of, InhibitTable, Inhibition, INHIBIT_CAP,
 };
 use oa_safety::net::{
-    net_name, net_statuses, reason_text, state_rejected, status_needs_banner, Area, NetState,
-    NetStatus, Reason, StateTable, NETS,
+    net_name, net_statuses, reason_text, state_rejected, status_needs_banner, AlsoReasons, Area,
+    NetState, NetStatus, Reason, StateTable, NETS, REASONS,
 };
 
 /// Inhibition outlines use the map text layer, above the map and below traffic.
@@ -94,9 +96,15 @@ pub const LAYER_BANNER: u8 = 15;
 pub const MAX_FEEDS: usize = 8;
 /// Bytes of a feed's name.
 pub const FEED_NAME_BYTES: usize = 8;
-/// Banner lines: the picture, the record, the four nets, the feeds, the unplaced-areas notice, the
-/// targets under the banner and the "more states" line that replaces a last one.
-pub const MAX_BANNER_LINES: usize = 1 + 1 + oa_safety::net::NET_COUNT + MAX_FEEDS + 1 + 1;
+/// Banner lines: the picture, the record, the four nets and the line of each net's other
+/// degradations, the feeds, the unplaced-areas notice, the targets under the banner and the "more
+/// states" line that replaces a last one.
+pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + MAX_FEEDS + 1 + 1;
+
+/// Longest a net's "also" line is written before it says how many reasons it left out, bytes. The
+/// line with its "more" tail (at most nine bytes) stays under the 96 characters of the longest net
+/// line, so it needs no more room.
+const ALSO_LINE_CHARS: usize = 80;
 
 const BANNER_SIZE: u8 = 12;
 /// Space left at the bottom of the frame for the traffic notices (`TARGETS NOT DRAWN` and the like).
@@ -331,6 +339,42 @@ pub fn net_line(b: &mut TextBuf, s: &NetStatus) {
     }
 }
 
+/// The banner line of the degradations a net has besides the one its own line names, or an empty
+/// line (and false) when it has none: `MSAW ALSO: SUPPRESSION LOG FULL 3, OBSTACLES REJECTED 12`.
+/// A reason that would take the line past [`ALSO_LINE_CHARS`] is not written; the tail
+/// ` +N MORE` says how many.
+pub fn net_also_line(b: &mut TextBuf, s: &NetStatus) -> bool {
+    text_clear(b);
+    if s.also.is_empty() {
+        return false;
+    }
+    text_push_str(b, net_name(s.net));
+    text_push_str(b, " ALSO: ");
+    let mut left = s.also.len();
+    let mut first = true;
+    for (reason, count) in s.also.iter() {
+        let before = *b;
+        if !first {
+            text_push_str(b, ", ");
+        }
+        text_push_str(b, reason_text(reason));
+        text_push_char(b, b' ');
+        push_capped(b, u64::from(count), SHOW_MAX);
+        if text_str(b).len() > ALSO_LINE_CHARS {
+            *b = before;
+            break;
+        }
+        first = false;
+        left = left.saturating_sub(1);
+    }
+    if left > 0 {
+        text_push_str(b, " +");
+        text_push_dec(b, u64::try_from(left).unwrap_or(u64::MAX), 0);
+        text_push_str(b, " MORE");
+    }
+    true
+}
+
 /// The banner line of a feed that is not live (empty for a live one).
 pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
     text_clear(b);
@@ -440,6 +484,9 @@ fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut 
             net_line(tb, &ns);
             banner_add(b, tb, st);
             st.nets_shown += 1;
+            if net_also_line(tb, &ns) {
+                banner_add(b, tb, st);
+            }
         }
     }
 }
@@ -737,6 +784,7 @@ pub(crate) fn reserved_header_maximum_width(
             state: NetState::Inhibited,
             inhibitions: maximum_inhibitions,
             age_ns: Some(i64::MAX),
+            also: AlsoReasons::NONE,
         };
         net_line(&mut text, &inhibited);
         measure(&text)?;
@@ -754,6 +802,8 @@ pub(crate) fn reserved_header_maximum_width(
             Reason::RadiusCapped,
             Reason::DevelopmentParameters,
             Reason::CycleFailed,
+            Reason::ObstacleRejected,
+            Reason::ObstacleOutOfDate,
         ] {
             for area in [Area::Whole, Area::Polygon(u32::MAX)] {
                 let degraded = NetStatus {
@@ -765,6 +815,7 @@ pub(crate) fn reserved_header_maximum_width(
                     },
                     inhibitions: maximum_inhibitions,
                     age_ns: Some(i64::MAX),
+                    also: AlsoReasons::NONE,
                 };
                 net_line(&mut text, &degraded);
                 measure(&text)?;
@@ -774,10 +825,22 @@ pub(crate) fn reserved_header_maximum_width(
                 state: NetState::Unavailable { reason },
                 inhibitions: maximum_inhibitions,
                 age_ns: Some(i64::MAX),
+                also: AlsoReasons::NONE,
             };
             net_line(&mut text, &unavailable);
             measure(&text)?;
         }
+        // The line of the other degradations, with every reason held at the largest count.
+        let all = AlsoReasons::of(&REASONS.map(|r| (r, u32::MAX)));
+        let also = NetStatus {
+            net,
+            state: NetState::Running,
+            inhibitions: 0,
+            age_ns: None,
+            also: all,
+        };
+        net_also_line(&mut text, &also);
+        measure(&text)?;
     }
 
     let feed_name = *b"WWWWWWWW";

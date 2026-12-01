@@ -6,7 +6,7 @@ use crate::grid::Grid;
 use crate::lzw::lzw_decode;
 use crate::{
     TiffError, MAX_ASCII_BYTES, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IFD_ENTRIES, MAX_PIXELS,
-    MAX_SEGMENT_BYTES, MAX_TAG_COUNT,
+    MAX_PLAUSIBLE_M, MAX_SEGMENT_BYTES, MAX_TAG_COUNT, MIN_PLAUSIBLE_M,
 };
 
 const TAG_WIDTH: u16 = 256;
@@ -694,11 +694,23 @@ fn read_geotiff_inner(data: &[u8], limits: Option<ReadLimits>) -> Result<Grid, T
         if !v.is_finite() || declared {
             *v = f32::NAN;
             nodata_count = nodata_count.saturating_add(1);
-        } else if geo.vertical_unit_m != 1.0 {
-            // A finite elevation times a factor of at most 1: the narrowing loses only precision.
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                *v = (f64::from(*v) * geo.vertical_unit_m) as f32;
+        } else {
+            if geo.vertical_unit_m != 1.0 {
+                // A finite elevation times a factor of at most 1: the narrowing loses only
+                // precision.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    *v = (f64::from(*v) * geo.vertical_unit_m) as f32;
+                }
+            }
+            // A file that declares no nodata cannot say which value is a void: a sentinel such as
+            // -9999 or -32768 would be read as a height. Any elevation outside what the earth
+            // holds refuses the whole tile (RULESET S1).
+            if geo.nodata.is_none() && !(MIN_PLAUSIBLE_M..=MAX_PLAUSIBLE_M).contains(&*v) {
+                // A finite f32 in millimetres is far inside an i64; the cast saturates anyway.
+                #[allow(clippy::cast_possible_truncation)]
+                let millimetres = (f64::from(*v) * 1000.0).round() as i64;
+                return Err(TiffError::ImplausibleElevation { millimetres });
             }
         }
     }

@@ -11,6 +11,8 @@ const KEY_RASTER_TYPE: u64 = 1025;
 const KEY_GEOGRAPHIC_TYPE: u64 = 2048;
 const KEY_VERTICAL_CS: u64 = 4096;
 const KEY_VERTICAL_UNITS: u64 = 4099;
+/// EPSG code of NAVD88 height, the vertical datum of the FAA's AMSL values and of 3DEP.
+const VERTICAL_NAVD88: u64 = 5703;
 
 const MODEL_TYPE_GEOGRAPHIC: u64 = 2;
 const RASTER_PIXEL_IS_AREA: u64 = 1;
@@ -59,7 +61,7 @@ pub struct Geo {
     pub point_registered: bool,
     /// EPSG geographic code, 4269 or 4326.
     pub crs: u16,
-    /// EPSG vertical CS key when present (3DEP: 5703, NAVD88 height).
+    /// EPSG vertical CS key when present: only 5703 (NAVD88 height, as 3DEP) is accepted.
     pub vertical_cs: Option<u16>,
     /// Metres per vertical unit of the samples: 1 for metres or no unit key, 0.3048 for feet,
     /// 1200/3937 for US survey feet.
@@ -152,7 +154,13 @@ pub fn georeference(t: &GeoTags, width: u32, height: u32) -> Result<Geo, TiffErr
         }
         None => return Err(TiffError::GeoRef("GeographicType key missing")),
     };
-    let vertical_cs = short_key(KEY_VERTICAL_CS)?.and_then(|v| u16::try_from(v).ok());
+    // A declared vertical datum must be NAVD88: another one (an ellipsoidal height, EGM96, a local
+    // datum) differs from it by tens of metres, which is refused rather than read as NAVD88.
+    let vertical_cs = match short_key(KEY_VERTICAL_CS)? {
+        None => None,
+        Some(VERTICAL_NAVD88) => Some(5703),
+        Some(other) => return Err(TiffError::VerticalDatum(other)),
+    };
     // GeoTIFF 1.1: the default vertical unit is the metre.
     let vertical_unit_m = match short_key(KEY_VERTICAL_UNITS)? {
         Some(UNIT_METRE) | None => 1.0,

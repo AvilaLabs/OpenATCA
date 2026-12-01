@@ -151,6 +151,11 @@ pub struct RegionalProvenance {
     pub chart_available: bool,
     pub metar_source_files: usize,
     pub dof_records: usize,
+    /// Obstacle lines refused while reading the DOF files, over all files. The obstacles on them
+    /// are missing from the floor, so any above zero degrades MSAW for the whole session.
+    pub dof_rejected_lines: u64,
+    /// The currency (effective) date of each DOF file, in the order the files were given.
+    pub dof_currencies: Vec<oa_dof::Currency>,
     pub metar_rows: u64,
     pub metar_stations: u64,
     /// METAR records the parser refused, and records whose altimeter disagreed with the report
@@ -484,7 +489,7 @@ pub fn load_regional_data(
     validate_regional_paths(paths, limits)?;
     let mut sources = Vec::new();
     let (settings, areas) = load_regional_config(paths, limits, &mut sources)?;
-    let (obstacles, dof_total_records) = load_obstacles(paths, limits, &mut sources)?;
+    let (obstacles, dof_total_records, dof_facts) = load_obstacles(paths, limits, &mut sources)?;
     let qnh = load_qnh(paths, limits, weather, &settings, &mut sources)?;
     let obstacle_source_present = obstacles.is_some();
     let mut floors = Floors::new(paths.terrain_dir.clone(), obstacles, None);
@@ -516,6 +521,8 @@ pub fn load_regional_data(
         chart_available: floors.has_chart(),
         metar_source_files: paths.metar_files.len(),
         dof_records: dof_total_records,
+        dof_rejected_lines: dof_facts.rejected_lines,
+        dof_currencies: dof_facts.currencies,
         metar_rows: qnh.stats.rows,
         metar_stations: qnh.stats.stations,
         metar_refused: qnh.stats.metar_refused,
@@ -579,12 +586,21 @@ fn load_regional_config(
     Ok((settings, areas))
 }
 
+/// What the DOF files said about themselves besides their obstacles.
+#[derive(Default)]
+// A7.2: cold startup record, size guard waived.
+struct DofFacts {
+    rejected_lines: u64,
+    currencies: Vec<oa_dof::Currency>,
+}
+
 fn load_obstacles(
     paths: &RegionalDataPaths,
     limits: RegionalDataLimits,
     sources: &mut Vec<RegionalSourceEvidence>,
-) -> Result<(Option<ObstacleIndex>, usize), String> {
+) -> Result<(Option<ObstacleIndex>, usize, DofFacts), String> {
     let mut obstacles: Option<ObstacleIndex> = None;
+    let mut facts = DofFacts::default();
     let mut dof_total_records = 0usize;
     let mut dof_total_coverage = 0u64;
     let mut dof_compressed_total = 0u64;
@@ -619,6 +635,8 @@ fn load_obstacles(
     let mut parsed_dof = Vec::with_capacity(decoded_dof.len());
     for (path, source_evidence, data) in decoded_dof {
         let dof = parse_dof_data(&path, &data, limits)?;
+        facts.rejected_lines = facts.rejected_lines.saturating_add(dof.rejected_total);
+        facts.currencies.push(dof.currency);
         dof_total_records = dof_total_records.saturating_add(dof.lat_e7.len());
         if dof_total_records > limits.max_dof_records {
             return Err("combined DOF record limit exceeded".into());
@@ -637,7 +655,7 @@ fn load_obstacles(
         }
         sources.push(source_evidence);
     }
-    Ok((obstacles, dof_total_records))
+    Ok((obstacles, dof_total_records, facts))
 }
 
 fn load_qnh(

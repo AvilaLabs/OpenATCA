@@ -345,6 +345,72 @@ pub fn vertical_accuracy_m(code: u8) -> Option<f64> {
     vertical_accuracy_ft(code).map(|f| f * METRES_PER_FOOT)
 }
 
+/// Largest horizontal accuracy in the README table, metres: code `8`, one nautical mile.
+pub const MAX_HORIZONTAL_ACCURACY_M: f64 = METRES_PER_NM;
+/// Largest vertical accuracy in the README table, feet: code `H`.
+pub const MAX_VERTICAL_ACCURACY_FT: f64 = 1000.0;
+
+/// Horizontal position accuracy in whole metres, rounded up, for use as a safety margin: the
+/// README table value of the code, and for a blank, unknown (`9`) or invalid code the largest
+/// value in the table ([`MAX_HORIZONTAL_ACCURACY_M`]), never a smaller one (RULESET S1).
+// The table's values are at most 1852 m: the rounded-up value is a whole number inside u16.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn horizontal_accuracy_bound_m(code: u8) -> u16 {
+    let m = horizontal_accuracy_m(code).unwrap_or(MAX_HORIZONTAL_ACCURACY_M);
+    m.ceil().clamp(0.0, f64::from(u16::MAX)) as u16
+}
+
+/// Vertical accuracy in whole feet for use as a safety margin: the README table value of the
+/// code, and for a blank, unknown (`I`) or invalid code the largest value in the table
+/// ([`MAX_VERTICAL_ACCURACY_FT`]), never a smaller one (RULESET S1).
+// The table's values are whole feet, at most 1000: the value is a whole number inside u16.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn vertical_accuracy_bound_ft(code: u8) -> u16 {
+    let ft = vertical_accuracy_ft(code).unwrap_or(MAX_VERTICAL_ACCURACY_FT);
+    ft.ceil().clamp(0.0, f64::from(u16::MAX)) as u16
+}
+
+/// Days a DOF file stays current: the FAA publishes a new one every 56 days.
+pub const CURRENCY_DAYS: i64 = 56;
+
+/// Days since 1970-01-01 of the civil date of a currency line (proleptic Gregorian, the days from
+/// civil method). The parser has already validated the date.
+// The inputs are a u16 year and u8 month and day: no term can overflow an i64.
+#[allow(clippy::arithmetic_side_effects)]
+pub fn currency_epoch_day(c: &Currency) -> i64 {
+    let (y, m, d) = (i64::from(c.year), i64::from(c.month), i64::from(c.day));
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// How a file's currency date stands against the day of the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrencyState {
+    /// The session day is the effective date or up to [`CURRENCY_DAYS`] days after it.
+    Current,
+    /// The session day is before the effective date: the file is not yet in force.
+    NotYetEffective,
+    /// The session day is more than [`CURRENCY_DAYS`] days after the effective date.
+    OutOfDate,
+}
+
+/// The state of a file with currency `c` on the session day `session_day` (days since 1970-01-01).
+pub fn currency_state(c: &Currency, session_day: i64) -> CurrencyState {
+    let effective = currency_epoch_day(c);
+    if session_day < effective {
+        CurrencyState::NotYetEffective
+    } else if session_day.saturating_sub(effective) > CURRENCY_DAYS {
+        CurrencyState::OutOfDate
+    } else {
+        CurrencyState::Current
+    }
+}
+
 /// The README's name for a lighting letter.
 pub fn lighting_name(code: u8) -> Option<&'static str> {
     Some(match code {

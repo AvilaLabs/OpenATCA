@@ -80,6 +80,39 @@ pub enum Reason {
     /// The net's cycle failed and the service stays failed until it is rebuilt: its evaluation can
     /// no longer be relied on. The session that owns the service carries the kind of the failure.
     CycleFailed = 13,
+    /// Obstacle (DOF) lines were refused while reading the data: those obstacles are missing from
+    /// the floor. `count` is the number of lines refused. Set by the session that loaded them.
+    ObstacleRejected = 14,
+    /// The obstacle file is out of date (or not yet in force) for the session's date. Set by the
+    /// session that owns the data.
+    ObstacleOutOfDate = 15,
+}
+
+/// Every reason, in code order.
+pub const REASONS: [Reason; 15] = [
+    Reason::BudgetExceeded,
+    Reason::AltimeterRefused,
+    Reason::SurveillanceLost,
+    Reason::AltitudeMissing,
+    Reason::InputMissing,
+    Reason::Maintenance,
+    Reason::StateStale,
+    Reason::NeverReported,
+    Reason::TimeInconsistent,
+    Reason::SuppressionLogFull,
+    Reason::RadiusCapped,
+    Reason::DevelopmentParameters,
+    Reason::CycleFailed,
+    Reason::ObstacleRejected,
+    Reason::ObstacleOutOfDate,
+];
+
+/// Slots of a per-reason table: indexed by the reason's code, so one more than the largest code.
+const REASON_SLOTS: usize = 16;
+
+/// The position of a reason in a per-reason table.
+fn reason_slot(r: Reason) -> usize {
+    r as usize
 }
 
 /// The text of a reason: at most 20 characters, so that the longest banner line fits its buffer.
@@ -99,6 +132,8 @@ pub fn reason_text(r: Reason) -> &'static str {
         // The 20-character limit leaves no room to add "not facility minima".
         Reason::DevelopmentParameters => "DEVELOPMENT SETTINGS",
         Reason::CycleFailed => "CYCLE FAILED",
+        Reason::ObstacleRejected => "OBSTACLES REJECTED",
+        Reason::ObstacleOutOfDate => "OBSTACLE OUT OF DATE",
     }
 }
 
@@ -152,6 +187,70 @@ pub struct NetStatus {
     pub state: NetState,
     pub inhibitions: u32,
     pub age_ns: Option<i64>,
+    /// The other degradations in force beside the one `state` names: every latched reason (see
+    /// [`state_latch`]) and a suppression log that lost entries. Empty unless degraded.
+    pub also: AlsoReasons,
+}
+
+/// The counts of the degraded reasons in force besides the one a [`NetState`] names, by reason.
+/// A count of zero is a reason not in force. Plain data (A1).
+// A7.2: cold struct, size guard waived (four per frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlsoReasons {
+    counts: [u32; REASON_SLOTS],
+}
+
+impl AlsoReasons {
+    /// No other reason.
+    pub const NONE: AlsoReasons = AlsoReasons {
+        counts: [0; REASON_SLOTS],
+    };
+
+    /// The reasons given with their counts; a reason given twice takes the larger count, one with
+    /// a count of zero is not in force.
+    pub fn of(items: &[(Reason, u32)]) -> AlsoReasons {
+        let mut a = AlsoReasons::NONE;
+        for &(r, c) in items {
+            if let Some(slot) = a.counts.get_mut(reason_slot(r)) {
+                *slot = (*slot).max(c);
+            }
+        }
+        a
+    }
+
+    /// The count of `r`, zero when it is not in force.
+    pub fn count(&self, r: Reason) -> u32 {
+        self.counts.get(reason_slot(r)).copied().unwrap_or(0)
+    }
+
+    /// Number of reasons in force.
+    pub fn len(&self) -> usize {
+        self.counts.iter().filter(|&&c| c > 0).count()
+    }
+
+    /// True if no reason is in force.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The first reason in force by code, with its count.
+    fn first(&self) -> Option<(Reason, u32)> {
+        self.iter().next()
+    }
+
+    fn clear(&mut self, r: Reason) {
+        if let Some(c) = self.counts.get_mut(reason_slot(r)) {
+            *c = 0;
+        }
+    }
+
+    /// The reasons in force with their counts, in code order.
+    pub fn iter(&self) -> impl Iterator<Item = (Reason, u32)> + '_ {
+        REASONS
+            .iter()
+            .map(|&r| (r, self.count(r)))
+            .filter(|&(_, c)| c > 0)
+    }
 }
 
 /// True if the net is anything but plainly running: the display must say so.
@@ -177,6 +276,8 @@ pub struct StateTable {
     stale_limit_ns: i64,
     /// A report may be dated at most this far after the report-time clock.
     future_horizon_ns: i64,
+    /// Standing degradations by net and reason (see [`state_latch`]); zero is not in force.
+    latched: [[u32; REASON_SLOTS]; NET_COUNT],
     rejected: u32,
     future_rejected: u32,
     backdated_applied: u32,
@@ -216,6 +317,7 @@ pub fn state_table_new(
         }; NET_COUNT],
         stale_limit_ns,
         future_horizon_ns,
+        latched: [[0; REASON_SLOTS]; NET_COUNT],
         rejected: 0,
         future_rejected: 0,
         backdated_applied: 0,
@@ -275,6 +377,45 @@ pub fn state_report(
     Ok(())
 }
 
+/// Holds `reason` in force on `net` for the life of the table, with `count` of what it affects:
+/// every later status of the net is degraded and names it, whatever the net reports each cycle
+/// and whatever else is degraded (the reasons are shown together). A reason is never lifted. The
+/// count is the largest given, so the call is repeated each cycle without growing it. A count of
+/// zero holds nothing. For a standing condition of the session's data.
+pub fn state_latch(t: &mut StateTable, net: NetId, reason: Reason, count: u32) {
+    if let Some(c) = t
+        .latched
+        .get_mut(net_index(net))
+        .and_then(|row| row.get_mut(reason_slot(reason)))
+    {
+        *c = (*c).max(count);
+    }
+}
+
+/// Like [`state_latch`] but adds `count` to what is held, for a loss counted a cycle at a time
+/// (saturating at `u32::MAX`).
+pub fn state_latch_add(t: &mut StateTable, net: NetId, reason: Reason, count: u32) {
+    if count == 0 {
+        return;
+    }
+    if let Some(c) = t
+        .latched
+        .get_mut(net_index(net))
+        .and_then(|row| row.get_mut(reason_slot(reason)))
+    {
+        *c = (*c).saturating_add(count);
+    }
+}
+
+/// The count held for `reason` on `net` by [`state_latch`] and [`state_latch_add`]; zero if none.
+pub fn state_latched(t: &StateTable, net: NetId, reason: Reason) -> u32 {
+    t.latched
+        .get(net_index(net))
+        .and_then(|row| row.get(reason_slot(reason)))
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Reports refused, dated before the stored one without being worse, or too far ahead.
 pub fn state_rejected(t: &StateTable) -> u32 {
     t.rejected.saturating_add(t.future_rejected)
@@ -299,7 +440,10 @@ pub fn state_stale_limit(t: &StateTable) -> i64 {
 /// limit is still current) is `Unavailable(StateStale)`; a net whose last offered report was
 /// refused as dated too far ahead is `Unavailable(TimeInconsistent)`; never reported is `Unavailable(NeverReported)`; a report dated
 /// after `now_ns` is `Unavailable(TimeInconsistent)`. A running net with an inhibition in force is
-/// `Inhibited`. Work: one pass over the inhibition table.
+/// `Inhibited`. Every degradation in force is carried: the one the net reports, and in
+/// [`NetStatus::also`] each latched reason ([`state_latch`]) and a suppression log that lost
+/// entries; a running net with any of them reads degraded, naming the first by code. Work: one pass
+/// over the inhibition table.
 pub fn net_status(st: &StateTable, inh: &InhibitTable, net: NetId, now_ns: TimeNs) -> NetStatus {
     let inhibitions = inhibits_in_force(inh, net, now_ns);
     let unavailable = |reason, age_ns| NetStatus {
@@ -307,6 +451,7 @@ pub fn net_status(st: &StateTable, inh: &InhibitTable, net: NetId, now_ns: TimeN
         state: NetState::Unavailable { reason },
         inhibitions,
         age_ns,
+        also: AlsoReasons::NONE,
     };
     let Some(slot) = st.slots.get(net_index(net)) else {
         return unavailable(Reason::NeverReported, None);
@@ -326,32 +471,63 @@ pub fn net_status(st: &StateTable, inh: &InhibitTable, net: NetId, now_ns: TimeN
     if age > st.stale_limit_ns {
         return unavailable(Reason::StateStale, Some(age));
     }
-    // Suppressions were lost on this net since the log was last cleared: say so, whatever else.
-    let lost = suppressed_overflow_net(inh, net);
-    let state = match slot.report {
-        NetReport::Running if lost > 0 => NetState::Degraded {
-            reason: Reason::SuppressionLogFull,
-            area: Area::Whole,
-            count: u32::try_from(lost).unwrap_or(u32::MAX),
+    // Every degradation in force is shown together: the latched ones, and suppressions lost on this
+    // net since the log was last cleared, whatever else the net reports.
+    let mut standing = AlsoReasons {
+        counts: st
+            .latched
+            .get(net_index(net))
+            .copied()
+            .unwrap_or([0; REASON_SLOTS]),
+    };
+    let lost = u32::try_from(suppressed_overflow_net(inh, net)).unwrap_or(u32::MAX);
+    if let Some(c) = standing
+        .counts
+        .get_mut(reason_slot(Reason::SuppressionLogFull))
+    {
+        *c = (*c).max(lost);
+    }
+    let (state, also) = match slot.report {
+        NetReport::Running => match standing.first() {
+            Some((reason, count)) => {
+                standing.clear(reason);
+                (
+                    NetState::Degraded {
+                        reason,
+                        area: Area::Whole,
+                        count,
+                    },
+                    standing,
+                )
+            }
+            None if inhibitions > 0 => (NetState::Inhibited, AlsoReasons::NONE),
+            None => (NetState::Running, AlsoReasons::NONE),
         },
-        NetReport::Running if inhibitions > 0 => NetState::Inhibited,
-        NetReport::Running => NetState::Running,
         NetReport::Degraded {
             reason,
             area,
             count,
-        } => NetState::Degraded {
-            reason,
-            area,
-            count,
-        },
-        NetReport::Unavailable { reason } => NetState::Unavailable { reason },
+        } => {
+            // The same reason held and reported: one entry, the larger count.
+            let held = standing.count(reason);
+            standing.clear(reason);
+            (
+                NetState::Degraded {
+                    reason,
+                    area,
+                    count: count.max(held),
+                },
+                standing,
+            )
+        }
+        NetReport::Unavailable { reason } => (NetState::Unavailable { reason }, AlsoReasons::NONE),
     };
     NetStatus {
         net,
         state,
         inhibitions,
         age_ns: Some(age),
+        also,
     }
 }
 

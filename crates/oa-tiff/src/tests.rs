@@ -164,6 +164,9 @@ fn predictors_two_and_three() {
                 s.predictor = 3;
                 s.tile = tile;
                 s.rows_per_strip = 4;
+                // The codec test uses values beyond the plausible range: declare a nodata that
+                // no sample equals, so the undeclared-nodata range check does not apply.
+                s.nodata = Some("-777777".into());
                 same_samples(&grid_of(&s), &data);
                 // Predictor 2 on 16-bit integers (values that make differences negative).
                 let ints: Vec<f32> = (0..45 * 33)
@@ -176,6 +179,7 @@ fn predictors_two_and_three() {
                 s.predictor = 2;
                 s.tile = tile;
                 s.rows_per_strip = 4;
+                s.nodata = Some("-777777".into());
                 same_samples(&grid_of(&s), &ints);
             }
         }
@@ -199,6 +203,7 @@ fn predictors_two_and_three() {
     let mut s = Spec::new(4, 3, odd.clone());
     s.predictor = 3;
     s.compression = 8;
+    s.nodata = Some("-777777".into());
     let g = grid_of(&s);
     for (a, b) in g.elev.iter().zip(&odd) {
         assert_eq!(a.to_bits(), b.to_bits());
@@ -211,6 +216,8 @@ fn sample_formats_and_refusals() {
     let ints: Vec<f32> = (0..30).map(|i| (i * 100 - 1000) as f32).collect();
     let mut s = Spec::new(6, 5, ints.clone());
     s.fmt = Fmt::I16;
+    // Heights down to -1000 m are beyond the plausible range: declare a nodata no sample equals.
+    s.nodata = Some("-777777".into());
     same_samples(&grid_of(&s), &ints);
     // Predictor 2 on floats and predictor 3 on integers are meaningless: refused.
     let mut s = Spec::new(6, 5, ints.clone());
@@ -239,7 +246,9 @@ fn sample_formats_and_refusals() {
         ));
     }
     // Break BitsPerSample to 8 and SampleFormat to unsigned: find the tags by rebuilding.
-    let good = build(&Spec::new(6, 5, ints.clone()));
+    let mut s = Spec::new(6, 5, ints.clone());
+    s.nodata = Some("-777777".into());
+    let good = build(&s);
     assert!(read_geotiff(&good).is_ok());
 }
 
@@ -1134,4 +1143,116 @@ fn read_file_refuses_a_sealed_path() {
     let p = std::path::Path::new("/x/raw/adsblol/2026.11.21/a.tif");
     let e = read_file(p).unwrap_err().to_string();
     assert!(e.contains("OA-SEAL-001"), "{e}");
+}
+
+fn undeclared_refusal(s: &Spec) -> Option<i64> {
+    match read_geotiff(&build(s)) {
+        Err(TiffError::ImplausibleElevation { millimetres }) => Some(millimetres),
+        Ok(_) => None,
+        Err(e) => panic!("unexpected error {e}"),
+    }
+}
+
+// REQ: OA-TIFF-096
+#[test]
+fn a_file_without_declared_nodata_refuses_an_elevation_outside_the_plausible_range() {
+    // The limits are -1,500 ft = -457.2 m and 29,500 ft = 8,991.6 m (0.3048 m per foot):
+    // 1500 * 0.3048 = 457.2 and 29500 * 0.3048 = 8991.6.
+    assert_eq!(MIN_PLAUSIBLE_M, -457.2);
+    assert_eq!(MAX_PLAUSIBLE_M, 8991.6);
+    let one = |v: f32| {
+        let mut s = Spec::new(2, 2, vec![100.0, 100.0, 100.0, v]);
+        s.nodata = None;
+        s
+    };
+    // Float32 metres: exactly at each limit and the adjacent representable value inside are read;
+    // the adjacent value outside refuses the whole tile (the other samples are fine).
+    let step =
+        |v: f32, up: bool| f32::from_bits(if up { v.to_bits() + 1 } else { v.to_bits() - 1 });
+    // For the negative limit, a larger bit pattern is a larger magnitude: lower and outside.
+    assert_eq!(undeclared_refusal(&one(MIN_PLAUSIBLE_M)), None);
+    assert_eq!(undeclared_refusal(&one(step(MIN_PLAUSIBLE_M, false))), None);
+    assert!(undeclared_refusal(&one(step(MIN_PLAUSIBLE_M, true))).is_some());
+    assert_eq!(undeclared_refusal(&one(MAX_PLAUSIBLE_M)), None);
+    assert_eq!(undeclared_refusal(&one(step(MAX_PLAUSIBLE_M, false))), None);
+    assert!(undeclared_refusal(&one(step(MAX_PLAUSIBLE_M, true))).is_some());
+    // Int16 metres: -457 and 8991 are read; -458 and 8992 are over a metre outside.
+    let ints = |v: f32| {
+        let mut s = one(v);
+        s.fmt = Fmt::I16;
+        s
+    };
+    for (v, refused) in [
+        (-457.0, false),
+        (-458.0, true),
+        (8991.0, false),
+        (8992.0, true),
+    ] {
+        assert_eq!(undeclared_refusal(&ints(v)).is_some(), refused, "{v} m");
+    }
+    // Feet (EPSG 9002) are converted first: -1500 ft and 29500 ft are at the limits, one foot
+    // further out is -1501 ft = -457.5048 m and 29501 ft = 8991.9048 m.
+    let feet = |v: f32| {
+        let mut s = ints(v);
+        s.vertical_units = Some(9002);
+        s
+    };
+    for (v, refused) in [
+        (-1500.0, false),
+        (-1501.0, true),
+        (29500.0, false),
+        (29501.0, true),
+    ] {
+        assert_eq!(undeclared_refusal(&feet(v)).is_some(), refused, "{v} ft");
+    }
+    // The void sentinels are refused, and the error says what was found, in millimetres.
+    assert_eq!(undeclared_refusal(&one(-9999.0)), Some(-9_999_000));
+    assert_eq!(undeclared_refusal(&ints(-32768.0)), Some(-32_768_000));
+    // NaN and infinite samples are still nodata, not a refusal.
+    let mut s = one(f32::NAN);
+    s.data[0] = f32::INFINITY;
+    assert_eq!(grid_of(&s).nodata_count, 2);
+    // A declared nodata keeps working as before: its own value is nodata, and any other value
+    // is read as a height whatever it is, including one outside the range.
+    let mut s = one(-9999.0);
+    s.nodata = Some("-9999".into());
+    let g = grid_of(&s);
+    assert_eq!(g.nodata_count, 1);
+    assert!(g.elev[3].is_nan());
+    let mut s = one(-32768.0);
+    s.nodata = Some("-9999".into());
+    assert_eq!(grid_of(&s).elev[3], -32768.0);
+    let mut s = one(-9999.0);
+    s.nodata = Some("nan".into());
+    assert_eq!(grid_of(&s).elev[3], -9999.0);
+    // The refusal reads as text.
+    let e = read_geotiff(&build(&one(-9999.0))).unwrap_err().to_string();
+    assert!(
+        e.contains("-9999000 mm") && e.contains("no declared nodata"),
+        "{e}"
+    );
+}
+
+// REQ: OA-TIFF-097
+#[test]
+fn only_navd88_or_no_vertical_datum_is_accepted() {
+    let base = Spec::new(4, 4, surface(4, 4));
+    // None declared (the default of the fixture) and NAVD88 (EPSG 5703) are read.
+    assert_eq!(grid_of(&base).vertical_cs, None);
+    let mut s = base.clone();
+    s.vertical = Some(5703);
+    assert_eq!(grid_of(&s).vertical_cs, Some(5703));
+    // The neighbours of 5703, NGVD29 (5702), EGM2008 (3855), EGM96 (5773), the undefined code 0
+    // and the largest short are refused with the code in the error.
+    for code in [5702u16, 5704, 3855, 5773, 0, 1, 32767, u16::MAX] {
+        let mut s = base.clone();
+        s.vertical = Some(code);
+        assert_eq!(
+            read_geotiff(&build(&s)).err(),
+            Some(TiffError::VerticalDatum(u64::from(code))),
+            "code {code}"
+        );
+    }
+    let e = TiffError::VerticalDatum(5702).to_string();
+    assert!(e.contains("5702") && e.contains("NAVD88"), "{e}");
 }

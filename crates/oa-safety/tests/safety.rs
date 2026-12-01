@@ -1066,3 +1066,293 @@ fn lost_suppressions_mark_only_their_net_degraded_until_the_log_is_cleared() {
     );
     assert_eq!(suppressed_overflow(&inh), 1);
 }
+
+fn running_table(net: NetId) -> StateTable {
+    let mut st = table_new(10 * S).unwrap();
+    report(&mut st, net, NetReport::Running, 5 * S).unwrap();
+    st
+}
+
+fn status_of(st: &StateTable, inh: &InhibitTable, net: NetId) -> NetStatus {
+    net_status(st, inh, net, 5 * S)
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn a_lost_suppression_latches_for_the_life_of_the_table_and_is_shown() {
+    let inh = table();
+    let mut st = running_table(NetId::Msaw);
+    assert_eq!(status_of(&st, &inh, NetId::Msaw).state, NetState::Running);
+    // Three entries lost in one cycle, then the log is cleared (the table's own mark is zero).
+    state_latch_add(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 3);
+    assert_eq!(suppressed_overflow_net(&inh, NetId::Msaw), 0);
+    let degraded = |count| NetState::Degraded {
+        reason: Reason::SuppressionLogFull,
+        area: Area::Whole,
+        count,
+    };
+    assert_eq!(status_of(&st, &inh, NetId::Msaw).state, degraded(3));
+    assert_eq!(
+        state_latched(&st, NetId::Msaw, Reason::SuppressionLogFull),
+        3
+    );
+    // Two more lost later add to it; none lost leaves it; it is never lifted by a new report.
+    state_latch_add(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 2);
+    state_latch_add(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 0);
+    report(&mut st, NetId::Msaw, NetReport::Running, 6 * S).unwrap();
+    assert_eq!(net_status(&st, &inh, NetId::Msaw, 6 * S).state, degraded(5));
+    // Other nets are untouched.
+    assert_eq!(
+        state_latched(&st, NetId::ConflictAlert, Reason::SuppressionLogFull),
+        0
+    );
+    // The count saturates rather than wrapping.
+    state_latch_add(&mut st, NetId::Msaw, Reason::SuppressionLogFull, u32::MAX);
+    state_latch_add(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 1);
+    assert_eq!(
+        state_latched(&st, NetId::Msaw, Reason::SuppressionLogFull),
+        u32::MAX
+    );
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn the_table_mark_and_the_latch_of_a_lost_suppression_show_the_larger_count() {
+    // The log holds SUPPRESSED_CAP entries, then 4 more are lost: the table's own mark is 4.
+    let mut inh = table();
+    inhibit_create(&mut inh, &cfg(1), &req(NetId::Msaw, 0, H), 0).unwrap();
+    for k in 0..SUPPRESSED_CAP + 4 {
+        inhibit_suppress(
+            &mut inh,
+            NetId::Msaw,
+            INSIDE.0,
+            INSIDE.1,
+            Some(2000),
+            5 * S + k as i64,
+        );
+    }
+    assert_eq!(suppressed_overflow_net(&inh, NetId::Msaw), 4);
+    let mut st = running_table(NetId::Msaw);
+    let degraded = |count| NetState::Degraded {
+        reason: Reason::SuppressionLogFull,
+        area: Area::Whole,
+        count,
+    };
+    // Mark 4 alone: count 4. A latched 9 is the same reason: one entry, the larger count 9. A
+    // latched 2 is smaller than the mark: 4.
+    state_latch(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 2);
+    let s = status_of(&st, &inh, NetId::Msaw);
+    assert_eq!(s.state, degraded(4));
+    assert!(s.also.is_empty());
+    state_latch(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 9);
+    let s = status_of(&st, &inh, NetId::Msaw);
+    assert_eq!(s.state, degraded(9));
+    assert!(s.also.is_empty());
+    // After a clear the mark is zero and the latch alone holds it.
+    suppressed_clear(&mut inh);
+    assert_eq!(status_of(&st, &inh, NetId::Msaw).state, degraded(9));
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn the_latch_is_held_by_largest_count_and_zero_holds_nothing() {
+    let inh = table();
+    let mut st = running_table(NetId::Msaw);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 0);
+    assert_eq!(state_latched(&st, NetId::Msaw, Reason::ObstacleRejected), 0);
+    assert_eq!(status_of(&st, &inh, NetId::Msaw).state, NetState::Running);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 5);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 3);
+    assert_eq!(state_latched(&st, NetId::Msaw, Reason::ObstacleRejected), 5);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 8);
+    assert_eq!(state_latched(&st, NetId::Msaw, Reason::ObstacleRejected), 8);
+    // Only that net and that reason.
+    for net in NETS {
+        for r in REASONS {
+            let want = if net == NetId::Msaw && r == Reason::ObstacleRejected {
+                8
+            } else {
+                0
+            };
+            assert_eq!(state_latched(&st, net, r), want, "{net:?} {r:?}");
+        }
+    }
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn every_degraded_reason_in_force_is_shown_together() {
+    let inh = table();
+    // A cycle that reports a budget shortfall (7) while two standing reasons are held: the status
+    // names the report's reason and carries the others, none hidden.
+    let mut st = table_new(10 * S).unwrap();
+    report(
+        &mut st,
+        NetId::Msaw,
+        NetReport::Degraded {
+            reason: Reason::BudgetExceeded,
+            area: Area::Whole,
+            count: 7,
+        },
+        5 * S,
+    )
+    .unwrap();
+    state_latch(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 5);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 9);
+    let s = status_of(&st, &inh, NetId::Msaw);
+    assert_eq!(
+        s.state,
+        NetState::Degraded {
+            reason: Reason::BudgetExceeded,
+            area: Area::Whole,
+            count: 7
+        }
+    );
+    assert_eq!(s.also.len(), 2);
+    assert!(!s.also.is_empty());
+    assert_eq!(s.also.count(Reason::SuppressionLogFull), 5);
+    assert_eq!(s.also.count(Reason::ObstacleRejected), 9);
+    assert_eq!(s.also.count(Reason::BudgetExceeded), 0);
+    assert_eq!(
+        s.also.iter().collect::<Vec<_>>(),
+        vec![
+            (Reason::SuppressionLogFull, 5),
+            (Reason::ObstacleRejected, 9)
+        ]
+    );
+    // A standing reason that is also the reported one is one entry with the larger count.
+    report(
+        &mut st,
+        NetId::Msaw,
+        NetReport::Degraded {
+            reason: Reason::ObstacleRejected,
+            area: Area::Polygon(3),
+            count: 4,
+        },
+        6 * S,
+    )
+    .unwrap();
+    let s = net_status(&st, &inh, NetId::Msaw, 6 * S);
+    assert_eq!(
+        s.state,
+        NetState::Degraded {
+            reason: Reason::ObstacleRejected,
+            area: Area::Polygon(3),
+            count: 9
+        }
+    );
+    assert_eq!(s.also.len(), 1);
+    assert_eq!(s.also.count(Reason::ObstacleRejected), 0);
+    report(
+        &mut st,
+        NetId::Msaw,
+        NetReport::Degraded {
+            reason: Reason::ObstacleRejected,
+            area: Area::Whole,
+            count: 12,
+        },
+        7 * S,
+    )
+    .unwrap();
+    let s = net_status(&st, &inh, NetId::Msaw, 7 * S);
+    assert!(matches!(s.state, NetState::Degraded { count: 12, .. }));
+    // A running net with standing reasons reads degraded, naming the first by code, the rest
+    // beside it; an inhibition in force is still counted.
+    let mut st = running_table(NetId::Msaw);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleOutOfDate, 2);
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 6);
+    state_latch(&mut st, NetId::Msaw, Reason::SuppressionLogFull, 1);
+    let s = status_of(&st, &inh, NetId::Msaw);
+    assert_eq!(
+        s.state,
+        NetState::Degraded {
+            reason: Reason::SuppressionLogFull,
+            area: Area::Whole,
+            count: 1
+        }
+    );
+    assert_eq!(
+        s.also.iter().collect::<Vec<_>>(),
+        vec![
+            (Reason::ObstacleRejected, 6),
+            (Reason::ObstacleOutOfDate, 2)
+        ]
+    );
+    assert_eq!(s.age_ns, Some(0));
+    // The other nets are plainly running.
+    let mut st2 = running_table(NetId::ConflictAlert);
+    state_latch(&mut st2, NetId::Msaw, Reason::ObstacleRejected, 6);
+    let s = status_of(&st2, &inh, NetId::ConflictAlert);
+    assert_eq!(s.state, NetState::Running);
+    assert!(s.also.is_empty());
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn an_unavailable_net_stays_unavailable_with_standing_reasons_held() {
+    let inh = table();
+    let mut st = table_new(10 * S).unwrap();
+    report(
+        &mut st,
+        NetId::Msaw,
+        NetReport::Unavailable {
+            reason: Reason::InputMissing,
+        },
+        5 * S,
+    )
+    .unwrap();
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 6);
+    let s = status_of(&st, &inh, NetId::Msaw);
+    assert_eq!(
+        s.state,
+        NetState::Unavailable {
+            reason: Reason::InputMissing
+        }
+    );
+    assert!(s.also.is_empty());
+    // Never reported and stale also stay as they were.
+    let mut st = table_new(10 * S).unwrap();
+    state_latch(&mut st, NetId::Msaw, Reason::ObstacleRejected, 6);
+    assert_eq!(
+        status_of(&st, &inh, NetId::Msaw).state,
+        NetState::Unavailable {
+            reason: Reason::NeverReported
+        }
+    );
+    report(&mut st, NetId::Msaw, NetReport::Running, 5 * S).unwrap();
+    assert_eq!(
+        net_status(&st, &inh, NetId::Msaw, 15 * S).state,
+        NetState::Degraded {
+            reason: Reason::ObstacleRejected,
+            area: Area::Whole,
+            count: 6
+        }
+    );
+    assert_eq!(
+        net_status(&st, &inh, NetId::Msaw, 15 * S + 1).state,
+        NetState::Unavailable {
+            reason: Reason::StateStale
+        }
+    );
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn the_reason_list_and_texts_cover_every_code() {
+    // The codes are 1 to 15 in order, and the list holds each once.
+    for (i, r) in REASONS.iter().enumerate() {
+        assert_eq!(*r as usize, i + 1);
+        assert!(reason_text(*r).len() <= 20, "{r:?}");
+    }
+    assert_eq!(REASONS.len(), 15);
+    assert_eq!(Reason::CycleFailed as u8, 13);
+    assert_eq!(Reason::ObstacleRejected as u8, 14);
+    assert_eq!(Reason::ObstacleOutOfDate as u8, 15);
+    assert_eq!(reason_text(Reason::ObstacleRejected), "OBSTACLES REJECTED");
+    assert_eq!(
+        reason_text(Reason::ObstacleOutOfDate),
+        "OBSTACLE OUT OF DATE"
+    );
+    assert_eq!(AlsoReasons::NONE.len(), 0);
+    assert!(AlsoReasons::NONE.is_empty());
+}

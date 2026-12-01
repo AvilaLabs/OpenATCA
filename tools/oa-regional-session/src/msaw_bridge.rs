@@ -11,7 +11,7 @@ use oa_msaw::{
     SkipLog, Skipped, FLOOR_NONE, F_COLD_CORRECTED, F_COLD_HIGH, F_COLD_UNKNOWN, F_QNH_MISSING,
 };
 use oa_safety::inhibit::InhibitTable;
-use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
+use oa_safety::net::{state_latch, Area, NetId, NetReport, Reason, StateTable};
 use qnh::Qnh;
 use regional::RegionalData;
 use std::path::{Path, PathBuf};
@@ -123,6 +123,11 @@ pub struct RegionalMsaw {
     cycles: usize,
     failed: bool,
     admitted_cutoff_ms: i64,
+    /// Obstacle lines refused while reading the DOF files: those obstacles are missing from the
+    /// floor, so MSAW is degraded for the whole session when this is above zero.
+    dof_rejected_lines: u64,
+    /// The currency date of each DOF file, to be held against the date of every cycle.
+    dof_currencies: Vec<oa_dof::Currency>,
 }
 
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
@@ -169,6 +174,11 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
         cycles: service.cycles,
         failed: service.failed,
         admitted_cutoff_ms: service.admitted_cutoff_ms,
+        dof_rejected_lines: service.dof_rejected_lines,
+        dof_currencies: crate::checkpoint::clone_vec(
+            &service.dof_currencies,
+            service.dof_currencies.capacity(),
+        )?,
     })
 }
 
@@ -318,6 +328,8 @@ fn assemble(
         cycles: 0,
         failed: false,
         admitted_cutoff_ms: 0,
+        dof_rejected_lines: 0,
+        dof_currencies: Vec::new(),
     })
 }
 
@@ -331,6 +343,8 @@ pub fn regional_msaw_new_for_profile(
     max_cycles: usize,
 ) -> Result<RegionalMsaw, String> {
     let admitted_cutoff_ms = data.provenance.cutoff_ms;
+    let dof_rejected_lines = data.provenance.dof_rejected_lines;
+    let dof_currencies = data.provenance.dof_currencies.clone();
     let mut service = assemble(
         data.settings,
         Some(data.floors),
@@ -341,6 +355,8 @@ pub fn regional_msaw_new_for_profile(
         max_cycles,
     )?;
     service.admitted_cutoff_ms = admitted_cutoff_ms;
+    service.dof_rejected_lines = dof_rejected_lines;
+    service.dof_currencies = dof_currencies;
     Ok(service)
 }
 
@@ -485,6 +501,38 @@ fn correct_row_altitude(
     Ok(row)
 }
 
+/// Nanoseconds in a UTC day.
+const DAY_NS: i64 = 86_400_000_000_000;
+
+/// The shortfalls of the obstacle data on the day of a cycle: the lines refused while reading
+/// (saturated to what a count can show) and the number of files that are out of date or not yet in
+/// force, the day being the UTC day of `time_ns`.
+pub(crate) fn obstacle_data_shortfalls(
+    rejected_lines: u64,
+    currencies: &[oa_dof::Currency],
+    time_ns: i64,
+) -> (u32, u32) {
+    let day = time_ns.div_euclid(DAY_NS);
+    let out_of_date = currencies
+        .iter()
+        .filter(|c| oa_dof::currency_state(c, day) != oa_dof::CurrencyState::Current)
+        .count();
+    (
+        u32::try_from(rejected_lines).unwrap_or(u32::MAX),
+        u32::try_from(out_of_date).unwrap_or(u32::MAX),
+    )
+}
+
+/// Holds the obstacle data's shortfalls on the MSAW net for the rest of the session: a partly
+/// refused obstacle file (the count is the lines refused) and a file out of date for the day of
+/// the cycle. They stay once seen, and show beside whatever else the net reports.
+fn latch_obstacle_data_reasons(service: &RegionalMsaw, time_ns: i64, states: &mut StateTable) {
+    let (rejected, out_of_date) =
+        obstacle_data_shortfalls(service.dof_rejected_lines, &service.dof_currencies, time_ns);
+    state_latch(states, NetId::Msaw, Reason::ObstacleRejected, rejected);
+    state_latch(states, NetId::Msaw, Reason::ObstacleOutOfDate, out_of_date);
+}
+
 fn evaluate_cycle(
     service: &mut RegionalMsaw,
     time_ns: i64,
@@ -575,16 +623,17 @@ fn evaluate_cycle(
         inhibits,
     );
     // A METAR the parser refused, or whose altimeter disagreed with its text, means the settings
-    // behind the datum may be incomplete or wrong: the net is not read as running.
-    let report = weather_degraded(cycle.report, weather_doubt(&service.qnh.stats));
-    if report != cycle.report
-        && state_report(states, NetId::Msaw, report, time_ns, time_ns).is_err()
-    {
-        return Err((
-            CycleErrorKind::Table,
-            "regional safety table refused a weather-degraded MSAW report".into(),
-        ));
-    }
+    // behind the datum may be incomplete or wrong: the net is not read as running. The count is
+    // held on the table with the other standing reasons, so it shows beside them, not behind.
+    let doubt = weather_doubt(&service.qnh.stats);
+    state_latch(
+        states,
+        NetId::Msaw,
+        Reason::AltimeterRefused,
+        u32::try_from(doubt).unwrap_or(u32::MAX),
+    );
+    let report = weather_degraded(cycle.report, doubt);
+    latch_obstacle_data_reasons(service, time_ns, states);
     let terrain_tiles = service
         .floors
         .as_ref()
@@ -2427,5 +2476,230 @@ mod tests {
         assert!(!msaw.evaluation_attempted);
         assert!(msaw.stats.is_none());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+    const DOF_HEADER_LINES: &str = "LATITUDE     LONGITUDE     OBSTACLE             AGL   AMSL LT ACC MAR FAA          ACTION\r\n\
+OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE                 HT    HT     H V IND STUDY           JDATE\r\n\
+-------------------------------------------------------------------------------------------------------------------------------\r\n";
+    const DOF_GOOD_LINE: &str = "01-001307 O US AL DAUPHIN ISLAND   30 10 45.00N 088 04 39.00W RIG                1 00236 00236 R 5 D M 1990ASO01578OE C 2014138 ";
+
+    /// A DOF file with currency date `currency` (`MM/DD/YY`), `good` obstacle lines and `bad`
+    /// lines whose latitude is not a number (each one is refused by the parser).
+    fn dof_text(currency: &str, good: usize, bad: usize) -> Vec<u8> {
+        let mut text = format!("  CURRENCY DATE = {currency}\r\n{DOF_HEADER_LINES}");
+        for _ in 0..good {
+            text.push_str(DOF_GOOD_LINE);
+            text.push_str("\r\n");
+        }
+        for _ in 0..bad {
+            let mut line = DOF_GOOD_LINE.to_string();
+            line.replace_range(35..47, "0A 00 00.00N");
+            text.push_str(&line);
+            text.push_str("\r\n");
+        }
+        text.into_bytes()
+    }
+
+    /// The service of the development configuration over DOF files with the given contents, and
+    /// the number of obstacle lines the loader says it refused.
+    fn provider_with_dofs(files: &[Vec<u8>]) -> (RegionalMsaw, PathBuf, u64) {
+        use crate::msaw_provider::regional::{
+            load_regional_data, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
+        };
+        let fixture_id = NEXT_PROVIDER_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "oa-regional-msaw-dof-{}-{fixture_id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("tiles")).unwrap();
+        let config = root.join("dev.cfg");
+        let config_text = include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("alert_log_capacity = 262144", "alert_log_capacity = 4096")
+            .replace("skip_log_capacity = 262144", "skip_log_capacity = 4096");
+        std::fs::write(&config, config_text).unwrap();
+        let mut dof_files = Vec::new();
+        for (i, bytes) in files.iter().enumerate() {
+            let path = root.join(format!("DOF{i}.DAT"));
+            std::fs::write(&path, bytes).unwrap();
+            dof_files.push(path);
+        }
+        let data = load_regional_data(
+            &RegionalDataPaths {
+                config,
+                terrain_dir: Some(root.join("tiles")),
+                dof_files,
+                metar_files: Vec::new(),
+            },
+            RegionalDataLimits::default(),
+            WeatherAdmission { cutoff_ms: 0 },
+        )
+        .unwrap();
+        let rejected = data.provenance.dof_rejected_lines;
+        (regional_msaw_new(data, 4).unwrap(), root, rejected)
+    }
+
+    /// 2026-09-27, the currency date of `dof_text("09/27/26", ..)`, as days since the epoch: 56
+    /// years of 365 days and 14 leap days (1972 to 2024) to 2026-01-01 is 20454, plus 243 days
+    /// to 1 September and 26.
+    const EFFECTIVE_DAY: i64 = 20_723;
+
+    /// One empty cycle at `t_ns`; the status of the MSAW net then.
+    fn msaw_status_at(
+        service: &mut RegionalMsaw,
+        states: &mut StateTable,
+        t_ns: i64,
+    ) -> oa_safety::net::NetStatus {
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        regional_msaw_cycle(service, t_ns, &[], states, &mut inhibits).unwrap();
+        oa_safety::net::net_status(states, &inhibits, NetId::Msaw, t_ns)
+    }
+
+    fn degraded(reason: Reason, count: u32) -> oa_safety::net::NetState {
+        oa_safety::net::NetState::Degraded {
+            reason,
+            area: oa_safety::net::Area::Whole,
+            count,
+        }
+    }
+
+    // REQ: OA-DOF-011
+    #[test]
+    fn a_partly_rejected_obstacle_file_degrades_msaw_for_the_whole_session() {
+        let day = (EFFECTIVE_DAY + 1) * DAY_NS;
+        // No line refused: the net runs. (Three good lines, none bad.)
+        let (mut service, root, rejected) = provider_with_dofs(&[dof_text("09/27/26", 3, 0)]);
+        assert_eq!(rejected, 0);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, oa_safety::net::NetState::Running);
+        assert!(status.also.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+        // One line refused: degraded for the whole session, naming the one line, on every cycle.
+        let (mut service, root, rejected) = provider_with_dofs(&[dof_text("09/27/26", 3, 1)]);
+        assert_eq!(rejected, 1);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        for k in 0..3 {
+            let status = msaw_status_at(&mut service, &mut states, day + k * 1_000_000_000);
+            assert_eq!(
+                status.state,
+                degraded(Reason::ObstacleRejected, 1),
+                "cycle {k}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        // Two files, 2 and 3 lines refused: the count is the 5 lines of both.
+        let (mut service, root, rejected) =
+            provider_with_dofs(&[dof_text("09/27/26", 1, 2), dof_text("09/27/26", 1, 3)]);
+        assert_eq!(rejected, 5);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, degraded(Reason::ObstacleRejected, 5));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // REQ: OA-DOF-013
+    #[test]
+    fn an_obstacle_file_is_out_of_date_the_day_after_56_days_and_before_it_is_in_force() {
+        let out_of_date = degraded(Reason::ObstacleOutOfDate, 1);
+        let check = |t_ns: i64, state: oa_safety::net::NetState| {
+            let (mut service, root, _) = provider_with_dofs(&[dof_text("09/27/26", 1, 0)]);
+            let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+            let status = msaw_status_at(&mut service, &mut states, t_ns);
+            assert_eq!(status.state, state, "t = {t_ns}");
+            std::fs::remove_dir_all(root).unwrap();
+        };
+        let running = oa_safety::net::NetState::Running;
+        let first_of = |day: i64| day * DAY_NS;
+        // The day before the effective date, to the last nanosecond: not yet in force. The
+        // effective day from its first nanosecond: current.
+        check(first_of(EFFECTIVE_DAY) - 1, out_of_date);
+        check(first_of(EFFECTIVE_DAY), running);
+        // Day 56 after it is current to its last nanosecond; day 57 is out of date from its first.
+        check(first_of(EFFECTIVE_DAY + 56) + 1, running);
+        check(first_of(EFFECTIVE_DAY + 57) - 1, running);
+        check(first_of(EFFECTIVE_DAY + 57), out_of_date);
+        check(first_of(EFFECTIVE_DAY + 57) + 1, out_of_date);
+        // Once out of date it stays so for the session, with the other net state beside it.
+        let (mut service, root, _) = provider_with_dofs(&[dof_text("09/27/26", 1, 0)]);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let day57 = first_of(EFFECTIVE_DAY + 57);
+        assert_eq!(
+            msaw_status_at(&mut service, &mut states, day57).state,
+            out_of_date
+        );
+        let later = msaw_status_at(&mut service, &mut states, day57 + 1_000_000_000);
+        assert_eq!(later.state, out_of_date);
+        std::fs::remove_dir_all(root).unwrap();
+        // Two files, one current (effective 2026-11-22, day 56 after the first) and one not: one
+        // file is out of date, and a file refused lines and out of date show together.
+        let (mut service, root, _) =
+            provider_with_dofs(&[dof_text("09/27/26", 1, 1), dof_text("11/22/26", 1, 0)]);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, first_of(EFFECTIVE_DAY + 57));
+        assert_eq!(status.state, degraded(Reason::ObstacleRejected, 1));
+        assert_eq!(status.also.count(Reason::ObstacleOutOfDate), 1);
+        assert_eq!(status.also.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // REQ: OA-DOF-013
+    #[test]
+    fn the_shortfalls_of_the_obstacle_data_are_counted_by_file_and_saturate() {
+        let c = |year, month, day| oa_dof::Currency { year, month, day };
+        let eff = c(2026, 9, 27);
+        let later = c(2026, 11, 22);
+        let day = |d: i64| d * DAY_NS;
+        // No files: nothing out of date.
+        assert_eq!(
+            obstacle_data_shortfalls(0, &[], day(EFFECTIVE_DAY + 1000)),
+            (0, 0)
+        );
+        // Both files current at the first file's day 56 (the second is effective that day).
+        assert_eq!(
+            obstacle_data_shortfalls(0, &[eff, later], day(EFFECTIVE_DAY + 56)),
+            (0, 0)
+        );
+        // At day 57 the first is out of date; at the second's day 57 both are.
+        assert_eq!(
+            obstacle_data_shortfalls(0, &[eff, later], day(EFFECTIVE_DAY + 57)),
+            (0, 1)
+        );
+        assert_eq!(
+            obstacle_data_shortfalls(0, &[eff, later], day(EFFECTIVE_DAY + 56 + 57)),
+            (0, 2)
+        );
+        // The second is not yet in force the day before its date (day 55 of the first).
+        assert_eq!(
+            obstacle_data_shortfalls(0, &[eff, later], day(EFFECTIVE_DAY + 55)),
+            (0, 1)
+        );
+        // Negative times fall on the day before the epoch: the file is not yet in force.
+        assert_eq!(obstacle_data_shortfalls(0, &[eff], -1), (0, 1));
+        // The refused-line count is shown to what a count holds.
+        let max = u64::from(u32::MAX);
+        assert_eq!(obstacle_data_shortfalls(max - 1, &[], 0), (u32::MAX - 1, 0));
+        assert_eq!(obstacle_data_shortfalls(max, &[], 0), (u32::MAX, 0));
+        assert_eq!(obstacle_data_shortfalls(max + 1, &[], 0), (u32::MAX, 0));
+        assert_eq!(obstacle_data_shortfalls(u64::MAX, &[], 0), (u32::MAX, 0));
+    }
+    // REQ: OA-MSAW-083, OA-DOF-011
+    #[test]
+    fn refused_weather_shows_beside_refused_obstacle_lines_not_instead_of_them() {
+        let (mut service, root, rejected) = provider_with_dofs(&[dof_text("09/27/26", 2, 1)]);
+        assert_eq!(rejected, 1);
+        // 2 refused METAR records and 1 disagreeing altimeter: weather doubt 3.
+        service.qnh.stats.metar_refused = 2;
+        service.qnh.stats.altim_disagree = 1;
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let t_ns = (EFFECTIVE_DAY + 1) * DAY_NS;
+        let status = msaw_status_at(&mut service, &mut states, t_ns);
+        // The lower reason code is named first; the other is beside it with its own count.
+        assert_eq!(status.state, degraded(Reason::AltimeterRefused, 3));
+        assert_eq!(status.also.count(Reason::ObstacleRejected), 1);
+        assert_eq!(status.also.len(), 1);
+        // It stays on the next cycle even though the report of that cycle is running again.
+        let next = msaw_status_at(&mut service, &mut states, t_ns + 1_000_000_000);
+        assert_eq!(next.state, degraded(Reason::AltimeterRefused, 3));
+        assert_eq!(next.also.count(Reason::ObstacleRejected), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

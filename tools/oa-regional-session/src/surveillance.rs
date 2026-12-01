@@ -1086,19 +1086,32 @@ pub(crate) fn surveillance_ca_run_settings(s: &Surveillance) -> CaRunSettings {
     s.ca_run
 }
 
+/// Holds the suppressions each net lost to a full log this cycle on the state table before the log
+/// is cleared (which zeroes the table's own marks): once a net has lost one, it reads degraded
+/// (`SuppressionLogFull`) for the rest of the session, beside whatever else it reports.
+pub(crate) fn latch_lost_suppressions(s: &mut Surveillance) {
+    for net in oa_safety::net::NETS {
+        let lost = oa_safety::inhibit::suppressed_overflow_net(&s.inhibits, net);
+        oa_safety::net::state_latch_add(
+            &mut s.states,
+            net,
+            Reason::SuppressionLogFull,
+            u32::try_from(lost).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 /// A session on development settings must not read as running: when the cycle reported running,
 /// the net is published degraded with `DevelopmentParameters` at the cycle's own time. Any other
-/// report (degraded or unavailable for a real reason) is left as the cycle published it, and a
-/// net already degraded by lost suppressions keeps that reading.
+/// report (degraded or unavailable for a real reason) is left as the cycle published it. Lost
+/// suppressions are held on the state table (`latch_lost_suppressions`) and read beside this
+/// reason, not instead of it.
 fn degrade_for_development_settings(
     s: &mut Surveillance,
     t_ns: i64,
     cycle_report: NetReport,
 ) -> Result<(), String> {
     if s.ca_run.source != CaSource::Development || cycle_report != NetReport::Running {
-        return Ok(());
-    }
-    if oa_safety::inhibit::suppressed_overflow_net(&s.inhibits, NetId::ConflictAlert) > 0 {
         return Ok(());
     }
     state_report(
@@ -2142,6 +2155,7 @@ fn run_frame_products(
     let (ca_closed, ca_altitude_lost) = capture_ca_logs(s);
     let ca_suppressed = oa_safety::inhibit::suppressed_log(&s.inhibits).to_vec();
     let ca_suppressed_overflow = oa_safety::inhibit::suppressed_overflow(&s.inhibits);
+    latch_lost_suppressions(s);
     oa_safety::inhibit::suppressed_clear(&mut s.inhibits);
     let withheld_tracks = if context.include_surveillance {
         0
@@ -7478,5 +7492,204 @@ mod tests {
         assert!((0..obstacle_start)
             .filter(|&row| list.texts.layer.get(row) == Some(&LAYER_BLOCK))
             .all(|row| text_at(&list, row).is_empty()));
+    }
+
+    // REQ: OA-SAF-024
+    #[test]
+    fn lost_suppressions_stay_on_the_net_when_the_log_is_cleared_each_cycle() {
+        use oa_safety::inhibit::{
+            inhibit_config_none, inhibit_create, inhibit_suppress, suppressed_clear,
+            suppressed_overflow_net, InhibitRequest, SUPPRESSED_CAP,
+        };
+        use oa_safety::net::{net_status, Area as NetArea, NetState, NETS};
+        let mut s = new_surveillance();
+        for net in NETS {
+            state_report(&mut s.states, net, NetReport::Running, SECOND_NS, SECOND_NS).unwrap();
+        }
+        let mut config = inhibit_config_none();
+        config.max_duration_ns[oa_safety::net::net_index(NetId::Msaw)] = Some(3600 * SECOND_NS);
+        config.max_start_ahead_ns = Some(3600 * SECOND_NS);
+        config.max_extent_e7 = Some(100_000);
+        let (lat, lon) = (420_000_000, -880_000_000);
+        let vertices = [
+            (lat - 1_000, lon - 1_000),
+            (lat + 1_000, lon - 1_000),
+            (lat + 1_000, lon + 1_000),
+            (lat - 1_000, lon + 1_000),
+        ];
+        let request = InhibitRequest {
+            net: NetId::Msaw,
+            vertices: &vertices,
+            alt_low_ft: 0,
+            alt_high_ft: 60_000,
+            start_ns: 0,
+            end_ns: 100 * SECOND_NS,
+            reason: "LATCH CHECK",
+            author: "TEST",
+        };
+        inhibit_create(&mut s.inhibits, &config, &request, SECOND_NS).unwrap();
+        let status = |s: &Surveillance, net| net_status(&s.states, &s.inhibits, net, SECOND_NS);
+        let degraded = |count| NetState::Degraded {
+            reason: Reason::SuppressionLogFull,
+            area: NetArea::Whole,
+            count,
+        };
+        let lose = |s: &mut Surveillance, extra: usize| {
+            // The log holds SUPPRESSED_CAP entries; each suppression beyond it is lost. A
+            // fresh log (cleared by the cycle) is filled first.
+            for _ in 0..SUPPRESSED_CAP + extra {
+                inhibit_suppress(
+                    &mut s.inhibits,
+                    NetId::Msaw,
+                    lat,
+                    lon,
+                    Some(2000),
+                    SECOND_NS,
+                );
+            }
+        };
+        // Nothing lost: nothing latched, nothing degraded (the inhibition in force reads as such).
+        latch_lost_suppressions(&mut s);
+        assert_eq!(status(&s, NetId::Msaw).state, NetState::Inhibited);
+        // Three lost in one cycle: the table's mark is 3 until the cycle clears the log, and the
+        // latch keeps it for the net after that.
+        lose(&mut s, 3);
+        assert_eq!(suppressed_overflow_net(&s.inhibits, NetId::Msaw), 3);
+        latch_lost_suppressions(&mut s);
+        suppressed_clear(&mut s.inhibits);
+        assert_eq!(suppressed_overflow_net(&s.inhibits, NetId::Msaw), 0);
+        assert_eq!(status(&s, NetId::Msaw).state, degraded(3));
+        // A cycle that loses none leaves it; one that loses two more adds them.
+        latch_lost_suppressions(&mut s);
+        assert_eq!(status(&s, NetId::Msaw).state, degraded(3));
+        lose(&mut s, 2);
+        latch_lost_suppressions(&mut s);
+        suppressed_clear(&mut s.inhibits);
+        assert_eq!(status(&s, NetId::Msaw).state, degraded(5));
+        // The other nets lost nothing.
+        for net in [
+            NetId::ConflictAlert,
+            NetId::AreaProximity,
+            NetId::ApproachPath,
+        ] {
+            assert_eq!(status(&s, net).state, NetState::Running, "{net:?}");
+        }
+        // A real report on the net does not hide it: both are carried.
+        state_report(
+            &mut s.states,
+            NetId::Msaw,
+            NetReport::Degraded {
+                reason: Reason::BudgetExceeded,
+                area: NetArea::Whole,
+                count: 2,
+            },
+            SECOND_NS,
+            SECOND_NS,
+        )
+        .unwrap();
+        let both = status(&s, NetId::Msaw);
+        assert_eq!(
+            both.state,
+            NetState::Degraded {
+                reason: Reason::BudgetExceeded,
+                area: NetArea::Whole,
+                count: 2
+            }
+        );
+        assert_eq!(both.also.count(Reason::SuppressionLogFull), 5);
+    }
+    // REQ: OA-SAF-024
+    #[test]
+    fn a_full_suppression_log_in_a_surveillance_cycle_stays_latched_and_on_the_banner() {
+        use oa_safety::inhibit::{
+            inhibit_config_none, inhibit_create, inhibit_suppress, suppressed_overflow_net,
+            InhibitRequest, SUPPRESSED_CAP,
+        };
+        use oa_safety::net::{net_status, NetState};
+        let mut s = new_surveillance();
+        let scan = |s: &mut Surveillance, t_ns: i64, seq: u64| {
+            surveillance_begin(s, t_ns).expect("begin scan");
+            let mut event = position(t_ns, t_ns, 0x123456, seq);
+            event.identity.flight_gufi = 0x123456;
+            surveillance_event(s, &event).expect("scan report is admitted");
+            surveillance_finish(s, None).expect("scan completes")
+        };
+        scan(&mut s, SECOND_NS, 1);
+        // The conflict-alert net lost entries to a full log within the next cycle: the log is
+        // filled to its cap and two more are lost before the cycle runs and clears it.
+        let mut config = inhibit_config_none();
+        config.max_duration_ns[oa_safety::net::net_index(NetId::ConflictAlert)] =
+            Some(3600 * SECOND_NS);
+        config.max_start_ahead_ns = Some(3600 * SECOND_NS);
+        config.max_extent_e7 = Some(100_000);
+        let (lat, lon) = (410_000_000, -870_000_000);
+        let vertices = [
+            (lat - 1_000, lon - 1_000),
+            (lat + 1_000, lon - 1_000),
+            (lat + 1_000, lon + 1_000),
+            (lat - 1_000, lon + 1_000),
+        ];
+        let request = InhibitRequest {
+            net: NetId::ConflictAlert,
+            vertices: &vertices,
+            alt_low_ft: 0,
+            alt_high_ft: 60_000,
+            start_ns: 0,
+            end_ns: 100 * SECOND_NS,
+            reason: "LATCH CHECK",
+            author: "TEST",
+        };
+        inhibit_create(&mut s.inhibits, &config, &request, 2 * SECOND_NS).unwrap();
+        for _ in 0..SUPPRESSED_CAP + 2 {
+            inhibit_suppress(
+                &mut s.inhibits,
+                NetId::ConflictAlert,
+                lat,
+                lon,
+                Some(2000),
+                2 * SECOND_NS,
+            );
+        }
+        assert_eq!(
+            suppressed_overflow_net(&s.inhibits, NetId::ConflictAlert),
+            2
+        );
+        // The cycle runs: the table's own mark is cleared, the latch holds the two.
+        let frame = scan(&mut s, 2 * SECOND_NS, 2);
+        assert_eq!(frame.ca_suppressed.len(), SUPPRESSED_CAP);
+        assert_eq!(frame.ca_suppressed_overflow, 2);
+        assert_eq!(
+            suppressed_overflow_net(&s.inhibits, NetId::ConflictAlert),
+            0
+        );
+        // Over the next cycles, with nothing more lost, it is still there and still shown beside
+        // the development-settings reason the net also carries.
+        for (k, t_ns) in [(3u64, 3 * SECOND_NS), (4, 4 * SECOND_NS)] {
+            let frame = scan(&mut s, t_ns, k);
+            let status = net_status(&s.states, &s.inhibits, NetId::ConflictAlert, t_ns);
+            assert_eq!(
+                status.state,
+                NetState::Degraded {
+                    reason: Reason::DevelopmentParameters,
+                    area: oa_safety::net::Area::Whole,
+                    count: 0
+                },
+                "cycle {k}"
+            );
+            assert_eq!(
+                status.also.count(Reason::SuppressionLogFull),
+                2,
+                "cycle {k}"
+            );
+            // The banner line the display writes for the net names it.
+            let mut line = oa_display::core::text::text_new();
+            assert!(oa_display::core::safety::net_also_line(&mut line, &status));
+            assert_eq!(
+                oa_display::core::text::text_str(&line),
+                "CONFLICT ALERT ALSO: SUPPRESSION LOG FULL 2",
+                "cycle {k}"
+            );
+            let _ = frame;
+        }
     }
 }

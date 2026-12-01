@@ -17,6 +17,10 @@
 //! * GeoTIFF: `ModelPixelScale` with one `ModelTiepoint`, the `GeoKeyDirectory`, geographic
 //!   coordinates in NAD83 (4269) or WGS 84 (4326), `PixelIsArea` and `PixelIsPoint`, and
 //!   `GDAL_NODATA`. A `ModelTransformation` (rotation or shear) is refused.
+//! * a declared vertical datum other than NAVD88 (EPSG 5703) is refused
+//!   ([`TiffError::VerticalDatum`]). A file with no `GDAL_NODATA` that holds an elevation outside
+//!   [`MIN_PLAUSIBLE_M`] to [`MAX_PLAUSIBLE_M`] is refused ([`TiffError::ImplausibleElevation`]):
+//!   without a declared nodata a sentinel such as -9999 cannot be told from a height.
 //!
 //! Half-pixel convention: the tiepoint ties a raster position to a model position. For
 //! `PixelIsArea` the raster point (0, 0) is the outer corner of the first pixel, so sample
@@ -98,6 +102,13 @@ pub const MAX_QUERY_SAMPLES: u64 = 1 << 31;
 /// query the tests and the real-data runs make is about 4e6 (a 5 nm radius on a 1/3 arc-second lattice); this allows over 500 times that.
 pub const MAX_QUERY_WORK: u64 = 1 << 31;
 
+/// Limit: lowest elevation, metres, a file with no declared nodata may hold: -1,500 ft. The lowest
+/// land is the Dead Sea shore at about -430 m; a sentinel (-9999, -32768) is far below.
+pub const MIN_PLAUSIBLE_M: f32 = -457.2;
+/// Limit: highest elevation, metres, a file with no declared nodata may hold: 29,500 ft, above
+/// Everest (8,849 m).
+pub const MAX_PLAUSIBLE_M: f32 = 8_991.6;
+
 /// Metres per foot, exact.
 pub const METRES_PER_FOOT: f64 = 0.3048;
 /// Metres per nautical mile, exact.
@@ -172,6 +183,14 @@ pub enum TiffError {
     },
     /// The GeoTIFF georeferencing is missing, unsupported or inconsistent.
     GeoRef(&'static str),
+    /// The file declares a vertical coordinate system (EPSG code) other than NAVD88 (5703).
+    VerticalDatum(u64),
+    /// The file declares no nodata value and holds an elevation outside
+    /// [`MIN_PLAUSIBLE_M`] to [`MAX_PLAUSIBLE_M`], so a void sentinel cannot be told from a height.
+    ImplausibleElevation {
+        /// The first offending elevation, whole millimetres (rounded; the sample is finite).
+        millimetres: i64,
+    },
 }
 
 impl fmt::Display for TiffError {
@@ -212,6 +231,14 @@ impl fmt::Display for TiffError {
                 write!(f, "strip or tile {segment}: {reason}")
             }
             TiffError::GeoRef(w) => write!(f, "georeferencing: {w}"),
+            TiffError::VerticalDatum(c) => {
+                write!(f, "vertical coordinate system EPSG:{c} is not NAVD88 (5703)")
+            }
+            TiffError::ImplausibleElevation { millimetres } => write!(
+                f,
+                "elevation {} mm outside {MIN_PLAUSIBLE_M} to {MAX_PLAUSIBLE_M} m in a file with no declared nodata",
+                millimetres
+            ),
         }
     }
 }

@@ -1120,3 +1120,186 @@ fn banner_bounds_count_only_targets_inside_its_full_rendered_box() {
         );
     }
 }
+
+fn also_status(net: NetId, items: &[(Reason, u32)]) -> NetStatus {
+    NetStatus {
+        net,
+        state: NetState::Degraded {
+            reason: Reason::BudgetExceeded,
+            area: Area::Whole,
+            count: 1,
+        },
+        inhibitions: 0,
+        age_ns: Some(0),
+        also: AlsoReasons::of(items),
+    }
+}
+
+fn also_text(s: &NetStatus) -> (bool, String) {
+    let mut b = oa_display::text::text_new();
+    let any = net_also_line(&mut b, s);
+    (any, oa_display::text::text_str(&b).to_string())
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn every_degraded_reason_of_a_net_is_on_the_banner_beside_its_own_line() {
+    let (mut states, inhibits, feeds) = well();
+    state_report(
+        &mut states,
+        NetId::Msaw,
+        NetReport::Degraded {
+            reason: Reason::BudgetExceeded,
+            area: Area::Whole,
+            count: 7,
+        },
+        NOW,
+        NOW,
+    )
+    .unwrap();
+    state_latch(&mut states, NetId::Msaw, Reason::SuppressionLogFull, 5);
+    state_latch(&mut states, NetId::Msaw, Reason::ObstacleRejected, 9);
+    let (l, stats) = draw(&scene(&states, &inhibits, &feeds));
+    let shown = texts(&l);
+    // The net's own line, then the line of the others in code order, then nothing else.
+    assert_eq!(
+        shown,
+        vec![
+            "MSAW DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 7, AGE 0S".to_string(),
+            "MSAW ALSO: SUPPRESSION LOG FULL 5, OBSTACLES REJECTED 9".to_string(),
+        ]
+    );
+    assert_eq!((stats.nets_shown, stats.banner_lines), (1, 2));
+    // A running net with a standing reason only: its own line names the first, the also line
+    // the second.
+    let (mut states, inhibits, feeds) = well();
+    state_latch(&mut states, NetId::Msaw, Reason::ObstacleOutOfDate, 1);
+    state_latch(&mut states, NetId::Msaw, Reason::ObstacleRejected, 12);
+    let (l, _) = draw(&scene(&states, &inhibits, &feeds));
+    assert_eq!(
+        texts(&l),
+        vec![
+            "MSAW DEGRADED: OBSTACLES REJECTED, WHOLE, COUNT 12, AGE 0S".to_string(),
+            "MSAW ALSO: OBSTACLE OUT OF DATE 1".to_string(),
+        ]
+    );
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
+    // No other reason: no line.
+    assert_eq!(
+        also_text(&also_status(NetId::Msaw, &[])),
+        (false, String::new())
+    );
+    // A count of zero is not in force.
+    assert_eq!(
+        also_text(&also_status(NetId::Msaw, &[(Reason::Maintenance, 0)])),
+        (false, String::new())
+    );
+    // "MSAW ALSO: " is 11 characters; "BUDGET EXCEEDED n" is 15 + 1 + digits, then each further
+    // entry is 2 + text + 1 + digits: SURVEILLANCE LOST is 17 and ALTIMETER REFUSED 17. With
+    // 999999 (6 digits), 999999 and 1 digit the line is 11 + 22 + 26 + 21 = 80: at the limit,
+    // so all three are written. A 2-digit third count makes it 81: it is left out, and the
+    // tail says one.
+    let three = |c3: u32| {
+        also_status(
+            NetId::Msaw,
+            &[
+                (Reason::BudgetExceeded, 999_999),
+                (Reason::AltimeterRefused, 999_999),
+                (Reason::SurveillanceLost, c3),
+            ],
+        )
+    };
+    let (_, line) = also_text(&three(1));
+    assert_eq!(
+        line,
+        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999, SURVEILLANCE LOST 1"
+    );
+    assert_eq!(line.len(), 80);
+    let (_, line) = also_text(&three(0));
+    assert_eq!(
+        line,
+        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999"
+    );
+    let (_, line) = also_text(&three(10));
+    assert_eq!(
+        line,
+        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999 +1 MORE"
+    );
+    // One under the limit (a count of 2 digits in the first entry instead of 6 is 4 less).
+    let mut s = three(1);
+    s.also = AlsoReasons::of(&[
+        (Reason::BudgetExceeded, 99_999),
+        (Reason::AltimeterRefused, 999_999),
+        (Reason::SurveillanceLost, 1),
+    ]);
+    let (_, line) = also_text(&s);
+    assert_eq!(line.len(), 79);
+    assert!(line.ends_with("SURVEILLANCE LOST 1"), "{line}");
+    // A count over the display cap is written as the cap and a plus.
+    let (_, line) = also_text(&also_status(
+        NetId::Msaw,
+        &[(Reason::Maintenance, u32::MAX)],
+    ));
+    assert_eq!(line, "MSAW ALSO: MAINTENANCE 999999+");
+    // Every reason at the largest count: two of the fifteen fit, the other thirteen are counted in the tail,
+    // and the longest net name still gives a line within the 96 characters of a reserved row.
+    let all: Vec<(Reason, u32)> = REASONS.iter().map(|&r| (r, u32::MAX)).collect();
+    for net in NETS {
+        let (any, line) = also_text(&also_status(net, &all));
+        assert!(any);
+        assert!(line.len() <= 96, "{line}");
+        assert!(line.ends_with(" MORE"), "{line}");
+    }
+    let (_, line) = also_text(&also_status(NetId::AreaProximity, &all));
+    assert_eq!(
+        line,
+        "AREA PROXIMITY ALSO: BUDGET EXCEEDED 999999+, ALTIMETER REFUSED 999999+ +13 MORE"
+    );
+}
+
+// REQ: OA-SAF-024
+#[test]
+fn the_banner_has_room_for_a_second_line_for_every_net() {
+    // Picture 1, record 1, the four nets 4 and their "also" lines 4, eight feeds 8, the unplaced
+    // areas 1 and the "more states" line 1: 20.
+    assert_eq!(MAX_BANNER_LINES, 20);
+    assert_eq!(safety_caps().texts, INHIBIT_CAP + 20);
+    // The work bound covers every one of those lines at 128 bytes each, with 64 inhibitions of 32
+    // vertices (33 with the closing one): 64 * 33 + (64 + 20) * 128 = 2112 + 10752.
+    assert_eq!(MAX_SAFETY_WORK, 12_864);
+    // Every net degraded with another reason beside it, every feed lost and a frozen picture:
+    // the whole banner builds without error and counts each net once.
+    let (mut states, inhibits, mut feeds) = well();
+    for net in NETS {
+        state_report(
+            &mut states,
+            net,
+            NetReport::Degraded {
+                reason: Reason::BudgetExceeded,
+                area: Area::Whole,
+                count: 1,
+            },
+            NOW,
+            NOW,
+        )
+        .unwrap();
+        state_latch(&mut states, net, Reason::SuppressionLogFull, 2);
+    }
+    feeds.clear();
+    for i in 0..MAX_FEEDS {
+        feeds.push(FeedStatus {
+            name: [b'F', b'0' + i as u8, 0, 0, 0, 0, 0, 0],
+            state: FeedState::Lost { age_ms: 60_000 },
+        });
+    }
+    let sc = scene(&states, &inhibits, &feeds);
+    assert!(safety_work_charge(&sc) <= MAX_SAFETY_WORK as u128);
+    let mut l = list_new(safety_caps()).unwrap();
+    let stats = build_safety(&mut l, &proj(), &sc).unwrap();
+    assert_eq!(stats.nets_shown, 4);
+    assert!(texts(&l).iter().filter(|t| t.contains(" ALSO: ")).count() >= 1);
+}

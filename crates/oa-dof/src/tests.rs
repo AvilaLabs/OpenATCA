@@ -407,3 +407,56 @@ fn read_file_refuses_a_sealed_path() {
     let e = read_file(p).unwrap_err().to_string();
     assert!(e.contains("OA-SEAL-001"), "{e}");
 }
+
+// REQ: OA-DOF-012
+#[test]
+fn accuracy_bounds_round_up_and_unknown_takes_the_largest() {
+    // Horizontal, README table in feet times 0.3048 m, rounded up to a whole metre:
+    // 20 ft = 6.096 m -> 7; 50 ft = 15.24 -> 16; 100 ft = 30.48 -> 31; 250 ft = 76.2 -> 77;
+    // 500 ft = 152.4 -> 153; 1000 ft = 304.8 -> 305; 0.5 NM = 926 -> 926; 1 NM = 1852 -> 1852.
+    let want = [7u16, 16, 31, 77, 153, 305, 926, 1852];
+    for (i, m) in want.iter().enumerate() {
+        assert_eq!(horizontal_accuracy_bound_m(b'1' + i as u8), *m, "code {i}");
+    }
+    // Unknown (9), blank, zero and a letter take the largest bound, 1 NM.
+    for code in [b'9', b' ', b'0', b'A', 0u8, 255u8] {
+        assert_eq!(horizontal_accuracy_bound_m(code), 1852, "code {code}");
+    }
+    assert_eq!(MAX_HORIZONTAL_ACCURACY_M, 1852.0);
+    // Vertical, README table in whole feet.
+    let want = [3u16, 10, 20, 50, 125, 250, 500, 1000];
+    for (i, ft) in want.iter().enumerate() {
+        assert_eq!(vertical_accuracy_bound_ft(b'A' + i as u8), *ft, "code {i}");
+    }
+    // Unknown (I), blank, a digit and a lower-case letter take the largest bound, 1000 ft.
+    for code in [b'I', b' ', b'1', b'a', 0u8, 255u8] {
+        assert_eq!(vertical_accuracy_bound_ft(code), 1000, "code {code}");
+    }
+    assert_eq!(MAX_VERTICAL_ACCURACY_FT, 1000.0);
+}
+
+// REQ: OA-DOF-013
+#[test]
+fn currency_day_count_and_the_56_day_limit_are_exact() {
+    let at = |year, month, day| Currency { year, month, day };
+    // 1970-01-01 is day 0; 2000-01-01 is day 10957 (30 years, 7 leap days: 30*365+7);
+    // 2024-02-29 is 19782 (19723 for 2024-01-01, plus 31 and 28) and 2024-03-01 the next day;
+    // 2026-09-27 is 20723 (20454 for 2026-01-01, plus 243 days to 1 September and 26).
+    assert_eq!(currency_epoch_day(&at(1970, 1, 1)), 0);
+    assert_eq!(currency_epoch_day(&at(2000, 1, 1)), 10_957);
+    assert_eq!(currency_epoch_day(&at(2024, 2, 29)), 19_782);
+    assert_eq!(currency_epoch_day(&at(2024, 3, 1)), 19_783);
+    assert_eq!(currency_epoch_day(&at(2026, 9, 27)), 20_723);
+    // The file is current from its effective day through the 56th day after it.
+    let c = at(2026, 9, 27);
+    assert_eq!(currency_state(&c, 20_722), CurrencyState::NotYetEffective);
+    assert_eq!(currency_state(&c, 20_723), CurrencyState::Current);
+    assert_eq!(currency_state(&c, 20_723 + 55), CurrencyState::Current);
+    assert_eq!(currency_state(&c, 20_723 + 56), CurrencyState::Current);
+    assert_eq!(currency_state(&c, 20_723 + 57), CurrencyState::OutOfDate);
+    assert_eq!(currency_state(&c, i64::MAX), CurrencyState::OutOfDate);
+    assert_eq!(currency_state(&c, i64::MIN), CurrencyState::NotYetEffective);
+    // The parsed header gives the same day.
+    let d = parse_dof(&file(&[REAL])).unwrap();
+    assert_eq!(currency_epoch_day(&d.currency), 20_723);
+}
