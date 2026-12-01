@@ -42,7 +42,7 @@
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
     "oa-notam": {"too_many_lines":2,"too_many_arguments":0},
     "oa-quarantine": {"too_many_lines":0,"too_many_arguments":0},
-    "oa-regional-session": {"too_many_lines":21,"too_many_arguments":7},
+    "oa-regional-session": {"too_many_lines":17,"too_many_arguments":7},
     "oa-replay": {"too_many_lines":2,"too_many_arguments":0},
     "oa-runway": {"too_many_lines":0,"too_many_arguments":0},
     "oa-safety": {"too_many_lines":0,"too_many_arguments":0},
@@ -67,6 +67,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":114,"too_many_arguments":34},
+  "totals": {"too_many_lines":110,"too_many_arguments":34},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }
