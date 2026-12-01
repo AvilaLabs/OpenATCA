@@ -2,8 +2,9 @@
 #
 # Kani proof harnesses live in `#[cfg(kani)] mod proofs` blocks (docs/VERIFICATION.md). `cargo test`
 # never compiles them, so a mutant in one can only be reported as missed. Mutant names include the
-# module path, so this skips every function in a module called `proofs`, and the two files that
-# hold one.
+# module path, so this skips every function in a module called `proofs`, the two files that hold
+# one, and every file under a `proofs/` directory (submodules of a `#[cfg(kani)] mod proofs`, such
+# as `tracker/proofs/rollback_paths.rs`).
 # The coordinate-bound expressions below are individually reviewed equivalent return values.
 # The early finite-input guards stay in product code.
 exclude_re = [
@@ -17,4 +18,4 @@ exclude_re = [
   # At an age of exactly zero, extrapolation is the identity: min(alt, alt + rate * 0) = alt.
   '^crates/oa-msaw/src/cycle\.rs:238:24: replace > with >= in msaw_plan$',
 ]
-exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs']
+exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']

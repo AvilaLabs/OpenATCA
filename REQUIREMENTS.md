@@ -3471,9 +3471,13 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   position inside the input, or an error positioned inside the input, without panic or overflow. CAT048:
   every input (the FSPEC is read or refused within the 4 octets the UAP can address, so 5 octets cover all).
   CAT021 and CAT062: inputs of up to 3 octets.
-- **OA-AST-102** (proof) Walking any item of the CAT021, CAT048 and CAT062 UAPs (every slot, SP and RE
-  included) over any bytes of up to 24 octets never panics, overflows or reads out of bounds; a walk that
-  succeeds ends after its start and inside the input, and an error is positioned inside the input.
+- **OA-AST-102** (proof) Walking any item of the CAT048 UAP (every slot, SP and RE included) over
+  any bytes of up to 24 octets never panics, overflows or reads out of bounds. A walk that succeeds
+  ends after its start and inside the input; an error is positioned inside the input.
+  - **CAT021 and CAT062 are not proved.** The same proof does not finish under Kani, at 24 octets
+    or at 4, because the cost is the item recursion, not the input length. Their harnesses are kept
+    and disabled. Their walks are covered by tests and by the `asterix` fuzz target, which shows no
+    panic on the inputs fuzzed and proves nothing beyond them.
 - **OA-AST-103** (proof) `parse_block` (the framing stage of `decode_block`) over any byte string of up to 3 octets, which holds the refusals
   of a short header, a LEN below three or past the input, no record and an unsupported category,
   never panics or overflows, and a block it accepts occupies more than zero and at most the input's octets.

@@ -20,8 +20,10 @@ pub mod accreditation;
 pub mod classcheck;
 pub mod floatscan;
 pub mod hazard_trace;
+pub mod proof_registry;
 pub mod rust_items;
 
+use proof_registry::{ProofRegistry, Standing};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,8 +70,8 @@ pub struct TagError {
 pub struct NeverRun {
     pub id: String,
     pub test: TestRef,
-    /// `disabled by cfg` or `#[ignore]`.
-    pub why: &'static str,
+    /// `disabled by cfg`, `#[ignore]`, or why the proof registry does not run the harness.
+    pub why: String,
 }
 
 /// Result of scanning a workspace.
@@ -341,9 +343,23 @@ fn collect_test_sources(dir: &Path, out: &mut Vec<PathBuf>, io: &mut Vec<String>
     }
 }
 
-/// Scans the workspace at `root` and joins requirements to tests.
+/// Scans the workspace at `root` and joins requirements to tests. Reads the proof registry at
+/// `root/tools/rust_proofs.json`: a Kani tag counts only on an enabled harness, and a missing or
+/// malformed registry is an I/O error that gives no proof coverage.
 pub fn analyze(root: &Path) -> Report {
+    analyze_with_registry(root, ProofRegistry::load(root))
+}
+
+/// [`analyze`] with the registry supplied, so fixture tests need no registry file.
+pub fn analyze_with_registry(root: &Path, registry: Result<ProofRegistry, String>) -> Report {
     let mut rep = Report::default();
+    let registry = match registry {
+        Ok(registry) => Some(registry),
+        Err(e) => {
+            rep.io_errors.push(e);
+            None
+        }
+    };
     let reg_path = root.join("REQUIREMENTS.md");
     let reqs = match fs::read(&reg_path) {
         Ok(b) => parse_requirements(&String::from_utf8_lossy(&b)),
@@ -396,7 +412,22 @@ pub fn analyze(root: &Path) -> Report {
                     name: tag.test_name.clone(),
                     proof: tag.proof,
                 };
-                if let Some(why) = tag.never_run {
+                let mut why = tag.never_run.map(str::to_string);
+                if tag.proof && why.is_none() {
+                    match registry.as_ref().map(|r| r.standing(&rel, &tag.test_name)) {
+                        Some(Standing::Runs) => {}
+                        Some(Standing::NeverRuns(reason)) => why = Some(reason),
+                        Some(Standing::Ambiguous(message)) => {
+                            let message = format!("{rel}:{}: {message}", tag.line);
+                            if !rep.io_errors.contains(&message) {
+                                rep.io_errors.push(message.clone());
+                            }
+                            why = Some(message);
+                        }
+                        None => why = Some("proof registry unavailable".to_string()),
+                    }
+                }
+                if let Some(why) = why {
                     rep.never_run.push(NeverRun {
                         id: id.clone(),
                         test: t,
@@ -638,6 +669,22 @@ mod tests {
         }
     }
 
+    /// [`analyze_with_registry`] over a fixture with an empty proof registry.
+    fn fixture_report(root: &Path) -> Report {
+        analyze_with_registry(root, Ok(ProofRegistry::default()))
+    }
+
+    /// Proof registry JSON for fixtures: `(harness path, enabled)` in package `oa-k`.
+    fn registry(entries: &[(&str, bool)]) -> ProofRegistry {
+        let rows: Vec<String> = entries
+            .iter()
+            .map(|(h, on)| format!(
+                "{{\"package\":\"oa-k\",\"harness\":\"{h}\",\"enabled\":{on},\"disabled_reason\":\"too slow\"}}"
+            ))
+            .collect();
+        ProofRegistry::parse(format!("{{\"proofs\":[{}]}}", rows.join(",")).as_bytes()).unwrap()
+    }
+
     const REG: &str =
         "- **OA-AAA-001** one\n- **OA-AAA-002** two\n  more\n- **OA-424-003** WITHDRAWN\n";
 
@@ -664,7 +711,7 @@ mod tests {
         t.write("REQUIREMENTS.md", REG);
         t.write("a/src/lib.rs", &tag("OA-AAA-001", "#[test]"));
         t.write("target/x.rs", &tag("OA-AAA-002", "#[test]"));
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert_eq!(r.covered["OA-AAA-001"][0].name, "t_one");
         assert_eq!(r.covered["OA-AAA-001"][0].file, "a/src/lib.rs");
         assert_eq!(r.untested, vec!["OA-AAA-002"]);
@@ -682,7 +729,7 @@ mod tests {
             &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
         );
         linked.write("a.rs", &tag(id, "#[test]"));
-        let report = analyze(&linked.0);
+        let report = fixture_report(&linked.0);
         assert!(report.historical_tested.contains_key(id));
         assert!(!report.covered.contains_key(id));
         assert!(!report.untested.iter().any(|candidate| candidate == id));
@@ -694,7 +741,7 @@ mod tests {
             "REQUIREMENTS.md",
             &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
         );
-        let absent_report = analyze(&absent.0);
+        let absent_report = fixture_report(&absent.0);
         assert!(absent_report
             .historical
             .iter()
@@ -715,7 +762,7 @@ mod tests {
             "a.rs",
             &tag("OA-AAA-001, OA-AAA-002, OA-424-003", "#[test]"),
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.ok());
         assert!(r.withdrawn_tested.contains_key("OA-424-003"));
         assert!(render_text(&r).contains("Warnings"));
@@ -730,7 +777,7 @@ mod tests {
         t.write("b.rs", &tag("bogus", "#[test]"));
         t.write("c.rs", &tag("OA-AAA-001", "#[ignore]"));
         t.write("d.rs", "// REQ:\n");
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.unknown.contains_key("OA-ZZZ-009"));
         let files: Vec<&str> = r.malformed.iter().map(|e| e.file.as_str()).collect();
         assert_eq!(files, vec!["b.rs", "c.rs", "d.rs", "d.rs"]);
@@ -745,7 +792,7 @@ mod tests {
             "REQUIREMENTS.md",
             "- **OA-AAA-001** x\n- **OA-AAA-001** y\n",
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert_eq!(r.duplicates["OA-AAA-001"], vec![1, 2]);
         assert!(!r.ok());
     }
@@ -756,7 +803,7 @@ mod tests {
         let t = Tmp::new();
         t.write("x.rs", "");
         fs::write(t.0.join("bad.rs"), [0xff, 0xfe, 0x00]).unwrap();
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(!r.ok());
         assert!(!r.io_errors.is_empty());
     }
@@ -768,8 +815,8 @@ mod tests {
         t.write("REQUIREMENTS.md", REG);
         t.write("b.rs", &tag("OA-AAA-001", "#[test]"));
         t.write("a.rs", &tag("OA-AAA-001", "#[test]"));
-        let r1 = analyze(&t.0);
-        let r2 = analyze(&t.0);
+        let r1 = fixture_report(&t.0);
+        let r2 = fixture_report(&t.0);
         assert_eq!(render_text(&r1), render_text(&r2));
         let md = render_markdown(&r1);
         assert!(md.contains("| OA-AAA-001 | test linked | `t_one` (a.rs:1)<br>`t_one` (b.rs:1) |"));
@@ -783,29 +830,30 @@ mod tests {
         let t = Tmp::new();
         t.write("REQUIREMENTS.md", REG);
         t.write(
-            "a.rs",
+            "crates/oa-k/src/a.rs",
             &tag("OA-AAA-001", "#[kani::proof]").replace("t_one", "p_one"),
         );
         t.write(
-            "b.rs",
+            "crates/oa-k/src/b.rs",
             "// REQ: OA-AAA-001, OA-AAA-002\n#[kani::unwind(9)]\n#[kani::proof]\nfn p_two() {}\n",
         );
         t.write(
-            "c.rs",
+            "crates/oa-k/src/c.rs",
             "// REQ: OA-AAA-002\n#[kani::proof]\n#[kani::unwind(9)]\nfn p_three() {}\n",
         );
         // An unwind bound with no proof after it is not a harness.
         t.write(
-            "d.rs",
+            "crates/oa-k/src/d.rs",
             "// REQ: OA-AAA-001\n#[kani::unwind(9)]\nfn x() {}\n",
         );
         t.write(
-            "e.rs",
+            "crates/oa-k/src/e.rs",
             &tag("OA-AAA-001", "#[test]").replace("t_one", "t_two"),
         );
-        let r = analyze(&t.0);
+        let reg = registry(&[("m::p_one", true), ("m::p_two", true), ("m::p_three", true)]);
+        let r = analyze_with_registry(&t.0, Ok(reg));
         assert_eq!(r.malformed.len(), 1);
-        assert_eq!(r.malformed[0].file, "d.rs");
+        assert_eq!(r.malformed[0].file, "crates/oa-k/src/d.rs");
         let a = &r.covered["OA-AAA-001"];
         assert_eq!(a.iter().filter(|x| x.proof).count(), 2);
         assert_eq!(a.iter().filter(|x| !x.proof).count(), 1);
@@ -813,9 +861,87 @@ mod tests {
         let md = render_markdown(&r);
         assert!(md.contains("| OA-AAA-001 | test and proof harness linked |"));
         assert!(md.contains(
-            "| OA-AAA-002 | proof harness linked | proof `p_two` (b.rs:1)<br>proof `p_three` (c.rs:1) |"
+            "| OA-AAA-002 | proof harness linked | proof `p_two` (crates/oa-k/src/b.rs:1)<br>proof `p_three` (crates/oa-k/src/c.rs:1) |"
         ));
         assert!(render_text(&r).contains("p_two (proof)"));
+    }
+
+    const PROOF_SRC: &str = "// REQ: OA-AAA-001\n#[kani::proof]\nfn p_x() {}\n";
+
+    fn proof_fixture() -> Tmp {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", REG);
+        t.write("crates/oa-k/src/p.rs", PROOF_SRC);
+        t
+    }
+
+    // REQ: OA-TRC-100
+    #[test]
+    fn an_enabled_registered_harness_counts_as_proof() {
+        let t = proof_fixture();
+        let r = analyze_with_registry(&t.0, Ok(registry(&[("m::p_x", true)])));
+        assert!(r.covered.contains_key("OA-AAA-001"));
+        assert!(r.never_run.is_empty() && r.io_errors.is_empty());
+    }
+
+    // REQ: OA-TRC-100
+    #[test]
+    fn a_disabled_harness_gives_no_coverage_and_is_listed_with_its_reason() {
+        let t = proof_fixture();
+        let r = analyze_with_registry(&t.0, Ok(registry(&[("m::p_x", false)])));
+        assert!(!r.covered.contains_key("OA-AAA-001"));
+        assert!(r.untested.contains(&"OA-AAA-001".to_string()));
+        assert_eq!(r.never_run.len(), 1);
+        assert_eq!(
+            r.never_run[0].why,
+            "Kani harness disabled in the registry: too slow"
+        );
+        assert!(render_text(&r).contains("(Kani harness disabled in the registry: too slow)"));
+    }
+
+    // REQ: OA-TRC-100
+    #[test]
+    fn an_unregistered_harness_is_listed_and_gives_no_coverage() {
+        let t = proof_fixture();
+        let r = analyze_with_registry(&t.0, Ok(registry(&[("m::other", true)])));
+        assert!(!r.covered.contains_key("OA-AAA-001"));
+        assert_eq!(r.never_run[0].why, "Kani harness not in the registry");
+    }
+
+    // REQ: OA-TRC-100
+    #[test]
+    fn an_ambiguous_harness_name_is_an_error_naming_both_entries() {
+        let t = proof_fixture();
+        let reg = registry(&[("m::p_x", true), ("n::p_x", true)]);
+        let r = analyze_with_registry(&t.0, Ok(reg));
+        assert!(!r.covered.contains_key("OA-AAA-001"));
+        assert!(!r.ok());
+        let e = r.io_errors.join("\n");
+        assert!(e.contains("m::p_x") && e.contains("n::p_x"), "{e}");
+    }
+
+    // REQ: OA-TRC-100
+    #[test]
+    fn a_missing_registry_is_an_error_and_counts_no_proof() {
+        let t = proof_fixture();
+        let r = analyze(&t.0);
+        assert!(!r.ok());
+        assert!(
+            r.io_errors.iter().any(|e| e.contains("proof registry")),
+            "{:?}",
+            r.io_errors
+        );
+        assert!(!r.covered.contains_key("OA-AAA-001"));
+        t.write("tools/rust_proofs.json", "{ not json");
+        assert!(analyze(&t.0)
+            .io_errors
+            .iter()
+            .any(|e| e.contains("rust_proofs.json")));
+        t.write(
+            "tools/rust_proofs.json",
+            r#"{"proofs":[{"package":"oa-k","harness":"m::p_x","enabled":true}]}"#,
+        );
+        assert!(analyze(&t.0).covered.contains_key("OA-AAA-001"));
     }
 
     // REQ: OA-TRC-104
@@ -832,7 +958,7 @@ mod tests {
             "route_helpers.py",
             "# REQ: OA-AAA-001\ndef test_helper_must_not_link():\n    pass\n",
         );
-        let report = analyze(&t.0);
+        let report = fixture_report(&t.0);
         assert!(
             report.covered.contains_key("OA-AAA-001"),
             "Python test tag was not linked"
@@ -857,7 +983,7 @@ mod tests {
             "test_bad_tags.py",
             "# REQ: OA-AAA-001\ndef helper():\n    pass\n\n# REQ: BAD-ID\ndef test_bad_id():\n    pass\n\n# REQ: OA-AAA-002\n\ndef test_not_adjacent():\n    pass\n",
         );
-        let report = analyze(&t.0);
+        let report = fixture_report(&t.0);
         assert_eq!(report.malformed.len(), 3, "{:?}", report.malformed);
         assert_eq!(report.untested, vec!["OA-AAA-001", "OA-AAA-002"]);
         assert!(report.covered.is_empty());
@@ -869,10 +995,11 @@ mod tests {
         let t = Tmp::new();
         t.write("REQUIREMENTS.md", REG);
         t.write(
-            "a.rs",
+            "crates/oa-k/src/a.rs",
             "// REQ: OA-AAA-001\n#[kani::proof]\nfn p_false() { assert!(false); }\n",
         );
-        let md = render_markdown(&analyze(&t.0));
+        let reg = registry(&[("m::p_false", true)]);
+        let md = render_markdown(&analyze_with_registry(&t.0, Ok(reg)));
         assert!(md.contains("| OA-AAA-001 | proof harness linked |"), "{md}");
         assert!(!md.contains("proved"), "{md}");
     }
@@ -883,13 +1010,13 @@ mod tests {
         let t = Tmp::new();
         t.write("REQUIREMENTS.md", "- **OA-AAA-001** one\n");
         t.write("a.rs", &tag("OA-AAA-001", "#[test]"));
-        let text = render_text(&analyze(&t.0));
+        let text = render_text(&fixture_report(&t.0));
         let last = text.lines().last().unwrap_or("");
         assert!(last.starts_with("Traceability"), "{last}");
         assert!(last.ends_with("PASS"), "{last}");
         let t = Tmp::new();
         t.write("REQUIREMENTS.md", "- **OA-AAA-001** one\n");
-        let text = render_text(&analyze(&t.0));
+        let text = render_text(&fixture_report(&t.0));
         let last = text.lines().last().unwrap_or("");
         assert!(last.ends_with("FAIL"), "{last}");
     }
@@ -903,7 +1030,7 @@ mod tests {
             "a.rs",
             "// REQ: OA-AAA-001\n// why this test exists\n#[test]\n#[should_panic]\npub fn t_a() {}\n",
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.malformed.is_empty(), "{:?}", r.malformed);
         assert_eq!(r.covered["OA-AAA-001"][0].name, "t_a");
         assert!(r.never_run.is_empty());
@@ -930,14 +1057,14 @@ mod tests {
             "file.rs",
             "#![cfg(any())]\n// REQ: OA-AAA-002\n#[test]\nfn t_file() {}\n",
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.malformed.is_empty(), "{:?}", r.malformed);
         assert!(r.covered.is_empty(), "{:?}", r.covered);
         assert_eq!(r.untested, vec!["OA-AAA-001", "OA-AAA-002"]);
         let seen: Vec<(&str, &str, &str)> = r
             .never_run
             .iter()
-            .map(|n| (n.id.as_str(), n.test.name.as_str(), n.why))
+            .map(|n| (n.id.as_str(), n.test.name.as_str(), n.why.as_str()))
             .collect();
         assert_eq!(
             seen,
@@ -959,7 +1086,7 @@ mod tests {
         let t = Tmp::new();
         t.write("REQUIREMENTS.md", REG);
         t.write("a.rs", "// REQ: OA-AAA-001\n// #[test]\nfn t_a() {}\n");
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert_eq!(r.malformed.len(), 1);
         assert!(r.covered.is_empty());
     }
@@ -977,7 +1104,7 @@ mod tests {
             "both.rs",
             "// REQ: OA-AAA-002\n#[test]\n#[ignore = \"needs OPENATCA_DATA real data\"]\nfn t_data2() {}\n\n// REQ: OA-AAA-002\n#[test]\nfn t_ci() {}\n",
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.malformed.is_empty(), "{:?}", r.malformed);
         assert!(r.never_run.is_empty());
         assert!(r.untested.is_empty());
@@ -1022,7 +1149,7 @@ mod tests {
             "c.rs",
             "// REQ: OA-AAA-001\n#[test]\n#[ignore]\nfn t_y() {}\n",
         );
-        let r = analyze(&t.0);
+        let r = fixture_report(&t.0);
         assert!(r.data_run.is_empty() && r.covered.is_empty());
         assert_eq!(r.never_run.len(), 3);
         assert_eq!(r.untested, vec!["OA-AAA-001", "OA-AAA-002"]);

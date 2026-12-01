@@ -25,7 +25,7 @@ const MAX_REFS_PER_HAZARD: usize = 128;
 #[derive(Debug)]
 pub(crate) enum JsonValue {
     Null,
-    Bool,
+    Bool(bool),
     Number(String),
     String(String),
     Array(Vec<JsonValue>),
@@ -74,11 +74,11 @@ impl<'a> JsonParser<'a> {
             Some(b'"') => self.string().map(JsonValue::String),
             Some(b't') => {
                 self.literal(b"true")?;
-                Ok(JsonValue::Bool)
+                Ok(JsonValue::Bool(true))
             }
             Some(b'f') => {
                 self.literal(b"false")?;
-                Ok(JsonValue::Bool)
+                Ok(JsonValue::Bool(false))
             }
             Some(b'n') => {
                 self.literal(b"null")?;
@@ -1196,7 +1196,19 @@ mod tests {
         .unwrap();
         fs::write(
             root.0.join("tests/safety.rs"),
-            "// REQ: OA-AAA-001\n#[test]\nfn safety_fixture() {}\n// REQ: OA-BBB-001\n#[kani::proof]\nfn proof_fixture() {}\n",
+            "// REQ: OA-AAA-001\n#[test]\nfn safety_fixture() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.0.join("crates/oa-fix/src")).unwrap();
+        fs::write(
+            root.0.join("crates/oa-fix/src/proofs.rs"),
+            "// REQ: OA-BBB-001\n#[kani::proof]\nfn proof_fixture() {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.0.join("tools")).unwrap();
+        fs::write(
+            root.0.join("tools/rust_proofs.json"),
+            r#"{"proofs":[{"package":"oa-fix","harness":"p::proof_fixture","enabled":true}]}"#,
         )
         .unwrap();
         let mut log = fixture();
@@ -1208,7 +1220,7 @@ mod tests {
             )
             .replace(
                 "\"proof_refs\":[]",
-                "\"proof_refs\":[{\"requirement_id\":\"OA-BBB-001\",\"file\":\"tests/safety.rs\",\"proof_name\":\"proof_fixture\"}]",
+                "\"proof_refs\":[{\"requirement_id\":\"OA-BBB-001\",\"file\":\"crates/oa-fix/src/proofs.rs\",\"proof_name\":\"proof_fixture\"}]",
             );
         root.write_log(&log);
         assert!(check(&root.0).is_empty());

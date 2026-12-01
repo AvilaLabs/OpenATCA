@@ -127,7 +127,7 @@ class SuiteConfigurationTests(unittest.TestCase):
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 119)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 117)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
@@ -139,6 +139,8 @@ class SuiteConfigurationTests(unittest.TestCase):
             "hypot-dd-root",
             "hypot-fast-plain",
             "hypot-fast-scaled",
+            "asterix-walk-cat021",
+            "asterix-walk-cat062",
         })
 
     def test_the_msaw_proofs_are_registered(self):
@@ -274,7 +276,7 @@ class SuiteConfigurationTests(unittest.TestCase):
         self.assertEqual(tiers["asterix-fspec-cat021"], "nightly")
         self.assertEqual(tiers["output-append"], "push")
         local = {p["id"] for p in registry["proofs"] if p["ci_seconds_source"] == "local"}
-        for added in ("safety-future-report-recovery", "replay-clock-vote"):
+        for added in ("safety-future-report-recovery", "replay-clock-vote", "fixed-map-two-slots"):
             self.assertIn(added, local)
             local.remove(added)
         self.assertEqual(len(local), 20)
