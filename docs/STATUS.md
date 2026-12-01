@@ -36,7 +36,7 @@ confirmed.
 | Conflict alert | `oa-ca` | A session from an issued adaptation package runs on its verified facility preset and refuses to start without one. Snapshot and synthetic sessions run on development settings and show DEVELOPMENT SETTINGS. The preset carries separation volumes only: the look-ahead and hysteresis are session values, and the preset's suppression policy is not applied. No facility preset has yet been issued from FAA values. |
 | Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. MVA charts are not loaded. Approach corridors are entered by hand, and there are no departure or runway corridors. |
 | Other safety nets | `oa-safety` | Area proximity warning and approach path monitoring are not implemented. Runway monitoring exists only as the `oa-runway` library, which no product binary runs. |
-| Controller display | `oa-display`, `oa-scope-replay` | A tie or a contradicted ground report shows no ground tag rather than `GND?`: the session stores one ground flag and cannot tell them from an airborne position. |
+| Controller display | `oa-display`, `oa-scope-replay` | |
 | Developer library | [`openatca-core`](../crates/openatca-core/README.md) | Experimental offline ADS-B replay API. |
 
 Some crates decode feeds that the live product does not use: IWXXM, STDDS, GRIB2, JPEG 2000 and

@@ -5260,9 +5260,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-DSP-087** The data block never shows an altitude above the measured one: altitude is rounded
   down to the lower hundred feet (4,949 and 4,950 ft show `049`, 5,000 ft shows `050`, -1 ft shows
   `-01`), in the stored row as on the block.
-- **OA-DSP-088** The block shows `GND` while the aircraft's ground report is under 15 s old and
-  `GND?` once it expires (OA-REG-022). An airborne position clears it. Ground state from the
-  session replaces only the target's two ground bits.
+- **OA-DSP-088** The block shows `GND` while the aircraft's ground report is under 15 s old. It
+  shows `GND?` once that report expires, after a ground report and a position at one source time,
+  and after a contradicted ground report (OA-REG-022). `GND?` stays until a later airborne
+  position clears it or a later ground report shows `GND`; it does not expire. Ground state from
+  the session replaces only the target's two ground bits.
 - **OA-DSP-089** Banner rows are real conditions only, ordered unavailable, then degraded, then
   the rest. Area proximity and approach path, which this build does not provide, take no row while
   they have never reported and are named once on `NOT PROVIDED: AREA PROXIMITY, APPROACH PATH`; one
