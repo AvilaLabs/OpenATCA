@@ -258,6 +258,7 @@ fn a_run_that_could_not_decode_every_message_is_incomplete_in_the_report_and_the
         "{}",
         String::from_utf8_lossy(&audited.stderr)
     );
+    // seal-allow: reads the audit file this test just had the binary write in its temp dir
     let trace = std::fs::read_to_string(&audit_file).unwrap();
     assert!(
         trace.contains("RESULT\tstatus=INCOMPLETE\treason=messages_not_decoded\tnot_decoded=1\t"),
