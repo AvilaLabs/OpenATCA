@@ -257,6 +257,8 @@
     "OA-DSP-060",
     "OA-DSP-061",
     "OA-DSP-089",
+    "OA-DSP-096",
+    "OA-DSP-097",
     "OA-DSP-062",
     "OA-DSP-063",
     "OA-DSP-092",
@@ -1076,14 +1078,25 @@
     "OA-ZIP-062",
     "OA-DEMO-002",
     "OA-REG-021",
+    "OA-REG-037",
+    "OA-REG-038",
+    "OA-REG-039",
     "OA-REG-025",
     "OA-REG-026",
     "OA-REG-022",
     "OA-REG-023",
+    "OA-REG-030",
+    "OA-REG-031",
+    "OA-REG-034",
+    "OA-REG-035",
     "OA-REG-024",
     "OA-REG-027",
     "OA-REG-028",
-    "OA-REG-029"
+    "OA-REG-029",
+    "OA-REG-036",
+    "OA-REG-040",
+    "OA-REG-032",
+    "OA-REG-033"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -6310,6 +6323,8 @@
         "OA-DSP-060",
         "OA-DSP-061",
         "OA-DSP-089",
+        "OA-DSP-096",
+        "OA-DSP-097",
         "OA-DSP-062",
         "OA-DSP-063",
         "OA-DSP-092",
@@ -7011,6 +7026,46 @@
           "requirement_id": "OA-DSP-095",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit"
+        },
+        {
+          "requirement_id": "OA-DSP-096",
+          "file": "crates/oa-display/src/core/status_strip.rs",
+          "test_name": "the_track_loss_row_holds_the_longest_session_notices_below_the_data_block_row"
+        },
+        {
+          "requirement_id": "OA-DSP-096",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "aircraft_the_tracker_refused_are_counted_distinct_on_the_strip_and_degrade_both_nets"
+        },
+        {
+          "requirement_id": "OA-DSP-096",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_strip_notices_go_to_their_own_rows"
+        },
+        {
+          "requirement_id": "OA-DSP-097",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_it_leaves"
+        },
+        {
+          "requirement_id": "OA-DSP-097",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_at_the_minimum_width"
+        },
+        {
+          "requirement_id": "OA-DSP-097",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
+        },
+        {
+          "requirement_id": "OA-DSP-097",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds"
+        },
+        {
+          "requirement_id": "OA-DSP-097",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_strip_notices_go_to_their_own_rows"
         }
       ],
       "proof_refs": []
@@ -10643,7 +10698,11 @@
         "OA-REG-024",
         "OA-REG-027",
         "OA-REG-028",
-        "OA-REG-029"
+        "OA-REG-029",
+        "OA-REG-036",
+        "OA-REG-040",
+        "OA-REG-032",
+        "OA-REG-033"
       ],
       "source_refs": [
         {
@@ -10981,6 +11040,41 @@
           "requirement_id": "OA-REG-029",
           "file": "tools/oa-regional-session/src/recordings_stream.rs",
           "test_name": "every_sfdps_count_of_the_adapter_reaches_the_aggregate"
+        },
+        {
+          "requirement_id": "OA-REG-036",
+          "file": "tools/oa-regional-session/src/cli.rs",
+          "test_name": "the_index_and_compact_report_publish_every_tracker_count_and_the_track_state"
+        },
+        {
+          "requirement_id": "OA-REG-036",
+          "file": "tools/oa-regional-session/src/track_counts.rs",
+          "test_name": "every_tracker_counter_is_published_cumulative_and_as_a_delta"
+        },
+        {
+          "requirement_id": "OA-REG-040",
+          "file": "tools/oa-regional-session/src/cli.rs",
+          "test_name": "the_index_and_compact_report_publish_every_tracker_count_and_the_track_state"
+        },
+        {
+          "requirement_id": "OA-REG-032",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "receipt_group_counters_with_no_event_are_gone_and_the_live_ones_are_driven"
+        },
+        {
+          "requirement_id": "OA-REG-033",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "a_new_aircraft_at_a_full_quality_cache_is_counted_and_tracked_low_quality"
+        },
+        {
+          "requirement_id": "OA-REG-033",
+          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "test_name": "every_refusal_count_of_the_adapter_reaches_the_aggregate"
+        },
+        {
+          "requirement_id": "OA-REG-033",
+          "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+          "test_name": "a_window_import_marks_a_feed_outage_and_writes_every_refusal_count"
         }
       ],
       "proof_refs": [
@@ -11040,6 +11134,9 @@
         "OA-ADSB-175",
         "OA-ADSB-176",
         "OA-REG-021",
+        "OA-REG-037",
+        "OA-REG-038",
+        "OA-REG-039",
         "OA-REG-025",
         "OA-REG-026"
       ],
@@ -11314,6 +11411,76 @@
           "requirement_id": "OA-REG-026",
           "file": "tools/oa-regional-session/src/input.rs",
           "test_name": "the_octal_text_of_a_code_is_four_digits_up_to_the_limit"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_it_leaves"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_at_the_minimum_width"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "aircraft_the_tracker_refused_are_counted_distinct_on_the_strip_and_degrade_both_nets"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/track_counts.rs",
+          "test_name": "the_count_is_distinct_aircraft_until_an_event_names_none_and_then_events"
+        },
+        {
+          "requirement_id": "OA-REG-037",
+          "file": "tools/oa-regional-session/src/track_counts.rs",
+          "test_name": "past_the_address_bound_the_count_is_events"
+        },
+        {
+          "requirement_id": "OA-REG-038",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_live_track_without_a_row_is_counted_and_degrades_the_nets_for_that_frame_only"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_at_the_minimum_width"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+          "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_dropped_track_in_a_suppressed_alert_still_counts_and_shows"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_dropped_track_in_no_alert_is_counted_and_shows_nothing"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/track_counts.rs",
+          "test_name": "a_drop_in_the_log_is_alerting_only_for_an_aircraft_that_was_in_an_alert"
+        },
+        {
+          "requirement_id": "OA-REG-039",
+          "file": "tools/oa-regional-session/src/track_counts.rs",
+          "test_name": "a_lost_alert_track_is_shown_to_exactly_ten_seconds_of_age"
         }
       ],
       "proof_refs": [
@@ -11711,7 +11878,11 @@
         "OA-TRK-235",
         "OA-TECHOPS-006",
         "OA-REG-022",
-        "OA-REG-023"
+        "OA-REG-023",
+        "OA-REG-030",
+        "OA-REG-031",
+        "OA-REG-034",
+        "OA-REG-035"
       ],
       "source_refs": [
         {
@@ -11959,6 +12130,96 @@
           "requirement_id": "OA-REG-023",
           "file": "tools/oa-regional-session/src/recordings.rs",
           "test_name": "a_row_more_than_two_seconds_after_receipt_is_refused_and_counted"
+        },
+        {
+          "requirement_id": "OA-REG-030",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "the_first_group_after_an_outage_over_sixty_seconds_is_accepted"
+        },
+        {
+          "requirement_id": "OA-REG-030",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "the_outage_limit_is_inclusive_with_one_step_either_side"
+        },
+        {
+          "requirement_id": "OA-REG-031",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "events_dropped_at_the_cap_make_the_import_incomplete_with_their_count"
+        },
+        {
+          "requirement_id": "OA-REG-031",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "frames_left_unprocessed_at_the_cap_count_as_dropped"
+        },
+        {
+          "requirement_id": "OA-REG-031",
+          "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+          "test_name": "an_import_that_drops_events_to_the_cap_exits_incomplete_and_says_so"
+        },
+        {
+          "requirement_id": "OA-REG-034",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "source_after_receipt_is_counted_per_feed_and_more_than_half_lost_is_incomplete"
+        },
+        {
+          "requirement_id": "OA-REG-034",
+          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "test_name": "the_stream_summary_reports_the_per_feed_share_and_flags_a_feed_over_half"
+        },
+        {
+          "requirement_id": "OA-REG-034",
+          "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+          "test_name": "a_feed_that_loses_more_than_half_its_rows_to_source_after_receipt_is_incomplete"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "test_name": "an_outage_is_down_then_up_at_the_exact_times_with_one_step_either_side"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "test_name": "one_silent_feed_is_marked_while_the_other_feed_keeps_flowing"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "test_name": "each_outage_is_marked_once_and_a_feed_never_seen_has_none"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "the_batch_importer_writes_feed_down_and_up_at_the_exact_times"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "test_name": "the_window_importer_writes_feed_down_and_up_at_the_exact_times"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "test_name": "the_batch_and_window_importers_write_identical_feed_rows"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+          "test_name": "a_window_import_marks_a_feed_outage_and_writes_every_refusal_count"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "a_declared_outage_replays_through_with_the_feed_down_and_the_nets_unavailable"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "an_undeclared_gap_over_sixty_seconds_is_refused_and_exactly_sixty_is_not"
+        },
+        {
+          "requirement_id": "OA-REG-035",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "a_one_sided_outage_needs_no_declared_gap_and_shows_down"
         }
       ],
       "proof_refs": [
@@ -17597,6 +17858,18 @@
       "rationale": "Banner rows taken by functions this build never provides pushed real degraded nets off the banner."
     },
     {
+      "id": "OA-DSP-096",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A notice cut or overlapped is unreadable; notices sharing a row must fit."
+    },
+    {
+      "id": "OA-DSP-097",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Track-loss notices must never be crowded off the strip by other text."
+    },
+    {
       "id": "OA-DSP-062",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
@@ -19289,6 +19562,24 @@
       "rationale": "Admitting every ADS-B row with a valid position, at its own accuracy, keeps a real aircraft from being lost at input for its quality, source type or stale flag. Low-quality and tentative tracks are counted per frame."
     },
     {
+      "id": "OA-REG-037",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "Aircraft the tracker refused were absent from the scope and the nets with the count printed only by a tool."
+    },
+    {
+      "id": "OA-REG-038",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A live track with no row is absent from the nets without any sign (audit 1D F5)."
+    },
+    {
+      "id": "OA-REG-039",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A track lost while in an alert disappears with its alert; the controller must be told."
+    },
+    {
       "id": "OA-REG-025",
       "function": "surveillance_wire_measurement_decoding",
       "hazard_id": "HZ-SURV-INPUT-001",
@@ -19313,6 +19604,30 @@
       "rationale": "An ADS-B row stamped more than 2 s after its receipt is refused and counted, so a future-stamped row cannot hold a state past its time."
     },
     {
+      "id": "OA-REG-030",
+      "function": "surveillance_time_gates_and_track_lifecycle",
+      "hazard_id": "HZ-SURV-TIME-001",
+      "rationale": "One outage refused every later group, silently ending the recording at the first gap."
+    },
+    {
+      "id": "OA-REG-031",
+      "function": "surveillance_time_gates_and_track_lifecycle",
+      "hazard_id": "HZ-SURV-TIME-001",
+      "rationale": "An import that dropped events at a cap reported success, so a partial recording was replayed as complete."
+    },
+    {
+      "id": "OA-REG-034",
+      "function": "surveillance_time_gates_and_track_lifecycle",
+      "hazard_id": "HZ-SURV-TIME-001",
+      "rationale": "A recorder clock lag silently removing most of a feed would present a partial picture as complete (RULESET S8)."
+    },
+    {
+      "id": "OA-REG-035",
+      "function": "surveillance_time_gates_and_track_lifecycle",
+      "hazard_id": "HZ-SURV-TIME-001",
+      "rationale": "An outage that ends a replay, or a gap crossed without marking the feeds down, would hide that the picture had no data."
+    },
+    {
       "id": "OA-REG-024",
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
@@ -19335,6 +19650,30 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "SFDPS counts kept by the adapter but never aggregated hid lost flight data from the import report (RULESET S2)."
+    },
+    {
+      "id": "OA-REG-036",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Tracker counts printed only by the CLI never reached a published state (RULESET S2)."
+    },
+    {
+      "id": "OA-REG-040",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Product states and shortfalls missing from the frame index hid degraded frames from review."
+    },
+    {
+      "id": "OA-REG-032",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A counter that can never move printed as zero asserts a loss was checked when it was not."
+    },
+    {
+      "id": "OA-REG-033",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Refusal counts kept but never published hid lost input (RULESET S2)."
     }
   ],
   "unresolved_requirement_assessments": []

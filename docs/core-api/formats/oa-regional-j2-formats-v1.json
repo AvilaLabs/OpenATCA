@@ -359,12 +359,14 @@
         "runtime_group_cap",
         "runtime_gap_cap_ns",
         "quarantine_record_cap",
-        "quarantine_bytes_cap"
+        "quarantine_bytes_cap",
+        "import_status"
       ],
       "metadata_values": {
         "centre": "four ASCII alphanumeric bytes; typically ZAU1",
         "byte_counts_and_cap_values": "unsigned decimal ASCII",
-        "sha256_values": "lowercase 64-character hexadecimal"
+        "sha256_values": "lowercase 64-character hexadecimal",
+        "import_status": "OK, or INCOMPLETE followed by a tab and the reasons joined by ';'"
       },
       "input_stream_fields": [
         "tag=input_stream",
@@ -391,7 +393,7 @@
         "quarantine_records": 462144,
         "oaf_payload_bytes": 4194304
       },
-      "complete": "COMPLETE contains lowercase SHA-256(manifest.tsv exact bytes) plus LF"
+      "complete": "COMPLETE, or INCOMPLETE when import_status is INCOMPLETE (exit 3), contains lowercase SHA-256(manifest.tsv exact bytes) plus LF"
     },
     "files": {
       "normalized.tsv": {
@@ -419,6 +421,9 @@
           "caps",
           "recording_counts",
           "adapter_counts",
+          "<feed>_source_after_receipt_share",
+          "<feed>_source_after_receipt_status",
+          "import_status",
           "quarantine_stats",
           "quarantine_records",
           "manual_handling_required",

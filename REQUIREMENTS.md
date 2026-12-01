@@ -5489,6 +5489,39 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   its altitude age is unknown, and its event is kept.
 - **OA-REG-029** Every SFDPS count of the adapter reaches the import aggregate and the import report;
   a test destructures both structures so a new count cannot be left out.
+- **OA-REG-030** A gap over 60 s between receipt groups is a feed outage, counted per feed
+  (`adsb_feed_outages`, `sfdps_feed_outages`); 60 s exactly is not. The first group after it is accepted,
+  and every later group is judged against the group before it.
+- **OA-REG-031** An import that drops any event at a cap, or leaves frames unprocessed, ends with
+  `import_status INCOMPLETE` and the count in the report and manifest, writes `INCOMPLETE` (or
+  `HOUR_INCOMPLETE`) in place of the completion marker, and exits 3.
+- **OA-REG-032** Every importer counter is driven by the event it names; a counter no event can move
+  is deleted rather than printed as zero.
+- **OA-REG-033** Every refusal the adapter counts reaches the import aggregate and the report. A new
+  aircraft met by a full quality cache is counted as `quality_cache_full` and still tracked, flagged
+  low quality when its fields fail the bar.
+- **OA-REG-034** Rows whose source time is after their receipt are counted per feed with the feed's
+  share. A feed that loses more than half its rows this way makes the import `INCOMPLETE`.
+- **OA-REG-035** The importers write `FEED <feed> DOWN 2` at a feed's last data before an outage and
+  `FEED <feed> UP 2` where it resumes; the batch and window importers write the same rows. The runtime
+  crosses a frame gap over 60 s only when every feed that has supplied data is down: tracks and the
+  nets are withheld while it lasts, and tracks dropped across it are counted as
+  `tracks_dropped_in_outage`. Any other gap over 60 s is refused.
+- **OA-REG-036** Every tracker counter is published in the frame index (cumulative and as the frame's
+  change), the compact report and the hour summary; a test names every field, so a new counter cannot
+  go unpublished.
+- **OA-REG-037** Aircraft the tracker refused for capacity, numerical failure or a non-finite
+  covariance, and tentative tracks whose confirmation window expired, are counted per frame as
+  distinct aircraft (or events, marked as such, when an event names none). Any count above zero shows
+  `TRACKS NOT SHOWN <n>` and degrades conflict alert and MSAW for that frame as input missing.
+- **OA-REG-038** Each frame, every live confirmed track without a row for the nets is counted as
+  `live_without_row` and joins the count of OA-REG-037.
+- **OA-REG-039** A track dropped at its coast limit is counted as `tracks_dropped`. One that was in an
+  open conflict alert (suppressed included) or terrain alert is counted as `alerting_track_dropped`
+  and shown as `ALERT TRACK LOST <callsign|address>` for 10 s.
+- **OA-REG-040** The frame index and compact report carry the track feed state, the track, CA and
+  MSAW product states, the withheld counts, source clock regressions, off-map alerts and the CA work
+  and input shortfalls.
 
 ## Current alert presentation (oa-display)
 
@@ -5526,6 +5559,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-DSP-095** The MSAW list, headed `LA <n>`, has one row per retained open alert: callsign or
   address, WARNING, CAUTION or LOST, `?` for doubt, and `OFF MAP` or `NO POSITION`. It lists alerts
   without a marker first, then by severity; rows that do not fit are counted as `(+k NOT LISTED)`.
+- **OA-DSP-096** Status-strip notices that share a row are joined with ` | ` in the alert colour and
+  fit within the profile's minimum width.
+- **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`) have their own strip row
+  below the notice row, so no notice shares a row with `NOT PROVIDED` or the data age. The strip
+  reserves the top 280 rows.
 
 ## Controller interaction (oa-display)
 

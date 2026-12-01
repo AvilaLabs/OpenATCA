@@ -18,7 +18,8 @@ regional-recording-import --sfdps FILE --adsb FILE --centre ZAU1 --out NEW_DIR
 
 `regional-recording-import` reads up to eight explicitly typed OAF files, including bounded gzip
 inputs, and writes `normalized.tsv`, `provenance.tsv`, `quarantine.tsv`, `counts.tsv`,
-`manifest.tsv`, and `COMPLETE` last. The normalized file is directly admissible to `stage`; provenance binds each
+`manifest.tsv`, and `COMPLETE` last. A run that dropped events at a cap, or lost more than half of a feed's
+rows to a source time after receipt, writes `INCOMPLETE` instead, says why in `import_status`, and exits 3. The normalized file is directly admissible to `stage`; provenance binds each
 event to its source stream hash, OAF frame and exact subsecond receipt while the normalized issue
 cutoff is conservatively ceiled to a positive whole second. Inputs are capped at 16 MiB compressed
 and 16 MiB expanded total, 100,000 OAF frames, and 4 MiB per frame. Normalized output is capped at
@@ -73,7 +74,8 @@ that an executable was built from a claimed source commit. Frame evidence uses s
 formatting and is reproducible for a fixed executable, not a general wire API.
 
 The development envelope is explicit: 32 retained flight records and 32 simultaneous tracks; 512 admitted frames;
-whole-second positive receipt cutoffs separated by at most 60 seconds; 100,000 input events;
+whole-second positive receipt cutoffs separated by at most 60 seconds, unless every feed is declared
+`DOWN` across the gap; 100,000 input events;
 256 measurement/flight events per receipt; 256 retained route revisions and 256 cursors across the session; 16 MiB
 normalized input; 768 bytes per row; 256 bytes per filed route/cursor text; 64 MiB adaptation.
 GROUND and GROUND_UNKNOWN evidence stays in the same atomic receipt group but does not use the
@@ -145,8 +147,8 @@ The current MSAW alert markers use the matching current tracker position and ret
 episode severity. A lost-altitude alert or failed provider is labelled protection lost; no
 current position means an unlocated count, never a marker at the alert's historical origin.
 Warning, caution, lost, off-map and unlocated counts remain in a reserved panel beneath the
-standard legend. The status strip reserves the top 266 rows (the 104-row legend, then alert counts and console
-text); the regional map begins at row 266. Alerts whose full marker would cross the map edge count as off-map. A terrain
+standard legend. The status strip reserves the top 280 rows (the 104-row legend, then alert counts and console
+text); the regional map begins at row 280. Alerts whose full marker would cross the map edge count as off-map. A terrain
 reader failure isolates MSAW and leaves tracking, observed conflict alerting and scope running;
 resuming MSAW requires fresh prefix reconstruction. This display has no aural alert or alert
 acknowledgement workflow yet.
@@ -183,7 +185,8 @@ mm/s, and optional vertical rate ft/min, then three optional groups in this orde
 The position sigma must be 1 m to 50 km. A row without `ACCURACY` takes the unknown accuracy
 (926 m at 95 %) and is low quality. `FLIGHT` carries authoritative upstream plan, address,
 identity, clearance and ownership updates, and `DOUBT <mask>` for fields the source could not give. Its bootstrap `OWNER` operation is trusted normalized
-source state, not controller authority. `FEED` carries `UP`/`DOWN` and a reason code.
+source state, not controller authority. `FEED` carries `UP`/`DOWN` and a reason code;
+the importer writes `DOWN 2` at a feed's last data before a gap over 60 s and `UP 2` where it resumes.
 
 OA-RS v1 exposes one logical surveillance category and carries no sensor or source-instance ID.
 For regional mode selection, `FEED` on `SURVEILLANCE` and surveillance measurements describe one

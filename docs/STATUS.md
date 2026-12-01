@@ -30,7 +30,7 @@ confirmed.
 | Function | Implemented in | Current limits |
 |---|---|---|
 | Airspace model | `oa-airspace`, built by `oa-adapt` from FAA NASR and CIFP | The snapshot's AIRAC cycle is not checked against the session date. |
-| Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Some refused or lost input is counted but not yet published as a degraded state. |
+| Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Refused and lost input is counted and published; aircraft the tracker loses degrade the nets for that frame. |
 | Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. Every ADS-B aircraft with a valid position is tracked at its own reported accuracy. One that fails the 14 CFR 91.227 bar is flagged low quality and counted. Aircraft without barometric altitude are tracked with altitude unknown. |
 | Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. Ambiguous or expired identity is not marked on the target. |
 | Conflict alert | `oa-ca` | A session from an issued adaptation package runs on its verified facility preset and refuses to start without one. Snapshot and synthetic sessions run on development settings and show DEVELOPMENT SETTINGS. The preset carries separation volumes only: the look-ahead and hysteresis are session values, and the preset's suppression policy is not applied. No facility preset has yet been issued from FAA values. |
@@ -62,7 +62,7 @@ These are the rules in [RULESET.md](RULESET.md) that the code does not yet meet.
 | Rule | Gap |
 |---|---|
 | S1 An unknown is never made to look safe | The audit has found such substitutions in the tracker, MSAW and the input path, and is fixing them. |
-| S2 No aircraft or alert is removed silently | Several exclusion counts are kept but not published. |
+| S2 No aircraft or alert is removed silently | Ingest and tracker losses are published. The remaining exclusion counts are still being checked. |
 | S3 Doubt travels with the data | Some flags do not reach the safety nets or the display. |
 | S4 Worse input never hides an aircraft or an alert | The end-to-end test is not yet built. |
 | S5 Safety parameters are never invented | The conflict-alert preset does not carry the look-ahead or hysteresis. No facility preset from FAA values exists. |
