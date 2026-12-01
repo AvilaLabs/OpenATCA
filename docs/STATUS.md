@@ -19,7 +19,7 @@ The safety-related chain is developed to RTCA DO-278A Assurance Level 2. The cha
 surveillance input through the tracker and the safety nets to the alert display, and it includes
 the data that configures it. Tools that verify the product are treated as DO-330 tools. The rules
 are in [RULESET.md](RULESET.md). The hazards and safety analyses are in the
-[program safety plan](safety/PROGRAM_SAFETY_PLAN.md).
+[program safety plan](safety/PROGRAM_SAFETY_PLAN.md). The [approval plan](assurance/PSAA.md) lists the life-cycle data and the gaps.
 
 An independent audit of the whole repository against this basis began on 30 November 2026. Its
 findings are tracked privately until each one is fixed. The limits below are those it has
