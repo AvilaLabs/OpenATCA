@@ -37,7 +37,8 @@ fuzz_target!(|data: &[u8]| {
         oa_notam::scalar::parse_code::<8>(data, b"-"),
         oa_notam::scalar::trim(data),
         oa_notam::scalar::parse_fl3(data),
-        oa_notam::scalar::parse_limit(data),
+        oa_notam::scalar::parse_limit(data, true),
+        oa_notam::scalar::parse_limit(data, false),
         oa_notam::scalar::parse_coord(data),
         oa_notam::scalar::parse_scaled(data, 3),
     );

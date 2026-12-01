@@ -15,7 +15,8 @@
 //!   row and keeps none of the message's polygons; it is never silently dropped.
 //! * Unknown elements and attributes (outside the structure seen in real data) are counted per
 //!   path in the caller's [`Stats`], never errors; only the topmost unknown element of a
-//!   subtree is counted.
+//!   subtree is counted. A known element with a text value that nothing reads is counted as
+//!   `known_ignored`.
 //! * Bounded work: one walk over the elements, no recursion, scratch tables sized at
 //!   construction, values decoded into small stack buffers (or straight into the string table).
 
@@ -808,10 +809,8 @@ fn capture_feature_slice(
     index: u32,
     out: &mut Notams,
     scratch: &mut [u8; 64],
-) -> bool {
-    let Some(mut f) = feature_at(out, index as usize) else {
-        return false;
-    };
+) -> Option<bool> {
+    let mut f = feature_at(out, index as usize)?;
     let mut changed = false;
     if feature_timeslice_parent(doc, i).is_some() {
         if elem_is(doc, i, b"aixm", b"interpretation") {
@@ -887,7 +886,10 @@ fn capture_feature_slice(
         }
         changed = true;
     }
-    !changed || set_feature_slice(out, index as usize, f)
+    if changed && !set_feature_slice(out, index as usize, f) {
+        return None;
+    }
+    Some(changed)
 }
 
 /// Decodes `input` with `parser` and `dec`. A parse error is [`DocError::Xml`], counted in
@@ -1003,6 +1005,13 @@ pub fn decode_doc(
             let polys = crate::rows::polygons_of(out, i);
             if !polys.is_empty() {
                 stats.with_polygons = stats.with_polygons.saturating_add(1);
+            }
+            if out
+                .flags
+                .get(i)
+                .is_some_and(|f| f & FLAG_LIMIT_CONFLICT != 0)
+            {
+                stats.limit_conflicts = stats.limit_conflicts.saturating_add(1);
             }
             stats.polygons = stats.polygons.saturating_add(polys.len() as u64);
             let verts: u64 = polys
@@ -1124,7 +1133,11 @@ fn decode_inner(
         if let Some(ix) = dec.feature_ix.get_mut(i) {
             *ix = feature_ix;
         }
-        visit(dec, doc, i, h, kind, &mut m, out)?;
+        let read = visit(dec, doc, i, h, kind, &mut m, out)?;
+        // A known element with a text value that no arm read (OA-NOTAM-030).
+        if !read && dec.elem_text.get(i).is_some_and(|&t| t != NO_TEXT) {
+            stats.known_ignored = stats.known_ignored.saturating_add(1);
+        }
     }
     let row = finish(m, out)?;
     Ok(Outcome {
@@ -1565,12 +1578,14 @@ fn visit(
     kind: u8,
     m: &mut Msg,
     out: &mut Notams,
-) -> Result<(), DocError> {
+) -> Result<bool, DocError> {
     let mut b1 = [0u8; 64];
     let texts = &dec.elem_text;
     let feature_ix = dec.feature_ix.get(i).copied().unwrap_or(u32::MAX);
-    if feature_ix != u32::MAX && !capture_feature_slice(doc, texts, i, feature_ix, out, &mut b1) {
-        return Err(DocError::Capacity(CapacityKind::Features));
+    let mut read = false;
+    if feature_ix != u32::MAX {
+        read = capture_feature_slice(doc, texts, i, feature_ix, out, &mut b1)
+            .ok_or(DocError::Capacity(CapacityKind::Features))?;
     }
     match h {
         P_EVENT => m.events = m.events.saturating_add(1),
@@ -1843,7 +1858,7 @@ fn visit(
             let by_level = h == P_MIN_FL || h == P_MAX_FL;
             let v = match short(doc, texts, i, &mut b1) {
                 Raw::Val(b) if by_level => parse_fl3(b),
-                Raw::Val(b) => parse_limit(b),
+                Raw::Val(b) => parse_limit(b, !upper),
                 _ => None,
             };
             // Which of the four slots, and whether it was already given.
@@ -1982,9 +1997,52 @@ fn visit(
             );
         }
         P_RWE_POSLIST | P_TWE_POSLIST => polygon(dec, doc, i, kind, feature_ix, m, out)?,
-        _ => {}
+        _ => return Ok(read),
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Altitude limits: the explicit limit and the flight-level pair of a bound agree, or one of them
+/// is given, or they differ. When they differ in feet and share a reference the row keeps the
+/// wider one (the lower floor, the higher ceiling) and carries [`FLAG_LIMIT_CONFLICT`]. When they
+/// differ and their references differ too (AGL against FL or MSL), which is wider cannot be known
+/// without terrain and QNH: the bound is a field error with no value, and the row carries the
+/// flag as well.
+fn merge_limits(m: &mut Msg) {
+    for (f, explicit, level) in [
+        (Field::Floor, m.lo, m.min_fl),
+        (Field::Ceiling, m.hi, m.max_fl),
+    ] {
+        if errored(m, f) {
+            continue;
+        }
+        let pick = match (explicit, level) {
+            (Some(e), Some(l)) if e != l => {
+                m.row.flags |= FLAG_LIMIT_CONFLICT;
+                if e.1 != l.1 {
+                    mark_err(m, f);
+                    continue;
+                }
+                let wider_is_level = if f == Field::Floor {
+                    l.0 < e.0
+                } else {
+                    l.0 > e.0
+                };
+                Some(if wider_is_level { l } else { e })
+            }
+            (e, l) => e.or(l),
+        };
+        if let Some((ft, r)) = pick {
+            if f == Field::Floor {
+                m.row.floor_ft = ft;
+                m.row.floor_ref = r;
+            } else {
+                m.row.ceil_ft = ft;
+                m.row.ceil_ref = r;
+            }
+            mark_ok(m, f);
+        }
+    }
 }
 
 /// Ends the message: decides refusal, combines the parts that need two sources and appends the
@@ -2014,25 +2072,7 @@ fn finish(mut m: Msg, out: &mut Notams) -> Result<u32, DocError> {
             mark_ok(&mut m, Field::Ref);
         }
     }
-    // Altitude limits: an explicit limit wins over the flight-level pair.
-    for (f, explicit, level) in [
-        (Field::Floor, m.lo, m.min_fl),
-        (Field::Ceiling, m.hi, m.max_fl),
-    ] {
-        if errored(&m, f) {
-            continue;
-        }
-        if let Some((ft, r)) = explicit.or(level) {
-            if f == Field::Floor {
-                m.row.floor_ft = ft;
-                m.row.floor_ref = r;
-            } else {
-                m.row.ceil_ft = ft;
-                m.row.ceil_ref = r;
-            }
-            mark_ok(&mut m, f);
-        }
-    }
+    merge_limits(&mut m);
     if m.row.present & field_bit(Field::Floor) != 0
         && m.row.present & field_bit(Field::Ceiling) != 0
         && m.row.floor_ref == m.row.ceil_ref

@@ -55,9 +55,11 @@ pub enum Field {
     Centre,
     /// `NOTAM/radius`.
     Radius,
-    /// `NOTAM/lowerLimit`, else `minimumFL`.
+    /// `NOTAM/lowerLimit` and `minimumFL`: the lower of the two when both are given and differ
+    /// ([`FLAG_LIMIT_CONFLICT`]).
     Floor,
-    /// `NOTAM/upperLimit`, else `maximumFL`.
+    /// `NOTAM/upperLimit` and `maximumFL`: the higher of the two when both are given and differ
+    /// ([`FLAG_LIMIT_CONFLICT`]).
     Ceiling,
     /// Every `posList` of the message's features; one bad polygon fails the field and none is
     /// kept.
@@ -68,7 +70,7 @@ pub enum Field {
     AirportIcao,
     /// `Runway/designator`, else `RunwayDirection/designator`.
     Runway,
-    /// `Navaid/designator`, else `Navaid/type`.
+    /// `Navaid/type` (the decoder reads no `Navaid/designator`).
     Navaid,
     /// `Unit/designator`.
     Unit,
@@ -196,6 +198,9 @@ pub const FLAG_ESTIMATED: u32 = 2;
 /// The source has no concrete valid-time end. Canonical GML uses
 /// `endPosition indeterminatePosition="unknown"`; this does not mean `after`, `before` or `now`.
 pub const FLAG_END_UNKNOWN: u32 = 4;
+/// The explicit altitude limit and the flight-level pair of a bound both exist and differ; the
+/// row keeps the wider bound of each (the lower floor, the higher ceiling).
+pub const FLAG_LIMIT_CONFLICT: u32 = 8;
 
 /// AIXM time-slice `interpretation` values retained from the source event.
 pub const INTERPRETATION_BASELINE: u8 = 1;

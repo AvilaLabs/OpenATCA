@@ -471,10 +471,13 @@ fn text_longer_than_the_limit_or_empty_is_a_field_error_and_takes_no_space() {
     }
 }
 
+/// The flight-level pair of the base message, replaced by explicit limits in the tests below.
+const LEVELS: &str = "<event:minimumFL>000</event:minimumFL><event:maximumFL>999</event:maximumFL>";
+
 // REQ: OA-NOTAM-008
 #[test]
 fn altitude_limits_convert_to_feet_with_their_reference() {
-    let l = |s: &str| parse_limit(s.as_bytes());
+    let l = |s: &str| parse_limit(s.as_bytes(), false);
     assert_eq!(l("SFC"), Some((0, REF_AGL)));
     assert_eq!(l("GND"), Some((0, REF_AGL)));
     assert_eq!(l("UNL"), Some((ALT_UNLIMITED, REF_FL)));
@@ -484,8 +487,9 @@ fn altitude_limits_convert_to_feet_with_their_reference() {
     assert_eq!(l("400FT AGL"), Some((400, REF_AGL)));
     assert_eq!(l("400FT AMSL"), Some((400, REF_MSL)));
     assert_eq!(l("400FT MSL"), Some((400, REF_MSL)));
-    assert_eq!(l("11300M AMSL"), Some((37_073, REF_MSL)));
-    assert_eq!(l("100M AGL"), Some((328, REF_AGL)));
+    // Metres to feet, rounded up for a ceiling: 11300 / 0.3048 = 37073.49 and 100 / 0.3048 = 328.08.
+    assert_eq!(l("11300M AMSL"), Some((37_074, REF_MSL)));
+    assert_eq!(l("100M AGL"), Some((329, REF_AGL)));
     assert_eq!(l("0M AGL"), Some((0, REF_AGL)));
     for bad in [
         "",
@@ -515,12 +519,12 @@ fn altitude_limits_convert_to_feet_with_their_reference() {
     // On a row: explicit limits win over the flight-level pair.
     let x = rep(
         &msg(&[]),
-        "<event:text>",
-        "<event:lowerLimit>SFC</event:lowerLimit><event:upperLimit>11300M AMSL</event:upperLimit><event:text>",
+        LEVELS,
+        "<event:lowerLimit>SFC</event:lowerLimit><event:upperLimit>11300M AMSL</event:upperLimit>",
     );
     let (n, _) = ok(&x);
     assert_eq!((n.floor_ft[0], n.floor_ref[0]), (0, REF_AGL));
-    assert_eq!((n.ceil_ft[0], n.ceil_ref[0]), (37_073, REF_MSL));
+    assert_eq!((n.ceil_ft[0], n.ceil_ref[0]), (37_074, REF_MSL));
     // The flight-level pair alone.
     let (n, _) = ok(&msg(&[]));
     assert_eq!((n.floor_ft[0], n.floor_ref[0]), (0, REF_FL));
@@ -534,16 +538,16 @@ fn altitude_limits_convert_to_feet_with_their_reference() {
     // Unlimited keeps its sentinel and is never "below" the floor.
     let x = rep(
         &msg(&[]),
-        "<event:text>",
-        "<event:lowerLimit>FL500</event:lowerLimit><event:upperLimit>UNL</event:upperLimit><event:text>",
+        LEVELS,
+        "<event:lowerLimit>FL500</event:lowerLimit><event:upperLimit>UNL</event:upperLimit>",
     );
     let (n, _) = ok(&x);
     assert_eq!((n.ceil_ft[0], n.errors[0]), (ALT_UNLIMITED, 0));
     // A floor above the ceiling in the same reference is an error on the ceiling.
     let x = rep(
         &msg(&[]),
-        "<event:text>",
-        "<event:lowerLimit>FL300</event:lowerLimit><event:upperLimit>FL200</event:upperLimit><event:text>",
+        LEVELS,
+        "<event:lowerLimit>FL300</event:lowerLimit><event:upperLimit>FL200</event:upperLimit>",
     );
     let (n, _) = ok(&x);
     assert_eq!(n.errors[0], bit(Field::Ceiling));
@@ -551,8 +555,8 @@ fn altitude_limits_convert_to_feet_with_their_reference() {
     // Different references are not compared.
     let x = rep(
         &msg(&[]),
-        "<event:text>",
-        "<event:lowerLimit>5000FT AGL</event:lowerLimit><event:upperLimit>FL020</event:upperLimit><event:text>",
+        LEVELS,
+        "<event:lowerLimit>5000FT AGL</event:lowerLimit><event:upperLimit>FL020</event:upperLimit>",
     );
     assert_eq!(ok(&x).0.errors[0], 0);
 }
@@ -1836,5 +1840,188 @@ fn encoder_roundtrips_permanent_and_explicit_unknown_end_positions() {
     assert_eq!(
         encode_row(&after_rows, 0, &mut output),
         Err(EncodeError::InvalidRow)
+    );
+}
+
+// REQ: OA-NOTAM-028
+#[test]
+fn metres_round_to_the_wider_foot_and_an_unlimited_floor_is_a_field_error() {
+    let floor = |s: &str| parse_limit(s.as_bytes(), true);
+    let ceil = |s: &str| parse_limit(s.as_bytes(), false);
+    // 100 m = 328.084 ft: a floor goes down to 328, a ceiling up to 329.
+    // 1000 m = 3280.84 ft: 3280 and 3281. 3048 m = exactly 10000 ft: no rounding either way.
+    assert_eq!(floor("100M AGL"), Some((328, REF_AGL)));
+    assert_eq!(ceil("100M AGL"), Some((329, REF_AGL)));
+    assert_eq!(floor("1000M AMSL"), Some((3280, REF_MSL)));
+    assert_eq!(ceil("1000M AMSL"), Some((3281, REF_MSL)));
+    assert_eq!(floor("3048M MSL"), Some((10_000, REF_MSL)));
+    assert_eq!(ceil("3048M MSL"), Some((10_000, REF_MSL)));
+    assert_eq!(floor("0M AGL"), Some((0, REF_AGL)));
+    assert_eq!(ceil("0M AGL"), Some((0, REF_AGL)));
+    // Feet and flight levels do not depend on the side.
+    assert_eq!(floor("400FT AGL"), ceil("400FT AGL"));
+    assert_eq!(floor("FL180"), ceil("FL180"));
+    // UNL: a ceiling only.
+    assert_eq!(ceil("UNL"), Some((ALT_UNLIMITED, REF_FL)));
+    assert_eq!(floor("UNL"), None);
+    // On a row: UNL as lowerLimit is an error on the floor; UNL as upperLimit is fine. minimumFL takes three digits only.
+    let x = rep(
+        &msg(&[]),
+        LEVELS,
+        "<event:lowerLimit>UNL</event:lowerLimit><event:upperLimit>UNL</event:upperLimit>",
+    );
+    let (n, _) = ok(&x);
+    assert_eq!(n.errors[0], bit(Field::Floor));
+    assert!(!has_field(&n, 0, Field::Floor));
+    assert_eq!(n.ceil_ft[0], ALT_UNLIMITED);
+    let x = rep(
+        &msg(&[]),
+        "<event:minimumFL>000</event:minimumFL>",
+        "<event:minimumFL>UNL</event:minimumFL>",
+    );
+    assert_eq!(ok(&x).0.errors[0], bit(Field::Floor));
+    // A metre ceiling on a row rounds up, a metre floor down: 100 M = 328.08 ft.
+    let x = rep(
+        &msg(&[]),
+        LEVELS,
+        "<event:lowerLimit>100M AGL</event:lowerLimit><event:upperLimit>100M AGL</event:upperLimit>",
+    );
+    let (n, _) = ok(&x);
+    assert_eq!((n.floor_ft[0], n.ceil_ft[0]), (328, 329));
+}
+
+// REQ: OA-NOTAM-028
+#[test]
+fn same_reference_limits_keep_the_wider_and_different_references_are_a_field_error() {
+    // Same reference, different feet: the explicit FL100 / FL300 against the pair FL000 / FL999
+    // (0 and 99,900 ft). The floor 0 is lower and the ceiling 99,900 higher, so the pair wins
+    // both; the row is flagged and counted once, with no field error.
+    let x = rep(
+        &msg(&[]),
+        "<event:text>",
+        "<event:lowerLimit>FL100</event:lowerLimit><event:upperLimit>FL300</event:upperLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!((n.floor_ft[0], n.floor_ref[0]), (0, REF_FL));
+    assert_eq!((n.ceil_ft[0], n.ceil_ref[0]), (99_900, REF_FL));
+    assert_eq!(n.errors[0], 0);
+    assert_eq!(n.flags[0] & FLAG_LIMIT_CONFLICT, FLAG_LIMIT_CONFLICT);
+    assert_eq!(s.limit_conflicts, 1);
+    // The explicit one is wider on both: pair FL050 / FL200 (5,000 and 20,000 ft) against
+    // explicit FL020 / FL400 (2,000 and 40,000 ft): the explicit values are kept.
+    let x = rep(
+        &rep(
+            &rep(
+                &msg(&[]),
+                "<event:minimumFL>000</event:minimumFL>",
+                "<event:minimumFL>050</event:minimumFL>",
+            ),
+            "<event:maximumFL>999</event:maximumFL>",
+            "<event:maximumFL>200</event:maximumFL>",
+        ),
+        "<event:text>",
+        "<event:lowerLimit>FL020</event:lowerLimit><event:upperLimit>FL400</event:upperLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!((n.floor_ft[0], n.ceil_ft[0]), (2_000, 40_000));
+    assert_eq!(
+        (n.flags[0] & FLAG_LIMIT_CONFLICT, s.limit_conflicts),
+        (FLAG_LIMIT_CONFLICT, 1)
+    );
+    // Equal explicit and pair: no conflict.
+    let x = rep(
+        &msg(&[]),
+        "<event:text>",
+        "<event:lowerLimit>FL000</event:lowerLimit><event:upperLimit>FL999</event:upperLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!(
+        (n.flags[0] & FLAG_LIMIT_CONFLICT, s.limit_conflicts),
+        (0, 0)
+    );
+    // Different references: an explicit 5000FT AGL floor against the pair's FL000 cannot be
+    // ordered. The floor is a field error with no value; the ceiling (explicit FL300 against
+    // FL999, same reference) is still merged. One row, flagged, counted once.
+    let x = rep(
+        &msg(&[]),
+        "<event:text>",
+        "<event:lowerLimit>5000FT AGL</event:lowerLimit><event:upperLimit>FL300</event:upperLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!(n.errors[0], bit(Field::Floor));
+    assert!(!has_field(&n, 0, Field::Floor));
+    assert_eq!(n.ceil_ft[0], 99_900);
+    assert_eq!(
+        (n.flags[0] & FLAG_LIMIT_CONFLICT, s.limit_conflicts),
+        (FLAG_LIMIT_CONFLICT, 1)
+    );
+    // The same ft with different references is also refused: SFC (0 AGL) against FL000 (0 FL).
+    let x = rep(
+        &msg(&[]),
+        "<event:text>",
+        "<event:lowerLimit>SFC</event:lowerLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!(n.errors[0], bit(Field::Floor));
+    assert_eq!(s.limit_conflicts, 1);
+    // A ceiling in metres MSL against FL999: different references, a ceiling error.
+    let x = rep(
+        &msg(&[]),
+        "<event:text>",
+        "<event:upperLimit>3000M MSL</event:upperLimit><event:text>",
+    );
+    let (n, s) = ok(&x);
+    assert_eq!(n.errors[0], bit(Field::Ceiling));
+    assert!(!has_field(&n, 0, Field::Ceiling));
+    assert_eq!(s.limit_conflicts, 1);
+}
+
+// REQ: OA-NOTAM-030
+#[test]
+fn known_elements_the_decoder_does_not_read_are_counted_as_ignored() {
+    // The base message carries known elements with text that no arm reads: the translation
+    // type and text, the account id, the last-updated time and the cross-over id are in the
+    // surveyed structure and not retained. Counted below as a baseline, not a literal.
+    let (_, base) = ok(&msg(&[]));
+    assert!(base.known_ignored > 0);
+    assert_eq!(base.unknown_elements + base.unknown_attributes, 0);
+    // Every feature member adds its `gml:identifier` (text nothing reads). The airport fixture
+    // adds that, aixm:name and the ARP position: three. Its designator and ICAO indicator are
+    // read and add nothing.
+    let (_, s) = ok(&msg(&[&airport()]));
+    assert_eq!(s.known_ignored, base.known_ignored + 3);
+    // A navaid with an operational status adds two: the identifier and operationalStatus; the
+    // navaid's type is read, and the containers and the gml:id attribute carry no text.
+    let navaid = member(
+        "Navaid",
+        INSTANT,
+        "<aixm:type>ILS</aixm:type><aixm:availability><aixm:NavaidOperationalStatus gml:id=\"O\"><aixm:operationalStatus>NORMAL</aixm:operationalStatus></aixm:NavaidOperationalStatus></aixm:availability>",
+    );
+    let (n, s) = ok(&msg(&[&navaid]));
+    assert_eq!((n.errors[0], s.known_ignored), (0, base.known_ignored + 2));
+    assert_eq!((s.unknown_elements, s.unknown_attributes), (0, 0));
+    // A runway direction with a status and a usage adds four: the identifier, operationalStatus,
+    // operation and type (its designator is read). The usage container and its selection hold no text.
+    let direction = member(
+        "RunwayDirection",
+        INSTANT,
+        "<aixm:designator>27R</aixm:designator><aixm:availability><aixm:ManoeuvringAreaAvailability gml:id=\"A\"><aixm:operationalStatus>CLOSED</aixm:operationalStatus><aixm:usage><aixm:ManoeuvringAreaUsage gml:id=\"U\"><aixm:operation>LANDING</aixm:operation><aixm:type>FORBID</aixm:type></aixm:ManoeuvringAreaUsage></aixm:usage></aixm:ManoeuvringAreaAvailability></aixm:availability>",
+    );
+    let (n, s) = ok(&msg(&[&direction]));
+    assert_eq!((n.errors[0], s.known_ignored), (0, base.known_ignored + 4));
+    // Both in one message add up.
+    let (_, s) = ok(&msg(&[&navaid, &direction]));
+    assert_eq!(s.known_ignored, base.known_ignored + 6);
+    // An unknown element is not a known one: it is counted as unknown only, and its text is not
+    // counted as ignored.
+    let x = rep(
+        &msg(&[]),
+        "<event:scenario>123</event:scenario>",
+        "<event:scenario>123</event:scenario><event:novel>x</event:novel>",
+    );
+    let (_, s) = ok(&x);
+    assert_eq!(
+        (s.known_ignored, s.unknown_elements),
+        (base.known_ignored, 1)
     );
 }

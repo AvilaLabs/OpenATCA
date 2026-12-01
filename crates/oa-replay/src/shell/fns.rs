@@ -13,7 +13,9 @@
 //! Rows are applied by type:
 //!
 //! * new (or no type): stored. A row for a NOTAM already held replaces it unless its `issued`
-//!   time is older than the held one's, which is refused whole and counted;
+//!   time is older than the held one's, which is refused whole and counted. An unknown `issued`
+//!   (on the row or the held one) never orders: the row is applied, and counted in
+//!   `issued_unknown`;
 //! * replace: the NOTAM named by the row's referred series, number and year is removed and the
 //!   row is stored; a replacement naming nothing held is counted and stored all the same;
 //! * cancel: the NOTAM named by the referred series, number and year is removed, unless the held
@@ -27,7 +29,10 @@
 //! later than the tombstone's is a redelivery of a NOTAM that was already cancelled or replaced,
 //! and is refused and counted (`tomb_refused`; the pipeline counts it as out of order), so a
 //! redelivery cannot bring it back; a cancellation that arrives before the NOTAM it cancels works
-//! the same way. A tombstone is kept until the cancelled NOTAM's end time (or cancelled time) if
+//! the same way. A tombstone left by a notice with an unknown `issued` time records the replay
+//! time its frame was received instead, and refuses any redelivery unless that has a known `issued`
+//! time after the receive time; a notice with an unknown `issued` time is not refused by a
+//! tombstone that has a known one. A tombstone is kept until the cancelled NOTAM's end time (or cancelled time) if
 //! it was held and had one, else for [`FNS_TOMBSTONE_AGE_MS`] of replay time from the
 //! cancellation: after that the feed has no reason to redeliver the notice. The table is a fixed
 //! size ([`new_fns_table_with`], by default the size of the NOTAM table); when it is full the
@@ -48,15 +53,18 @@
 //!
 //! **Expiry.** A NOTAM is in force from its start time (a reader asks [`fns_in_force`] at a time)
 //! and leaves the table at the first sweep after its end time, or its cancelled time if that is
-//! earlier. A NOTAM with no end time (permanent, or with no usable end) leaves after
-//! [`FNS_OPEN_AGE_NS`] of replay time without an update. Sweeps run on the cadence of
+//! earlier. A permanent end and an estimated end (`EST`) are not end times: a permanent NOTAM
+//! leaves only on cancellation or replacement, an estimated one also after [`FNS_OPEN_AGE_NS`] of
+//! replay time without an update (`expired_estimated`), and a NOTAM with no usable end likewise
+//! (`expired_unknown_end`). [`fns_in_force`] and the sweep read the end from the same function.
+//! Sweeps run on the cadence of
 //! [`crate::shell::tfms::tfms_due`].
 //!
 //! The state is hashed by [`fns_hash_into`] in key order.
 
 use oa_notam::{
     code_str, field_error, has_field, polygon_vertices, polygons_of, row_at, Field, Notams,
-    ALT_UNLIMITED, FLAG_PERMANENT, TYPE_CANCEL, TYPE_REPLACE,
+    ALT_UNLIMITED, FLAG_ESTIMATED, FLAG_PERMANENT, TYPE_CANCEL, TYPE_REPLACE,
 };
 use oa_sha256::Sha256;
 
@@ -88,6 +96,8 @@ pub const FNS_HASH_TAG: &[u8; 5] = b"OAFN1";
 pub const FNS_TOMB_TAG: &[u8; 5] = b"OAFT1";
 /// Tag of the counts of stale cancellations and widened covers, written only when one is not zero.
 pub const FNS_STALE_CANCEL_TAG: &[u8; 5] = b"OAFC1";
+/// Tag of the open-end evictions and unknown issue times in the canonical serialisation.
+pub const FNS_OPEN_TAG: &[u8; 5] = b"OAFO1";
 
 /// Running totals of the table, kept for the whole run.
 // A7.2: cold struct, size guard waived
@@ -113,8 +123,17 @@ pub struct FnsStats {
     pub refused_full: u64,
     /// Rows with no usable identity (series or location, number, year).
     pub no_key: u64,
-    /// NOTAMs evicted at or after their end time.
+    /// NOTAMs evicted after their (known, not estimated) end time or their cancelled time.
     pub expired: u64,
+    /// NOTAMs with an estimated end (`EST`) evicted at [`FNS_OPEN_AGE_NS`] without an update: an
+    /// estimated end is not a hard end, so it never evicts by itself.
+    pub expired_estimated: u64,
+    /// NOTAMs with no known end (and not permanent) evicted at [`FNS_OPEN_AGE_NS`] without an
+    /// update.
+    pub expired_unknown_end: u64,
+    /// Rows with a usable identity and an unknown issue time. Each is also counted by what became
+    /// of it; an unknown issue time never takes part in an ordering comparison.
+    pub issued_unknown: u64,
     /// Sweeps run.
     pub sweeps: u64,
     /// New or replacing rows refused because a tombstone shows the NOTAM was already cancelled
@@ -227,6 +246,10 @@ pub struct FnsTable {
     pub tomb_key: Vec<FnsKey>,
     /// Issued time (Unix ms, [`FNS_NO_TIME`] if absent) of the cancelling or replacing notice.
     pub tomb_issued: Vec<i64>,
+    /// Receive time (replay time, Unix ms) of the frame that left the tombstone, the latest if it
+    /// was refreshed: the bound a redelivery's own issue time must pass when `tomb_issued` is
+    /// unknown.
+    pub tomb_recv_ms: Vec<i64>,
     /// Time (Unix ms) after which the tombstone is dropped.
     pub tomb_until: Vec<i64>,
     /// Whether `tomb_until` is a span of replay time (the notice had no end of its own), so a step
@@ -279,6 +302,7 @@ pub fn new_fns_table_with(capacity: usize, tombstones: usize) -> FnsTable {
         tomb: new_slots(tombstones),
         tomb_key: vec![([0; 12], 0, 0); tombstones],
         tomb_issued: vec![FNS_NO_TIME; tombstones],
+        tomb_recv_ms: vec![FNS_NO_TIME; tombstones],
         tomb_until: vec![FNS_NO_TIME; tombstones],
         tomb_replay: vec![false; tombstones],
         tomb_seq: vec![0; tombstones],
@@ -320,12 +344,22 @@ pub fn fns_tombstone_issued(t: &FnsTable, k: &FnsKey) -> Option<i64> {
     tomb_of(t, k).and_then(|s| t.tomb_issued.get(s).copied())
 }
 
-/// Records that NOTAM `k` was cancelled or replaced by a notice issued at `issued_ms`, to be kept
-/// until `until_ms` (a span of replay time if `replay`, see [`tomb_until`]). A tombstone already held for `k` keeps the later of each time.
-fn tomb_put(t: &mut FnsTable, k: FnsKey, issued_ms: i64, (until_ms, replay): (i64, bool)) {
+/// Records that NOTAM `k` was cancelled or replaced by a notice issued at `issued_ms` (possibly
+/// [`FNS_NO_TIME`]) and received at `recv_ms`, to be kept until `until_ms` (a span of replay time
+/// if `replay`, see [`tomb_until`]). A tombstone already held for `k` keeps the later of each
+/// time; an unknown issue time is the smallest, so a known one always replaces it.
+fn tomb_put(
+    t: &mut FnsTable,
+    k: FnsKey,
+    (issued_ms, recv_ms): (i64, i64),
+    (until_ms, replay): (i64, bool),
+) {
     if let Some(s) = tomb_of(t, &k) {
         if let Some(v) = t.tomb_issued.get_mut(s) {
             *v = (*v).max(issued_ms);
+        }
+        if let Some(v) = t.tomb_recv_ms.get_mut(s) {
+            *v = (*v).max(recv_ms);
         }
         if let Some(v) = t.tomb_until.get_mut(s) {
             if until_ms > *v {
@@ -351,6 +385,7 @@ fn tomb_put(t: &mut FnsTable, k: FnsKey, issued_ms: i64, (until_ms, replay): (i6
     };
     set(&mut t.tomb_key, s, k);
     set(&mut t.tomb_issued, s, issued_ms);
+    set(&mut t.tomb_recv_ms, s, recv_ms);
     set(&mut t.tomb_until, s, until_ms);
     set(&mut t.tomb_replay, s, replay);
     set(&mut t.tomb_seq, s, t.tomb_next_seq);
@@ -359,8 +394,20 @@ fn tomb_put(t: &mut FnsTable, k: FnsKey, issued_ms: i64, (until_ms, replay): (i6
 
 /// Whether a tombstone shows that a notice of identity `k` issued at `issued_ms` is a redelivery
 /// of one already cancelled or replaced.
+/// * A tombstone with a known issue time refuses a notice with a known issue time not later than
+///   it. A notice with an unknown issue time is not compared (an unknown never orders).
+/// * A tombstone with an unknown issue time has only its receive time: it refuses every notice
+///   but one with a known issue time after that receive time.
 fn tomb_refuses(t: &FnsTable, k: &FnsKey, issued_ms: i64) -> bool {
-    tomb_of(t, k).is_some_and(|s| issued_ms <= t.tomb_issued.get(s).copied().unwrap_or(FNS_NO_TIME))
+    let Some(s) = tomb_of(t, k) else {
+        return false;
+    };
+    let tomb_issued = t.tomb_issued.get(s).copied().unwrap_or(FNS_NO_TIME);
+    if tomb_issued != FNS_NO_TIME {
+        return issued_ms != FNS_NO_TIME && issued_ms <= tomb_issued;
+    }
+    let recv = t.tomb_recv_ms.get(s).copied().unwrap_or(FNS_NO_TIME);
+    !(issued_ms != FNS_NO_TIME && issued_ms > recv)
 }
 
 /// Number of NOTAMs held.
@@ -369,15 +416,18 @@ pub fn fns_live(t: &FnsTable) -> usize {
 }
 
 /// NOTAMs held whose start time is at or before `now_ms` and that have not ended or been
-/// cancelled by then (an absent start counts as started).
+/// cancelled by then (an absent start counts as started). The end is the one [`leaves_at`]
+/// uses: a permanent or estimated end is no end, so such a NOTAM is in force until it is
+/// cancelled or evicted.
 pub fn fns_in_force(t: &FnsTable, now_ms: i64) -> usize {
     (0..t.slots.capacity)
         .filter(|&s| slot_live(&t.slots, s))
         .filter(|&s| {
-            let [_, start, end, canc] = t.times.get(s).copied().unwrap_or([FNS_NO_TIME; 4]);
+            let start = t.times.get(s).map_or(FNS_NO_TIME, |x| x[1]);
+            let (end, canc) = hard_end(t, s);
             (start == FNS_NO_TIME || start <= now_ms)
-                && (end == FNS_NO_TIME || now_ms <= end)
-                && (canc == FNS_NO_TIME || now_ms < canc)
+                && end.is_none_or(|e| now_ms <= e)
+                && canc.is_none_or(|c| now_ms < c)
         })
         .count()
 }
@@ -448,6 +498,12 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
         return FnsApplied::NoKey;
     }
     let key: FnsKey = (series, r.number, r.year);
+    let issued = issued_of(n, i, &r);
+    if issued == FNS_NO_TIME {
+        t.stats.issued_unknown += 1;
+    }
+    // The tombstone's pair: the notice's issue time and when its frame was received.
+    let stamp = (issued, now_ns.div_euclid(1_000_000));
     // The referred NOTAM: its own series if given. A local-format row names a NOTAM by number and
     // year alone, and that is one of its own location (FAA NOTAM format: the cancelled or replaced
     // NOTAM is of the same accountability location), so its series is `!` + this row's location.
@@ -467,14 +523,13 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
     };
     if ntype == TYPE_CANCEL {
         let hit = target.as_ref().and_then(|k| fns_slot_of(t, k));
-        let cancel_issued = issued_of(n, i, &r);
         if let Some(k) = target {
             let until = tomb_until(t, hit, now_ns);
-            tomb_put(t, k, cancel_issued, until);
+            tomb_put(t, k, stamp, until);
         }
         // A held version issued after the cancellation is not the one it cancels.
         let hit = match hit {
-            Some(s) if issued_after(t, s, cancel_issued) => {
+            Some(s) if issued_after(t, s, issued) => {
                 t.stats.cancel_stale += 1;
                 return FnsApplied::OutOfOrder;
             }
@@ -493,7 +548,6 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
             }
         };
     }
-    let issued = issued_of(n, i, &r);
     if tomb_refuses(t, &key, issued) {
         t.stats.tomb_refused += 1;
         return FnsApplied::OutOfOrder;
@@ -504,7 +558,8 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
             .times
             .get(s)
             .map_or(FNS_NO_TIME, |x| x.first().copied().unwrap_or(FNS_NO_TIME));
-        if issued < held_issued {
+        // An unknown issue time on either side leaves the order undecided; the row applies.
+        if issued != FNS_NO_TIME && held_issued != FNS_NO_TIME && issued < held_issued {
             t.stats.out_of_order += 1;
             return FnsApplied::OutOfOrder;
         }
@@ -519,7 +574,7 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
             Some(old) if Some(old) != held => {
                 let until = tomb_until(t, Some(old), now_ns);
                 if let Some(k) = target {
-                    tomb_put(t, k, issued, until);
+                    tomb_put(t, k, stamp, until);
                 }
                 remove(t, old);
                 t.stats.replaced += 1;
@@ -530,7 +585,7 @@ pub fn apply_fns(t: &mut FnsTable, n: &Notams, i: usize, now_ns: i64) -> FnsAppl
                 t.stats.replace_unmatched += 1;
                 if let Some(k) = target {
                     let until = tomb_until(t, None, now_ns);
-                    tomb_put(t, k, issued, until);
+                    tomb_put(t, k, stamp, until);
                 }
             }
         }
@@ -834,20 +889,51 @@ fn pad4(v: &[u8]) -> [u8; 4] {
     crate::shell::tfms::pad(v)
 }
 
+/// The hard end and the cancelled time of slot `s`, Unix ms, each if it has one. The end is
+/// absent for a permanent NOTAM and for one with an estimated end: neither is a time at which the
+/// NOTAM stops, and an estimate that passes is not evidence that it has.
+fn hard_end(t: &FnsTable, s: usize) -> (Option<i64>, Option<i64>) {
+    let [_, _, end, canc] = t.times.get(s).copied().unwrap_or([FNS_NO_TIME; 4]);
+    let flags = t.flags.get(s).copied().unwrap_or(0);
+    let open = flags & (FLAG_PERMANENT | FLAG_ESTIMATED) != 0;
+    (
+        (end != FNS_NO_TIME && !open).then_some(end),
+        (canc != FNS_NO_TIME).then_some(canc),
+    )
+}
+
 /// The time, Unix ms, at which slot `s` leaves the table, if it has one.
 fn leaves_at(t: &FnsTable, s: usize) -> Option<i64> {
-    let [_, _, end, canc] = t.times.get(s).copied().unwrap_or([FNS_NO_TIME; 4]);
-    let permanent = t.flags.get(s).is_some_and(|f| f & FLAG_PERMANENT != 0);
-    match (end != FNS_NO_TIME && !permanent, canc != FNS_NO_TIME) {
-        (true, true) => Some(end.min(canc)),
-        (true, false) => Some(end),
-        (false, true) => Some(canc),
-        (false, false) => None,
+    match hard_end(t, s) {
+        (Some(end), Some(canc)) => Some(end.min(canc)),
+        (end, canc) => end.or(canc),
+    }
+}
+
+/// How a NOTAM with no time at which it leaves is held.
+enum Open {
+    /// Permanent: never evicted for age.
+    Permanent,
+    /// An estimated end.
+    Estimated,
+    /// No known end.
+    UnknownEnd,
+}
+
+fn open_kind(t: &FnsTable, s: usize) -> Open {
+    let flags = t.flags.get(s).copied().unwrap_or(0);
+    if flags & FLAG_PERMANENT != 0 {
+        Open::Permanent
+    } else if flags & FLAG_ESTIMATED != 0 {
+        Open::Estimated
+    } else {
+        Open::UnknownEnd
     }
 }
 
 /// Evicts every NOTAM past its end or cancelled time at replay time `now_ns`, and every NOTAM
-/// with neither that has not been updated for [`FNS_OPEN_AGE_NS`]; returns the number evicted.
+/// with neither that has not been updated for [`FNS_OPEN_AGE_NS`] (never a permanent one);
+/// returns the number evicted.
 pub fn fns_sweep(t: &mut FnsTable, now_ns: i64) -> usize {
     let now_ms = now_ns.div_euclid(1_000_000);
     let mut n = 0;
@@ -855,18 +941,20 @@ pub fn fns_sweep(t: &mut FnsTable, now_ns: i64) -> usize {
         if !slot_live(&t.slots, i) {
             continue;
         }
-        let gone = match leaves_at(t, i) {
-            Some(at) => now_ms > at,
-            None => {
-                now_ns.saturating_sub(t.last_update_ns.get(i).copied().unwrap_or(0))
-                    > FNS_OPEN_AGE_NS
-            }
-        };
-        if gone {
-            remove(t, i);
-            t.stats.expired += 1;
-            n += 1;
+        let aged =
+            now_ns.saturating_sub(t.last_update_ns.get(i).copied().unwrap_or(0)) > FNS_OPEN_AGE_NS;
+        match leaves_at(t, i) {
+            Some(at) if now_ms > at => t.stats.expired += 1,
+            Some(_) => continue,
+            None => match open_kind(t, i) {
+                Open::Permanent => continue,
+                _ if !aged => continue,
+                Open::Estimated => t.stats.expired_estimated += 1,
+                Open::UnknownEnd => t.stats.expired_unknown_end += 1,
+            },
         }
+        remove(t, i);
+        n += 1;
     }
     for i in 0..t.tomb.capacity {
         if slot_live(&t.tomb, i) && t.tomb_until.get(i).is_some_and(|&u| now_ms > u) {
@@ -885,7 +973,14 @@ pub fn fns_sweep(t: &mut FnsTable, now_ns: i64) -> usize {
 pub fn fns_shift_times(t: &mut FnsTable, delta_ns: i64) -> usize {
     let delta_ms = delta_ns.div_euclid(1_000_000);
     for i in 0..t.tomb.capacity {
-        if slot_live(&t.tomb, i) && t.tomb_replay.get(i).copied().unwrap_or(false) {
+        if !slot_live(&t.tomb, i) {
+            continue;
+        }
+        // The receive time is replay time, so it moves with the clock.
+        if let Some(v) = t.tomb_recv_ms.get_mut(i) {
+            *v = v.saturating_add(delta_ms);
+        }
+        if t.tomb_replay.get(i).copied().unwrap_or(false) {
             if let Some(v) = t.tomb_until.get_mut(i) {
                 *v = v.saturating_add(delta_ms);
             }
@@ -1017,6 +1112,31 @@ pub fn fns_hash_into(h: &mut Sha256, t: &FnsTable) {
             }
         }
     }
+    hash_tombs(h, t);
+    let st = &t.stats;
+    if st.cancel_stale + st.cover_widened > 0 {
+        put(h, FNS_STALE_CANCEL_TAG);
+        put(h, &st.cancel_stale.to_le_bytes());
+        put(h, &st.cover_widened.to_le_bytes());
+    }
+    if st.expired_estimated + st.expired_unknown_end + st.issued_unknown > 0 {
+        put(h, FNS_OPEN_TAG);
+        for v in [
+            st.expired_estimated,
+            st.expired_unknown_end,
+            st.issued_unknown,
+        ] {
+            put(h, &v.to_le_bytes());
+        }
+    }
+    if fns_stale_count(t) > 0 {
+        stale_hash_into(h, &t.stale, order.iter().map(|&(_, s)| s));
+    }
+}
+
+/// Writes the tombstones and their counters to the hasher, when there are any or a counter is
+/// not zero.
+fn hash_tombs(h: &mut Sha256, t: &FnsTable) {
     let st = &t.stats;
     if t.tomb.live > 0 || st.tomb_refused + st.tomb_evicted + st.tomb_expired > 0 {
         put(h, FNS_TOMB_TAG);
@@ -1050,15 +1170,18 @@ pub fn fns_hash_into(h: &mut Sha256, t: &FnsTable) {
                     .to_le_bytes(),
             );
             put(h, &t.tomb_seq.get(s).copied().unwrap_or(0).to_le_bytes());
+            // The receive time decides refusals only when the issue time is unknown.
+            if t.tomb_issued.get(s).copied().unwrap_or(FNS_NO_TIME) == FNS_NO_TIME {
+                put(
+                    h,
+                    &t.tomb_recv_ms
+                        .get(s)
+                        .copied()
+                        .unwrap_or(FNS_NO_TIME)
+                        .to_le_bytes(),
+                );
+            }
         }
-    }
-    if st.cancel_stale + st.cover_widened > 0 {
-        put(h, FNS_STALE_CANCEL_TAG);
-        put(h, &st.cancel_stale.to_le_bytes());
-        put(h, &st.cover_widened.to_le_bytes());
-    }
-    if fns_stale_count(t) > 0 {
-        stale_hash_into(h, &t.stale, order.iter().map(|&(_, s)| s));
     }
 }
 

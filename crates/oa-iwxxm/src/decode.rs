@@ -1,5 +1,6 @@
 //! IWXXM 2025-2 METAR/SPECI subset reader. Allocation and XML parsing stay in this shell.
 
+use crate::model::{dewpoint_above_air, outside_plausible_range};
 use crate::{
     ForecastChange, ForecastGroup, Measure, NilValue, NilValueObservation, Observation,
     PermissibleUsage, QuantityUnit, RelationalOperator, Report, ReportKind, ReportStatus,
@@ -1638,6 +1639,13 @@ fn decode_observation(
     {
         return Err(err(DecodeFailure::MissingRequiredField, *stats));
     }
+    if air_temperature
+        .as_ref()
+        .zip(dewpoint_temperature.as_ref())
+        .is_some_and(|(air, dew)| dewpoint_above_air(air, dew))
+    {
+        return Err(err(DecodeFailure::InvalidValue, *stats));
+    }
     if cavok
         && (visibility.is_some()
             || !rvr.is_empty()
@@ -2709,29 +2717,16 @@ fn measure_value_units(
     let raw = scalar_text(doc, elem, input, stats)?;
     let raw = core::str::from_utf8(&raw).map_err(|_| err(DecodeFailure::InvalidValue, *stats))?;
     let value = parse_decimal(raw).ok_or_else(|| err(DecodeFailure::InvalidValue, *stats))?;
-    let decimal_scale = 10i128.pow(value.1 as u32);
-    let scaled = value.0 as i128;
-    match unit {
-        QuantityUnit::Celsius if scaled * 100 < -27_315 * decimal_scale => {
-            return Err(err(DecodeFailure::InvalidValue, *stats));
-        }
-        QuantityUnit::Hectopascal if value.0 <= 0 => {
-            return Err(err(DecodeFailure::InvalidValue, *stats));
-        }
-        QuantityUnit::Degree if scaled < 0 || scaled > 360 * decimal_scale => {
-            return Err(err(DecodeFailure::InvalidValue, *stats));
-        }
-        QuantityUnit::Meter | QuantityUnit::Foot if scaled < 0 => {
-            return Err(err(DecodeFailure::InvalidValue, *stats));
-        }
-        _ => {}
+    let measure = Measure {
+        mantissa: value.0,
+        scale: value.1,
+        unit,
+    };
+    if outside_plausible_range(&measure) {
+        return Err(err(DecodeFailure::InvalidValue, *stats));
     }
     Ok(NilValue::Measure {
-        measure: Measure {
-            mantissa: value.0,
-            scale: value.1,
-            unit,
-        },
+        measure,
         operator: None,
     })
 }

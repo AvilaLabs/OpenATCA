@@ -923,7 +923,15 @@ fn notams_expire_by_replay_time_and_open_ended_ones_after_thirty_days() {
         &notam(&nt("Z", 8)),
     );
     assert!(fns_slot_of(&p.fns, &key("Z", 2)).is_none());
-    assert_eq!(p.fns.stats.expired, 3);
+    // Z1 and Z3 left at their end times; Z2 had no end and is counted apart.
+    assert_eq!(
+        (
+            p.fns.stats.expired,
+            p.fns.stats.expired_unknown_end,
+            p.fns.stats.expired_estimated
+        ),
+        (2, 1, 0)
+    );
     // A cancelled time in the past ends a NOTAM at the next sweep.
     let mut c = nt("Z", 9);
     c.ext = "<fnse:canceled>2030-03-06T00:00:00.000Z</fnse:canceled>";
@@ -1293,6 +1301,250 @@ fn a_cancellation_older_than_the_held_version_is_kept_out_and_counted() {
     fns_apply(&mut b, &again, mar5(12));
     assert_eq!(z1_state(&a), z1_state(&b));
     assert_eq!(z1_state(&a).1, Some(mar5(11) / MS_NS));
+}
+
+// ---- FNS: ends and unknown issue times ---------------------------------------------------------
+
+const DAY_NS: i64 = 86_400 * 1_000_000_000;
+/// 2030-03-06T18:30:00Z, the end of the test NOTAMs, Unix ms.
+const END_MS: i64 = 1_899_052_200_000;
+
+// REQ: OA-NOTAM-027
+#[test]
+fn an_estimated_end_is_not_a_hard_end_and_leaves_only_by_age() {
+    // Z1 has an estimated end of 2030-03-06 18:30 (EST), issued and received 2030-03-05 09:00.
+    let mut t = new_fns_table(8);
+    let mut est = nt_at("Z", 1, I9);
+    est.end = Some("203003061830EST");
+    assert_eq!(fns_apply(&mut t, &est, mar5(9)), FnsApplied::New);
+    assert_eq!(
+        t.flags[0] & oa_notam::FLAG_ESTIMATED,
+        oa_notam::FLAG_ESTIMATED
+    );
+    assert_eq!(t.times[0][2], END_MS);
+    // Z2, the same with a firm end, for contrast.
+    fns_apply(&mut t, &nt_at("Z", 2, I9), mar5(9));
+    // One second after the end: the firm NOTAM is out of force and swept, the estimated one is
+    // still in force and held (both readers use the same end).
+    let after = END_MS + 1_000;
+    assert_eq!(fns_in_force(&t, after), 1);
+    assert_eq!(fns_sweep(&mut t, after * MS_NS), 1);
+    assert!(fns_slot_of(&t, &key("Z", 1)).is_some());
+    assert!(fns_slot_of(&t, &key("Z", 2)).is_none());
+    assert_eq!((t.stats.expired, t.stats.expired_estimated), (1, 0));
+    // 29 days after the last update (day 5 09:00 + 29 d): within the bound, kept.
+    fns_sweep(&mut t, mar5(9) + 29 * DAY_NS);
+    assert_eq!(fns_live(&t), 1);
+    // 30 days and 1 s after it: evicted by age and counted as estimated, not as expired.
+    assert_eq!(fns_sweep(&mut t, mar5(9) + 30 * DAY_NS + NS), 1);
+    assert_eq!(fns_live(&t), 0);
+    assert_eq!(
+        (
+            t.stats.expired,
+            t.stats.expired_estimated,
+            t.stats.expired_unknown_end
+        ),
+        (1, 1, 0)
+    );
+    // A cancelled time is still a hard end for an estimated NOTAM: cancelled 2030-03-06 00:00.
+    let mut t = new_fns_table(8);
+    let mut c = est.clone();
+    c.ext = "<fnse:canceled>2030-03-06T00:00:00.000Z</fnse:canceled>";
+    fns_apply(&mut t, &c, mar5(9));
+    let canc = 1_898_899_200_000 + 24 * 3_600_000;
+    assert_eq!((fns_in_force(&t, canc - 1), fns_in_force(&t, canc)), (1, 0));
+    assert_eq!(fns_sweep(&mut t, (canc + 1) * MS_NS), 1);
+    assert_eq!((t.stats.expired, t.stats.expired_estimated), (1, 0));
+}
+
+// REQ: OA-NOTAM-027
+#[test]
+fn a_permanent_notam_never_ages_out_and_an_unknown_end_does_and_is_counted_apart() {
+    let mut t = new_fns_table(8);
+    let mut perm = nt_at("Z", 1, I9);
+    perm.end = Some("PERM");
+    fns_apply(&mut t, &perm, mar5(9));
+    assert_eq!(
+        t.flags[0] & oa_notam::FLAG_PERMANENT,
+        oa_notam::FLAG_PERMANENT
+    );
+    // Z2 has no end of any kind.
+    let mut open = nt_at("Z", 2, I9);
+    open.end = None;
+    fns_apply(&mut t, &open, mar5(9));
+    // Z3: permanent with no end time at all (the table holds none), set on the row directly.
+    fns_apply(&mut t, &nt_at("Z", 3, I9), mar5(9));
+    let s3 = fns_slot_of(&t, &key("Z", 3)).unwrap();
+    t.flags[s3] = oa_notam::FLAG_PERMANENT | oa_notam::FLAG_END_UNKNOWN;
+    t.times[s3][2] = oa_replay::fns::FNS_NO_TIME;
+    // 400 days later: both permanent rows are in force and held; only the unknown-end one went.
+    let late = mar5(9) + 400 * DAY_NS;
+    assert_eq!(fns_in_force(&t, late / MS_NS), 3);
+    assert_eq!(fns_sweep(&mut t, late), 1);
+    assert!(fns_slot_of(&t, &key("Z", 1)).is_some());
+    assert!(fns_slot_of(&t, &key("Z", 3)).is_some());
+    assert!(fns_slot_of(&t, &key("Z", 2)).is_none());
+    assert_eq!(
+        (
+            t.stats.expired,
+            t.stats.expired_estimated,
+            t.stats.expired_unknown_end
+        ),
+        (0, 0, 1)
+    );
+    // The unknown-end eviction reaches the report line next to `expired`.
+    let mut p = pl();
+    feed(&mut p, FeedKind::Fns, mar5(9), &notam(&nt("Z", 1)));
+    feed(&mut p, FeedKind::Fns, mar5(9), &notam(&open));
+    jump(&mut p, mar5(9) + 31 * DAY_NS);
+    feed(
+        &mut p,
+        FeedKind::Fns,
+        mar5(9) + 31 * DAY_NS,
+        &notam(&nt("Z", 8)),
+    );
+    let line = oa_replay::report::summary(&p, 0, 0);
+    assert!(
+        line.contains(" expired=1 expired_estimated=0 expired_unknown_end=1 issued_unknown=0"),
+        "{line}"
+    );
+}
+
+/// An issue time that cannot be read: an empty `issued` element is a field error.
+const I_NONE: &str = "";
+const I12: &str = "2030-03-05T12:00:00.000Z";
+const I12_PLUS: &str = "2030-03-05T12:00:00.001Z";
+
+// REQ: OA-NOTAM-029
+#[test]
+fn an_update_with_an_unknown_issue_time_is_applied_and_counted() {
+    let mut t = new_fns_table(8);
+    fns_apply(&mut t, &nt_at("Z", 1, I10), mar5(10));
+    // Unknown issue against a held known one: not older, so applied over it.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I_NONE), mar5(11)),
+        FnsApplied::Reissued
+    );
+    let s = fns_slot_of(&t, &key("Z", 1)).unwrap();
+    assert_eq!(t.times[s][0], oa_replay::fns::FNS_NO_TIME);
+    assert_eq!((t.stats.issued_unknown, t.stats.out_of_order), (1, 0));
+    // Known issue against a held unknown one: applied too, and the held time is known again.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I9), mar5(12)),
+        FnsApplied::Reissued
+    );
+    assert_eq!(t.times[s][0], mar5(9) / MS_NS);
+    assert_eq!((t.stats.issued_unknown, t.stats.out_of_order), (1, 0));
+    // A known older issue against a held known one is still refused: only unknown never orders.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, "2030-03-05T08:00:00.000Z"), mar5(13)),
+        FnsApplied::OutOfOrder
+    );
+    assert_eq!(t.stats.out_of_order, 1);
+    // A new NOTAM with an unknown issue time is stored.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 2, I_NONE), mar5(13)),
+        FnsApplied::New
+    );
+    assert_eq!(t.stats.issued_unknown, 2);
+}
+
+// REQ: OA-NOTAM-029
+#[test]
+fn a_cancellation_with_an_unknown_issue_time_is_applied_and_its_tombstone_holds_by_receive_time() {
+    let mut cancel = nt_at("Z", 9, I_NONE);
+    cancel.ntype = "C";
+    cancel.refd = Some(("Z", 1));
+    // Z1 issued 10:00 is cancelled by a notice with no issue time, received 2030-03-05 12:00.
+    let mut t = new_fns_table(8);
+    fns_apply(&mut t, &nt_at("Z", 1, I10), mar5(10));
+    assert_eq!(fns_apply(&mut t, &cancel, mar5(12)), FnsApplied::Cancelled);
+    assert_eq!(fns_live(&t), 0);
+    assert_eq!(t.stats.issued_unknown, 1);
+    // The tombstone has no issue time, and the frame's receive time (12:00, ms).
+    let ts = (0..t.tomb.capacity)
+        .find(|&i| t.tomb_key[i] == key("Z", 1))
+        .unwrap();
+    assert_eq!(t.tomb_issued[ts], oa_replay::fns::FNS_NO_TIME);
+    assert_eq!(t.tomb_recv_ms[ts], mar5(12) / MS_NS);
+    // Redeliveries: the old NEW (09:00), the same time as the receive time (12:00) and a notice
+    // with no issue time are all refused; one issued after the receive time (12:00:00.001) is new.
+    for issued in [I9, I12, I_NONE] {
+        assert_eq!(
+            fns_apply(&mut t, &nt_at("Z", 1, issued), mar5(13)),
+            FnsApplied::OutOfOrder,
+            "{issued}"
+        );
+    }
+    assert_eq!(fns_live(&t), 0);
+    assert_eq!(t.stats.tomb_refused, 3);
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I12_PLUS), mar5(13)),
+        FnsApplied::New
+    );
+    assert_eq!(fns_live(&t), 1);
+    // A cancellation of a NOTAM not held, with no issue time, leaves the same kind of tombstone,
+    // so a cancellation that arrives first still holds.
+    let mut t = new_fns_table(8);
+    assert_eq!(
+        fns_apply(&mut t, &cancel, mar5(12)),
+        FnsApplied::CancelUnmatched
+    );
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I11), mar5(13)),
+        FnsApplied::OutOfOrder
+    );
+    // A step of the replay clock moves the receive time with it: after one hour the tombstone
+    // was received at 13:00, so a notice issued 12:30 is refused where it was new before.
+    let mut moved = t.clone();
+    oa_replay::fns::fns_shift_times(&mut moved, 3_600 * NS);
+    assert_eq!(
+        fns_apply(
+            &mut moved,
+            &nt_at("Z", 1, "2030-03-05T12:30:00.000Z"),
+            mar5(13)
+        ),
+        FnsApplied::OutOfOrder
+    );
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, "2030-03-05T12:30:00.000Z"), mar5(13)),
+        FnsApplied::New
+    );
+}
+
+// REQ: OA-NOTAM-029
+#[test]
+fn a_tombstone_with_a_known_issue_time_does_not_order_a_notice_with_none() {
+    let mut cancel = nt_at("Z", 9, I10);
+    cancel.ntype = "C";
+    cancel.refd = Some(("Z", 1));
+    let mut t = new_fns_table(8);
+    fns_apply(&mut t, &nt_at("Z", 1, I9), mar5(9));
+    assert_eq!(fns_apply(&mut t, &cancel, mar5(10)), FnsApplied::Cancelled);
+    // Known issue 09:00 against the 10:00 tombstone: refused, as before.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I9), mar5(11)),
+        FnsApplied::OutOfOrder
+    );
+    // No issue time: nothing to compare, so it applies (and is counted), never refused as older.
+    assert_eq!(
+        fns_apply(&mut t, &nt_at("Z", 1, I_NONE), mar5(11)),
+        FnsApplied::New
+    );
+    assert_eq!((t.stats.issued_unknown, t.stats.tomb_refused), (1, 1));
+    // The receive time of an unknown-issue tombstone is hashed, and only then.
+    let hash = |t: &oa_replay::fns::FnsTable| {
+        let mut h = oa_sha256::Sha256::new();
+        oa_replay::fns::fns_hash_into(&mut h, t);
+        oa_sha256::to_hex(&h.finalize())
+    };
+    let mut unk = nt_at("Z", 9, I_NONE);
+    unk.ntype = "C";
+    unk.refd = Some(("Z", 1));
+    let (mut a, mut b) = (new_fns_table(8), new_fns_table(8));
+    fns_apply(&mut a, &unk, mar5(12));
+    fns_apply(&mut b, &unk, mar5(13));
+    assert_ne!(hash(&a), hash(&b));
 }
 
 // REQ: OA-RPL-205

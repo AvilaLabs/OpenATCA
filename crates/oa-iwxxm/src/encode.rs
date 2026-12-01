@@ -5,6 +5,7 @@
 //! emit TAF, translation-failure reports, collections, or fields that the decoder does not
 //! retain.
 
+use crate::model::{dewpoint_above_air, outside_plausible_range};
 use crate::{
     Cloud, CloudAmount, CloudLayer, Measure, NilValue, NilValueObservation, Observation,
     PermissibleUsage, QuantityUnit, RelationalOperator, Report, ReportKind, ReportStatus,
@@ -151,6 +152,9 @@ fn validate_observation(observation: &Observation) -> Result<(), EncodeError> {
     validate_nil_value(air_temperature, Some(QuantityUnit::Celsius))?;
     validate_nil_value(dewpoint_temperature, Some(QuantityUnit::Celsius))?;
     validate_nil_value(qnh, Some(QuantityUnit::Hectopascal))?;
+    if dewpoint_above_air(air_temperature, dewpoint_temperature) {
+        return Err(EncodeError::InvalidValue);
+    }
     if observation.surface_wind_nil_reason_uri.is_none() {
         validate_optional_value(&observation.wind_direction, Some(QuantityUnit::Degree))?;
         validate_optional_value(&observation.wind_speed, None)?;
@@ -240,17 +244,7 @@ fn validate_nil_value(
             if expected_unit.is_some_and(|unit| unit != measure.unit) || measure.scale > 6 {
                 return Err(EncodeError::InvalidValue);
             }
-            let mantissa = i128::from(measure.mantissa);
-            let denominator = 10i128.pow(u32::from(measure.scale));
-            let outside_physical_domain = match measure.unit {
-                QuantityUnit::Celsius => mantissa * 100 < -27_315 * denominator,
-                QuantityUnit::Hectopascal => mantissa <= 0,
-                QuantityUnit::Degree => mantissa < 0 || mantissa > 360 * denominator,
-                QuantityUnit::Meter
-                | QuantityUnit::Foot
-                | QuantityUnit::MeterPerSecond
-                | QuantityUnit::Knot => mantissa < 0,
-            };
+            let outside_physical_domain = outside_plausible_range(measure);
             if outside_physical_domain {
                 return Err(EncodeError::InvalidValue);
             }

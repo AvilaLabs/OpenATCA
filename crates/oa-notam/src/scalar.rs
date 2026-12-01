@@ -154,18 +154,21 @@ pub fn parse_fl3(s: &[u8]) -> Option<(i32, u8)> {
     Some((feet(i64::try_from(parse_uint(s, 3)?).ok()? * 100)?, REF_FL))
 }
 
-/// An altitude limit as the FNS writes it, to feet and a reference:
+/// An altitude limit as the FNS writes it, to feet and a reference. `floor` says whether it is a
+/// lower limit (true) or an upper limit (false):
 /// * `SFC` and `GND`: 0 feet above ground;
-/// * `UNL`: [`ALT_UNLIMITED`] with the flight-level reference;
+/// * `UNL`: [`ALT_UNLIMITED`] with the flight-level reference, for an upper limit only; an
+///   unlimited floor means nothing and is refused (`None`);
 /// * `FLnnn`: a flight level;
 /// * `nnnFT AGL` or `nnnM AGL`, and the same with `AMSL` or `MSL`: feet or metres (3.048 dm
-///   per foot, rounded to the nearest foot) above ground or above mean sea level.
+///   per foot) above ground or above mean sea level. Metres are rounded to the foot on the side
+///   that widens the volume: a floor down, a ceiling up.
 ///
 /// The forms are those of the surveyed data; their meaning is unconfirmed.
-pub fn parse_limit(s: &[u8]) -> Option<(i32, u8)> {
+pub fn parse_limit(s: &[u8], floor: bool) -> Option<(i32, u8)> {
     match s {
         b"SFC" | b"GND" => return Some((0, REF_AGL)),
-        b"UNL" => return Some((ALT_UNLIMITED, REF_FL)),
+        b"UNL" => return (!floor).then_some((ALT_UNLIMITED, REF_FL)),
         _ => {}
     }
     if let Some(d) = s.strip_prefix(b"FL") {
@@ -185,9 +188,12 @@ pub fn parse_limit(s: &[u8]) -> Option<(i32, u8)> {
     };
     let ft = if unit == 1 {
         v
+    } else if floor {
+        // metres to feet: v * 10000 / 3048, rounded down (v is not negative)
+        v.checked_mul(10_000)? / 3048
     } else {
-        // metres to feet: v * 10000 / 3048, rounded half up (v is not negative)
-        (v.checked_mul(20_000)?.checked_add(3048)?) / 6096
+        // the same, rounded up
+        v.checked_mul(10_000)?.checked_add(3047)? / 3048
     };
     Some((feet(ft)?, reference))
 }

@@ -13,8 +13,11 @@
 //!
 //! The decoder follows the interface rules (INTERFACES.md): one document is decoded all or
 //! nothing, the output has stated capacities and reaching one is a reported refusal (IF-R1),
-//! malformed fields are visible and never defaulted (IF-R5), and unknown elements are counted,
-//! not fatal, so a new FAA field neither breaks the adapter nor goes unseen (IF-R6).
+//! malformed fields are visible and never defaulted (IF-R5), and unknown elements and attributes
+//! are counted, not fatal, so a new FAA field neither breaks the adapter nor goes unseen (IF-R6).
+//! An element that is in the surveyed structure but whose value the decoder does not read
+//! (`operationalStatus`, `usage` and the like) is counted too, as `known_ignored`; a caller reads
+//! the counts from [`Stats`] and reports them.
 
 pub mod decode;
 pub mod encode;
@@ -33,12 +36,12 @@ pub use fields::{
     FEAT_NAVAID, FEAT_OBSTACLE_AREA, FEAT_PRIMARY_RADAR, FEAT_RADAR_SYSTEM, FEAT_RUNWAY,
     FEAT_RUNWAY_DIRECTION, FEAT_RUNWAY_ELEMENT, FEAT_TAXIWAY, FEAT_TAXIWAY_ELEMENT, FEAT_UNIT,
     FEAT_VERTICAL_STRUCTURE, FIELD_COUNT, FIELD_NAMES, FLAG_END_UNKNOWN, FLAG_ESTIMATED,
-    FLAG_PERMANENT, INTERPRETATION_BASELINE, INTERPRETATION_PERMDELTA, INTERPRETATION_SNAPSHOT,
-    INTERPRETATION_TEMPDELTA, PURPOSE_B, PURPOSE_K, PURPOSE_M, PURPOSE_N, PURPOSE_O, REF_AGL,
-    REF_FL, REF_MSL, REJECT_COUNT, REJECT_NAMES, REJECT_SLOTS, REJECT_SLOT_NAMES, SCOPE_A, SCOPE_E,
-    SCOPE_K, SCOPE_W, SLICE_CORRECTION_ERROR, SLICE_CORRECTION_PRESENT, SLICE_INTERPRETATION_ERROR,
-    SLICE_SEQUENCE_ERROR, SLICE_SEQUENCE_PRESENT, TRAFFIC_I, TRAFFIC_K, TRAFFIC_V, TYPE_CANCEL,
-    TYPE_NEW, TYPE_REPLACE,
+    FLAG_LIMIT_CONFLICT, FLAG_PERMANENT, INTERPRETATION_BASELINE, INTERPRETATION_PERMDELTA,
+    INTERPRETATION_SNAPSHOT, INTERPRETATION_TEMPDELTA, PURPOSE_B, PURPOSE_K, PURPOSE_M, PURPOSE_N,
+    PURPOSE_O, REF_AGL, REF_FL, REF_MSL, REJECT_COUNT, REJECT_NAMES, REJECT_SLOTS,
+    REJECT_SLOT_NAMES, SCOPE_A, SCOPE_E, SCOPE_K, SCOPE_W, SLICE_CORRECTION_ERROR,
+    SLICE_CORRECTION_PRESENT, SLICE_INTERPRETATION_ERROR, SLICE_SEQUENCE_ERROR,
+    SLICE_SEQUENCE_PRESENT, TRAFFIC_I, TRAFFIC_K, TRAFFIC_V, TYPE_CANCEL, TYPE_NEW, TYPE_REPLACE,
 };
 pub use rows::{
     clear_notams, code_str, default_notams, feature_at, feature_slices_len, field_bit, field_error,

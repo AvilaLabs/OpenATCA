@@ -169,7 +169,9 @@ pub fn summary(p: &Pipeline, files: usize, bytes: u64) -> String {
         let n = &p.fns.stats;
         s.push_str(&format!(
             "fns notams={} capacity={} applied={} created={} replaced={} cancelled={} \
-             cancel_unmatched={} out_of_order={} refused_full={} no_key={} expired={}\n",
+             cancel_unmatched={} out_of_order={} refused_full={} no_key={} expired={} \
+             expired_estimated={} expired_unknown_end={} issued_unknown={} unknown_elements={} \
+             unknown_attributes={} known_ignored={}\n",
             p.fns.slots.live,
             p.fns.slots.capacity,
             n.applied,
@@ -180,7 +182,13 @@ pub fn summary(p: &Pipeline, files: usize, bytes: u64) -> String {
             n.out_of_order,
             n.refused_full,
             n.no_key,
-            n.expired
+            n.expired,
+            n.expired_estimated,
+            n.expired_unknown_end,
+            n.issued_unknown,
+            p.notam_stats.unknown_elements,
+            p.notam_stats.unknown_attributes,
+            p.notam_stats.known_ignored
         ));
     }
     if errors_total(&p.errors) == 0 {

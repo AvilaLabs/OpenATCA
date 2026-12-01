@@ -1468,3 +1468,155 @@ fn refuses_wrong_expanded_names_and_extra_content_in_property_wrappers() {
     assert!(matches!(decode_report(nested_end.as_bytes()), Err(e)
         if e.failure == DecodeFailure::InvalidValue));
 }
+
+/// METAR with the temperature, dewpoint and QNH texts replaced.
+fn with_values(air: &str, dew: &str, qnh: &str) -> String {
+    core::str::from_utf8(METAR)
+        .unwrap_or("")
+        .replace(
+            "12.3</iwxxm:airTemperature>",
+            &format!("{air}</iwxxm:airTemperature>"),
+        )
+        .replace(
+            "8.1</iwxxm:dewpointTemperature>",
+            &format!("{dew}</iwxxm:dewpointTemperature>"),
+        )
+        .replace("1013.2</iwxxm:qnh>", &format!("{qnh}</iwxxm:qnh>"))
+}
+
+fn invalid(xml: &str) -> bool {
+    matches!(decode_report(xml.as_bytes()), Err(e) if e.failure == DecodeFailure::InvalidValue)
+}
+
+// REQ: OA-IWXXM-007
+#[test]
+fn qnh_outside_850_to_1100_hpa_is_refused_with_the_limits_accepted() {
+    // 29.92 is inches of mercury written under hPa, and 1013000 is pascals: both are unit errors
+    // that a lower bound of "above zero" let through.
+    for bad in [
+        "29.92",
+        "1013e3",
+        "1013000",
+        "849.9",
+        "849.999999",
+        "1100.1",
+        "1100.000001",
+    ] {
+        assert!(invalid(&with_values("12.3", "8.1", bad)), "{bad}");
+    }
+    // The limits themselves and a step inside each are accepted: 850, 850.1, 1099.9 and 1100.
+    for good in [
+        "850", "850.0", "850.1", "1013.2", "1099.9", "1100", "1100.0",
+    ] {
+        assert!(
+            decode_report(with_values("12.3", "8.1", good).as_bytes()).is_ok(),
+            "{good}"
+        );
+    }
+}
+
+// REQ: OA-IWXXM-007
+#[test]
+fn temperature_outside_minus_90_to_plus_60_celsius_is_refused_with_the_limits_accepted() {
+    // Too warm: the dewpoint stays at 8.1, below the air, so only the air bound can refuse.
+    for bad in ["60.1", "60.000001", "123", "1000"] {
+        assert!(invalid(&with_values(bad, "8.1", "1013.2")), "air {bad}");
+    }
+    // Too cold: the dewpoint cannot be above the air, so it is out of range too; either bound
+    // alone refuses, and the air at 12.3 with a too-cold dewpoint tests the dewpoint's own bound.
+    for bad in ["-90.1", "-90.000001", "-273", "-100"] {
+        assert!(
+            invalid(&with_values(bad, bad, "1013.2")),
+            "air and dew {bad}"
+        );
+        assert!(invalid(&with_values("12.3", bad, "1013.2")), "dew {bad}");
+    }
+    // Limits and one step inside: air -90 with dewpoint -90 (equal is allowed), air 60 with
+    // dewpoint 60, and -89.9 / 59.9.
+    for (air, dew) in [
+        ("-90", "-90"),
+        ("-89.9", "-90"),
+        ("60", "60"),
+        ("59.9", "59.9"),
+        ("60", "-90"),
+    ] {
+        assert!(
+            decode_report(with_values(air, dew, "1013.2").as_bytes()).is_ok(),
+            "{air} {dew}"
+        );
+    }
+}
+
+// REQ: OA-IWXXM-007
+#[test]
+fn a_dewpoint_above_the_air_temperature_is_refused_and_a_nil_is_not_compared() {
+    // 12.3 against 12.4: one step (0.1) above is refused; 12.3, 12.30 and 12.2 are not.
+    assert!(invalid(&with_values("12.3", "12.4", "1013.2")));
+    assert!(invalid(&with_values("12.3", "12.300001", "1013.2")));
+    assert!(invalid(&with_values("-5", "-4.9", "1013.2")));
+    for dew in ["12.3", "12.30", "12.2", "-20"] {
+        assert!(
+            decode_report(with_values("12.3", dew, "1013.2").as_bytes()).is_ok(),
+            "{dew}"
+        );
+    }
+    // A nil value on either side has nothing to compare.
+    let nil = "nilReason=\"http://codes.wmo.int/common/nil/missing\"";
+    let xml = core::str::from_utf8(METAR).unwrap_or("");
+    let nil_dew = xml.replace(
+        "<iwxxm:dewpointTemperature uom=\"Cel\">8.1</iwxxm:dewpointTemperature>",
+        &format!("<iwxxm:dewpointTemperature {nil}/>"),
+    );
+    assert!(decode_report(nil_dew.as_bytes()).is_ok());
+}
+
+/// The sample report with the three values replaced by measures.
+fn report_with(air: (i64, u8), dew: (i64, u8), qnh: (i64, u8)) -> crate::Report {
+    let mut report = decode_supported(WMO_METAR, "value fixture").report;
+    let crate::NilValueObservation::Observed(observation) = &mut report.observation else {
+        panic!("observed report expected")
+    };
+    let measure = |(mantissa, scale): (i64, u8), unit| {
+        Some(NilValue::Measure {
+            measure: crate::Measure {
+                mantissa,
+                scale,
+                unit,
+            },
+            operator: None,
+        })
+    };
+    observation.air_temperature = measure(air, QuantityUnit::Celsius);
+    observation.dewpoint_temperature = measure(dew, QuantityUnit::Celsius);
+    observation.qnh = measure(qnh, QuantityUnit::Hectopascal);
+    report
+}
+
+// REQ: OA-IWXXM-007
+#[test]
+fn the_encoder_applies_the_same_plausibility_bounds() {
+    // (air, dew, qnh) as (mantissa, scale). 1013.2 hPa = 10132 at scale 1.
+    let ok = |a, d, q| encode_report(&report_with(a, d, q)).is_ok();
+    assert!(ok((123, 1), (81, 1), (10132, 1)));
+    // QNH: 29.92 hPa, 1013e3 hPa and one step outside either limit.
+    assert!(!ok((123, 1), (81, 1), (2992, 2)));
+    assert!(!ok((123, 1), (81, 1), (1_013_000, 0)));
+    assert!(!ok((123, 1), (81, 1), (8499, 1)));
+    assert!(!ok((123, 1), (81, 1), (11_001, 1)));
+    assert!(ok((123, 1), (81, 1), (850, 0)));
+    assert!(ok((123, 1), (81, 1), (8501, 1)));
+    assert!(ok((123, 1), (81, 1), (1100, 0)));
+    assert!(ok((123, 1), (81, 1), (10999, 1)));
+    // Temperature: -90 and +60 accepted, -90.1 and +60.1 refused (dewpoint kept at or below air).
+    assert!(ok((-900, 1), (-900, 1), (10132, 1)));
+    assert!(!ok((-901, 1), (-901, 1), (10132, 1)));
+    assert!(ok((600, 1), (600, 1), (10132, 1)));
+    assert!(!ok((601, 1), (123, 1), (10132, 1)));
+    assert!(!ok((600, 1), (601, 1), (10132, 1)));
+    // Dewpoint above air: 12.4 against 12.3 refused, equal accepted, differing scales compared
+    // as numbers (12.30 equals 12.3).
+    assert!(!ok((123, 1), (124, 1), (10132, 1)));
+    assert!(ok((123, 1), (123, 1), (10132, 1)));
+    assert!(ok((123, 1), (1230, 2), (10132, 1)));
+    assert!(!ok((123, 1), (12_301, 3), (10132, 1)));
+}

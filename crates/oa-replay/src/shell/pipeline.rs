@@ -324,7 +324,8 @@ pub struct Pipeline {
     reports: Reports,
     tfms_rows: TfmsRows,
     notam_dec: oa_notam::Decoder,
-    notam_stats: oa_notam::Stats,
+    /// Totals of the NOTAM decoder, with no unknown-path table (capacity 0): the counts only.
+    pub notam_stats: oa_notam::Stats,
     notams: Notams,
     /// Replay time now, ns; `i64::MIN` before the first frame.
     pub replay_ns: i64,

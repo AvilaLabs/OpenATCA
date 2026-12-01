@@ -68,6 +68,43 @@ pub enum NilValue {
     },
 }
 
+/// `measure` in millionths of its unit (the decimal scale is at most 6).
+fn micro(measure: &Measure) -> i128 {
+    i128::from(measure.mantissa) * 10i128.pow(6u32.saturating_sub(u32::from(measure.scale)))
+}
+
+/// Whether `measure` is outside the range a value of its unit can plausibly have. An input
+/// outside it is a unit or decimal-point error, not weather, and is refused rather than read.
+/// * Celsius: -90 to +60 degrees (the surface extremes of the Earth);
+/// * hectopascal (QNH): 850 to 1100 hPa (the extremes of sea-level pressure are about 870 and
+///   1085), so `29.92` (inches of mercury) and `1013000` (pascals) are refused;
+/// * degree: 0 to 360;
+/// * metre, foot, metre per second, knot: not negative.
+pub(crate) fn outside_plausible_range(measure: &Measure) -> bool {
+    let v = micro(measure);
+    let m = 1_000_000i128;
+    match measure.unit {
+        QuantityUnit::Celsius => !(-90 * m..=60 * m).contains(&v),
+        QuantityUnit::Hectopascal => !(850 * m..=1100 * m).contains(&v),
+        QuantityUnit::Degree => !(0..=360 * m).contains(&v),
+        QuantityUnit::Meter
+        | QuantityUnit::Foot
+        | QuantityUnit::MeterPerSecond
+        | QuantityUnit::Knot => v < 0,
+    }
+}
+
+/// Whether both values are measurements and the dewpoint is above the air temperature, which
+/// cannot be (a nil on either side has nothing to compare).
+pub(crate) fn dewpoint_above_air(air: &NilValue, dewpoint: &NilValue) -> bool {
+    match (air, dewpoint) {
+        (NilValue::Measure { measure: a, .. }, NilValue::Measure { measure: d, .. }) => {
+            micro(d) > micro(a)
+        }
+        _ => false,
+    }
+}
+
 /// Present-weather code-list value, kept as its exact URI rather than guessed into a local enum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WeatherCode {

@@ -46,6 +46,13 @@ pub struct Stats {
     /// once), over every document that reached the walk, accepted or not.
     pub unknown_elements: u64,
     pub unknown_attributes: u64,
+    /// Elements in the surveyed structure that carry a text value no decoder arm reads, such as
+    /// `operationalStatus` and `usage`; each occurrence counts once, over every document that
+    /// reached the walk. The value is not in the row.
+    pub known_ignored: u64,
+    /// Accepted rows whose explicit altitude limit and flight-level pair differ on a bound; the
+    /// row keeps the wider and carries [`crate::FLAG_LIMIT_CONFLICT`].
+    pub limit_conflicts: u64,
     /// Unknown occurrences that did not fit the unknown-path table.
     pub unknown_overflow: u64,
     pub unknown: Vec<UnknownPath>,
@@ -68,6 +75,8 @@ pub fn new_stats(max_unknown_paths: usize) -> Stats {
         vertices: 0,
         unknown_elements: 0,
         unknown_attributes: 0,
+        known_ignored: 0,
+        limit_conflicts: 0,
         unknown_overflow: 0,
         unknown: Vec::with_capacity(max_unknown_paths),
     }
