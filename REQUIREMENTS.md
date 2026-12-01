@@ -737,7 +737,16 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
   shape. No additional file or process effects are accepted; a changed build script requires a
   deliberate update to the checker’s pinned source and negative regressions.
 
-- **OA-TRC-266** The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent F1 approval reference, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package.
+- **OA-TRC-266** The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent `F1-APPROVAL: <id>` whose id names an entry for that package and dependency in `docs/assurance/external-dependencies.json`, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package. A missing or malformed register fails the check.
+- **OA-TRC-267** The B9 unsplit list names only crates declared unsplit; a stale name fails. In
+  CI the unsplit allowlist and the platform-float budget may only shrink against the base commit:
+  a new crate, a new budget entry or a raised budget fails, naming the crate.
+- **OA-TRC-268** The candidate version description refuses a trace report that records a failure
+  (a requirement without tests; an unknown, malformed or duplicate ID; an I/O error; a class-check
+  failure; a hazard-trace issue; an accreditation error) and one that lacks any of its closing
+  PASS sections.
+- **OA-TRC-269** Every `uses:` in a workflow names a 40-character commit SHA or a local action; a
+  tag or branch fails, naming the line.
 
 ### Hashing (oa-sha256)
 
@@ -5949,7 +5958,8 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 ### NIST SP 800-53 Rev. 5 HIGH control evidence map
 
 - **OA-E1-002** A control may be `implemented` only with an exact existing Rust test or named CI
-  job/step reference, and `oa-trace` verifies those references. `partial`, `planned`, and
+  job/step reference, and `oa-trace` verifies those references. A CI step counts only if it has no
+  step-level `if:` and no `continue-on-error: true`. `partial`, `planned`, and
   `inherited` records state missing facts; facility/hosting inheritance remains unverified until
   the responsible provider and boundary evidence are identified. These engineering dispositions
   are not compliance findings, an ATO, or FAA authorization.

@@ -3633,7 +3633,25 @@
       "id": "OA-TRC-266",
       "function": "workspace_static_boundary_verification",
       "rationale": "This verifies repository dependency boundaries at build time and does not change runtime safety decisions.",
-      "register_clause": "The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent F1 approval reference, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package."
+      "register_clause": "The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent `F1-APPROVAL: <id>` whose id names an entry for that package and dependency in `docs/assurance/external-dependencies.json`, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package. A missing or malformed register fails the check."
+    },
+    {
+      "id": "OA-TRC-269",
+      "function": "workspace_static_boundary_verification",
+      "rationale": "A floating action tag lets CI behaviour change without a commit in this repository; every action is pinned to a commit.",
+      "register_clause": "Every `uses:` in a workflow names a 40-character commit SHA or a local action; a tag or branch fails, naming the line."
+    },
+    {
+      "id": "OA-TRC-268",
+      "function": "workspace_static_boundary_verification",
+      "rationale": "A version description built from a failing trace would present unverified software as traced; the generator refuses it.",
+      "register_clause": "The candidate version description refuses a trace report that records a failure (a requirement without tests; an unknown, malformed or duplicate ID; an I/O error; a class-check failure; a hazard-trace issue; an accreditation error) and one that lacks any of its closing PASS sections."
+    },
+    {
+      "id": "OA-TRC-267",
+      "function": "workspace_static_boundary_verification",
+      "rationale": "A ratchet that can be loosened in the commit it checks gives no evidence; growth against the base commit fails.",
+      "register_clause": "The B9 unsplit list names only crates declared unsplit; a stale name fails. In CI the unsplit allowlist and the platform-float budget may only shrink against the base commit: a new crate, a new budget entry or a raised budget fails, naming the crate."
     },
     {
       "id": "OA-TRK-025",
