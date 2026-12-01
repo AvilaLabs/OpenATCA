@@ -30,4 +30,4 @@ An open alert is retained with a protection-lost reason while altitude is unavai
 The forecast uses straight-line motion and the supplied vertical rate over a fixed
 look-ahead. Fixed capacities bound the work per cycle. The settings in this repository
 are for development and replay. See [M5 design](../../docs/M5_DESIGN.md) and
-[requirements](../../REQUIREMENTS.md) for the design and requirements.
+[requirements](../../docs/requirements/safety-nets.md) for the design and requirements.

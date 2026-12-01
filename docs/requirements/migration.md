@@ -1,0 +1,154 @@
+# Migration
+
+## H2 normalized migration-shadow event comparison (oa-migration-shadow)
+
+- **OA-MIG-401** The shadow comparator compares two normalized event streams.
+  - **Event families:** handoffs, point-outs, sector assignments, flight-data amendments and
+    alerts.
+  - **Binding.** Both streams must name the same function, scope and half-open UTC window. Each
+    stream states its per-family coverage and its source-epoch hash.
+  - **Keys and clocks.**
+    - Events are paired by stable business keys that the caller supplies. Each side keeps its own
+      source row identities.
+    - Source-event time and observed/receive time are kept apart.
+  - **Policy.** `M4-H2-EXACT-1`: a 0 ns time margin and exact values.
+  - **Fields.** `FIELD_PROJECTION_VERSION` 1 requires every field the family defines on each
+    pair. A field stated as absent is different from one omitted. An omitted field is
+    unobservable, even when both sides omit it.
+  - **Reported explicitly, never dropped:**
+    - a missing, invalid or ambiguous key;
+    - a missing time;
+    - an invalid or unsupported record;
+    - a row outside the window;
+    - a duplicate key;
+    - out-of-order events;
+    - an unknown or absent field;
+    - a mismatch;
+    - a one-sided record;
+    - a family with no events.
+  - **An empty family** is not evidence that the systems agreed.
+  - **Capacity.** Output capacity and the record and field caps are checked before any work.
+- **OA-MIG-402** The comparator makes no claim it cannot support.
+  - **Not claimed.** It does not generate an ERAM reference or infer controller intent. SFDPS
+    replay is not treated as independent ground truth.
+  - **Missing data.** Missing legacy alert observations are unobservable, never agreement.
+  - **Defaults.** Only an exact pair is equivalent. Every mismatch or unobservable result is
+    unresolved, and blocks.
+  - **Review.** A `better` or `worse` judgment must bind:
+    - the exact pair and its source identities;
+    - both source-epoch SHA-256 values;
+    - the policy, function, scope and window;
+    - a recognised reviewer role;
+    - the SHA-256 of an evidence artifact, which the evidence-package verifier resolves.
+
+    A review cannot clear incomplete coverage or out-of-order streams.
+
+## Migration swap-unit lifecycle (`oa-migration`; H1)
+
+- **OA-MIG-101** The migration lifecycle evaluator advances a function from one shadow-to-primary
+  rung (S0–S5) to the next only on bound evidence and named authority.
+  - **Binding.** Every swap unit, evidence item, dependency receipt, approval and audit event is
+    bound to the exact function, scope, window, policy version and source-epoch digest.
+  - **Evidence.**
+    - Metric evidence has its own observation interval, so earlier S0/S1 observations can qualify
+      an S2 window.
+    - A sample count can never exceed its denominator.
+    - From S2 to S5, evidence also binds the originating unit, the stage's actual activation and,
+      when continued, the exact prior-unit receipt.
+    - An evidence interval cannot start before activation or run past the originating window.
+  - **Windows.**
+    - S0→S1 may be prepared before its window. S2–S5 activate only within the declared half-open
+      window.
+    - S3 and S4 need unit windows of at least 48 hours and 7 days, and evidence of that length to
+      leave them.
+    - Longer exposure uses a new window plus a receipt from the successful prior transition.
+  - **Advancing.** Only adjacent rungs. Missing, stale, out-of-scope, failed or over-cap evidence,
+    or missing or rejected authority, refuses without advancing.
+  - **Authority.**
+    - Promotion needs distinct facility-supervisor and independent-assessor principals.
+    - S5 also needs a separate facility-retirement authority, and never happens on a timer alone.
+  - **Rollback.** Each transition policy declares its rollback triggers (blocking differences,
+    controller requests, health faults), the permitted roles and a response-time target.
+  - **Limits.**
+    - The caller supplies the evaluation time and keeps the audit events.
+    - Handles identify external records but prove neither their content nor a principal.
+    - The evaluator never connects to a live system, never selects an output, and never claims
+      that an output switched.
+
+## Migration output selector (H1, H5)
+
+- **OA-MIG-201** `oa-migration-switch` is a zero-dependency, recorded/synthetic-only core. Its swap
+  unit is the exact function/scope/half-open-window tuple plus bound policy/source-epoch digests;
+  it has no network, file, clock, or live-system interface.
+- **OA-MIG-202** The state mirror accepts only bounded, sorted, unique snapshots whose unit, policy,
+  side, source epoch, state version, sequence, time basis, family coverage and health validate.
+  Partial, missing, unsupported, unknown, stale, duplicate, out-of-order, or gapped evidence refuses.
+- **OA-MIG-203** Reconciliation compares sorted full 32-byte business keys and each declared
+  consumer projection for tracks, flight data, handoffs and alerts, including active,
+  acknowledged and suppressed alert state. Each row's field-presence mask must match the
+  schema-bound policy mask and its canonical projection digest must be present. Side-local source
+  identities are retained as provenance and are not cross-side matching keys. This compares only
+  the declared operational projection; it does not claim identical internal filters or algorithms.
+- **OA-MIG-204** A readiness token binds the exact unit/policy, both source epochs, state versions
+  and sequences. An accepted opaque M1 S1 Advisory → S2 Window result creates one reusable window
+  grant bound to the same unit, policy/source digests and evidence/approval handles. Every candidate
+  re-entry requires a new replay-checked M2 intent bound to a current readiness generation; the M1
+  lifecycle transition is not repeated for each switch. Rollback requires a
+  fresh legacy mirror and typed, role-allowed rollback event with an explicit current legacy-health
+  and source-availability observation bound to the mirrored epoch/version/sequence. These supplied
+  observations are not authenticated by the core and do not certify live source health; no caller
+  Boolean or count alone certifies readiness.
+- **OA-MIG-206** `authorize_window` consumes `oa-migration::TransitionResult` directly and refuses a
+  refusal, wrong stage edge, wrong unit/window, policy/source/evidence mismatch, or invalid declared
+  principal identifiers. A distinct opaque M2 `PromotionIntent` is created for each re-entry from
+  the current readiness token, increasing action sequence, event key, and the same supervisor ID
+  bound by the M1 grant; role must be allowed by M2 policy. Selection rechecks the exact grant,
+  readiness epochs/versions/sequences, policy handles, intent sequence and time. The trace records
+  the M2 intent event key/action sequence and the reused M1 window sequence separately.
+- **OA-MIG-207** Caller-built M2 promotion receipts are removed. Synthetic regressions exercise
+  wrong-window/policy/source M1 results, refused M1 results, wrong or mismatched M2 intents, stale
+  readiness epochs, replay after rollback, and the compile-time opacity of M1 `TransitionResult`.
+  Numeric principal IDs and external record handles are declared inputs, not cryptographic
+  authentication; neither layer proves live approval, evidence contents, or operational authority.
+- **OA-MIG-205** The trace records deterministic decision timestamps and selected-output transitions.
+  The endpoint class binds the terminal/en-route update interval and the model records consumer
+  route identity and sequence/timing observations. Each promotion trace record preserves the M2
+  intent sequence/event key and M1 window-grant sequence independently; rollback records have no
+  M1 grant sequence, and rollback event keys cannot be reused within one selector. Promotion
+  reserves the final trace slot for immediate rollback; once the fixed trace is exhausted, further
+  promotion refuses. These are
+  recorded inputs; the core does not route payload bytes or prove a downstream system received
+  them. This does not prove availability, controller authorization, or operational cutover. H5
+  continuity requires separate measured drill evidence from source-backed consumer observations.
+
+- **OA-MIG-208** Before each candidate selection or rollback, the selector appends one bounded plain
+  coordination record for every configured interfaced facility, binding the recipient, unit,
+  output sequence, transition time, source/destination and reason. The records are appended before
+  the selected output changes. Promotion refuses unless capacity remains for both its own records
+  and the immediate rollback records for every recipient; coordination-capacity refusal leaves the
+  selected output and trace unchanged. This core only produces local records: it does not send
+  messages, contact facilities, or prove acknowledgement. Facility IDs are nonzero, unique and
+  bounded at selector construction; an empty set means no interfaced facility was configured for
+  that unit.
+
+## Migration safety evidence package
+
+- **OA-MIG-602** The generated package carries source hazard IDs and mitigations, shadow rows with
+  every non-equivalent outcome and its review classification/reference, shadow/live exposure,
+  quarantine/rollback events, and reported H5 flip/rollback drill metrics. Review must bind the
+  exact comparison, source identities, policy, function, scope, window, source epochs, reviewer
+  role and evidence hash; unresolved, worse, pending or unverified references block completeness.
+  Fewer than 100 drills reported as recorded-traffic drills with a hash-verified artifact remain
+  explicit; the label and claim that the artifact represents a performed drill are not authenticated
+  by this tool. Unassessed ICD limits, missing/unknown fields, and any unverified source claim also
+  remain explicit. The output is evidence organization for human
+  assessment only: it is never FAA approval, a safety-acceptance decision, or promotion authority.
+
+### NIST SP 800-53 Rev. 5 HIGH control evidence map
+
+- **OA-E1-002** A control may be `implemented` only with an exact existing Rust test or named CI
+  job/step reference, and `oa-trace` verifies those references. A CI step counts only if it has no
+  step-level `if:` and no `continue-on-error: true`. `partial`, `planned`, and
+  `inherited` records state missing facts; facility/hosting inheritance remains unverified until
+  the responsible provider and boundary evidence are identified. These engineering dispositions
+  are not compliance findings, an ATO, or FAA authorization.

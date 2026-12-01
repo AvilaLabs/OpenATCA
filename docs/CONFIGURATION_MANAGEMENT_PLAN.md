@@ -35,7 +35,7 @@ belongs to the FAA rather than to us, the plan says so and says what we hand ove
 | Python binding | The `openatca` package over the core FFI | `python/`, `crates/openatca-core-ffi`, `include/` | Package version and the core commit it wraps |
 | Toolchain | Rust 1.89.0 with clippy and rustfmt; named nightlies for proof and fuzz jobs only | `rust-toolchain.toml`, `.github/workflows/` | Exact toolchain version; changing it is a reviewed change made together with the workflows and `rust-version` |
 | Site adaptation | Airspace, fixes, sectors, maps and parameters for one facility | Issued adaptation sets, built and checked by `tools/oa-adapt` | Adaptation version, SHA-256 digest, issuer and approver IDs, reason |
-| Requirements and design | Requirements, scope, interface and design documents | `REQUIREMENTS.md`, `SCOPE.md`, `docs/` | Git commit; requirement IDs `OA-XXX-NNN` |
+| Requirements and design | Requirements, scope, interface and design documents | `REQUIREMENTS.md`, `docs/requirements/`, `SCOPE.md`, `docs/` | Git commit; requirement IDs `OA-XXX-NNN` |
 | Safety records | Hazard log and the tables generated from it | `docs/safety/hazard-log.json`; tables built by `tools/generate_safety_tables.py` | Git commit of the hazard log; tables attached to each release |
 | Security records | Control map and OSCAL output | `docs/security/` | Git commit |
 | Rules | The engineering ruleset every change is checked against | `docs/RULESET.md` | Git commit; rule IDs |
@@ -117,7 +117,7 @@ release ready to go through it.
 
 | FAA baseline | What we supply | Status |
 |---|---|---|
-| Functional | `REQUIREMENTS.md`, `SCOPE.md`, the interface requirements in `docs/interfaces/` | Exists; requirement IDs are traced to tests by `oa-trace` |
+| Functional | `REQUIREMENTS.md`, `docs/requirements/`, `SCOPE.md`, the interface requirements in `docs/interfaces/` | Exists; requirement IDs are traced to tests by `oa-trace` |
 | Allocated | Interface control and core API documents (`docs/core-api/`, `docs/INTERFACES.md`), design documents in `docs/design/` | Exists in part; the controlling legacy ICDs that are not public are listed as unknowns |
 | Product | A tagged release: version description document, SBOM, safety tables, verification evidence | Release mechanism exists; first release not yet tagged |
 | Operational | Set by the FAA at the in-service decision, with the technical instruction books and maintenance handbook | FAA step; we supply the manuals |
@@ -194,7 +194,7 @@ The VDD, SBOM and safety tables are attached to the GitHub release by the releas
 ## 10. Configuration audits
 
 - **Functional configuration audit**, before a product baseline: every requirement in
-  `REQUIREMENTS.md` is traced to a passing test or proof at the release commit, or listed as
+  `docs/requirements/` is traced to a passing test or proof at the release commit, or listed as
   not met in the VDD. `oa-trace` produces the trace.
 - **Physical configuration audit**, before a product baseline: the release attachments match a
   rebuild from the release commit (digests), the SBOM matches `Cargo.lock`, and the VDD's item

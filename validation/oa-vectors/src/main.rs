@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Requirements: OA-VEC-001 through OA-VEC-004 (REQUIREMENTS.md).
+//! Requirements: OA-VEC-001 through OA-VEC-004 (docs/requirements/core-api.md).
 
 use oa_asterix::{
     decode_block_with, Block, Cat021Edition, ErrorKind, NO_ITEM, NO_OFFSET, NO_RECORD,

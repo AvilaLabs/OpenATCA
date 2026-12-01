@@ -1,0 +1,849 @@
+# Safety nets
+
+## M5 — Safety nets: state and inhibitions (oa-safety, oa-display)
+
+Build order step 1 of docs/M5_DESIGN.md (rules 1 and 2). `oa-safety` is a core crate with no
+allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes feet.
+
+### Net state (oa-safety)
+
+- **OA-SAF-001** A net that has never reported reads as `Unavailable(NeverReported)`, one whose last
+  report is older than the staleness limit (age strictly over it) as `Unavailable(StateStale)` with
+  its age, and one whose report is dated after the query as `Unavailable(TimeInconsistent)`: a net
+  that stops reporting is never shown as running. Extreme times do not panic.
+- **OA-SAF-002** The staleness limit and the future horizon come from configuration with no default
+  (a non-positive limit or a negative horizon is refused); an age equal to the limit is still current.
+- **OA-SAF-003** Each net's state (running, degraded with reason, area and count, unavailable with
+  reason) is reported with the age of the state, for every net, in a fixed order.
+- **OA-SAF-004** A running net with at least one inhibition in force reads as inhibited, derived
+  from the inhibition table (a net cannot report it), and a degraded or unavailable net keeps its
+  state and shows the inhibitions in force as well.
+
+### Inhibitions (oa-safety)
+
+- **OA-SAF-005** An inhibition request is refused, counted and changes nothing when: the
+  configuration has no positive maximum duration for the net (there is no default), the end is not
+  after the start, the end is already past, the start is further ahead than the configured horizon
+  (no horizon configured is refused too), the area is larger than the configured extent (likewise),
+  the duration is over the maximum by one nanosecond (or
+  overflows), the polygon is not valid, the altitude band is reversed, or the reason or author is
+  empty, longer than its field or not printable ASCII. A duration exactly the maximum is accepted.
+- **OA-SAF-006** A full table refuses the request and counts it; no inhibition is evicted, and an
+  id is never reused.
+- **OA-SAF-007** An inhibition is in force at `t` iff `start <= t < end`: the start instant is in, the end
+  instant out, and an empty or reversed span is never in force. Tested at both boundaries and on an empty
+  and a reversed span (`an_inhibition_is_in_force_from_its_start_to_just_before_its_end`).
+- **OA-SAF-008** The altitude band is inclusive at both ends and empty when reversed. Tested at both
+  boundaries and on a reversed band (`the_altitude_band_is_inclusive_at_both_ends`).
+- **OA-SAF-009** The query names the inhibitions that hide an alert at a position, altitude and
+  time: on the net, in force, the point strictly inside the area (a point on an edge or vertex is
+  not hidden), the altitude in the band. An unknown altitude is hidden by none. The pure query
+  logs nothing.
+- **OA-SAF-010** Every suppression is recorded (net, inhibition id, time, position) in a bounded
+  log; an entry that does not fit is counted as overflow, the suppression still applies, and no
+  entry is evicted.
+- **OA-SAF-011** Removing an inhibition before its end is an explicit action that names who did it,
+  is refused for an unknown id or an invalid name, and is logged with the time and the name.
+- **OA-SAF-012** An inhibition whose end has passed is reported once as an expiry event (review) and
+  leaves the table; it no longer suppresses; creation is logged with the author.
+- **OA-SAF-013** If the event log is full an expired inhibition stays in the table (counted, not in
+  force) until the log is drained, then is reported once: no expiry is lost.
+- **OA-SAF-014** A polygon of 3 to 32 vertices is accepted only if no vertex is at a pole or off the
+  globe, no consecutive vertices repeat, no edge spans 180 degrees of longitude, no edge folds back
+  over its neighbour, no two edges cross or touch and its area is not zero; point-in-polygon is
+  integer arithmetic in 128 bits, correct for a concave polygon and at the extremes of the range.
+
+### Display indications (oa-display)
+
+- **OA-DSP-060** When every net is running with a fresh state, no inhibition is in force, every
+  feed is live and the newest track update is within the limit, the safety build draws nothing at
+  all, so a traffic frame (and each ZAU map frame, sha256 e34d3091...a062, 306bc3de...a0c3 and
+  06dca517...ac84) is byte for byte what it was. Functions this build does not provide, when they
+  have never reported, are named on one `NOT PROVIDED` line instead (OA-DSP-089).
+- **OA-DSP-061** Every net that is not plainly running is one banner line (OA-DSP-089 orders them) in the alert colour above
+  the other layers, under the legend strip, giving the name, state, reason, area, count and age of
+  the state (and the inhibitions in force); numbers are capped so no line is cut; the banner is a
+  function of the state alone, so it cannot be dismissed and ends with the condition.
+- **OA-DSP-062** An inhibition in force is drawn as a closed outline in the alert colour with a label
+  giving the net, the end time in UTC, the author and the reason cut to 16 characters; one not yet
+  started or already ended is not drawn; the net's banner line reads inhibited with the count.
+- **OA-DSP-063** The banner says `PICTURE FROZEN` with the age when the newest track update is at
+  least the configured limit old, nothing one nanosecond before it, and says so when there has been
+  no update; a limit that is not positive is refused. The limit is the profile's `frozen_limit_ns`,
+  5 s by default (OA-DSP-092).
+- **OA-DSP-064** A feed that is slow or lost is one banner line with its name and age, a live feed
+  none, and more feeds than the display lists is refused, not cut (design ND-04).
+- **OA-DSP-065** The worst state (64 inhibitions of 32 vertices, every net degraded with extreme
+  numbers, eight lost feeds, a frozen picture) fits `safety_caps` and `MAX_SAFETY_WORK`, loses no
+  text and rasterizes.
+- **OA-DSP-066** The UTC date and time of an instant are integer civil time from the epoch,
+  correct across leap days, the year 2000 and negative times, and total over every `i64`.
+- **OA-SAF-015** A report dated before the net's stored one that is worse than it (unavailable over
+  degraded over running) replaces its state at once and keeps the later time, and is counted; any
+  other backdated report is refused and counted.
+- **OA-SAF-016** A report dated more than the configured horizon after the report-time clock
+  (including `i64::MAX`) is refused and counted, and the net reads `Unavailable(TimeInconsistent)`
+  until a valid report arrives; the stored report is untouched, so no one timestamp locks a net out.
+- **OA-SAF-017** A request is refused while the event log has no room for its record (creation: one
+  slot, counted; removal: one slot, two for an expired inhibition still waiting, which then emits
+  its expiry and then the removal), the inhibition staying visible.
+- **OA-SAF-018** A start horizon and a maximum extent are required configuration (no default) and
+  enforced to the unit: a start exactly at the horizon is accepted, one nanosecond more is not; an
+  area exactly at the extent is accepted, one unit more is not.
+- **OA-SAF-019** Suppressions lost to a full log mark the net degraded (`SuppressionLogFull`, with
+  the count) for the rest of the session (OA-SAF-024); the total lost stays counted.
+- **OA-SAF-021** A pair suppression names two distinct nonzero aircraft addresses, one existing
+  alert's exact start time, a finite start/end window, reason and author. Addresses are canonicalized;
+  only that alert instance is suppressed. Invalid or overlong requests and a full bounded table are
+  refused and counted; expiry is exclusive at the end instant.
+- **OA-SAF-022** Group suppression is available only when the facility's issued adaptation enables
+  it and its purpose is a military special operation. Its bounded member set contains distinct
+  nonzero addresses; an alert is suppressed only when both endpoints belong to that set, so every
+  outsider pair remains active. Other purposes, a disabled facility policy, an invalid set or a full
+  table are refused and counted.
+- **OA-SAF-023** Every actual pair, group or area suppression records a bounded receipt with the
+  canonical aircraft pair, the alert instance start, source and time; that receipt is the
+  acknowledgement of that instance. A full receipt log counts the lost entry while suppression
+  still applies and degrades the net. Acknowledgement does not resolve or close the detected
+  conflict, and cannot carry to a later alert instance.
+- **OA-SAF-024** Each net holds a count per degradation reason for the life of the table. A running net
+  with any held reason reads degraded, naming the lowest-coded reason first, and the banner shows the
+  others on one `ALSO` line, cut at 80 characters with `+N MORE`. Lost suppressions, rejected and
+  out-of-date obstacles and refused weather are held this way, so no reason hides another.
+- **OA-DSP-067** A newest track update dated after now is never fresh: the banner says `PICTURE TIME
+  INCONSISTENT`.
+- **OA-DSP-068** Any loss in the safety record (event log overflow, suppressions lost, expired
+  inhibitions waiting, refused state reports, clipped texts) is a banner line `SAFETY RECORD
+  INCOMPLETE` with the counts, second in the banner, and a net with suppressions lost reads degraded.
+- **OA-DSP-069** A build that fails before drawing still draws the net lines and `SAFETY DISPLAY
+  ERROR <code>` and returns the error (an alarm to the shell); a faulted list returns the error.
+- **OA-DSP-070** A banner that does not fit the frame ends with `+N MORE STATES NOT SHOWN`, the
+  count of hidden lines. Functions named on the `NOT PROVIDED` line are not counted.
+- **OA-DSP-071** The banner box is opaque; targets whose symbol is under it are counted on it
+  (`TARGETS UNDER BANNER: n`) and in the stats.
+- **OA-DSP-072** The offline raw replay draws the newest observation of each address as of the
+  frame, with no tracker.
+  - **Eligible.** Only observations available to the caller as of the frame. Only the newest fresh,
+    on-map observation of an address takes a target slot.
+  - **After a gap.** A row with the ADS-B stale flag (no position in the 20 s before it) is a
+    current position. It is drawn like any other. Its address is counted in
+    `after_gap_addresses`, which is informational, not loss.
+  - **Conflicts.** Latest observations that differ in time or position are refused and counted. A
+    difference in the stale flag alone is not a conflict.
+  - **Counts.** Age-stale observations and rows withheld until their receipt are counted
+    separately.
+  - **Frame.** The frame carries `RAW SURVEILLANCE ONLY`. A failed build makes its list unavailable
+    to the rasterizer.
+- **OA-DSP-073** The offline scope replay can show `FEED RADAR COVERAGE LIMITED` when same-instance
+  interval counters report omitted work in radar association or initiation. The indication is
+  independent of source freshness and does not total unlike or overlapping work counters. A
+  decrease in a relevant counter is displayed as inconsistent health.
+- **OA-DSP-074** Raw publication recovery verifies exact input, adaptation, receipt/settings and
+  ordered-frame witness provenance before admitting an existing completed output prefix.
+- **OA-DSP-075** Restart publication verifies completed prefix bytes without replacement and
+  publishes only the ordered missing suffix and closed manifest. Partial staging and publication
+  interruption must not silently replace completed files or accept damaged output.
+- **OA-DSP-076** All cooperating publishers, including overwrite writers, hold one same-host
+  exclusive lock through validation, removal and final publication. This is not distributed fencing
+  or restoration of tracker/process state.
+
+## M5 — Conflict alert (oa-ca, tools/oa-ca)
+
+- **OA-CA-001** The horizontal loss interval of a pair is the solved quadratic `|r + v t| < H` inside
+  `[0, T]`, from the closest-approach time and the perpendicular miss; the edges are strict (a pass at
+  exactly `H` is not a loss), a relative speed under 5e-5 m/s is zero (inside for the whole look-ahead or
+  never), the discriminant is handled exactly, and the smallest horizontal miss over the look-ahead is
+  reported.
+- **OA-CA-002** The vertical loss interval is `|dz + dvz t| < V` inside `[0, T]` with strict edges; a
+  relative vertical rate under 5e-5 ft/s is zero; the smallest vertical miss over the look-ahead is
+  reported (zero when the altitudes cross).
+- **OA-CA-003** A pair is in conflict when the horizontal and vertical intervals meet in an overlap of
+  positive length or both hold at `t = 0`; the prediction reports the time to loss (the start of the
+  overlap, zero when current), both predicted misses and whether the loss is current; an alert carries
+  its first and peak time to loss and the misses.
+- **OA-CA-004** The horizontal minimum of a pair is the volume's plus both tracks' 95 % radii (a poor
+  track widens the alert and never hides it); a row whose radius is not finite, is negative or is over the
+  configured cap takes the cap and is counted.
+- **OA-CA-005** The vertical minimum is widened by a named constant (100 ft) for each aircraft whose
+  track is coasting or uncertain; the alert carries the coasting, uncertain, radar-only and
+  identity-unconfirmed flags of either track.
+- **OA-CA-006** A pair with an altitude unknown on either track is tested horizontally only and its alert
+  carries `ALT_UNKNOWN`; a pair that is horizontally clear stays clear; an unknown altitude never removes
+  a conflict (rule 4).
+- **OA-CA-007** A track that had a known altitude and has none raises one `ALTITUDE_LOST` event, once per
+  loss and again only after the altitude has returned and gone; the event log is bounded, counts what it
+  loses and degrades the net.
+- **OA-CA-008** The minima of a pair are those of the first configured volume whose area holds the
+  midpoint of the pair and whose altitude band holds the mean altitude; a pair outside every volume uses
+  the required default volume; with an unknown altitude the larger horizontal and the larger vertical
+  minimum among the volumes whose area holds the midpoint AND the default volume apply, so an unknown
+  altitude never gets a smaller minimum than any known altitude at that place. An area is a latitude and
+  longitude box or an `oa-safety` polygon. The volume is chosen once per evaluation, from the midpoint and
+  mean altitude now, and holds for the whole look-ahead: a pair that climbs or descends out of the band
+  during the look-ahead keeps the minima it started with.
+- **OA-CA-009** The candidate grid finds every pair inside its radius (look-ahead times the closing speed
+  bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and
+  at least those a brute-force exact test finds; a pair with both altitudes and rates known that cannot come
+  within the vertical minimum in the look-ahead is skipped and counted; a pair with an unknown rate is not
+  skipped.
+- **OA-CA-010** The grid scan and the pair evaluation count their work against configured budgets; over
+  budget the pairs are evaluated in order of the least lower bound on the time to reach the limit (the
+  flat separation less the widest limit, over the sum of the ground speeds, a missing speed taken as the
+  configured maximum; zero inside the limit), ties by separation now and then by track numbers, so a
+  distant pair closing fast is not put behind a near pair moving apart; the remainder is counted as not evaluated, an open alert
+  whose pair was not evaluated is kept alive and marked, and tracks not scanned, candidates dropped, rows
+  over capacity and alerts not opened are counts that make the net degraded. A candidate table that fills
+  keeps the pairs with the smallest current separation (ties by track numbers), whatever the scan order,
+  with bounded work per pair, and counts each pair it gives up.
+- **OA-CA-011** Each cycle publishes the net's state to the `oa-safety` table: running when everything was
+  evaluated; degraded, with the count of every shortfall of the cycle (`BudgetExceeded` when work was left
+  undone or lost, `InputMissing` for rows left out, lost before the cycle or altered; the cycle result gives
+  the work and input counts apart), otherwise; unavailable (`SurveillanceLost`) for a cycle whose time is not
+  after the last, and unavailable (`InputMissing`) when the configuration was refused (the batch tool exits
+  rather than publishing it); a regional session on development settings publishes a cycle that would read
+  running as degraded (`DevelopmentParameters`, shown as DEVELOPMENT SETTINGS), and a real fault of the cycle
+  takes precedence; reports the table refuses are counted. A caller that lost rows before a cycle
+  says so, and that cycle is not running. Lifetime `CycleStats` additions use checked arithmetic, saturate affected counts at `u64::MAX`, and set an explicit overflow flag; the normal summary reports overflow and remains degraded/incomplete rather than declaring a complete run.
+- **OA-CA-012** One conflict is one alert from its first cycle in conflict to its last, ended when the pair
+  has been out of conflict for the hysteresis (a return within it continues the alert, a later one is a new
+  alert), with its start, peak (the smallest time to loss) and end.
+- **OA-CA-013** An out-of-range configuration is refused with the name of the value: capacities, look-ahead,
+  hysteresis, budgets, speed, radius cap, grid band, volumes (minima, altitude band, area), and a look-ahead
+  and speed whose reach is beyond the bound the solver is proved for. A horizontal minimum below 926 m
+  (0.5 NM) or a vertical minimum below 200 ft is refused as a unit error. Log capacities above 2^24, an area of
+  more than 32 points and a configuration text above 1 MiB are refused; an allocation that fails is an
+  error, never an abort.
+- **OA-CA-014** A full alert log counts what it loses (`overflow`), the lost alerts degrade the net, and the
+  consumer clears the log keeping the allocation and the count. Alerts ended when the run finishes and lost
+  to a full log come after the last cycle's report: they are counted apart (`finish_dropped`) and the final
+  net state is degraded with their count.
+- **OA-CA-015** The alerts are a deterministic function of the rows: below the track capacity any row order
+  gives the same alerts and counts; rows sharing an address are all left out, and rows with a bad position, a
+  speed over the bound, a non-finite value or an altitude or rate out of range are refused, all counted. The
+  summary also reports overlapping bad-row reason counts for latitude, longitude, velocity components,
+  speed, altitude and vertical rate; these subsets are not additional rejected rows and must not be summed.
+- **OA-CA-016** An explicit current GROUND report on either endpoint excludes the pair and is counted.
+  A previously open alert ends with the ground-exclusion close reason, counted in that cycle's audit.
+  Unknown ground state remains eligible. The regional consumer accepts GROUND only after the last
+  ordinary position in source-time/receipt-sequence order; any later ordinary position clears it,
+  including a geometry-rejected position that does not alter the tracker filter.
+- **OA-CA-017** A pair with both altitudes known and a vertical rate unknown on either track is tested
+  horizontally only (the rate is not assumed level), counted, and its alert carries `RATE_UNKNOWN`.
+- **OA-CA-018** Proved (Kani, bounded): for every relative position, velocity, limit and look-ahead within the
+  stated bounds, the horizontal solver returns no NaN or infinity and an ordered interval inside the
+  look-ahead.
+- **OA-CA-019** Proved (Kani, bounded): the same for the vertical solver and the vertical miss, which is not
+  negative.
+- **OA-CA-021** Proved (Kani, bounded): an unknown altitude never removes a conflict: whenever a pair is in
+  conflict with the altitude known it is in conflict with it unknown, starting no later and no less current.
+  (Kani proof `ca-unknown-altitude`.)
+- **OA-CA-027** The conflict decision (both intervals together) agrees with a brute-force scan of sampled times
+  within 1 m (1 ft vertically) over tens of thousands of pseudo-random pairs: every pair with a sampled time
+  more than the tolerance inside both limits is a conflict, and a conflict that no sampled time shows is an
+  overlap shorter than one scan step; the pairs include stationary and level ones, pairs inside both limits
+  now by a hair, and pairs at the limit and at the end of the look-ahead. Not proved: the bounded proofs of
+  this decision did not finish in an hour.
+- **OA-CA-028** A pair inside the horizontal limit now, or inside the vertical limit now, always has a
+  loss interval of that kind, current, starting at zero and ending inside the look-ahead. This holds even
+  when the rounding of the solution puts the end of the interval a hair before zero; the exact edge is not
+  inside.
+  - The horizontal solver is split at the square root, in the same arithmetic and the same order as the
+    unsplit code (`crates/oa-ca/tests/split.rs`: bit for bit against 2,400 vectors from the unsplit code at
+    commit 4eee1aa, in `tests/golden/`, and against a copy of it on a million inputs).
+  - Proved with Kani, bounded:
+    - the squared speed and the discriminant stay within their bounds (`ca-horizontal-now-bounds`);
+    - the time of closest approach is finite and bounded when the speed is not zero
+      (`ca-horizontal-now-approach`);
+    - the square root of a finite discriminant in `(0, 4e19]` is finite, not negative and at most 7e9
+      (`ca-horizontal-now-sqrt`);
+    - from any root under that contract, the span of a current pair is current (`ca-horizontal-now-root`).
+  - Tested, not proved:
+    - the decision of the first step, `step_of`: a current pair gets a current span or a root step with a
+      positive discriminant. Tested at margins from 1 m to 1e-12 m and on 40,000 random inputs over the
+      domain the bounds proof covers;
+    - the hand-off between the two steps: the first step's output meets the root step's contract, on
+      400,000 bounded inputs. A proof of the real `horizontal_step` does not finish in ten minutes.
+- **OA-CA-029** A prediction is made from the horizontal and vertical spans, then their conflict span, the
+  two misses, and `prediction_of`.
+  - Proved with Kani, bounded:
+    - the conflict span of any ordered horizontal span and a bounded vertical part, through `meet`, is
+      finite and ordered inside the look-ahead (`ca-predict-span`);
+    - the vertical miss is finite and not negative (`ca-vertical-span`);
+    - the closest point of the horizontal miss is finite, within 5e7 m of the origin, at a time inside the
+      look-ahead (`ca-horizontal-miss-point`);
+    - the horizontal miss, the exactly rounded square root of `x*x + y*y` at that point, is finite and not
+      negative (`ca-horizontal-miss`, on the real function). At most 5e7 m on each axis, the sum cannot
+      overflow.
+  - Tested, not proved:
+    - `prediction_of`: the time to loss is the span's start, or zero for a current span, and lies inside the
+      look-ahead; the misses are carried unchanged, a NaN vertical miss included. Tested on edge cases and on
+      40,000 random spans and misses;
+    - the miss agrees with `oa_math::hypot` to 2 units in the last place wherever the larger coordinate is
+      at least 1e-150 m, and to 1e-150 m below that, where the squares underflow (`tests/miss.rs`, on the
+      real function).
+  - The chain rests on the exact rounding of `oa_ieee::sqrt`, as the root proof of OA-CA-028 does, and on no
+    other library contract; the crate no longer calls `hypot`.
+  - Beyond about 1e154 m the square overflows to infinity, far outside the bound the configuration check
+    enforces (OA-CA-013).
+- **OA-CA-033** The prefilter never rejects a pair that the exact test would accept, at any latitude
+  up to 85 degrees, in either hemisphere and across the antimeridian. Each pair is judged on its own
+  radius and latitudes, so one fast or uncertain track no longer limits the latitude of every other
+  pair:
+  - A pair uses the flat-earth separation only while that over-estimates the distance by less than
+    the margin, that is while the larger tangent of the two latitudes times the pair's radius is at
+    most 0.02 of 6,356,752 m.
+  - Otherwise it uses the chord between the two positions on a sphere of 6,356,752 m. That sphere is
+    no larger than the Gaussian radius the exact test uses anywhere, so the chord is never longer than
+    the exact distance. Such pairs are counted (`pairs_chord`); they are not a shortfall.
+  - Rows above 85 degrees are still evaluated, but are counted (`rows_high_lat`) and degrade the net
+    (`InputMissing`), because the cell search is shown complete only up to 85 degrees.
+  - A 95 % radius that is unusable or above `r95_cap_m` is held to the cap and counted (`r95_clamped`),
+    and degrades the net, as before; a radius exactly at the cap does not.
+  - The development configuration's cap is 100 km. On the national hour of 19 November 2026 it bound
+    9 rows in 3,601 cycles, against 26,872 at 20 km.
+- **OA-CA-034** What is proved and what is tested for OA-CA-033:
+  - Nothing in it is proved. Tested by deterministic random pairs in `grid::tests`:
+    - the squared chord of two vectors with components in [-1, 1] is finite and not negative;
+    - the chord is never longer than the exact distance the evaluation uses, on 200,000 pairs up to
+      85 degrees and 400 km apart, the smallest ratio being 1.000000068;
+    - where the flat test is valid it accepts every pair the exact projection accepts;
+    - the chord is symmetric and zero for one point;
+    - the flat test's validity only narrows as a tangent or the radius grows. A proof of this did not
+      finish in ten minutes.
+  - Tested in `tests/ca.rs` through the full grid and cycle against an exact oracle:
+    - a pair at its reach at the tangent point, up to 85 degrees, both hemispheres, three band sizes;
+    - pairs across ±180 degrees at 60, 75 and 84.9 degrees, found at 0.99 of their reach and not at
+      1.05.
+  - The cell-search reach is shown numerically and by these tests, not by an analytic proof.
+- **OA-CA-035** The cycle that uses the facility inhibition/control table records area, pair and
+  group suppression receipts for actual conflicts. A suppressed conflict remains in detector state
+  under its original alert start with a current presentation-suppressed flag; when the finite control
+  ends, that same instance is presented again and the flag clears. The report separates detected,
+  suppressed/acknowledged and presented pair cycles; lost receipts and refused lookups are counted
+  and degrade the net.
+- **OA-CA-036** The adaptation API issues and verifies a v3 package bound to an independent manifest pin
+  and a CA preset component. The shared core parser checks the schema and facility and returns typed volumes
+  and alert-control policy. A regional session started from an issued package parses the package's preset
+  for the package's facility and runs conflict alert on its default volume and ordered volumes
+  (`ca_preset_apply`). A package without a preset, a preset for another facility, or a preset that fails
+  parsing or the volume checks refuses startup; there is no fallback to development settings. The preset
+  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 3 s), and its
+  alert-control policy (suppression limit, military group suppression) is parsed but not applied. The run
+  settings record the volumes and look-ahead in use, `CA_source` (`preset` or `development`) and, for a
+  preset, its SHA-256.
+
+## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
+
+Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,
+obstacles and charts cross as plain values. Every configured value is a development value, not an
+FAA value.
+
+- **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
+  allocated whole at the start and a capacity above its bound is refused.
+- **OA-MSAW-002** Aircraft on the ground are excluded and counted.
+- **OA-MSAW-003** A track with no altitude is counted, listed on that track (a gap of the aircraft) and
+  counted toward the altitude-loss share of OA-MSAW-069; the other tracks are still evaluated.
+- **OA-MSAW-004** A path point without terrain or obstacle coverage is counted and listed. The net
+  reports degraded input (`InputMissing`) and evaluates the points with coverage.
+- **OA-MSAW-005** Over the track budget the lowest predicted heights above the highest terrain of the track's own
+  cell (a track with none given first; height plus the descent over the look-ahead, ties by address) are evaluated first, the rest are counted and listed, and the net reads degraded (`BudgetExceeded`) with the count; rows past the track
+  capacity are counted the same way.
+- **OA-MSAW-006** Synthetic Guam case: an approach descending early onto rising terrain alerts at
+  caution and then at warning.
+- **OA-MSAW-007** An inhibition of the net in force at the track's position and altitude hides the
+  alert, is recorded against its id, shows the net as inhibited with the inhibition and its end time,
+  and stops hiding at its end time; an inhibition of another net or band hides nothing.
+- **OA-MSAW-008** Outside the corridors the floor is the higher of terrain plus the general clearance and
+  obstacle top plus its clearance, the top raised by its vertical accuracy and the obstacle reached
+  within its horizontal accuracy (OA-DOF-012); the chart altitude is no floor; no terrain or obstacle coverage gives no floor.
+- **OA-MSAW-009** A final-approach corridor gives its floor only where the whole query circle is inside it:
+  the higher of the surface and terrain or obstacle plus the approach clearance;
+  elsewhere the normal floor applies.
+- **OA-MSAW-010** An alert is a warning when the predicted violation is within the warning time, else a
+  caution; a track already below its floor is a warning.
+- **OA-MSAW-011** The net keeps one alert per track. A fully evaluated clear path ends the alert
+  after hysteresis. If a path has missing floor coverage, the net keeps its open alert with a
+  partial-coverage flag. Ending the run closes all open alerts.
+- **OA-MSAW-012** An alert that does not fit the open table is logged at once and counted, and the net
+  reads degraded.
+- **OA-MSAW-013** What a full alert or skip log cannot hold is counted and the net reads degraded.
+- **OA-MSAW-014** A cycle not after the previous one, or with floors that do not match the planned
+  points, publishes the net unavailable.
+- **OA-MSAW-015** Each track's path is sampled in a straight line from its velocity; a point's radius is
+  the 95 % radius plus half the distance to the next point.
+- **OA-MSAW-016** A point's floor is judged against the lowest predicted altitude over the span the point
+  stands for, and the violation time lies inside that span.
+- **OA-MSAW-017** The net report gives the reason of highest priority (budget, input) and the count
+  of every shortfall of the cycle; rows told lost upstream degrade the next cycle.
+- **OA-MSAW-018** An unknown vertical rate predicts level and is flagged.
+- **OA-MSAW-019** A bad row is counted and listed; a 95 % radius is never shrunk: it is looked up as it is, an unusable one (NaN, negative) or one above 10 km takes 10 km (counted); one above 2 km is flagged `wide_uncertainty` on the track and its alerts and counted, and the net reads degraded when more than `wide_degrade_share` of the airborne tracks of a cycle are.
+- **OA-MSAW-020** The altitude predicted at any time inside the look-ahead is finite for bounded inputs (Kani).
+- **OA-MSAW-021** The floor is monotone in the terrain and the obstacle, so a higher floor never removes an alert (Kani).
+- **OA-MSAW-022** The time of a predicted violation is clamped inside its span for bounded inputs (Kani).
+- **OA-MSAW-023** A capacity above its bound is refused with the name of the key.
+- **OA-MSAW-024** The same cycles give the same alerts.
+- **OA-MSAW-042** In a final-approach corridor a normal approach does not alert and an early descent over
+  a ridge does (by the surface, and by terrain plus the approach clearance alone); outside the corridor
+  or straddling its edge the normal floor applies.
+- **OA-MSAW-043** The corridor floor is never below terrain or obstacle plus the clearance the corridor hit carries (Kani).
+- **OA-MSAW-044** No obstacle data is no coverage: the floor is unavailable and the net reads degraded. Rejected
+  obstacle lines and out-of-date obstacle files also degrade it (OA-DOF-011, OA-DOF-013).
+- **OA-MSAW-045** A track flagged with no altimeter setting is counted, listed, evaluated and the net
+  reads degraded (`InputMissing`).
+- **OA-MSAW-046** A point's radius grows with its prediction time by the velocity uncertainty.
+
+### The tool (tools/oa-msaw)
+
+- **OA-MSAW-031** The shared guard refuses sealed folders, links into them and a link swapped after the check.
+- **OA-MSAW-039** In the retained resilience case, a temporary terrain gap during an active warning produces
+  `InputMissing` degraded status, preserves the warning, and returns to `Running` after coverage recovers
+  without reopening or replacing that warning. Current verification:
+  `resilience_terrain_gap_during_active_warning_recovers_with_clean_control`
+  (`crates/oa-msaw/tests/msaw.rs:1790-1854`).
+
+- **OA-MSAW-053** A departure corridor and a runway corridor hold the whole-circle rule; a departure that climbs
+  normally does not alert and one that levels off below terrain plus the departure clearance does; the chart
+  does not apply in either.
+- **OA-MSAW-054** The corridor grid index gives the answer of looking at every corridor.
+- **OA-MSAW-057** The retained evaluator places a below-chart, above-alert-floor track in the in-memory
+  `BelowMva` skip list, increments the below-MVA count, issues no violation, and leaves the net running; it
+  does not classify a no-chart point as below-MVA, while a terrain-floor violation still alerts. Current
+  verification: `below_the_chart_but_above_the_alert_floor_is_listed_and_counted_and_never_an_alert`
+  (`crates/oa-msaw/tests/msaw.rs:1634-1675`).
+
+- **OA-MSAW-058** The clearance above terrain outside the corridors is `gtm_clearance_ft` (a development value),
+  or that of a `gtm_clearance` box or polygon file holding the point (the highest wins); corridors keep their own.
+- **OA-MSAW-059** Within `airport_area_nm` of an airport with a CIFP approach, below `airport_area_ceiling_ft_agl`,
+  the clearance above terrain and above obstacles is `airport_area_clearance_ft`, where the whole query circle is
+  inside the area; never an inhibit; the lowest of overlapping areas applies and a `gtm_clearance` line overrides it
+  for terrain.
+- **OA-MSAW-060** An approach corridor is a capture box of constant half-width `approach_half_width_nm` from the
+  threshold to the fix (5 NM when absent or farther); a track outside the box falls to the general rules; the
+  departure corridor widens to 2 NM.
+- **OA-MSAW-064** The prediction uses `terminal_lookahead_s` when the track starts inside an aligned
+  approach capture box and outside a departure corridor. Otherwise it uses `look_ahead_s`. Both
+  include the present position. When `warning_s` is at least `terminal_lookahead_s`, violations found
+  on the shorter prediction are warnings.
+- **OA-MSAW-065** A track whose latest barometric altitude is older than `stale_hold_s` is never planned for
+  judging, is counted and listed as altitude stale on that track, and an alert open on it is held open as
+  "protection lost: altitude stale" until the altitude returns or the track ends; the same for a missing altitude;
+  an alert regained within the hysteresis continues its episode; the counts of tracks with protection lost and of
+  those with an open alert are published whatever the share (Kani on the classification, the plan in a test). An
+  unknown age is taken as fresh and counted.
+- **OA-MSAW-067** A `gtm_clearance` area's clearance is a lower bound of the terrain floor inside a corridor too;
+  the airport area's is not.
+- **OA-MSAW-068** At any age above zero a track is judged at `min(alt, alt + vrate x age)` (a descent, never a
+  climb); past `max_altitude_age_s` it is flagged stale-extrapolated on the alert and the track, and a rate that is
+  not known is carried as a descent of 1,000 ft/min, flagged; an alert open on it is held open.
+- **OA-MSAW-069** The net reads InputMissing when more than `altitude_loss_degrade_share` of a cycle's airborne
+  tracks are not monitored for altitude.
+- **OA-MSAW-070** In the runway strip and last 1 NM of a capture box, the floor is the highest of the
+  approach surface less its allowance, terrain and obstacle top. A predicted touchdown requires
+  an aligned track whose 95 % circle fits within the pavement plus 60 m. It requires a known
+  nonpositive vertical rate, no rise over the last 10 s, and altitude with a current altimeter
+  setting and without stale extrapolation or cold-temperature correction. At that point, the
+  predicted altitude must be at or below the runway elevation interpolated between the thresholds.
+  The net omits the touchdown and subsequent rollout points from floor checks and counts the
+  rollout points, including those outside every runway strip.
+- **OA-MSAW-075** An approach corridor's surface is its procedure's own path: the threshold crossing height over the
+  threshold elevation rising at the lowest published vertical angle of the runway end, less `approach_allowance_ft`,
+  at the circle's centre; where the CIFP gives neither, 3 degrees and 50 ft, and the runways so are counted. The
+  angle is that of the final approach legs only (from the final approach fix, 2 to 6 degrees).
+- **OA-MSAW-079** The approach capture box rules (the terminal look-ahead, the approach surface as a floor, the
+  obstacle-under-surface filter) apply only to a track whose ground track is within `capture_heading_deg` of the box's
+  inbound course; a runway strip holds a track within it of either direction of the runway. Any other track, a
+  reciprocal or crossing one or one too slow to have a ground track, gets the general rules (the full look-ahead,
+  terrain and obstacle floors). Where boxes overlap a track takes those it is aligned with. The alert records the
+  ground track and the corridors that held its worst point.
+- **OA-MSAW-080** Above `COLD_MAX_HEIGHT_FT` (5,000 ft above the station) the cold-temperature
+  correction is the correction at that height: capped, never dropped. Such rows are counted in
+  `cold_high`.
+- **OA-MSAW-081** MSAW judges the lower of the last measured altitude and the tracker's predicted
+  altitude, at the age of the last measurement. With no measurement, the altitude and its age are
+  unknown.
+- **OA-MSAW-082** A failed MSAW cycle latches the net unavailable for the session with reason
+  `CycleFailed` and the error kind; it is never published as missing input.
+- **OA-MSAW-083** Every refused METAR, every altimeter withheld as disagreeing, missing or
+  uncheckable, and every report skipped by the cutoff, the receipt check or a missing altimeter is
+  counted and published with the regional source evidence. Refused or disagreeing reports degrade a
+  running MSAW (`AltimeterRefused`) with their count.
+- **OA-MSAW-084** A METAR is used only from its receipt time on, never before it was received.
+
+## M5 — Terrain and obstacles
+
+### GeoTIFF elevation (oa-tiff)
+
+- **OA-TIFF-001** Reads classic TIFF 6.0 in little and big endian; a bad byte-order mark or magic
+  number is refused, BigTIFF (magic 43) is refused with a typed error, and truncated headers are
+  errors.
+- **OA-TIFF-002** Reads strips (any rows per strip, including a short last strip) and tiles
+  (including tiles that overhang the right and bottom edges), uncompressed, giving the samples
+  that were written.
+- **OA-TIFF-003** Decompresses Deflate (tags 8 and 32946) through the zlib wrapper, checking the
+  header, refusing a preset dictionary and verifying the Adler-32 and the exact decompressed size.
+- **OA-TIFF-004** Decodes TIFF 6.0 LZW (MSB-first, early change, clear codes, table full) to
+  exactly the size the segment needs, and refuses bad codes, streams that end early and streams
+  that run long.
+- **OA-TIFF-005** Applies predictor 2 (horizontal differencing, 16-bit integers) and predictor 3
+  (floating point byte planes), in both byte orders, with every compression and in both layouts,
+  restoring float bit patterns exactly; a predictor that does not fit the sample type is refused.
+- **OA-TIFF-006** Reads one sample per pixel as 32-bit float or 16-bit signed integer; other
+  layouts, other sample counts, planar data and other compressions are refused with a typed error.
+- **OA-TIFF-007** Places samples by the GeoTIFF raster-type convention: for `PixelIsArea` the
+  tiepoint is the outer corner of the pixel and samples are half a pixel inside it, for
+  `PixelIsPoint` the tiepoint is the sample; a tiepoint away from the raster origin is honoured.
+- **OA-TIFF-008** Accepts only geographic rasters in NAD83 (4269) or WGS 84 (4326) with axis-aligned
+  pixels, one tiepoint and a positive finite pixel scale inside the valid latitude and longitude
+  range; missing or inconsistent georeferencing and `ModelTransformation` are refused.
+- **OA-TIFF-009** Turns the `GDAL_NODATA` value and any non-finite sample (NaN, infinity) into
+  NaN samples and counts them; an unparsable nodata text is refused. A file with no declared
+  nodata is checked under OA-TIFF-096.
+- **OA-TIFF-010** Enforces stated limits (file, dimension, pixel count, segment, tag value count,
+  IFD entries, ASCII length) and never panics: every truncation, byte inversion and seeded random
+  input gives a grid or an error; a repeated tag is refused.
+- **OA-TIFF-016** On the real USGS 3DEP 1 arc-second tiles (`OPENATCA_DATA`) every tile is 3612 by
+  3612, pixel-is-area, its nominal degree begins on an integer degree at a pixel corner, shared
+  borders with the east and north neighbours coincide in position, agree in value to within a metre
+  for all but a fraction of a percent of samples, and match far better than the same overlap shifted
+  by one pixel. Verified by a data run, not in CI.
+
+- **OA-TIFF-029** Before the elevation array is sized from the declared dimensions, every strip or
+  tile must lie inside the file and be able to hold what the declaration needs (at least its
+  uncompressed size, or its size over 1032 when compressed, the most DEFLATE can reach); a file of
+  a few hundred bytes declaring 8192 by 8192 is refused with a typed error and nothing allocated.
+- **OA-TIFF-030** The Orientation tag is honoured by refusal: absent or 1 (top-left) is read, any
+  other value is refused with a typed `Unsupported` error rather than placing terrain wrongly.
+- **OA-TIFF-081** A Float32 `GDAL_NODATA` sentinel is parsed to f32 and compared with the samples
+  in that type, so a sample equal to the sentinel is nodata (`-123.456`, `-3.4028235e38`).
+- **OA-TIFF-082** A non-finite sample in a file (+/-infinity) is nodata and counted, and a
+  bilinear query next to it answers `NoData`, never a known elevation.
+- **OA-TIFF-085** A NaN or infinite double in a tag (pixel scale, tie points, transformation) is a bad
+  value at the point it is read, not a coordinate.
+- **OA-TIFF-086** A `GDAL_NODATA` text that parses to an infinity (`inf`, `1e999`) is refused; only a
+  finite number or the text `nan` is a nodata value.
+- **OA-TIFF-089** The GeoTIFF vertical units key (4099) is read: metre or absent leaves samples as they
+  are, international foot (9002) and US survey foot (9003) are converted to metres with the exact
+  factors 0.3048 and 1200/3937, nodata is matched before conversion, and any other unit is refused
+  with `GeoRef`. The vertical datum is checked under OA-TIFF-097.
+- **OA-TIFF-095** The file the fuzzer found overflowing an offset product (committed as a seed) is read
+  and queried without a panic.
+- **OA-TIFF-096** A file with no declared nodata and any elevation outside -457.2 to 8,991.6 m, after
+  unit conversion, is refused as `ImplausibleElevation`. The MSAW floor refuses such a tile whole,
+  counts it in `tiles_void_refused`, and reads its cells as no coverage.
+- **OA-TIFF-097** A declared vertical datum other than NAVD88 (5703) is refused as `VerticalDatum`; an
+  absent datum is accepted.
+
+### Digital Obstacle File (oa-dof)
+
+- **OA-DOF-001** Parses every field of the FAA DOF line format (OAS code and number, verification,
+  country, state, city, latitude and longitude with hemisphere, type, quantity, AGL and AMSL feet
+  including negative AMSL, lighting, horizontal and vertical accuracy, marking, FAA study number,
+  action, Julian date) into struct-of-arrays with the currency date of the file.
+- **OA-DOF-002** Positions are exact in 1e-7 degrees for seconds to 0.01, signed by hemisphere;
+  degrees, minutes, seconds and hemisphere are range checked, the poles and the antimeridian are
+  accepted and anything beyond them is refused.
+- **OA-DOF-003** Accuracy codes decode per the README tables to feet and metres (horizontal 1 to 8,
+  vertical A to H; unknown, blank and invalid codes decode to none; the MSAW floor uses the bounds of
+  OA-DOF-012 instead), and every lighting and marking
+  letter of the README has a name.
+- **OA-DOF-004** Each field that fails validation, including separator columns, rejects the line
+  with a typed error naming the field and the 1-based line; short and over-long lines are rejected
+  with their length; Julian dates are checked against the calendar including leap years.
+- **OA-DOF-005** Counts physical lines and rejected lines (the kept list is capped, the total is
+  not), accepts CRLF and LF and a missing final newline, skips nothing silently, and refuses files
+  with a missing or malformed currency line or header as a whole.
+- **OA-DOF-006** The bounding-box query returns the obstacles inside a latitude/longitude box with
+  inclusive edges and supports boxes that cross the antimeridian.
+- **OA-DOF-007** The parser never panics: every truncation, byte replacement and seeded random
+  input gives a file or an error, and the accepted columns stay the same length with
+  lines = accepted + rejected + header.
+- **OA-DOF-008** The real `DOF.DAT` (`OPENATCA_DATA`) parses with no rejected line, the line and
+  obstacle counts agree, the per-state and per-country files are subsets whose total falls short by
+  under 100 obstacles, and positions are inside the world. Verified by a data run, not in CI.
+- **OA-DOF-009** A bounding-box query whose bound is NaN or infinite is refused with a typed error;
+  it is never read as 0 degrees or as the whole world.
+- **OA-DOF-010** The seconds field is read with checked arithmetic and held under 60.00, at its edges
+  (59.99 accepted, 60.00 and 99.99 refused).
+- **OA-DOF-011** Lines rejected from any obstacle file are summed at load. A session with any degrades
+  MSAW for its whole life as `OBSTACLES REJECTED` with the count.
+- **OA-DOF-012** The MSAW floor raises each obstacle's top by the vertical bound of its accuracy code
+  (A 3 ft to H 1,000 ft) and reaches it within the horizontal bound (1 to 8: 7 m to 1,852 m, rounded
+  up), indexing it in every cell its footprint touches. Code 9, I, blank and an invalid code take the
+  largest bounds.
+- **OA-DOF-013** An obstacle file is current from its currency date for 56 days. Each cycle compares its
+  UTC day with each file; a file not yet in force or past day 56 degrades MSAW as
+  `OBSTACLE OUT OF DATE` with the number of such files.
+
+## M5 — Minimum vectoring and IFR altitudes (oa-mva)
+
+- **OA-MVA-001** Loads one FAA AIXM 5.1 chart message (MVA FUS3, MVA FUS5 or the center MIA
+  "TAV") into struct-of-arrays sectors: facility and set taken from the message name, sector id,
+  minimum altitude in feet MSL, and vertices stored as exact 1e-7 degrees.
+- **OA-MVA-002** A sector holds its exterior ring first and its holes after it; rings are ranges
+  of one shared vertex table (closing vertex kept as given) and a hole flag is a bitset.
+- **OA-MVA-003** Anything outside the documented accepted structure is refused with a typed
+  error naming the element (an upper limit, a curve segment, a second patch or time slice) or
+  attribute, and a refused message leaves the model unchanged.
+- **OA-MVA-004** A value outside what is accepted is refused naming the field: a unit other
+  than FT, a limit reference other than MSL, a coordinate reference other than CRS84, non-planar
+  interpolation, a time period that ends, an interpretation other than BASELINE, a sector name
+  that is not 1 to 8 letters and digits, an altitude outside 0 to 18,000 ft, a longitude or
+  latitude out of range, an odd or short coordinate list, three-dimensional coordinates, and a
+  ring that does not close.
+- **OA-MVA-005** Every count is bounded by a named constant: file bytes, sectors per chart,
+  rings per sector, vertices per ring, sector extent, charts and vertices in the model; a
+  duplicate sector in a chart and a duplicate chart are refused.
+- **OA-MVA-006** Decimal degrees are converted to 1e-7 degrees with integer arithmetic only;
+  more than 7 decimals, signs other than a leading minus, exponents and empty parts are refused.
+- **OA-MVA-007** `min_altitude_at` returns the highest minimum altitude of the sectors of the
+  requested set that contain the point, with how many contain it, and `None` where no sector
+  does; sets are never mixed.
+- **OA-MVA-008** Point containment is exact (128-bit integer arithmetic): a point on a sector's
+  edge or vertex is inside it, a point strictly inside a hole is outside it, a point on a hole's
+  edge is inside it, and a point one unit (1e-7 degree) off an edge is outside.
+- **OA-MVA-009** `sectors_within_radius` lists every sector of the set whose polygon (edge or
+  interior, holes included) comes within the radius, not only those with a vertex within it,
+  using a distance metric that never exceeds the true WGS-84 distance.
+- **OA-MVA-010** Queries refuse a latitude or longitude that is out of range or not finite and a
+  radius that is not positive, finite and at most 200 nm; an empty model answers `None`.
+- **OA-MVA-011** Ring integrity is counted and never repaired: open rings, proper crossings,
+  touching edge pairs, zero-width spikes, repeated vertices, zero-area rings, clockwise
+  exteriors, and holes outside their exterior.
+- **OA-MVA-012** Coverage of a chart is rasterised and reports gaps (uncovered pockets inside
+  the union of its sectors) and overlaps (cells claimed by two sectors) with areas, with sectors
+  that share an edge neither overlapping nor leaving a gap.
+- **OA-MVA-013** Sector labels are read from `pdftotext -raw` text and compared with the XML:
+  matched, mismatched, missing from the PDF and extra on the PDF are reported separately.
+- **OA-MVA-014** Terrain maxima take only the samples whose centres lie inside the sector
+  polygon, count no-data samples separately, and the margin is the minimum altitude less the
+  higher of the terrain and obstacle maxima; it is an upper bound when the sector has a nodata
+  sample or a missing tile (OA-MVA-075).
+- **OA-MVA-015** On the real FAA files (`OPENATCA_DATA/raw/mva`) all 35 messages load with no
+  refusal: 423 sectors, 604 rings, altitudes 2,000 to 4,300 ft, and queries at known places answer.
+  Verified by a data run, not in CI.
+- **OA-MVA-016** On the real files every ring closes, no polygon crosses itself, and there are no
+  spikes, zero-area rings or holes outside their exterior. Verified by a data run, not in CI.
+- **OA-MVA-017** On the real files no gap between the sectors of a chart is 10 raster cells (about
+  0.1 nm2) or larger, and no overlap is 2 nm2 or larger. Verified by a data run, not in CI.
+- **OA-MVA-018** On the real files every sector altitude that appears on its PDF plot equals the XML
+  value, except the two charts recorded as findings (CVG FUS3 and TOL FUS5); the test requires
+  `pdftotext`. Verified by a data run, not in CI.
+- **OA-MVA-019** On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the 3DEP
+  terrain and DOF obstacle maxima are found for every sector and every margin is positive. Verified
+  by a data run, not in CI.
+- **OA-MVA-021** A message named `<FAC>_<SUB>_MVA[_<year>][_v<n>]` (`SAV_LHW_MVA_2022`) loads as
+  a sub-area chart of facility FAC with set kind `Sub` and the sub-area kept per sector and per
+  chart; the same facility and sub-area twice is a duplicate, another sub-area is not.
+- **OA-MVA-022** A message name that is none of the accepted forms (`HLN_MVA_MULTI`,
+  `ZLC_GTF_MVA_FUS5`, a malformed edition label, ...) is refused with an error naming it, and
+  the model is left unchanged.
+- **OA-MVA-023** Sub-area charts are not part of a FUS3, FUS5 or TAV query; `min_altitude_with_sub`
+  returns the higher of the set's answer and the facility's own sub-area charts at the point.
+- **OA-MVA-024** On the real `raw/mva-zjx` files all 20 messages load, including `SAV_LHW_MVA` as a
+  sub-area chart with 17 sectors. Verified by a data run, not in CI.
+- **OA-MVA-074** The meridian at 180 degrees east and west is one place: containment, sector
+  distance and radius queries give the same answer for a point at +180 and at -180, and a sector
+  on either side of the seam is found from either alias (a sector whose own extent crosses the
+  seam is refused at load by the extent limit).
+- **OA-MVA-075** A sector whose terrain scan met any nodata sample or missing tile is incomplete
+  (`terrain_complete` is false) and its margin is kept as an upper bound.
+- **OA-MVA-076** A non-finite terrain sample is counted as nodata in the sector scan, never as a
+  known elevation; a sector with only such samples has no terrain maximum.
+- **OA-MVA-077** Coverage cell areas and overlap extents use the WGS-84 meridian and prime-vertical radii at the
+  latitude, within 1e-4 of the exact authalic zone area for a 0.1 degree cell at 45 N.
+- **OA-MVA-078** An attribute is matched by namespace and local name: `uom`, `srsName`, `srsDimension`,
+  `interpolation` and `indeterminatePosition` are the unprefixed attributes, `id` is `gml:id`, `type` is
+  `xlink:type` and `nil` is `xsi:nil`. Any other qualified attribute, such as `x:uom` beside `uom`, and
+  any repeat of a qualified name, is refused in either order.
+- **OA-MVA-079** A chart whose sectors span more than 180 degrees of longitude (one either side of the
+  antimeridian) is refused by the coverage check with an error naming the antimeridian; the extent is
+  computed without 32-bit overflow.
+- **OA-MVA-080** Every unordered pair of sectors that share a cell is reported as an overlap, however many
+  sectors cover the cell (three identical polygons give three pairs of equal area in any order); a cell
+  with more than 16 owners, or more than 8 million overlap records, refuses the chart.
+- **OA-MVA-081** Rasterising stops as soon as the overlap-record cap is reached (the remaining sectors are
+  not painted), and a chart is also refused once its cell visits (one per cell of each sector, so
+  overlap repeats count, one per row of a sector's row table and one per row an edge crosses) pass
+  `MAX_CELL_VISITS` (40 million, about 6 times the largest real chart's 6.99 million), so the cost of a refusal, and of an accepted chart, is bounded by that budget.
+- **OA-MVA-082** Namespace URIs are compared in their expanded form (read with `oa_xml::ns_uri_bytes`), so an
+  AIXM, GML, XLink or XSI namespace written with character references loads like the plain one.
+- **OA-MVA-083** The ring checks need a number of edge pairs known from the ring sizes (every pair of
+  edges of a sector); a sector over `MAX_SECTOR_EDGE_PAIRS`, or a model over `MAX_MODEL_EDGE_PAIRS`,
+  is refused with an error before any pair is tested. The real charts are under a quarter of both.
+- **OA-MVA-084** The terrain and obstacle scan refuses, with an error, a sector that is not in the model,
+  obstacle columns of different lengths, a terrain grid without a valid lattice or shorter than its
+  dimensions, and work over `MAX_CLEARANCE_WORK` (rows, edge rows, cells, pair tests, counted before
+  they are built); a NaN percentile is NaN.
+- **OA-MVA-085** The overlaps of a chart come out in one fixed order: largest first, then by sector name, then
+  (two pairs that tie on both) by the sector pair as the model orders the sectors, and the pairs are collected in
+  an ordered map, never a hash map, so the report is the same on every run and whatever order the pairs were
+  found in. Tested with two pairs that tie on cells and names, collected in every order.
+
+## Runway geometry and occupancy (oa-runway)
+
+`oa-runway` is a library. No product binary runs it; the requirements below hold for the library
+alone.
+
+- **OA-RWY-001** An airport's local east-north plane is a tangent plane about its reference point with the WGS-84
+  local scales and a curvature term. It is defined on the disc within 20 km of the origin, for an origin up to 80
+  degrees of latitude; a point outside the disc, a non-finite point or an origin outside those limits gives no
+  position. On the disc a point's distance from the origin differs from the geodesic distance by at most 1.5 m, the
+  plane error bound: test `plane_error_against_geodesic_is_within_the_stated_bound`, 11 latitudes to 80 degrees, 72
+  bearings, out to the edge (worst 1.05 m, at 80 degrees and 20 km). The distance between two points on the disc
+  differs from the geodesic by at most twice the bound: test
+  `plane_distance_between_two_points_against_geodesic_is_within_twice_the_bound`, 2,800 random pairs (worst 1.90 m).
+  These are measured bounds on the cases tested, not proved ones.
+- **OA-RWY-002** A runway is built from the published length, width, alignment, end coordinates, displaced-threshold
+  coordinates and declared distances. It keeps each physical end and each landing threshold apart, and the rectangle is
+  the one between the physical ends at the published width (tests on KMDW 04L/22R, displaced at both ends, and on KAUS
+  18L/36R and KSFO 10L/28R, from the NASR 2026-10-29 values).
+- **OA-RWY-003** Per OA-ASP-067, an end with a displacement and no NASR displaced coordinate takes its landing
+  threshold from the CIFP record and is marked as such; with no CIFP threshold the runway is refused. Where NASR has
+  no end coordinate, the CIFP threshold is taken as the physical end only when the published displacement is exactly
+  zero; with an unknown displacement the runway is refused. An end with both a NASR displaced coordinate and a CIFP
+  threshold is refused when they lie more than 30 m apart, because one of them is wrong and nothing here can tell which.
+- **OA-RWY-004** A runway is refused, and counted under its own one of 16 reasons, when its width is missing, zero or
+  over 500 ft, its length is missing, an end name is bad, a displacement is negative or not finite, a physical end or
+  landing threshold is missing, a displaced coordinate has no displacement length to check it against, a coordinate is
+  invalid or outside the plane, or the ends are under 1 m apart. Nothing is guessed.
+- **OA-RWY-005** A runway is refused when the published length and the distance between the physical ends differ by
+  more than 60 m, the published alignment and the azimuth between the ends by more than 2 degrees, a published
+  displacement and the measured one by more than 30 m, or a threshold lies more than 15 m off the line between the
+  ends or outside the runway (tests include a threshold past the far end, and one 25 m behind the near end).
+- **OA-RWY-006** The occupancy regions are the rectangle, an approach area for each end measured outward from the
+  landing threshold (1,500 m long, 100 m wider than the runway on each side) and a departure area beyond each physical
+  end (1,000 m long, 50 m wider on each side). These dimensions are development values, not FAA values. The test
+  `every_edge_of_every_region_at_the_interval_ends` probes each of the four edges of all five regions on the edge,
+  inside, and outside by the margin and just past it, and the KMDW test checks the hand-worked interval ends.
+- **OA-RWY-007** `occupies` reports whether a target touches the rectangle, either approach area or either departure
+  area, with its position widened by its 95 % radius plus the 1.5 m plane error bound and a 1e-6 m rounding pad. A
+  non-finite position or radius, negative radius, coordinate beyond 1e9 m, non-finite runway geometry,
+  or inconsistent published and derived runway widths counts as occupying every region and is marked unknown.
+  Every comparison is written so that a NaN reads as touching. Tests `unknown_position_or_radius_occupies_everything`,
+  `a_runway_with_a_non_finite_number_never_clears_a_target`,
+  `a_torn_finite_width_change_is_unknown_while_a_coherent_geometry_change_can_clear` and
+  `real_coordinates_run_end_to_end_through_the_plane_and_the_test` (KMDW, from latitude and longitude).
+- **OA-RWY-008** Raising the radius never removes a region from the result. Tested by a sweep of radii at six
+  positions (`a_larger_radius_only_adds_occupancy`) and by OA-RWY-009.
+- **OA-RWY-009** For finite radii 0 <= r1 <= r2, a target that occupies a region at r1 occupies it at r2,
+  and the runway-axis coordinates do not depend on the radius. Tested, not proved: on 30,000 random runways at
+  any heading, positions within 1e9 m and radii up to 1e9 m, through `occupies` itself
+  (`a_larger_radius_never_clears_a_region_for_random_runways_positions_and_radii`).
+- **OA-RWY-010** A non-finite, negative or beyond-1e9 m position or radius occupies every region and is marked
+  unknown, and so does every position and radius on a runway with any non-finite number. Tested, not proved: at
+  the edge values, and on 30,000 random runways with a position, a radius or one of the runway's 16 numbers set to
+  NaN, infinity or beyond the limit
+  (`a_position_radius_or_runway_that_is_not_known_occupies_every_region_for_random_runways`).
+- **OA-RWY-011** For every runway of the kind `build_runway` makes and every finite radius of at least zero, a
+  target whose coordinates in the runway axes lie inside the rectangle touches it. Tested, not proved: 1e-6 m
+  inside the edges and on the edges themselves with a radius above zero
+  (`a_target_inside_the_runway_rectangle_touches_it_at_every_radius`), and on 30,000 random runways
+  (`a_target_inside_a_random_runway_rectangle_touches_it_at_every_radius`).
+- **OA-RWY-012** For every runway of the kind `build_runway` makes (finite geometry within 1e9 m, axis components
+  within [-1, 1]) and every position and radius, any `f64` bit pattern included, `occupies` returns without panic,
+  and for a known position the coordinates in the runway axes are finite and under 1e10 m. Proved with Kani
+  (`occupies_never_panics`). The proof checks panics and those assertions; it does not run a separate float-overflow
+  check.
+- **OA-RWY-013** The conversion from degrees to the local plane gives no position for a non-finite input, and any
+  position it gives is finite, within 20 km on each axis and inside the extent's disc. Tested, not proved: on
+  30,000 random origins and points, up to `f64::MAX`, NaN and infinity included
+  (`a_point_in_the_local_plane_is_finite_and_inside_the_extent_or_refused_for_random_origins_and_points`).
+- **OA-RWY-014** A final-monitor pair can be adapted from two distinct built runway geometries by extending each
+  selected runway end's centerline by a bounded configured distance. The resulting midpoint NTZ requires inbound
+  courses within 3 degrees, consistent-side geometry, adequate configured minimum separation, and a zone narrower
+  than course separation. The centerline extension is an engineering geometry endpoint, not a published FAF or
+  procedure fix. The 2,000 ft NTZ and 3,100 ft minimum-separation defaults are configurable profile values, not
+  universal minima or facility authorization. Tested by `kord_parallel_pair_uses_public_runway_geometry`,
+  `pair_uses_endpoints_and_midway_ntz_default`, and `close_parallel_finals_are_refused`.
+- **OA-RWY-015** On a due prediction update, a track inside the configured NTZ and between the outer-fix and
+  threshold limits is a warning; a predicted linear
+  entry within the configured lookahead is a caution; a track remaining on its own course is clear. The default
+  cadence is 1.2 s and default caution horizon is 10 s. These are this monitor's engineering policy. Tested by
+  `on_course_clear` and `drift_caution_then_warning`.
+- **OA-RWY-016** The parallel-final monitor evaluates tracker predictions against the
+  no-transgression zone (NTZ).
+  - **Input.** Bounded tracker-prediction columns, validated as a complete set before any output
+    changes. Alerts are identified by runway end and track.
+  - **Projection.** Positions are projected into the airport plane. True east/north velocity goes
+    through the projection's pointwise differential before it is resolved along the runway axis.
+  - **Limits.** The monitor accepts at most:
+    - 256 rows;
+    - a course length of 1–40 km;
+    - an NTZ half-width of 3,048 m (positive);
+    - positions within the 20 km frame;
+    - a speed of 4,088 kt (the reported-speed envelope);
+    - an R95, and the adaptation's maximum R95, finite and from 0 to 20 km;
+    - a lookahead of 60 s.
+  - **Refusal is atomic.** Invalid input, work over a cap, or too little output capacity is refused,
+    and monitor state and outputs are unchanged.
+  - **Bounded work.** A due call makes four linear passes and allocates nothing. Output capacity is
+    checked first. One row makes at most one alert. Entry times are range-checked and never
+    saturate.
+  - **Blunder.** A 30° inward blunder that reaches the NTZ within the prediction horizon is
+    cautioned.
+  - **Tests.** The tests tagged with this ID in `oa-runway`.
+- **OA-RWY-017** A prediction report at least 4.8 s old sets the degraded output flag; the 4.8 s value is a
+  development threshold, not a statement of facility adaptation. Tested by `stale_prediction_sets_degraded`.
+- **OA-RWY-018** A parallel-final pair below its configured minimum separation is refused before evaluation.
+  Tested by `close_parallel_finals_are_refused`.
+- **OA-RWY-019** A track beyond either longitudinal end of the final-monitor segment is not warned for NTZ overlap,
+  and a predicted entry that occurs only after passing the threshold end is not cautioned. Tested by
+  `warning_is_limited_to_the_final_segment_endpoints` and `predicted_zone_entry_beyond_final_endpoint_is_clear`.
+- **OA-RWY-020** The ARV core evaluates caller-supplied predicted track positions against the assigned runway and
+  candidate runway/taxiway centerlines, using a configured lateral tolerance and heading tolerance within 5 NM of
+  each candidate threshold. A match to the assigned runway is clear; an aligned match to another parallel runway or
+  taxiway is reported distinctly. A latched alert clears only when the caller supplies an authenticated go-around
+  event. The core neither authenticates that event nor claims an operational controller warning. Tested by
+  `assigned_runway_match_is_clear_and_keeps_full_identity`, `parallel_runway_and_taxiway_mismatches_alert`,
+  `only_authenticated_go_around_clears_latched_alert` and
+  `threshold_range_and_heading_tolerances_bound_candidate_matches`.
+- **OA-RWY-021** ARV consumes complete bounded structure-of-arrays inputs for at most 256 unique full flight
+  identities and 512 candidate paths with strictly increasing path IDs. It refuses missing assignments, malformed
+  columns and invalid geometry before output mutation, and preserves all 36 bytes of identity in output. A checked
+  conservative work bound counts flight/path comparisons, identity validation, path ordering and assignment search;
+  calls over 200,000 work units are refused atomically. Tested by `assigned_runway_match_is_clear_and_keeps_full_identity`,
+  `invalid_late_row_and_duplicate_identity_leave_output_unchanged`,
+  `malformed_and_over_capacity_inputs_refuse_before_mutation`,
+  `maximum_capacities_fit_checked_work_budget` and `candidate_path_ids_must_be_strictly_increasing`.
+
+## M5 close-encounter record (oa-encounter, tools/oa-encounter)
+
+- **OA-ENC-023** The offline A8 conflict probe forecasts plan-to-plan conflicts, trial plans and
+  special-use airspace entry from the shared route walk only (`crates/oa-flight/src/trajectory.rs`).
+  These are offline screening results, not separation assurance.
+  - **Profiles.**
+    - `issue_trajectory`, `trajectory_profile_offsets` and `issue_trajectory_samples` share one
+      route-walk implementation. The 5-, 10- and 20-minute outputs agree at those durations.
+    - A profile holds its state epoch, the full 20-minute horizon at 30 s intervals, and the arrival
+      time (in whole milliseconds) of every filed route vertex inside it.
+    - A partial horizon, or a sample gap over 30 s, is invalid.
+  - **Pairs.**
+    - Two profiles are compared only when their state epochs match. Otherwise the result is
+      `Unavailable`.
+    - Both plans are evaluated at every time on the merged timeline.
+    - Between samples, both aircraft are projected into an azimuthal-equidistant chart centred on
+      the first aircraft and move in straight lines. Route vertices are samples, so no segment spans
+      a turn. Between them this is a piecewise-linear approximation, not a performance model.
+  - **Conflict.**
+    - Loss is horizontal separation under 9,260 m together with vertical separation under 1,000 ft,
+      over the whole 20 minutes.
+    - The probe reports the earliest millisecond of loss, the minimum horizontal closest approach,
+      and the vertical separation at that point. A tie keeps the earlier pair.
+  - **Unavailable, never a fallback.** Any of these makes the result `Unavailable`:
+    - an unavailable or degraded horizon;
+    - a nonzero `over_capacity_unexamined`;
+    - mismatched identity;
+    - a missing altitude;
+    - an invalid time axis.
+  - **Trial plans.**
+    - A trial plan is evaluated against the other active plan, and neither input changes.
+    - Only the route or plan revision may differ from the active plan. GUFI, address, centre, track,
+      cutoff, ownership, clearance, ETA target and age policy must match.
+  - **Special-use airspace.**
+    - The geometry comes with an active-time interval (half-open) and an MSL floor and ceiling. It
+      is checked against a complete profile, at samples no more than 30 s apart, using geodesic
+      positions and linear altitude.
+    - `Entry` requires a sampled point strictly inside both the geometry and the altitude band.
+    - Every uncertified case is `Unavailable`, never `Clear`: a boundary point, a tangent or
+      unresolved segment, a schedule beyond a truncated tail, an unknown schedule or altitude, or
+      an oversized geometry.

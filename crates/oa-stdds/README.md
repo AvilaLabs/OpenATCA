@@ -16,7 +16,7 @@ no I/O and no clock (RULESET B1, B2).
 | — | Cat10 `mlatReport` and `adsbReport`, the FIXM-mediated forms, APDS, ISMC, RVR and TDES | Classified and counted only. |
 
 The element names come from the FAA's public FIXM-mediated STDDS data overview, through its
-mapping tables (REQUIREMENTS.md OA-STD-001). The parser was first written without a real
+mapping tables (docs/requirements/inputs.md OA-STD-001). The parser was first written without a real
 message, then checked against the first recorded day. Every element of the TAIS track and flight
 plan and of the SMES position report now parses, apart from runway text with damaged encoding,
 which is refused.

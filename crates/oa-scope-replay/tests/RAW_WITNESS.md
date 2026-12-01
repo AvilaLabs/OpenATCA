@@ -70,4 +70,4 @@ external side-effect guarantee.
 
 ## Requirements
 
-OA-DSP-074, OA-DSP-075 and OA-DSP-076 in [REQUIREMENTS.md](../../../REQUIREMENTS.md).
+OA-DSP-074, OA-DSP-075 and OA-DSP-076 in [safety-nets.md](../../../docs/requirements/safety-nets.md).

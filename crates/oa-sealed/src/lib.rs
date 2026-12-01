@@ -38,7 +38,7 @@
 //! stops because the list file changed. A running recorder keeps the list it was built with until it
 //! is restarted on a rebuilt binary; the readers of what it recorded refuse until they are rebuilt.
 //!
-//! Requirements: OA-SEAL-001 and the following, in REQUIREMENTS.md.
+//! Requirements: OA-SEAL-001 and the following, in docs/requirements/measurement-and-simulation.md.
 
 pub use oa_time_window::DropWindow;
 use std::collections::BTreeSet;

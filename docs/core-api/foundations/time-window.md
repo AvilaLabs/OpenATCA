@@ -22,7 +22,7 @@ wrappers retain their own year ranges, fraction rules and public error types. Th
 `impossible_dates_and_years_out_of_range_are_refused` tests in
 [`oa-tbfm`](../../../crates/oa-tbfm/src/time.rs) and
 [`oa-tfms`](../../../crates/oa-tfms/src/time.rs) cover their retained calendar contracts
-(OA-TBFM-025 and OA-TFMS-030 in [REQUIREMENTS.md](../../../REQUIREMENTS.md)). These helpers
+(OA-TBFM-025 and OA-TFMS-030 in [inputs.md](../../requirements/inputs.md)). These helpers
 do not read a clock or choose the decoder's drop policy.
 
 The source all_time constructor stores the half-open span [i64::MIN, i64::MAX), so it excludes

@@ -439,10 +439,19 @@ fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
             "safety_requirement_assessments must exactly cover safety_requirement_ids".to_string(),
         );
     }
-    let definitions = fs::read(root.join("REQUIREMENTS.md"))
-        .ok()
-        .map(|bytes| super::parse_requirements(&String::from_utf8_lossy(&bytes)))
-        .unwrap_or_default();
+    let register = super::read_register(root, &mut Vec::new());
+    let definitions: Vec<&super::Requirement> = register
+        .iter()
+        .flat_map(|file| file.requirements.iter())
+        .collect();
+    let definition_files: BTreeMap<&str, &str> = register
+        .iter()
+        .flat_map(|file| {
+            file.requirements
+                .iter()
+                .map(|requirement| (requirement.id.as_str(), file.path.as_str()))
+        })
+        .collect();
     let active_definitions: BTreeSet<String> = definitions
         .iter()
         .filter(|requirement| !requirement.withdrawn && !requirement.historical)
@@ -586,13 +595,13 @@ fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
                 "withdrawn disposition {id:?} is invalid, active, or duplicated"
             ));
         }
-        if text_field(disposition, "source_document") != Some("REQUIREMENTS.md")
+        if text_field(disposition, "source_document") != definition_files.get(id).copied()
             || text_field(disposition, "source_clause")
                 .is_none_or(|clause| !clause.starts_with("WITHDRAWN:"))
             || text_field(disposition, "rationale").is_none_or(str::is_empty)
         {
             errors.push(format!(
-                "withdrawn disposition {id:?} must identify REQUIREMENTS.md, the withdrawn clause, and rationale"
+                "withdrawn disposition {id:?} must identify the area file holding the withdrawn clause, the clause, and rationale"
             ));
         }
         match disposition.get("superseded_by") {
@@ -1040,8 +1049,9 @@ mod tests {
                 .join(format!("oa-hazard-trace-{}-{suffix}", std::process::id()));
             fs::create_dir_all(path.join("docs/safety")).unwrap();
             fs::create_dir_all(path.join("tests")).unwrap();
+            fs::create_dir_all(path.join("docs/requirements")).unwrap();
             fs::write(
-                path.join("REQUIREMENTS.md"),
+                path.join("docs/requirements/area.md"),
                 "- **OA-AAA-001** synthetic safety requirement\n",
             )
             .unwrap();
@@ -1143,7 +1153,7 @@ mod tests {
     fn historical_non_safety_is_accepted_without_current_safety_credit() {
         let root = TempRoot::new();
         fs::write(
-            root.0.join("REQUIREMENTS.md"),
+            root.0.join("docs/requirements/area.md"),
             "- **OA-AAA-001** HISTORICAL SOURCE ONLY: old offline clause\n- **OA-BBB-001** active safety clause\n",
         )
         .unwrap();
@@ -1190,7 +1200,7 @@ mod tests {
     fn proof_only_requirement_uses_a_proof_ref_and_hazard_keeps_a_direct_test() {
         let root = TempRoot::new();
         fs::write(
-            root.0.join("REQUIREMENTS.md"),
+            root.0.join("docs/requirements/area.md"),
             "- **OA-AAA-001** synthetic safety requirement\n- **OA-BBB-001** proof-backed safety requirement\n",
         )
         .unwrap();
@@ -1231,7 +1241,7 @@ mod tests {
     fn withdrawn_register_clause_requires_a_separate_source_bound_disposition() {
         let root = TempRoot::new();
         fs::write(
-            root.0.join("REQUIREMENTS.md"),
+            root.0.join("docs/requirements/area.md"),
             "- **OA-AAA-001** WITHDRAWN: replaced by OA-CCC-001\n- **OA-BBB-001** active requirement\n- **OA-CCC-001** HISTORICAL SOURCE ONLY: archived replacement\n",
         )
         .unwrap();
@@ -1244,7 +1254,7 @@ mod tests {
             .replace("OA-AAA-001", "OA-BBB-001")
             .replace(
                 "\"withdrawn_requirement_assessments\":[]",
-                "\"withdrawn_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"source_document\":\"REQUIREMENTS.md\",\"source_clause\":\"WITHDRAWN: replaced by OA-CCC-001\",\"superseded_by\":[\"OA-CCC-001\"],\"rationale\":\"Register marks the clause withdrawn and names the replacement.\"}]",
+                "\"withdrawn_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"source_document\":\"docs/requirements/area.md\",\"source_clause\":\"WITHDRAWN: replaced by OA-CCC-001\",\"superseded_by\":[\"OA-CCC-001\"],\"rationale\":\"Register marks the clause withdrawn and names the replacement.\"}]",
             );
         root.write_log(&log);
         assert!(check(&root.0).is_empty());
@@ -1288,7 +1298,7 @@ mod tests {
         // Keep the log and hazard links internally coherent, but make its safety requirement
         // absent from the active register so removing the active-requirement guard is detected.
         fs::write(
-            root.0.join("REQUIREMENTS.md"),
+            root.0.join("docs/requirements/area.md"),
             "- **OA-BBB-001** unrelated active requirement\n",
         )
         .unwrap();
@@ -1302,7 +1312,7 @@ mod tests {
         // diagnostic: the safety list names an inactive ID, while its assessment row names the
         // current active ID and the unresolved disposition covers that active register entry.
         fs::write(
-            root.0.join("REQUIREMENTS.md"),
+            root.0.join("docs/requirements/area.md"),
             "- **OA-BBB-001** unrelated active requirement\n",
         )
         .unwrap();

@@ -411,7 +411,7 @@ jobs:
           path: ${{ runner.temp }}/supply-chain-evidence/
           if-no-files-found: warn
           retention-days: 90
-  # REQUIREMENTS.md promises results are the same bits on every IEEE-754 machine (oa-math). The
+  # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:
     if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}

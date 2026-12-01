@@ -1,0 +1,110 @@
+# Regional session
+
+## Regional offline integration (tools/oa-regional-session)
+
+This is a bounded normalized-input composition, not facility, deadline or operational qualification.
+
+- **OA-REG-001** Authoritative normalized flight updates execute actual flight operations; offer and acceptance preserve current ownership, and only a valid take transfers it. Clearances and stale refusals retain source evidence.
+- **OA-REG-002** Track/flight joins use positive full aircraft addresses and retain all claimants; ambiguous joins and future snapshots cannot select a flight for prediction.
+- **OA-REG-003** Surveillance and route events cannot manufacture flight identity bindings. Flight source/availability timestamps require exact millisecond precision rather than silent truncation.
+- **OA-REG-004** All collection capacities and overflow counters remain visible. Each completed frame uses the same emitted observed state epoch for actual conflict alerting and scope, with flight and route evidence frozen at its receipt cutoff.
+- **OA-REG-005** Bounded filed route text retains its exact bytes and provenance. Reconstructing the admitted prefix gives identical subsystem evidence; later amendments cannot change earlier frames.
+- **OA-REG-006** Normalized event kinds must match their source categories. A newer route/plan mismatch blocks fallback; an execution failure poisons the session until fresh prefix reconstruction.
+- **OA-REG-007** Feed loss remains visible while coasting traffic retains identity. Transport receipt and accepted measurement freshness are distinct evidence.
+- **OA-REG-008** Input/output paths and source/receipt timestamps obey the sealed-data guard. A new closed run records input, adaptation, executable, settings and per-frame evidence hashes; incomplete runs have no valid completion marker.
+- **OA-REG-009** Local controller requests preserve receipt/source sequence order with authoritative flight updates. The bridge checks full displayed and current identity, generation, command/track freshness and actor authority; every queued request is completed explicitly, and invariant failure poisons the session.
+- **OA-REG-010** Default process recovery drills kill synthetic workers before apply, after apply and around authority acceptance, reconstruct identical admitted prefixes, fence stale/duplicate generations and bound stalled-worker cleanup. This is same-host recomputation, not an external exactly-once guarantee.
+- **OA-REG-011** The composed MSAW core receives the current tracker epoch and the age of its last accepted barometric observation. Missing or stale altitude and missing coverage remain explicit; horizontal receipts cannot refresh altitude evidence. An ADS-B aircraft that is not on the ground and has no usable barometric altitude (absent, geometric only, or outside -2,000 to 100,000 ft) is tracked horizontally with its altitude unknown; it is never published with a geometric altitude, and its reported vertical rate is dropped with the altitude. Only an emitter category of surface vehicle or obstacle (C1 to C5) keeps such a row out of tracking, and that row is counted.
+- **OA-REG-012** MSAW provider failure publishes unavailable without evaluating partial floor samples, preserves alert evidence and permits tracking, observed conflict alerts and scope presentation to continue. Synthetic floor/weather requires an explicit option; supplied sources retain hashes and receipt evidence.
+- **OA-REG-013** Bounded recorded ADS-B and SFDPS imports preserve exact native receipt provenance, admit events no earlier than the next whole-second cutoff, retain source timestamps and count unsupported, malformed, sealed and capacity-refused work, and rows withheld from tracking as surface vehicles or obstacles (`adsb_surface_obstacle_no_baro`). Closed imports use guarded new outputs and a completion marker written last.
+- **OA-REG-014** Vertical profile integration is opt-in and uses only explicit eligible performance evidence for the exact full flight key. Missing, duplicate or foreign evidence has a visible per-flight refusal and cannot change horizontal forecasts or observed safety nets.
+- **OA-REG-015** Operated replay selection checks the exact displayed address, generation and full identity; refusal clears selection and remains visible. Bounded console redraws replace only control primitives, preserve the observation epoch and safety presentation, and retain selection/input evidence.
+- **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss.
+- **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
+- **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
+- **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
+- **OA-REG-020** The regional settings are persisted and bound by the run manifest digest.
+- **OA-REG-021** The session's tracker input admits every ADS-B row with a valid position
+  (OA-TRK-020, live mode). Only surface and obstacle categories without altitude stay out
+  (OA-REG-011).
+  - **Accuracy.** Each row's accuracy is carried from the adapter to the tracker. No fixed noise
+    is used.
+  - **Squawk.** A row's code reaches the tracker as its octal value (OA-ADSB-176) and never costs
+    the row its position.
+  - **Counts.** Each frame counts its low-quality confirmed tracks and its tentative tracks. The run
+    summary gives the mean and peak of each.
+- **OA-REG-022** Ground state expires and never wins a tie.
+  - **Expiry.** ON_GROUND holds for under 15 s (`GROUND_EXPIRY_NS`) after the last ground report,
+    then becomes GROUND_UNKNOWN. An airborne position clears it.
+  - **Ties.** A ground report and a position report at the same source time give GROUND_UNKNOWN,
+    in either stream order.
+  - **Contradiction.** A ground report above 250 kt is GROUND_UNKNOWN, counted in
+    `adsb_ground_contradicted`.
+  - **Safety nets.** Conflict alert and MSAW exclude only ON_GROUND aircraft. A GROUND_UNKNOWN
+    aircraft is evaluated.
+- **OA-REG-023** An ADS-B row stamped more than 2 s after its receipt (`MAX_SOURCE_AHEAD_NS`) is
+  refused and counted in `adsb_source_ahead_refused`. Text and SFDPS rows keep the stricter rule
+  of no source time after receipt.
+- **OA-REG-024** An anonymous (non-ICAO) address is tracked and never used to attach a flight by
+  address. Each such lookup returns no flight and is counted in `anonymous_address_queries`.
+- **OA-REG-025** The session carries each aircraft's code from the recording to the scope. A report
+  without a code keeps the held one, aged from its own time; a newer code replaces it. The Full block
+  shows it as `MODE A <code> AGE <n>s`; an aircraft never seen with a code shows no Mode A line.
+- **OA-REG-026** A position event's optional `SQUAWK` group is four octal digits and round-trips
+  exactly; any other text refuses the line as malformed.
+- **OA-REG-027** A well-formed altitude outside -2,000 to 100,000 ft, in the text input, the
+  recordings adapter or session staging, keeps the position with altitude and vertical rate absent
+  and is counted; a malformed altitude is still a parse error. One bounds function serves all three.
+- **OA-REG-028** Barometric evidence older than 600 s, the longest age any MSAW consumer accepts, is
+  pruned each frame. When the table is still full, a new aircraft is counted in `baro_table_full`,
+  its altitude age is unknown, and its event is kept.
+- **OA-REG-029** Every SFDPS count of the adapter reaches the import aggregate and the import report;
+  a test destructures both structures so a new count cannot be left out.
+- **OA-REG-030** A gap over 60 s between receipt groups is a feed outage, counted per feed
+  (`adsb_feed_outages`, `sfdps_feed_outages`); 60 s exactly is not. The first group after it is accepted,
+  and every later group is judged against the group before it.
+- **OA-REG-031** An import that drops any event at a cap, or leaves frames unprocessed, ends with
+  `import_status INCOMPLETE` and the count in the report and manifest, writes `INCOMPLETE` (or
+  `HOUR_INCOMPLETE`) in place of the completion marker, and exits 3.
+- **OA-REG-032** Every importer counter is driven by the event it names; a counter no event can move
+  is deleted rather than printed as zero.
+- **OA-REG-033** Every refusal the adapter counts reaches the import aggregate and the report. A new
+  aircraft met by a full quality cache is counted as `quality_cache_full` and still tracked, flagged
+  low quality when its fields fail the bar.
+- **OA-REG-034** Rows whose source time is after their receipt are counted per feed with the feed's
+  share. A feed that loses more than half its rows this way makes the import `INCOMPLETE`.
+- **OA-REG-035** The importers write `FEED <feed> DOWN 2` at a feed's last data before an outage and
+  `FEED <feed> UP 2` where it resumes; the batch and window importers write the same rows. The runtime
+  crosses a frame gap over 60 s only when every feed that has supplied data is down: tracks and the
+  nets are withheld while it lasts, and tracks dropped across it are counted as
+  `tracks_dropped_in_outage`. Any other gap over 60 s is refused.
+- **OA-REG-036** Every tracker counter is published in the frame index (cumulative and as the frame's
+  change), the compact report and the hour summary; a test names every field, so a new counter cannot
+  go unpublished.
+- **OA-REG-037** Aircraft the tracker refused for capacity, numerical failure or a non-finite
+  covariance, and tentative tracks whose confirmation window expired, are counted per frame as
+  distinct aircraft (or events, marked as such, when an event names none). Any count above zero shows
+  `TRACKS NOT SHOWN <n>` and degrades conflict alert and MSAW for that frame as input missing.
+- **OA-REG-038** Each frame, every live confirmed track without a row for the nets is counted as
+  `live_without_row` and joins the count of OA-REG-037.
+- **OA-REG-039** A track dropped at its coast limit is counted as `tracks_dropped`. One that was in an
+  open conflict alert (suppressed included) or terrain alert is counted as `alerting_track_dropped`
+  and shown as `ALERT TRACK LOST <callsign|address>` for 10 s.
+- **OA-REG-040** The frame index and compact report carry the track feed state, the track, CA and
+  MSAW product states, the withheld counts, source clock regressions, off-map alerts and the CA work
+  and input shortfalls.
+
+## Recorded-day streaming (oa-regional-session)
+
+- **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
+  a time.
+  - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each
+    frame is validated before it is used.
+  - **Order.** Frames merge by recorded receive time, with a declared tie-break on source and
+    sequence.
+  - **Coverage.** Per-source hashes and counts are kept. Frame activity is reported separately from
+    message coverage. Frames before or after the half-open window are counted and skipped without
+    decoding.
+  - **Refusal.** Malformed, non-monotone, incomplete or over-capacity input is refused. A complete
+    stream is never claimed for it.
+  - **Tests.** The unit tests in `tools/oa-regional-session/src/recordings_stream.rs`.

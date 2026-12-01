@@ -4382,7 +4382,7 @@
           "locator": "OA-424-001 through OA-RTE-011 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/general-and-airspace.md",
           "locator": "OA-ADAPT-004"
         },
         {
@@ -4914,7 +4914,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/general-and-airspace.md",
           "locator": "OA-ZIP-001 through OA-ZIP-062 in the owning functional sections"
         }
       ],
@@ -5037,11 +5037,11 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-CA-001 through OA-CA-034 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-CA-001 through OA-CA-035 and OA-SAF-021 through OA-SAF-023"
         },
         {
@@ -5049,35 +5049,35 @@
           "locator": "Section 1, item 2: inhibition is a bounded, visible, logged object rather than a silent setting"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-CA-036"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-015"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-016"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-018"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-019"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-L23-002"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-020 and OA-RWY-021"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-ENC-023"
         },
         {
@@ -5442,15 +5442,15 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-A7-001 through OA-A7-005 in the ACC-to-ACC framed-byte peer fixture section"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-A7-006 through OA-A7-008 in the ACC-to-ACC framed-byte peer fixture section"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-001 through OA-NAM-035 in the owning functional sections"
         }
       ],
@@ -5716,7 +5716,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/migration.md",
           "locator": "OA-MIG-101 through OA-MIG-208 in the owning functional sections"
         }
       ],
@@ -6636,7 +6636,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/migration.md",
           "locator": "OA-E1-002"
         },
         {
@@ -6644,35 +6644,35 @@
           "locator": "OA-MIG-401 through OA-MIG-602 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/regional-session.md",
           "locator": "OA-MIG-408 through OA-MIG-413 and OA-MIG-415 through OA-MIG-416; OA-REG-019 through OA-REG-020"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-L23-003"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-L23-004"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-L23-005"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/general-and-airspace.md",
           "locator": "OA-CERT-007 through OA-CERT-010"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-FEED-197"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-AUDIT-011"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-AUDIT-012"
         }
       ],
@@ -7763,15 +7763,15 @@
           "locator": "OA-FIXM-001 through OA-TFMS-030 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-036"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-037"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-038"
         },
         {
@@ -7779,7 +7779,7 @@
           "locator": "OA-FIXM-028"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-039"
         }
       ],
@@ -8542,7 +8542,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/flight-data.md",
           "locator": "OA-FLT-001 through OA-FLT-042 in the owning functional sections"
         }
       ],
@@ -8969,7 +8969,7 @@
           "locator": "OA-GEO-001 through OA-MATH-039 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-014"
         }
       ],
@@ -9379,7 +9379,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-MSAW-001 through OA-MSAW-079 in the owning functional sections"
         }
       ],
@@ -9702,15 +9702,15 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-SAF-001 through OA-SAF-020 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-017"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/operations.md",
           "locator": "OA-L23-001"
         }
       ],
@@ -9899,7 +9899,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-JSON-001 through OA-JSON-010 in the owning functional sections"
         }
       ],
@@ -10027,7 +10027,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/tracking.md",
           "locator": "OA-TRK-001 through OA-TRK-326 in the owning functional sections"
         }
       ],
@@ -10461,7 +10461,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-ADSB-001 through OA-ADSB-175 in the owning functional sections"
         }
       ],
@@ -11147,7 +11147,7 @@
       ],
       "source_refs": [
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/tracking.md",
           "locator": "OA-TRK-067 through OA-TRK-235 in the owning functional sections"
         }
       ],
@@ -12070,7 +12070,7 @@
           "locator": "OA-AWC-001 through OA-IWXXM-005 in the owning functional sections"
         },
         {
-          "document": "REQUIREMENTS.md",
+          "document": "docs/requirements/inputs.md",
           "locator": "OA-IWXXM-006"
         }
       ],
@@ -12212,7 +12212,7 @@
   "withdrawn_requirement_assessments": [
     {
       "id": "OA-TRK-298",
-      "source_document": "REQUIREMENTS.md",
+      "source_document": "docs/requirements/tracking.md",
       "source_clause": "WITHDRAWN: proximity-based candidate merging and cancellation conflicts with E7. Replaced by OA-TRK-323 and OA-TRK-324; anonymous hypotheses stay separate and visibly unidentified.",
       "superseded_by": [
         "OA-TRK-323",
@@ -12222,7 +12222,7 @@
     },
     {
       "id": "OA-TRK-304",
-      "source_document": "REQUIREMENTS.md",
+      "source_document": "docs/requirements/tracking.md",
       "source_clause": "WITHDRAWN: fresh-track proximity does not prove ownership of a free plot. Replaced by OA-TRK-323; the plot remains available to its own candidate.",
       "superseded_by": [
         "OA-TRK-323"
@@ -12231,7 +12231,7 @@
     },
     {
       "id": "OA-TRK-305",
-      "source_document": "REQUIREMENTS.md",
+      "source_document": "docs/requirements/tracking.md",
       "source_clause": "WITHDRAWN: exactly one track per anonymous aircraft assumed proximity established identity. OA-TRK-323 retains source hypotheses; tracking quality reports their duplicates explicitly.",
       "superseded_by": [
         "OA-TRK-323"

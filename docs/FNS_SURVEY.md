@@ -2,7 +2,7 @@
 
 Status: written 2026-11-14 from a recorded sample of the SWIM SCDS FNS feed. It describes
 structure only; it quotes no NOTAM number, location, text, coordinate or identifier. The decoder
-(`crates/oa-notam`) and `REQUIREMENTS.md` (OA-NOTAM-001 onward) are built on it.
+(`crates/oa-notam`) and `docs/requirements/inputs.md` (OA-NOTAM-001 onward) are built on it.
 
 ## Method and what is not known
 

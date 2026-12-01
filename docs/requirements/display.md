@@ -1,0 +1,953 @@
+# Display
+
+## M1 — Controller display
+
+### Display list, projection, font, rasterizer (oa-display)
+
+- **OA-DSP-001** The display list is a flat struct-of-arrays list of line, polyline (a span of a
+  shared vertex array), filled rectangle, circle outline and text primitives. Every primitive
+  carries a palette index and a layer, coordinates are `i32` in 1/16 pixel, and a colour index,
+  layer, text size or circle radius out of range is refused.
+- **OA-DSP-002** Capacity is fixed at creation. A push to a full table returns an error naming the
+  table and its capacity and marks the list faulted; a faulted list is never drawn.
+- **OA-DSP-003** Clearing a list for the next frame keeps every capacity, so building frames does
+  not allocate in the list.
+- **OA-DSP-004** The projection puts the centre at the middle of the screen with north up and
+  east right, and projecting then unprojecting a screen position, or the reverse, returns it to
+  within 1/16 pixel (and the position to within 1e-7 degree plus that quantum).
+- **OA-DSP-005** The distance from the centre drawn on screen is within 0.15 % of the WGS-84
+  geodesic (oa-geo) out to 400 NM at centres from the equator to 65 N, and bearings are true to
+  0.3 degree.
+- **OA-DSP-006** The projection refuses a centre off the globe, a range outside 0.05 to 20000 NM,
+  a zero-size screen, the absent-position sentinel and positions off the globe, and saturates a
+  far projected point instead of overflowing; ring radii are true ground distances.
+- **OA-DSP-007** The stroke font has every character of A to Z, 0 to 9 and ` .,/-+:()*#` with the
+  up and down arrows and `<` `>`, sorted for lookup, with every stroke on the 5 by 8 grid; lowercase folds to
+  capitals and an unknown character draws a crossed box.
+- **OA-DSP-008** The easily confused characters 0 and O, 1 and I, 5 and S, 8 and B, and 2 and Z
+  differ in at least 4 cells of the glyph grid, other close neighbours in at least 3, and no two
+  glyphs are identical.
+- **OA-DSP-009** The rasterizer clips every primitive to the buffer exactly: a clipped line, circle
+  and rectangle equal the part inside the buffer of the unclipped drawing; lines entirely outside,
+  crossing each edge and on each corner behave correctly; nothing is written outside the visible
+  pixels, however extreme the coordinates; and a line is the same whichever end comes first.
+- **OA-DSP-010** The rasterizer is integer only and deterministic: the frame depends only on the
+  list and the frame geometry, not on what the buffer held before or on the stride.
+- **OA-DSP-011** A deterministic sweep of random primitives, including `i32` extremes, every size
+  and alignment, odd strings and many buffer geometries, never panics, writes only palette colours
+  to visible pixels, writes nothing else, and gives the same hashes on a second run.
+- **OA-DSP-012** Small fixed scenes (a line fan with rectangle, circle and polyline; every glyph
+  class at several sizes and alignments; layers with clipping; a hand-built airspace map) render
+  to pinned SHA-256 hashes.
+- **OA-DSP-013** The frame hash is the SHA-256 of the visible pixels in row order, independent of
+  stride, and changes with any pixel; an unusable frame geometry or short buffer is refused.
+- **OA-DSP-014** A faulted list, or a list whose columns, indexes, spans or text were edited into
+  an inconsistent state, is refused before any pixel is written.
+- **OA-DSP-015** Text is anchored left, centre or right at the top of its capitals, and its
+  extent is the glyph grid scaled by the size.
+- **OA-DSP-016** Every foreground palette colour has at least 4.5:1 contrast on the background,
+  and no two data colours come within 55 (of 255) of each other in plain RGB or as seen with
+  protanopia, deuteranopia or tritanopia.
+- **OA-DSP-017** The airspace map draws ARTCC HIGH and LOW boundaries (closed, in distinct
+  colours and layers), airway legs, fixes, navaids and airports as distinct symbols, labels below
+  configurable range thresholds, range rings at their true radius with labels, and a legend naming
+  the facility, cycles, range, ring spacing and both strata.
+- **OA-DSP-018** A scene that overflows any table fails with an error naming it, leaves the list
+  faulted and is never drawn, and the capacities computed from the model hold at every range and
+  centre including the poles and the antimeridian.
+- **OA-DSP-019** The same model and view give the same list and the same bytes however many
+  frames come between, and a frame never changes the list's capacity.
+- **OA-DSP-020** The PPM writer emits P6 with RGB order, no row padding, and an error, not a
+  panic, for a short buffer.
+- **OA-DSP-021** A real ZAU snapshot (`OPENATCA_SNAPSHOT`) renders, every frame has the same hash,
+  and the time per frame at 1920 by 1080 is reported. Verified by a data run, not in CI.
+- **OA-DSP-022** `oa-scope render` draws a snapshot to a PPM and reports the frame's SHA-256, and
+  a malformed command line is a usage error naming the problem.
+- **OA-DSP-023** Points and legs the map cannot place are counted and said on the screen in the
+  alert colour, never dropped silently. A leg that ends at a published border crossing is
+  expected data, not an unplaced one (see OA-DSP-027).
+- **OA-DSP-024** Lines and polylines are 1 or 2 pixels wide (another width is refused). A 2 pixel
+  line is the Bresenham line plus a copy one pixel along its minor axis, deterministic, the same
+  whichever end is first, clipped like any line, and pinned by a golden hash.
+- **OA-DSP-025** The map hides detail by default and says so. Every layer (own boundary, neighbour
+  boundaries, high airways J and Q, low airways V and T, VOR-class navaids, airports, fixes,
+  labels, rings) can be switched off. Every range threshold keys on the display range (the zoom,
+  nautical miles from the centre to the nearest edge of the map area), never on a symbol's
+  distance from the centre, and each is configurable. Defaults: fixes and labels of fixes, minor
+  navaids and other airports at a range of 40 NM or less; terminal waypoints 20 NM or less;
+  runway thresholds and localizers 15 NM or less; airports without a coded instrument procedure
+  and NDB, DME and TACAN 40 NM or less; VOR, VORTAC and VOR-DME and airports with a coded
+  instrument procedure always, with their labels out to 100 NM. A `HIDDEN:` legend line names
+  everything left out by a layer switch or a threshold at the current range.
+- **OA-DSP-026** The own facility's boundary is drawn 2 pixels wide in its stratum colour;
+  neighbouring facilities' boundaries are 1 pixel wide in a dimmer colour under it.
+- **OA-DSP-027** The alert colour is used only for conditions that need attention, never for
+  expected data. Legs ending at border crossings (unresolved role BORDER_CROSSING) are reported in
+  the normal text colour as a count; the alert colour appears only when points, legs or edges are
+  genuinely unplaced.
+- **OA-DSP-028** The legend sits in a fixed strip at the top of the screen that the projection
+  excludes from its map area, so the legend never hides map data and the range circle fits below
+  it; legend rows stay inside the strip and do not overlap.
+- **OA-DSP-029** Each range ring is labelled where it crosses the 45 degree north-east diagonal
+  from the centre, and no two ring labels overlap at any ring spacing or screen size.
+- **OA-DSP-030** Positions outside a latitude and longitude box around the view are rejected
+  before projection, and the box never changes the picture: the list is identical with and
+  without it, including near the antimeridian.
+- **OA-DSP-031** The frame hash is computed only on request (`--hash`, or in tests), not on every
+  frame; the command line takes `--hide` and the range thresholds, and a bad layer name is a usage
+  error.
+- **OA-DSP-032** Labels are placed deterministically with collision culling. Candidates are sorted
+  by priority (VOR-class navaids, airports with instrument procedures, other airports, fixes and
+  minor navaids, terminal waypoints), then ident, then position, then table row. Each takes the
+  first of four fixed offsets (north-east, south-east, north-west, south-west of its symbol) that
+  overlaps no placed label, ring label, the legend strip or the screen edge; otherwise it is
+  dropped and counted, and the legend shows `LABELS DROPPED: N` in the normal colour. Placement
+  uses a fixed-capacity grid of cells with a bounded list each, allocated once; a full cell drops
+  the label and counts it. No two drawn labels overlap, a label is dropped only where every offset
+  is taken by a label of equal or higher priority, and the result does not depend on point order.
+- **OA-DSP-033** A view whose projection constants are not finite (a centre at either pole) is refused
+  with the typed `BadView`; a view one count of 1e-7 degree from a pole is accepted, with finite constants,
+  and projects its centre and nearby points on the screen.
+- **OA-DSP-034** A legend text that runs past the right edge of a narrow screen (down to the 64-pixel minimum)
+  is marked there with a two-pixel bar in the text colour and counted (`legend_cut`), and the command line prints the whole
+  legend, so the cycles, range and HIDDEN list are never cut without notice. A wide enough screen prints
+  nothing extra (the default HIDDEN line already runs past 800 pixels). The legend stays in its fixed strip (it is marked, not wrapped).
+- **OA-DSP-035** A command-line number of `oa-scope render` (centre, range, thresholds) that is NaN, infinite,
+  or for the range outside 0.05 to 20000 NM is a usage error when it is parsed, not a value passed on to the view.
+- **OA-DSP-036** A list, scene or scratch whose size is derived from the model or the screen is checked in
+  128-bit arithmetic against a named display limit before anything is allocated: `MAX_LIST_ROWS` (2^24 rows per
+  table), `MAX_LIST_TEXT_BYTES` (2^26) and `MAX_GRID_BOXES` (2^22 label boxes). A request above it is
+  `DisplayError::TooLarge`, not an allocation.
+- **OA-DSP-037** `build_scene` refuses a view whose range thresholds are NaN, infinite or negative, or whose
+  projection has a non-finite constant or an empty screen, with `DisplayError::BadView`.
+- **OA-DSP-038** Live traffic enters the display as plain data: one displayed target (position, ground track and
+  speed, altitude if known, address, callsign, coasting and uncertain flags, the age of the last reacquisition,
+  the 95% radius in metres, a bounded history) and a fixed-capacity set of them per frame. The display crate does
+  not depend on the tracker. A style with a leader outside 0 to 30 minutes, a trail above 16 positions, or a
+  capacity above 2^20 targets is refused, and nothing is allocated for it.
+- **OA-DSP-039** Each target state has its own drawing, never colour alone: a tracking target is an 8 px square with a
+  centre dot; coasting adds an X through the symbol and the data block tag `CST`; uncertain is a 12 px diamond with
+  its 95% radius drawn as a circle of true scale and the tag `UNC`; a track reacquired within the configured seconds
+  has a 9 px circle in the alert colour and the tag `REACQ`. Flags map to symbols exactly as the table in the
+  `traffic` module says.
+- **OA-DSP-040** Each target has a velocity leader along its ground track as long as it flies in the configured
+  minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots
+  in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds
+  of feet rounded down (OA-DSP-087) with its vertical trend (OA-DSP-086), ground speed in knots over ten rounded to
+  the nearest, `---` or `--` when absent, then the state tags (OA-DSP-085). An emergency code is shown at every
+  block detail (OA-DSP-084). A symbol-only target (neither altitude nor flight data) has no data block unless it
+  carries a doubt tag, and a frame is not refused for it; any other target without a block refuses the frame. Data blocks do not yet avoid one another (LS-401, M8).
+- **OA-DSP-041** A target set at capacity refuses the target, counts it and returns a typed error; it never truncates
+  silently, and the frame shows `TARGETS NOT DRAWN: N` in the alert colour. Targets off the map area or under the
+  legend strip are counted as off screen, not as refused. The traffic tables are sized for the set's capacity and a
+  frame allocates nothing in the list.
+- **OA-DSP-042** The traffic of a frame is a pure function of the set, the projection and the style: the same
+  input gives the same display list and the same frame hash, and a synthetic scene has a golden hash.
+- **OA-DSP-043** The shell (`oa-scope-replay`, which links the tracker; the display crate does not) converts tracker
+  rows into targets: the newest row at or before the frame's time, none from a track silent for more than 3 s, ground
+  speed and track from the velocity (no track under 1 knot), the altitude only with the altitude flag, the
+  coasting and uncertain flags, the radius from the covariance, history rows a fixed step apart, the reacquired age
+  from the newest flagged row inside the window, the newest callsign heard at or before the time (never a later one).
+  Targets off the map are kept out of the set so they cannot use its capacity.
+- **OA-DSP-044** `oa-scope-replay` runs the tracker over an ADS-B clip from a warm-up before a start time and writes one
+  PPM per step with a `hashes.txt` of `frame_index time sha256` lines. The same inputs give the same hashes, with
+  or without the images; a frame does not depend on earlier frames. A bad number, time or step is a usage error and
+  a window without reports is a plain failure.
+- **OA-DSP-045** Traffic layers draw above the map and below the legend strip's backdrop, so the legend is never covered
+  by a target.
+- **OA-DSP-046** The traffic target set holds only valid targets, and every part it cannot draw is
+  counted.
+  - **Entry.** The columns are private, and the only way in is the push. It refuses:
+    - a position or history position off the globe;
+    - a trail longer than 16;
+    - unknown flag bits.
+    A refusal is counted and shown on the frame as `TARGETS MALFORMED: N`, as `TARGETS NOT DRAWN: N`
+    is for a full set. Nothing is defaulted for a missing column.
+  - **Parts not drawn** are counted by reason:
+    - a track outside [0, 3600);
+    - a leader or 95% circle that cannot be placed;
+    - a history dot that does not project;
+    - a text that does not fit.
+    The loss total names each.
+  - **Off the globe versus off the map.** A position is validated before it can count as off the map.
+    Off the globe, or not projectable, is loss. Off the map is not.
+  - **Tags.**
+    - `R95?`: uncertain, with no usable 95% radius.
+    - `CS?` with the hex address: two callsigns at one instant.
+  - **Altitude.** An altitude the data block cannot hold is written `999+` or `-99-` and counted,
+    never shown as a flight level.
+  - **Size.** `Target` is 164 bytes, checked by a size guard.
+- **OA-DSP-047** The scope replay shows tracker rows as stored, and states how many it drew.
+  - **Frame stamp.** The bottom right reads `CURRENT POSITIONS N / DRAWN M`.
+    - N counts the latest fresh row with a valid position for each address, before map filtering.
+      It includes rows off the map and rows the target set refused.
+    - M counts the symbols drawn.
+    - N is the display's input, not a facility traffic total.
+  - **Store.**
+    - Rows are stored per address as plain columns.
+    - Columns of different lengths are an error before any row is read.
+    - A row with a missing column is refused and counted. Rows before the window are counted as
+      such, not as loss.
+    - **Capacities:** 2^17 addresses, 2^18 rows per address, 2^24 rows in all. A row over a capacity
+      is refused and counted. The total is checked from the declared sizes before any row is stored;
+      an excess aborts the run before the first frame.
+    - The shell builds the store once per drain. The core reads it without allocating, with a fixed
+      number of binary searches per address and frame.
+    - Rows of one address at one time keep the tracker's order, and the later one wins.
+  - **Values that do not fit** are counted and shown as unknown or clamped, never dropped:
+    - a velocity that is not a number is unknown;
+    - an altitude beyond `i32` feet is clamped;
+    - an altitude marked present that is not a number is absent;
+    - a speed beyond the field shows its largest value;
+    - a 95% radius that is not a finite `f32` is unknown.
+  - **Values that are refused or dropped:**
+    - a history dot off the globe is dropped and counted, and the target stays;
+    - a reacquired window that could equal the absent age is refused;
+    - time differences beyond `i64` are older than any window;
+    - an overflow in the history lookup is counted.
+  - **Size.** A stored `Row` is 32 bytes, checked by a size guard.
+- **OA-DSP-048** Callsigns are the newest heard at or before the frame's time, never a later one. Two different
+  callsigns for one address at one instant are a conflict, reported as such and the same whatever order the reports
+  came in; the conflict stands until the next report with a callsign. Callsign inputs of different lengths are an
+  error.
+- **OA-DSP-049** `--start` is parsed with integer arithmetic only: Unix seconds (digits, and a point with up to nine
+  more) or `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z` with fields of fixed width, a year from 1970 to 2261 (the last whole year
+  an `i64` of nanoseconds holds), a day the month has (leap years included), no leap second. A time that does not fit
+  is refused with a usage error and never saturated; fractional nanoseconds are kept exactly. Durations and steps use
+  the same integer parser.
+- **OA-DSP-050** `oa-scope-replay` refuses an `--out-dir` that is not empty unless `--overwrite` is given, which deletes
+  only the files the tool writes (`frame-NNNN.ppm` and `hashes.txt`) before the run writes its own.
+- **OA-DSP-051** `oa-scope-replay` ends with a report of everything it excluded or lost, each reason
+  on its own with its denominator.
+  - **Exit codes.**
+    - 0: success.
+    - 1: a failure.
+    - 2: a usage error, including a duration that is not a multiple of the step.
+    - 3: work was lost. The output is still written. `--allow-loss` accepts the loss.
+  - **Loss** is work the run was asked to do and did not do:
+    - damaged clip frames, undecodable payloads, and reject frames;
+    - tracker output overflow;
+    - valid measurements the tracker could not use (no slot, a numerical failure);
+    - rows the store refused;
+    - addresses that could not be put in time order;
+    - targets the display refused;
+    - positions off the globe, or positions that do not project;
+    - any part of a target that could not be drawn (a leader, a circle or a circle drawn too
+      small, a history dot, a text), a clipped stamp, and history dots dropped as off the globe.
+  - **Not loss.** These are cases where the input was wrong and was refused, or the screen shows the
+    result:
+    - ADS-B positions removed as invalid (low-quality positions are tracked, not removed);
+    - invalid records and measurements;
+    - jump rejections;
+    - status frames;
+    - data outside the window;
+    - ended tracks;
+    - targets off the map;
+    - empty callsigns;
+    - callsign conflicts (`CS?`);
+    - values shown as clamped or unknown, and altitudes written `999+` or `-99-`.
+- **OA-DSP-052** A full traffic frame allocates nothing after the tables are built: the rows to targets conversion, the
+  traffic drawing over a full set (every target state, refusals at capacity, a malformed target) and the whole frame
+  chain (a non-empty airspace map, traffic, stamp, pixels and the frame hash) run under the counting allocator of `validation/oa-alloc-check`
+  (window `display_window`) with zero allocations (the set is refilled, with its refusals and a malformed target, inside the measured window), a positive control for each allocation call and a negative control that injects one.
+- **OA-DSP-053** The display API accepts exactly 2^26 pixels (8192 by 8192, 16384 by 4096 and 65536 by 1024 alike)
+  through `check_frame`, `scratch_for`, `build_scene` and `rasterize`, and refuses the smallest larger product
+  (65536 by 1025) at each before writing pixels; it refuses frame/list combinations whose conservative preflight
+  work charge, including repeated polyline/text span visits and the tested maximum glyph stroke count, exceeds
+  `MAX_RENDER_WORK` (a charge equal to it is accepted, one more is refused); a smaller retry succeeds.
+- **OA-DSP-054** `build_scene` precharges, against `MAX_SCENE_WORK` and before clearing the destination list, table scans,
+  per-boundary-span subdivision (including overlapping and zero-length spans), airway-leg subdivision, the point-label
+  sort (the in-crate bottom-up merge sort's bound of n * ceil(log2 n) comparisons, 0 for n <= 1, each costing the longest identifier plus 4, not the string pool) and label-grid slot inspections; each term moves the
+  bound by its own cost, a charge equal to the limit is accepted and one more is refused, over-limit work leaves the previous
+  complete list intact, and a valid retry succeeds.
+- **OA-DSP-055** `scratch_for` refuses a display profile above `MAX_SCENE_PIXELS` before allocating grid storage, while preserving the earlier `MAX_GRID_BOXES` refusal precedence; a profile within the limit succeeds.
+- **OA-DSP-056** The raster text stroke-work ceiling equals the largest built-in glyph and covers all glyphs, the fallback glyph and every byte-valued input character.
+
+### Replay and flight state (oa-replay)
+
+Milestone M1, "record and replay; bit-exact replay harness". Recorded feeds go in, one
+deterministic flight state comes out.
+
+- **OA-RPL-001** The flight table is a struct-of-arrays of fixed capacity (default 32,768
+  flights) allocated once at construction; bad settings (capacity 0 or above 2^24, a non-positive
+  age limit or sweep spacing) are errors. Its key indexes are sized to at least twice the capacity,
+  so the load never exceeds 1/2.
+- **OA-RPL-002** An SFDPS row, applied with the replay time as an argument, fills the flight's
+  identity (callsign, computer id, departure, arrival, aircraft type, flight-plan id), last
+  position (latitude, longitude, altitude, ground speed, track velocity), position time,
+  last-update time, last source and controlling unit, and counts the update.
+- **OA-RPL-003** A position older than the flight's last position time never overwrites it: the
+  row's position fields are dropped and the row is counted as out of order (per flight and in
+  total), while its other fields still apply, with the exceptions of OA-RPL-201. An equal or newer
+  position applies. A row without a usable position (absent or malformed) is never out of order,
+  and leaves the position time as it was (OA-RPL-200).
+- **OA-RPL-004** Identity fields fill when empty and confirm when equal; a different non-empty
+  callsign, departure, arrival or aircraft type is a counted field conflict and the held value
+  is kept. A TBFM or TFMS row carrying metering or time content for a flight whose identity it
+  contradicts applies nothing (OA-TBFM-027). The computer id is not identity (each centre assigns its own) and takes the latest.
+- **OA-RPL-005** A TBFM row links to the flight whose flight-plan identifier equals the row's
+  `gufi` attribute (the TBFM `gufi` is the SFDPS `flightPlan@identifier`, not the SFDPS GUFI). A
+  `gufi` matching no flight creates a TBFM-first flight, which takes its real GUFI when SFDPS
+  reports the same flight plan; linked, created and promoted rows are counted.
+- **OA-RPL-006** A TBFM row with no `gufi` links through the `(centre, tmaId)` pair, held in a
+  second fixed-size index; a row that matches nothing is counted as unlinked and applies
+  nothing. The same `tmaId` from another centre is another key.
+- **OA-RPL-007** TBFM rows set the metering state of each meter fix (OA-TBFM-026) from their named source points:
+  ETA at the meter fix, an STA only when an STA at that same meter fix is present, runway and the
+  frozen flag (`sfz`). An STA at the scheduling fix is not substituted for a missing meter-fix
+  STA. A TBFM row older than the flight's last TBFM message time is refused whole and counted as
+  out of order.
+- **OA-RPL-008** A TBFM `DEL` change type, on the `air` or on the `mrp` section, clears the metering
+  state: on the `mrp` section only that fix's, on the `air` every fix's. It does not delete the flight,
+  and metering can start again. A `DEL` for a flight not held creates nothing and is counted as
+  `delete_unknown`.
+- **OA-RPL-009** A flight is evicted only when its last update is more than its age limit
+  (default 30 minutes, configurable, for a flight with no status seen; see OA-RPL-067 for the others)
+  older than the replay time, at a sweep that runs on a fixed
+  cadence of replay time (multiples of the sweep spacing, default one minute). Exactly the limit
+  is not older than it. Nothing is evicted between sweeps.
+- **OA-RPL-010** A sweep visits slots in slot order and returns the evicted slots to a free stack,
+  so slot reuse is deterministic; eviction removes the flight from every index.
+- **OA-RPL-011** A full table refuses a new flight (from either feed) and counts it; it never
+  evicts early to make room. Existing flights keep updating, and the refused flight is admitted
+  once a sweep has freed a slot (INTERFACES IF-R1).
+- **OA-RPL-012** The state hash is SHA-256 over a canonical serialisation iterating live flights
+  in GUFI order, so it does not depend on insertion history: shuffled application of commuting
+  updates gives the same hash.
+- **OA-RPL-013** The state hash does not depend on slot assignment or eviction history, and
+  changes when any column changes; an empty table's hash does not depend on capacity.
+- **OA-RPL-014** The open-addressing index (linear probing, backward-shift deletion) agrees with
+  a model under random inserts and removes, including with a degenerate hash that forces long
+  probe runs; it refuses past load 1/2; its hash functions are fixed, unkeyed, deterministic
+  functions of the key (not adversarial-robust, and bounded by the index length per operation).
+- **OA-RPL-015** The flight table allocates nothing after construction: every column and index
+  keeps its address and capacity through applying, refusing, sweeping and evicting.
+- **OA-RPL-016** The pipeline takes replay time from each frame's `recv_unix_ns` and records a
+  checkpoint (replay time, frames, rows applied, flights live, state hash) at the first frame at
+  or after each multiple of the checkpoint spacing (default 10 s).
+- **OA-RPL-017** Every parse, decode and apply failure is counted under its own kind (XML,
+  unsupported root, bad GUFI, bad timestamp, malformed field, TBFM field, and the rest); REJECT
+  and STATUS frames are counted and not decoded. Nothing is silently skipped.
+- **OA-RPL-018** A frame earlier than one already seen, by no more than the clock's step tolerance
+  (10 minutes), does not move replay time back and is counted as a time regression; a larger
+  difference follows OA-RPL-061 to OA-RPL-063.
+- **OA-RPL-019** Replaying the same recordings twice, or with the input read in any chunking
+  (1 byte to 16 MiB), or with the streams named in another order, gives identical checkpoints,
+  counters and final state hash.
+- **OA-RPL-020** A `.oaf.gz` recording replays identically to its raw `.oaf` (chosen by the
+  file's first bytes); a gzip file cut short is counted and its frames up to the cut replay.
+- **OA-RPL-021** Recordings are read as streams and merged with a fixed-capacity min-heap, one
+  head frame per stream, ordered by `(recv_unix_ns, feed kind, seq, stream index, byte offset)`: a
+  total order, equal to a global sort of the same frames whenever each stream is in receive order.
+  Memory is bounded by the number of streams times a fixed per-stream buffer, not by the input
+  length (peak resident memory on the real recordings is reported by the binary's `timing` line).
+- **OA-RPL-022** Corrupted recordings (every single-byte flip, truncations, random garbage and
+  damage) and corrupted XML payloads never panic; a damaged frame leaves a count, and a cut inside
+  a frame is a counted truncation.
+- **OA-RPL-023** The `oa-replay` command line gives each file the feed kind of the flag that
+  names it, sets the checkpoint spacing, age limit, sweep spacing and capacity, and rejects
+  missing, zero, non-numeric and unknown arguments.
+- **OA-RPL-024** In normal mode the `oa-replay` binary prints the checkpoints and a final summary (frames and
+  rows per feed, TBFM linking, table totals, errors by kind, flights live and the final state
+  hash); checkpoints are printed as they are recorded; a progress line (replay time, frames per
+  second, replay-time to wall-time ratio, resident memory) goes to stderr every N minutes of
+  replay time (default 10); every stdout line except the `timing` line is identical from run to
+  run, whatever the flag order or read size; exit status is 2 for usage errors and 1 for an unreadable file.
+- **OA-RPL-277** Opt-in offline replay verification takes a positive admitted-frame count, an
+  ordered-input digest and a replay-state digest from an independent witness. The prefix flag
+  checks its exact admitted-frame boundary. The terminal flag checks the final count and both
+  digests, including when a recording ends cleanly at the wrong boundary. Either flag suppresses
+  intermediate checkpoints and withholds the final summary on a mismatch or a partial replay.
+  A bridge `REJECT` marker is counted and makes the replay partial.
+  A partial replay that reaches the final verification check reports aggregate blocker counts
+  on standard error.
+  The optional settings precondition verifies a separate versioned digest of the effective
+  replay settings and ordered logical feed streams before any recording path is used.
+- **OA-RPL-025** Replaying the real SCDS recordings under `OPENATCA_REC` (SFDPS and TBFM) twice and
+  with another read size gives identical checkpoints and the same final state hash, with no frame,
+  gzip or clock error and TBFM rows linked to SFDPS flights. The final hash equals that of the
+  earlier all-in-memory replay. Verified by a data run, not in CI.
+- **OA-RPL-026** The canonical serialisation of a fixed table state has a pinned golden hash, so
+  a change of the serialisation or of what the state holds is a deliberate, visible edit.
+
+### FNS NOTAM messages (oa-notam)
+
+Built on the survey in `docs/FNS_SURVEY.md` (112 real messages, AIXM 5.1 `AIXMBasicMessage` with
+the FAA event extension).
+
+- **OA-NOTAM-001** Decodes an AIXM 5.1 basic message with one `event:Event` into one row, in a
+  caller-owned struct-of-arrays: event identifier (UUID), NOTAM series, number, year, type (new,
+  replace, cancel), the referenced NOTAM (series, number, year, all three
+  or none), location designator, affected FIR, ICAO location, cross-reference id, issue time and
+  cancellation time; verified on hand-written messages.
+- **OA-NOTAM-002** Times are strict: ISO-8601 UTC (`Z` only, real calendar dates, no leap second,
+  1970 to 9999, a fraction of at most three digits) and the compact `YYYYMMDDhhmm` form read to
+  exact Unix milliseconds; every other form is refused.
+- **OA-NOTAM-003** The output has a stated capacity for rows, features, text bytes, polygons and
+  vertices, reserved once; rows round-trip through the columns, a push at capacity writes nothing
+  and says so, and the staged row keeps its budgeted size (RULESET A3, A7, C2). The default
+  reserves sixteen features per row; a caller may set a larger feature capacity.
+- **OA-NOTAM-004** The features of a message (airport, runway, runway direction, runway element,
+  taxiway, taxiway element, navaid, unit, obstacle area, vertical structure, radar system,
+  primary surveillance radar) are recorded as a kind mask and the most specific kind, with the
+  airport designator and ICAO indicator, the runway (or runway direction) designator, the navaid
+  type and the unit designator; member order does not matter.
+- **OA-NOTAM-005** The classification codes are read: Q code (`selectionCode`), scenario,
+  classification (INTL, DOM, MIL) and the traffic, purpose and scope letters as bit sets; short
+  codes are trimmed of surrounding white space; a letter outside the vocabulary or repeated is a
+  field error.
+- **OA-NOTAM-006** The start and end of the effective period come from both the `validTime` and
+  the compact `effectiveStart` and `effectiveEnd`; either alone stands, and two that disagree
+  are a field error on that field. An end written `PERM` or ending in `EST` sets an explicit
+  permanent or estimated flag.
+- **OA-NOTAM-007** The NOTAM text and the schedule are kept in a bounded string table,
+  entity-decoded with white space kept exactly; a text longer than the limit, empty, or in
+  several text nodes is a field error and takes no table space.
+- **OA-NOTAM-008** The altitude floor and ceiling are in feet with a reference (MSL, AGL, flight
+  level): `lowerLimit` and `upperLimit` (`SFC`, `GND`, `UNL` as a ceiling only, `FLnnn`, feet and
+  metres above ground or mean sea level, metres rounded down for a floor and up for a ceiling) and the
+  `minimumFL` and `maximumFL` pair are merged by OA-NOTAM-028; an unknown form, a value outside
+  -2,000 to 100,000 ft, or a floor above the ceiling in the same reference is a field error.
+- **OA-NOTAM-009** The circle is the centre of `coordinates` (`DDMM[NS]DDDMM[EW]`, whole minutes,
+  range checked) in 1e-7 degree and the `radius` (1 to 999 nautical miles) in metres; a centre
+  or radius alone is kept but is not a circle.
+- **OA-NOTAM-010** Polygons (`posList` of runway and taxiway element surfaces) are spans of a
+  shared vertex array of 1e-7 degree coordinates, closing vertex not repeated, each with its
+  feature kind; a coordinate out of range or not a number, an open ring, fewer than four points,
+  an odd number of values, a reference system other than EPSG:4326 as a URN, or a ring over the
+  vertex limit is a field error on the row, none of the message's polygons is kept, and nothing is
+  dropped silently.
+- **OA-NOTAM-011** Every field has its own refusal: a malformed value is a counted field error,
+  the row is kept, the field is absent and its bit is set in the row's error word; a
+  single-valued field given twice, or an empty value element, is an error rather than first-wins.
+- **OA-NOTAM-012** A document with no event, several events, no or an invalid event identifier, no
+  or several NOTAM elements, a wrong root or namespace, or that is not well-formed XML is refused
+  whole, appends nothing, is counted by reason and does not affect its neighbours.
+- **OA-NOTAM-013** Reaching a row, text, polygon or vertex capacity is a refusal naming the
+  table, with the rows, string table, polygons and vertices exactly as before (IF-R1); a
+  document over the element limit is refused likewise.
+- **OA-NOTAM-014** Elements and attributes outside the structure seen in real data, including a
+  known name in another namespace and feature kinds not in the survey, are counted per path in a
+  bounded table (overflow counted too) and never errors; only the topmost unknown element of a
+  subtree is counted and nothing inside it is read. Known elements the decoder does not read are
+  counted as `known_ignored` (OA-NOTAM-030).
+- **OA-NOTAM-015** The decoder never panics: every truncation, deletion, duplication and
+  replacement of each byte of messages with every feature kind and field, and seeded random
+  damage, give a row or an error, with every present column inside its model range and the
+  tables unchanged after a refusal.
+- **OA-NOTAM-016** After construction decoding does not grow any column or table, across accepted
+  and refused documents; no state leaks from one document to the next or between decoders.
+- **OA-NOTAM-017** Every real FNS message of the local sample (`OPENATCA_SCDS`, directories named
+  `fns*`) decodes with no rejection, no field error and no unknown path; the test reports messages,
+  rows, rejections by reason, field errors by field, feature kinds, rows with geometry and
+  throughput, which must be at least 20,000 messages per second (parse and decode, one thread,
+  release builds). Verified by a data run, not in CI.
+- **OA-NOTAM-019** Field names, bits and display tables agree.
+- **OA-NOTAM-022** A ring coordinate too large for the scaler (twelve integer digits at 1e-7, or a sum past
+  `i64`) is refused, not wrapped: the polygons field is a counted error with nothing kept, and a following
+  message still decodes.
+- **OA-NOTAM-023** A namespace URI written with a character reference compares as its expanded text, so its elements
+  are not counted as another namespace.
+- **OA-NOTAM-024** A referred number and year without a referred series is a valid reference (the local format
+  names the cancelled or replaced NOTAM that way) and leaves the referred series zero; a referred series alone, or
+  a year alone, is still a malformed reference.
+- **OA-NOTAM-025** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
+  month; hour 24 is refused.
+- **OA-NOTAM-027** An estimated (`EST`) end is not a hard end: the NOTAM leaves on its cancelled time,
+  or after thirty days without an update, counted as `expired_estimated`. A permanent NOTAM never ages
+  out. One with an unknown end leaves after thirty days without an update, counted as
+  `expired_unknown_end`. Both counts are printed beside `expired`.
+- **OA-NOTAM-028** When `lowerLimit`/`upperLimit` and the `minimumFL`/`maximumFL` pair differ in the
+  same reference, the wider is kept (the lower floor, the higher ceiling); in different references the
+  bound is a field error. Either way the row carries `FLAG_LIMIT_CONFLICT` and is counted once in
+  `limit_conflicts`. `UNL` as a floor is a field error.
+- **OA-NOTAM-029** An unknown `issued` time never orders. An update with one is applied and counted in
+  `issued_unknown`. A cancellation with one is applied, and its tombstone refuses every redelivery
+  except one with a known issue time after the tombstone's receive time.
+- **OA-NOTAM-030** Known elements carrying a value the decoder does not read are counted as
+  `known_ignored`; the replay report prints it with the unknown element and attribute counts.
+
+- **OA-RPL-027** A frame whose receive time goes backwards inside one stream is not reordered
+  (that would need unbounded lookahead): it is emitted in file order and the pipeline counts a time
+  regression.
+- **OA-RPL-028** Rotated recordings of one feed chain in name order (`--sfdps-dir`, `--tbfm-dir`,
+  `--tfms-dir`, `--fns-dir`, or several files in one stream, raw or gzip, any mix) and replay
+  identically to the unsplit recording, with the same checkpoints and final state hash.
+- **OA-RPL-029** TFMS and FNS payloads are decoded (OA-RPL-041 to OA-RPL-059); a payload of the wrong
+  kind of document is counted under its typed error, and nothing is left in a "not applied" bucket
+  (the `not_applied` count stays in the summary line and is always 0).
+
+### ADS-B in the replay (oa-replay)
+
+ADS-B reports (`docs/ADSB_PAYLOAD.md`) merge with the SWIM recordings in one time-ordered stream
+(the input path of the M2 benchmark).
+
+- **OA-RPL-030** The ADS-B aircraft table keeps, per address (the 24-bit address, with the
+  non-ICAO bit making a separate key), the latest report (time, latitude, longitude, barometric
+  altitude, ground speed, track, flags, source type) and counts; callsign, squawk, category and the
+  quality fields (NIC, NACp, NACv, SIL, SIL type, version, GVA, SDA) are carried forward from
+  reports that have them.
+- **OA-RPL-031** The ADS-B table is a struct-of-arrays of fixed capacity (65,536 aircraft) allocated
+  once; a new address when it is full is refused and counted (per table and per feed), known
+  aircraft keep updating, and no column moves or grows. Aircraft not heard for a while are freed
+  (OA-RPL-065).
+- **OA-RPL-032** An ADS-B report older than the aircraft's held report is refused whole and counted
+  (per aircraft, in total and per feed); an equal time applies.
+- **OA-RPL-033** The ADS-B table is part of the replay state hash (`replay_hash`, used by every
+  checkpoint and the final hash) in address order, so the hash does not depend on the order
+  aircraft were first seen, and changes with any column or count.
+- **OA-RPL-034** Until an ADS-B frame has been fed the replay hash equals the flight-table hash, so
+  the checkpoints and final hash of every replay without ADS-B are unchanged (pinned to the value the
+  code gave before ADS-B existed).
+- **OA-RPL-035** An ADS-B payload whose header or length `oa_adsb::decode_payload_lenient` refuses
+  (length, magic, layout, too many records) is counted under its own error kind and applies none of
+  its reports; no corruption of a payload panics.
+- **OA-RPL-036** ADS-B is a feed kind of its own that sorts after TFMS and FNS in the merge key, so
+  at an equal receive time SWIM frames come first and ADS-B last, whatever order the streams were
+  named in; the merged order is still the global sort of the total key (OA-RPL-021).
+- **OA-RPL-037** A mixed SFDPS, TBFM and ADS-B replay of hand-made recordings gives the same
+  checkpoints, counters and final hash in every stream order and read size, with the right frame,
+  row, aircraft and error counts.
+- **OA-RPL-038** `--adsb <file>` and `--adsb-dir <dir>` give a file or a directory of rotated
+  recordings the ADS-B feed kind; the binary prints the ADS-B feed line, an `adsb` table line and
+  the errors, identical run to run and across read sizes and rotation.
+- **OA-RPL-039** Replaying a real ADS-B clip written by `oa-adsb-clip` (`OPENATCA_ADSB_CLIP`) twice
+  and with another read size gives identical checkpoints and final hash, with no error and no
+  refused aircraft. Verified by a data run, not in CI.
+- **OA-RPL-040** An `oa-replay` merge of a one-second-frame ADS-B clip and a SWIM feed gives the
+  frames in receive-time order, interleaved at about one-second granularity.
+
+### TFMS and FNS in the replay (oa-replay)
+
+TFMS flight and flow messages (`oa-tfms`) and FNS NOTAMs (`oa-notam`) are applied to tables of their
+own beside the flight table. Both are bounded, struct-of-arrays, and left out of the state hash until a
+frame of their feed has been fed (as the ADS-B table is).
+
+- **OA-RPL-041** The TFMS flight table keeps, per flight reference, the latest value of each estimate and
+  time the messages carried (estimated and actual departure and arrival, original, runway, gate, fix and
+  coordination times, estimate flags and types, status), leaving a value alone when a later row lacks it; a replaced time takes its type and
+  estimate flag from the replacing row, or none (OA-TFMS-032);
+  identity (acid, departure, arrival, identifier) fills an empty column and a disagreement is counted.
+- **OA-RPL-042** A TFMS flight row older (by `sourceTimeStamp`) than the flight's latest is refused whole
+  and counted; an equal time applies.
+- **OA-RPL-043** A TFMS flight links to the SFDPS flight whose flight-plan identifier equals its
+  identifier, or, with no identifier, to the single SFDPS flight with its acid, departure and arrival;
+  an ambiguous key and an identifier that matches nothing leave it unlinked; the link is the SFDPS GUFI,
+  retried while unlinked (the identifier every row, the acid key on the 1st, 2nd, 4th, 8th ... row) and counted by method.
+  A text link is re-checked under OA-TFMS-031.
+- **OA-RPL-044** TFMS programme rows (restrictions, advisories, FCA/FEA, airport configurations) keep one
+  row per programme key with the latest row, count rows by program type, refuse an older row, and leave
+  the table at the first sweep after the programme's end time.
+- **OA-RPL-045** A TMI flight list entry sets the flight's TMI update type, flight-list entry count, first
+  FCA identifier, TMI update time and status.
+- **OA-RPL-046** The TFMS flight table has a fixed capacity: a new flight with no free slot is refused and
+  counted, a held flight still updates, a flight silent for six hours of replay time is evicted at a
+  sweep and its slot is reused.
+- **OA-RPL-047** A TFMS payload that is not well-formed XML, not a TFMS document, has a refused field or
+  is counted under its own typed error and applies nothing; the next good payload applies. A
+  document refused whole for a full text table counts every message it holds. A payload
+  with more rows than the row tables hold applies the rows that fit (OA-RPL-073).
+- **OA-RPL-048** A TFMS flight row with no flight reference is not applied and is counted.
+- **OA-RPL-049** FNS new, replacement and cancellation NOTAMs are keyed by series, number and year (a
+  local-format NOTAM, which has no series, by its location in the series' place): a
+  replacement removes the NOTAM it names and is stored, a cancellation removes the NOTAM it names and is
+  not stored, and a replacement or cancellation naming nothing held is counted.
+- **OA-RPL-050** A NOTAM re-issued under a held identity replaces it whole, unless it was issued earlier
+  than the held one, which is refused whole and counted. An unknown issue time never orders
+  (OA-NOTAM-029).
+- **OA-RPL-051** A NOTAM leaves the table at the first sweep after its end or cancelled time in replay
+  time, under the end rules of OA-NOTAM-027; a reader can ask how many are in force at a time.
+- **OA-RPL-052** A NOTAM keeps its circle, altitude limits and references, affected feature, polygon and
+  vertex counts and the bounding box of its polygon vertices: the latitude range and the smallest
+  longitude interval covering them, with the west end larger than the east end when the interval
+  runs through 180 degrees.
+- **OA-RPL-053** An FNS payload that is not well-formed XML or is refused by the decoder, and a row with
+  no usable identity, are counted under typed errors and applied to nothing; a malformed
+  field is counted and treated as absent.
+- **OA-RPL-054** The NOTAM table has a fixed capacity and refuses and counts a new NOTAM when full.
+- **OA-RPL-055** Until a TFMS or an FNS frame has been fed the replay hash is the one it was before they
+  were applied, so SFDPS and TBFM replays (with or without ADS-B) hash unchanged.
+- **OA-RPL-056** Once fed, the TFMS flight, TFMS programme and FNS tables are in the replay hash, each
+  table's change moves it, and the same frames give the same hash.
+- **OA-RPL-057** A mixed SFDPS, TFMS, FNS replay from hand-made recordings gives the same checkpoints,
+  errors and final hash whatever the order the files are named in and however they are chunked.
+- **OA-RPL-058** TFMS and FNS STATUS and REJECT frames are counted as other frames and apply nothing.
+- **OA-RPL-059** Replaying the real 2026-11-14 SCDS TFMS and FNS samples (`OPENATCA_DATA`, `.msg`
+  files given synthetic one-second receive times by the test) twice gives identical checkpoints,
+  errors and final hash. Verified by a data run, not in CI.
+- **OA-RPL-060** The TFMS, programme and NOTAM tables allocate nothing after construction: every buffer
+  keeps its address and capacity through applying, sweeping and reusing slots.
+
+### Clock, ages and oversized documents (oa-replay)
+
+- **OA-RPL-061** One frame whose receive time is more than 2 minutes ahead of the replay clock and of its
+  feed's last frame does not move the clock, is processed at the old time and is counted as held, and nothing is evicted
+  because of it.
+- **OA-RPL-062** A forward step of the receive times confirmed by three consecutive frames (each no
+  earlier than the one before, all more than 2 minutes ahead) moves the clock to the third frame and
+  shifts the last-update times in the flight, TFMS, programme and NOTAM tables by the same amount, so
+  no flight is evicted by the step and eviction goes on from the new time.
+- **OA-RPL-063** The same for a step back: three consecutive frames more than 2 minutes behind the
+  clock move it back (the earlier ones are counted as time regressions as before), the tables' times
+  shift with it, and time is not frozen.
+- **OA-RPL-064** A replay whose frames are never more than 2 minutes from the clock (small
+  regressions included) hashes exactly as it did before the step rules, so the existing hashes hold.
+- **OA-RPL-065** The ADS-B table frees an aircraft whose held report is more than 30 minutes older than
+  the replay clock, at a sweep each minute of replay time, and reuses the slot; a long run or a flood
+  of addresses therefore fills the table only while it lasts, and the hash does not depend on slot
+  assignment.
+- **OA-RPL-066** An ADS-B report whose time is more than 2 minutes after the replay clock is refused
+  and counted before it takes a slot or becomes the held report, so it cannot make the real reports of
+  that aircraft look out of order.
+- **OA-RPL-067** A flight stays as long as its latest SFDPS flight status allows without a message:
+  active 2 hours, proposed 4 hours, completed, cancelled or dropped 10 minutes, no status seen 30
+  minutes (each configurable), judged at the sweep.
+- **OA-RPL-068** An SFDPS document with more messages than the event table has rows applies the first
+  messages that fit; the others are counted, one each, as row-capacity errors.
+- **OA-RPL-069** An SFDPS document whose route text does not fit the string table applies the messages
+  before the first that does not fit; the others are counted, one each, as string-capacity errors.
+- **OA-RPL-070** A TBFM document with more rows than the row table applies the rows that fit; the
+  others are counted, one each, as capacity errors.
+- **OA-RPL-071** Wild frames that are scattered, or that disagree in direction or order, never confirm
+  a step and each is counted as held; confirmed forward and backward steps are counted separately.
+- **OA-RPL-072** ADS-B evictions and refusals for time are counted, appear in the replay hash from the
+  first of either (under a new tag; a replay with neither hashes as before), and the same history
+  gives the same hash.
+- **OA-RPL-073** A TFMS document with more flight or programme rows than the row tables applies the
+  rows that fit; the others are counted, one each, as capacity errors.
+- **OA-RPL-074** The three state ages are settings that must be positive and have command-line flags
+  (`--active-age-secs`, `--proposed-age-secs`, `--terminal-age-secs`).
+- **OA-RPL-075** A flight's age limit follows its latest status: a message with no status leaves it, a
+  new status replaces it.
+- **OA-RPL-076** Ten-digit TFMS flight references and restriction identifiers that differ by a multiple of 2^32
+  are different flights and programmes; the state hash writes an identifier below `u32::MAX` as four
+  bytes as before and a larger one as an escape plus eight bytes.
+- **OA-RPL-077** An ADS-B record whose position or flags are out of range is dropped and counted under
+  the bad-record error kind, one for each; the other records of its payload are applied, and a record
+  with only an unknown source, a bad measurement or a set reserved byte is kept.
+- **OA-RPL-078** A frame more than 2 minutes ahead of the clock and of its own feed's last frame is
+  held, not accepted: 9.9 minutes ahead, repeated among honest frames, never moves the clock and the
+  honest frames are never counted as regressions.
+- **OA-RPL-079** Each feed's frames are compared with that feed's own last frame: feeds whose receive
+  times differ by a constant under the tolerance count no regressions against each other, a frame
+  before its own feed's last is still a regression, and a feed steadily more than the tolerance behind
+  the others is held and never steps the clock.
+- **OA-RPL-080** A confirmed step marks every flight, programme and NOTAM row as stale until it is
+  updated; the marked rows are counted (`stale_marked`) and the rows still stale can be counted at any
+  time (`pipeline_stale_count`); eviction ages are as before.
+- **OA-RPL-081** A frame time equal to `i64::MIN`, the clock's "no frame yet" value, is held and counted,
+  never taken as the clock or as a candidate: five such frames neither step the clock nor let a later
+  frame a day ahead be taken as a first frame, and before the first frame it is held as well.
+- **OA-RPL-100** (proof) `clock_observe` never panics or overflows for any clock state, feed index (any
+  `usize`) and frame time (any `i64`, including the extremes) from any reachable candidate state (every
+  candidate count at most `CLOCK_CONFIRM_FRAMES`); a step is returned only on the frame that completes a run of
+  `CLOCK_CONFIRM_FRAMES` consecutive candidates of that frame's feed, with the saturated difference as its
+  delta, every candidate count is then cleared, no step is returned from an empty candidate state, and a frame
+  never adds candidates to another feed.
+- **OA-RPL-101** (proof) From any state the pipeline can hold (every feed with an accepted frame has it at or
+  before the clock), one frame that is accepted moves a running clock forward by at most `CLOCK_TOLERANCE_NS`
+  (2 minutes), or by at most `FEED_GAP_MAX_NS` (30 minutes) when no other feed has ever had an accepted frame,
+  and the state stays consistent with the clock that results.
+- **OA-RPL-150** A feed's candidate frames behind the clock continue one run only when each is within the
+  tolerance of the one before, in either direction: a genuine step back whose three frames arrive up to a
+  second out of order confirms on the third; candidates ahead of the clock continue a run when each is not
+  more than the tolerance before the one before and not more than 30 minutes after it. Candidates a day apart
+  each start a new run and never confirm.
+- **OA-RPL-170** A confirmed step shifts every ADS-B report time by the step (when the report times follow the recorder, see
+  OA-RPL-250) as it does the other tables' ages, and marks each aircraft stale (counted in `stale_marked`, counted by `adsb_stale_count`): a forward
+  step of an hour keeps every aircraft that was live, and a backward step of ten minutes accepts the next
+  genuine reports.
+- **OA-RPL-250** A confirmed step is held by the ADS-B table as pending, without moving any report time, until
+  the next report settles whether the report times follow the recorder's clock or keep their own: the report's
+  lag behind the clock is read both ways, and a reading fits when the report is at most 2 minutes ahead and at
+  most 30 minutes behind. If only the first fits, or both and its lag is no larger in size, the held times shift
+  by the step; otherwise if the second fits the table's `offset_ns` takes the step and the held times stay. A
+  report stamped by a clock that did not step, after a forward or backward step, is applied, not refused out of
+  order or too far ahead. Each resolution is counted (`domain_follows_clock`, `domain_kept_own`). The
+  offset and the pending step are hashed only when either is non-zero.
+- **OA-RPL-251** Ages are measured against the clock minus the offset and the pending step, so a sweep while a
+  step is pending evicts nobody the step did not age, however long no ADS-B frame comes.
+- **OA-RPL-252** A report that fits neither reading while a step is pending is refused as too far ahead and
+  counted, and the step stays pending until a report that fits.
+- **OA-RPL-253** Steps before the first report add; the resolution uses their sum.
+- **OA-RPL-254** The progress line's replayed span is computed with saturating arithmetic: a stream whose
+  clock steps are each representable but whose total span is not does not stop the run.
+- **OA-RPL-255** A file is read in pieces of at most `MAX_CHUNK` bytes; its size never sets an allocation.
+- **OA-RPL-276** Offline stream advance renews its finite reader allowance only between bounded steps; over input of
+  six scan quotas of garbage followed by a valid frame it emits that frame, conserves source bytes, takes at least
+  five steps, and no step's measured scan, CRC, copy or compaction work exceeds one quota.
+- **OA-RPL-171** A stale mark is cleared only by an accepted update that carries what the row shows: an ADS-B
+  report that is accepted, an SFDPS row whose position was not refused as older and that carries a position or
+  a flight status. A refused older position, or an SFDPS amendment with neither, leaves the row stale.
+- **OA-RPL-172** A TBFM row clears the stale mark only when it carries metering state (a delete, a meter fix,
+  a runway, a time or a freeze flag); a row of identity alone does not.
+- **OA-RPL-173** The stale marks are part of the state hash, in every table, written only when some row is
+  stale so a replay with none hashes as it did.
+- **OA-RPL-174** A confirmed step whose size does not fit in 64 bits is not applied: the clock and every age
+  are kept, the candidate state is kept as it was, and the step is counted under `clock-step-overflow`.
+- **OA-RPL-200** The position time is written only together with a position: a row whose position is absent or
+  malformed leaves the flight's position time as it was, whatever `positionTime` it carries, so a later valid
+  position older than that row's time (but not older than the held one) is applied.
+- **OA-RPL-201** Each flight keeps the timestamp of the newest SFDPS message applied to it. A message older than
+  that does not change the flight's status, controlling unit or computer id and is counted as a stale amendment
+  (`stale_amendments`). A message with no usable timestamp is
+  applied as before and counted (`no_source_time`). The source times and the counters are part of the state
+  hash, written only when some flight has a source time or a counter is not zero.
+- **OA-RPL-202** A claim on a flight-plan identifier held by another flight succeeds only if that flight's
+  newest SFDPS message is older than the claiming message; otherwise the old message does not take the
+  identifier, and is counted (`plan_refused_old`). A TBFM update for the identifier links to the owner. A claim
+  with no source time (TBFM, or an SFDPS message with no timestamp) takes the identifier as before.
+- **OA-RPL-203** A cancelled or replaced NOTAM leaves a tombstone (identity, and the `issued` time of the
+  cancelling or replacing notice). A new or replacing notice whose identity has a tombstone and whose `issued`
+  time is not later than the tombstone's is refused and counted (`tomb_refused`, an out-of-order row), so a
+  redelivery cannot bring it back (a tombstone with an unknown issue time follows OA-NOTAM-029); a cancellation or replacement of a NOTAM not held still leaves a tombstone,
+  so a cancellation that arrives first holds.
+- **OA-RPL-204** A tombstone is kept until the cancelled NOTAM's end (or cancelled) time if it was held and had
+  one, else for seven days of replay time from the cancellation (a redelivery arrives within hours; a week is far
+  past any seen), then dropped at the next sweep (`tomb_expired`). A confirmed step of the replay clock moves a
+  tombstone held for replay time with the clock (OA-RPL-263).
+- **OA-RPL-263** A tombstone's deadline records its basis: the notice's own end or cancelled time (feed time) is
+  never moved by a clock step; the seven-day span of replay time is moved by it, forward or back, so a step
+  never shortens a tombstone's protection (a redelivered old NEW is still refused after a forward correction
+  past the seven days).
+- **OA-RPL-264** When a merge or an after-frame hook ends the run with an error, the frame and gzip error
+  counts found so far are already in the pipeline's own counts, and the error is still returned.
+- **OA-RPL-265** `replay_state_digest` covers the basis of each live NOTAM tombstone's time (a span of replay
+  time, or the notice's own end), which decides whether a step of the replay clock moves it: two states
+  that differ only in that flag have different digests. Nothing is added while no tombstone is held, and
+  `replay_hash` is unchanged.
+- **OA-RPL-266** A recording with a monotonic time per frame and a genuine gap (the wall time elapsed is the
+  monotonic time elapsed, up to a difference within the clock tolerance of 2 minutes, the frame ahead of the
+  clock) is accepted at once at its own time (`Tick::RealGap`): no age is shifted, no row is marked stale,
+  and a flight silent for the gap expires under its age limit (an ACTIVE flight after 3 hours), also when
+  the first frame after the gap waited seconds in the recorder before it was stamped (OA-RPL-272).
+- **OA-RPL-267** A frame whose wall time is far from the clock while the monotonic time elapsed is short
+  (a step of +3 hours in 1 second, or a step back) is a step of the recorder's clock: handled by rules
+  4 to 6 as before, and counted in `Clock::mono_steps`.
+- **OA-RPL-268** A recording with no monotonic time (`OAF1` frames, or `process_frame`) replays exactly as
+  before the field existed: the same clock, tables, counters and `replay_state_digest`.
+- **OA-RPL-269** `replay_state_digest` covers every time-domain decision (counts, a running hash of each
+  decision's kind and elapsed times, and each feed's reference), written only once there is a monotonic
+  reference or a decision, so two replays that classify a gap differently differ.
+- **OA-RPL-270** The classification at its tolerance: elapsed times differing by exactly
+  `CLOCK_TOLERANCE_NS` (2 minutes) are time that passed, one nanosecond more is a step; a monotonic time
+  that went back, a frame with none, and a frame behind the clock are not classified as a real gap.
+- **OA-RPL-271** Monotonic times are compared only between frames of the same stream: two recordings of the
+  same feed from different recorder runs, whose monotonic origins happen to make a gap look genuine, are
+  not classified, and `process_frame_mono` and `clock_observe_mono` take the stream. A feed's monotonic
+  reference is dropped when a step confirmed by another feed forgets or re-bases its record.
+- **OA-RPL-272** The wall time elapsed since a feed's last frame is split exactly into the monotonic time
+  elapsed (time that passed) and a step (the rest). A step within the clock tolerance is noise; a larger one
+  goes through the candidate run, the vote and the confirmation of rules 4 to 6, and when it confirms the
+  ages shift by the step alone (never more than the clock's move), so a gap that is partly a step ages
+  every row by the time that passed and translates only the step.
+  `MONO_AGREE_TOL_NS` (10 seconds) agree, one nanosecond more is a step; a monotonic time that went back, a
+  frame with none, and a frame behind the clock are not classified as a real gap.
+- **OA-RPL-273** A cancellation removes the held NOTAM it names only when that version was issued at or before
+  the cancellation; a version issued after it is kept and the cancellation is counted (`cancel_stale`, hashed
+  only when not zero). Either way the cancellation leaves its tombstone, so the NOTAM held and the tombstone
+  issued time are the same in every arrival order of a notice, its cancellation and its reissue.
+- **OA-RPL-274** The longitude cover of a wide polygon set (more than half a turn) takes the largest gap between
+  neighbouring vertex longitudes from one sort, not a scan of every vertex against every other: the work grows as
+  n log n, and the cover equals the pairwise method's.
+- **OA-RPL-205** The tombstone table is of fixed size (set when the NOTAM table is made, by default the size of
+  the NOTAM table); when it is full the oldest tombstone is evicted and counted (`tomb_evicted`). Tombstones are
+  part of the state hash, after the NOTAMs, only when there are some or a tombstone counter is not zero.
+- **OA-RPL-206** Programmes whose title or element differ after byte 24 are different programmes: a longer
+  identity is kept whole in a fixed pool of cells made at init and compared whole on lookup. A new programme whose
+  title or element is over 512 bytes, or for which no cell is free, is refused and counted (`refused_long`,
+  reported as a full table); two different identities are never merged.
+- **OA-RPL-275** A NOTAM is its series (or `!` and its location when it has none), number and year. A local-format
+  row that cancels or replaces names the referred NOTAM by number and year; the referred series is `!` and the
+  row's own location, so the cancellation removes that office's NOTAM and not another office's of the same number.
+
+- **OA-RPL-180** Frames reach the clock in merged receive order, so a stream whose times run ahead cannot move
+  the clock ahead of another stream that still has frames: a stream walking 119 s per frame beside a stream
+  talking every second for 30 minutes leaves the clock never more than the tolerance past the second stream's
+  latest frame and never evicts its flight.
+- **OA-RPL-181** A forward run of `CLOCK_CONFIRM_FRAMES` candidates is a step with no vote (in merged order
+  the other feeds are silent over the gap); a backward run is a step only if the feeds backing the new time
+  (the stepping feed and every other feed with an open candidate on that side within the tolerance of the
+  frame) are at least as many as those backing the old clock (every other feed with an accepted frame, no
+  candidate and a last frame within the tolerance of the clock). A refused backward run is counted in
+  `steps_outvoted` and asks again on the feed's next candidate.
+- **OA-RPL-182** A feed whose times jump ten minutes back while three others agree is outvoted: no backward
+  step, the refusals are counted, and the clock ends with the three.
+- **OA-RPL-183** A feed ten minutes behind that speaks first in merge order starts the clock; three feeds that
+  agree ten minutes later take it with one forward step.
+- **OA-RPL-184** A step back of an hour on every feed at once is one backward step, however the frames
+  interleave, with every age shifted (nothing evicted) and the rows marked stale.
+- **OA-RPL-185** In a single-feed recording a frame later than the feed's last by at most 30 minutes is
+  accepted and the clock follows it, so frames 5 minutes apart move the clock each time with no step, and rows
+  age out as time passes.
+- **OA-RPL-186** In a single-feed recording a gap over 30 minutes is a confirmed step (the ages carry over the
+  pause), as for any run of three candidates.
+- **OA-RPL-187** Two interleaved feeds that are both sparse (gaps over the tolerance) do not freeze the
+  clock: the feed that speaks first runs alone while the other has no accepted frame, then the clock moves by
+  forward steps (11 over 30 frames of each feed, 2.5 minutes apart, trailing the newest frame by under 15
+  minutes) with no step back.
+- **OA-RPL-188** (proof) A step is returned only for three candidates; a backward step also needs the vote
+  (at least as many backers of the new time as of the old clock); a refused backward step is held and
+  counted with the run kept at the limit; three forward candidates in a row are always a step; a forward step,
+  a backward step, a counted refusal and a lone-forward advance are each reachable.
+- **OA-RPL-189** The limit of the single-feed rule: in a single-feed recording one wild frame less than 30
+  minutes after the feed's last is accepted (a gap and a glitch cannot be told apart), one more than 30
+  minutes after it is held as a candidate.
+- **OA-RPL-190** A feed that resumes alone after a pause, with another feed's last frame just before the pause
+  (merged order), takes a forward step after three frames: the ages of both feeds' rows are shifted and the
+  rows marked stale, not refused.
+- **OA-RPL-230** The pipeline's checkpoints are held in a ring allocated at construction (`checkpoint_ring`,
+  default 8,640, 24 hours at the default 10 s); when it is full the oldest undrained checkpoint is dropped
+  and counted (`checkpoints_dropped` in the summary) and the ring never grows, however many checkpoints
+  are recorded.
+- **OA-RPL-231** Consumers take checkpoints out with `pipeline_drain_checkpoints`: a run that drains as it
+  goes (the `oa-replay` binary, the benchmark loader) drops none, even with a ring of one.
+- **OA-RPL-232** `checkpoint_ring` of 0 and a checkpoint spacing under 1 second are refused when the
+  pipeline is built (a checkpoint hashes every table, so a shorter spacing would hash on every frame).
+- **OA-RPL-233** `replay_hash` is the hash of the table contents; `replay_state_digest` adds the replay
+  time, every field of the clock and the sweep and checkpoint cadence state: two pipelines with equal
+  content hashes but different clocks (one holding a candidate step) have different digests, and the
+  same further frames then step one and not the other. `replay_hash` is unchanged.
+- **OA-RPL-234** A failed write of a checkpoint line, the summary or the timing line stops `oa-replay`,
+  prints one line on stderr (a closed pipe is named) and exits with status 1; the checkpoint whose line
+  failed is not counted as printed.
+- **OA-RPL-235** A failing after-frame hook stops `run_streams_with` at that frame and its error is
+  returned; no later frame is read.
+
+## Current alert presentation (oa-display)
+
+- **OA-DSP-077** Bounded MSAW markers distinguish caution, warning and protection loss by shape and label, use the matching aircraft's current supplied position, and count off-map and unlocated alerts. Complete validation and list-budget checks precede mutation; a count header retains every alert category,
+  and an off-map alert keeps the WARNING and CAUTION counts with `OFF n` (OA-DSP-093).
+- **OA-DSP-078** Explicit scene and replay top insets preserve the default 104 pixel view, validate additional reserved header space before allocation, and clip map primitives to the resulting map viewport.
+
+- **OA-DSP-084** Codes 7500, 7600 and 7700 draw `HIJK`, `RDOF` and `EMRG` in the alert colour at every
+  block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
+  one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
+  shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
+- **OA-DSP-085** Every track doubt reaches the data block, at every block detail.
+  - **Tags.** Each tracker doubt reaches the target as its own flag and is drawn as its own tag:
+    `CST`, `UNC`, `RADAR?`, `MOV?`, `ID?`, `LQ`, `GND`, `GND?` and `R95?`. A full block also
+    carries `CS?` and `REACQ`.
+  - **Detail.** A full block is the callsign, the altitude row, the tag line and the Mode A line.
+    An altitude-only block is the altitude row and the tag line. A symbol-only target has the tag
+    line alone, and no block when it has no tag.
+  - **Placement.** A block is placed whole if it fits. Otherwise it is shortened to the callsign,
+    the altitude with its trend, and the tag line. If that does not fit either, no row is drawn,
+    and a block that held a tag leaves a dashed outline of radius 9 px on its symbol, in the target
+    colour.
+  - **Counts.** Blocks not placed are shown as `DATA BLOCK +<n> NOT PLACED` and blocks shortened as
+    `DATA BLOCK +<m> DECLUTTERED`, each also in the warnings. A shortened or unplaced block is
+    drawn whole again when the obstruction goes.
+- **OA-DSP-086** The vertical trend follows the altitude: an up arrow at or above 500 ft/min, a
+  down arrow at or below -500 ft/min, nothing between, and `?` when the rate is unknown. The shell
+  passes a known rate and marks every other one unknown. An arrow is written whole or refused
+  whole.
+- **OA-DSP-087** The data block never shows an altitude above the measured one: altitude is rounded
+  down to the lower hundred feet (4,949 and 4,950 ft show `049`, 5,000 ft shows `050`, -1 ft shows
+  `-01`), in the stored row as on the block.
+- **OA-DSP-088** The block shows `GND` while the aircraft's ground report is under 15 s old. It
+  shows `GND?` once that report expires, after a ground report and a position at one source time,
+  and after a contradicted ground report (OA-REG-022). `GND?` stays until a later airborne
+  position clears it or a later ground report shows `GND`; it does not expire. Ground state from
+  the session replaces only the target's two ground bits.
+- **OA-DSP-089** Banner rows are real conditions only, ordered unavailable, then degraded, then
+  the rest. Area proximity and approach path, which this build does not provide, take no row while
+  they have never reported and are named once on `NOT PROVIDED: AREA PROXIMITY, APPROACH PATH`; one
+  that reports or is inhibited keeps its row.
+- **OA-DSP-090** Doubt on an alert is drawn without widening it. A doubted MSAW marker has its outer ring
+  dashed, with the same pixel bounds as a solid one; a doubted CA pair has a dashed connector between
+  the aircraft, labelled `CA`. The first 64 doubted connectors of a frame are dashed.
+- **OA-DSP-091** The CA list has one row per active pair, `<A>/<B>` (callsign, or the address), `?` for
+  doubt, and `OFF MAP`, `NO POSITION` or `SUPPRESSED` when the pair is not drawn. Its heading is
+  `CA <n>`, with `(+k NOT LISTED)` for rows that do not fit. Doubted pairs drawn solid past the dash
+  cap are shown as `CA DOUBT NOT DASHED <n>` in the alert colour.
+- **OA-DSP-092** The frame shows `DATA hh:mm:ss AGE n S`, the newest track update and its age, in the
+  alert colour at and after the frozen limit, at the same instant as `PICTURE FROZEN`. No update, or
+  one dated in the future, is never shown as fresh.
+- **OA-DSP-093** An off-map MSAW alert keeps the WARNING and CAUTION counts in the heading and adds
+  `OFF n`; `PARTIAL` is used only for alerts lost for another reason.
+- **OA-DSP-094** In lost-surveillance mode the scope draws `SURVEILLANCE LOST` at three times the base
+  text size, centred in the scope area; text that does not fit refuses the frame.
+- **OA-DSP-095** The MSAW list, headed `LA <n>`, has one row per retained open alert: callsign or
+  address, WARNING, CAUTION or LOST, `?` for doubt, and `OFF MAP` or `NO POSITION`. It lists alerts
+  without a marker first, then by severity; rows that do not fit are counted as `(+k NOT LISTED)`.
+- **OA-DSP-096** Status-strip notices that share a row are joined with ` | ` in the alert colour and
+  fit within the profile's minimum width.
+- **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
+  DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
+  `NOT PROVIDED` or the data age. The row holds 96 characters, which fits the strip's 778-pixel
+  minimum width. The strip reserves the top 244 rows.
+
+## Controller interaction (oa-display)
+
+- **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
+- **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
+- **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
+- **OA-UI-004** Selection distinguishes absent, raw-track-only and full-flight-bound states.
+- **OA-UI-005** Address selection requires exactly one current target row and the expected generation.
+- **OA-UI-006** A raw-track-only selection is displayable but cannot enqueue a control intent.
+- **OA-UI-007** Binding refuses absent, ambiguous or mismatched full identity claims.
+- **OA-UI-008** Missing tracks, duplicate addresses, malformed reserved fields and stale views/generations have named refusals.
+- **OA-UI-009** Clearing selection never erases or retargets pending intents.
+- **OA-UI-010** Assigned and interim altitude set/clear requests are typed intents, separate from authoritative flight mutation.
+- **OA-UI-011** Handoff offer, accept, take and cancel intents name stable unit identifiers.
+- **OA-UI-012** The fixed 32-row SoA queue reports capacity without allocation, panic or silent drop.
+- **OA-UI-013** Each intent retains full identity, generation, view/input sequences, supplied issue timestamp and original typed request.
+- **OA-UI-014** Accepted input sequences increase strictly; retries and backwards sequences have explicit outcomes.
+- **OA-UI-015** Dispatch preflight rechecks current address uniqueness, generation and full identity against a non-backwards view sequence.
+- **OA-UI-016** Completion names the exact pending head sequence; a mismatch cannot remove it.
+- **OA-UI-017** Address reuse, disappearance and selection changes never rebind a queued intent.
+- **OA-UI-018** Selection/queue refusals and completion outcomes remain explicit and presentable.
+- **OA-UI-019** Interaction status uses the existing display list with bounded text and explicit viewport/capacity refusal.
+- **OA-UI-020** Display interaction does not mutate or depend on the flight subsystem; the regional bridge remains responsible for authoritative identity and authority validation.
+
+## Experimental workstation core (oa-workstation)
+
+These requirements describe only the recovered OpenATCA prototype grammar and its synthetic
+state model. They make no claim about current ERAM/STARS command syntax, response text, or
+operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
+
+- **OA-WS-001** The experimental parser accepts only the documented bounded prototype grammar;
+  unknown commands, extra fields, malformed numbers and entries over 96 ASCII bytes are refused.
+  Source test: `bounded_grammar_refuses_unknown_ambiguous_and_malformed_commands`.
+- **OA-WS-002** Prototype altitude edits preserve assigned/interim distinction, enforce the
+  current owning-sector check before shared flight-state mutation, and clear interim altitude
+  with the existing nil form. These are OpenATCA model behaviors, not an ERAM procedure claim.
+  Source test: `shared_altitude_edits_require_ownership_and_preserve_interim_distinction`.
+- **OA-WS-003** Prototype point-out request/acknowledgment and handoff offer/accept/control are
+  distinct operations with recipient/owner checks; the tests exercise only the `oa-flight`
+  coordination contract and do not assert operational-system parity. Source test:
+  `handoff_and_pointout_have_distinct_shared_state`.
+- **OA-WS-004** Display range and per-position data-block preferences remain local to each
+  position, while the prototype annotation and voice status use their shared coordination state.
+  Position preference storage is fixed at 32 records. Source test:
+  `position_preferences_are_separate_while_annotations_are_shared`.
+
+## Raw scope replay restart witness (oa-scope-replay)
+
+- **OA-SCP-200** Raw-only scope replay writes and verifies a restart witness.
+  - **The witness binds:**
+    - the adaptation and clip bytes;
+    - the declared receipt basis;
+    - the effective settings;
+    - the frame count;
+    - each frame's index, time (ns) and pixel hash.
+  - **Limits.** At most 1,000,000 bytes and 10,000 frames. Unknown fields, partial lists and wrong
+    times are refused.
+  - **Verification.**
+    - The checksum and metadata are checked before any output is created.
+    - Each recomputed frame is compared before it is published.
+    - A mismatch stops publication. Earlier matching frames may already exist, and the error says
+      so.
+    - A successful restart reproduces the same hashes.
+  - **Loss.** A lossy replay cannot write or pass a witness, even with `--allow-loss`.
+  - **Writing.** Nothing is overwritten.
+    - A recovery copy is synced under an exclusive partial name. Then a distinct final file is
+      created exclusively and synced.
+    - Both files remain after success.
+    - An interrupted final file is refused by strict verification; the complete partial can be
+      selected instead.
+  - **Limits.**
+    - SHA-256 gives integrity, not authentication.
+    - Replay restarts from the beginning, with no process state, supervision or failover.
+    - The sealed-data guard has no hard-link exception.

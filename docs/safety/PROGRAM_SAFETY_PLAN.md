@@ -68,7 +68,7 @@ signed risk acceptance (Order 8040.4C, Ch. 2).
 We follow the five steps of SRM for the system and for every change to it.
 
 1. **Describe the system.** The function, its inputs and outputs, the people who use it and the
-   environment. The descriptions are the requirements (`REQUIREMENTS.md`), the scope
+   environment. The descriptions are the requirements (`REQUIREMENTS.md` and `docs/requirements/`), the scope
    (`SCOPE.md`), the interface documents (`docs/interfaces/`) and the design documents
    (`docs/design/`).
 2. **Identify hazards.** For each function, what can go wrong: wrong output, missing output,
@@ -88,7 +88,7 @@ through the steps again for what they change.
 - Each hazard records: ID, function, cause, effect, severity class and its status, the rationale
   for the severity, the safety requirements that mitigate it, and references to source,
   verification and proofs.
-- Every requirement in `REQUIREMENTS.md` is classified as safety or non-safety, with a stated
+- Every requirement in `docs/requirements/` is classified as safety or non-safety, with a stated
   reason. None may be left unclassified. Every active safety requirement traces to a hazard and
   to an exact test or registered proof (`oa-trace`, run in CI).
 - CI refuses a hazard with no mitigation link.

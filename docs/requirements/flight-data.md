@@ -1,0 +1,100 @@
+# Flight data
+
+## M4 flight data: the per-flight record (oa-flight, oa-flight-sfdps)
+
+- **OA-FLT-001** A flight is keyed by its GUFI, or by the TFMS key (callsign, departure, arrival) where a source has no GUFI; a
+  key with a missing part (a zero GUFI, an empty callsign, departure or arrival, or a GUFI key carrying TFMS parts) is refused
+  as a bad key; one key is one flight and a GUFI flight is never a TFMS flight.
+- **OA-FLT-002** The assigned, interim and requested altitudes are separate fields. Each holds a form: one altitude, VFR on top
+  plus an altitude, VFR with no number, a block (assigned only), an altitude at a named fix (assigned only), or explicitly none
+  (interim only). A form the field cannot hold, an out-of-range value, an unused number that is not zero, an altitude operation
+  with no altitude, or an at-fix altitude without its fix is refused as a bad value and changes nothing.
+- **OA-FLT-003** Every field records when it last changed (the source's time), when it became available and the message it came
+  from; stating the value the record already holds changes nothing, not even the stamp.
+- **OA-FLT-004** An operation is available no earlier than its stamped time plus the measured lag floor and no earlier than any
+  operation before it (the clock never goes back); one stamped later than its receipt by more than the allowed clock
+  difference is refused as a bad time.
+- **OA-FLT-005** The plan lifecycle (proposed, active, departed, completed, cancelled, dropped) allows exactly the stated steps:
+  proposed goes to active, cancelled or dropped; active departs, completes, is cancelled or dropped; departed completes or is
+  dropped; dropped is reinstated by an active plan or completed or cancelled; completed and cancelled are final and a repeat of
+  the same end is a restatement. A step back, a step that skips one, or an operation on a flight or plan that is not there
+  (an operation other than setting a plan, which makes the flight) is refused and leaves the state; so is an amendment to a
+  flight whose plans have all ended. A refused operation never makes a flight. The one way past an ended plan is the refile
+  of OA-FLT-008.
+- **OA-FLT-006** Every refused operation is counted by operation and reason and listed with its key, times, message and the
+  state it found; a full list counts the entries it could not hold, so the counts stay exact whatever the list holds, and
+  operations equal applied plus unchanged plus refused.
+- **OA-FLT-007** A flight holds one plan view per reporting centre, because each centre reports its own status for the national
+  plan; a second centre's proposal after the first one's activation is not a step back; a dropped view reinstated is counted;
+  more centres than views are refused, never evicted.
+- **OA-FLT-008** Two plans for one flight are listed as conflicts: a different plan identifier on a live plan, and the key filed
+  again, which is a plan setting a plan identifier new to the flight on a view whose plan had ended (the view takes the plan) or
+  for a centre the flight has no view for while all its plans have ended (a new view). This is the only way past an ended plan.
+  A plan for a new centre on a flight whose plans have all ended with a plan identifier the flight already has, or none, is
+  refused as terminal.
+- **OA-FLT-009** An aircraft address held by two live flights, and a callsign, departure and arrival held by two live flights,
+  are each listed as a conflict naming both; both flights stay in the table; the address lookup returns the latest claimant and
+  a flight whose plans ended is no conflict.
+- **OA-FLT-010** A handoff is offered, optionally updated, accepted and completed when the owner becomes the accepting unit, or
+  is retracted, fails or ends in the accepting unit taking control; an offer does not move the owner; a step with no handoff
+  pending, a second offer while one is pending, and an update or a different acceptance after acceptance are refused.
+- **OA-FLT-011** A change older than the value a field holds is refused as stale and one at the same time with another value is
+  refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state
+  and ownership.
+- **OA-FLT-012** A flight leaves the table only by a removal that is written to the removal log first; a full table refuses a new
+  flight and evicts none; the sweep retires flights whose plans ended or that went silent, logged each, and removes none when
+  the log has no room.
+- **OA-FLT-013** After every step of every sequence of up to four operations over a fixed alphabet covering every operation kind,
+  and of random sequences of sixty operations, the audit of the table holds: keys, indexes and chains, views, altitude forms,
+  handoff units, stamps against the clock and the logs.
+- **OA-FLT-014** Over random sequences, a flight has at most one plan view per centre, flights created equals flights held plus
+  flights removed, and every removal is in the removal log.
+- **OA-FLT-015** The same operations in the same order give the same table, logs included, and the same digest after every step.
+- **OA-FLT-016** The table allocates nothing after it is made: the capacity of every collection is unchanged by twenty thousand
+  operations with sweeps.
+- **OA-FLT-017** The SFDPS adapter turns one decoded message into the operations it carries and no others: the plan from the
+  status, a departure from an actual departure time on an active plan, the assigned, interim and requested altitudes with
+  their forms (an interim stated as none is the state "none", not a number; VFR is never a number), the controlling unit,
+  the aircraft address and the identity, and one doubt operation for fields it could not read (OA-FLT-045); each
+  carries the message's own time and the time it was received.
+- **OA-FLT-018** A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event
+  makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted, and the owner or handoff is marked in
+  doubt (OA-FLT-045). The handoff events
+  make their own operations: offer, update, acceptance, retraction, failure and taking control.
+- **OA-FLT-019** A replay reads SFDPS recordings in receive order into the record, counts the lag of every message (received
+  minus stamped), skips frames before the window and ends at the first frame after it, and announces each operation's
+  availability time to the caller before applying it, so a question asked as of a time sees only what had aged in.
+  The report retains reader errors and sealed-frame counts encountered before a bounded window ends. With no rows the lag
+  prints `none`, as do the first and last receive times with no frames.
+- **OA-FLT-022** The operations of one message share its time and its message number and are not a tie on a shared stamp: a plan
+  made active and then departed in one message, and an owner and the handoff it ends, all apply; another message at the same
+  time with another value is still a tie. An owner older than the handoff it would end leaves the handoff and its stamp as they
+  are and is counted. A question is not advanced past an operation refused for its key or its time. Taking control, once a unit
+  has accepted, is by that unit.
+- **OA-FLT-023** The SFDPS replay tool refuses a recording directory the shared sealed-data guard names, before it lists or
+  opens anything, and exits 2; every recording it reads is opened through the same guard.
+- **OA-FLT-029** The adapter makes a callsign upper case and trimmed, and the replay keeps the latest position of each flight,
+  bounded, as of the time it ages in.
+- **OA-FLT-031** The replay remembers the time of the latest refile conflict of each flight, bounded.
+- **OA-FLT-033** The core lists every flight that claims an aircraft address, newest first, by walking the chain of the address
+  index, bounded by the table, and counts them all.
+- **OA-FLT-040** The replay drops the position and the refile time of a flight when the table removes the flight; positions held,
+  positions refused (table full), refile times held and refiles refused are printed, also at zero, and so are positions left out for
+  a parent-message stamp too far ahead of receipt or a position stamp later than its availability time; the two timestamp
+  rejection counts are separate. Positions without a time and stale positions are printed too (OA-FLT-047). A rejected position does not replace the last usable position.
+- **OA-FLT-041** A flight's own position counts only when stamped at or before the question and no more than 120 s before it.
+- **OA-FLT-043** H2 optional SFDPS replay observation retains source and receive time separately, identifies rows by stream/decoded-offset/row rather than recorder-sequence equality, and emits normalized operations, exact engine outcomes and resulting owner/handoff/altitude state. It is observed-state compatibility evidence, never independent controller prediction agreement.
+  Operation kinds run 1 to 18; kind 18 is the doubt operation.
+- **OA-FLT-044** H2 replay observations have explicit frame, row, event and output-byte budgets, a 64 GiB aggregate reservation of full opened input-file lengths (compressed on-disk bytes for `.oaf.gz`, plain bytes for `.oaf`), a 64 GiB decoded-byte budget and a 20,000,000 reader-step budget. The reservation is calculated from the actual guarded descriptors before any input bytes are read; per-input `reserved_bytes` is distinct from `bytes` actually read, which may be a prefix at the selected window end. A backwards window is rejected before output creation and by the shared audit replay entry point. A cap or sink failure stops with incomplete evidence and retained counters; a completed calculation means the selected compatibility window completed, not that every source file reached EOF, and does not imply qualified input or controller behavior. Audit state is single-use and starts empty.
+  Messages not decoded make the footer `INCOMPLETE` (OA-FLT-046).
+- **OA-FLT-045** A field the SFDPS decoder refused, or an owner or handoff unit given as unknown, is
+  marked in doubt on the flight (status, assigned, interim, requested, owner, handoff); the held value
+  stays but is never used as sure. A valid value clears the mark. The session view carries the marks;
+  a workstation entry authorized by the owner or the handoff is refused as `OWNER IN DOUBT` or
+  `HANDOFF IN DOUBT`; a clearance in doubt reaches the predictor as unavailable and an owner in doubt
+  as unknown.
+- **OA-FLT-046** SFDPS messages the decoder could not fit are counted as `not_decoded`; a run with any
+  is `INCOMPLETE` in the report and in the audit footer.
+- **OA-FLT-047** A position with no time is counted as `no_position_time`, and one more than 60 s older
+  than its message as `position_stale`; neither replaces the held position.
+- **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

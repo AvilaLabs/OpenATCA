@@ -2,7 +2,7 @@
 
 Status: written 2026-11-14 from one 62-second sample of the live SWIM SCDS TBFM feed. It
 describes structure only; it quotes no flight, airport, fix or arc value. The decoder
-(`crates/oa-tbfm`) and `REQUIREMENTS.md` (OA-TBFM-001 onward) are built on it.
+(`crates/oa-tbfm`) and `docs/requirements/inputs.md` (OA-TBFM-001 onward) are built on it.
 
 ## Method and what is not known
 

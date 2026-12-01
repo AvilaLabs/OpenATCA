@@ -2,7 +2,7 @@
 
 Status: written 2026-11-14 from one recording of the live SWIM SCDS TFMS feed. It describes
 structure only; it quotes no flight, airport, fix, facility or time value (value patterns are
-described in words). The decoder (`crates/oa-tfms`) and `REQUIREMENTS.md` (OA-TFMS-001 onward) are
+described in words). The decoder (`crates/oa-tfms`) and `docs/requirements/inputs.md` (OA-TFMS-001 onward) are
 built on it.
 
 ## Method and what is not known

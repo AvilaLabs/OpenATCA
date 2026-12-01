@@ -1,0 +1,579 @@
+# Tracking
+
+## M3 — Surveillance tracking (oa-track)
+
+### ADS-B-only tracker and its scoring (oa-track, oa-bench adapter)
+
+- **OA-TRK-001** A measurement (time of applicability, sensor id, position with covariance, optional
+  velocity with covariance, optional barometric or geometric altitude with quantisation, optional vertical
+  rate, address and identity; one 72-byte record) is validated before use: a position out of range, a
+  covariance that is not finite and positive definite, a bad velocity, an altitude or rate out of range, and
+  a missing address are refused with a typed reason and counted; no track is made from them. Bad
+  configurations (zero capacity, M above N, a non-positive time, an unknown filter mode) are refused.
+- **OA-TRK-002** On straight flight with noise taken from NACp 9, the tracker's position error is below
+  7 m RMS at 1 Hz (raw reports: 17 m) and its speed and heading errors are below 1 m/s and 0.2 degree; at
+  17 s input the one-second output stays under 25 m. The horizontal state lives in a local east-north plane
+  (`oa_geo::aeqd`, moved from `oa-truth` so both share it) re-centred on every update.
+- **OA-TRK-003** Position noise is the NACp 95 % bound over 2.448 per axis; with those values the mean
+  normalised innovation squared of a position is 2.0 (within 1.7 to 2.4), and a report that claims three
+  times the true accuracy pushes it above 3.
+- **OA-TRK-004** Constant-rate turns at 1.5, 3 (standard rate) and 6 degrees per second at 1 s input, and
+  3 degrees per second at 5 s input, are followed (position under 15 m RMS, heading under 3 degrees, scored
+  on the one-second output); the interacting pair beats a single straight-model filter with the same
+  process noise by 34 to 99 % in position and by 4 to 50 % in speed, and beats the best of three single
+  filters (process noise 0.05 to 5 m^2/s^3) by 0 to 99 % in position (the test prints the table).
+- **OA-TRK-005** On straight flight the pair costs nothing against one straight filter, and the model
+  probabilities follow the aircraft: the turn probability is above 0.8 in the middle of a turn and below
+  0.1 on a straight leg, and the turn rate estimate is within 0.5 degree per second of a 3 degree per
+  second turn.
+- **OA-TRK-006** An aircraft accelerating at 1 m/s^2 is tracked to under 10 m RMS position and 2 m/s RMS
+  speed.
+- **OA-TRK-007** The vertical filter (level and climb/descent models, quantisation as noise of variance
+  step squared over 12) tracks a profile of level, 2,000 fpm climb, level and 1,500 fpm descent with 25 ft
+  quantised altitudes to under 12 ft RMS and 120 fpm RMS, and its model probabilities exceed 0.9 in the
+  middle of each phase.
+- **OA-TRK-008** A track 600 km from the origin at 64 degrees north is as accurate as one at the origin
+  (position under 8 m RMS, speed under 1 m/s), because the frame is re-centred on every update and the
+  state (velocity and the whole covariance) carried through the change of the frame's axes.
+- **OA-TRK-009** A measurement that arrives out of order inside the window is applied by re-filtering from
+  stored state (decided again in time order, OA-TRK-230): with every fifth neighbour pair swapped, each swap is re-filtered and replayed exactly
+  once and the output after the last swap is bit-identical to the in-order run.
+- **OA-TRK-010** A measurement older than the clock by more than the window, one inside the window but
+  older than every stored state of its track, and an exact repeat (same time and sensor) are each counted
+  and dropped under their own counter; one inside the stored states is applied.
+- **OA-TRK-011** A track is confirmed by 2 reports within its confirmation window
+  (`init_confirm_window_ns`), the second at least one expected interval after the first (the
+  initiation delay is logged).
+  - **The window.** By default, 3 expected intervals (3 s). The live regional profile uses 20 s
+    (`ADSB_CONFIRM_WINDOW_NS`), readsb's own coverage-gap definition, so aircraft that report
+    less often than every second still confirm.
+  - **Restarts.** A lone report expires. A second report after the window restarts the track, and
+    so does a second report implying more than 700 kt. Each case is counted.
+- **OA-TRK-012** A silent track is flagged coasting from the first tick more than 3 expected intervals
+  after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
+  first tick more than 60 s after it (no tick after 160 s).
+- **OA-TRK-013** The fixed-rate output is a row per confirmed track at every whole second, one second
+  apart; update rows carry the reports' own times.
+- **OA-TRK-014** The same measurements give the same output bytes (the output digest and every column are
+  equal across runs and across a different table capacity).
+- **OA-TRK-015** Capacities are bounded and overflow is counted: reports of aircraft beyond the track
+  capacity are refused and counted one by one, output rows past the table capacity are counted, and track
+  log entries past the log capacity are counted.
+- **OA-TRK-016** Two aircraft crossing 120 m apart keep their own addresses and each stays within 50 m
+  of its own truth: identity is the address, never the kinematics.
+- **OA-TRK-017** After the tracker is built, every tracker-owned vector keeps its capacity through a run with
+  confirmations, late measurements, drops, restarts and overflow of the output, the log and the track
+  table. The fixed-capacity diagnostic checks capacities only; it does not prove that no same-capacity
+  reallocation occurred. The standalone counting-allocator gate is the allocation proof required by C5.
+- **OA-TRK-018** The ADS-B adapter sets each report's own noise.
+  - **Position.** Per axis, the NACp bound over 2.448. NACp 8 to 11 are checked against the
+    DO-260B bounds.
+  - **Velocity.** Computed from ground speed and track, with its covariance from NACv.
+  - **Altitude.** Quantised to 25 ft.
+  - **Unknown accuracy (live mode).** A report with NACp 0, no NACp in the carry age, or a source
+    that is not ADS-B takes the NACp 5 bound, 926 m (`UNKNOWN_POSITION_EPU_M`). An unknown
+    accuracy is never taken as better than the 14 CFR 91.227 minimum.
+- **OA-TRK-019** NACp, NIC, SIL, version and NACv are carried forward at most 60 s.
+  - **No quality in that age.** Quality mode removes the row, as truth's `no_quality_in_age`
+    does. Live mode tracks it at the unknown accuracy.
+  - **Velocity without NACv** is used and counted: as NACv 1 in quality mode, and at 10 m/s per
+    axis in live mode (`UNKNOWN_VEL_SIGMA_MPS`, the loosest NACv bound).
+  - **Geometric altitude only.** The row passes, flagged geometric.
+- **OA-TRK-020** The adapter has two admit modes.
+  - **Quality** (scoring and scope replay). Its gates are `oa_truth::quality_check`. On a mixed
+    batch, its removals by reason (stale flag, source, no quality, NACp, NIC, SIL, version) equal
+    `oa-truth`'s.
+  - **Live** (the regional session's tracker). Every report with a valid position is tracked,
+    whatever its source type or stale flag. A report that fails the 91.227 bar carries
+    `M_LOW_QUALITY` (NACp under 8, NIC under 7, SIL under 3, version under 2, any of them unknown,
+    or a source that is not ADS-B). Only an invalid position is removed.
+- **OA-TRK-025** The scoring run's configuration comes from the measured interval distribution of set A:
+  the expected interval is the median, the initiation interval the 90th percentile, the drop time truth's
+  leg gap (120 s).
+- **OA-TRK-027** The retained tracker resynchronization path emits exactly one current report-time row: it
+  carries the resynchronization report time and address, uses the filter state initialized from that report,
+  increments the resynchronization count once, and is not duplicated by a later tick. Current verification:
+  `confirmed_in_order_resync_emits_only_its_current_report_row`
+  (`crates/oa-track-core/src/tracker.rs:3097-3159`).
+
+- **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
+  and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three
+  aircraft whose reports arrive scrambled by up to 14 positions, with wild positions and exact and
+  different-sensor repeats, every output bit and every counter equals a reference that stores a full filter
+  state in each ring slot and uses the same filter equations.
+- **OA-TRK-041** A tracker filled to `MAX_TRACKS` aircraft with more reports each than the ring holds
+  refuses the next aircraft under its own counter, re-filters a late report of a track in the full table,
+  and reallocates no buffer.
+- **OA-TRK-042** Tracker table memory is linear in track capacity. The full default table and
+  rollback pool fit within 2,300 bytes per track plus the raw-altitude history from OA-TRK-355
+  (32 bytes per track and 32 bytes per reserved snapshot). At 38,000 tracks without the fixed
+  rollback pool, the table still uses less than 2,300 bytes per track.
+
+### Radar fusion with registration (oa-track: radar, assoc, registration, fusion; study binary oa-track-fusion)
+
+- **OA-TRK-030** A radar plot (slant range, azimuth, Mode C altitude) becomes a position in the track's local
+  plane by the exact inverse of the WGS-84 east-north-up forward model the simulator uses (spherical start
+  for the elevation, Newton on the target height), earth curvature and height included; the result inverts
+  the forward model to within a millimetre and agrees with `oa-sensorsim`'s forward model.
+- **OA-TRK-031** The plot covariance is first order in range, azimuth and height (along-range from range and
+  height error, cross-range from azimuth times the ground range) with the range and altitude quantisation
+  variance added, and matches a Monte Carlo of the conversion.
+- **OA-TRK-032** Height comes from Mode C, else from the track the plot is tested against, else the plot is
+  refused; Mode C altitude carries its quantisation noise.
+- **OA-TRK-033** A registration bias is subtracted from the raw plot and its variance added to the plot's.
+- **OA-TRK-034** An invalid site or plot (non-finite, out of range, zero period) is refused with a named
+  error and never converted.
+- **OA-TRK-035** The assignment of plots to tracks within a gate is solved exactly (components of the gate
+  graph by union-find, a padded square problem per component, Hungarian method with potentials) and equals
+  an exhaustive search on random instances; nearest neighbour is worse where two plots want one track;
+  components above 160 fall back to greedy and are counted.
+- **OA-TRK-036** A pair at or above the gate is never assigned; a plot whose assigned track has a competitor
+  within the ambiguity margin is marked ambiguous.
+- **OA-TRK-037** The per-radar range and azimuth bias estimate converges to the true bias with an uncertainty
+  that is honest (the error is within 3 sigma over repeated runs).
+- **OA-TRK-038** A residual beyond 4 sigma is rejected and the estimate is clamped to its limits.
+- **OA-TRK-039** A reference with a larger position uncertainty moves the estimate less.
+- **OA-TRK-048** Radar-only initiation needs 3 plots in 4 scans of one radar, consistent in position,
+  speed, acceleration and altitude; one or two plots never make a track.
+- **OA-TRK-049** Two isolated false plots never make a track.
+- **OA-TRK-050** A Mode A code alone never assigns a plot, on any track.
+- **OA-TRK-051** A plot carrying a Mode S address goes to the track keyed by that address (created if need
+  be) and to no other, whatever the kinematics say.
+- **OA-TRK-052** No decision reads the simulator's truth label: scrambling every label leaves the tracker's
+  output byte-identical.
+- **OA-TRK-053** Two tracks crossing at one altitude are held (the plot is not applied) while an assignment
+  is ambiguous; identity is never swapped on kinematics alone.
+- **OA-TRK-054** Registration learns a radar bias from ADS-B tracks of NACp 9 or better (at least 3 updates,
+  newest at most 5 s old, predicted position sigma at most 15 m, altitude known, range at least 5 km),
+  applies it to radar-only plots and publishes per-radar estimates over time. Invalid configuration and
+  input are refused.
+- **OA-TRK-055** Synthetic truth is exact by construction: a smooth analytic path (straight legs, turns,
+  climbs) written as one-second knots, interpolated by `oa_truth::truth_at` within a centimetre of the
+  analytic path.
+- **OA-TRK-056** Synthetic paths are ordered and bounded (addresses, legs, times); invalid input is refused.
+- **OA-TRK-285** A synthetic path is refused when its start or any knot position is not finite or lies more
+  than 20,037,508 m (half the Earth's circumference) from the plane origin, or when an altitude or vertical
+  rate is past 204,800 ft or 262,144 fpm; no truth is built from it.
+- **OA-TRK-286** A row whose only altitude is geometric passes it flagged geometric whether the source flag
+  or the geometric column carried it, so the tracker counts it as a skipped altitude either way.
+- **OA-TRK-287** A radar site's scan epoch must lie in [0, 4e18] ns (1970 to about 2096); any other epoch
+  is refused at configuration. A scan number is computed with checked arithmetic: a plot timed before
+  the site's epoch is refused and counted with the plots refused by validation, never given a clamped
+  scan number, so radar-only confirmation counts hits one rotation apart.
+- **OA-TRK-289** The tracker configuration the fusion layer derives from a site passes the tracker's
+  validation for every rotation period a site accepts (100 ms to 600 s, both ends included): the drop
+  time is never below the clock-step limit it must exceed.
+- **OA-TRK-290** Once the output table is full, an advance computes no further row: the rows it could not
+  emit (the remaining ticks of each confirmed track, to the tick at which the track is dropped) are
+  counted in the table's overflow count in one pass over the tracks, with no work per tick. One
+  confirmed track, a one-row table, 100 ms ticks and an advance of one hour compute at most two rows
+  (36,001 before) and count exactly the rows left out.
+- **OA-TRK-291** The fusion layer's processing path (queues, ready inputs, per-radar association lists,
+  events, initiation lists, candidates, track records, registration history, assignment log) runs in
+  buffers made at start with named capacities and cleared and reused; a buffer at its capacity
+  refuses and counts. Under three radars, registration, Mode S and radar-only plots over 384 s no
+  such buffer changes address or capacity (a check on the buffers: it does not see a temporary
+  allocated and freed within a call). The two per-key tables (hold runs, registration keys) are
+  among the buffers checked.
+- **OA-TRK-292** The fusion layer's per-key tables are fixed-capacity open-addressing hash tables
+  made at start (linear probing, backward-shift deletion, a fixed hash with no seed): lookup,
+  overwrite and removal agree with an ordered map; a new key into a full table is refused and
+  counted and the table never grows; removal under collisions leaves every other entry findable;
+  retention of a subset leaves exactly that subset. The order in which entries are evicted is the
+  order the ordered maps gave.
+- **OA-TRK-293** The tracker, fusion layer and their helpers call no platform maths function in
+  production code (`sin`, `atan2`, `exp`, `ln`, `hypot`, `powi`, `mul_add` and the rest of a fixed
+  list); the elementary functions are `oa-math`'s, so a run is the same bits on every IEEE-754
+  machine (RULESET B6). The check is itself tested against a planted call.
+- **OA-TRK-294** The model probabilities after an update equal the softmax of the log weights
+  `ln(prior) - q/2 - ln(det)/2` to 1e-12 in every regime (large and small innovations, overflowing
+  determinants, a singular model, an infinite form), the larger being exactly 1 before the floor;
+  the stay probabilities of the Markov transition are `exp(-dt/tau)` for each dwell time.
+- **OA-TRK-295** A filter's carried sine and cosine of its frame origin's latitude stay within 1e-13 of
+  those of the origin it labels through thousands of updates, and the frame rebuilt from them
+  projects as `frame_new`'s does.
+- **OA-TRK-297** The fusion layer records where a bucket's work goes and what its work limits leave out:
+  tracks predicted for association, coarse-window width, wide-list tracks and overflow, emitted coarse
+  candidates and visits, exact gate work, polar build/query work and attempted query count, anonymous
+  plots deferred when association work is incomplete, initiation tests and work, the separate bounded
+  initiation-refusal pass visits, and candidates alive at most. Polar work shares
+  `MAX_BUCKET_POLAR_WORK` across all radars in a bucket. `polar_index_query_work` per
+  `polar_index_queries` is charged work per attempted lookup (including a capped lookup);
+  `polar_index_build_work` per `polar_index_track_visits` is charged work per slot visit across the
+  wide-track classification and posting-build passes, including sorting work in the numerator. These
+  are work counters, not elapsed-time or latency measurements. Candidate visits and exact gates share
+  `MAX_BUCKET_TESTS`; neither budget promises an equal per-radar share. Counters are diagnostics and
+  are not read back by the layer.
+- **OA-TRK-307** Proved (Kani, `fixed_map_agrees_with_a_reference_model_2_slots`): `FixedMap` agrees with a
+  reference list through any sequence of insert, get, remove and retain: no key is lost or duplicated, `len`
+  is the number of held keys, an insert is refused exactly when the key is new and the table is full, and
+  nothing panics or indexes out of bounds.
+- **OA-TRK-298** WITHDRAWN: proximity-based candidate merging and cancellation conflicts with E7.
+  Replaced by OA-TRK-323 and OA-TRK-324; anonymous hypotheses stay separate and visibly unidentified.
+- **OA-TRK-299** If a work or pair limit leaves any anonymous gate unfinished in one radar-bucket,
+  every anonymous assignment from that radar-bucket is invalid: an omitted edge can connect apparent
+  components or change a winner. Every anonymous plot is deferred from both update and initiation and
+  the plots whose own gating was unfinished are counted by `anon_plots_ungated`, all plots deferred
+  because the graph is incomplete are counted by `assoc_incomplete_deferred`, and the batch is counted
+  by `assoc_incomplete_batches`. Hard-address assignments remain independent. The association loop starts
+  at a plot that depends deterministically on the bucket and radar, spreading completed gate work around
+  the scan. When gating completes, the result is independent of that starting point. A solver refusal on
+  a complete graph likewise defers every anonymous plot and counts it in `assoc_refused_deferred`.
+- **OA-TRK-300** The coarse association window is per track, so one uncertain track does not widen
+  every query.
+  - **Wide tracks.** A track whose window exceeds the standard search radius goes on a
+    fixed-capacity wide list, which is tested against every anonymous plot. A track's window is the
+    coarse margin plus eight standard deviations.
+  - **Index.** The bounded polar index is queried at the standard radius. Width-band upper bounds
+    and outward-padded radial cells select candidates, and the exact `coarse_passes` predicate
+    filters them.
+  - **Completeness.** The index results merged with the wide list must contain every eligible track
+    that could pass its own window. This is a requirement on the implementation; the regression
+    tests do not prove it for all inputs.
+  - **Incomplete graphs are deferred whole** (OA-TRK-299) in either of these cases:
+    - a track is left off a full wide list (`wide_full`);
+    - an index build or query reaches `MAX_BUCKET_POLAR_WORK`. Partial results are then cleared.
+  - **Over budget.** A candidate list over its gate-visit share is ranked by distance and track
+    index, and only the nearest are gated (OA-TRK-222).
+  - **No timing claim.** These budgets bound charged work. No latency or real-time claim is made.
+- **OA-TRK-301** Initiation tests an anonymous plot against the anonymous candidates near it, found in a
+  grid of the candidates by predicted position (cells and a wide list of fixed capacity for the candidates
+  whose reach exceeds the standard one), and converts the plot once. The candidates tested for a plot are
+  every candidate the all-candidates test could pass; a candidate that finds the wide list full is not
+  tested in that bucket and is counted in `init_wide_full`; `init_tests` counts the exact tests and
+  `init_visits` the candidates the grid returned.
+- **OA-TRK-403** Radar initiation reserves enough shared bucket work to read and compact the
+  largest candidate list a radar's plots could leave. A candidate that reaches confirmation can
+  retire into the tracker when search uses all its remaining allowance. Other radars can use
+  any credit left after actual retirement work is charged.
+- **OA-TRK-302** A track's expected update interval is the shortest scan period among the radars that
+  updated it within their last three periods (as of its newest update), and it is flagged coasting when
+  its newest update is older than three of those intervals; a track no radar updated that recently keeps
+  three of the configured expected interval (the longest scan period). The time to drop a track is
+  unchanged.
+- **OA-TRK-303** A candidate takes no hit later than its window: a candidate whose first hit is more than the
+  initiation window of scans before a radar's plots of the bucket is expired before those plots are
+  offered to it, whether or not the radar delivered plots in the buckets between.
+- **OA-TRK-304** WITHDRAWN: fresh-track proximity does not prove ownership of a free plot.
+  Replaced by OA-TRK-323; the plot remains available to its own candidate.
+- **OA-TRK-305** WITHDRAWN: exactly one track per anonymous aircraft assumed proximity established
+  identity. OA-TRK-323 retains source hypotheses; tracking quality reports their duplicates explicitly.
+- **OA-TRK-306** The production association index is a fixed-capacity polar posting array: one posting per
+  standard-width track, keyed by an upper-bounded 512 m window band and a 500 m slant-range cell, with
+  unsupported or singular track terms in an ALWAYS class. A query seeks only the radial cells widened by
+  a full cell at both ends, then applies `coarse_passes` (including its wrapped azimuth/cross-range test)
+  to each visited posting. It returns ascending track indexes; the polar query uses budgeted heapsort or
+  a stable two-pass radix ordering according to the candidate count. For every plot in the supported
+  range/azimuth domain, the output is a superset of the tracks `coarse_passes` accepts, including
+  width/range boundaries, wrapped azimuths, nadir and non-finite terms. This universal property is an
+  implementation requirement, not a claim established by a finite test set. The fixed build/query work
+  cap and incomplete-graph fallback are OA-TRK-300; this association index does not use geographic
+  projection, latitude bands, or longitude seam cells.
+- **OA-TRK-312** A track position that cannot be represented (not a number, past the projection's chart,
+  or not within an `i32` of 1e-7 degree) is never a coordinate: a tick or update row for it is not emitted
+  and is counted in `TrackerStats::rows_unrepresentable`, and a coordinate conversion in the tracker, the
+  radar conversion and the scorer refuses such a value instead of saturating it to an integer (a row at
+  0, 0 degrees).
+- **OA-TRK-313** A plot at the antipode of a filter's frame, where the chart has no differential, is a
+  counted position jump (`jump_rejected`), leaves the filter unchanged, and never puts NaN in a state; the
+  tracker uses the `try_*` forms of the frame functions of `oa_geo::aeqd` and handles `None`.
+- **OA-TRK-309** The allowance for a change of climb rate widens the gate and not the cost: a pair inside the
+  gate only by the allowance costs `RESCUED_COST_FRACTION` of the total gate, so it is assigned only where no
+  better pair wants either side, and the allowance stops growing at `GATE_MANEUVER_MAX_DT_S`.
+- **OA-TRK-310** A plot placed under the vertical (its range under its altitude by less than the slack, so the
+  point is over the antenna) converts to a position covariance the tracker accepts: where the covariance is a
+  line (the determinant under `COV_LINE_RATIO` of the squared trace) its diagonal is raised by that fraction of
+  the trace, so the plot is applied and not refused for a non-positive-definite covariance.
+- **OA-TRK-323** Anonymous radar candidates retain their own source-local track hypotheses at confirmation.
+  Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a
+  candidate, suppress its free plots or establish duplicate aircraft identity.
+- **OA-TRK-324** `O_IDENTITY_UNCONFIRMED` (16) marks every row whose key is not a confirmed aircraft
+  address.
+  - **Radar-only keys.** Every emitted or predicted row keyed in the reserved radar-only
+    namespace carries the flag. The key is a local handle and may describe the same aircraft as
+    another hypothesis.
+  - **Anonymous addresses.** Non-ICAO addresses (bit 24) also carry it. They are tracked under
+    their own key, separate from any ICAO address with the same low 24 bits.
+  - **Full ICAO addresses** do not carry the flag for being addresses.
+- **OA-TRK-325** Initiation has a named work budget shared by all radars of a bucket. The remaining
+  budget is divided among radars with plots, carrying unused credit forward. Candidate visits,
+  address lookups, index construction/query, exact tests and retirement are charged before
+  their work; exhaustion preserves unvisited candidates, explicitly refuses omitted plots and
+  restores scratch buffers. Partial plot pairs never reach the assignment solver.
+- **OA-TRK-326** Aircraft addresses offered to fusion or radar validation fit 24 bits plus the non-ICAO
+  flag (at most `0x01ff_ffff`), or the radar's absent-address marker. An address outside that domain is
+  refused and counted before it can enter a pending queue or claim a reserved local radar key.
+  Local key exhaustion is refused without wrapping, issuing the absent marker or reusing a key.
+- **OA-TRK-327** A standalone, isolated allocation check runs selected real tracker and fusion, conflict-alert cycle and shared-predictor probe, SUA probe, runway final-monitor and assigned-runway-verification entry points after initialization with an observing global allocator. Its three allocation API controls must be observed; each claimed route and normal, degraded or explicit-overload outcome has exercise evidence; and any observed allocation, counter overflow, failed control or missing route fails the check. Results name the exercised synthetic scope and do not imply coverage of every possible input or real-time crate.
+- **OA-TRK-329** The coordinated-turn predictor computes the state mean from ten equally weighted
+  spherical-radial points of the stored five-dimensional covariance. A second ten-point set
+  applies the existing turn-discovery variance floor only to the predicted uncertainty: its
+  second moment is centered on the first set's predicted mean, then existing process noise is
+  added. The discovery regularization cannot shift that mean. The deterministic motion map and
+  initial turn-rate prior are preserved. Fixed-size square-root factorization accepts positive
+  semidefinite covariance, including exact zero directions, and refuses non-finite, asymmetric
+  or indefinite inputs without jitter or a fallback model.
+- **OA-TRK-330** A failed horizontal numerical prediction refuses the measurement, preserves
+  the prior filter state and increments a named numerical-refusal counter. Unavailable predicted
+  output is explicit and counted when an output row is withheld; a numerical refusal prevents
+  a capacity or synthetic-accuracy pass.
+- **OA-TRK-331** Numerical refusal while advancing a history anchor or replaying a late update
+  leaves the per-track state, history, category and output unchanged. The incoming update is
+  counted once as numerically refused; no partial replay or uncounted history loss is committed.
+- **OA-TRK-332** Read-only forecasts distinguish an absent track from numerical or coordinate
+  failure. Fusion counts failed eligible forecasts as loss, including association and registration
+  queries; an ineligible tentative hard-address track is classified before forecasting. A failed
+  forecast never establishes that an existing key has disappeared.
+- **OA-TRK-333** Starting with `output_new` and using the output append/clear operations,
+  every stored row fills all fifteen columns, preserves prior rows bit for bit (including
+  floating-point payloads), and keeps their lengths equal and within the configured capacity.
+  A full buffer preserves every column and saturating-increments its overflow counter.
+  Clearing empties every column while preserving the configured capacity, accumulated overflow
+  and each column's reserved capacity.
+- **OA-TRK-334** For a per-track report decision whose resulting track is confirmed, an applied,
+  begun or resynced report makes exactly one non-tick row attempt at that report's time and full
+  track address. Each attempt is accounted as a stored row, an explicitly unrepresentable row,
+  or output-capacity overflow. A rejected or unconfirmed report makes no report-row attempt.
+  During late replay only the newly inserted report may produce a report-time row; later
+  replayed history entries do not create backfilled report rows. Tick output is accounted
+  separately. Public lookup, clock admission and held-release behavior retain their own checks.
+- **OA-TRK-335** A numerical refusal inside a per-track update or late replay restores every
+  saved track-transaction field, history entry, prior output column and overflow value, including
+  refusal after a partial replay emitted output. The saved statistics are restored except for
+  one saturating numerical-refusal increment. Event admission and any clock/tick work preceding
+  that transaction remain recorded. No partially replayed state or row is committed.
+- **OA-TRK-336** At the production sensor-table capacity, live-sensor counting stays within the
+  table bound and cannot increase when only the clock advances with the same nonnegative drop
+  interval. Updating an existing sensor preserves its maximum accepted timestamp; inserting a
+  new sensor into a full table replaces the first least-recent slot and saturating-increments
+  eviction exactly once, preserving every other entry.
+  - Proved with Kani, at the production capacity: the count cannot increase when only the clock advances
+    (`full-sensor-monotonicity`), and the update and insert behaviour (`full-sensor-note-existing`,
+    `full-sensor-note-new`). Each proof states its fixture, timestamp domain and capacity; none implies
+    that the whole clock policy is correct.
+  - Tested, not proved: the count equals the number of sensors inside the drop interval, against an i128
+    reference, on 20,000 random full tables with clocks over all of `i64`, `i64::MIN` and `i64::MAX`
+    stored, and drops up to one day.
+- **OA-TRK-318** The coarse query lists each track at most once as it appends, so its output never
+  holds more entries than the index has tracks and a buffer sized for the tracks is never grown, whatever
+  the pieces of the rectangle share (tracks on the boundary of two pieces included); the tracks listed
+  are the same as when the output was sorted and deduplicated afterwards.
+- **OA-TRK-066** An output row without an altitude has NaN in the altitude, altitude variance and vertical
+  rate columns (not 0 ft) and the flag clear; the scorer takes the altitude through
+  `scored_altitude_ft`, which gives the absent value for a clear flag or a non-finite column; the
+  output digest hashes absent columns as zero, so it equals the earlier digest of the same run.
+- **OA-TRK-067** The tracker's plausibility check on the second report of a tentative track is the speed
+  rule `oa_adsb::jump_verdict` (category, ground speeds, hard cap), not a fixed 700 kt: a 950 kt
+  aircraft reporting 950 kt is not restarted, a 300 kt one that moves as far is, and one report
+  printing a fast category does not excuse a 2,782 kt displacement. The category is the track's
+  trusted one under `oa_adsb::category_observe`. The output digest of the ZAU clip is unchanged.
+- **OA-TRK-068** A measurement more than the step limit (10 s, the out-of-order window, a configured
+  value) ahead of the tracker clock does not move the clock or touch any track until a run of three in a
+  row, none earlier than the one before by more than the window, confirms it (the others are counted as
+  held and applied after the step; see OA-TRK-191, OA-TRK-192, OA-TRK-199); a confirmed step, and `tracker_advance` over a long gap, emit ticks
+  only while a track could still be live and jump the tick grid over the rest in one sweep, counting the
+  skipped ticks. `tracker_advance` is not subject to the limit (its caller, the replay clock, has its own
+  confirmed rules).
+- **OA-TRK-069** A time of applicability or an advance beyond about 146 years either side of the epoch
+  is refused and counted under its own reason, and a tick must be between 100 ms and a quarter of the
+  range, so rounding to a tick and stepping from tick to tick cannot overflow or stop advancing.
+- **OA-TRK-070** The assignment solver refuses a gate that is not a finite positive number, with a typed
+  error and every plot left unassigned (a NaN or infinite penalty makes the padded problem meaningless);
+  the same solver then works on a valid gate.
+- **OA-TRK-071** The assignment (union-find, component grouping, Hungarian method, greedy fallback, the
+  pair lookup and the ambiguity pass) runs in buffers allocated at start: their addresses and capacities
+  are the same after solves of every shape, and an input with more tracks, plots or pairs than the buffers
+  hold is refused with a typed error (counted by the fusion layer), never grown into. Fusion's own
+  association buffers are likewise unchanged across a run with holds and forced resolutions.
+- **OA-TRK-072** A plot with a Mode S address is applied to the track of that address only inside a wide
+  gate (chi-square, 3 degrees of freedom, tail about 8e-11); a gross mismatch is counted and not applied. A
+  track takes at most one plot per radar and bucket: of several Mode S plots the nearest, and no anonymous
+  plot once a Mode S plot has taken the track.
+- **OA-TRK-073** A flooded bucket costs a bounded amount: plots of one radar beyond 16,384 in a bucket,
+  pairs beyond the pair limit and exact gate tests beyond the test limit are counted and not processed;
+  the ambiguity and pair-lookup passes are one pass over the pairs, so 20,000 plots over 20,000 tracks are
+  associated in under 3 s in a debug build (the quadratic scans took over 3 s of that alone and grow with
+  the square), and a call that finds no input ready does not scan the queue.
+- **OA-TRK-074** Radar registration uses a reference aircraft only after it has made several residuals and
+  at least four distinct references are current, and only when its mean residual agrees with the median of
+  the others'; a few references that misreport their position (two of twelve, 250 m) do not move the
+  estimate, which stays within 10 m and 0.015 degree of the truth, and two references alone teach nothing.
+  Through the fusion layer, two of eight ADS-B aircraft displaced 200 m leave the estimate within 20 m.
+- **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2
+  degree) is followed within a few scans of the references: a CUSUM over the residuals that passed the
+  agreement test restarts the estimate at their mean, counted and published with each estimate; an honest
+  steady radar over 9,600 residuals is never restarted.
+- **OA-TRK-076** Two aircraft flying together 90 m apart, every plot of which is ambiguous, are not starved:
+  a track whose last two plots were held takes the next on the assignment's evidence (counted), where the
+  plain hold applied none of the 74; both tracks are confirmed and no third track is made.
+- **OA-TRK-077** A report is a duplicate when any report in the track's ring has its time and sensor, not
+  only the newest or the one just before it: a repeat of one sensor's report after another sensor's report
+  at the same instant is counted and not applied again, in order and out of order.
+- **OA-TRK-078** A late report applied by re-filtering keeps the track's run of rejected reports when the
+  replay itself had no rejection, restart or resync (OA-TRK-231), so the rejection that would have
+  re-initialised the filter still does.
+- **OA-TRK-081** A plot in the overhead cone (within about three degrees of the vertical, where the
+  height barely depends on the elevation) is converted, by bisection on the elevation, to within 5 mm of
+  the point it was made from; a plot whose altitude is higher than its range reaches by up to 500 m (the
+  range error of a radar) converts to the point under the vertical, and only a larger discrepancy is
+  refused, with its own error.
+- **OA-TRK-082** Time passes for the tracks when every sensor is quiet: advancing the fusion layer to a
+  time with nothing pending still runs the tracker to the end of the last completed bucket, so a track
+  with no reports gets its fixed-rate rows, is marked coasting and is dropped at the drop time.
+- **OA-TRK-083** The antipode of a frame's origin is not projected onto the origin: it is placed half the
+  sphere's circumference away, so a report of a position on the far side of the earth is a jump the
+  tracker refuses, not a coherent update.
+- **OA-TRK-084** The fusion layer's bookkeeping does not grow with the run: the per-address registration
+  table is cut back to the tracks the tracker holds whenever it reaches the tracker's capacity (an
+  address the tracker refused is not recorded), and the radar-only track records stop at a limit, counted,
+  and can be drained by the caller.
+- **OA-TRK-085** Every live track up to the configured capacity takes part in association: the
+  association's limit is not below the tracker's capacity, and a tracker configured for more than the
+  limit is refused when the fusion layer is made.
+- **OA-TRK-087** A report the tracker did not take (a repeat, or one refused for its covariance) does not
+  count toward a track's eligibility as a registration reference.
+- **OA-TRK-088** A bucket already processed is not processed again: inputs for it that arrive after the
+  advance past it are counted late and dropped, so batching the calls does not change what is
+  associated. An advance closes every bucket before its time, whether or not the bucket held an
+  input.
+- **OA-TRK-150** A report of a track whose newest report gives no ground speed (no category, a radar-only
+  track) is judged against the filter's own estimated ground speed once the track has two updates, not
+  against the 2,000 kt ceiling of "no category": a track steadily flying 300 kt is restarted by a report
+  displaced as a 1,500 kt move, a 900 kt track is not restarted by its own next report, and a track with
+  one update (no estimate yet) is judged as before.
+- **OA-TRK-151** The matrix solve of the assignment breaks an exact cost tie by the lowest track index: two
+  tracks equally good for one plot give it to the lower, whatever the order of the pairs.
+- **OA-TRK-172** A radar plot whose time is outside the tracker's own limit on a time of
+  applicability (about 146 years either side of the epoch) is refused by validation and counted with the
+  other refused plots; plots at the smallest and largest times and one past the limit either way are
+  refused, and no time difference taken of a plot's time can overflow.
+- **OA-TRK-173** The tracker keeps the newest update time any track has had and uses it, not a scan of
+  every slot, to jump over the ticks that no track could still use: the rows of a run with drops and gaps
+  of hours are those the full scan gave, bit for bit, and the kept time is never older than any live
+  track's.
+- **OA-TRK-174** A radar's registration estimator has a configured number of reference slots (256 by
+  default, allocated at start). A reference keeps its slot while its aircraft makes residuals and gives it
+  up only after six scans without one; an aircraft that finds every slot held is ignored and counted. With
+  300 aircraft eligible in every scan registration starts within a few scans and the estimate is as good as
+  with twelve.
+- **OA-TRK-175** The run of plots held for ambiguity is kept per track and radar, so each of several
+  overlapping radars holds its own plots before one is applied on the assignment's evidence; a full table
+  drops the entry touched longest ago (the lowest key among those) and counts it.
+- **OA-TRK-176** A track is marked (a flag on its output rows) while a Mode S plot of its address has
+  fallen outside the wide gate of its position within the last three scans of a radar, and the mark is
+  counted; the position, the filter and the assignment are not changed. An ADS-B track 5 km from where two
+  radars see its Mode S plots carries the flag, an honest one does not, and the flag clears after three
+  scans without a contradiction.
+- **OA-TRK-177** Association uses the polar posting index and per-track wide list specified in
+  OA-TRK-300 and OA-TRK-306. Each returned candidate is checked with `coarse_passes` before exact gating.
+  Candidate visits and exact gates are charged to the bucket-shared `MAX_BUCKET_TESTS`; polar index
+  construction and queries are charged to the bucket-shared `MAX_BUCKET_POLAR_WORK`. No equal per-radar
+  work share is promised. A cap that leaves an anonymous candidate graph incomplete is counted and defers
+  that radar-bucket's anonymous plots as specified by OA-TRK-299. Universal candidate-superset correctness
+  is required by OA-TRK-300/306; finite tests and observed run times are evidence for selected cases, not
+  proof of that invariant or a strict real-time latency qualification.
+- **OA-TRK-190** The step limit is a configuration value (`clock_step_limit_ns`, default the
+  out-of-order window); a configuration with a limit below the window or not below the drop age is
+  refused.
+- **OA-TRK-191** No single measurement moves the tracker clock by more than the step limit once tracks are
+  live: one measurement 299 s ahead is held, the clock does not move and no track is swept; repeated
+  measurements 299 s, 598 s and so on ahead from one address and one sensor never move it, and the real
+  measurements that follow are all applied.
+- **OA-TRK-192** A measurement more than the limit ahead is held unless it completes a run of three
+  consecutive far-ahead measurements (each no earlier than the one before by more than the window) from at
+  least min(2, live sensors) distinct sensors and min(3, live tracks) distinct addresses, the run kept in a
+  bounded buffer of the last 8; with no live track, or with every live track its own address and every
+  live sensor its own sensor, it steps at once (nothing else is at stake). A run from one sensor does not
+  step while two are live and steps when a second joins; a whole-feed pause of 30 s steps after three
+  measurements and the tracks continue; one aircraft from one sensor after a 15 s gap steps at once.
+  A live sensor is one with a measurement accepted within the drop age of the clock, kept in a table of 64
+  (a full table reuses the least recently accepted place and counts it).
+- **OA-TRK-193** Proved (Kani, `gate_decide_is_total`): the clock gate is total and free of overflow and
+  out-of-bounds access for every time (the clock `i64::MIN` included), address, sensor and track count.
+- **OA-TRK-194** Proved (Kani, `gate_step_forward_needs_a_confirmed_run`): with live tracks, a far-ahead
+  measurement steps at once when only its own track and sensor are live, and otherwise only as the third of
+  three consecutive ones from the distinct sensors and addresses of OA-TRK-192.
+- **OA-TRK-195** Proved (Kani, `gate_step_back_needs_span_count_and_spread`): a step back needs at least six
+  late refusals with no accepted measurement between, spanning at least the out-of-order window of their
+  own times, from at least min(2, live sensors) sensors and min(3, live tracks) addresses, and moves the
+  clock to the newest of them; a sensor counts as live for this only if its newest accepted time is no
+  later than the run's newest time plus the window (a sensor live only because of data ahead of the real
+  time must not raise the bar for the real ones).
+- **OA-TRK-196** A tracker clock moved ahead of real time (a confirmed step from colluding sensors) comes
+  back: after a run of late refusals as in OA-TRK-195 the clock takes the newest late time, the tick grid
+  restarts after it, every track updated after the new clock is dropped and counted
+  (`time_future_dropped`), the step is counted (`time_steps_back`), the measurement that completed the run
+  is applied at the new clock, real tracks are rebuilt and output continues. Output rows after a step back
+  carry earlier times than rows before it.
+- **OA-TRK-197** A stale batch from one slow sensor while another delivers in-window data never steps the
+  clock back (an accepted measurement ends the run of late refusals).
+- **OA-TRK-198** Proved (Kani, `gate_accept_is_within_window_and_limit`): an accepted measurement is never
+  more than the step limit ahead of the clock nor older than the out-of-order window.
+- **OA-TRK-199** Confirmation delays measurements, it does not lose them: the far-ahead measurements of a
+  run (the last 8, kept in a buffer allocated at construction) are applied in arrival order at the new
+  clock, before the measurement that completed the run, each through the track's own ordering (in order,
+  duplicate, late), and counted (`time_held_applied`); a run that is refuted (an accepted measurement, a
+  step back, or a break in the run) discards its held measurements, which stay counted in `time_held`. One
+  aircraft from one sensor at 17 s intervals has every report applied and none held; two aircraft reporting
+  together 17 s apart on one sensor lose no report.
+- **OA-TRK-200** Sensors live only because of data ahead of the real time (a forged clock's) do not lock a
+  real sensor out of the step back: two colluding sensors that put the clock ahead, then one real sensor
+  with many aircraft, step it back after the run.
+
+- **OA-TRK-230** A report applied late (older than its track's newest update, inside the window) is decided
+  again with the stored reports after it, in time order, through the decision an in-order report gets
+  (initiation window, plausibility, position gate, rejection streak, resync): the track's hits,
+  confirmation, restarts, filter state and stored history equal those of the same reports arriving in time
+  order. A far, huge-covariance late report cannot confirm a tentative track that in-order arrival restarts.
+- **OA-TRK-231** The rejections, rejection streak and resync that the replay of a late report produces are
+  kept (a streak of 3 and a resync at the fifth rejection equal those of in-order arrival); the live streak
+  is put back only when the replay had no rejection, restart or resync (OA-TRK-078).
+- **OA-TRK-232** The tracker's velocity limit is the supported speed envelope of `oa-adsb`
+  (`SPEED_ENVELOPE_KT`, the highest category cap, 4,088 kt): one definition, no limit of the tracker's own.
+- **OA-TRK-233** A velocity up to the envelope is accepted (2,916 and 3,000 kt with and without velocity pass
+  alike); one above it is refused as a bad velocity and counted, and no track is made from it.
+- **OA-TRK-234** Exact repeats (same time, address and sensor) of a far-ahead or a late measurement do not add
+  members to a run, in the gate or in the held buffer: three repeats of one far-ahead report do not step the
+  clock, with other tracks live or with one track live that another sensor delivers.
+- **OA-TRK-235** When only the measurement's own track and sensor are live, the first far-ahead report steps
+  the clock at once and its exact repeats add nothing (counted as duplicates, none applied or held).
+
+- **OA-TRK-210** A radar plot's position covariance is in the target's own east-north frame: the range,
+  azimuth and height errors are linearised exactly (the elevation adjusting to hold the height) and rotated
+  into the target's local frame, so the ellipse is oriented along the true range axis at any latitude and
+  bearing, and matches a central finite-difference Jacobian of the conversion to 1e-6 of its trace at sites
+  from the equator to 85 degrees and targets 50 to 600 km away.
+- **OA-TRK-211** At 80 N and 500 km east, where the meridians have converged by 24 degrees, an elongated
+  plot covariance accepts a residual along the range axis and rejects the same residual across it.
+- **OA-TRK-220** The polar coarse index works in the radar's slant-range and wrapped-azimuth terms, so
+  geographic poles and the antimeridian do not create coordinate cells or discontinuities. A track
+  with singular or unsupported polar terms is in the always-included posting.
+- **OA-TRK-221** At nadir and near nadir, including ground range below 1 m, every track the exact
+  coarse predicate accepts is retained by a completed polar query. If its work cap prevents completion,
+  the query clears partial output and the incomplete anonymous graph is deferred under OA-TRK-299.
+- **OA-TRK-222** When the visit budget is shorter than the candidates, the nearest by coarse distance
+  (then lowest track number) are tested, not the lowest numbered; the plot is marked capped and the
+  incomplete radar-bucket is deferred under OA-TRK-299 rather than applied from a partial graph.
+- **OA-TRK-253** Interval statistics of measurements at the extremes of the clock, and the fusion tracker
+  configuration for a radar period at the largest value, saturate and do not overflow.
+- **OA-TRK-260** A plot's position covariance, given in the target's own east-north axes, is mapped into
+  the filter's plane as `J R J^T` (J the differential of the projection at the plot) before the gate and
+  the update: at 89.99 degrees, 0 to 90 degrees east, the normalised innovation equals the one computed
+  with an independent finite-difference J, and at 45 degrees likewise.
+- **OA-TRK-261** A known anisotropic physical ellipse, position and velocity, is the same physical
+  ellipse and velocity in east and north after the frame is re-centred, 1.6 km away near either pole and
+  at midlatitude (within 0.3 %).
+- **OA-TRK-262** A change of frame carries every model's position mean, velocity mean and the whole
+  state covariance (position and velocity blocks and their cross terms) by the differential of the
+  change of frame; a quarter turn exchanges the east and north blocks and cross terms.
+- **OA-TRK-263** A track's output position and velocity covariances are in east and north at the output
+  point: a track started from a plot returns its covariance and velocity at the start, at 45 and 89.9999
+  degrees and in the south, to 1e-4.
+- **OA-TRK-264** No order or selection in the tracker reads the sign or payload of a NaN: the greedy order of
+  a component larger than `MAX_COMPONENT` uses `oa_math::cmp_canon_f64`, so positive, negative and payload
+  NaN costs have one canonical order. When a plot has more coarse candidates than its visit allowance,
+  `coarse_distance` maps NaN geometry to zero; the bounded ranking packs the nonnegative distance bits in
+  the high portion and the track index in the low portion, then orders the integer keys. Thus all NaN
+  geometries produce the same selection and ties use track number. Real-data digests are unchanged where
+  no NaN reaches a migrated sort; a sort that does see NaN uses the canonical ordering rather than the NaN
+  sign (OA-TRC-260 keeps raw float-order and sign methods out of non-test workspace sources).

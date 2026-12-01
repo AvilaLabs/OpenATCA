@@ -1,0 +1,172 @@
+# Operations
+
+## I1/I2 — Read-only Tech Ops evidence core (oa-techops)
+
+This core is a pure bounded comparator for normalized status evidence. It does not collect live
+telemetry, authenticate reporters, expose a GUI or control interface, run PVER stimuli, create
+certification records, or certify service. Identities and limits are compared as caller-supplied
+claims; a match is explicitly unverified.
+
+- **OA-TECHOPS-001** The expected processor inventory is bounded and duplicate expected identities
+  are refused. Every expected processor has a result, including absent processors; unexpected
+  report identities are counted separately and never added to the expected denominator. Epoch
+  history is an explicit input: absent history is `INCOMPLETE`, and a regressed epoch is named as a
+  mismatch.
+- **OA-TECHOPS-002** Each expected processor and performance window supplies an independent
+  half-open sequence interval. The evaluator reports expected, unique, missing and duplicate
+  sequence counts, plus out-of-order sequence/time, outside-window, stale, future and telemetry-loss
+  findings. It does not infer an expected population from received rows.
+- **OA-TECHOPS-003** Source, epoch, clock domain, release-manifest, firmware, running-image, loaded
+  adaptation and on-disk adaptation claims are compared exactly. A mismatch remains named and
+  counted. Even complete equality yields `ClaimsMatchUnverified`, never `PASS`, because this core
+  has no authenticated evidence or profile authority.
+- **OA-TECHOPS-004** A metric window retains its profile/metric/processor/epoch/clock identity,
+  expected sample denominator, received/unique/missing counts, freshness and loss findings, observed
+  maximum and caller limit. Missing or invalid evidence prevents a complete result; a complete
+  reported exceedance is labeled unverified.
+- **OA-TECHOPS-005** Inventory, report-row, metric-row and per-window sequence caps are checked
+  before scanning or bitmap initialization. Invalid time/window contracts, duplicate expected IDs,
+  over-capacity inputs and arithmetic overflow return explicit refusal errors without partial PASS.
+- **OA-TECHOPS-006** UTC/GPS conversion uses the IERS positive-leap history, represents the
+  2016-12-31 leap second distinctly, and refuses invalid leap labels. Daily clock comparison takes
+  processor UTC samples, GPS-derived reference samples, the UTC day and alarm limit as explicit
+  inputs; it reports missing, duplicate, unexpected, unavailable and invalid evidence and never
+  reads a host clock or treats missing reference data as zero offset. Caller-supplied reference age
+  is checked against an explicit freshness bound. `parse_ubx_nav_timegps` accepts one bounded
+  UBX-NAV-TIMEGPS frame, verifies checksum and validity fields, checks the reported leap value
+  against the pinned IERS table, and returns a GPS reference for the same comparison API; it does
+  not authenticate the receiver or prove live source provenance. Conversion refuses beyond the
+  published leap table's confirmed horizon. Results remain unverified claims about supplied sources.
+
+## L23 I2 — Monitor/control model (oa-techops)
+
+This bounded model consumes plain values prepared by adapters. It does not collect telemetry,
+authenticate users or reports, persist an audit log, render a display, or connect to an RMM service.
+The L13 role registry is not yet landed; roles below are plain caller-supplied categories only.
+
+- **OA-L23-001** A bounded service/processor snapshot uses `(kind, parent_service_id, resource_id)`
+  as the complete identity and preserves each resource's parent,
+  service, reported state, reason, timestamp and clock domain. Fresh values retain `Up`, `Degraded`,
+  `Down` or `Unknown`; stale, future or incomparable timestamps become `Unknown` with an explicit
+  stale/clock reason and are never converted to `Down`. A view reports bounded total, unknown and
+  degraded counts. `inventory_resource_inputs` converts an actual `assess_inventory` result into
+  these values, preserving the service evaluation time and each processor's newest valid sample
+  time in the assessment clock domain; missing or incomparable times remain Unknown. Numeric IDs
+  may be shared across resource kinds, while a duplicate full identity is refused before output is
+  written. Absence is Unknown.
+  The `oa-safety::NetStatus` shell adapter is not integrated because the regional-session →
+  oa-techops F1 link is still pending; this crate does not claim that safety-net wiring is complete.
+- **OA-L23-002** Alarm instances bind the full resource identity `(kind, parent_service_id,
+  resource_id)` and preserve severity, raise time, clear time and acknowledgement time
+  in one explicit caller-supplied monotonic clock domain. A repeated active observation for the same
+  instance does not raise it again; clear is idempotent, and a cleared instance cannot be re-raised.
+  Operate and Configure categories may acknowledge an active alarm instance once. Clear before
+  raise, clear before acknowledgement, acknowledgement before raise, or a clock-domain mismatch
+  is refused without changing the alarm record.
+- **OA-L23-003** The plain role enum is `Monitor`, `Operate`, or `Configure`: all three can view,
+  Operate and Configure can acknowledge, and only Configure can validate threshold changes.
+  Threshold configuration is bounded to p99 latency limits from 1 ms through 60 s and tracks-per-scan
+  limits from 1 through 1,000,000. A plain event-intent value can be produced for adapter-side audit
+  wiring; it is not authenticated or durable evidence.
+- **OA-L23-004** A B3 latency claim retains caller-supplied p50, p95, p99, maximum, tracks per scan,
+  sample time and clock domain. The model rejects unordered percentiles, stale or incomparable
+  samples, and claims exceeding configured p99 or tracks-per-scan limits. Claims remain unverified;
+  no latency, track count, clock, or authority is synthesized.
+- **OA-L23-005** Resource and alarm input/output state are fixed-capacity and refuse excess work
+  before partial status. The respective caps are 256 resources and 256 alarm instances. No display or
+  Remote Maintenance Monitoring integration is implemented; RMM remains UNMET.
+
+## Privileged action audit log (E3, I10)
+
+- **OA-AUDIT-001** Each audit record binds a positive principal ID, one declared registry role,
+  action code, bounded ASCII target, positive caller-supplied nanosecond timestamp, bounded opaque
+  details, sequence number and previous digest. Version 1 uses fixed-width fields, little-endian
+  integers, zero-padded target/details, and the domain `OA-AUDIT-CHAIN-V1\0`; the record digest is
+  SHA-256 over that full canonical encoding with the digest field zeroed. The first sequence is 1
+  with an all-zero previous digest; each following sequence increments by one and binds the prior
+  digest. No alternate encoding is accepted.
+- **OA-AUDIT-002** The registry allows `monitor` to verify records, `operate` to release quarantine
+  items and submit vulnerability intake, and `configure` to issue adaptations, certify, flip or
+  roll back migration output, and disposition vulnerability findings. `operate` and `configure`
+  may perform runway assignment and alert-acknowledgement actions. Higher roles may perform
+  lower-level actions; a lower role is refused before
+  the action commit. Principal IDs, role claims and timestamps are caller inputs; this registry
+  provides no login, credential check, authenticated origin or authority validation.
+- **OA-AUDIT-003** The shell log uses fixed-size records and an OS-held nonblocking exclusive
+  lock on the opened log descriptor. Lock contention fails closed; closing the descriptor releases
+  the lock, so no stale sidecar lock needs recovery. The shell verifies the supplied count and tail
+  before appending, writes only at EOF, syncs the record and containing directory before returning
+  a plain receipt value, and fails closed on I/O, lock or sync errors. A privileged mutation must
+  consume the matching receipt value before commit; audit failure cannot invoke or commit that
+  mutation. The value is not unforgeable or authenticated; principal and role claims remain caller
+  inputs.
+- **OA-AUDIT-004** Verification checks records in sequence and reports the first malformed,
+  reordered, altered, deleted or truncated record. Every verify/read/append operation requires the
+  caller's trusted expected record count and tail digest and refuses a shorter or longer log than
+  that checkpoint. `oa-audit-verify` reports the first broken sequence and requires the checkpoint
+  on every invocation. The log is capped at 65,536 records. This detects changes relative to the
+  supplied checkpoint; a hash chain alone does not prevent full history rewriting together with
+  replacement of that checkpoint, and it does not authenticate who wrote a record.
+- **OA-AUDIT-005** Adaptation issue, certification, quarantine release, migration flip and
+  migration rollback append a bounded record before committing their action. If a later action
+  fails, its already-written intent remains visible for reconciliation; no failed action is
+  reported as committed solely because an audit record exists.
+- **OA-AUDIT-006** Every audit-log read, append destination, and parent directory synchronization
+  path is checked by the production `oa-sealed` guard before filesystem access; read and append
+  descriptors are verified after opening, and no append bytes are written until the destination
+  descriptor is verified. On Linux, append opens the destination through the retained verified
+  parent descriptor using `/proc/self/fd`, verifies and locks that same descriptor, and syncs that
+  same parent descriptor; its leaf open refuses symlinks with `O_NOFOLLOW`. Append refuses on
+  platforms without this directory anchoring. A sealed-path refusal or descriptor-verification
+  error fails the audit operation before the associated committed action.
+- **OA-AUDIT-007** The core principal registry accepts the existing bounded
+  `OACERT-LOCAL-PRINCIPALS-V1` two-column grammar and `OACERT-LOCAL-PRINCIPALS-V2` rows with an
+  explicit enabled/disabled status. Both require unique positive canonical decimal IDs and one
+  `monitor`, `operate`, or `configure` role. The fixed table admits at most 128 rows and the parser
+  admits at most 64 KiB; malformed framing, duplicate IDs, unknown roles, invalid status, excess
+  rows, and unknown or disabled principals are explicit refusals. Action authorization first
+  resolves the principal, then applies the existing three-role action matrix. This is local role
+  configuration only; it does not authenticate a login, credential, principal origin, or authority.
+- **OA-AUDIT-008** The shell registry loader opens a regular file through the production sealed
+  path guard, reads from the verified descriptor under the 64 KiB byte cap, rejects size changes,
+  hashes the exact bytes, and compares them with an independently supplied expected SHA-256 pin
+  before parsing. The registry bytes do not supply their own trusted pin. Path, descriptor, pin,
+  framing, and parse refusals return no registry.
+- **OA-AUDIT-011** `oa-audit-verify --watch` re-verifies the audit log every second against an
+  external checkpoint.
+  - **Checkpoint.**
+    - An `OA-AUDIT-WATCH-V1` config holds a nonzero generation, the expected record count, the
+      expected tail digest and `refresh_ms`.
+    - It is read through the sealed regular-file API, twice from one descriptor, and refused if
+      the two reads differ.
+    - No head computed from the log is trusted.
+  - **States.**
+    - **Pending/unverified:** the checkpoint does not match, or the sequence is truncated at or
+      before the expected count.
+    - **Pending/incomplete:** the next record is partial.
+    - **Broken record:** a record is malformed, reordered, altered, or has an invalid role. A role or
+      action refusal is reported apart from other chain breaks.
+  - **Alarms.**
+    - A count or tail mismatch becomes a checkpoint-divergence alarm after three stable polls.
+    - A quiet log is not stale.
+    - With `refresh_ms` positive, the publisher must advance the generation as a heartbeat; 0
+      turns the stale alarm off.
+    - One alarm instance is kept per class. Chain, role/action, checkpoint and monitor-unavailable
+      alarms clear only after a fresh exact verification. A stale alarm clears only when the
+      refresh contract is met.
+  - **Bounds.** 86,400 polls (24 hours); per scan, 65,536 records plus one, to detect an overlong
+    log; 1 MiB of output.
+  - **Limits.** The checkpoint, the principal and the publisher are claims; none is authenticated
+    or HSM-backed. The watch is not a migration gate or a vulnerability monitor.
+- **OA-AUDIT-012** The technician-shell `oa-certification techops-status` command uses the same
+  bounded `WatchPoller` as `oa-audit-verify --watch` to poll the audit log against the exact
+  operator-supplied sealed checkpoint config. It emits the typed verification state, active alarm
+  rows and existing Tech Ops alarm transitions in bounded output; only exact count-and-tail
+  verification reports a verified count, and no computed tail is accepted or emitted. One process
+  retains the fixed poll,
+  heartbeat, divergence and alarm-instance state; each invocation is limited to 86,400 polls,
+  24 hours, 65,536 expected records per poll plus one overflow-detection record, and 1 MiB output.
+  It exits 3 unless every poll ends verified (OA-CERT-011).
+  A one-shot query is an observation, not continuous monitoring. The checkpoint publisher and
+  principal origin remain unauthenticated caller claims, and this feature provides no RMM
+  transport, persistent alarm history, authenticated identity, or migration gate.

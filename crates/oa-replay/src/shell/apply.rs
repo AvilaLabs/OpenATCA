@@ -1,7 +1,7 @@
 //! Applying decoded feed rows to the flight table. Core (pure, B1): free functions over plain
 //! data, time passed in (B4), no allocation (C1).
 //!
-//! Rules (REQUIREMENTS OA-RPL-*):
+//! Rules (requirements OA-RPL-*):
 //!
 //! * **Ordering.** An SFDPS row that carries a position older than the flight's last position
 //!   time does not overwrite it: the position, altitude, speeds and position time of that row

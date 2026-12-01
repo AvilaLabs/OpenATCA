@@ -1,6 +1,6 @@
 //! Adversarial review of oa-xml. Every test here began as a demonstration of a defect found in
 //! review (the FINDING comments say what it was); each asserts the behaviour the specification
-//! or REQUIREMENTS.md demands and passes now that the defect is fixed.
+//! or the requirements register demands and passes now that the defect is fixed.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

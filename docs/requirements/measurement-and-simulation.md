@@ -1,0 +1,759 @@
+# Measurement and simulation
+
+## M2 — Benchmark truth (oa-truth)
+
+### ADS-B reference trajectories (oa-truth)
+
+- **OA-TRUTH-001** Reports are selected on NACp >= 8 (and at most 11), NIC >= 7, SIL 3 and, where
+  the version is present, ADS-B version >= 2; a row failing one of these, carrying readsb's stale
+  flag, or with a source other than ADS-B (MLAT, TIS-B, ADS-R, ...) is removed and counted under
+  one named reason, and rows in always equal rows kept plus rows removed.
+- **OA-TRUTH-002** Quality fields are carried forward within an aircraft for at most 60 s; a row
+  with no NACp, NIC or SIL value that young is not truth and is counted as such.
+- **OA-TRUTH-003** A report that `oa_adsb::jump_verdict` calls impossible from the last kept one
+  (hard cap of the emitter category, reported ground speed, time gap, plus a 200 m allowance) is
+  removed and counted as a jump and does not affect the track; five jumps in a row start a new leg
+  instead of rejecting the rest of the flight.
+- **OA-TRUTH-004** An aircraft splits into legs at readsb's new-leg flag (also when the flagged
+  row is itself removed) and at a gap of more than 120 s between kept reports, not at exactly
+  120 s; leg start, end, report count and address are readable.
+- **OA-TRUTH-005** On a straight track with known noise (5 m per axis, 10 minutes) the
+  smoothed position is under 4 m RMS from the true path and the velocity under 1.5 m/s RMS, the
+  velocity points the right way, and the reported 95 % radius is above the real error and under 50 m.
+- **OA-TRUTH-006** On a constant-rate turn (8 km radius, 200 m/s, 5 m noise) the smoothed
+  position is under 6 m RMS and 20 m worst, and the velocity within 5 m/s.
+- **OA-TRUTH-007** A leg 400 km long stays within 4 m RMS of the true path: the local frame adds
+  no position error, and velocity is true east and north.
+- **OA-TRUTH-008** Barometric altitude is not smoothed: exact at a report time, the linear
+  interpolation between the bracketing reports otherwise, absent if either lacks it; vertical
+  rate is the reported rate interpolated, else the altitude difference over a bracket of 2 s or more.
+- **OA-TRUTH-009** There is no extrapolation: no truth before a leg's first or after its last
+  report or between legs (no bracket), none inside a leg unless a real report lies within 10 s on
+  both sides (gap; exactly 10 s is allowed), none for an unknown address, and an address differing
+  only in the non-ICAO bit is a different aircraft.
+- **OA-TRUTH-010** Truth whose 95 % horizontal radius exceeds the gate (50 m) is refused as too
+  uncertain; the same track with precise reports, or a looser gate, is answered.
+- **OA-TRUTH-011** Leave-one-out hides every fifth report of each leg, predicts it from the rest
+  under the bracket rule and publishes N, mean, RMS, median, p95, p99 and max of the horizontal,
+  cross-track, along-track and altitude residuals, the share of predictions under the gate and the
+  share of hidden reports inside their predicted 95 % radius; on known noise the residuals have
+  the expected size and the radius is honest; the measurement can be switched off.
+- **OA-TRUTH-012** The same input gives the same truth and statistics bit for bit, in any input
+  order, and one changed report changes the SHA-256 digest of the model.
+- **OA-TRUTH-013** Aircraft are keyed by the full address word, so non-ICAO addresses stay
+  separate from ICAO ones with the same 24 bits.
+- **OA-TRUTH-014** Columns of different lengths and out-of-range configuration values are refused
+  with a typed error, out-of-range coordinates are removed and counted, empty input gives an empty
+  truth, and the gates are the design's values (NACp 8, NIC 7, SIL 3, version 2, 60 s, 120 s,
+  10 s, 50 m).
+- **OA-TRUTH-015** On the real ZAU ADS-B clip the accounting balances, the model's 95 % radius
+  covers 85 to 99.5 % of hidden reports, the leave-one-out horizontal p95 is under the 50 m gate,
+  nothing is answered before an aircraft's first report, and two builds are identical. Verified by a
+  data run, not in CI.
+- **OA-TRUTH-017** An aircraft flying 900 kt in a straight line and reporting 900 kt gives one
+  continuous leg with no report removed as a jump, at 1 s and at 3 s between reports.
+- **OA-TRUTH-018** A position jump of 2,782 kt in a 450 kt track is removed and counted, whether or
+  not the reports carry a ground speed.
+- **OA-TRUTH-019** Reports of the reserved addresses 0x000000 and 0xFFFFFF are removed as invalid
+  and give no aircraft or leg; the same digits with the non-ICAO mark are kept.
+- **OA-TRUTH-021** The quality values carried forward within an aircraft come only from rows that
+  are in range, not stale and from an ADS-B source: a row from another source does not vouch for the
+  ADS-B rows after it.
+- **OA-TRUTH-022** Rows of one aircraft at one instant do not make the truth depend on input order. Two
+  eligible reports (see OA-TRUTH-024) conflict when their squared horizontal distance exceeds 13.82
+  (the 2-degree-of-freedom chi-square value at 99.9 %) times the sum of their squared per-axis
+  sigmas, each the NACp 95 % radius over 2.4477; errors are assumed independent. A conflicting
+  group is removed whole (counted as duplicate times); the rest are tried in the order of their
+  content, so the same reports in any input order give the same truth and statistics. The 50 m
+  limit gates the reference's output uncertainty only (OA-TRUTH-010), not this pair rule.
+- **OA-TRUTH-020** The emitter category that sets the jump cap is taken only from reports that pass
+  the quality rules and are kept, and a cap-raising one must persist (`oa_adsb::category_observe`):
+  one report printing B7 or a reserved code does not let a 2,782 kt jump into truth, and a category
+  printed by every report does raise the cap after three.
+- **OA-TRUTH-024** Whether a same-time row takes part in the conflict check is decided by the full
+  selection (coordinates, NACp, NIC, SIL, version, stale flag, source) against the carried quality as
+  it was before the instant; an ineligible row is removed for its own reason and cannot veto a
+  usable one.
+- **OA-TRUTH-025** The result for same-time rows does not depend on their order in the input,
+  including when one of them is ineligible.
+- **OA-TRUTH-026** Same-time rows identical in position and NACp are collapsed before the conflict
+  check, so 1,000 identical rows cost no pair evaluations beyond the rows themselves.
+- **OA-TRUTH-027** More than 16 distinct eligible same-time rows of one aircraft are refused and
+  counted under `oversized_same_time_group`; 16 are tested pairwise.
+- **OA-TRUTH-028** Two NACp 8 reports 70 m apart at one instant (each inside its 92.6 m 95 % radius)
+  are kept as one position measured twice.
+- **OA-TRUTH-029** Two same-time reports far beyond the bound of OA-TRUTH-022 are quarantined.
+- **OA-TRUTH-030** A mixed-NACp same-time pair is judged at its own bound: NACp 8 with NACp 10 is
+  kept at 139 m and quarantined at 144 m (bound 141.5 m).
+- **OA-TRUTH-031** A row removed as a jump does not change the carried quality: a following report
+  that prints none gets the same selection and weight with or without the jump row.
+- **OA-TRUTH-032** A low-quality row that is also a jump does not remove later usable reports; a
+  low-quality row on the track still does.
+- **OA-TRUTH-033** A `sigma_scale` or `accel_q` above 1e6 is refused at configuration (`BadConfig`): the
+  covariance squares them and would overflow to infinity and NaN.
+- **OA-TRUTH-034** A variance that is NaN or infinite has no horizontal radius: the query refuses it as too
+  uncertain, the uncertainty statistics count it as a miss, and a leave-one-out prediction with a
+  non-finite state or variance counts as not predicted. It is never zero uncertainty.
+- **OA-TRUTH-041** A query whose converted latitude, longitude or velocity is not finite (a state past the
+  frame's chart) is refused as too uncertain, never returned as a sample.
+- **OA-TRUTH-043** A difference of two report times that does not fit an `i64` never panics: the builder
+  splits the leg there, queries refuse it as no nearby report, and interpolation and the leave-one-out
+  bracket treat it as no interval.
+- **OA-TRUTH-044** A time difference is never saturated: where it can exceed an `i64` (the quality carry
+  age, the query bracket, interpolation) the overflow reads as "not within", and the steps of one leg the
+  smoother subtracts without a check never exceed `leg_gap_ms`.
+- **OA-TRUTH-045** The retained `oa-sensorsim::clip::read_clip` consumer invokes `oa_truth::clip::read_clip`
+  with a 4 GiB byte cap and a 50-million declared-row cap. With these caps, a larger clip is refused before
+  payload reading and a frame whose header would exceed the running row cap is refused before decoding, with a
+  typed `ClipError`. The shared reader takes its limits from the caller; they are not hard-coded API maxima.
+- **OA-TRUTH-046** Proved (Kani, `clip_row_count_refuses_exactly_when_the_total_crosses_the_cap`,
+  `clip_claim_rows_is_total`): the row count the clip reader accumulates from frame headers cannot wrap, and
+  it refuses at the first frame whose exact running total is over the cap, and at no other.
+- **OA-TRUTH-047** Of several accepted rows of one aircraft at one instant the builder keeps the one that
+  carries the most fields, in the preference order barometric altitude, geometric altitude, vertical rate,
+  ground speed, track (`preference` in `build.rs`; a row with a valid value earlier in the list wins), then
+  by content. A row whose altitude is absent never wins over one whose altitude is valid, whatever the input
+  order.
+- **OA-TRUTH-048** Eligible rows of one instant with two valid barometric (or two valid geometric) altitudes
+  more than `ALT_QUANTUM_FT` (25 ft) apart make the instant ambiguous: all its eligible rows are dropped,
+  counted as `ambiguous_same_time_altitude`, and the instant is not truth; the pick is never arbitrary and
+  does not depend on input order. Rows whose positions differ beyond their stated NACp are dropped and
+  counted as `duplicate_time`.
+- **OA-TRUTH-049** A state past the chart of the leg's frame (the antipode of its origin) is refused as too
+  uncertain; no NaN velocity or position is returned as truth. The velocity conversion uses
+  `oa_geo::aeqd::try_frame_velocity` and handles `None`.
+- **OA-TRUTH-050** Every limit of `TruthConfig` is exact: NACp gate 1 to 11, NIC at most 11, SIL at most 3, version
+  at most 7, carry time not negative and the other time gates positive and at most one day, floating settings
+  finite and positive (the covariance ones capped), jump allowance zero or more, `jump_resync` at least 1,
+  `min_leg_points` at least 3, `loo_stride` at least 2; each is accepted at the limit and refused one step beyond.
+  `MAX_REPORTS` is 200 Mi reports, exactly that many are accepted and one more refused, and every `TruthError`
+  has its message text.
+- **OA-TRUTH-051** Rows of one instant: the kept row is the first in the order barometric altitude, geometric
+  altitude, vertical rate, ground speed, track, whichever input order; geometric as well as barometric altitudes
+  more than 25 ft apart make the instant ambiguous (25 ft is not), an absent one does not; every pair of distinct
+  eligible positions is compared once and no pair twice.
+- **OA-TRUTH-052** A report that fails on quality still sets the quality values the reports after it carry (a
+  NACp of 7 is not forgotten, so the following reports without a NACp fail with it); one of several rows of an
+  instant that fails does not.
+- **OA-TRUTH-053** A leg whose reports pass 3,000 km (0.4709 rad of arc) from its first report is split there and
+  counted under `frame_range`, at the first report past the limit and not before.
+- **OA-TRUTH-054** The measurement sigma of a report is its NACp 95 % radius over 2.4477 times `sigma_scale`
+  (checked on the forward covariance of the first report against the Kalman update); the shares of report times
+  and interval midpoints under the gate count intervals up to and including twice the bracket (20 s), compare the
+  radius at the midpoint (not at the earlier report), and are exact against the Kalman/RTS covariance.
+- **OA-TRUTH-055** Queries: a radius exactly at the gate is truth, a velocity well past the speed envelope is
+  not; the vertical rate is the interpolated reported rates when both are present, else the altitude difference
+  over a bracket of at least 2 s, else absent; a leg's first whole millisecond rounds up and its last rounds down
+  (before 1970 too); a leg with no reports has no start, end or count.
+- **OA-TRUTH-056** Each quality gate passes at its limit and fails one step below (NACp 8 to 11, NIC 7, SIL 3,
+  version 2); a row missing any one of NACp, NIC or SIL has no quality, a missing version is allowed; the NACp and
+  NACv tables are the standard's values.
+- **OA-TRUTH-057** Leave-one-out: positions 2, 7, 12 and so on of a leg are hidden; a leg with fewer than three
+  reports left, a hidden report with no remaining report on a side, one more than 10 s away on either side, or a
+  prediction with a non-finite state or variance is counted as not predicted and adds no residual; horizontal,
+  along-track and cross-track residuals, the coverage test (residual against 2.4477 times the root of the predicted
+  plus the report variance), the gate share and the altitude residual (time-weighted neighbours, all three
+  present) equal values worked out from the filter equations; distributions are the signed mean, the RMS and the
+  nearest-rank median, p95, p99 and maximum.
+- **OA-TRUTH-058** The smoother's forward and smoothed states and full covariances, and the interpolated state and
+  covariance between and at reports, equal the Kalman and Rauch-Tung-Striebel equations evaluated independently;
+  the process noise is the white-jerk matrix element by element; the 3 x 3 inverse is exact and a singular or
+  non-finite matrix has none.
+- **OA-TRUTH-060** The clip reader's caps are 4 GiB and 50 million rows; a row total exactly at the cap is accepted
+  and one past it refused; after the cap is crossed later frames change nothing; frames that are not messages are
+  ignored; dropped records, undecodable payloads and a cut frame are each counted once; `ClipError` has its
+  message texts.
+- **OA-TRUTH-061** The truth digest hashes a float's IEEE bits through `oa_math::canon_nan`: two truths that differ
+  only in the sign or payload of a NaN in any float column or setting have the same digest, and a truth that
+  differs in a finite value does not.
+
+## M2 — Benchmark harness (oa-bench): historical package context
+
+- **OA-BENCH-091** The retained FIXM root classifier returns bounded categories for no root, an unsupported
+  local name, a `MessageCollection` with a non-NAS namespace, and the supported NAS `MessageCollection`; it
+  does not retain raw root names or namespace values. Current verification:
+  `unsupported_fixm_roots_have_bounded_categories_without_retaining_names`
+  (`crates/oa-fixm/tests/decode.rs:1690-1740`).
+
+## M3 — Sensor simulation (oa-sensorsim)
+
+Simulated secondary radar plots and injected ADS-B spoofs, generated from `oa-truth` (docs/M3_DESIGN.md
+sections 1, 2 and 4). Error values are only those of docs/BENCHMARKS.md 3.1 "Simulated sensor inputs"; the
+radar biases, split geometry and earth-radius factor have no sourced value and are parameters with no default.
+
+- **OA-SIM-001** The generator is xoshiro256** seeded by SplitMix64, written from the published algorithms;
+  both reproduce their published output sequences, streams for different (seed, aircraft, scan) words differ
+  and repeat exactly, and uniform and normal draws have the right moments.
+- **OA-SIM-002** Each named profile (`MSSR_EUROCONTROL_1997`, `MODE_S_ATC302`, `SSR_CD2_ATC302`) carries the
+  tabulated values (range and azimuth sigma, quantum, altitude resolution, scan periods 4.8 s and 12 s,
+  detection, Mode A, Mode C, false and split rates) and the simulated range and azimuth errors have the
+  profile's sigma within 4% over more than 10 000 plots, with a mean consistent with zero.
+- **OA-SIM-003** Range and azimuth bias are added exactly (with the random error set to zero, measured minus
+  true equals the bias to 1e-9).
+- **OA-SIM-004** A plot is made at the instant the beam azimuth equals the target azimuth: exactly the scan
+  start plus the azimuth fraction of the period for a stationary target (to the nanosecond), and, for a moving
+  target, at a time where the beam azimuth equals the azimuth of the truth position at that time (checked
+  through the public truth query), inside the revolution, and not where a frozen-target solve puts it.
+- **OA-SIM-005** Detection, false-plot and split-plot rates match the profile within 4.5 binomial standard
+  deviations; false plots are uniform in area over the coverage disc and in azimuth, timed by the beam; split
+  plots repeat the plot time and differ by the stated range and azimuth offsets.
+- **OA-SIM-006** A target beyond the coverage range or below the 4/3-earth line of sight (effective-radius
+  factor a site parameter) gets no plot and is counted by cause; the line-of-sight test matches the radio
+  horizon formula 4.12 (sqrt h1 + sqrt h2) km.
+- **OA-SIM-007** Altitude is quantised to 100 ft (Mode C) or 25 ft (Mode S) by the profile, and range to the
+  1/8 NM grid for SSR CD-2.
+- **OA-SIM-008** CAT048 output decodes with `oa-asterix` to the same plots within the element quantisation
+  (range 1/512 NM, azimuth half of 360/2^16 degree, time 1/256 s plus the millisecond floor), with Mode A,
+  flight level, address, SIM flag and target type, one block per scan.
+- **OA-SIM-009** The same seed, truth and site give identical plots and identical CAT048 bytes; a different
+  seed differs; an aircraft's plots do not depend on which other aircraft are in the truth.
+- **OA-SIM-010** Each aircraft gets its own Mode A code (never 0000, 7500, 7600 or 7700); Mode S profiles put
+  the aircraft address on the plot and non-Mode S profiles do not.
+- **OA-SIM-011** An invalid site or profile (latitude, period, azimuth, coverage past the CAT048 range
+  element, earth factor, non-finite bias, probability above one) is refused with a typed error, and a plot
+  range past the CAT048 element is refused at encoding (see OA-SIM-024 and OA-SIM-025).
+- **OA-SIM-018** On a real ZAU clip a terminal and an en-route radar produce plots whose CAT048
+  output decodes, with a detection rate within one percentage point of the profile's. Verified by a
+  data run, not in CI.
+- **OA-SIM-019** The `oa-sensorsim` binary writes the plots (CSV and CAT048) of an OAF1 clip, gives the same
+  bytes for the same arguments, and refuses to run without the bias, coverage and split parameters.
+- **OA-SIM-020** Reading a clip drops only a record that cannot be read (position or flags out of range) and
+  counts it; the other records of its frame are kept.
+- **OA-SIM-023** Reading a clip that ends inside a frame (a partial header or a partial body) keeps the valid
+  frames and counts the partial frame with the frames that did not decode.
+- **OA-SIM-024** Encoding a plot whose azimuth is not finite or is outside 0 to 360 degrees, or whose range is
+  not finite, is refused with a typed error; it is never encoded as north or zero. 360 degrees wraps to 0.
+- **OA-SIM-025** Encoding a Mode A code above 0o7777 (other than the absent marker) is refused with a typed
+  error; the code is never masked to its low 12 bits.
+- **OA-SIM-026** A detection whose measured range or azimuth is not finite (an oversized profile sigma) gets
+  no plot and is counted in `non_finite`.
+- **OA-SIM-027** A numeric option of `oa-sensorsim` that is NaN, infinite or not a number is refused with an
+  error naming it.
+- **OA-SIM-028** Ghost and drift legs are WGS-84 geodesics from the leg start (initial azimuth, distance = speed or
+  rate times elapsed), also near a pole. The flat offset helper `offset_deg` is for sub-millisecond advances only: it
+  returns `None` for an offset above 500 m, a start within 0.1 degrees of a pole or a non-finite input.
+- **OA-SIM-029** `oa-sensorsim` reads its clip with the reader of `oa-truth` (OA-TRUTH-045): a clip over 4 GiB or
+  one whose frame headers claim more than 50 million rows is refused with a typed message.
+- **OA-SIM-030** The truth position at a crossing time is kept at any latitude when the time is a whole
+  number of milliseconds (no offset is applied); a sub-millisecond remainder is applied flat, or, where the flat
+  step refuses (within 0.1 degrees of a pole), by the geodesic direct problem. An aircraft above 89.9 degrees is
+  detected by a site at 89.5 degrees.
+- **OA-SIM-031** A radar site's `epoch_ns` outside half the signed 64-bit nanosecond range is refused by
+  `simulate_radar` with `SimError::BadSite("epoch")`, and the scan index, the scan start and the beam
+  azimuth use checked or widened arithmetic, so no epoch or window overflows.
+- **OA-AST-025** A compound item kept as raw bytes may have a primary subfield whose last octet sets no bit
+  (real trackers write one in I062/390) and goes back as it came; a compound item with no subitem is still
+  refused; in a compound item decoded into fields the trailing zero octet is refused, naming its byte.
+- **OA-AST-026** An identification (I021/170, I048/240, I062/380 subitem 2) of six zero octets, which real
+  radars send for "none", is kept raw and round-trips with the typed field empty; any other code outside the
+  six-bit set is still refused.
+- **OA-AST-027** The Reserved Expansion Field and the Special Purpose Field of CAT021, CAT048 and CAT062 are
+  kept as raw bytes and round-trip, and a length past the record is refused.
+- **OA-AST-028** A CAT062 record written in a pre-standard layout (the Ed 0.17 UAP, the 100 datagrams of the
+  sample `asterix.pcap`) is refused by the Ed 1.21 decoder and not misread; on the real file all 100 are
+  refused and all 100 tile their blocks exactly under the Ed 0.17 layout with a constant data source and a
+  time of track that never runs backwards.
+- **OA-AST-078** Each field of the CAT021 quality indicators (I021/090: NICBARO, SIL, NACp in the first
+  extension; SILS, SDA, GVA in the second; PIC in the third) is read from its own bits, so that a value
+  in one field never shows in its neighbour, and an extension that is absent gives no value.
+- **OA-AST-079** Each flag and field of the CAT021 target report descriptor extension (I021/040: GBS, SIM,
+  TST, CL) is read from its own bits, an extension that is absent gives no value, and the primary subfield
+  gives ATP, ARC, RC and RAB at their own bits.
+- **OA-AST-080** A descriptor and a quality item with every extension present decode from the wire to
+  the values worked out by hand from the bit layout and encode back to the same bytes.
+- **OA-AST-081** Every unit constant (the LSBs of CAT021, CAT048 and CAT062 and the bit counts of the
+  positions) has its exact value.
+- **OA-AST-082** A refusal in a block header (short input, LEN below the header, LEN past the input,
+  category not carried, no record) names its byte offset, counted from the start of the block plus the
+  offset the caller gave for it.
+- **OA-AST-083** A refusal in the FSPEC of a record that is not the first (empty, cut short, not the
+  shortest, too long, a slot the category leaves unused, no data source identifier) names the record and
+  the byte offset of the FSPEC octet or of the record.
+- **OA-AST-084** A refusal inside an item of a record that is not the first (fixed, extended, repetitive,
+  explicit-length and compound items, spare bits) names the record, the item, the subitem of a compound
+  item, and the offset where the item or the offending octet starts.
+- **OA-AST-085** A refusal by the typed layer in a record that is not the first (a value out of range, a
+  compound primary subfield that is not the shortest, which is named before a failure of the same
+  item) names the record, the item and the offset.
+- **OA-AST-086** In a stream of blocks, a refusal in the second block reports the offset from the start
+  of the whole stream.
+- **OA-AST-087** In the aircraft derived data of a CAT062 record (I062/380) an unparsed subitem that
+  repeats one the record already gives typed, or that stands for the address or the selected altitude, is
+  refused as a duplicate; the same subitem number with no typed counterpart is written; subitem
+  number zero is refused, and so is a record with no subitem.
+- **OA-AST-088** A position count converts to 1e-7 degree rounded to nearest with ties away from zero,
+  for both signs and for each width, and the conversion back rounds the same way.
+  A raw count that is past 180 degrees (or a width beyond 32 bits) gives no position instead of a wrapped
+  one.
+- **OA-AST-089** A compound primary subfield is refused as not the shortest only when an all-zero octet
+  ends it after the first octet, naming that octet; a single zero octet at the start is left to the empty
+  compound refusal, and an item that is not compound is never refused.
+- **OA-AST-090** A value is packed into an unsigned element of a given width exactly when it fits: the
+  largest value of the width is accepted, the next is refused, and a 32-bit element takes every value.
+- **OA-AST-100** (proof) `rd` and `take` never panic, overflow or read out of bounds for any start and
+  length over inputs of up to 6 octets, and advance the position only on success by exactly the octets read;
+  `sext` keeps the low bits and stays in range, for every value and width of 1 to 32 bits.
+- **OA-AST-101** (proof) The FSPEC parser returns, for every input, either a non-empty list of FRNs with a
+  position inside the input, or an error positioned inside the input, without panic or overflow. CAT048:
+  every input (the FSPEC is read or refused within the 4 octets the UAP can address, so 5 octets cover all).
+  CAT021 and CAT062: inputs of up to 3 octets.
+- **OA-AST-102** (proof) Walking any item of the CAT048 UAP (every slot, SP and RE included) over
+  any bytes of up to 24 octets never panics, overflows or reads out of bounds. A walk that succeeds
+  ends after its start and inside the input; an error is positioned inside the input.
+  - **CAT021 and CAT062 are not proved.** The same proof does not finish under Kani, at 24 octets
+    or at 4, because the cost is the item recursion, not the input length. Their harnesses are kept
+    and disabled. Their walks are covered by tests and by the `asterix` fuzz target, which shows no
+    panic on the inputs fuzzed and proves nothing beyond them.
+- **OA-AST-103** (proof) `parse_block` (the framing stage of `decode_block`) over any byte string of up to 3 octets, which holds the refusals
+  of a short header, a LEN below three or past the input, no record and an unsupported category,
+  never panics or overflows, and a block it accepts occupies more than zero and at most the input's octets.
+  Whole blocks of 4 octets and more are beyond what the solver finishes (see `docs/VERIFICATION.md`).
+- **OA-AST-104** (proof) Every six octets that decode as an identification encode back to the same six octets;
+  a 24-bit time of day survives 1/128 s to milliseconds and back exactly, and neither conversion overflows for
+  any `u32`.
+- **OA-AST-105** A CAT062 position (I062/105) with a longitude beyond 180 degrees (2^25 counts) is refused by
+  the decoder and by the encoder as an invalid value of that item, as a latitude beyond 90 degrees is; exactly
+  +-180 degrees is accepted, and a raw longitude that would wrap in the unit conversion (0x40000000) is refused.
+- **OA-AST-106** (proof) For every `i32`, the longitude check at 25 bits accepts exactly +-2^25 counts, and
+  `raw_to_e7` at that width gives a position within 180 degrees or nothing, nothing only for a count the check
+  refuses; neither panics.
+- **OA-AST-107** A CAT021 high-resolution position (I021/131, LSB 180/2^30 degrees) with a longitude beyond
+  180 degrees is refused by the decoder and by the encoder as an invalid value of that item; exactly +-180
+  degrees is accepted. The three-octet I021/130 cannot hold a longitude beyond 180 degrees.
+- **OA-AST-108** `uap_021(Cat021Edition::Ed24)` is Table 2 of CAT021 Ed 2.4 (section 5.3): 49 slots, the FRNs,
+  items and lengths of the table, FRN 43 to 47 unused, 48 RE, 49 SP.
+- **OA-AST-109** The Ed 2.4 and Ed 2.7 UAP tables are one table apart from the spare bits of I021/090
+  (the codec is parameterised by the edition, not copied).
+- **OA-AST-110** A record worked out by hand from the Ed 2.4 item definitions (I010, I040 with first extension,
+  I131, I080, I073, I140, I090 with two extensions, I210, I145, I155, I160, I170, I020) decodes to the expected
+  values and encodes to the same octets in Ed 2.4.
+- **OA-AST-111** Ed 2.4 refuses, on encode and on decode, what only Ed 2.7 defines (MOPS version 3, a third
+  extension of I021/040, a fourth of I021/090); Ed 2.7 accepts it.
+- **OA-AST-112** Bit 4 of the third I021/090 extension is a spare bit in Ed 2.4 (refused when set) and SRC in
+  Ed 2.7; bits 3/2 are spare in both.
+- **OA-AST-113** The functions without an edition are Ed 2.7; records at the limits of I021/131 and I021/073
+  round-trip in Ed 2.4.
+
+## Historical speed and capacity harness (oa-perf)
+
+- **OA-TRK-337** The standalone allocation checker ties every declared measured tracker/fusion
+  route to its production source symbol and requires a positive route-specific runtime evidence
+  field. Tracker fixtures include the default 4,096-track capacity followed by refusal and recovery,
+  history wrap/replay and retention refusal, output/log overflow with fully preserved aligned row
+  data and output reuse, and clock hold/forward/backstep with valid follow-up. Fusion seeds a
+  confirmed geometry-matched key, fills one radar bucket past `MAX_BUCKET_PLOTS`, counts the
+  deliberate overflow and unknown hard identities, and proves a later existing-key plot matches.
+  Each armed window independently observes the injected-allocation control.
+- **OA-TRK-338** A low-quality track is shown, marked, and never withheld (OA-TRK-343).
+  - A track whose newest applied report carries `M_LOW_QUALITY` (OA-TRK-020) emits
+    `O_LOW_QUALITY` (256) and `O_UNCERTAIN` on every row.
+  - A report that passes the bar clears both, unless the radius rule of OA-TRK-343 keeps
+    `O_UNCERTAIN`.
+- **OA-TRK-339** The ADS-B adapter takes the per-axis velocity noise from a configurable table by
+  NACv (`vel_sigma_mps`, 1-sigma m/s; entries 1 to 4 must be positive and not a number), whose
+  default is calibrated against the measured error of the reported velocity on the 2026-11-14 ZAU
+  clip (`NACV_VEL_SIGMA_MPS`); the NACv-bound table (`NACV_BOUND_VEL_SIGMA_MPS`, the bound over
+  2.448) remains selectable. A velocity whose table entry is not positive is not used and is
+  counted.
+- **OA-TRK-340** The tracker gates a measurement's velocity against the filter's predicted
+  velocity: if the smallest normalised squared velocity innovation over the two models exceeds
+  `vel_gate_chi2` (default 13.8155, chi-square with 2 degrees of freedom at 99.9 %), or is not a
+  number, the velocity is dropped for both models and the position of the same measurement is
+  applied alone, counted in `velocity_gated`. A velocity the gate passes is applied unchanged, a
+  late replay takes the same decision, and the counter is designed behaviour, not lost work, in
+  capacity checks.
+- **OA-TRK-341** The position gate can take a manoeuvre allowance (`gate_manoeuvre_mps2`, m/s^2,
+  default 0 = none): the gate decision, and only it, adds an isotropic variance of
+  `(0.5 a dt^2)^2` to the innovation covariance, `dt` the time since the track's last applied
+  update; an accepted update is the same as without the allowance. A single forged report 2 km off
+  a steady track is refused with any allowance in use at ordinary report intervals.
+- **OA-TRK-342** The tracker can re-anchor on a run of rejected reports that agree with each other
+  (`resync_consistent_k`, 0 = off, else 2 to 5): after that many consecutive rejected reports,
+  each plausible after the previous rejected one by the speed rule (`oa_adsb::jump_verdict`), and
+  the last also plausible after the track's last applied position, the filter restarts at the
+  last (counted as a resync). A run of forged reports that the aircraft could not have flown to
+  since its last applied report never re-anchors the track.
+- **OA-TRK-343** A confirmed track emits its row at every tick while it is alive, coasting or not: no row is
+  withheld for its uncertainty. A row whose 95% horizontal uncertainty radius (the semi-major axis
+  of the 95% ellipse of its position covariance, `r95_m_of`) is over `coast_max_r95_m` (926 m by
+  default; infinity turns it off) carries `O_UNCERTAIN`, whether the track is coasting or live,
+  and is counted in `rows_uncertain`. A coasting track keeps its coasting flag, so a consumer sees
+  live, then coasting, then coasting and uncertain, and never an absent track.
+- **OA-TRK-344** The first update row after a track was uncertain (an uncertain row was emitted
+  since its last update row), after a gap of more than `reacquire_gap_ns` (15 s by default;
+  `i64::MAX` turns the gap rule off) since its previous applied update, or after a re-anchor on a
+  report, carries `O_REACQUIRED`; the following update rows do not.
+- **OA-TRK-345** A row whose position covariance is not a number is never emitted: it is counted
+  in `nan_covariance` as lost output, and, like a row not representable, in `rows_computed`, so
+  that the rows computed equal the rows emitted, refused as not representable, refused for a
+  covariance that is not a number, and lost to a full table. `rows_coast_withheld` is replaced by
+  `rows_uncertain`, which is designed behaviour and not lost work in capacity checks. The
+  uncertainty of a track coasting through a turn that began after its last report is known to be
+  too small (the true error passes the radius); that limit is recorded by a test, not hidden.
+- **OA-TRK-346** (supersedes the default values stated in OA-TRK-339, OA-TRK-340 and OA-TRK-341 by
+  reference; their text stands as the history) The defaults are: velocity noise by NACv the
+  steady-flight table (`NACV_VEL_SIGMA_MPS` = 0.6142, 0.5938, 0.5209, 0.7070 m/s for NACv 1 to
+  4; the all-conditions table stays as `NACV_VEL_SIGMA_ALL_CONDITIONS_MPS`), velocity gate
+  chi-square 400 (`VEL_GATE_CHI2`; the 13.8155 gate stays as `VEL_GATE_CHI2_STRICT`), position
+  gate manoeuvre allowance 5 m/s^2 (`GATE_MANOEUVRE_MPS2`), consistent-run resync off
+  (`resync_consistent_k` 0). Evidence: tuned on 2026-11-14 (position RMS 50.3 m with the table
+  and gate 400 alone, 30.8 m with the allowance of 5, jump_rejected and resyncs cut by about
+  85 %, a forged 2 km report accepted at a gap of 10 s instead of 12 s); the allowance of 5 was
+  chosen on that day, before 2026-11-15 was examined. Validated on 2026-11-15 without
+  re-tuning: position RMS 58.3 m (table and gate alone) against 32.0 m (allowance 5), jump_rejected
+  22,624 against 3,257, resyncs 1,327 against 3; the variants with allowance 8 (31.3 m) and with
+  the consistent-run resync (31.3 m) were not adopted, being chosen among on validation numbers.
+- **OA-TRK-347** A large move of a confirmed track is applied at once and marked until it is
+  decided.
+  - **Move.** A move is a report that passes the position gate but lies more than
+    `confirm_move_m` (926 m) from the predicted position. It is counted in `moves_unconfirmed`.
+  - **Snapshot.** The track's measurement state before the move is kept in a pool of
+    `confirm_pool` snapshots (64 by default, allocated once). If the pool is full, the move is
+    applied and marked without one (`move_no_snapshot`). Such a move can be confirmed or left
+    standing, but never rolled back.
+  - **Mark.** Until the move is decided (OA-TRK-348), every row and forecast of the track carries
+    `O_MOVE_UNCONFIRMED` (128). Its covariance is widened, so that its 95% radius is at least the
+    distance to the old path's predicted position plus the old path's own 95% radius.
+  - **Fail-closed radius.** If the widening cannot be computed, the row gets `FAIL_CLOSED_R95_M`
+    (500 km) and is counted in `move_widen_failed`.
+  - **Two covariances.** The forecast carries both:
+    - the filter's own, used for association and the radar-disagreement test
+      (`tracker_predict_checked`);
+    - the widened one, used for output (`tracker_predict`).
+    Reacquisition marking (OA-TRK-343) uses the filter's own radius.
+  - **Late re-filter.** A late re-filter that moves a confirmed estimate by more than
+    `confirm_move_m` starts a move the same way (`moves_late`, also in `moves_unconfirmed`). The
+    row the replay emits is widened against the track as it was before the late report.
+    `O_UNCERTAIN` is set if the radius exceeds the threshold.
+  - **Scope.** Tentative tracks are not covered; the plausibility rule judges them. A move
+    refreshes the drop timer like any update.
+  - **Switch.** The rule is on by default; `confirm_moves = false` turns it off.
+  - **Display.** Showing the flag on the display is not built.
+  - **Verification.**
+    - Kani proves two properties: `update_in_order` marks the row of a large move, and a row whose
+      widening fails gets the fail-closed covariance.
+    - Integration tests cover `update_in_order_held`, tick rows, forecasts, late-replay rows and
+      the widened radius.
+- **OA-TRK-348** The track's next applied report decides an unconfirmed move.
+  - **Which reports decide.** Only a report that is applied, in a step that commits.
+    - A report the gate or the update refuses decides nothing; `moves_decision_rejected` counts
+      it.
+    - A numerical refusal that undoes a step leaves the move, its snapshot and the pool as they
+      were.
+    - A report less than 0.5 s after the move decides nothing.
+  - **Agreement.** Distances run from the report to two predictions: the moved track's, and the
+    old path's (from the snapshot).
+    - The limit is `confirm_agree_m` (300 m) plus ½·a·t², at most `confirm_move_m`. Here a is the
+      gate's manoeuvre allowance and t the time since the move.
+    - A distance that is not a number agrees with nothing.
+  - **Outcomes inside the window** (at least 0.5 s after the move):
+    - **Confirmed** (`moves_confirmed`): the report agrees with the moved track and is not nearer
+      the old path. The flag clears and the snapshot returns to the pool. A tie, or a move with
+      no snapshot, counts as agreeing with the moved track.
+    - **Vote:** the report agrees with the old path only. A second vote rolls the move back
+      (OA-TRK-352).
+    - **Undecided** (`moves_undecided`): the report agrees with neither. The move stands and the
+      flag clears.
+  - **After the window.** The next report also leaves the move standing (`moves_undecided`).
+  - **Window.** Four of the track's expected report intervals (else the configuration's), at least
+    `confirm_window_ns` (5 s) and at most `drop_after_ns`.
+  - **A move on a move.** If the deciding report is itself a large move, the earlier move counts
+    as undecided. The new move gets its own window and keeps the original snapshot.
+  - **Accounting.** Every move ends in exactly one counted outcome: confirmed, rolled back,
+    undecided, or abandoned (`moves_abandoned_ended`, `_restarted`, `_resync`, `_demoted`).
+    `moves_unconfirmed` equals the sum of the outcomes plus `tracker_moves_active`. The run report
+    prints this check.
+  - **Residual risk.** These outcomes are counted, but the tracker cannot refute them:
+    - a second forged report that agrees with the moved track confirms the move;
+    - a report that agrees with neither path, or comes after the window, leaves the move standing;
+    - five consistent refused reports resynchronise the filter onto them (OA-TRK-352).
+    Only a second source (radar or multilateration) can refute a sustained forgery.
+  - **Verification.**
+    - Kani proves the decision function `resolve_decide` for every configuration `check_config`
+      accepts and every time and distance.
+    - It also proves `update_in_order_held` for a report that is not applied (OA-TRK-354).
+    - Integration tests check that an applied report of the real filter decides as stated.
+- **OA-TRK-349** A rollback restores the snapshot, then applies the report.
+  - **Restored:** filters, measurement history, times, counts, category and state. If the report
+    is then not applied, the rollback is undone and the move stays.
+  - **Kept:** the fusion columns (`disagree_until_ns`, `expected_ns`), the tracker's counters and
+    its newest-update bound.
+  - **Late re-filter during a move.** The rollback point is derived again from the ring: the track
+    as it was before the move's report. If that report is no longer in the ring, the snapshot is
+    released and `moves_rollback_lost_late` counts it. The mark stays, but the move can no longer
+    be rolled back.
+  - **Endings.** A replay that demotes, resynchronises or restarts the track ends the move
+    (counted); a replay that is undone leaves it as it was. The track's end, restart or
+    resynchronisation ends the move (counted).
+  - **Refusals.** A report refused after a rollback was tried counts in the moved track's run of
+    refusals.
+  - **Verification (Kani).**
+    - A rollback restores the scalar columns, the category, and the current filter's time and
+      first state value. It keeps the fusion columns and the newest-update bound, and returns the
+      snapshot to the pool.
+    - `snap_take` then `snap_restore` puts back the current filter, the anchor filter and the
+      ring, bit for bit.
+- **OA-TRK-350** The rule changes nothing it does not mark.
+  - A report within `confirm_move_m` gives outputs identical, bit for bit, to a tracker with the
+    rule off.
+  - A confirmed move leaves the following as they would be with the rule off: every row's
+    position, time and flags; the covariance of every unmarked row; and every counter that is not
+    the rule's own.
+  - The exception is `rows_uncertain`, which can be higher, because a widened radius can cross the
+    uncertainty threshold.
+- **OA-TRK-351** Configuration and bounds of the move rule.
+  - **Configuration.** `check_config` refuses a configuration unless all of these hold:
+    - `confirm_move_m` is finite and positive;
+    - `confirm_agree_m` is finite, positive and below `confirm_move_m`;
+    - `confirm_window_ns` is over 0.5 s, at most one day, and not over `drop_after_ns`;
+    - `confirm_pool` is at most 2^20.
+  - **Counters.** The rule's counters are in the statistics and the run report.
+  - **Memory.** 39 bytes per track, plus the pool and its free list (141 kB at the default). The
+    tracker tables are 8.94 MiB at 4,096 tracks and 82.1 MiB at 38,000. A test checks the
+    per-track figure.
+  - **Pool size.** At most 7 moves were unconfirmed at once on each development day (2026-11-14
+    and 2026-11-15). A forger who fills the pool removes rollback, never the mark.
+  - **Rule off.** A report held back as a large move cannot occur with the rule off. If one does,
+    it is refused and counted (`moves_internal_refused`).
+- **OA-TRK-352** A rollback needs two reports on the old path, just as a confirmation needs two on
+  the moved one.
+  - **Two reports decide.** `CONFIRM_REPORTS` (2) reports at a place decide a move.
+    - The move's own report counts for the moved place, so one further report confirms it.
+    - The old path needs two reports of its own, at least 0.5 s apart.
+    - So one stray or replayed report at the old place cannot undo a real relocation.
+  - **Votes.**
+    - The first report on the old path is a vote (`moves_old_path_votes`): it is applied as it is,
+      and the move stays marked.
+    - A second, at least 0.5 s later and inside the window, rolls the move back. One sooner waits.
+    - A report that agrees with the moved track confirms the move and ends the count.
+    - A report the gate refused counts as a vote as an applied one would, including one in a run
+      of refusals.
+  - **Resynchronisation.** Five refused reports in a row resynchronise the filter onto them,
+    which ends the move (`moves_abandoned_resync`).
+    - The rows after it carry `O_MOVE_UNCONFIRMED` and `O_UNCERTAIN` until the move's window would
+      have ended (`moves_resync_marked`).
+    - The mark is judged per row, so a silent track stays marked until its next report or its
+      drop.
+    - A new move ends this mark and starts its own.
+  - **Late replay.** A late replay that releases the snapshot clears the vote.
+  - **Verification.** Kani: `resolve_decide` (OA-TRK-348).
+- **OA-TRK-353** Sometimes a snapshot exists but the old path cannot be predicted at the report's
+  time. Then the report agrees with nothing.
+  - **During the window.** The report is applied and counted in `moves_old_path_unpredictable`
+    (applied reports only). The move stays marked; a report that agrees with the moved track does
+    not confirm it.
+  - **After the window.** The next applied report leaves the move undecided.
+  - **No snapshot** (the pool was full). The old path is unknown, not unpredictable, and the moved
+    track decides as in OA-TRK-348.
+- **OA-TRK-354** A report that is not applied changes nothing but its counters (Kani).
+  - **What stays.** The track, its move columns and its snapshot are unchanged, with these
+    exceptions:
+    - the current filter's run of refusals;
+    - `jump_rejected`, which rises by one;
+    - at most one of `moves_decision_rejected` and `moves_old_path_votes`, which rises by one.
+  - **Nothing else.** No row is emitted and no outcome is recorded.
+  - **Snapshot.** The snapshot taken from the update's own transaction capture equals the track's
+    state in every field. One unit test (with a wrapped ring) and four Kani proofs check this.
+  - **Scope of the proofs.** Nine harnesses, each with one group of columns symbolic, `decide` and
+    `filter_apply` stubbed to the real rejected path, ring loops bounded by `RING_DEPTH` (12), and
+    the default configuration. The harness comments in `oa-track-core/src/tracker/proofs.rs` list
+    the symbolic fields.
+  - **Not proved** (integration tests only): an applied report, a report that is itself a large
+    move, ticks, forecasts and the late replay.
+- **OA-TRK-355** The vertical filter cross-checks a reported barometric vertical rate against
+  accepted raw barometric altitude history when the earlier altitude is more than 0 s and at
+  most 10 s older. A rate above four unknown-state prior standard deviations (7,200 ft/min) is not used to
+  initialize velocity until its integrated displacement both exceeds the quantization uncertainty
+  and agrees with the independent altitude delta. An insufficient high-rate sample does not move
+  the raw-altitude anchor, so dense samples can accumulate evidence. A clearly contradictory rate
+  is omitted while an accepted altitude still updates the filter. The raw history advances only on
+  accepted, strictly later barometric altitudes; repeated altitude-gate rejection resynchronizes
+  from the raw altitude-derived rate only when its displacement exceeds the same uncertainty
+  bound. Coverage: tracker-entry tests for stable altitude under -15,000 ft/min, corroborated
+  rapid descent, and a contradictory rate during an established descent; Kani rollback field
+  comparisons include the raw history.
+
+## Historical release replay comparison (oa-track canonical output)
+
+## Historical COMPASS export (oa-compass)
+
+A tool crate (`tools/oa-compass`, class `split`) that writes one recorded UTC day of OpenATCA tracker output
+and of ERAM tracks as raw ASTERIX CAT062 Ed 1.21 for OpenATS COMPASS. The conversion of a row to the values of
+a record is core (`src/core`); the encoder glue, the files and the binary are shell. CAT021 export is not in
+scope.
+
+## Independent track-set accuracy scoring
+
+- **OA-TRK-401** Velocity lag. A measurement carries `vel_lag_s`, how far its velocity lags behind the
+  aircraft's.
+  - It is zero unless the source sets it. ADS-B sets `VEL_LAG_S`, 1.0 s. A lag outside 0 to 10 s, or not a
+    number, refuses the velocity as bad.
+  - The horizontal filter treats the velocity as the aircraft's velocity `L = vel_lag_s` seconds before the
+    report. Against the state, the expected measurement is `z = R(-w L) v`: the state's velocity turned back
+    by its turn rate `w` over `L`. The update is linearised at the state, so a lagged velocity also
+    corrects the turn rate, and the turn-rate column of the Jacobian is the derivative of `z`.
+  - The velocity gate compares the report against the same expectation, with the same innovation
+    covariance as the update.
+  - At a lag of zero the update and the gate are the plain velocity ones, bit for bit. The straight model's
+    turn rate is zero, so its update is always the plain one.
+  - A report that agrees with the expectation leaves the state unchanged. The covariance stays symmetric
+    and not negative. A singular innovation covariance changes nothing.
+  - Limit: with the ADS-B lag, the shipped gate accepts a report forged 2 km away after a 9 s gap in the
+    track's reports, against 10 s without the lag.
+
+## Interface versioned conformance inventory
+- **OA-IFACE-001** The machine-readable `validation/interface-conformance-v1.json` records public source
+  versions for NAM/ERAM non-U.S. ACC session requirements, TFMDI XML 1.7, and ASTERIX CAT021/048/062.
+  Synthetic ASTERIX and NAM vectors accept selected declared examples and refuse listed edition, framing,
+  repetition, coordinate and profile defects. Generic XML tests establish only well-formed XML parsing and
+  explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file profiles are not implemented, and
+  the SWIM TFMData decoder is not treated as a TFMDI decoder. Explicit CAT021, CAT048 and CAT062 edition
+  tables mark the tested profiles and partial typed-field coverage. For every current interface, the registry
+  distinguishes implemented session or parser scope from unsupported wire fields/extensions; it does not claim
+  whole-ICD conformance, operational interoperability, or parity with unavailable legacy traffic.
+
+## Sealed hold-out guard (oa-sealed, tools/sealed_guard.py)
+
+The hold-out data used to score the system is sealed: no development tool may read it. These
+requirements protect the integrity of scoring, not an operational function.
+
+- **OA-SEAL-001** The sealed data is listed once, in `crates/oa-sealed/sealed_paths.txt`, under
+  the data root `$OPENATCA_DATA`: the `seal` entries, the days of OA-SEAL-010 and the windows of
+  OA-SEAL-011.
+  - The Rust guard compiles the list in. The Python guard reads it.
+  - Both parse it to the same set.
+  - A list that does not parse refuses every path.
+- **OA-SEAL-002** A path is resolved before it is checked: relative parts, `..`, every link, a
+  linked parent, and for a path not yet created, its nearest existing ancestor. It is refused, with
+  a message naming the rule, in any of these cases:
+  - it is, lies inside, resolves into, or names a sealed entry;
+  - it is a directory that holds a sealed entry;
+  - a link on it cannot be resolved;
+  - when opened, the file has more than one hard link (a second name defeats the name check). So
+    data from `cp -al`, `rsync --link-dest` or dedup trees must be copied before it is read;
+  - its metadata cannot be read.
+
+  Keeping sealed rows out of a mixed file is a content rule (OA-SEAL-014), not a path rule.
+- **OA-SEAL-003** A tool that walks a directory checks every file it opens through the guard's
+  opener, not only its arguments.
+- **OA-SEAL-004** Nothing switches the guard off. It reads no environment variable, flag or file,
+  and an unknown option of the checker is a usage error.
+- **OA-SEAL-005** Command-line readers refuse sealed paths.
+  - `oa-replay` exits nonzero with an error naming `OA-SEAL-001` for an input or listed entry that
+    resolves into sealed data (`crates/oa-replay/tests/sealed.rs`).
+  - `oa-flight` (in `oa-flight-sfdps`) refuses a sealed recording directory with exit 2
+    (`crates/oa-flight-sfdps/tests/cli.rs`).
+- **OA-SEAL-006** Every file access in the workspace goes through the guard or carries a stated
+  reason. `crates/oa-sealed/tests/targets.rs` enforces this.
+  - **Targets.** Every bin and example target uses the guard or is listed with a reason in
+    `crates/oa-sealed/exempt_targets.txt`. The test fails on any of these: an unlisted target that
+    does not use the guard, a listed target that does not exist, or a listed target that uses the
+    guard.
+  - **Bare calls.** In `src/` and `examples/` of every crate, the following fail the test unless a
+    `// seal-allow: <why>` comment covers the line:
+    - `File::open`, `File::open_buffered`, `File::options` and `OpenOptions`;
+    - `fs::read`, `read_to_string`, `read_dir`, `metadata`, `symlink_metadata`, `copy` and
+      `hard_link`;
+    - `Command::new`.
+  - **What counts as a use.** Each of these is caught:
+    - generic and turbofish spellings, and a function passed as a value;
+    - the `.read_dir()` method;
+    - aliases through `use` trees or `type`;
+    - a `pub use` of `std::fs` or `std::process`;
+    - an `include_bytes!` or `include_str!` whose argument is not a string literal.
+  - **The scanner.** It lexes strings, characters, lifetimes and nested comments.
+    - Only `#[cfg(test)] mod` modules are skipped.
+    - A stale allow fails the test.
+    - The number of allows is pinned exactly (`ALLOW_COUNT`, 111).
+  - **Tests, benches and `build.rs`.** These are scanned the same way when the file names the data
+    root: a string holding `OPENATCA_` or `openatca-data`. A test module that names it is scanned
+    too.
+  - **Dependencies.** A manifest that adds `libc`, `memmap`, `memmap2` or `walkdir` needs a
+    `# seal-note: <why>` comment.
+  - **Exceptions, with reasons:**
+    - oa-arinc424 has no dependencies, so it cannot use oa-sealed;
+    - oa-geo is a core crate and cannot depend on a shell crate. The bare calls of these two crates
+      are in tests only, and their count per file is pinned;
+    - oa-trace reads only the repository's own sources.
+  - **Not covered:** a `#[cfg(test)] mod` declared in a source file is never scanned, and `#[path]`
+    attributes are not read.
+- **OA-SEAL-007** The guard checks the path, opens the file, then checks the opened descriptor's
+  resolved path where available.
+  - A link swapped in between the check and the open is refused.
+  - A file with a second hard link is refused when it is opened.
+  - Tests: `crates/oa-sealed/tests/guard.rs`. `oa-replay::list_recordings` checks the directory and
+    each entry before using it (`crates/oa-replay/tests/sealed.rs`).
+- **OA-SEAL-008** The list is printable ASCII and newlines only. Each line is a word, one space and
+  a value. Both parsers refuse anything else, and refuse the same inputs.
+- **OA-SEAL-009** Of the four-day recording `scds/rec-20261119`:
+  - **Sealed:** the name prefixes `day2*`, `day3*` and `day4*` (hold-out days A to C, including
+    renamed or partial copies) and `runs*` (the run log covers every day).
+  - **Open:** `day1` (the tuning day) and `bin`.
+  - **Refused:** the recording folder itself, as a holding directory, and any path that keeps the
+    components `scds/rec-20261119/day2` (or day3, day4, runs).
+  - **Not caught by any path rule:** a copy renamed outside those components.
+  - **Tests:** `crates/oa-sealed/tests/guard.rs` and `tools/test_sealed_guard.py`.
+- **OA-SEAL-010** The days 2026-11-20 to 2026-11-22 are sealed under the directories `raw`, `scds`
+  and `derived`.
+  - **Exempt:** `raw/rap` and `raw/awc`, which hold weather inputs, not scored data.
+  - **Name matching.** Each path component is normalised by deleting `.`, `-` and `_`. The compact
+    day (`20261120`) is then matched as a substring, at any depth. A day split into components
+    (`2026/11/20`) also matches.
+  - **Scope.** A directory named `raw`, `scds` or `derived` anywhere in a path is a scope, so a
+    copy under another root is refused. Ordinary files under such a directory can be refused, and
+    that is accepted: the rule fails closed.
+  - **Also sealed:** `scds/stdds-20261119-holdout*` and `scds/stdds-smoke-20261119*`.
+  - **Not matched:** day-first dates, month names, non-ASCII digits, and anything outside the
+    scopes. A copy so named is caught only by the window rule (OA-SEAL-011, 014).
+  - **Accepted near misses** (tested): other days, the exempt weather paths and
+    `scds/rec-20261119/day1`.
+  - **Tests:** Rust and Python, including parser parity on malformed `day`, `dayscope` and
+    `dayexempt` lines.
+- **OA-SEAL-011** Any row or frame timed inside a sealed window is sealed, whichever file holds
+  it.
+  - **Format.** The list holds `window <from> <to>` lines, in UTC and half-open. Both parsers
+    read them to the same set and refuse a malformed or empty window.
+  - **The window.** The list has `window 2026-11-20T00:00:00Z 2026-11-23T00:17:00Z`.
+  - **Margin.** Every window is widened by 15 minutes on each side when read (`WINDOW_MARGIN_NS`).
+    The margin covers rounding, parser differences and feed lag; the SFDPS lag floor is 58 s.
+  - **Interfaces.** `oa_sealed::in_sealed_window` and `sealed_windows()`; in Python,
+    `sealed_guard.in_sealed_window` and `Guard.windows`.
+  - **Several windows** are read as one span, from the earliest start to the latest end.
+  - **No window line.** Every instant is sealed, and tools print
+    `seal list has no window: every timed row is dropped`.
+  - **A list that does not parse.** Tools print
+    `seal list does not parse: every timed row is dropped and every sealed path refused`.
+- **OA-SEAL-012** Directory walks use `oa_sealed::walk_unsealed` (Python: `Guard.walk_unsealed`).
+  - A refused entry is skipped and counted, never opened.
+  - A sealed walk root is an error.
+  - Each canonical directory is visited once. Entries are sorted bytewise, and a repeat or a link
+    back is counted as `already_visited`.
+  - Nesting deeper than 64, and a missing root, are errors.
+  - `oa_sealed::read`, `read_to_string` and `fuzz/make_corpora.py` read through the guard.
+  - Tests in Rust and Python cover self-links, sibling links, deep trees, a missing root and the
+    sort order.
+- **OA-SEAL-013** Library functions that open a path read through the guard:
+  `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`. A
+  sealed path gives an I/O error that names OA-SEAL-001.
+- **OA-SEAL-014** Every reader of timed data drops rows and frames in the sealed window before it
+  admits them, and counts what it drops.
+  - **`oa-replay`.** It drops a whole decoded document when a message time is in the window, and a
+    whole ADS-B frame when any row time is in it. Dropped data appears in no other count.
+    Tests: `crates/oa-replay/tests/seal_window.rs`, `tfms_fns.rs`, `fixm_sealed_policy.rs` and
+    `notam_sealed_policy.rs`.
+  - **Other readers.** Each has a drop-and-count test:
+    - `oa-flight-sfdps` (`tests/sfdps.rs`);
+    - `oa-feed` (`tests/stdin.rs`);
+    - the `oa-truth` clip reader (`src/shell/clip.rs`);
+    - the `oa-scope-replay` clip reader (`tests/replay.rs`);
+    - the `oa-adsb` archive reader (`tests/archive.rs`).
+- **OA-SEAL-015** `oa-adsb-clip` never replaces a file and never clips sealed data.
+  - **Creation.** It creates the `.source` sidecar, then the clip, each with `create_new`
+    (`O_EXCL`). An existing output is refused. On failure it removes only the files this run
+    created.
+  - **Sealed rows.** A report timed in a sealed window refuses the whole clip: exit 2, nothing
+    written, and `sealed-window rows dropped: N` printed.
+  - **The sidecar** records each input path with its SHA-256, the time window and the counts.
+    There is no sidecar for `--out -`.
+  - **Tests.** One test inserts the clip name between the check and the create. Another checks
+    the cleanup after a write failure.

@@ -15,7 +15,7 @@
 //! * [`stats`]: cumulative counts (kinds, errors, per-field presence, unknown elements).
 //!
 //! The element names come from the FAA's public FIXM-mediated STDDS data overview (its mapping
-//! tables, REQUIREMENTS.md OA-STD-001). The parser was first written without a real message and
+//! tables, docs/requirements/inputs.md OA-STD-001). The parser was first written without a real message and
 //! then checked against the first recorded day (20 November 2026): every element of the TAIS
 //! track and flight plan and the SMES position report now parses, apart from runway text with
 //! damaged encoding, which is refused. That check confirms the element names, the text forms and

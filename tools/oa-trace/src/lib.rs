@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! oa-trace — requirements traceability checker (OA-TRC-001). See docs/M0_DESIGN.md.
 //!
-//! Requirements are list items `- **OA-XXX-NNN**` in `REQUIREMENTS.md`. Rust tests carry a
+//! Requirements are list items `- **OA-XXX-NNN**` in the area files under `docs/requirements/`;
+//! `REQUIREMENTS.md` is the index and holds none. `docs/requirements/RETIRED.txt` lists IDs that are
+//! never reused. Rust tests carry a
 //! `// REQ: ID[, ID...]` line above the test; Python tests in `test_*.py` modules carry
 //! `# REQ: ID[, ID...]` directly above `def test_*`. A Kani proof harness carries its Rust tag the same
 //! way and counts as a proof, reported apart from tests.
@@ -24,7 +26,7 @@ pub mod proof_registry;
 pub mod rust_items;
 
 use proof_registry::{ProofRegistry, Standing};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -101,6 +103,11 @@ pub struct Report {
     pub never_run: Vec<NeverRun>,
     /// Duplicate ID -> lines where it is defined.
     pub duplicates: BTreeMap<String, Vec<usize>>,
+    /// Register layout problems: a requirement line in the index, an ID in two files, a current
+    /// ID that is retired, an area file missing from the index, or a wrong count in it.
+    pub register_errors: Vec<String>,
+    /// Retired ID -> tests naming it. A retired ID is never used again, so each is a failure.
+    pub retired_tested: BTreeMap<String, Vec<TestRef>>,
     /// I/O problems (unreadable files); treated as failures.
     pub io_errors: Vec<String>,
 }
@@ -112,6 +119,8 @@ impl Report {
             && self.unknown.is_empty()
             && self.malformed.is_empty()
             && self.duplicates.is_empty()
+            && self.register_errors.is_empty()
+            && self.retired_tested.is_empty()
             && self.io_errors.is_empty()
     }
 }
@@ -162,6 +171,195 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
         }
     }
     out
+}
+
+/// Directory holding the area files, relative to the root.
+pub const REGISTER_DIR: &str = "docs/requirements";
+/// The register index: intro text and the table of area files. It holds no requirement lines.
+pub const REGISTER_INDEX: &str = "REQUIREMENTS.md";
+/// File name, inside [`REGISTER_DIR`], of the retired IDs.
+pub const RETIRED_FILE: &str = "RETIRED.txt";
+
+/// The requirements defined in one area file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived
+pub struct RegisterFile {
+    /// Path relative to the root, with `/` separators.
+    pub path: String,
+    pub requirements: Vec<Requirement>,
+}
+
+/// Reads every `*.md` area file of the register, sorted by name. Unreadable entries go to
+/// `io_errors`.
+pub fn read_register(root: &Path, io_errors: &mut Vec<String>) -> Vec<RegisterFile> {
+    let dir = root.join(REGISTER_DIR);
+    let mut paths = Vec::new();
+    match fs::read_dir(&dir) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(e) if e.path().extension().is_some_and(|x| x == "md") => {
+                        paths.push(e.path())
+                    }
+                    Ok(_) => {}
+                    Err(e) => io_errors.push(format!("{}: {e}", dir.display())),
+                }
+            }
+        }
+        Err(e) => io_errors.push(format!("{}: {e}", dir.display())),
+    }
+    paths.sort();
+    let mut files = Vec::new();
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        match fs::read(&path) {
+            Ok(b) => files.push(RegisterFile {
+                path: format!("{REGISTER_DIR}/{}", name.unwrap_or_default()),
+                requirements: parse_requirements(&String::from_utf8_lossy(&b)),
+            }),
+            Err(e) => io_errors.push(format!("{}: {e}", path.display())),
+        }
+    }
+    files
+}
+
+/// Reads the retired IDs: one per line, `#` lines and blank lines ignored. A line that is not an
+/// ID goes to `errors`.
+pub fn read_retired(root: &Path, errors: &mut Vec<String>) -> BTreeSet<String> {
+    let path = root.join(REGISTER_DIR).join(RETIRED_FILE);
+    let mut retired = BTreeSet::new();
+    match fs::read(&path) {
+        Ok(b) => {
+            for (i, line) in String::from_utf8_lossy(&b).lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if is_valid_id(line) {
+                    retired.insert(line.to_string());
+                } else {
+                    errors.push(format!("{RETIRED_FILE}:{}: {line:?} is not an ID", i + 1));
+                }
+            }
+        }
+        Err(e) => errors.push(format!("{}: {e}", path.display())),
+    }
+    retired
+}
+
+/// Checks the index against the area files: it holds no requirement line, names every area file
+/// once, and states each file's requirement count.
+fn check_index(root: &Path, files: &[RegisterFile], errors: &mut Vec<String>) {
+    let path = root.join(REGISTER_INDEX);
+    let text = match fs::read(&path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => {
+            errors.push(format!("{}: {e}", path.display()));
+            return;
+        }
+    };
+    for r in parse_requirements(&text) {
+        errors.push(format!(
+            "{REGISTER_INDEX}:{}: requirement {} belongs in an area file under {REGISTER_DIR}/",
+            r.line, r.id
+        ));
+    }
+    let mut rows: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for line in text.lines().filter(|l| l.trim_start().starts_with('|')) {
+        let cells: Vec<&str> = line
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        let target = cells.get(1).and_then(|c| {
+            let (_, rest) = c.split_once("](")?;
+            let (target, _) = rest.split_once(')')?;
+            target
+                .strip_prefix(REGISTER_DIR)?
+                .strip_prefix('/')
+                .map(|_| target)
+        });
+        if let Some(target) = target {
+            let count = cells.get(2).and_then(|c| c.parse::<usize>().ok());
+            if rows.insert(target, count).is_some() {
+                errors.push(format!("{REGISTER_INDEX}: {target} is listed twice"));
+            }
+        }
+    }
+    for file in files {
+        match rows.get(file.path.as_str()) {
+            None => errors.push(format!(
+                "{REGISTER_INDEX}: area file {} is not listed",
+                file.path
+            )),
+            Some(Some(n)) if *n == file.requirements.len() => {}
+            Some(stated) => errors.push(format!(
+                "{REGISTER_INDEX}: {} has {} requirements but the table states {}",
+                file.path,
+                file.requirements.len(),
+                stated.map_or("no number".to_string(), |n| n.to_string())
+            )),
+        }
+    }
+    for target in rows.keys() {
+        if !files.iter().any(|f| f.path == *target) {
+            errors.push(format!(
+                "{REGISTER_INDEX}: lists {target}, which is not an area file"
+            ));
+        }
+    }
+}
+
+/// Where one requirement is defined.
+struct Place {
+    file: String,
+    line: usize,
+    withdrawn: bool,
+    historical: bool,
+}
+
+/// A definition's places by ID, and the retired IDs.
+type Loaded = (BTreeMap<String, Vec<Place>>, BTreeSet<String>);
+
+/// Reads and checks the whole register.
+fn load_register(root: &Path, rep: &mut Report) -> Loaded {
+    let files = read_register(root, &mut rep.io_errors);
+    check_index(root, &files, &mut rep.register_errors);
+    let retired = read_retired(root, &mut rep.register_errors);
+    let mut defs: BTreeMap<String, Vec<Place>> = BTreeMap::new();
+    for file in &files {
+        for r in &file.requirements {
+            defs.entry(r.id.clone()).or_default().push(Place {
+                file: file.path.clone(),
+                line: r.line,
+                withdrawn: r.withdrawn,
+                historical: r.historical,
+            });
+        }
+    }
+    for (id, places) in &defs {
+        let first = places.first().map(|p| p.file.as_str());
+        let same_file = places.iter().all(|p| Some(p.file.as_str()) == first);
+        if places.len() > 1 && same_file {
+            rep.duplicates
+                .insert(id.clone(), places.iter().map(|p| p.line).collect());
+        } else if places.len() > 1 {
+            let at: Vec<String> = places
+                .iter()
+                .map(|p| format!("{}:{}", p.file, p.line))
+                .collect();
+            rep.register_errors.push(format!(
+                "{id} is defined in more than one file: {}",
+                at.join(", ")
+            ));
+        }
+        if retired.contains(id) {
+            rep.register_errors
+                .push(format!("{id} is current but listed in {RETIRED_FILE}"));
+        }
+    }
+    (defs, retired)
 }
 
 /// A tag found in a source file.
@@ -360,26 +558,7 @@ pub fn analyze_with_registry(root: &Path, registry: Result<ProofRegistry, String
             None
         }
     };
-    let reg_path = root.join("REQUIREMENTS.md");
-    let reqs = match fs::read(&reg_path) {
-        Ok(b) => parse_requirements(&String::from_utf8_lossy(&b)),
-        Err(e) => {
-            rep.io_errors.push(format!("{}: {e}", reg_path.display()));
-            Vec::new()
-        }
-    };
-    let mut defs: BTreeMap<String, (Vec<usize>, bool, bool)> = BTreeMap::new();
-    for r in &reqs {
-        let e = defs.entry(r.id.clone()).or_default();
-        e.0.push(r.line);
-        e.1 |= r.withdrawn;
-        e.2 |= r.historical;
-    }
-    for (id, (lines, _, _)) in &defs {
-        if lines.len() > 1 {
-            rep.duplicates.insert(id.clone(), lines.clone());
-        }
-    }
+    let (defs, retired) = load_register(root, &mut rep);
 
     let mut files = Vec::new();
     collect_test_sources(root, &mut files, &mut rep.io_errors);
@@ -436,9 +615,10 @@ pub fn analyze_with_registry(root: &Path, registry: Result<ProofRegistry, String
                     continue;
                 }
                 let bucket = match defs.get(id) {
+                    None if retired.contains(id) => &mut rep.retired_tested,
                     None => &mut rep.unknown,
-                    Some((_, true, _)) => &mut rep.withdrawn_tested,
-                    Some((_, false, true)) => &mut rep.historical_tested,
+                    Some(p) if p.iter().any(|d| d.withdrawn) => &mut rep.withdrawn_tested,
+                    Some(p) if p.iter().any(|d| d.historical) => &mut rep.historical_tested,
                     Some(_) if tag.data_run => &mut rep.data_run,
                     Some(_) => &mut rep.covered,
                 };
@@ -455,16 +635,19 @@ pub fn analyze_with_registry(root: &Path, registry: Result<ProofRegistry, String
         .chain(rep.unknown.values_mut())
         .chain(rep.withdrawn_tested.values_mut())
         .chain(rep.historical_tested.values_mut())
+        .chain(rep.retired_tested.values_mut())
         .chain(rep.data_run.values_mut())
     {
         v.sort();
     }
     rep.malformed.sort();
     rep.never_run.sort();
-    for (id, (_, withdrawn, historical)) in &defs {
-        if *withdrawn {
+    for (id, places) in &defs {
+        let withdrawn = places.iter().any(|d| d.withdrawn);
+        let historical = places.iter().any(|d| d.historical);
+        if withdrawn {
             rep.withdrawn.push(id.clone());
-        } else if *historical {
+        } else if historical {
             rep.historical.push(id.clone());
         } else if !rep.covered.contains_key(id) {
             if rep.data_run.contains_key(id) {
@@ -540,6 +723,21 @@ pub fn render_text(rep: &Report) -> String {
     ));
     for (id, lines) in &rep.duplicates {
         o.push_str(&format!("  {id} defined at lines {lines:?}\n"));
+    }
+    o.push_str(&format!(
+        "\nRegister layout problems ({}):\n",
+        rep.register_errors.len()
+    ));
+    for e in &rep.register_errors {
+        o.push_str(&format!("  {e}\n"));
+    }
+    o.push_str(&format!(
+        "\nTags naming retired IDs ({}):\n",
+        rep.retired_tested.len()
+    ));
+    for (id, tests) in &rep.retired_tested {
+        o.push_str(&format!("  {id} is retired and must not be used\n"));
+        fmt_tests(&mut o, tests);
     }
     if !rep.io_errors.is_empty() {
         o.push_str(&format!("\nI/O errors ({}):\n", rep.io_errors.len()));
@@ -662,6 +860,19 @@ mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, content).unwrap();
         }
+        /// Writes `content` as the one area file `docs/requirements/area.md`, with a matching
+        /// index and an empty retired list.
+        fn register(&self, content: &str) {
+            self.write("docs/requirements/area.md", content);
+            self.write("docs/requirements/RETIRED.txt", "# fixture\n");
+            self.write(
+                "REQUIREMENTS.md",
+                &format!(
+                    "# Index\n\n| Area | File | Requirements |\n| --- | --- | --- |\n| Area | [area](docs/requirements/area.md) | {} |\n",
+                    parse_requirements(content).len()
+                ),
+            );
+        }
     }
     impl Drop for Tmp {
         fn drop(&mut self) {
@@ -708,7 +919,7 @@ mod tests {
     #[test]
     fn covered_untested_and_withdrawn() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write("a/src/lib.rs", &tag("OA-AAA-001", "#[test]"));
         t.write("target/x.rs", &tag("OA-AAA-002", "#[test]"));
         let r = fixture_report(&t.0);
@@ -724,10 +935,9 @@ mod tests {
     fn historical_tag_never_becomes_current_coverage() {
         let id = "OA-MIG-411";
         let linked = Tmp::new();
-        linked.write(
-            "REQUIREMENTS.md",
-            &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
-        );
+        linked.register(&format!(
+            "- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"
+        ));
         linked.write("a.rs", &tag(id, "#[test]"));
         let report = fixture_report(&linked.0);
         assert!(report.historical_tested.contains_key(id));
@@ -737,10 +947,9 @@ mod tests {
         assert!(render_markdown(&report).contains("historical source only"));
 
         let absent = Tmp::new();
-        absent.write(
-            "REQUIREMENTS.md",
-            &format!("- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"),
-        );
+        absent.register(&format!(
+            "- **{id}** HISTORICAL SOURCE ONLY: evidence runner scope\n"
+        ));
         let absent_report = fixture_report(&absent.0);
         assert!(absent_report
             .historical
@@ -757,7 +966,7 @@ mod tests {
     #[test]
     fn all_covered_passes_and_withdrawn_is_warning() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "a.rs",
             &tag("OA-AAA-001, OA-AAA-002, OA-424-003", "#[test]"),
@@ -772,7 +981,7 @@ mod tests {
     #[test]
     fn unknown_and_malformed_tags() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write("a.rs", &tag("OA-ZZZ-009", "#[test]"));
         t.write("b.rs", &tag("bogus", "#[test]"));
         t.write("c.rs", &tag("OA-AAA-001", "#[ignore]"));
@@ -788,10 +997,7 @@ mod tests {
     #[test]
     fn duplicates_detected() {
         let t = Tmp::new();
-        t.write(
-            "REQUIREMENTS.md",
-            "- **OA-AAA-001** x\n- **OA-AAA-001** y\n",
-        );
+        t.register("- **OA-AAA-001** x\n- **OA-AAA-001** y\n");
         let r = fixture_report(&t.0);
         assert_eq!(r.duplicates["OA-AAA-001"], vec![1, 2]);
         assert!(!r.ok());
@@ -812,7 +1018,7 @@ mod tests {
     #[test]
     fn output_is_deterministic_and_markdown_lists_all() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write("b.rs", &tag("OA-AAA-001", "#[test]"));
         t.write("a.rs", &tag("OA-AAA-001", "#[test]"));
         let r1 = fixture_report(&t.0);
@@ -824,11 +1030,161 @@ mod tests {
         assert!(md.contains("| OA-424-003 | withdrawn |"));
     }
 
+    /// A fixture with two area files, a matching index and a retired list.
+    fn two_files() -> Tmp {
+        let t = Tmp::new();
+        t.write("docs/requirements/a.md", "- **OA-AAA-001** one\n");
+        t.write("docs/requirements/b.md", "- **OA-BBB-001** two\n");
+        t.write("docs/requirements/RETIRED.txt", "# fixture\nOA-OLD-001\n");
+        t.write(
+            "REQUIREMENTS.md",
+            "| Area | File | Requirements |\n| --- | --- | --- |\n| A | [a](docs/requirements/a.md) | 1 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+        );
+        t
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn requirements_are_read_from_every_area_file() {
+        let t = two_files();
+        t.write("a.rs", &tag("OA-AAA-001, OA-BBB-001", "#[test]"));
+        let r = fixture_report(&t.0);
+        assert!(r.ok(), "{}", render_text(&r));
+        assert_eq!(r.covered.len(), 2);
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn a_requirement_line_in_the_index_is_refused() {
+        let t = two_files();
+        t.write(
+            "REQUIREMENTS.md",
+            "- **OA-CCC-001** stray\n| A | [a](docs/requirements/a.md) | 1 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+        );
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r
+            .register_errors
+            .iter()
+            .any(|e| e.contains("REQUIREMENTS.md:1") && e.contains("OA-CCC-001")));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn an_id_in_two_files_is_refused() {
+        let t = two_files();
+        t.write("docs/requirements/b.md", "- **OA-AAA-001** again\n");
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r.register_errors.iter().any(|e| e.contains("OA-AAA-001")
+            && e.contains("docs/requirements/a.md:1")
+            && e.contains("docs/requirements/b.md:1")));
+        assert!(r.duplicates.is_empty());
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn a_current_id_listed_as_retired_is_refused() {
+        let t = two_files();
+        t.write("docs/requirements/RETIRED.txt", "OA-BBB-001\n");
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r
+            .register_errors
+            .iter()
+            .any(|e| e.contains("OA-BBB-001") && e.contains("RETIRED.txt")));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn a_tag_naming_a_retired_id_is_refused_as_retired() {
+        let t = two_files();
+        t.write(
+            "a.rs",
+            &tag("OA-AAA-001, OA-BBB-001, OA-OLD-001", "#[test]"),
+        );
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r.retired_tested.contains_key("OA-OLD-001"));
+        assert!(r.unknown.is_empty());
+        assert!(render_text(&r).contains("OA-OLD-001 is retired"));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn a_malformed_retired_line_and_a_missing_retired_file_are_refused() {
+        let t = two_files();
+        t.write("docs/requirements/RETIRED.txt", "not an id\n");
+        let r = fixture_report(&t.0);
+        assert!(r
+            .register_errors
+            .iter()
+            .any(|e| e.contains("RETIRED.txt:1")));
+        fs::remove_file(t.0.join("docs/requirements/RETIRED.txt")).unwrap();
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r.register_errors.iter().any(|e| e.contains("RETIRED.txt")));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn an_area_file_missing_from_the_index_is_refused() {
+        let t = two_files();
+        t.write(
+            "REQUIREMENTS.md",
+            "| A | [a](docs/requirements/a.md) | 1 |\n",
+        );
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(r
+            .register_errors
+            .iter()
+            .any(|e| e.contains("docs/requirements/b.md") && e.contains("not listed")));
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn an_index_row_with_a_wrong_count_or_no_file_is_refused() {
+        let t = two_files();
+        t.write(
+            "REQUIREMENTS.md",
+            "| A | [a](docs/requirements/a.md) | 2 |\n| B | [b](docs/requirements/b.md) | many |\n| C | [c](docs/requirements/c.md) | 1 |\n| A | [a](docs/requirements/a.md) | 1 |\n| Home | [top](README.md) | 5 |\n",
+        );
+        let r = fixture_report(&t.0);
+        let e = r.register_errors.join("\n");
+        assert!(e.contains("a.md is listed twice"), "{e}");
+        assert!(
+            e.contains("b.md has 1 requirements but the table states no number"),
+            "{e}"
+        );
+        assert!(e.contains("c.md, which is not an area file"), "{e}");
+        assert!(!e.contains("README.md"), "{e}");
+        t.write(
+            "REQUIREMENTS.md",
+            "| A | [a](docs/requirements/a.md) | 2 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+        );
+        let e = fixture_report(&t.0).register_errors.join("\n");
+        assert!(
+            e.contains("a.md has 1 requirements but the table states 2"),
+            "{e}"
+        );
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn a_register_without_area_files_is_an_error() {
+        let t = Tmp::new();
+        t.write("REQUIREMENTS.md", "intro only\n");
+        let r = fixture_report(&t.0);
+        assert!(!r.ok());
+        assert!(!r.io_errors.is_empty());
+    }
+
     // REQ: OA-TRC-100
     #[test]
     fn kani_proof_tags_are_proofs() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "crates/oa-k/src/a.rs",
             &tag("OA-AAA-001", "#[kani::proof]").replace("t_one", "p_one"),
@@ -870,7 +1226,7 @@ mod tests {
 
     fn proof_fixture() -> Tmp {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write("crates/oa-k/src/p.rs", PROOF_SRC);
         t
     }
@@ -948,7 +1304,7 @@ mod tests {
     #[test]
     fn python_test_modules_link_direct_tags_as_tests() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", "- **OA-AAA-001** one\n");
+        t.register("- **OA-AAA-001** one\n");
         t.write(
             "test_routes.py",
             "# REQ: OA-AAA-001\ndef test_source_backed_route_evidence():\n    pass\n",
@@ -975,10 +1331,7 @@ mod tests {
     #[test]
     fn python_tags_reject_invalid_ids_non_tests_and_nonadjacent_defs() {
         let t = Tmp::new();
-        t.write(
-            "REQUIREMENTS.md",
-            "- **OA-AAA-001** one\n- **OA-AAA-002** two\n",
-        );
+        t.register("- **OA-AAA-001** one\n- **OA-AAA-002** two\n");
         t.write(
             "test_bad_tags.py",
             "# REQ: OA-AAA-001\ndef helper():\n    pass\n\n# REQ: BAD-ID\ndef test_bad_id():\n    pass\n\n# REQ: OA-AAA-002\n\ndef test_not_adjacent():\n    pass\n",
@@ -993,7 +1346,7 @@ mod tests {
     #[test]
     fn false_harness_is_only_linked() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "crates/oa-k/src/a.rs",
             "// REQ: OA-AAA-001\n#[kani::proof]\nfn p_false() { assert!(false); }\n",
@@ -1008,14 +1361,14 @@ mod tests {
     #[test]
     fn summary_line_says_what_pass_means() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", "- **OA-AAA-001** one\n");
+        t.register("- **OA-AAA-001** one\n");
         t.write("a.rs", &tag("OA-AAA-001", "#[test]"));
         let text = render_text(&fixture_report(&t.0));
         let last = text.lines().last().unwrap_or("");
         assert!(last.starts_with("Traceability"), "{last}");
         assert!(last.ends_with("PASS"), "{last}");
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", "- **OA-AAA-001** one\n");
+        t.register("- **OA-AAA-001** one\n");
         let text = render_text(&fixture_report(&t.0));
         let last = text.lines().last().unwrap_or("");
         assert!(last.ends_with("FAIL"), "{last}");
@@ -1025,7 +1378,7 @@ mod tests {
     #[test]
     fn tags_find_their_test_through_comments_and_other_attributes() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "a.rs",
             "// REQ: OA-AAA-001\n// why this test exists\n#[test]\n#[should_panic]\npub fn t_a() {}\n",
@@ -1040,7 +1393,7 @@ mod tests {
     #[test]
     fn tags_on_ignored_or_disabled_tests_give_no_coverage() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "ignored.rs",
             "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"needs data\"]\nfn t_ignored() {}\n",
@@ -1084,7 +1437,7 @@ mod tests {
     #[test]
     fn tag_on_a_commented_out_test_is_malformed() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write("a.rs", "// REQ: OA-AAA-001\n// #[test]\nfn t_a() {}\n");
         let r = fixture_report(&t.0);
         assert_eq!(r.malformed.len(), 1);
@@ -1095,7 +1448,7 @@ mod tests {
     #[test]
     fn data_run_tags_are_a_class_of_their_own() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         t.write(
             "data.rs",
             "// REQ: OA-AAA-001\n#[test]\n#[ignore = \"needs OPENATCA_DATA real data\"]\nfn t_data() {}\n",
@@ -1135,7 +1488,7 @@ mod tests {
     #[test]
     fn any_other_ignore_reason_gives_no_coverage() {
         let t = Tmp::new();
-        t.write("REQUIREMENTS.md", REG);
+        t.register(REG);
         for (file, reason) in [
             ("a.rs", "needs OPENATCA_DATA real data and more"),
             ("b.rs", "slow"),

@@ -1,6 +1,6 @@
 //! STDDS parser tests over hand-built fixtures (`tests/fixtures`). Every identifier, callsign,
 //! position and time in them is made up; only the element structure follows the FAA documents
-//! cited in REQUIREMENTS.md OA-STD-001.
+//! cited in docs/requirements/inputs.md OA-STD-001.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
