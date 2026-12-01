@@ -4384,10 +4384,6 @@
         {
           "document": "docs/requirements/general-and-airspace.md",
           "locator": "OA-ADAPT-004"
-        },
-        {
-          "document": "REQUIREMENTS.md",
-          "locator": "OA-NOTAM-026"
         }
       ],
       "verification_refs": [
@@ -7773,10 +7769,6 @@
         {
           "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-038"
-        },
-        {
-          "document": "REQUIREMENTS.md",
-          "locator": "OA-FIXM-028"
         },
         {
           "document": "docs/requirements/inputs.md",
