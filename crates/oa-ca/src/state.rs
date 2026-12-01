@@ -117,7 +117,11 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
 
 const MAX_TRACKS_LIMIT: usize = 1 << 20;
 const MAX_OPEN_LIMIT: usize = 1 << 20;
-const MAX_CANDIDATES_LIMIT: usize = 1 << 24;
+// Sizing (C2): the regional session sizes the table to every pair of its largest track capacity,
+// 12,288 * 12,287 / 2 = 75,491,328 pairs of 16 B (about 1.2 GiB, reserved but touched only as
+// pairs are found). 2^27 = 134,217,728 holds that and leaves room for a larger profile without
+// another change; no checked-in profile may reserve more than it measured a need for.
+const MAX_CANDIDATES_LIMIT: usize = 1 << 27;
 /// The largest speed the configuration may allow, metres per second (a bound of the solver).
 const MAX_SPEED_LIMIT_MPS: f64 = 1.0e3;
 const MAX_VOLUME_H_M: f64 = 1.0e5;

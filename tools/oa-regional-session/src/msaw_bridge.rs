@@ -18,10 +18,13 @@ use std::path::{Path, PathBuf};
 
 const MAX_REGIONAL_MSAW_SAMPLES: usize = 64;
 const MAX_REGIONAL_MSAW_LOGS: usize = 4096;
-const MAX_REGIONAL_MSAW_ROWS: usize = 4096;
+// One MSAW row, core track slot and open alert per track of the largest offline profile
+// (12,288, 1.23 times the 10,000 simultaneous tracks of CAP gate J1c); the alert and skip logs
+// keep their 4,096 entries, which the scale test measures against.
+const MAX_REGIONAL_MSAW_ROWS: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
 const MAX_REGIONAL_MSAW_CYCLES: usize = crate::surveillance::MAX_OFFLINE_FRAMES;
-const MAX_REGIONAL_MSAW_CORE_TRACKS: usize = 8192;
-const MAX_REGIONAL_MSAW_OPEN: usize = 4096;
+const MAX_REGIONAL_MSAW_CORE_TRACKS: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
+const MAX_REGIONAL_MSAW_OPEN: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
 
 /// Explicit, bounded startup manifest. Observation time is never substituted for a METAR
 /// file's actual receipt time. Relative paths resolve beside this manifest.
@@ -1811,10 +1814,18 @@ mod tests {
     #[test]
     fn bridge_still_rejects_row_and_core_capacities_over_their_envelopes() {
         assert!(regional_msaw_synthetic_for_profile(
+            MAX_REGIONAL_MSAW_ROWS,
+            crate::surveillance::MAX_FRAMES
+        )
+        .is_ok());
+        assert!(regional_msaw_synthetic_for_profile(
             MAX_REGIONAL_MSAW_ROWS + 1,
             crate::surveillance::MAX_FRAMES
         )
         .is_err());
+        assert_eq!(MAX_REGIONAL_MSAW_ROWS, 12_288);
+        assert_eq!(MAX_REGIONAL_MSAW_CORE_TRACKS, 12_288);
+        assert_eq!(MAX_REGIONAL_MSAW_OPEN, 12_288);
 
         let (mut data, root) = development_provider_data();
         data.settings.msaw.max_tracks = MAX_REGIONAL_MSAW_CORE_TRACKS + 1;

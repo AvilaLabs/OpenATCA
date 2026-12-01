@@ -8,8 +8,12 @@ use crate::core::palette;
 use crate::core::project::Projection;
 use crate::core::text::{text_new, text_push_hex, text_push_str, text_str};
 
-/// Maximum current target rows inspected by one interaction operation (C7).
-pub const MAX_TARGET_VIEWS: usize = 4096;
+/// Maximum current target rows inspected by one interaction operation (C7). Sizing: one row per
+/// track, so it must reach the largest offline track capacity (12,288, 1.23 times the 10,000
+/// simultaneous tracks of CAP gate J1c). One operation scans the rows once (`locate`): at the
+/// limit that is 12,288 comparisons over 48-byte rows (590 KB); the scale test runs the whole
+/// controller-view build over this many tracks every frame.
+pub const MAX_TARGET_VIEWS: usize = 12_288;
 /// Number of intents the display can hold before the caller drains them (C2).
 pub const COMMAND_CAPACITY: usize = 32;
 /// Layer above the legend and traffic, below the safety banner.

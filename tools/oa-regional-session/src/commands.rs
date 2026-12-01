@@ -69,7 +69,7 @@ pub fn current_views(
     capacity: usize,
 ) -> Result<Vec<TargetView>, String> {
     if capacity == 0
-        || capacity > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS
+        || capacity > ui::MAX_TARGET_VIEWS
         || prior.len() > capacity
         || flights.len() > capacity
     {
@@ -397,8 +397,9 @@ pub fn dispatch(
         refusal: String::new(),
         terminal_failure: false,
     };
-    let capacity = flight::flight_driver_capacity(driver);
-    if views.len() > capacity || observed.len() > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS {
+    // The view and observed rows are per track, not per flight plan: bounded by the display's
+    // own view limit, which the largest track capacity of any profile must not exceed.
+    if views.len() > ui::MAX_TARGET_VIEWS || observed.len() > ui::MAX_TARGET_VIEWS {
         record.refusal = "operator input budget exceeded".into();
         return record;
     }

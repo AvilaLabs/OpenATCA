@@ -1346,6 +1346,12 @@ fn a_configuration_out_of_range_is_refused_naming_the_value() {
     assert_eq!(bad(&|c| c.max_tracks = 0), "max_tracks");
     assert_eq!(bad(&|c| c.max_open = 0), "max_open");
     assert_eq!(bad(&|c| c.max_candidates = 0), "max_candidates");
+    // The candidate table's limit is 2^27 pairs (75,491,328 pairs of the largest offline profile fit
+    // with room): the limit itself is accepted, one past it is refused by name.
+    let mut at_limit = cfg();
+    at_limit.max_candidates = 1 << 27;
+    assert!(ca_check(&at_limit).is_ok());
+    assert_eq!(bad(&|c| c.max_candidates = (1 << 27) + 1), "max_candidates");
     assert_eq!(bad(&|c| c.look_ahead_ns = 0), "look_ahead_ns");
     assert_eq!(bad(&|c| c.look_ahead_ns = 20_000 * S), "look_ahead_ns");
     assert_eq!(bad(&|c| c.hysteresis_ns = 0), "hysteresis_ns");

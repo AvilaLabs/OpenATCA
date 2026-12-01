@@ -56,7 +56,23 @@ pub const MAX_FRAMES: usize = 512;
 pub const MAX_OFFLINE_FRAMES: usize = 20_000_000;
 pub const MAX_OFFLINE_BARO_EVIDENCE: usize = 1_000_000;
 pub const MAX_OFFLINE_CA_WORK_PER_FRAME: u64 = 8_388_608;
-/// A 60-second gap emits at most 32 * 60 ticks plus 256 group updates, under 4096 rows.
+/// Largest simultaneous-track capacity of any offline profile (CAP gate J1c asks for 10,000; this is
+/// 1.23 times that, so a full 10,000 leaves room for tentative tracks and a late drop).
+pub const MAX_OFFLINE_TRACKS: usize = 12_288;
+/// Every pair of [`MAX_OFFLINE_TRACKS`]: the candidate-pair capacity a profile at that size needs
+/// (75,491,328 pairs of 16 B, about 1.2 GiB reserved and touched only as pairs are found).
+pub const MAX_OFFLINE_CANDIDATE_PAIRS: usize = MAX_OFFLINE_TRACKS * (MAX_OFFLINE_TRACKS - 1) / 2;
+/// Tracker output rows an offline profile may hold between drains. Sizing (C2): the session accepts
+/// a receipt gap of [`MAX_FRAME_GAP_NS`] (60 s), over which every live track emits one tick row a
+/// second until the tracker drops it at 60 s, plus at most [`MAX_OFFLINE_RECEIPT_ROWS`] update rows
+/// of the cutoff itself: 12,288 * 60 + 8,192 = 745,472 rows. 2^20 = 1,048,576 holds that (the
+/// earlier 262,144 held a 60 s gap only up to 4,369 tracks). Measured by the scale test: see
+/// `scale_run::gap_probe`.
+pub const MAX_OFFLINE_DRAIN_ROWS: usize = 1 << 20;
+/// Update rows one receipt cutoff of the largest offline profile can add to the output table.
+pub const MAX_OFFLINE_RECEIPT_ROWS: usize = crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
+/// A 60-second gap emits at most 32 * 60 ticks plus 256 group updates, under 4096 rows (the default
+/// profile; the offline profiles size their own, see [`MAX_OFFLINE_DRAIN_ROWS`]).
 pub const MAX_FRAME_GAP_NS: i64 = 60 * SECOND_NS;
 pub const MAX_DRAIN_ROWS: usize = 4096;
 /// Recorded-hour engineering timing values, mirrored from
@@ -1101,23 +1117,24 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
     };
     oa_display::raster::check_frame(&frame_spec, oa_display::raster::frame_len(&frame_spec))
         .map_err(err)?;
+    if profile.max_tracks == 0 || profile.max_tracks > MAX_OFFLINE_TRACKS {
+        return Err("offline surveillance track capacity is outside its bounded contract".into());
+    }
     let maximum_pairs = profile
         .max_tracks
         .checked_mul(profile.max_tracks.saturating_sub(1))
         .and_then(|pairs| pairs.checked_div(2))
         .ok_or("track pair capacity overflow")?;
-    if profile.max_tracks == 0
-        || profile.max_tracks > 4096
-        || profile.max_frames == 0
+    if profile.max_frames == 0
         || profile.max_frames > MAX_OFFLINE_FRAMES
         || profile.max_drain_rows < profile.max_tracks
-        || profile.max_drain_rows > 262_144
+        || profile.max_drain_rows > MAX_OFFLINE_DRAIN_ROWS
         || profile.max_baro_evidence == 0
         || profile.max_baro_evidence > MAX_OFFLINE_BARO_EVIDENCE
         || profile.max_open_alerts == 0
         || profile.max_open_alerts > (1 << 20)
         || profile.max_candidate_pairs == 0
-        || profile.max_candidate_pairs > (1 << 24)
+        || profile.max_candidate_pairs > MAX_OFFLINE_CANDIDATE_PAIRS
         || profile.max_candidate_pairs < maximum_pairs
         || profile.max_ca_work_per_frame == 0
         || profile.max_ca_work_per_frame > MAX_OFFLINE_CA_WORK_PER_FRAME

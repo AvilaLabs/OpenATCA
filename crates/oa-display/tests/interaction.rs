@@ -264,6 +264,30 @@ fn view_work_cap_is_checked_before_inspection() {
     );
 }
 
+// REQ: OA-UI-003
+#[test]
+fn view_work_cap_admits_the_limit_and_refuses_one_past_it() {
+    // The limit is the 12,288 tracks of the largest offline profile: a full set of distinct
+    // rows is inspected whole, the last row is found, and one more row is refused unread.
+    assert_eq!(MAX_TARGET_VIEWS, 12_288);
+    let rows: Vec<TargetView> = (0..MAX_TARGET_VIEWS)
+        .map(|i| view(identity(0x100000 + i as u32, 3), 1))
+        .collect();
+    let last = rows.last().unwrap().identity;
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &rows, 1, last.aircraft_address, 1, Some(last)),
+        InteractionResult::Applied
+    );
+    let mut over = rows.clone();
+    over.push(view(identity(0x300000, 3), 1));
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &over, 1, last.aircraft_address, 1, Some(last)),
+        InteractionResult::Refused(Refusal::ViewTooLarge)
+    );
+}
+
 // REQ: OA-UI-016
 #[test]
 fn completion_must_match_the_head_sequence() {
