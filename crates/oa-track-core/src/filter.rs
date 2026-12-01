@@ -582,7 +582,8 @@ fn apply(
             evidence,
             BaroRateEvidence::NotRisky | BaroRateEvidence::Corroborated
         );
-        let mut accepted_alt = has_alt == 0;
+        // Read only when the channel exists: the first altitude starts it and advances no history.
+        let mut accepted_alt = false;
         let rate = (m.vrate_fpm != NONE_I32 && rate_ok)
             .then(|| (f64::from(m.vrate_fpm) / 60.0, VRATE_VAR_FPS2));
         if has_alt == 0 {
@@ -1605,5 +1606,70 @@ mod tests {
         // A rate the altitude contradicts (it says a climb, the altitude a descent) is not used.
         m.vrate_fpm = 3_000;
         assert_eq!(filter_resync(&old, &m).v, expected(&m, None));
+    }
+
+    // A new vertical channel takes a reported rate up to the risky limit and none beyond it.
+    // REQ: OA-TRK-007
+    #[test]
+    fn a_new_vertical_channel_takes_a_reported_rate_up_to_the_risky_limit_only() {
+        let mut m = meas(41.9, -88.3, 0, [25.0, 0.0, 25.0]);
+        m.alt_ft = 6_000;
+        m.alt_quant_ft = 25;
+        let limit = RISKY_VRATE_FPM as i32;
+        assert_eq!(f64::from(limit), RISKY_VRATE_FPM);
+        let init = |rate: i32| {
+            vertical_init(&Measurement {
+                vrate_fpm: rate,
+                ..m
+            })
+        };
+        let expect = |rate: Option<i32>| {
+            let rate = rate.map(|r| (f64::from(r) / 60.0, VRATE_VAR_FPS2));
+            v_init(6_000.0, alt_var(&m), rate)
+        };
+        for r in [limit, -limit, 0] {
+            assert_eq!(init(r), expect(Some(r)), "{r}");
+        }
+        for r in [limit + 1, -limit - 1, NONE_I32] {
+            assert_eq!(init(r), expect(None), "{r}");
+        }
+    }
+
+    // An altitude the vertical gate rejects leaves the raw barometric history as it was; one it
+    // accepts advances it.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_rejected_altitude_leaves_the_barometric_history_as_it_was() {
+        let (lat, lon) = (41.9, -88.3);
+        let f = descending_track(lat, lon);
+        // Ten seconds on: the descent the history last saw has moved the aircraft about 214 ft.
+        let report = |alt_ft: i32| {
+            let mut m = meas(lat, lon, 25, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m.alt_ft = alt_ft;
+            m.alt_quant_ft = 25;
+            m.vrate_fpm = -1_283;
+            m
+        };
+        let history = |f: &Filter| (f.last_baro_alt_ft, f.last_baro_t_ns, f.last_baro_quant_ft);
+        let mut st = TrackerStats::default();
+        let mut rejected = f;
+        let far = report(f.last_baro_alt_ft + 5_000);
+        assert_eq!(
+            filter_apply(&mut rejected, &far, &mut st, &vg(f64::INFINITY)),
+            Applied::Yes
+        );
+        assert_eq!(st.alt_rejected, 1);
+        assert_eq!(history(&rejected), history(&f));
+        let mut accepted = f;
+        let near = report(f.last_baro_alt_ft - 200);
+        assert_eq!(
+            filter_apply(&mut accepted, &near, &mut st, &vg(f64::INFINITY)),
+            Applied::Yes
+        );
+        assert_eq!(st.alt_rejected, 1);
+        assert_eq!(history(&accepted).0, near.alt_ft);
+        assert_eq!(history(&accepted).1, near.toa_ns);
     }
 }

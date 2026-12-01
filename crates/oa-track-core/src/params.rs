@@ -59,8 +59,9 @@ pub const ALT_BASE_SIGMA_FT: f64 = 5.0;
 /// barometric and inertial rates disagree. Set from the residual of reported rate against the
 /// altitude difference rate.
 pub const VRATE_SIGMA_FPS: f64 = 2.0;
-/// The variance of a reported vertical rate, `VRATE_SIGMA_FPS` squared, in (ft/s)^2.
-pub const VRATE_VAR_FPS2: f64 = VRATE_SIGMA_FPS * VRATE_SIGMA_FPS;
+/// The variance of a reported vertical rate, (ft/s)^2: `VRATE_SIGMA_FPS` squared, written out
+/// (a test checks the two agree).
+pub const VRATE_VAR_FPS2: f64 = 4.0;
 
 // ---- Horizontal motion ----------------------------------------------------------------
 
@@ -287,4 +288,16 @@ pub fn cv_only_q(mode: u8) -> f64 {
         .get(usize::from(mode).saturating_sub(1))
         .copied()
         .unwrap_or(H_Q_CV)
+}
+
+#[cfg(test)]
+mod tests {
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_variance_is_the_rate_sigma_squared() {
+        assert_eq!(
+            super::VRATE_VAR_FPS2,
+            super::VRATE_SIGMA_FPS * super::VRATE_SIGMA_FPS
+        );
+    }
 }
