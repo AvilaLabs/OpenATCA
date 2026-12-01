@@ -3182,7 +3182,8 @@ fn surveillance_finish_with_policy(
             msaw: msaw.as_ref(),
         },
     )?;
-    let alerting: Vec<u32> = ca_presented
+    // Every open conflict, suppressed or not: a suppressed one is still a conflict.
+    let alerting: Vec<u32> = ca_open(&s.ca)
         .iter()
         .flat_map(|alert| [alert.addr_a, alert.addr_b])
         .chain(
@@ -9245,11 +9246,35 @@ mod tests {
         }
     }
 
+    /// Suppresses the conflict alert of aircraft 0 and 1 (which starts at 2 s) until 100 s.
+    fn suppress_pair(s: &mut Surveillance) {
+        let mut policy = oa_safety::inhibit::inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(100 * SECOND_NS);
+        oa_safety::inhibit::pair_suppress_create(
+            &mut s.inhibits,
+            &policy,
+            &oa_safety::inhibit::PairSuppressRequest {
+                addr_a: 0x0010_0000,
+                addr_b: 0x0010_0001,
+                alert_start_ns: 2 * SECOND_NS,
+                start_ns: 2 * SECOND_NS,
+                end_ns: 100 * SECOND_NS,
+                text: oa_safety::inhibit::AlertControlText {
+                    reason: "SECTOR COORDINATION",
+                    author: "SUP A",
+                },
+            },
+            2 * SECOND_NS,
+        )
+        .expect("pair control is admitted before the scan");
+    }
+
     /// Aircraft 0 and 1 report at 1 s and 2 s; aircraft 1 alone reports every second to
     /// `last_s`. Aircraft 0 is `apart` or on top of aircraft 1 (an open conflict alert). Returns
     /// the frames and the text the strip showed in each.
     fn drop_scenario(
         apart: bool,
+        suppressed: bool,
         last_s: i64,
     ) -> (Surveillance, Vec<(SurveillanceFrame, Vec<String>)>) {
         let mut s = loss_session(4);
@@ -9257,6 +9282,9 @@ mod tests {
         for t_s in 1..=last_s {
             let time = t_s * SECOND_NS;
             surveillance_begin(&mut s, time).unwrap();
+            if suppressed && t_s == 2 {
+                suppress_pair(&mut s);
+            }
             for k in if t_s <= 2 { vec![0, 1] } else { vec![1] } {
                 let lon = if k == 0 && !apart {
                     loss_lon(1)
@@ -9292,7 +9320,7 @@ mod tests {
     // REQ: OA-REG-039, OA-DSP-097
     #[test]
     fn a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds() {
-        let (s, frames) = drop_scenario(false, 74);
+        let (s, frames) = drop_scenario(false, false, 74);
         let at = |t_s: i64| &frames[usize::try_from(t_s - 1).unwrap()];
         assert!(
             !at(62).0.ca_open.is_empty(),
@@ -9336,7 +9364,7 @@ mod tests {
             );
         }
         // The notice is drawn in the alert colour at the frame where it is shown.
-        let shown = drop_scenario(false, 63).0;
+        let shown = drop_scenario(false, false, 63).0;
         assert_eq!(
             drawn_colour(&shown, notice),
             Some(oa_display::palette::ALERT)
@@ -9350,13 +9378,37 @@ mod tests {
         }
     }
 
+    // Derivation: the same pair, with its conflict alert suppressed (acknowledged) from 2 s: the
+    // alert is open in the conflict-alert state but not presented, so the frame's `ca_open` is
+    // empty at 62 s. It is still a conflict, so dropping aircraft 0 at 63 s is an alerting track
+    // lost: 1 counted, shown by its callsign, and gone again at 74 s (age 11 s).
+    // REQ: OA-REG-039
+    #[test]
+    fn a_dropped_track_in_a_suppressed_alert_still_counts_and_shows() {
+        let (_s, frames) = drop_scenario(false, true, 74);
+        assert!(
+            frames[61].0.ca_open.is_empty(),
+            "the suppressed alert is not presented"
+        );
+        assert_eq!(frames[62].0.track_loss.tracks_dropped, 1);
+        assert_eq!(frames[62].0.track_loss.alerting_track_dropped, 1);
+        assert!(frames[62]
+            .1
+            .iter()
+            .any(|text| text == "ALERT TRACK LOST UAL123"));
+        assert!(!frames[73]
+            .1
+            .iter()
+            .any(|text| text.starts_with("ALERT TRACK LOST")));
+    }
+
     // Derivation: the same drop of aircraft 0 at 63 s, with aircraft 0 40 km from aircraft 1 and in
     // no alert at 62 s. It is counted (1 dropped) and is not an alerting loss: no alerting count,
     // nothing on the strip at any frame, and both nets read running through it.
     // REQ: OA-REG-039
     #[test]
     fn a_dropped_track_in_no_alert_is_counted_and_shows_nothing() {
-        let (s, frames) = drop_scenario(true, 74);
+        let (s, frames) = drop_scenario(true, false, 74);
         assert!(frames[61].0.ca_open.is_empty(), "no alert before the drop");
         let dropped = &frames[62].0;
         assert_eq!(dropped.track_loss.tracks_dropped, 1);
