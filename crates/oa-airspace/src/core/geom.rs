@@ -836,6 +836,66 @@ fn segment_samples_within(
     Ok(out)
 }
 
+/// Why a model boundary could not be made into an [`Area`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryAreaError {
+    /// No such boundary row, or its segment rows are missing.
+    NoSuchBoundary,
+    /// The boundary has no segment rows (a NASR boundary keeps vertices, not segments).
+    NoOutline,
+    /// A CIFP volume whose records end without the end marker: the source does not say how the
+    /// outline closes, so its shape is not precise (OA-ASP-069) and is not turned into an area.
+    Incomplete,
+    /// The outline sampled or built no valid area (a bad coordinate, or a limit).
+    Geometry,
+}
+
+/// The outline of CIFP boundary `row` as one [`Area`] with no buffer: geodesic and rhumb edges as
+/// their lines and arcs and circles at their coded radius, sampled as [`segment_samples`] does.
+/// The area is the outline's own shape, so a query against it never reads the model's selection
+/// buffer. Boundaries without segment rows and incomplete volumes are refused, never guessed.
+pub fn boundary_area(m: &crate::core::model::Model, row: usize) -> Result<Area, BoundaryAreaError> {
+    use crate::core::model::{bit_get, POS_NONE};
+    let b = &m.boundaries;
+    let span = b.segs.get(row).ok_or(BoundaryAreaError::NoSuchBoundary)?;
+    if span.len == 0 {
+        return Err(BoundaryAreaError::NoOutline);
+    }
+    if bit_get(&b.incomplete, row) {
+        return Err(BoundaryAreaError::Incomplete);
+    }
+    let start = span.start.row();
+    let end = start
+        .checked_add(span.len as usize)
+        .ok_or(BoundaryAreaError::NoSuchBoundary)?;
+    let g = &m.segments;
+    let mut segs = Vec::with_capacity(span.len as usize);
+    for i in start..end {
+        let (Some(&via), Some(&lat), Some(&lon), Some(&alat), Some(&alon), Some(&radius)) = (
+            g.via.get(i),
+            g.lat.get(i),
+            g.lon.get(i),
+            g.arc_lat.get(i),
+            g.arc_lon.get(i),
+            g.radius_m.get(i),
+        ) else {
+            return Err(BoundaryAreaError::NoSuchBoundary);
+        };
+        segs.push(SegIn {
+            via,
+            pos: (lat != POS_NONE)
+                .then(|| latlon_e7(lat, lon).ok())
+                .flatten(),
+            centre: (alat != POS_NONE)
+                .then(|| latlon_e7(alat, alon).ok())
+                .flatten(),
+            radius_m: f64::from(radius),
+        });
+    }
+    let samples = segment_samples(&wgs84(), &segs).map_err(|_| BoundaryAreaError::Geometry)?;
+    build_area(vec![samples], 0.0).map_err(|_| BoundaryAreaError::Geometry)
+}
+
 /// The largest amount, metres, by which an arc's coded radius differs from the distance between
 /// its centre and either of its two stored end points; 0 when the boundary has no arc with both
 /// ends. The sampler uses the coded radius (what the model stores), so a gap here is a volume

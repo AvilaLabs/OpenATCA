@@ -1592,6 +1592,124 @@ fn special_use_time_code_and_level_are_carried_into_the_model() {
     validate_model(&m).unwrap();
 }
 
+// A special-use volume of the model becomes the area of its own outline; a boundary with no
+// segment rows, a missing row and an incomplete volume are refused, never guessed.
+// REQ: OA-ASP-064
+#[test]
+fn a_special_use_boundary_becomes_the_area_of_its_outline() {
+    use oa_airspace::geom::{boundary_area, BoundaryAreaError};
+    let text = String::from_utf8(cifp_file()).unwrap();
+    let moved: String = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("SUSAURK5MBIG BEAR") {
+                line.replace("N46", "N41").replace("W089", "W088") + "\n"
+            } else {
+                line.to_string() + "\n"
+            }
+        })
+        .collect();
+    let src = sources_from(&nasr_files(), moved.as_bytes());
+    let mut m = oa_airspace::build::build_model(&src, &params("ZAU", 92_600))
+        .unwrap()
+        .model;
+    let rows: Vec<usize> = (0..m.boundaries.source.len())
+        .filter(|&i| m.boundaries.source[i] == boundary_source::CIFP_UR)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for &row in &rows {
+        let area = boundary_area(&m, row).expect("the outline builds");
+        let bbox = area.bbox.expect("a small volume has a box");
+        assert!(bbox.min_lat > 40.0 && bbox.max_lat < 43.0, "{bbox:?}");
+        assert!(bbox.min_lon > -90.0 && bbox.max_lon < -86.0, "{bbox:?}");
+        assert_eq!(area.buffer_m, 0.0);
+    }
+    assert_eq!(
+        boundary_area(&m, m.boundaries.source.len()).err(),
+        Some(BoundaryAreaError::NoSuchBoundary)
+    );
+    let nasr = (0..m.boundaries.source.len())
+        .find(|&i| m.boundaries.source[i] == boundary_source::NASR_ARB)
+        .expect("the fixture has an ARTCC boundary");
+    assert_eq!(
+        boundary_area(&m, nasr).err(),
+        Some(BoundaryAreaError::NoOutline)
+    );
+    let row = rows[0];
+    let word = row / 64;
+    m.boundaries.incomplete.words[word] |= 1 << (row % 64);
+    assert_eq!(
+        boundary_area(&m, row).err(),
+        Some(BoundaryAreaError::Incomplete)
+    );
+    // A segment table cut short is a missing row, not a panic.
+    m.boundaries.incomplete.words[word] &= !(1 << (row % 64));
+    m.segments.via.truncate(0);
+    assert_eq!(
+        boundary_area(&m, row).err(),
+        Some(BoundaryAreaError::NoSuchBoundary)
+    );
+}
+
+// A circle volume has no corner, only a centre and a radius; its outline is the circle.
+// REQ: OA-ASP-064
+#[test]
+fn a_circle_boundary_becomes_the_area_of_its_circle() {
+    use oa_airspace::core::model as md;
+    use oa_airspace::geom::boundary_area;
+    let src = sources_from(&nasr_files(), &cifp_file());
+    let mut m = oa_airspace::build::build_model(&src, &params("ZAU", 92_600))
+        .unwrap()
+        .model;
+    let first = u32::try_from(m.segments.via.len()).unwrap();
+    m.segments.via.push(md::via::CIRCLE);
+    m.segments.lat.push(md::POS_NONE);
+    m.segments.lon.push(md::POS_NONE);
+    m.segments.arc_lat.push(410_000_000);
+    m.segments.arc_lon.push(-870_000_000);
+    m.segments.radius_m.push(9_260);
+    m.segments.bearing_cdeg.push(md::NONE_U16);
+    let row = m.boundaries.source.len();
+    let b = &mut m.boundaries;
+    b.source.push(md::boundary_source::CIFP_UR);
+    b.stratum.push(md::stratum::SUA_RESTRICTED);
+    b.edge_interp.push(0);
+    b.multiple.push(0);
+    b.facility.push(md::StrIx::NONE);
+    b.name.push(md::StrIx::NONE);
+    b.floor_ft.push(0);
+    b.ceiling_ft.push(5_000);
+    b.vertices.push(md::Span {
+        start: md::VertexIx::new(0),
+        len: 0,
+    });
+    b.segs.push(md::Span {
+        start: md::SegIx::new(first),
+        len: 1,
+    });
+    md::bit_push(&mut b.floor_agl, false);
+    md::bit_push(&mut b.ceiling_agl, false);
+    b.time_code.push(md::time_code::UNKNOWN);
+    b.level.push(md::level::LOW);
+    md::bit_push(&mut b.incomplete, false);
+    let bbox = boundary_area(&m, row)
+        .expect("the circle builds")
+        .bbox
+        .expect("a small circle has a box");
+    // 9,260 m is about 0.083 degrees of latitude; the outline sampling adds a little margin.
+    let near = |value: f64, centre: f64, half: f64| {
+        (value - centre).abs() > half * 0.95 && (value - centre).abs() < half * 1.25
+    };
+    assert!(
+        near(bbox.min_lat, 41.0, 0.0834) && near(bbox.max_lat, 41.0, 0.0834),
+        "{bbox:?}"
+    );
+    assert!(
+        near(bbox.min_lon, -87.0, 0.1105) && near(bbox.max_lon, -87.0, 0.1105),
+        "{bbox:?}"
+    );
+}
+
 /// The CIFP fixture without the lines that start with any of `prefixes` (the header's record
 /// count follows).
 fn cifp_without(prefixes: &[&str]) -> Vec<u8> {

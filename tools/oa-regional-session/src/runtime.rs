@@ -8,7 +8,7 @@ use crate::flight::{
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
-use crate::probe_cycle::{self, ProbeCycle, SuaVolume, MAX_PROBE_SUA_VOLUMES};
+use crate::probe_cycle::{self, ProbeCycle, SuaNotLoaded, SuaVolume, MAX_PROBE_SUA_VOLUMES};
 use crate::route::{self, RouteRefusal, RouteStore};
 use crate::session::{
     is_phase_candidate, summarize_input_batch_with_budget, CutoffAudit, CutoffBudget, CutoffClass,
@@ -283,8 +283,10 @@ pub struct RegionalRuntime {
     selected_mode: RegionalAutomationMode,
     last_automation: RegionalAutomationStatus,
     known_flights: Vec<KnownFlight>,
-    /// Special-use volumes the conflict probe tests each active flight against; empty until set.
+    /// Special-use volumes the conflict probe tests each active flight against: those of the
+    /// airspace model at start, or the set supplied by `regional_set_sua_volumes`.
     sua_volumes: Vec<SuaVolume>,
+    sua_not_loaded: SuaNotLoaded,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
     final_monitor: crate::final_monitor::FinalMonitorSession,
@@ -487,6 +489,7 @@ impl RegionalRuntime {
                 &self.sua_volumes,
                 self.sua_volumes.capacity(),
             )?,
+            sua_not_loaded: self.sua_not_loaded,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
             final_monitor: self.final_monitor.checkpoint()?,
@@ -2319,6 +2322,7 @@ fn regional_new_with_source_identity_and_checkpoint(
     {
         return Err("regional profile exceeds fixed runtime bounds".into());
     }
+    let sua = probe_cycle::sua_volumes_from_model(&model);
     let cutoff_budget = CutoffBudget::for_profile(profile.max_events_per_receipt)
         .map_err(|error| format!("regional cutoff budget: {error:?}"))?;
     let encoded_model = oa_airspace::core::snapshot::encode(&model)
@@ -2401,7 +2405,8 @@ fn regional_new_with_source_identity_and_checkpoint(
             fusion_off: true,
         },
         known_flights: Vec::with_capacity(profile.max_flights),
-        sua_volumes: Vec::with_capacity(MAX_PROBE_SUA_VOLUMES),
+        sua_volumes: sua.volumes,
+        sua_not_loaded: sua.not_loaded,
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
         final_monitor: final_session,
@@ -3154,6 +3159,7 @@ fn execute(
         batch.receipt_ns,
         runtime.frame_sequence,
         &runtime.sua_volumes,
+        runtime.sua_not_loaded,
     )?;
     if runtime.profile.surveillance.render_scope {
         surveillance.frame_sha256 = present_runtime_controls(runtime)?;
@@ -3571,9 +3577,9 @@ pub fn regional_deselect(runtime: &mut RegionalRuntime) -> Result<[u8; 32], Stri
     regional_clear_selection(runtime)
 }
 
-/// Replace the special-use volumes the conflict probe tests against, at most
-/// `MAX_PROBE_SUA_VOLUMES`. The schedule is caller data; no feed supplies it yet. A refusal leaves
-/// the held volumes unchanged.
+/// Replace the special-use volumes the conflict probe tests against (those built from the airspace
+/// model at start), at most `MAX_PROBE_SUA_VOLUMES`. The schedule is caller data; no feed supplies
+/// it yet. A refusal leaves the held volumes unchanged.
 pub fn regional_set_sua_volumes(
     runtime: &mut RegionalRuntime,
     volumes: Vec<SuaVolume>,
@@ -3588,6 +3594,7 @@ pub fn regional_set_sua_volumes(
     }
     runtime.sua_volumes.clear();
     runtime.sua_volumes.extend(volumes);
+    runtime.sua_not_loaded = SuaNotLoaded::default();
     Ok(())
 }
 

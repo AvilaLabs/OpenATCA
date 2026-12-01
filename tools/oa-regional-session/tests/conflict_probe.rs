@@ -6,7 +6,7 @@ use oa_airspace::core::geom::build_area_e7;
 use oa_flight::trajectory::{great_circle_m, Place};
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
-    NotProbed, ProbeAircraft, ProbeCycle, ProbeTarget, SuaSchedule, SuaVolume, MAX_PROBE_FLIGHTS,
+    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeTarget, SuaSchedule, SuaVolume,
     MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES, PROBE_DEVELOPMENT_HORIZONTAL_M,
     PROBE_DEVELOPMENT_VERTICAL_FT,
 };
@@ -305,8 +305,8 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
         .expect("an aircraft alert");
         assert_eq!(key.aircraft_address, other.address);
         assert!(
-            (alert.time_to_loss_ms as f64 - expected_ms).abs() < 2_000.0,
-            "{} ms against {expected_ms} ms",
+            (alert.time_to_loss_ms.unwrap() as f64 - expected_ms).abs() < 2_000.0,
+            "{:?} ms against {expected_ms} ms",
             alert.time_to_loss_ms
         );
         // Head-on on one airway: they meet, so the closest approach is near zero.
@@ -366,7 +366,7 @@ fn a_flight_through_active_airspace_alerts_and_the_same_airspace_inactive_does_n
         },
     );
     let expected_ms = edge_m / SPEED_MPS * 1000.0;
-    let entry_ms = alerts[0].time_to_loss_ms as f64;
+    let entry_ms = alerts[0].time_to_loss_ms.unwrap() as f64;
     assert!(
         entry_ms >= expected_ms - 1_000.0 && entry_ms <= expected_ms + 31_000.0,
         "{entry_ms} ms against {expected_ms} ms"
@@ -407,12 +407,20 @@ fn a_flight_through_active_airspace_alerts_and_the_same_airspace_inactive_does_n
     assert_eq!(windowed.len(), 1);
     assert_eq!(windowed[0].time_to_loss_ms, alerts[0].time_to_loss_ms);
 
-    // An unknown schedule is neither active nor inactive: refused and counted.
+    // An unknown schedule is neither active nor inactive: the entry is listed, marked unknown,
+    // with its time, and counted.
     let mut engine = runtime();
     regional_set_sua_volumes(&mut engine, vec![volume(SuaSchedule::Unknown)]).unwrap();
     let frames = run(&mut engine, &[flight], 5);
     let cycle = cycle_frame(&frames);
-    assert!(row(cycle, flight.address).alerts.is_empty());
+    let unknown = &row(cycle, flight.address).alerts;
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0].status, AlertStatus::ScheduleUnknown);
+    assert_eq!(unknown[0].time_to_loss_ms, alerts[0].time_to_loss_ms);
+    assert!(matches!(
+        &unknown[0].target,
+        ProbeTarget::Airspace { designation, .. } if designation == "R-TEST"
+    ));
     assert_eq!(cycle.sua_refused.unknown_schedule, 1);
 }
 
@@ -420,20 +428,23 @@ fn a_flight_through_active_airspace_alerts_and_the_same_airspace_inactive_does_n
 #[test]
 fn volumes_are_bounded_and_a_refused_set_leaves_the_held_volumes() {
     let mut engine = runtime();
-    let eight: Vec<_> = (0..MAX_PROBE_SUA_VOLUMES)
+    let full: Vec<_> = (0..MAX_PROBE_SUA_VOLUMES)
         .map(|_| volume(SuaSchedule::Continuous))
         .collect();
-    regional_set_sua_volumes(&mut engine, eight).unwrap();
-    let nine: Vec<_> = (0..=MAX_PROBE_SUA_VOLUMES)
+    regional_set_sua_volumes(&mut engine, full).unwrap();
+    let over: Vec<_> = (0..=MAX_PROBE_SUA_VOLUMES)
         .map(|_| volume(SuaSchedule::Inactive))
         .collect();
-    assert!(regional_set_sua_volumes(&mut engine, nine)
+    assert!(regional_set_sua_volumes(&mut engine, over)
         .unwrap_err()
         .contains("exceed"));
     let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
     let cycle = cycle_frame(&frames);
-    assert_eq!((cycle.sua_volumes, cycle.sua_inactive), (8, 0));
-    assert_eq!(row(cycle, 0xabc101).alerts.len(), 8);
+    assert_eq!(
+        (cycle.sua_volumes, cycle.sua_inactive),
+        (u32::try_from(MAX_PROBE_SUA_VOLUMES).unwrap(), 0)
+    );
+    assert_eq!(row(cycle, 0xabc101).alerts.len(), MAX_PROBE_SUA_VOLUMES);
 }
 
 // REQ: OA-REG-060
@@ -474,63 +485,6 @@ fn an_unprobeable_flight_is_counted_with_its_reason_and_listed() {
 
 // REQ: OA-REG-060
 #[test]
-fn flights_over_capacity_are_counted_and_listed_in_table_order() {
-    let total = MAX_PROBE_FLIGHTS + 2;
-    // Spaced 0.1 degrees of latitude apart, all eastbound at one speed: no pair converges.
-    let specs: Vec<Spec> = (0..total)
-        .map(|index| east_flight(index as u128 + 1, 40.0 + 0.1 * index as f64, -87.0))
-        .collect();
-    let mut engine = runtime();
-    let frames = run(&mut engine, &specs, 5);
-    let cycle = cycle_frame(&frames);
-    assert_eq!(cycle.active_flights, u32::try_from(total).unwrap());
-    assert_eq!(
-        cycle.probed_flights,
-        u32::try_from(MAX_PROBE_FLIGHTS).unwrap()
-    );
-    assert_eq!(cycle.not_probed.over_capacity, 2);
-    assert_eq!(cycle.not_probed.route_not_resolved, 0);
-    assert_eq!(cycle.not_probed.no_trajectory, 0);
-    let pairs = MAX_PROBE_FLIGHTS * (MAX_PROBE_FLIGHTS - 1) / 2;
-    assert_eq!(
-        cycle.pairs_probed + cycle.pairs_refused,
-        u32::try_from(pairs).unwrap()
-    );
-    assert_eq!(cycle.aircraft.len(), total);
-    let over: Vec<_> = cycle
-        .aircraft
-        .iter()
-        .filter(|row| row.not_probed == Some(NotProbed::OverCapacity))
-        .collect();
-    assert_eq!(over.len(), 2);
-    assert!(over.iter().all(|row| row.alerts.is_empty()));
-    // The rows follow the frame's flight order, so the over-capacity ones are the last two.
-    let order: Vec<u32> = last_flight_addresses(frames.last().unwrap());
-    let listed: Vec<u32> = cycle
-        .aircraft
-        .iter()
-        .map(|r| r.key.aircraft_address)
-        .collect();
-    assert_eq!(listed, order);
-    assert_eq!(
-        over.iter()
-            .map(|r| r.key.aircraft_address)
-            .collect::<Vec<_>>(),
-        order[MAX_PROBE_FLIGHTS..]
-    );
-}
-
-fn last_flight_addresses(frame: &RegionalFrame) -> Vec<u32> {
-    frame
-        .flights
-        .iter()
-        .filter(|row| row.view.is_some())
-        .map(|row| row.address)
-        .collect()
-}
-
-// REQ: OA-REG-060
-#[test]
 fn the_cycle_is_deterministic_and_repeats_on_the_next_cycle() {
     let specs = [
         east_flight(1, 41.0, -87.0),
@@ -553,7 +507,7 @@ fn the_cycle_is_deterministic_and_repeats_on_the_next_cycle() {
     );
     assert_eq!(c5.aircraft.len(), c10.aircraft.len());
     // Five seconds later the same pair is five seconds closer.
-    let time = |cycle: &ProbeCycle| row(cycle, 0xabc101).alerts[0].time_to_loss_ms;
+    let time = |cycle: &ProbeCycle| row(cycle, 0xabc101).alerts[0].time_to_loss_ms.unwrap();
     let drift = time(c5) - time(c10);
     assert!((4_000..6_000).contains(&drift), "{drift} ms");
 }

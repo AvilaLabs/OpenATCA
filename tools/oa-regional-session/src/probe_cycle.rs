@@ -3,10 +3,16 @@
 //! The session runs this on a fixed cycle: every `PROBE_CYCLE_FRAMES` frames, which at the
 //! session's one-second frame cadence is one cycle per 4.8-second sensor scan period, rounded up
 //! to whole frames. The cycle is keyed to the frame sequence, never to a clock, so a replay
-//! repeats it exactly. Each cycle probes every pair of the first `MAX_PROBE_FLIGHTS` active
-//! flights and every one of them against each special-use volume, and publishes one aircraft-list
-//! row per active flight. Work is bounded by the named constants below; a flight that cannot be
-//! probed is counted with its reason and listed, never dropped.
+//! repeats it exactly. Each cycle probes every active flight against each special-use volume and
+//! against the other active flights, and publishes one aircraft-list row per active flight.
+//!
+//! Work is bounded by the named constants below. Pairs are first screened by a conservative box
+//! test (horizontal box plus altitude band over the whole horizon); a pair whose boxes cannot
+//! come within the probe's reach is counted as prefiltered and not probed. A flight that cannot
+//! be probed is counted with its reason and listed, never dropped. A volume whose schedule is
+//! unknown is never read as inactive: a flight whose path enters it carries an entry marked
+//! schedule unknown, and every other airspace refusal on a flight's path is listed with its
+//! reason (RULESET S1).
 //!
 //! The separation values are the probe's development values (5 NM, 1,000 ft). They are not
 //! facility minima or an operational claim.
@@ -15,29 +21,49 @@ use crate::conflict_probe::{
     probe_active_pair, probe_sua, sample_active_trajectory, ConflictProbeScratch, SuaRefusal,
     SuaStatus,
 };
+use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 use crate::route;
 use crate::runtime::FlightEvidence;
 use crate::surveillance::ObservedTrack;
 use oa_airspace::core::conflict_probe::SUA_HORIZON_MS;
-use oa_airspace::core::geom::Area;
-use oa_ca::probe::{ProbeStatus, PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT};
+use oa_airspace::core::geom::{boundary_area, Area};
+use oa_airspace::core::model::{self, Model};
+use oa_ca::probe::{ProbeStatus, ProbeTrajectory, PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT};
 use oa_flight::trajectory as t;
 
 /// A probe cycle runs on every frame whose sequence is a multiple of this. Frames come at the
 /// one-second cadence and the track feed reports about every 4.8 s, so five frames is one cycle
 /// per sensor scan: a faster cycle would re-probe unchanged tracks.
 pub const PROBE_CYCLE_FRAMES: u64 = 5;
-/// Most active flights probed in one cycle; the rest are counted as over capacity. Pair work is
-/// at most 16 × 15 / 2 = 120 pair probes per cycle.
-pub const MAX_PROBE_FLIGHTS: usize = 16;
-/// Most special-use volumes the session holds; one flight is tested against each per cycle.
-pub const MAX_PROBE_SUA_VOLUMES: usize = 8;
+/// Most active flights the probe takes: the session's own flight-table ceiling. The session
+/// refuses a flight beyond its own capacity before the probe sees it, so a flight is over
+/// capacity for the probe only when it is over capacity for the session.
+pub const MAX_PROBE_FLIGHTS: usize = MAX_OFFLINE_DRIVER_FLIGHTS;
+/// Most special-use volumes the session holds. A centre's own set is some tens; one flight is
+/// tested against each volume whose box its path box meets.
+pub const MAX_PROBE_SUA_VOLUMES: usize = 1_024;
 /// Development separation values, the probe's own; not facility minima.
 pub const PROBE_DEVELOPMENT_HORIZONTAL_M: f64 = PROBE_HORIZONTAL_M;
 pub const PROBE_DEVELOPMENT_VERTICAL_FT: f64 = PROBE_VERTICAL_FT;
+/// Floor used for a special-use floor given as the ground: below every land surface on Earth
+/// (the Dead Sea shore is about -1,410 ft), so no flight below the volume is excluded.
+pub const SUA_SURFACE_FLOOR_MSL_FT: i32 = -2_000;
+/// Ceiling used for an unlimited special-use ceiling: above any flight.
+pub const SUA_UNLIMITED_CEILING_MSL_FT: i32 = 100_000;
+
+/// Reach of the pair prefilter: the probe's horizontal and vertical values with a tenth added
+/// (the probe measures in a local projection) and a fixed margin for the bulge of a geodesic
+/// between two samples and the rounding of the integer reach.
+const PREFILTER_REACH_M: i64 = (PROBE_HORIZONTAL_M * 1.1) as i64 + 1_000 + 1;
+const PREFILTER_REACH_FT: i64 = (PROBE_VERTICAL_FT * 1.1) as i64 + 100 + 1;
+/// A box this close to a pole or to the antimeridian is never prefiltered.
+const PREFILTER_MAX_LAT_E7: i64 = 800_000_000;
+const PREFILTER_MAX_LON_E7: i64 = 1_790_000_000;
+/// Margin, degrees, added to a flight's box before it is tested against a volume's box.
+const SUA_BOX_MARGIN_DEG: f64 = 0.05;
 
 /// When a special-use volume is active. The schedule itself comes from outside the session; an
-/// unknown schedule is refused by the query and counted, never read as active or inactive.
+/// unknown schedule is never read as inactive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuaSchedule {
     Unknown,
@@ -61,6 +87,22 @@ pub struct SuaVolume {
     pub schedule: SuaSchedule,
 }
 
+/// Model boundaries that did not become volumes, counted so the gap is never silent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SuaNotLoaded {
+    /// Special-use boundaries beyond `MAX_PROBE_SUA_VOLUMES`.
+    pub over_capacity: u32,
+    /// Special-use boundaries with no usable outline (an incomplete volume or a bad coordinate).
+    pub no_outline: u32,
+}
+
+/// The special-use volumes of the session's own airspace model.
+#[derive(Clone, Debug)]
+pub struct SuaLoad {
+    pub volumes: Vec<SuaVolume>,
+    pub not_loaded: SuaNotLoaded,
+}
+
 /// Why an active flight was not probed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotProbed {
@@ -68,7 +110,7 @@ pub enum NotProbed {
     RouteNotResolved,
     /// The route resolved but the predictor produced no trajectory (for example no active leg).
     NoTrajectory,
-    /// More than `MAX_PROBE_FLIGHTS` active flights this cycle.
+    /// More than the capacity passed to the cycle.
     OverCapacity,
 }
 
@@ -79,13 +121,27 @@ pub enum ProbeTarget {
     Airspace { index: u16, designation: String },
 }
 
-/// One predicted loss of separation or airspace entry within the 20-minute horizon.
+/// How far an alert is established.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertStatus {
+    /// Predicted from the probe's own data.
+    Predicted,
+    /// The path enters the volume, but the volume's schedule is unknown: it may be active.
+    ScheduleUnknown,
+    /// The airspace query could not decide this flight against this volume; the reason is why.
+    Unresolved(SuaRefusal),
+}
+
+/// One predicted loss of separation or airspace entry within the 20-minute horizon, or an
+/// airspace result that could not be decided.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeAlert {
     pub target: ProbeTarget,
-    /// Milliseconds from the track state to the first loss of separation or the airspace entry.
-    pub time_to_loss_ms: i64,
-    /// Horizontal and vertical separation at the closest approach. Airspace entry has no such
+    pub status: AlertStatus,
+    /// Milliseconds from the track state to the first loss of separation or the airspace entry;
+    /// `None` when the query was unresolved before an entry time was found.
+    pub time_to_loss_ms: Option<i64>,
+    /// Horizontal and vertical separation at the closest approach. Airspace has no such
     /// measure (the volume query returns the entry time only), so these are `None` there.
     pub min_horizontal_m: Option<f64>,
     pub min_vertical_ft: Option<f64>,
@@ -96,7 +152,7 @@ pub struct ProbeAlert {
 pub struct ProbeAircraft {
     pub key: t::FlightKey,
     pub not_probed: Option<NotProbed>,
-    /// Soonest first; equal times keep pair order, then volume order.
+    /// Soonest first; equal times keep pair order, then volume order; unresolved ones last.
     pub alerts: Vec<ProbeAlert>,
 }
 
@@ -107,7 +163,8 @@ pub struct NotProbedCounts {
     pub over_capacity: u32,
 }
 
-/// Flight-to-volume queries the airspace query refused, by its refusal.
+/// Flight-to-volume queries the airspace query refused, by its refusal. A volume of unknown
+/// schedule counts under `unknown_schedule` once for each flight whose path enters it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SuaRefusalCounts {
     pub unknown_schedule: u32,
@@ -132,17 +189,166 @@ pub struct ProbeCycle {
     pub pairs_probed: u32,
     /// Pairs the probe refused (for example a time-axis or position it cannot compare).
     pub pairs_refused: u32,
+    /// Pairs whose boxes cannot come within the probe's reach, so no probe was run.
+    pub pairs_prefiltered: u32,
     pub sua_volumes: u32,
     /// Volumes skipped this cycle because their schedule says inactive.
     pub sua_inactive: u32,
+    /// Flight-to-volume queries skipped because the flight's box misses the volume's box.
+    pub sua_prefiltered: u32,
     pub sua_refused: SuaRefusalCounts,
+    pub sua_not_loaded: SuaNotLoaded,
     pub aircraft: Vec<ProbeAircraft>,
 }
 
-/// One in-capacity active flight: its key and either the predictor input or why none exists.
+/// One active flight: its key and either the predictor input or none (route not resolved).
 pub(crate) struct CycleFlight<'a> {
     pub key: t::FlightKey,
     pub input: Option<t::TrajectoryIssueInput<'a>>,
+}
+
+/// The extent of one flight's sampled path over the horizon: fixed-point degrees and feet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlightBox {
+    lat_min: i64,
+    lat_max: i64,
+    lon_min: i64,
+    lon_max: i64,
+    /// An unknown sample altitude makes the band unbounded, so the pair is always probed.
+    alt_min: i64,
+    alt_max: i64,
+}
+
+impl FlightBox {
+    pub(crate) fn of(trajectory: &ProbeTrajectory) -> Self {
+        let count = usize::from(trajectory.sample_count);
+        let mut out = Self {
+            lat_min: i64::MAX,
+            lat_max: i64::MIN,
+            lon_min: i64::MAX,
+            lon_max: i64::MIN,
+            alt_min: i64::MAX,
+            alt_max: i64::MIN,
+        };
+        let samples = trajectory
+            .lat_e7
+            .iter()
+            .zip(&trajectory.lon_e7)
+            .zip(&trajectory.altitude_ft)
+            .take(count);
+        for ((&lat, &lon), &alt) in samples {
+            out.lat_min = out.lat_min.min(i64::from(lat));
+            out.lat_max = out.lat_max.max(i64::from(lat));
+            out.lon_min = out.lon_min.min(i64::from(lon));
+            out.lon_max = out.lon_max.max(i64::from(lon));
+            if alt == t::NO_ALTITUDE_FT {
+                out.alt_min = i64::MIN;
+                out.alt_max = i64::MAX;
+            } else {
+                out.alt_min = out.alt_min.min(i64::from(alt));
+                out.alt_max = out.alt_max.max(i64::from(alt));
+            }
+        }
+        out
+    }
+}
+
+/// True when two closed spans come within `reach` of each other.
+fn spans_meet(a_min: i64, a_max: i64, b_min: i64, b_max: i64, reach: i64) -> bool {
+    a_min.saturating_sub(reach) <= b_max && b_min.saturating_sub(reach) <= a_max
+}
+
+/// A lower bound on the cosine of the latitude, in hundredths, valid for any latitude up to
+/// `lat_e7` (a lower bound only widens the longitude reach).
+fn cos_floor_hundredths(lat_e7: i64) -> i64 {
+    const STEPS: [(i64, i64); 4] = [
+        (300_000_000, 86),
+        (450_000_000, 70),
+        (600_000_000, 50),
+        (700_000_000, 34),
+    ];
+    STEPS
+        .iter()
+        .find(|(limit, _)| lat_e7 <= *limit)
+        .map_or(17, |&(_, cosine)| cosine)
+}
+
+/// Reach of the prefilter in fixed-point degrees of latitude, rounded up.
+fn reach_lat_e7() -> i64 {
+    (PREFILTER_REACH_M * 1_000 + 10) / 11
+}
+
+/// Reach in fixed-point degrees of longitude at latitudes up to `lat_e7`, rounded up.
+fn reach_lon_e7(lat_e7: i64) -> i64 {
+    let denominator = 11 * cos_floor_hundredths(lat_e7);
+    (PREFILTER_REACH_M * 100_000 + denominator - 1) / denominator
+}
+
+/// Conservative test: false only when no point of `a`'s path and point of `b`'s path can be
+/// within the probe's horizontal and vertical reach at any time. True means "run the probe".
+pub(crate) fn boxes_may_conflict(a: &FlightBox, b: &FlightBox) -> bool {
+    if !spans_meet(
+        a.alt_min,
+        a.alt_max,
+        b.alt_min,
+        b.alt_max,
+        PREFILTER_REACH_FT,
+    ) {
+        return false;
+    }
+    let lat_top = [a.lat_min, a.lat_max, b.lat_min, b.lat_max]
+        .into_iter()
+        .map(i64::abs)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(reach_lat_e7());
+    let lon_top = [a.lon_min, a.lon_max, b.lon_min, b.lon_max]
+        .into_iter()
+        .map(i64::abs)
+        .max()
+        .unwrap_or(0);
+    if lat_top > PREFILTER_MAX_LAT_E7 || lon_top > PREFILTER_MAX_LON_E7 {
+        return true;
+    }
+    spans_meet(a.lat_min, a.lat_max, b.lat_min, b.lat_max, reach_lat_e7())
+        && spans_meet(
+            a.lon_min,
+            a.lon_max,
+            b.lon_min,
+            b.lon_max,
+            reach_lon_e7(lat_top),
+        )
+}
+
+/// A volume's box in fixed-point degrees, widened outward by the margin and by the rounding of
+/// the conversion, so a path point inside the volume is always inside it. `None` for a volume
+/// with no box (very wide).
+fn volume_edges_e7(area: &Area) -> Option<[i64; 4]> {
+    let bbox = area.bbox?;
+    let margin = SUA_BOX_MARGIN_DEG * 1e7;
+    let low = |degrees: f64| (degrees * 1e7 - margin).floor() as i64;
+    let high = |degrees: f64| (degrees * 1e7 + margin).ceil() as i64;
+    Some([
+        low(bbox.min_lat),
+        high(bbox.max_lat),
+        low(bbox.min_lon),
+        high(bbox.max_lon),
+    ])
+}
+
+/// True when the flight's path box cannot meet the volume's box (with a margin for the bulge of
+/// the path between samples). A volume with no box (very wide) is never excluded.
+fn box_misses_volume(flight: &FlightBox, area: &Area) -> bool {
+    let Some([lat_low, lat_high, lon_low, lon_high]) = volume_edges_e7(area) else {
+        return false;
+    };
+    if flight.lon_min.abs().max(flight.lon_max.abs()) > PREFILTER_MAX_LON_E7 {
+        return false;
+    }
+    flight.lat_max < lat_low
+        || flight.lat_min > lat_high
+        || flight.lon_max < lon_low
+        || flight.lon_min > lon_high
 }
 
 fn bump(count: &mut u32) {
@@ -171,15 +377,81 @@ fn push_alert(rows: &mut [ProbeAircraft], index: usize, alert: ProbeAlert) {
     }
 }
 
-/// Probe each flight against every volume and every other flight. `flights` holds at most
-/// `MAX_PROBE_FLIGHTS` entries (the caller splits the rest into `over_capacity`), which bounds
-/// the pair work.
+/// Test one sampled flight against every special-use volume, adding its alerts to `row`.
+fn probe_volumes(
+    cycle: &mut ProbeCycle,
+    row: &mut ProbeAircraft,
+    trajectory: &ProbeTrajectory,
+    flight: &FlightBox,
+    volumes: &[SuaVolume],
+) {
+    for (volume_index, volume) in volumes.iter().enumerate() {
+        let state_ms = trajectory.state_ms;
+        let (unknown, start_ms, end_ms) = match volume.schedule {
+            SuaSchedule::Inactive => continue,
+            // The geometry is tested as if active; the result is marked schedule unknown.
+            SuaSchedule::Unknown => (true, state_ms, state_ms.saturating_add(SUA_HORIZON_MS)),
+            SuaSchedule::Continuous => (false, state_ms, state_ms.saturating_add(SUA_HORIZON_MS)),
+            SuaSchedule::Window { start_ms, end_ms } => (false, start_ms, end_ms),
+        };
+        if box_misses_volume(flight, &volume.area) {
+            bump(&mut cycle.sua_prefiltered);
+            continue;
+        }
+        let result = probe_sua(
+            trajectory,
+            &volume.area,
+            true,
+            start_ms,
+            end_ms,
+            volume.floor_msl_ft,
+            volume.ceiling_msl_ft,
+        );
+        let target = || ProbeTarget::Airspace {
+            index: u16::try_from(volume_index).unwrap_or(u16::MAX),
+            designation: volume.designation.clone(),
+        };
+        match result.status {
+            SuaStatus::Clear => {}
+            SuaStatus::Unavailable => {
+                note_refusal(&mut cycle.sua_refused, result.refusal);
+                row.alerts.push(ProbeAlert {
+                    target: target(),
+                    status: AlertStatus::Unresolved(result.refusal),
+                    time_to_loss_ms: None,
+                    min_horizontal_m: None,
+                    min_vertical_ft: None,
+                });
+            }
+            SuaStatus::Entry => {
+                if unknown {
+                    bump(&mut cycle.sua_refused.unknown_schedule);
+                }
+                row.alerts.push(ProbeAlert {
+                    target: target(),
+                    status: if unknown {
+                        AlertStatus::ScheduleUnknown
+                    } else {
+                        AlertStatus::Predicted
+                    },
+                    time_to_loss_ms: Some(result.entry_ms.saturating_sub(state_ms)),
+                    min_horizontal_m: None,
+                    min_vertical_ft: None,
+                });
+            }
+        }
+    }
+}
+
+/// Probe each flight against every volume and every other flight. The first `capacity` flights
+/// are probed; the rest are listed as over capacity.
 pub(crate) fn probe_cycle(
     frame_sequence: u64,
     state_ms: i64,
     flights: &[CycleFlight<'_>],
-    over_capacity: &[t::FlightKey],
+    capacity: usize,
     volumes: &[SuaVolume],
+    sua_not_loaded: SuaNotLoaded,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeCycle {
     let sua_inactive = volumes
@@ -191,82 +463,55 @@ pub(crate) fn probe_cycle(
         state_ms,
         development_horizontal_m: PROBE_DEVELOPMENT_HORIZONTAL_M,
         development_vertical_ft: PROBE_DEVELOPMENT_VERTICAL_FT,
-        active_flights: count_of(flights.len().saturating_add(over_capacity.len())),
+        active_flights: count_of(flights.len()),
         probed_flights: 0,
         not_probed: NotProbedCounts::default(),
         pairs_probed: 0,
         pairs_refused: 0,
+        pairs_prefiltered: 0,
         sua_volumes: count_of(volumes.len()),
         sua_inactive: count_of(sua_inactive),
+        sua_prefiltered: 0,
         sua_refused: SuaRefusalCounts::default(),
-        aircraft: Vec::with_capacity(flights.len().saturating_add(over_capacity.len())),
+        sua_not_loaded,
+        aircraft: Vec::with_capacity(flights.len()),
     };
-    let mut probeable: Vec<(usize, &t::TrajectoryIssueInput<'_>)> =
-        Vec::with_capacity(flights.len());
+    let mut probeable: Vec<(usize, &t::TrajectoryIssueInput<'_>, FlightBox)> =
+        Vec::with_capacity(flights.len().min(capacity));
     for (index, flight) in flights.iter().enumerate() {
         let mut row = ProbeAircraft {
             key: flight.key,
             not_probed: None,
             alerts: Vec::new(),
         };
-        match flight.input.as_ref() {
-            None => {
-                row.not_probed = Some(NotProbed::RouteNotResolved);
-                bump(&mut cycle.not_probed.route_not_resolved);
-            }
-            Some(input) => match sample_active_trajectory(input, scratch) {
+        if index >= capacity {
+            row.not_probed = Some(NotProbed::OverCapacity);
+            bump(&mut cycle.not_probed.over_capacity);
+        } else if let Some(input) = flight.input.as_ref() {
+            match sample_active_trajectory(input, scratch) {
                 None => {
                     row.not_probed = Some(NotProbed::NoTrajectory);
                     bump(&mut cycle.not_probed.no_trajectory);
                 }
                 Some(trajectory) => {
-                    for (volume_index, volume) in volumes.iter().enumerate() {
-                        let (known, start_ms, end_ms) = match volume.schedule {
-                            SuaSchedule::Inactive => continue,
-                            SuaSchedule::Unknown => (false, 0, 0),
-                            SuaSchedule::Continuous => (
-                                true,
-                                input.track.state_ms,
-                                input.track.state_ms.saturating_add(SUA_HORIZON_MS),
-                            ),
-                            SuaSchedule::Window { start_ms, end_ms } => (true, start_ms, end_ms),
-                        };
-                        let result = probe_sua(
-                            trajectory,
-                            &volume.area,
-                            known,
-                            start_ms,
-                            end_ms,
-                            volume.floor_msl_ft,
-                            volume.ceiling_msl_ft,
-                        );
-                        match result.status {
-                            SuaStatus::Clear => {}
-                            SuaStatus::Unavailable => {
-                                note_refusal(&mut cycle.sua_refused, result.refusal);
-                            }
-                            SuaStatus::Entry => row.alerts.push(ProbeAlert {
-                                target: ProbeTarget::Airspace {
-                                    index: u16::try_from(volume_index).unwrap_or(u16::MAX),
-                                    designation: volume.designation.clone(),
-                                },
-                                time_to_loss_ms: result
-                                    .entry_ms
-                                    .saturating_sub(input.track.state_ms),
-                                min_horizontal_m: None,
-                                min_vertical_ft: None,
-                            }),
-                        }
-                    }
-                    probeable.push((index, input));
+                    let extent = FlightBox::of(trajectory);
+                    probe_volumes(&mut cycle, &mut row, trajectory, &extent, volumes);
+                    probeable.push((index, input, extent));
                 }
-            },
+            }
+        } else {
+            row.not_probed = Some(NotProbed::RouteNotResolved);
+            bump(&mut cycle.not_probed.route_not_resolved);
         }
         cycle.aircraft.push(row);
     }
     cycle.probed_flights = count_of(probeable.len());
-    for (slot, &(first, a)) in probeable.iter().enumerate() {
-        for &(second, b) in probeable.iter().skip(slot + 1) {
+    for (slot, &(first, a, a_box)) in probeable.iter().enumerate() {
+        for &(second, b, b_box) in probeable.iter().skip(slot + 1) {
+            if !boxes_may_conflict(&a_box, &b_box) {
+                bump(&mut cycle.pairs_prefiltered);
+                continue;
+            }
             let result = probe_active_pair(a, b, scratch);
             match result.status {
                 ProbeStatus::Unavailable => bump(&mut cycle.pairs_refused),
@@ -280,7 +525,8 @@ pub(crate) fn probe_cycle(
                             row,
                             ProbeAlert {
                                 target: ProbeTarget::Aircraft(other),
-                                time_to_loss_ms,
+                                status: AlertStatus::Predicted,
+                                time_to_loss_ms: Some(time_to_loss_ms),
                                 min_horizontal_m: Some(result.cpa_horizontal_m),
                                 min_vertical_ft: Some(result.cpa_vertical_ft),
                             },
@@ -291,15 +537,8 @@ pub(crate) fn probe_cycle(
         }
     }
     for row in &mut cycle.aircraft {
-        row.alerts.sort_by_key(|alert| alert.time_to_loss_ms);
-    }
-    for key in over_capacity {
-        bump(&mut cycle.not_probed.over_capacity);
-        cycle.aircraft.push(ProbeAircraft {
-            key: *key,
-            not_probed: Some(NotProbed::OverCapacity),
-            alerts: Vec::new(),
-        });
+        row.alerts
+            .sort_by_key(|alert| alert.time_to_loss_ms.unwrap_or(i64::MAX));
     }
     cycle
 }
@@ -314,27 +553,21 @@ pub(crate) fn run_frame_cycle(
     cutoff_ns: i64,
     frame_sequence: u64,
     volumes: &[SuaVolume],
+    sua_not_loaded: SuaNotLoaded,
 ) -> Result<Option<ProbeCycle>, String> {
     if frame_sequence % PROBE_CYCLE_FRAMES != 0 {
         return Ok(None);
     }
     let state_ms = route::receipt_cutoff_ms(cutoff_ns)?;
-    let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> =
-        Vec::with_capacity(MAX_PROBE_FLIGHTS);
-    let mut over_capacity = Vec::new();
+    let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> = Vec::new();
     for (row, track) in flights.iter().zip(observed) {
         let Some(view) = row.view.as_ref() else {
             continue;
         };
-        let key = route::flight_key(view);
-        if prepared.len() < MAX_PROBE_FLIGHTS {
-            prepared.push((
-                key,
-                route::prepare_route_issue(store, view, track, cutoff_ns, frame_sequence).ok(),
-            ));
-        } else {
-            over_capacity.push(key);
-        }
+        prepared.push((
+            route::flight_key(view),
+            route::prepare_route_issue(store, view, track, cutoff_ns, frame_sequence).ok(),
+        ));
     }
     let cycle_flights: Vec<CycleFlight<'_>> = prepared
         .iter()
@@ -348,10 +581,77 @@ pub(crate) fn run_frame_cycle(
         frame_sequence,
         state_ms,
         &cycle_flights,
-        &over_capacity,
+        MAX_PROBE_FLIGHTS,
         volumes,
+        sua_not_loaded,
         &mut scratch,
     )))
+}
+
+/// The special-use volumes of `model`, each with the schedule its time code gives: continuous
+/// where the source says continuous, otherwise unknown (part-time boundaries carry no schedule).
+/// A floor given as the ground and an unlimited ceiling take the bounds named above; any other
+/// altitude the source does not give in MSL feet stays unknown and the query will say so.
+pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
+    let b = &model.boundaries;
+    let mut load = SuaLoad {
+        volumes: Vec::new(),
+        not_loaded: SuaNotLoaded::default(),
+    };
+    for row in 0..b.stratum.len() {
+        let stratum = b.stratum.get(row).copied().unwrap_or(0);
+        if !(model::stratum::SUA_RESTRICTED..=model::stratum::SUA_OTHER).contains(&stratum) {
+            continue;
+        }
+        if load.volumes.len() >= MAX_PROBE_SUA_VOLUMES {
+            bump(&mut load.not_loaded.over_capacity);
+            continue;
+        }
+        let Ok(area) = boundary_area(model, row) else {
+            bump(&mut load.not_loaded.no_outline);
+            continue;
+        };
+        let altitude = |ft: Option<i32>, agl: bool, ground_or_unlimited: (i32, i32)| match ft {
+            None => model::ALT_UNKNOWN,
+            Some(model::ALT_NONE) => model::ALT_UNKNOWN,
+            Some(value) if value == model::ALT_GROUND => ground_or_unlimited.0,
+            Some(value) if value == model::ALT_UNLIMITED => ground_or_unlimited.1,
+            Some(_) if agl => model::ALT_UNKNOWN,
+            Some(value) => value,
+        };
+        let floor = altitude(
+            b.floor_ft.get(row).copied(),
+            model::bit_get(&b.floor_agl, row),
+            (SUA_SURFACE_FLOOR_MSL_FT, model::ALT_UNKNOWN),
+        );
+        let ceiling = altitude(
+            b.ceiling_ft.get(row).copied(),
+            model::bit_get(&b.ceiling_agl, row),
+            (model::ALT_UNKNOWN, SUA_UNLIMITED_CEILING_MSL_FT),
+        );
+        let facility = b
+            .facility
+            .get(row)
+            .map_or("", |ix| model::str_or_empty(&model.strings, *ix));
+        let multiple = b.multiple.get(row).copied().unwrap_or(0);
+        let mut designation = facility.to_string();
+        if multiple.is_ascii_alphanumeric() {
+            designation.push(char::from(multiple));
+        }
+        let schedule = if b.time_code.get(row) == Some(&model::time_code::CONTINUOUS) {
+            SuaSchedule::Continuous
+        } else {
+            SuaSchedule::Unknown
+        };
+        load.volumes.push(SuaVolume {
+            designation,
+            area,
+            floor_msl_ft: floor,
+            ceiling_msl_ft: ceiling,
+            schedule,
+        });
+    }
+    load
 }
 
 #[cfg(test)]
@@ -359,7 +659,10 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
+    use oa_airspace::core::geom::build_area_e7;
     use oa_flight::trajectory::*;
+
+    const NO_VOLUMES: &[SuaVolume] = &[];
 
     fn fix() -> FixIdentity {
         FixIdentity {
@@ -376,9 +679,9 @@ mod tests {
         }
     }
 
-    fn point(lon_e7: i32) -> RoutePoint {
+    fn point_at(lat_e7: i32, lon_e7: i32) -> RoutePoint {
         RoutePoint {
-            lat_e7: 0,
+            lat_e7,
             lon_e7,
             min_altitude_ft: NO_ALTITUDE_FT,
             max_altitude_ft: NO_ALTITUDE_FT,
@@ -393,20 +696,43 @@ mod tests {
         }
     }
 
-    /// A flight at latitude 0 on `lon_e7`, due east at 100 m/s to a point far down the equator,
-    /// whose track state is at `state_ms`.
-    fn flight<'a>(
-        number: u8,
+    fn point(lon_e7: i32) -> RoutePoint {
+        point_at(0, lon_e7)
+    }
+
+    /// One synthetic track: where it is, how fast and high, and its track state time.
+    #[derive(Clone, Copy)]
+    struct Spec {
+        number: u32,
+        lat_e7: i32,
         lon_e7: i32,
+        speed_mmps: u32,
+        altitude_ft: i32,
+        vertical_rate_fpm: i32,
         state_ms: i64,
-        points: &'a [RoutePoint],
-    ) -> TrajectoryIssueInput<'a> {
-        let address = u32::from(number);
-        let mut plan = *b"PLAN\0\0\0\0\0\0\0\0";
-        plan[4] = b'0' + number;
+    }
+
+    fn spec(number: u32, lon_e7: i32, state_ms: i64) -> Spec {
+        Spec {
+            number,
+            lat_e7: 0,
+            lon_e7,
+            speed_mmps: 100_000,
+            altitude_ft: 10_000,
+            vertical_rate_fpm: 0,
+            state_ms,
+        }
+    }
+
+    fn flight_of<'a>(spec: &Spec, points: &'a [RoutePoint]) -> TrajectoryIssueInput<'a> {
+        let mut gufi = [0u8; 16];
+        gufi[..4].copy_from_slice(&spec.number.to_be_bytes());
+        gufi[15] = 1;
+        let mut plan = [0u8; 12];
+        plan.copy_from_slice(format!("{:012}", spec.number).as_bytes());
         let key = FlightKey {
-            gufi: [number; 16],
-            aircraft_address: address,
+            gufi,
+            aircraft_address: spec.number,
             centre: *b"KZNY",
             plan_id: plan,
         };
@@ -441,16 +767,16 @@ mod tests {
                 reserved: [0; 5],
             }),
             track: CurrentTrack {
-                state_ms,
+                state_ms: spec.state_ms,
                 newest_source_ms: 999_000,
                 available_ms: 1_000_000,
                 message_id: 3,
-                aircraft_address: address,
-                lat_e7: 0,
-                lon_e7,
-                altitude_ft: 10_000,
-                vertical_rate_fpm: 0,
-                groundspeed_mmps: 100_000,
+                aircraft_address: spec.number,
+                lat_e7: spec.lat_e7,
+                lon_e7: spec.lon_e7,
+                altitude_ft: spec.altitude_ft,
+                vertical_rate_fpm: spec.vertical_rate_fpm,
+                groundspeed_mmps: spec.speed_mmps,
             },
             clearance: Clearance {
                 source_ms: 999_000,
@@ -470,6 +796,16 @@ mod tests {
         }
     }
 
+    /// A flight at latitude 0 on `lon_e7`, due east at 100 m/s.
+    fn flight<'a>(
+        number: u32,
+        lon_e7: i32,
+        state_ms: i64,
+        points: &'a [RoutePoint],
+    ) -> TrajectoryIssueInput<'a> {
+        flight_of(&spec(number, lon_e7, state_ms), points)
+    }
+
     fn entry<'a>(input: &TrajectoryIssueInput<'a>) -> CycleFlight<'a> {
         CycleFlight {
             key: input.key,
@@ -478,6 +814,18 @@ mod tests {
                 ..*input
             }),
         }
+    }
+
+    fn cycle_of(flights: &[CycleFlight<'_>], capacity: usize, volumes: &[SuaVolume]) -> ProbeCycle {
+        probe_cycle(
+            5,
+            1_000_000,
+            flights,
+            capacity,
+            volumes,
+            SuaNotLoaded::default(),
+            &mut ConflictProbeScratch::new(),
+        )
     }
 
     // REQ: OA-REG-060
@@ -517,16 +865,16 @@ mod tests {
         let points = [point(200_000_000)];
         let a = flight(1, 0, 999_000, &points);
         let b = flight(2, 2_000_000, 1_000_000, &points);
-        let cycle = probe_cycle(
-            15,
-            1_000_000,
-            &[entry(&a), entry(&b)],
-            &[],
-            &[],
-            &mut ConflictProbeScratch::new(),
-        );
+        let cycle = cycle_of(&[entry(&a), entry(&b)], 10, NO_VOLUMES);
         assert_eq!((cycle.probed_flights, cycle.active_flights), (2, 2));
-        assert_eq!((cycle.pairs_probed, cycle.pairs_refused), (0, 1));
+        assert_eq!(
+            (
+                cycle.pairs_probed,
+                cycle.pairs_refused,
+                cycle.pairs_prefiltered
+            ),
+            (0, 1, 0)
+        );
         assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
     }
 
@@ -542,17 +890,13 @@ mod tests {
         );
         let a = flight(1, 0, 1_000_000, &east);
         let b = flight(2, 2_000_000, 1_000_000, &west);
-        let c = flight(3, 2_000_000, 1_000_000, &away);
         // Flight c starts where b does but flies east at a's speed, so it never closes on a.
-        let cycle = probe_cycle(
-            5,
-            1_000_000,
-            &[entry(&a), entry(&b), entry(&c)],
-            &[],
-            &[],
-            &mut ConflictProbeScratch::new(),
+        let c = flight(3, 2_000_000, 1_000_000, &away);
+        let cycle = cycle_of(&[entry(&a), entry(&b), entry(&c)], 10, NO_VOLUMES);
+        assert_eq!(
+            cycle.pairs_probed + cycle.pairs_refused + cycle.pairs_prefiltered,
+            3
         );
-        assert_eq!(cycle.pairs_probed + cycle.pairs_refused, 3);
         let named = |index: usize| -> Vec<u32> {
             cycle.aircraft[index]
                 .alerts
@@ -569,30 +913,932 @@ mod tests {
 
     // REQ: OA-REG-060
     #[test]
-    fn over_capacity_keys_are_listed_after_the_probed_flights() {
+    fn flights_past_the_capacity_are_listed_as_over_capacity_in_table_order() {
         let points = [point(200_000_000)];
-        let a = flight(1, 0, 1_000_000, &points);
-        let extra = [
-            flight(2, 0, 1_000_000, &points).key,
-            flight(3, 0, 1_000_000, &points).key,
-        ];
-        let cycle = probe_cycle(
-            5,
-            1_000_000,
-            &[entry(&a)],
-            &extra,
-            &[],
-            &mut ConflictProbeScratch::new(),
+        let (a, b, c) = (
+            flight(1, 0, 1_000_000, &points),
+            flight(2, 0, 1_000_000, &points),
+            flight(3, 0, 1_000_000, &points),
         );
+        let cycle = cycle_of(&[entry(&a), entry(&b), entry(&c)], 1, NO_VOLUMES);
         assert_eq!(cycle.active_flights, 3);
         assert_eq!(cycle.probed_flights, 1);
         assert_eq!(cycle.not_probed.over_capacity, 2);
         assert_eq!(cycle.aircraft.len(), 3);
         assert_eq!(cycle.aircraft[0].not_probed, None);
-        assert_eq!(cycle.aircraft[1].key, extra[0]);
-        assert_eq!(cycle.aircraft[2].key, extra[1]);
+        assert_eq!(cycle.aircraft[1].key, b.key);
+        assert_eq!(cycle.aircraft[2].key, c.key);
         assert!(cycle.aircraft[1..]
             .iter()
             .all(|row| row.not_probed == Some(NotProbed::OverCapacity)));
+        // One more flight than the capacity is the boundary: all fit at exactly the capacity.
+        let exact = cycle_of(&[entry(&a), entry(&b)], 2, NO_VOLUMES);
+        assert_eq!(
+            (exact.probed_flights, exact.not_probed.over_capacity),
+            (2, 0)
+        );
+    }
+
+    // The probe's capacity is the session's own flight-table ceiling.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_probe_capacity_is_the_session_flight_table_ceiling() {
+        assert_eq!(MAX_PROBE_FLIGHTS, 8_192);
+        assert!(
+            MAX_PROBE_FLIGHTS >= crate::runtime::RegionalRunProfile::recorded_peak().max_flights
+        );
+        assert!(
+            MAX_PROBE_FLIGHTS
+                >= crate::runtime::RegionalRunProfile::recorded_peak()
+                    .surveillance
+                    .max_tracks
+        );
+    }
+
+    // REQ: OA-REG-060
+    #[test]
+    fn spans_meet_agrees_with_a_brute_force_check_over_every_small_case() {
+        for a_min in -4..=4i64 {
+            for a_max in a_min..=4 {
+                for b_min in -4..=4i64 {
+                    for b_max in b_min..=4 {
+                        for reach in 0..=3i64 {
+                            let near = (a_min..=a_max)
+                                .any(|p| (b_min..=b_max).any(|q| (p - q).abs() <= reach));
+                            assert_eq!(
+                                spans_meet(a_min, a_max, b_min, b_max, reach),
+                                near,
+                                "{a_min}..{a_max} {b_min}..{b_max} reach {reach}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The cosine bound only ever widens the longitude reach.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_cosine_bound_never_exceeds_the_true_cosine() {
+        for tenth_degree in 0..=800i64 {
+            let lat_e7 = tenth_degree * 1_000_000;
+            let degrees = tenth_degree as f64 / 10.0;
+            let bound = cos_floor_hundredths(lat_e7) as f64 / 100.0;
+            assert!(bound <= degrees.to_radians().cos(), "{degrees} degrees");
+        }
+        // The reach in degrees is at least the reach in metres at the poleward edge.
+        for lat_e7 in [
+            0i64,
+            300_000_000,
+            450_000_000,
+            600_000_000,
+            700_000_000,
+            800_000_000,
+        ] {
+            let metres_per_e7_degree = 111_320.0 * (lat_e7 as f64 / 1e7).to_radians().cos() / 1e7;
+            assert!(reach_lon_e7(lat_e7) as f64 * metres_per_e7_degree >= PREFILTER_REACH_M as f64);
+        }
+        assert!(reach_lat_e7() as f64 * 110_000.0 / 1e7 >= PREFILTER_REACH_M as f64);
+    }
+
+    // The cosine steps, pinned at each edge: a step at or below the edge, one unit above it.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_cosine_steps_hold_at_each_edge() {
+        let steps = [
+            (0, 86),
+            (300_000_000, 86),
+            (300_000_001, 70),
+            (450_000_000, 70),
+            (450_000_001, 50),
+            (600_000_000, 50),
+            (600_000_001, 34),
+            (700_000_000, 34),
+            (700_000_001, 17),
+            (800_000_000, 17),
+        ];
+        for (lat_e7, cosine) in steps {
+            assert_eq!(cos_floor_hundredths(lat_e7), cosine, "{lat_e7}");
+        }
+        // The longitude reach is the metre reach over the cosine, rounded up: at 86 hundredths
+        // 11,187 m is 1,187,... e7 degrees of longitude.
+        assert_eq!(reach_lat_e7(), 1_017_000);
+        // Rounded up: the 0.50 step divides the metre reach exactly, the others leave a remainder.
+        for (lat_e7, reach) in [
+            (0, 1_182_559),
+            (400_000_000, 1_452_858),
+            (500_000_000, 2_034_000),
+            (650_000_000, 2_991_177),
+            (800_000_000, 5_982_353),
+        ] {
+            assert_eq!(reach_lon_e7(lat_e7), reach, "{lat_e7}");
+        }
+        assert_eq!(
+            reach_lon_e7(0),
+            (11_187 * 100_000 + 11 * 86 - 1) / (11 * 86)
+        );
+        assert_eq!(
+            reach_lon_e7(800_000_000),
+            (11_187 * 100_000 + 11 * 17 - 1) / (11 * 17)
+        );
+    }
+
+    // The polar and antimeridian guards switch on one unit past their limits, not at them.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_polar_and_antimeridian_guards_switch_on_just_past_their_limits() {
+        let edge_lat = PREFILTER_MAX_LAT_E7 - reach_lat_e7();
+        let origin = box_at(0, 0, 0);
+        // A box far in longitude is skipped while its widened latitude is within the limit.
+        assert!(!boxes_may_conflict(
+            &box_at(edge_lat, 500_000_000, 0),
+            &box_at(edge_lat, 0, 0)
+        ));
+        assert!(boxes_may_conflict(
+            &box_at(edge_lat + 1, 500_000_000, 0),
+            &box_at(edge_lat + 1, 0, 0)
+        ));
+        assert!(!boxes_may_conflict(
+            &box_at(0, PREFILTER_MAX_LON_E7, 0),
+            &origin
+        ));
+        assert!(boxes_may_conflict(
+            &box_at(0, PREFILTER_MAX_LON_E7 + 1, 0),
+            &origin
+        ));
+    }
+
+    fn box_at(lat: i64, lon: i64, alt: i64) -> FlightBox {
+        FlightBox {
+            lat_min: lat,
+            lat_max: lat,
+            lon_min: lon,
+            lon_max: lon,
+            alt_min: alt,
+            alt_max: alt,
+        }
+    }
+
+    // Boxes that just touch the reach are probed; boxes that just miss it are not, on each axis.
+    // REQ: OA-REG-060
+    #[test]
+    fn boxes_exactly_at_the_reach_are_probed_and_one_unit_beyond_are_not() {
+        // The reach is the development values widened: 1.1 of each, plus a margin.
+        assert_eq!((PREFILTER_REACH_M, PREFILTER_REACH_FT), (11_187, 1_201));
+        let base = box_at(0, 0, 10_000);
+        let (dlat, dlon) = (reach_lat_e7(), reach_lon_e7(dlat_top(0)));
+        assert!(boxes_may_conflict(&base, &box_at(dlat, 0, 10_000)));
+        assert!(!boxes_may_conflict(&base, &box_at(dlat + 1, 0, 10_000)));
+        assert!(boxes_may_conflict(&base, &box_at(-dlat, 0, 10_000)));
+        assert!(!boxes_may_conflict(&base, &box_at(-dlat - 1, 0, 10_000)));
+        let lon_top = dlat_top(0);
+        assert_eq!(reach_lon_e7(lon_top), dlon);
+        assert!(boxes_may_conflict(&base, &box_at(0, dlon, 10_000)));
+        assert!(!boxes_may_conflict(&base, &box_at(0, dlon + 1, 10_000)));
+        assert!(boxes_may_conflict(&base, &box_at(0, -dlon, 10_000)));
+        assert!(!boxes_may_conflict(&base, &box_at(0, -dlon - 1, 10_000)));
+        assert!(boxes_may_conflict(
+            &base,
+            &box_at(0, 0, 10_000 + PREFILTER_REACH_FT)
+        ));
+        assert!(!boxes_may_conflict(
+            &base,
+            &box_at(0, 0, 10_000 + PREFILTER_REACH_FT + 1)
+        ));
+        assert!(boxes_may_conflict(
+            &base,
+            &box_at(0, 0, 10_000 - PREFILTER_REACH_FT)
+        ));
+        assert!(!boxes_may_conflict(
+            &base,
+            &box_at(0, 0, 10_000 - PREFILTER_REACH_FT - 1)
+        ));
+    }
+
+    /// The latitude bound `boxes_may_conflict` uses for boxes at latitude 0.
+    fn dlat_top(lat: i64) -> i64 {
+        lat.abs() + reach_lat_e7()
+    }
+
+    // An unknown altitude, a polar box and a box near the antimeridian are always probed.
+    // REQ: OA-REG-060
+    #[test]
+    fn unbounded_altitude_poles_and_the_antimeridian_are_never_prefiltered() {
+        let far_alt = box_at(0, 0, 10_000_000);
+        let unknown = FlightBox {
+            alt_min: i64::MIN,
+            alt_max: i64::MAX,
+            ..box_at(0, 0, 0)
+        };
+        assert!(!boxes_may_conflict(&box_at(0, 0, 0), &far_alt));
+        assert!(boxes_may_conflict(&unknown, &far_alt));
+        let far_lat = box_at(500_000_000, 0, 0);
+        assert!(!boxes_may_conflict(&box_at(0, 0, 0), &far_lat));
+        assert!(boxes_may_conflict(
+            &box_at(800_000_000, 0, 0),
+            &box_at(-800_000_000, 1_000_000_000, 0)
+        ));
+        assert!(boxes_may_conflict(
+            &box_at(0, 1_795_000_000, 0),
+            &box_at(0, -1_795_000_000, 0)
+        ));
+        assert!(!boxes_may_conflict(
+            &box_at(0, 1_700_000_000, 0),
+            &box_at(0, -1_700_000_000, 0)
+        ));
+    }
+
+    // A box is the extent of the sampled path, so pairs far apart in height are prefiltered and
+    // pairs at one height are not.
+    // REQ: OA-REG-060
+    #[test]
+    fn a_flights_box_is_its_paths_extent_and_height_separates_pairs() {
+        let points = [point(200_000_000)];
+        let mut scratch = ConflictProbeScratch::new();
+        let low = flight(1, 0, 1_000_000, &points);
+        let extent = FlightBox::of(sample_active_trajectory(&low, &mut scratch).unwrap());
+        assert_eq!((extent.alt_min, extent.alt_max), (10_000, 10_000));
+        assert_eq!((extent.lat_min, extent.lat_max), (0, 0));
+        assert_eq!(extent.lon_min, 0);
+        assert!(extent.lon_max > 1_000_000, "{}", extent.lon_max);
+        let mut high = spec(2, 0, 1_000_000);
+        high.altitude_ft = 30_000;
+        let apart = cycle_of(
+            &[entry(&low), entry(&flight_of(&high, &points))],
+            10,
+            NO_VOLUMES,
+        );
+        assert_eq!((apart.pairs_prefiltered, apart.pairs_probed), (1, 0));
+        let level = cycle_of(
+            &[entry(&low), entry(&flight(2, 0, 1_000_000, &points))],
+            10,
+            NO_VOLUMES,
+        );
+        assert_eq!((level.pairs_prefiltered, level.pairs_probed), (0, 1));
+    }
+
+    /// Deterministic pseudo-random sequence.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn between(&mut self, low: i64, high: i64) -> i64 {
+            low + i64::try_from(self.next() % u64::try_from(high - low + 1).unwrap()).unwrap()
+        }
+    }
+
+    fn random_spec(rng: &mut Lcg, number: u32, near: Option<&Spec>) -> (Spec, [RoutePoint; 1]) {
+        let (lat_e7, lon_e7) = match near {
+            Some(base) => (
+                i32::try_from(i64::from(base.lat_e7) + rng.between(-1_500_000, 1_500_000)).unwrap(),
+                i32::try_from(i64::from(base.lon_e7) + rng.between(-1_500_000, 1_500_000)).unwrap(),
+            ),
+            None => (
+                i32::try_from(rng.between(-600_000_000, 600_000_000)).unwrap(),
+                i32::try_from(rng.between(-1_700_000_000, 1_700_000_000)).unwrap(),
+            ),
+        };
+        let heading = rng.between(0, 359) as f64;
+        let (d_lat, d_lon) = (heading.to_radians().cos(), heading.to_radians().sin());
+        let dest = point_at(
+            i32::try_from(i64::from(lat_e7) + (d_lat * 20_000_000.0) as i64).unwrap(),
+            i32::try_from(i64::from(lon_e7) + (d_lon * 20_000_000.0) as i64).unwrap(),
+        );
+        let altitude_ft = match near {
+            Some(base) => base.altitude_ft + i32::try_from(rng.between(-900, 900)).unwrap(),
+            None => i32::try_from(rng.between(15_000, 35_000)).unwrap(),
+        };
+        (
+            Spec {
+                number,
+                lat_e7,
+                lon_e7,
+                speed_mmps: u32::try_from(rng.between(80_000, 250_000)).unwrap(),
+                altitude_ft,
+                vertical_rate_fpm: i32::try_from(rng.between(-2, 2) * 1_000).unwrap(),
+                state_ms: 1_000_000,
+            },
+            [dest],
+        )
+    }
+
+    // The prefilter never skips a pair the full probe alerts on. Random synthetic pairs near each
+    // other (so many alert) and far apart (so many are skipped) are run through both.
+    // REQ: OA-ENC-023, OA-REG-060
+    #[test]
+    fn the_prefilter_never_skips_a_pair_the_full_probe_alerts_on() {
+        let mut rng = Lcg(0x5eed_0001);
+        let mut scratch = ConflictProbeScratch::new();
+        let (mut losses, mut skipped, mut clear_probed) = (0, 0, 0);
+        for round in 0..2_400u32 {
+            let (spec_a, points_a) = random_spec(&mut rng, 1, None);
+            let near = (round % 3 != 2).then_some(spec_a);
+            let (spec_b, points_b) = random_spec(&mut rng, 2, near.as_ref());
+            let (a, b) = (flight_of(&spec_a, &points_a), flight_of(&spec_b, &points_b));
+            let (Some(ta), Some(tb)) = (
+                sample_active_trajectory(&a, &mut scratch).map(FlightBox::of),
+                sample_active_trajectory(&b, &mut scratch).map(FlightBox::of),
+            ) else {
+                continue;
+            };
+            let (box_a, box_b) = (ta, tb);
+            let probed = boxes_may_conflict(&box_a, &box_b);
+            assert_eq!(probed, boxes_may_conflict(&box_b, &box_a), "symmetric");
+            let result = probe_active_pair(&a, &b, &mut scratch);
+            if result.status == ProbeStatus::Loss {
+                losses += 1;
+                assert!(probed, "round {round}: a pair that alerts was prefiltered");
+            }
+            if probed {
+                clear_probed += usize::from(result.status == ProbeStatus::Clear);
+            } else {
+                skipped += 1;
+            }
+        }
+        // Not vacuous: many pairs alert, many are skipped, and many probed pairs are clear.
+        assert!(losses >= 100, "{losses} losses");
+        assert!(skipped >= 200, "{skipped} skipped");
+        assert!(clear_probed >= 100, "{clear_probed} clear but probed");
+    }
+
+    // A pair whose closest approach is just inside the horizontal value alerts and is probed;
+    // just outside it is clear; the reach leaves room on both sides.
+    // REQ: OA-ENC-023, OA-REG-060
+    #[test]
+    fn a_pair_just_inside_and_just_outside_the_horizontal_value_is_probed() {
+        let points = [point(200_000_000)];
+        let mut scratch = ConflictProbeScratch::new();
+        // Two eastbound flights at one speed, 0.1 degree of latitude is about 11.1 km: use
+        // offsets in e7 degrees that give a track separation just under and over 9,260 m.
+        let degrees_e7_per_m = 1e7 / 111_195.0;
+        for (offset_m, expect_loss) in [(9_100.0, true), (9_500.0, false)] {
+            let mut high = spec(2, 0, 1_000_000);
+            high.lat_e7 = (offset_m * degrees_e7_per_m) as i32;
+            let a = flight(1, 0, 1_000_000, &points);
+            let b_points = [point_at(high.lat_e7, 200_000_000)];
+            let b = flight_of(&high, &b_points);
+            let result = probe_active_pair(&a, &b, &mut scratch);
+            assert_eq!(
+                result.status == ProbeStatus::Loss,
+                expect_loss,
+                "{offset_m} m"
+            );
+            let box_a = FlightBox::of(sample_active_trajectory(&a, &mut scratch).unwrap());
+            let box_b = FlightBox::of(sample_active_trajectory(&b, &mut scratch).unwrap());
+            assert!(boxes_may_conflict(&box_a, &box_b), "{offset_m} m is probed");
+        }
+        // Well beyond the reach the pair is skipped, and the probe agrees it is clear.
+        let mut far = spec(2, 0, 1_000_000);
+        far.lat_e7 = (30_000.0 * degrees_e7_per_m) as i32;
+        let far_points = [point_at(far.lat_e7, 200_000_000)];
+        let b = flight_of(&far, &far_points);
+        let a = flight(1, 0, 1_000_000, &points);
+        let box_a = FlightBox::of(sample_active_trajectory(&a, &mut scratch).unwrap());
+        let box_b = FlightBox::of(sample_active_trajectory(&b, &mut scratch).unwrap());
+        assert!(!boxes_may_conflict(&box_a, &box_b));
+        assert_eq!(
+            probe_active_pair(&a, &b, &mut scratch).status,
+            ProbeStatus::Clear
+        );
+        let cycle = cycle_of(&[entry(&a), entry(&b)], 10, NO_VOLUMES);
+        assert_eq!(
+            (
+                cycle.pairs_prefiltered,
+                cycle.pairs_probed,
+                cycle.pairs_refused
+            ),
+            (1, 0, 0)
+        );
+    }
+
+    fn area_of(ring: &[(i32, i32)]) -> Area {
+        let rings: [&[(i32, i32)]; 1] = [ring];
+        build_area_e7(&rings, 0.0).expect("test polygon")
+    }
+
+    /// A small box across the flight's path at longitude 0.39 to 0.42 degrees.
+    fn crossing_area() -> Area {
+        area_of(&[
+            (-100_000, 3_900_000),
+            (-100_000, 4_200_000),
+            (100_000, 4_200_000),
+            (100_000, 3_900_000),
+        ])
+    }
+
+    fn volume_of(area: Area, schedule: SuaSchedule) -> SuaVolume {
+        SuaVolume {
+            designation: "R-1".into(),
+            area,
+            floor_msl_ft: 9_000,
+            ceiling_msl_ft: 11_000,
+            schedule,
+        }
+    }
+
+    fn crossing_cycle(volume: SuaVolume) -> ProbeCycle {
+        let points = [point(200_000_000)];
+        let a = flight(1, 0, 1_000_000, &points);
+        cycle_of(&[entry(&a)], 10, &[volume])
+    }
+
+    // REQ: OA-REG-060
+    #[test]
+    fn a_continuous_volume_gives_a_predicted_entry_and_an_inactive_one_none() {
+        let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Continuous));
+        let alert = &cycle.aircraft[0].alerts[0];
+        assert_eq!(alert.status, AlertStatus::Predicted);
+        let time = alert.time_to_loss_ms.unwrap();
+        assert!((300_000..600_000).contains(&time), "{time}");
+        assert_eq!(cycle.sua_refused, SuaRefusalCounts::default());
+        let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Inactive));
+        assert!(cycle.aircraft[0].alerts.is_empty());
+        assert_eq!(cycle.sua_inactive, 1);
+    }
+
+    // RULESET S1: a volume of unknown schedule is never read as no conflict.
+    // REQ: OA-REG-060
+    #[test]
+    fn a_path_entering_a_volume_of_unknown_schedule_carries_an_entry_marked_unknown() {
+        let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Unknown));
+        let alerts = &cycle.aircraft[0].alerts;
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].status, AlertStatus::ScheduleUnknown);
+        assert_eq!(
+            alerts[0].target,
+            ProbeTarget::Airspace {
+                index: 0,
+                designation: "R-1".into()
+            }
+        );
+        let time = alerts[0].time_to_loss_ms.unwrap();
+        assert!((300_000..600_000).contains(&time), "{time}");
+        assert_eq!(cycle.sua_refused.unknown_schedule, 1);
+        // A volume the path does not enter gives no entry, whatever its schedule.
+        let aside = area_of(&[
+            (3_000_000, 3_900_000),
+            (3_000_000, 4_200_000),
+            (3_200_000, 4_200_000),
+            (3_200_000, 3_900_000),
+        ]);
+        let cycle = crossing_cycle(volume_of(aside, SuaSchedule::Unknown));
+        assert!(cycle.aircraft[0].alerts.is_empty());
+        assert_eq!(cycle.sua_refused, SuaRefusalCounts::default());
+    }
+
+    fn only_alert(cycle: &ProbeCycle) -> &ProbeAlert {
+        assert_eq!(cycle.aircraft[0].alerts.len(), 1);
+        &cycle.aircraft[0].alerts[0]
+    }
+
+    // Each other airspace refusal on the flight's path is listed on its row with its reason.
+    // REQ: OA-REG-060
+    #[test]
+    fn every_airspace_refusal_on_a_flights_path_is_listed_with_its_reason() {
+        // An altitude the volume does not give.
+        let mut unknown_altitude = volume_of(crossing_area(), SuaSchedule::Continuous);
+        unknown_altitude.floor_msl_ft = model::ALT_UNKNOWN;
+        let cycle = crossing_cycle(unknown_altitude);
+        let alert = only_alert(&cycle);
+        assert_eq!(
+            alert.status,
+            AlertStatus::Unresolved(SuaRefusal::UnknownAltitude)
+        );
+        assert_eq!(alert.time_to_loss_ms, None);
+        assert_eq!(cycle.sua_refused.unknown_altitude, 1);
+
+        // A volume narrower than the sample grid may be crossed between two samples.
+        let narrow = area_of(&[
+            (-100_000, 3_999_950),
+            (-100_000, 4_000_050),
+            (100_000, 4_000_050),
+            (100_000, 3_999_950),
+        ]);
+        let cycle = crossing_cycle(volume_of(narrow, SuaSchedule::Continuous));
+        assert_eq!(
+            only_alert(&cycle).status,
+            AlertStatus::Unresolved(SuaRefusal::UnsampledPossibleEntry)
+        );
+        assert_eq!(cycle.sua_refused.unsampled_possible_entry, 1);
+        // The same refusal under an unknown schedule is listed with its reason, not as unknown.
+        let narrow = area_of(&[
+            (-100_000, 3_999_950),
+            (-100_000, 4_000_050),
+            (100_000, 4_000_050),
+            (100_000, 3_999_950),
+        ]);
+        let cycle = crossing_cycle(volume_of(narrow, SuaSchedule::Unknown));
+        assert_eq!(
+            only_alert(&cycle).status,
+            AlertStatus::Unresolved(SuaRefusal::UnsampledPossibleEntry)
+        );
+        assert_eq!(cycle.sua_refused.unknown_schedule, 0);
+
+        // A window that ends before it starts.
+        let backwards = volume_of(
+            crossing_area(),
+            SuaSchedule::Window {
+                start_ms: 2_000_000,
+                end_ms: 1_500_000,
+            },
+        );
+        let cycle = crossing_cycle(backwards);
+        assert_eq!(
+            only_alert(&cycle).status,
+            AlertStatus::Unresolved(SuaRefusal::InvalidWindow)
+        );
+        assert_eq!(cycle.sua_refused.invalid_window, 1);
+
+        // An outline with more edges than the query's budget.
+        let count = 4_097usize;
+        let ring: Vec<oa_geo::LatLon> = (0..count)
+            .map(|i| {
+                let angle = i as f64 * core::f64::consts::TAU / count as f64;
+                oa_geo::LatLon::new(angle.sin() * 0.03, 0.4 + angle.cos() * 0.03).unwrap()
+            })
+            .collect();
+        let big = oa_airspace::core::geom::build_area(vec![ring], 0.0).unwrap();
+        let cycle = crossing_cycle(volume_of(big, SuaSchedule::Continuous));
+        assert_eq!(
+            only_alert(&cycle).status,
+            AlertStatus::Unresolved(SuaRefusal::GeometryTooLarge)
+        );
+        assert_eq!(cycle.sua_refused.geometry_too_large, 1);
+    }
+
+    // A flight whose path box misses a volume's box is not queried; the skip is counted.
+    // REQ: OA-REG-060
+    #[test]
+    fn a_volume_far_from_the_path_is_prefiltered_and_counted() {
+        let far = area_of(&[
+            (500_000_000, 3_900_000),
+            (500_000_000, 4_200_000),
+            (500_100_000, 4_200_000),
+            (500_100_000, 3_900_000),
+        ]);
+        for schedule in [SuaSchedule::Continuous, SuaSchedule::Unknown] {
+            let cycle = crossing_cycle(volume_of(far.clone(), schedule));
+            assert!(cycle.aircraft[0].alerts.is_empty());
+            assert_eq!(cycle.sua_prefiltered, 1);
+        }
+        let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Continuous));
+        assert_eq!(cycle.sua_prefiltered, 0);
+    }
+
+    // A path near the antimeridian is never excluded by a volume's box; one just inside the limit
+    // is, and the margin around the volume's box is honoured on each side.
+    // REQ: OA-REG-060
+    #[test]
+    fn box_misses_volume_has_a_margin_and_an_antimeridian_guard() {
+        let area = crossing_area();
+        let bbox = area.bbox.unwrap();
+        let at =
+            |lat_deg: f64, lon_deg: f64| box_at((lat_deg * 1e7) as i64, (lon_deg * 1e7) as i64, 0);
+        let far_lon = |lon_e7: i64| FlightBox {
+            lon_min: lon_e7,
+            lon_max: lon_e7,
+            ..box_at(0, 0, 0)
+        };
+        assert!(box_misses_volume(&far_lon(PREFILTER_MAX_LON_E7), &area));
+        assert!(!box_misses_volume(
+            &far_lon(PREFILTER_MAX_LON_E7 + 1),
+            &area
+        ));
+        assert!(!box_misses_volume(
+            &far_lon(-PREFILTER_MAX_LON_E7 - 1),
+            &area
+        ));
+        let out = SUA_BOX_MARGIN_DEG + 0.001;
+        let within = SUA_BOX_MARGIN_DEG - 0.001;
+        for (lat, lon) in [
+            (bbox.max_lat + out, 0.4),
+            (bbox.min_lat - out, 0.4),
+            (0.0, bbox.max_lon + out),
+            (0.0, bbox.min_lon - out),
+        ] {
+            assert!(box_misses_volume(&at(lat, lon), &area), "{lat} {lon}");
+        }
+        for (lat, lon) in [
+            (bbox.max_lat + within, 0.4),
+            (bbox.min_lat - within, 0.4),
+            (0.0, bbox.max_lon + within),
+            (0.0, bbox.min_lon - within),
+        ] {
+            assert!(!box_misses_volume(&at(lat, lon), &area), "{lat} {lon}");
+        }
+        assert!(!box_misses_volume(&at(0.0, 0.4), &area));
+    }
+
+    // The volume's box edges are exact integers: a path point on the edge is not excluded, one
+    // unit outside is, on each of the four sides.
+    // REQ: OA-REG-060
+    #[test]
+    fn box_misses_volume_is_exact_at_each_edge() {
+        let area = crossing_area();
+        let [lat_low, lat_high, lon_low, lon_high] = volume_edges_e7(&area).unwrap();
+        let at = |lat: i64, lon: i64| box_at(lat, lon, 0);
+        let mid_lat = (lat_low + lat_high) / 2;
+        let mid_lon = (lon_low + lon_high) / 2;
+        assert!(!box_misses_volume(&at(lat_low, mid_lon), &area));
+        assert!(box_misses_volume(&at(lat_low - 1, mid_lon), &area));
+        assert!(!box_misses_volume(&at(lat_high, mid_lon), &area));
+        assert!(box_misses_volume(&at(lat_high + 1, mid_lon), &area));
+        assert!(!box_misses_volume(&at(mid_lat, lon_low), &area));
+        assert!(box_misses_volume(&at(mid_lat, lon_low - 1), &area));
+        assert!(!box_misses_volume(&at(mid_lat, lon_high), &area));
+        assert!(box_misses_volume(&at(mid_lat, lon_high + 1), &area));
+        // The edges are the area's box widened by the margin, outward.
+        let bbox = area.bbox.unwrap();
+        assert!((lat_high as f64 / 1e7 - (bbox.max_lat + SUA_BOX_MARGIN_DEG)).abs() < 1e-6);
+        assert!((lon_low as f64 / 1e7 - (bbox.min_lon - SUA_BOX_MARGIN_DEG)).abs() < 1e-6);
+    }
+
+    // Alerts sort soonest first with the unresolved ones last.
+    // REQ: OA-REG-060
+    #[test]
+    fn unresolved_airspace_results_are_listed_after_dated_ones() {
+        let points = [point(200_000_000)];
+        let a = flight(1, 0, 1_000_000, &points);
+        let mut unresolved = volume_of(crossing_area(), SuaSchedule::Continuous);
+        unresolved.floor_msl_ft = model::ALT_UNKNOWN;
+        let dated = volume_of(crossing_area(), SuaSchedule::Unknown);
+        let cycle = cycle_of(&[entry(&a)], 10, &[unresolved, dated]);
+        let alerts = &cycle.aircraft[0].alerts;
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].status, AlertStatus::ScheduleUnknown);
+        assert_eq!(
+            alerts[1].status,
+            AlertStatus::Unresolved(SuaRefusal::UnknownAltitude)
+        );
+    }
+
+    // Model fixtures: one CIFP special-use boundary of four geodesic corners.
+    fn push_sua(
+        m: &mut Model,
+        name: &str,
+        multiple: u8,
+        floor: (i32, bool),
+        ceiling: (i32, bool),
+        time_code: u8,
+        incomplete: bool,
+    ) {
+        let intern = |m: &mut Model, text: &str| {
+            let raw = m.strings.offsets.len() - 1;
+            m.strings.text.push_str(text);
+            m.strings.offsets.push(m.strings.text.len() as u32);
+            model::StrIx::new(raw as u32)
+        };
+        let facility = intern(m, name);
+        let corners = [
+            (409_000_000, -866_000_000),
+            (409_000_000, -865_000_000),
+            (411_000_000, -865_000_000),
+            (411_000_000, -866_000_000),
+        ];
+        let first = m.segments.via.len() as u32;
+        for (lat, lon) in corners {
+            m.segments.via.push(model::via::GEODESIC);
+            m.segments.lat.push(lat);
+            m.segments.lon.push(lon);
+            m.segments.arc_lat.push(model::POS_NONE);
+            m.segments.arc_lon.push(model::POS_NONE);
+            m.segments.radius_m.push(0);
+            m.segments.bearing_cdeg.push(model::NONE_U16);
+        }
+        let b = &mut m.boundaries;
+        b.source.push(model::boundary_source::CIFP_UR);
+        b.stratum.push(model::stratum::SUA_RESTRICTED);
+        b.edge_interp.push(0);
+        b.multiple.push(multiple);
+        b.facility.push(facility);
+        b.name.push(model::StrIx::NONE);
+        b.floor_ft.push(floor.0);
+        b.ceiling_ft.push(ceiling.0);
+        b.vertices.push(model::Span {
+            start: model::VertexIx::new(0),
+            len: 0,
+        });
+        b.segs.push(model::Span {
+            start: model::SegIx::new(first),
+            len: 4,
+        });
+        model::bit_push(&mut b.floor_agl, floor.1);
+        model::bit_push(&mut b.ceiling_agl, ceiling.1);
+        b.time_code.push(time_code);
+        b.level.push(model::level::LOW);
+        model::bit_push(&mut b.incomplete, incomplete);
+    }
+
+    fn base_model() -> Model {
+        crate::cli::synthetic_model().unwrap()
+    }
+
+    // REQ: OA-REG-060
+    #[test]
+    fn volumes_come_from_the_models_special_use_boundaries_with_the_schedule_the_source_gives() {
+        let mut m = base_model();
+        // Ground to unlimited, continuous.
+        push_sua(
+            &mut m,
+            "R5002",
+            b'A',
+            (model::ALT_GROUND, false),
+            (model::ALT_UNLIMITED, false),
+            model::time_code::CONTINUOUS,
+            false,
+        );
+        // Part-time: no schedule in the source, so unknown.
+        push_sua(
+            &mut m,
+            "R5003",
+            0,
+            (3_000, false),
+            (9_000, false),
+            model::time_code::PART_TIME,
+            false,
+        );
+        // Heights above ground cannot be read as MSL; an absent altitude is not guessed.
+        push_sua(
+            &mut m,
+            "R5004",
+            b'B',
+            (500, true),
+            (model::ALT_NONE, false),
+            model::time_code::UNKNOWN,
+            false,
+        );
+        // An unlimited floor and a ground ceiling are not bounds.
+        push_sua(
+            &mut m,
+            "R5005",
+            0,
+            (model::ALT_UNLIMITED, false),
+            (model::ALT_GROUND, false),
+            model::time_code::UNKNOWN,
+            false,
+        );
+        // A ceiling above ground.
+        push_sua(
+            &mut m,
+            "R5006",
+            0,
+            (1_000, false),
+            (2_000, true),
+            model::time_code::UNKNOWN,
+            false,
+        );
+        // An incomplete volume has no usable outline.
+        push_sua(
+            &mut m,
+            "R5007",
+            0,
+            (1_000, false),
+            (2_000, false),
+            model::time_code::UNKNOWN,
+            true,
+        );
+        let load = sua_volumes_from_model(&m);
+        assert_eq!(
+            load.not_loaded,
+            SuaNotLoaded {
+                over_capacity: 0,
+                no_outline: 1
+            }
+        );
+        let v = &load.volumes;
+        assert_eq!(v.len(), 5);
+        assert_eq!(v[0].designation, "R5002A");
+        assert_eq!(
+            (v[0].floor_msl_ft, v[0].ceiling_msl_ft, v[0].schedule),
+            (-2_000, 100_000, SuaSchedule::Continuous)
+        );
+        assert_eq!(v[1].designation, "R5003");
+        assert_eq!(
+            (v[1].floor_msl_ft, v[1].ceiling_msl_ft, v[1].schedule),
+            (3_000, 9_000, SuaSchedule::Unknown)
+        );
+        assert_eq!(
+            (v[2].floor_msl_ft, v[2].ceiling_msl_ft),
+            (model::ALT_UNKNOWN, model::ALT_UNKNOWN)
+        );
+        assert_eq!(
+            (v[3].floor_msl_ft, v[3].ceiling_msl_ft),
+            (model::ALT_UNKNOWN, model::ALT_UNKNOWN)
+        );
+        assert_eq!(
+            (v[4].floor_msl_ft, v[4].ceiling_msl_ft),
+            (1_000, model::ALT_UNKNOWN)
+        );
+        // Boundaries of other strata are not special-use volumes.
+        let mut other = base_model();
+        push_sua(
+            &mut other,
+            "ZAU",
+            0,
+            (0, false),
+            (10_000, false),
+            model::time_code::UNKNOWN,
+            false,
+        );
+        other.boundaries.stratum[0] = model::stratum::CLASS_B;
+        assert!(sua_volumes_from_model(&other).volumes.is_empty());
+        assert_eq!(sua_volumes_from_model(&base_model()).volumes.len(), 0);
+    }
+
+    // REQ: OA-REG-060
+    #[test]
+    fn volumes_beyond_the_capacity_are_counted_not_dropped() {
+        let mut m = base_model();
+        for index in 0..MAX_PROBE_SUA_VOLUMES + 3 {
+            push_sua(
+                &mut m,
+                &format!("R{index}"),
+                0,
+                (0, false),
+                (10_000, false),
+                model::time_code::UNKNOWN,
+                false,
+            );
+        }
+        let load = sua_volumes_from_model(&m);
+        assert_eq!(load.volumes.len(), MAX_PROBE_SUA_VOLUMES);
+        assert_eq!(load.not_loaded.over_capacity, 3);
+        assert_eq!(load.not_loaded.no_outline, 0);
+    }
+
+    // Worst-case and realistic cycle times; run with `--ignored --nocapture`. Not a requirement
+    // test: the numbers are for the A8 capacity report.
+    #[test]
+    #[ignore]
+    fn measure_cycle_time_at_capacity() {
+        use std::time::Instant;
+        let mut rng = Lcg(0x71ae);
+        for &(label, count, spread) in &[
+            ("dense", 32usize, false),
+            ("dense", 128, false),
+            ("dense", 256, false),
+            ("dense", 512, false),
+            ("spread", 32, true),
+            ("spread", 512, true),
+            ("spread", 4_096, true),
+        ] {
+            let specs: Vec<(Spec, [RoutePoint; 1])> = (0..count)
+                .map(|i| {
+                    let number = u32::try_from(i + 1).unwrap();
+                    if spread {
+                        let (mut s, p) = random_spec(&mut rng, number, None);
+                        // A 12 x 12 degree region holding the whole centre's traffic.
+                        s.lat_e7 = i32::try_from(rng.between(350_000_000, 470_000_000)).unwrap();
+                        s.lon_e7 =
+                            i32::try_from(rng.between(-1_000_000_000, -880_000_000)).unwrap();
+                        let dest = point_at(s.lat_e7 + 10_000_000, s.lon_e7 + 10_000_000);
+                        let _ = p;
+                        (s, [dest])
+                    } else {
+                        // One sector: all within 4 km, one level, same heading, so no box is
+                        // disjoint and every pair is run through the full probe.
+                        let s = Spec {
+                            number,
+                            lat_e7: i32::try_from(rng.between(0, 300_000)).unwrap(),
+                            lon_e7: i32::try_from(rng.between(0, 300_000)).unwrap(),
+                            speed_mmps: u32::try_from(rng.between(90_000, 110_000)).unwrap(),
+                            altitude_ft: 10_000,
+                            vertical_rate_fpm: 0,
+                            state_ms: 1_000_000,
+                        };
+                        (s, [point_at(0, 200_000_000)])
+                    }
+                })
+                .collect();
+            let flights: Vec<CycleFlight<'_>> = specs
+                .iter()
+                .map(|(s, p)| {
+                    let input = flight_of(s, p);
+                    CycleFlight {
+                        key: input.key,
+                        input: Some(input),
+                    }
+                })
+                .collect();
+            let started = Instant::now();
+            let cycle = cycle_of(&flights, MAX_PROBE_FLIGHTS, NO_VOLUMES);
+            let elapsed = started.elapsed();
+            eprintln!(
+                "{label:6} flights {count:5}: {:9.3} ms; probed {} pairs ({} refused), prefiltered {}, rows with alerts {}",
+                elapsed.as_secs_f64() * 1e3,
+                cycle.pairs_probed,
+                cycle.pairs_refused,
+                cycle.pairs_prefiltered,
+                cycle.aircraft.iter().filter(|r| !r.alerts.is_empty()).count(),
+            );
+        }
     }
 }
