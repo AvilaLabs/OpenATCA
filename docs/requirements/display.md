@@ -513,7 +513,13 @@ ADS-B reports (`docs/ADSB_PAYLOAD.md`) merge with the SWIM recordings in one tim
   the errors, identical run to run and across read sizes and rotation.
 - **OA-RPL-039** Replaying a real ADS-B clip written by `oa-adsb-clip` (`OPENATCA_ADSB_CLIP`) twice
   and with another read size gives identical checkpoints and final hash, with no error and no
-  refused aircraft. Verified by a data run, not in CI.
+  refused aircraft. CI checks it on the committed excerpt (OA-RPL-278); full clips are checked by
+  a data run.
+- **OA-RPL-278** Five minutes of real adsb.lol traffic (`testdata/adsblol/`, ODbL 1.0) run through
+  the tracker in CI with no private data. The test checks the excerpt's SHA-256 first, accounts
+  for every report (applied, jump-rejected, duplicate, refused, no track, tentative track), and
+  pins the tracker's counts and output digest. Prediction error on applied reports is pinned at
+  p50 and p95 with a 10 % margin, and at p99 and maximum exactly while finding TRK-F1 is open.
 - **OA-RPL-040** An `oa-replay` merge of a one-second-frame ADS-B clip and a SWIM feed gives the
   frames in receive-time order, interleaved at about one-second granularity.
 
@@ -877,6 +883,10 @@ frame of their feed has been fed (as the ADS-B table is).
   DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
   `NOT PROVIDED` or the data age. The row holds 96 characters, which fits the strip's 778-pixel
   minimum width. The strip reserves the top 244 rows.
+- **OA-DSP-098** A target whose flight plan is not shown although one claims it carries the tag
+  `FP?`: two or more flights claim the address, the plan's identity does not match, or the lookup
+  was refused. A target with no plan, a matched plan that is shown, or a matched plan that is not
+  active takes no `FP?`. The tag follows `ID?` in the tag order, at every block level.
 
 ## Controller interaction (oa-display)
 

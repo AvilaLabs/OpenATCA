@@ -438,7 +438,7 @@ fn check_accuracy(a: &Run) {
     );
 }
 
-// REQ: OA-RPL-039, OA-TRK-025, OA-TRUTH-015
+// REQ: OA-RPL-039, OA-RPL-278, OA-TRK-025, OA-TRUTH-015
 #[test]
 fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     let reports = load_excerpt();

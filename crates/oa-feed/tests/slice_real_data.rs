@@ -12,7 +12,7 @@ use oa_feed::frames_in_window;
 use oa_sha256::{sha256, to_hex};
 use std::path::{Path, PathBuf};
 
-// REQ: OA-FEED-032
+// REQ: OA-FEED-032, OA-FEED-198
 #[test]
 #[ignore = "needs OPENATCA_DATA real data"]
 fn slicing_the_source_day_reproduces_the_committed_adsblol_excerpt() {

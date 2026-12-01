@@ -468,6 +468,13 @@ FAA value.
   counted and published with the regional source evidence. Refused or disagreeing reports degrade a
   running MSAW (`AltimeterRefused`) with their count.
 - **OA-MSAW-084** A METAR is used only from its receipt time on, never before it was received.
+- **OA-MSAW-090** The regional session takes one minimum IFR altitude chart from its MSAW input
+  manifest: a `CHART` row naming the file and its SHA-256. The session refuses to start when the
+  digest differs, the file is missing or malformed, the chart has no sector, or a ring is open,
+  crosses itself or spikes; nothing is repaired. A session without a `CHART` row runs with no
+  chart. Each frame publishes the chart's name, digest and sector count, or that there is none,
+  with the cycle's below-chart and chart-absent counts. A track below the chart and above the
+  alert floor is listed and counted, never alerted (OA-MSAW-057).
 
 ## M5 — Terrain and obstacles
 

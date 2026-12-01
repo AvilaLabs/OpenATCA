@@ -226,6 +226,7 @@
     "OA-DSP-087",
     "OA-DSP-086",
     "OA-DSP-085",
+    "OA-DSP-098",
     "OA-DSP-041",
     "OA-DSP-042",
     "OA-DSP-043",
@@ -535,6 +536,7 @@
     "OA-MSAW-053",
     "OA-MSAW-054",
     "OA-MSAW-057",
+    "OA-MSAW-090",
     "OA-MSAW-058",
     "OA-MSAW-059",
     "OA-MSAW-060",
@@ -1650,6 +1652,12 @@
       "register_clause": "The technician `recordings` query accepts a nonempty half-open UTC Unix-second range and lists regular requested-feed segments whose known closed interval overlaps the range, in path order. Open, unowned, or malformed-interval segments with a start before the range end remain visible as candidates with an unknown end; no end is fabricated. The query reports segment intervals, not per-frame coverage; replay remains a separate command."
     },
     {
+      "id": "OA-FEED-198",
+      "function": "offline_feed_recording_retention_and_inventory",
+      "rationale": "A test excerpt must be reproducible from its source and never cut from a sealed window.",
+      "register_clause": "`oa-feed slice` copies the frames of a recording received in a half-open window `[from, to)`, byte for byte, to a new file. It refuses an inverted window, a damaged or truncated frame, an existing output file and a window that overlaps a sealed window, and leaves no output on failure."
+    },
+    {
       "id": "OA-FEED-195",
       "function": "offline_feed_recording_retention_and_inventory",
       "rationale": "This refuses invalid recording-capacity configuration and reports sync ordering for stored segments; it has no direct live feed, track, flight, or alert state effect.",
@@ -2152,6 +2160,12 @@
       "function": "recorded_replay_and_flight_state_evaluation",
       "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
       "register_clause": "Replaying a real ADS-B clip written by `oa-adsb-clip` (`OPENATCA_ADSB_CLIP`) twice and with another read size gives identical checkpoints and final hash, with no error and no refused aircraft (skipped if unset)."
+    },
+    {
+      "id": "OA-RPL-278",
+      "function": "recorded_replay_and_flight_state_evaluation",
+      "rationale": "Real traffic checked in CI on every commit, with every report accounted for, so a tracker regression on real data cannot land unseen.",
+      "register_clause": "Five minutes of real adsb.lol traffic (`testdata/adsblol/`, ODbL 1.0) run through the tracker in CI with no private data. The test checks the excerpt's SHA-256 first, accounts for every report (applied, jump-rejected, duplicate, refused, no track, tentative track), and pins the tracker's counts and output digest. Prediction error on applied reports is pinned at p50 and p95 with a 10 % margin, and at p99 and maximum exactly while finding TRK-F1 is open."
     },
     {
       "id": "OA-RPL-040",
@@ -5909,6 +5923,7 @@
         "OA-DSP-087",
         "OA-DSP-086",
         "OA-DSP-085",
+        "OA-DSP-098",
         "OA-DSP-041",
         "OA-DSP-042",
         "OA-DSP-043",
@@ -6588,6 +6603,21 @@
           "requirement_id": "OA-DSP-085",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "the_short_line_carries_r95_unknown_for_an_uncertain_target"
+        },
+        {
+          "requirement_id": "OA-DSP-098",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_longest_tag_line_is_fifty_bytes"
+        },
+        {
+          "requirement_id": "OA-DSP-098",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "policy_flags_add_only_the_doubt_bit"
+        },
+        {
+          "requirement_id": "OA-DSP-098",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_policy_raises_fp_at_every_block_level"
         }
       ],
       "proof_refs": []
@@ -9352,6 +9382,7 @@
         "OA-MSAW-053",
         "OA-MSAW-054",
         "OA-MSAW-057",
+        "OA-MSAW-090",
         "OA-MSAW-058",
         "OA-MSAW-059",
         "OA-MSAW-060",
@@ -9650,6 +9681,21 @@
           "requirement_id": "OA-MSAW-084",
           "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
           "test_name": "a_newer_metar_not_yet_received_leaves_the_older_one_in_use"
+        },
+        {
+          "requirement_id": "OA-MSAW-090",
+          "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+          "test_name": "a_loaded_chart_counts_a_track_below_it_and_a_point_outside_it_is_chart_absent"
+        },
+        {
+          "requirement_id": "OA-MSAW-090",
+          "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+          "test_name": "a_track_below_the_chart_and_above_the_terrain_floor_still_raises_no_alert"
+        },
+        {
+          "requirement_id": "OA-MSAW-090",
+          "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+          "test_name": "the_loaded_chart_is_published_with_its_name_digest_and_sector_count"
         }
       ],
       "proof_refs": [
@@ -14417,6 +14463,12 @@
       "rationale": "A doubt dropped at a lower block detail, or a block that cannot be placed and shows nothing, would show a doubtful track as sound; every doubt is drawn as a tag at every detail, and an unplaced block's doubt stays on its symbol."
     },
     {
+      "id": "OA-DSP-098",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A target whose flight plan is held back for doubt must not look like a target with no plan; FP? marks it."
+    },
+    {
       "id": "OA-DSP-041",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
@@ -17703,6 +17755,12 @@
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
       "rationale": "Engineering safety candidate: the retained evaluator test checks the in-memory BelowMva skip/counter and absence of an alert above the floor. The removed below_mva.csv and per-hour publication behavior is historical source only and receives no current verification credit."
+    },
+    {
+      "id": "OA-MSAW-090",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "A chart that is wrong, damaged or swapped would corrupt the below-chart evidence; the session refuses it by digest and ring checks, and the chart never changes an alert."
     },
     {
       "id": "OA-MSAW-058",

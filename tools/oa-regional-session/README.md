@@ -133,10 +133,13 @@ CONFIG<TAB>path/to/config.json
 TERRAIN<TAB>path/to/terrain-directory
 DOF<TAB>path/to/obstacles.zip
 METAR<TAB>actual_file_receipt_unix_ms<TAB>path/to/metar.json
+CHART<TAB>sha256<TAB>path/to/ZAU_TAV.xml
 ```
 
-CONFIG is required; TERRAIN is optional and unique; at most 32 DOF and 32 METAR files are
-accepted. Each weather file must have actually arrived by the first session cutoff; report
+CONFIG is required; TERRAIN and CHART are optional and unique; at most 32 DOF and 32 METAR
+files are accepted. CHART is an FAA AIXM minimum IFR altitude chart; the session refuses one whose
+SHA-256 differs or whose rings are open or cross. A track below the chart is listed and counted,
+not alerted. Each weather file must have actually arrived by the first session cutoff; report
 observation times also pass causal admission. Missing terrain, obstacles, weather and chart
 coverage remain explicit. Automatic CIFP corridor loading and controller-authorized MSAW
 inhibition/service requests are not yet bridged and configured requests are refused.

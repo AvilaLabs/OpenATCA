@@ -38,7 +38,7 @@ fn cut(data: &[u8], from_ns: i64, to_ns: i64) -> std::io::Result<(WindowCounts, 
     frames_in_window(&mut Cursor::new(data), &mut out, from_ns, to_ns).map(|c| (c, out))
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn the_window_includes_its_start_and_excludes_its_end() {
     let f = stream();
@@ -67,7 +67,7 @@ fn the_window_includes_its_start_and_excludes_its_end() {
     assert_eq!((c.kept, c.bytes, out), (4, data.len() as u64, data));
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn an_empty_window_copies_nothing_and_an_inverted_one_is_refused() {
     let data = stream().concat();
@@ -91,7 +91,7 @@ fn an_empty_window_copies_nothing_and_an_inverted_one_is_refused() {
     assert!(out.is_empty());
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn a_damaged_or_cut_short_input_is_refused() {
     let f = stream();
@@ -120,7 +120,7 @@ fn a_damaged_or_cut_short_input_is_refused() {
     assert!(frames_in_window(&mut Cursor::new(&data), &mut Full, 0, 100 * S).is_err());
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn windows_overlap_is_half_open() {
     assert!(windows_overlap(0, 10, 5, 15));
@@ -146,7 +146,7 @@ fn slice_cmd(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn the_slice_command_writes_a_new_file_and_refuses_to_overwrite_or_to_cut_damage() {
     let d = temp("cmd");
@@ -205,7 +205,7 @@ fn the_slice_command_writes_a_new_file_and_refuses_to_overwrite_or_to_cut_damage
     assert!(!d.join("s.oaf").exists());
 }
 
-// REQ: OA-FEED-194
+// REQ: OA-FEED-198
 #[test]
 fn the_slice_command_line_is_checked() {
     use oa_feed::cli::{parse, Command as C};
