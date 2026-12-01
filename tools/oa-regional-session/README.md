@@ -177,11 +177,12 @@ and `flight_lease_uses_raw_receipt_at_the_120_second_freshness_boundary` cover t
 runtime consumer.
 
 `POS` carries lat/lon in 1e-7 degrees, optional altitude feet (`-` absent), east/north velocity
-mm/s, and optional vertical rate ft/min, then two optional groups in this order:
-`CALLSIGN <text>` and `ACCURACY <position sigma mm> <velocity sigma mm/s or -> <lag ms> <LOW|OK>`.
+mm/s, and optional vertical rate ft/min, then three optional groups in this order:
+`CALLSIGN <text>`, `ACCURACY <position sigma mm> <velocity sigma mm/s or -> <lag ms> <LOW|OK>` and
+`SQUAWK <four octal digits>`.
 The position sigma must be 1 m to 50 km. A row without `ACCURACY` takes the unknown accuracy
 (926 m at 95 %) and is low quality. `FLIGHT` carries authoritative upstream plan, address,
-identity, clearance and ownership updates. Its bootstrap `OWNER` operation is trusted normalized
+identity, clearance and ownership updates, and `DOUBT <mask>` for fields the source could not give. Its bootstrap `OWNER` operation is trusted normalized
 source state, not controller authority. `FEED` carries `UP`/`DOWN` and a reason code.
 
 OA-RS v1 exposes one logical surveillance category and carries no sensor or source-instance ID.

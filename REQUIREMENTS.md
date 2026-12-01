@@ -1651,7 +1651,7 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots
   in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds
   of feet and ground speed in knots over ten, each rounded to the nearest, `---` or `--` when absent, then the state
-  tags. A target whose display policy is symbol-only has no data block, and a frame is not refused
+  tags. An emergency code is shown at every block detail (OA-DSP-084). A target whose display policy is symbol-only has no data block, and a frame is not refused
   for it; any other target without a block refuses the frame. Data blocks do not yet avoid one another (LS-401, M8).
 - **OA-DSP-041** A target set at capacity refuses the target, counts it and returns a typed error; it never truncates
   silently, and the frame shows `TARGETS NOT DRAWN: N` in the alert colour. Targets off the map area or under the
@@ -2390,7 +2390,8 @@ frame of their feed has been fed (as the ADS-B table is).
   pixels, one tiepoint and a positive finite pixel scale inside the valid latitude and longitude
   range; missing or inconsistent georeferencing and `ModelTransformation` are refused.
 - **OA-TIFF-009** Turns the `GDAL_NODATA` value and any non-finite sample (NaN, infinity) into
-  NaN samples and counts them; an unparsable nodata text is refused.
+  NaN samples and counts them; an unparsable nodata text is refused. A file with no declared
+  nodata is checked under OA-TIFF-096.
 - **OA-TIFF-010** Enforces stated limits (file, dimension, pixel count, segment, tag value count,
   IFD entries, ASCII length) and never panics: every truncation, byte inversion and seeded random
   input gives a grid or an error; a repeated tag is refused.
@@ -2488,7 +2489,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-TIFF-089** The GeoTIFF vertical units key (4099) is read: metre or absent leaves samples as they
   are, international foot (9002) and US survey foot (9003) are converted to metres with the exact
   factors 0.3048 and 1200/3937, nodata is matched before conversion, and any other unit is refused
-  with `GeoRef`.
+  with `GeoRef`. The vertical datum is checked under OA-TIFF-097.
 - **OA-TIFF-090** A plain (centre-in-area) polygon query whose cell tests times the polygon vertices are
   over `MAX_QUERY_WORK` is refused with `TooMuchWork` before any cell is visited.
 - **OA-TIFF-091** The plain radius query charges its cell tests to `MAX_QUERY_WORK` and adds the
@@ -2502,6 +2503,11 @@ frame of their feed has been fed (as the ADS-B table is).
   refused with `TooManySamples`, not clamped to a box that finds nothing.
 - **OA-TIFF-095** The file the fuzzer found overflowing an offset product (committed as a seed) is read
   and queried without a panic.
+- **OA-TIFF-096** A file with no declared nodata and any elevation outside -457.2 to 8,991.6 m, after
+  unit conversion, is refused as `ImplausibleElevation`. The MSAW floor refuses such a tile whole,
+  counts it in `tiles_void_refused`, and reads its cells as no coverage.
+- **OA-TIFF-097** A declared vertical datum other than NAVD88 (5703) is refused as `VerticalDatum`; an
+  absent datum is accepted.
 
 ### Digital Obstacle File (oa-dof)
 
@@ -2513,7 +2519,8 @@ frame of their feed has been fed (as the ADS-B table is).
   degrees, minutes, seconds and hemisphere are range checked, the poles and the antimeridian are
   accepted and anything beyond them is refused.
 - **OA-DOF-003** Accuracy codes decode per the README tables to feet and metres (horizontal 1 to 8,
-  vertical A to H; unknown, blank and invalid codes decode to none), and every lighting and marking
+  vertical A to H; unknown, blank and invalid codes decode to none; the MSAW floor uses the bounds of
+  OA-DOF-012 instead), and every lighting and marking
   letter of the README has a name.
 - **OA-DOF-004** Each field that fails validation, including separator columns, rejects the line
   with a typed error naming the field and the 1-based line; short and over-long lines are rejected
@@ -2533,6 +2540,15 @@ frame of their feed has been fed (as the ADS-B table is).
   it is never read as 0 degrees or as the whole world.
 - **OA-DOF-010** The seconds field is read with checked arithmetic and held under 60.00, at its edges
   (59.99 accepted, 60.00 and 99.99 refused).
+- **OA-DOF-011** Lines rejected from any obstacle file are summed at load. A session with any degrades
+  MSAW for its whole life as `OBSTACLES REJECTED` with the count.
+- **OA-DOF-012** The MSAW floor raises each obstacle's top by the vertical bound of its accuracy code
+  (A 3 ft to H 1,000 ft) and reaches it within the horizontal bound (1 to 8: 7 m to 1,852 m, rounded
+  up), indexing it in every cell its footprint touches. Code 9, I, blank and an invalid code take the
+  largest bounds.
+- **OA-DOF-013** An obstacle file is current from its currency date for 56 days. Each cycle compares its
+  UTC day with each file; a file not yet in force or past day 56 degrades MSAW as
+  `OBSTACLE OUT OF DATE` with the number of such files.
 
 ## M1 — ADS-B history input
 
@@ -2745,6 +2761,9 @@ frame of their feed has been fed (as the ADS-B table is).
   outside `TIME_MIN_NS..TIME_MAX_NS`, so every row it produces is one the payload reader accepts.
 - **OA-ADSB-174** Bounded public V2 snapshots retain full source identity and available quality fields, estimate source time only from envelope time minus explicit position age, count every exclusion, and never fall back to a historical position. Required source arrays follow the V2Response_AcItem schema; contradictory source flags cannot be admitted as direct ADS-B.
 - **OA-ADSB-175** Snapshot decoding refuses oversized structures, row arrays, inconsistent counts, duplicate keys and invalid or sealed envelope timestamps before admitting rows; sealed row timestamps are separately dropped and counted.
+- **OA-ADSB-176** A squawk is read once, in `oa-adsb`, as four octal digits: `7700` is code 0o7700. A
+  value with a digit 8 or 9 or above 7777 is no code and is counted as `squawk_invalid`; the position
+  is kept and tracked without a code. Every reader of a squawk uses this conversion.
 - **OA-ADSB-100** (proof) The record decoder, for every `ADS2` record (80 octets) and every `ADS1` record
   (64 octets), never panics or overflows; a record it keeps has a position inside +-90 and +-180 degrees,
   a source type that is absent, known or `unknown`, and anomaly bits among the three that exist.
@@ -4780,7 +4799,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   enforced to the unit: a start exactly at the horizon is accepted, one nanosecond more is not; an
   area exactly at the extent is accepted, one unit more is not.
 - **OA-SAF-019** Suppressions lost to a full log mark the net degraded (`SuppressionLogFull`, with
-  the count) until the log is cleared; the total lost stays counted.
+  the count) for the rest of the session (OA-SAF-024); the total lost stays counted.
 - **OA-SAF-020** The independent offline track monitor checks up to 128 caller-paired observations
   and claims against an explicit clock and local-frame motion envelope. It distinguishes a
   contradiction from missing, duplicate, stale, future, or unsupported evidence. A capacity refusal
@@ -4799,6 +4818,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   acknowledgement of that instance. A full receipt log counts the lost entry while suppression
   still applies and degrades the net. Acknowledgement does not resolve or close the detected
   conflict, and cannot carry to a later alert instance.
+- **OA-SAF-024** Each net holds a count per degradation reason for the life of the table. A running net
+  with any held reason reads degraded, naming the lowest-coded reason first, and the banner shows the
+  others on one `ALSO` line, cut at 80 characters with `+N MORE`. Lost suppressions, rejected and
+  out-of-date obstacles and refused weather are held this way, so no reason hides another.
 - **OA-DSP-067** A newest track update dated after now is never fresh: the banner says `PICTURE TIME
   INCONSISTENT`.
 - **OA-DSP-068** Any loss in the safety record (event log overflow, suppressions lost, expired
@@ -5207,14 +5230,17 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-FLT-017** The SFDPS adapter turns one decoded message into the operations it carries and no others: the plan from the
   status, a departure from an actual departure time on an active plan, the assigned, interim and requested altitudes with
   their forms (an interim stated as none is the state "none", not a number; VFR is never a number), the controlling unit,
-  the aircraft address and the identity; each carries the message's own time and the time it was received.
+  the aircraft address and the identity, and one doubt operation for fields it could not read (OA-FLT-045); each
+  carries the message's own time and the time it was received.
 - **OA-FLT-018** A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event
-  makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted. The handoff events
+  makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted, and the owner or handoff is marked in
+  doubt (OA-FLT-045). The handoff events
   make their own operations: offer, update, acceptance, retraction, failure and taking control.
 - **OA-FLT-019** A replay reads SFDPS recordings in receive order into the record, counts the lag of every message (received
   minus stamped), skips frames before the window and ends at the first frame after it, and announces each operation's
   availability time to the caller before applying it, so a question asked as of a time sees only what had aged in.
-  The report retains reader errors and sealed-frame counts encountered before a bounded window ends.
+  The report retains reader errors and sealed-frame counts encountered before a bounded window ends. With no rows the lag
+  prints `none`, as do the first and last receive times with no frames.
 - **OA-FLT-022** The operations of one message share its time and its message number and are not a tie on a shared stamp: a plan
   made active and then departed in one message, and an owner and the handoff it ends, all apply; another message at the same
   time with another value is still a tie. An owner older than the handoff it would end leaves the handoff and its stamp as they
@@ -5237,10 +5263,22 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-FLT-040** The replay drops the position and the refile time of a flight when the table removes the flight; positions held,
   positions refused (table full), refile times held and refiles refused are printed, also at zero, and so are positions left out for
   a parent-message stamp too far ahead of receipt or a position stamp later than its availability time; the two timestamp
-  rejection counts are separate. A rejected position does not replace the last usable position.
+  rejection counts are separate. Positions without a time and stale positions are printed too (OA-FLT-047). A rejected position does not replace the last usable position.
 - **OA-FLT-041** A flight's own position counts only when stamped at or before the question and no more than 120 s before it.
 - **OA-FLT-043** H2 optional SFDPS replay observation retains source and receive time separately, identifies rows by stream/decoded-offset/row rather than recorder-sequence equality, and emits normalized operations, exact engine outcomes and resulting owner/handoff/altitude state. It is observed-state compatibility evidence, never independent controller prediction agreement.
+  Operation kinds run 1 to 18; kind 18 is the doubt operation.
 - **OA-FLT-044** H2 replay observations have explicit frame, row, event and output-byte budgets, a 64 GiB aggregate reservation of full opened input-file lengths (compressed on-disk bytes for `.oaf.gz`, plain bytes for `.oaf`), a 64 GiB decoded-byte budget and a 20,000,000 reader-step budget. The reservation is calculated from the actual guarded descriptors before any input bytes are read; per-input `reserved_bytes` is distinct from `bytes` actually read, which may be a prefix at the selected window end. A backwards window is rejected before output creation and by the shared audit replay entry point. A cap or sink failure stops with incomplete evidence and retained counters; a completed calculation means the selected compatibility window completed, not that every source file reached EOF, and does not imply qualified input or controller behavior. Audit state is single-use and starts empty.
+  Messages not decoded make the footer `INCOMPLETE` (OA-FLT-046).
+- **OA-FLT-045** A field the SFDPS decoder refused, or an owner or handoff unit given as unknown, is
+  marked in doubt on the flight (status, assigned, interim, requested, owner, handoff); the held value
+  stays but is never used as sure. A valid value clears the mark. The session view carries the marks;
+  a workstation entry authorized by the owner or the handoff is refused as `OWNER IN DOUBT` or
+  `HANDOFF IN DOUBT`; a clearance in doubt reaches the predictor as unavailable and an owner in doubt
+  as unknown.
+- **OA-FLT-046** SFDPS messages the decoder could not fit are counted as `not_decoded`; a run with any
+  is `INCOMPLETE` in the report and in the audit footer.
+- **OA-FLT-047** A position with no time is counted as `no_position_time`, and one more than 60 s older
+  than its message as `position_stale`; neither replaces the held position.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
 
 ## Sealed hold-out guard (oa-sealed, tools/sealed_guard.py)
@@ -5418,6 +5456,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   (OA-REG-011).
   - **Accuracy.** Each row's accuracy is carried from the adapter to the tracker. No fixed noise
     is used.
+  - **Squawk.** A row's code reaches the tracker as its octal value (OA-ADSB-176) and never costs
+    the row its position.
   - **Counts.** Each frame counts its low-quality confirmed tracks and its tentative tracks. The run
     summary gives the mean and peak of each.
 - **OA-REG-022** Ground state expires and never wins a tie.
@@ -5434,12 +5474,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   of no source time after receipt.
 - **OA-REG-024** An anonymous (non-ICAO) address is tracked and never used to attach a flight by
   address. Each such lookup returns no flight and is counted in `anonymous_address_queries`.
+- **OA-REG-025** The session carries each aircraft's code from the recording to the scope. A report
+  without a code keeps the held one, aged from its own time; a newer code replaces it. The Full block
+  shows it as `MODE A <code> AGE <n>s`; an aircraft never seen with a code shows no Mode A line.
+- **OA-REG-026** A position event's optional `SQUAWK` group is four octal digits and round-trips
+  exactly; any other text refuses the line as malformed.
 - **OA-REG-027** A well-formed altitude outside -2,000 to 100,000 ft, in the text input, the
   recordings adapter or session staging, keeps the position with altitude and vertical rate absent
   and is counted; a malformed altitude is still a parse error. One bounds function serves all three.
 - **OA-REG-028** Barometric evidence older than 600 s, the longest age any MSAW consumer accepts, is
   pruned each frame. When the table is still full, a new aircraft is counted in `baro_table_full`,
   its altitude age is unknown, and its event is kept.
+- **OA-REG-029** Every SFDPS count of the adapter reaches the import aggregate and the import report;
+  a test destructures both structures so a new count cannot be left out.
 
 ## Current alert presentation (oa-display)
 
@@ -5451,6 +5498,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-DSP-081** Missing STA and ETA remain absent, including when both are missing; a later supplied schedule is compared against the current supplied ETA without substituting another meter point.
 - **OA-DSP-082** Difference and aggregate-counter overflow are explicit; a counter overflow refuses the observation without changing any counter.
 - **OA-DSP-083** A meter list refuses capacities above its fixed limit and refuses a push at capacity without changing prior rows; clearing permits reuse within the same allocation.
+- **OA-DSP-084** Codes 7500, 7600 and 7700 draw `HIJK`, `RDOF` and `EMRG` in the alert colour at every
+  block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
+  one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
+  shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
 
 ## Controller interaction (oa-display)
 
@@ -5519,7 +5570,8 @@ FAA value.
   alert, is recorded against its id, shows the net as inhibited with the inhibition and its end time,
   and stops hiding at its end time; an inhibition of another net or band hides nothing.
 - **OA-MSAW-008** Outside the corridors the floor is the higher of terrain plus the general clearance and
-  obstacle top plus its clearance; the chart altitude is no floor; no terrain or obstacle coverage gives no floor.
+  obstacle top plus its clearance, the top raised by its vertical accuracy and the obstacle reached
+  within its horizontal accuracy (OA-DOF-012); the chart altitude is no floor; no terrain or obstacle coverage gives no floor.
 - **OA-MSAW-009** A final-approach corridor gives its floor only where the whole query circle is inside it:
   the higher of the surface and terrain or obstacle plus the approach clearance;
   elsewhere the normal floor applies.
@@ -5550,7 +5602,8 @@ FAA value.
   a ridge does (by the surface, and by terrain plus the approach clearance alone); outside the corridor
   or straddling its edge the normal floor applies.
 - **OA-MSAW-043** The corridor floor is never below terrain or obstacle plus the clearance the corridor hit carries (Kani).
-- **OA-MSAW-044** No obstacle data is no coverage: the floor is unavailable and the net reads degraded.
+- **OA-MSAW-044** No obstacle data is no coverage: the floor is unavailable and the net reads degraded. Rejected
+  obstacle lines and out-of-date obstacle files also degrade it (OA-DOF-011, OA-DOF-013).
 - **OA-MSAW-045** A track flagged with no altimeter setting is counted, listed, evaluated and the net
   reads degraded (`InputMissing`).
 - **OA-MSAW-046** A point's radius grows with its prediction time by the velocity uncertainty.

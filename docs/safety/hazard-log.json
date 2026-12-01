@@ -73,6 +73,7 @@
     "OA-ADSB-173",
     "OA-ADSB-174",
     "OA-ADSB-175",
+    "OA-ADSB-176",
     "OA-ASP-001",
     "OA-ASP-002",
     "OA-ASP-003",
@@ -193,6 +194,9 @@
     "OA-DOF-007",
     "OA-DOF-009",
     "OA-DOF-010",
+    "OA-DOF-011",
+    "OA-DOF-012",
+    "OA-DOF-013",
     "OA-DSP-001",
     "OA-DSP-002",
     "OA-DSP-003",
@@ -233,6 +237,7 @@
     "OA-DSP-038",
     "OA-DSP-039",
     "OA-DSP-040",
+    "OA-DSP-084",
     "OA-DSP-041",
     "OA-DSP-042",
     "OA-DSP-043",
@@ -374,6 +379,7 @@
     "OA-FLT-016",
     "OA-FLT-017",
     "OA-FLT-018",
+    "OA-FLT-045",
     "OA-FLT-019",
     "OA-FLT-022",
     "OA-FLT-023",
@@ -383,6 +389,8 @@
     "OA-FLT-031",
     "OA-FLT-033",
     "OA-FLT-040",
+    "OA-FLT-046",
+    "OA-FLT-047",
     "OA-FLT-041",
     "OA-FLT-042",
     "OA-FLT-043",
@@ -725,6 +733,7 @@
     "OA-SAF-017",
     "OA-SAF-018",
     "OA-SAF-019",
+    "OA-SAF-024",
     "OA-SAF-020",
     "OA-SAF-021",
     "OA-SAF-022",
@@ -866,6 +875,8 @@
     "OA-TIFF-093",
     "OA-TIFF-094",
     "OA-TIFF-095",
+    "OA-TIFF-096",
+    "OA-TIFF-097",
     "OA-TRK-001",
     "OA-TRK-002",
     "OA-TRK-003",
@@ -1058,11 +1069,14 @@
     "OA-ZIP-062",
     "OA-DEMO-002",
     "OA-REG-021",
+    "OA-REG-025",
+    "OA-REG-026",
     "OA-REG-022",
     "OA-REG-023",
     "OA-REG-024",
     "OA-REG-027",
-    "OA-REG-028"
+    "OA-REG-028",
+    "OA-REG-029"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -6269,6 +6283,7 @@
         "OA-DSP-038",
         "OA-DSP-039",
         "OA-DSP-040",
+        "OA-DSP-084",
         "OA-DSP-041",
         "OA-DSP-042",
         "OA-DSP-043",
@@ -6747,6 +6762,76 @@
           "requirement_id": "OA-DSP-035",
           "file": "crates/oa-display/tests/scene.rs",
           "test_name": "oa_scope_binary_renders_and_refuses_malformed_cli_input"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "emergency_codes_show_their_word_in_the_alert_colour_at_every_detail_level"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "symbol_only_emergency_adds_exactly_one_line_holding_only_the_word"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "codes_one_step_either_side_of_each_emergency_code_show_no_word"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_code_that_is_not_observed_never_shows_an_emergency_word"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "emergency_tracks_counts_every_emergency_target_including_off_screen_ones"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_non_emergency_code_changes_no_block_text"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "traffic_capacity_holds_the_emergency_word_row_for_every_target"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_question_mark"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "a_conflict_that_includes_an_emergency_code_reaches_the_target_as_that_code"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "an_emergency_squawk_reaches_the_scope_at_every_block_detail"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "an_ordinary_squawk_shows_only_on_the_full_block_and_no_squawk_shows_nothing"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_held_squawk_survives_reports_without_one_and_a_newer_code_replaces_it"
+        },
+        {
+          "requirement_id": "OA-DSP-084",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "declutter_never_removes_the_emergency_word_of_a_block_it_cannot_place"
         }
       ],
       "proof_refs": []
@@ -8831,6 +8916,7 @@
         "OA-FLT-016",
         "OA-FLT-017",
         "OA-FLT-018",
+        "OA-FLT-045",
         "OA-FLT-019",
         "OA-FLT-022",
         "OA-FLT-023",
@@ -8840,6 +8926,8 @@
         "OA-FLT-031",
         "OA-FLT-033",
         "OA-FLT-040",
+        "OA-FLT-046",
+        "OA-FLT-047",
         "OA-FLT-041",
         "OA-FLT-042",
         "OA-FLT-043",
@@ -9132,6 +9220,96 @@
           "requirement_id": "OA-WS-003",
           "file": "crates/oa-workstation/tests/workstation.rs",
           "test_name": "handoff_and_pointout_have_distinct_shared_state"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight-sfdps/src/compat.rs",
+          "test_name": "a_malformed_status_and_an_unknown_owner_expect_one_doubt_operation_that_the_adapter_makes"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight-sfdps/tests/migration_candidate_projection.rs",
+          "test_name": "a_field_in_doubt_is_projected_unknown_never_as_the_value_the_record_still_holds"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+          "test_name": "a_malformed_or_unknown_field_makes_one_doubt_operation_naming_it"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+          "test_name": "a_replayed_flight_keeps_its_old_status_and_owner_marked_in_doubt_until_valid_ones_arrive"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight/tests/flight.rs",
+          "test_name": "a_status_that_arrived_malformed_marks_the_plan_in_doubt_until_a_valid_status_comes"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight/tests/flight.rs",
+          "test_name": "an_unknown_controlling_unit_marks_the_owner_in_doubt_until_a_valid_owner_comes"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-flight/tests/flight.rs",
+          "test_name": "a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-workstation/tests/workstation.rs",
+          "test_name": "an_owner_in_doubt_refuses_owner_authorized_commands_until_a_valid_owner_clears_it"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "crates/oa-workstation/tests/workstation.rs",
+          "test_name": "a_handoff_in_doubt_refuses_accept_and_control_until_a_valid_handoff_value_clears_it"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "doubt_operation_maps_to_a_normalized_event_and_is_never_unknown"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "sfdps_doubt_operation_is_emitted_serialized_applied_and_reaches_the_view"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+          "test_name": "doubt_event_reaches_the_shared_view_bits_and_a_valid_value_clears_them"
+        },
+        {
+          "requirement_id": "OA-FLT-045",
+          "file": "tools/oa-regional-session/tests/route_adapter.rs",
+          "test_name": "a_clearance_or_owner_in_doubt_is_never_issued_as_a_sure_value"
+        },
+        {
+          "requirement_id": "OA-FLT-046",
+          "file": "crates/oa-flight-sfdps/tests/cli.rs",
+          "test_name": "a_run_that_could_not_decode_every_message_is_incomplete_in_the_report_and_the_audit_footer"
+        },
+        {
+          "requirement_id": "OA-FLT-046",
+          "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+          "test_name": "messages_the_decoder_could_not_fit_are_counted_in_the_report_and_the_audit"
+        },
+        {
+          "requirement_id": "OA-FLT-047",
+          "file": "crates/oa-flight-sfdps/src/replay.rs",
+          "test_name": "a_position_more_than_60_s_older_than_its_message_is_refused_as_current"
+        },
+        {
+          "requirement_id": "OA-FLT-047",
+          "file": "crates/oa-flight-sfdps/src/replay.rs",
+          "test_name": "a_position_with_no_position_time_is_counted_not_dropped_silently"
+        },
+        {
+          "requirement_id": "OA-FLT-047",
+          "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+          "test_name": "a_position_without_a_usable_time_or_far_older_than_its_message_is_counted_and_not_kept"
         }
       ],
       "proof_refs": []
@@ -9948,6 +10126,7 @@
         "OA-SAF-017",
         "OA-SAF-018",
         "OA-SAF-019",
+        "OA-SAF-024",
         "OA-SAF-020",
         "OA-L23-001"
       ],
@@ -10085,6 +10264,61 @@
           "requirement_id": "OA-RWY-017",
           "file": "tools/oa-regional-session/tests/parallel_final.rs",
           "test_name": "exact_4_8s_radial_reports_track_a_blunder_without_degradation"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "every_degraded_reason_of_a_net_is_on_the_banner_beside_its_own_line"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "the_also_line_is_held_to_its_width_and_says_how_many_it_left_out"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "the_banner_has_room_for_a_second_line_for_every_net"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "a_lost_suppression_latches_for_the_life_of_the_table_and_is_shown"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "the_table_mark_and_the_latch_of_a_lost_suppression_show_the_larger_count"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "the_latch_is_held_by_largest_count_and_zero_holds_nothing"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "every_degraded_reason_in_force_is_shown_together"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "an_unavailable_net_stays_unavailable_with_standing_reasons_held"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "crates/oa-safety/tests/safety.rs",
+          "test_name": "the_reason_list_and_texts_cover_every_code"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "lost_suppressions_stay_on_the_net_when_the_log_is_cleared_each_cycle"
+        },
+        {
+          "requirement_id": "OA-SAF-024",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_full_suppression_log_in_a_surveillance_cycle_stays_latched_and_on_the_banner"
         }
       ],
       "proof_refs": []
@@ -10229,7 +10463,8 @@
         "OA-TRK-326",
         "OA-REG-024",
         "OA-REG-027",
-        "OA-REG-028"
+        "OA-REG-028",
+        "OA-REG-029"
       ],
       "source_refs": [
         {
@@ -10562,6 +10797,11 @@
           "requirement_id": "OA-REG-028",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "baro_evidence_is_dropped_only_once_older_than_the_longest_age_any_consumer_accepts"
+        },
+        {
+          "requirement_id": "OA-REG-029",
+          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "test_name": "every_sfdps_count_of_the_adapter_reaches_the_aggregate"
         }
       ],
       "proof_refs": [
@@ -10619,7 +10859,10 @@
         "OA-ADSB-173",
         "OA-ADSB-174",
         "OA-ADSB-175",
-        "OA-REG-021"
+        "OA-ADSB-176",
+        "OA-REG-021",
+        "OA-REG-025",
+        "OA-REG-026"
       ],
       "source_refs": [
         {
@@ -10827,6 +11070,71 @@
           "requirement_id": "OA-REG-021",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "only_the_live_profile_has_its_own_confirmation_window"
+        },
+        {
+          "requirement_id": "OA-ADSB-176",
+          "file": "crates/oa-adsb/tests/squawk.rs",
+          "test_name": "a_row_squawk_is_read_as_four_octal_digits"
+        },
+        {
+          "requirement_id": "OA-ADSB-176",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "the_adsb_line_reports_the_invalid_squawk_count"
+        },
+        {
+          "requirement_id": "OA-ADSB-176",
+          "file": "crates/oa-track/tests/adsb.rs",
+          "test_name": "an_emergency_squawk_reaches_the_tracker_as_its_octal_code_and_the_track_exists"
+        },
+        {
+          "requirement_id": "OA-ADSB-176",
+          "file": "crates/oa-track/tests/adsb.rs",
+          "test_name": "an_invalid_squawk_is_no_code_and_counted_and_the_measurement_is_kept"
+        },
+        {
+          "requirement_id": "OA-ADSB-176",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
+        },
+        {
+          "requirement_id": "OA-REG-025",
+          "file": "tools/oa-regional-session/src/recordings.rs",
+          "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
+        },
+        {
+          "requirement_id": "OA-REG-025",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "an_emergency_squawk_reaches_the_scope_at_every_block_detail"
+        },
+        {
+          "requirement_id": "OA-REG-025",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "an_ordinary_squawk_shows_only_on_the_full_block_and_no_squawk_shows_nothing"
+        },
+        {
+          "requirement_id": "OA-REG-025",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_held_squawk_survives_reports_without_one_and_a_newer_code_replaces_it"
+        },
+        {
+          "requirement_id": "OA-REG-025",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_squawk_above_the_largest_octal_code_is_refused_by_the_session"
+        },
+        {
+          "requirement_id": "OA-REG-026",
+          "file": "tools/oa-regional-session/src/input.rs",
+          "test_name": "a_squawk_group_is_four_octal_digits_and_absent_is_none"
+        },
+        {
+          "requirement_id": "OA-REG-026",
+          "file": "tools/oa-regional-session/src/input.rs",
+          "test_name": "a_squawk_round_trips_exactly_through_the_row_text"
+        },
+        {
+          "requirement_id": "OA-REG-026",
+          "file": "tools/oa-regional-session/src/input.rs",
+          "test_name": "the_octal_text_of_a_code_is_four_digits_up_to_the_limit"
         }
       ],
       "proof_refs": [
@@ -11515,6 +11823,9 @@
         "OA-DOF-007",
         "OA-DOF-009",
         "OA-DOF-010",
+        "OA-DOF-011",
+        "OA-DOF-012",
+        "OA-DOF-013",
         "OA-J2K-001",
         "OA-J2K-002",
         "OA-J2K-003",
@@ -11598,7 +11909,9 @@
         "OA-TIFF-092",
         "OA-TIFF-093",
         "OA-TIFF-094",
-        "OA-TIFF-095"
+        "OA-TIFF-095",
+        "OA-TIFF-096",
+        "OA-TIFF-097"
       ],
       "source_refs": [
         {
@@ -12071,6 +12384,76 @@
           "requirement_id": "OA-TIFF-095",
           "file": "crates/oa-tiff/src/tests.rs",
           "test_name": "the_fuzzer_found_offset_overflow_is_refused_not_a_panic"
+        },
+        {
+          "requirement_id": "OA-DOF-011",
+          "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+          "test_name": "a_partly_rejected_obstacle_file_degrades_msaw_for_the_whole_session"
+        },
+        {
+          "requirement_id": "OA-DOF-011",
+          "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+          "test_name": "refused_weather_shows_beside_refused_obstacle_lines_not_instead_of_them"
+        },
+        {
+          "requirement_id": "OA-DOF-012",
+          "file": "crates/oa-dof/src/tests.rs",
+          "test_name": "accuracy_bounds_round_up_and_unknown_takes_the_largest"
+        },
+        {
+          "requirement_id": "OA-DOF-012",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "the_obstacle_top_adds_the_vertical_accuracy_of_its_code"
+        },
+        {
+          "requirement_id": "OA-DOF-012",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "the_obstacle_counts_for_a_circle_within_its_horizontal_accuracy_of_its_position"
+        },
+        {
+          "requirement_id": "OA-DOF-012",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "an_obstacle_near_a_cell_edge_reaches_the_neighbouring_cell_by_its_footprint"
+        },
+        {
+          "requirement_id": "OA-DOF-012",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "merged_files_keep_each_obstacles_accuracy_and_record"
+        },
+        {
+          "requirement_id": "OA-DOF-013",
+          "file": "crates/oa-dof/src/tests.rs",
+          "test_name": "currency_day_count_and_the_56_day_limit_are_exact"
+        },
+        {
+          "requirement_id": "OA-DOF-013",
+          "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+          "test_name": "an_obstacle_file_is_out_of_date_the_day_after_56_days_and_before_it_is_in_force"
+        },
+        {
+          "requirement_id": "OA-DOF-013",
+          "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+          "test_name": "the_shortfalls_of_the_obstacle_data_are_counted_by_file_and_saturate"
+        },
+        {
+          "requirement_id": "OA-TIFF-096",
+          "file": "crates/oa-tiff/src/tests.rs",
+          "test_name": "a_file_without_declared_nodata_refuses_an_elevation_outside_the_plausible_range"
+        },
+        {
+          "requirement_id": "OA-TIFF-096",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "a_tile_with_a_void_sentinel_and_no_declared_nodata_is_refused_whole_and_counted"
+        },
+        {
+          "requirement_id": "OA-TIFF-096",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "a_declared_nodata_tile_and_a_plausible_tile_still_load"
+        },
+        {
+          "requirement_id": "OA-TIFF-097",
+          "file": "crates/oa-tiff/src/tests.rs",
+          "test_name": "only_navd88_or_no_vertical_datum_is_accepted"
         }
       ],
       "proof_refs": []
@@ -14563,6 +14946,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Each target has a velocity leader along its ground track as long as it flies in the configured minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds of feet and ground speed in knots over ten, each rounded to the nearest, `---` or `--` when absent, then the state tags. Data blocks do not yet avoid one another (LS-401, M8)."
     },
     {
+      "id": "OA-DSP-084",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An emergency code hidden at reduced block detail or by a same-time code conflict would hide an emergency from the controller."
+    },
+    {
       "id": "OA-DSP-041",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
@@ -15085,6 +15474,18 @@
       "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The file the fuzzer found overflowing an offset product (committed as a seed) is read and queried without a panic."
     },
     {
+      "id": "OA-TIFF-096",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "An undeclared void sentinel read as an elevation could make a deep negative floor that never alerts."
+    },
+    {
+      "id": "OA-TIFF-097",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "Elevations on another vertical datum would shift every terrain floor by the datum separation."
+    },
+    {
       "id": "OA-DOF-001",
       "function": "terrain_obstacle_and_minimum_altitude_data",
       "hazard_id": "HZ-TERRAIN-001",
@@ -15137,6 +15538,24 @@
       "function": "terrain_obstacle_and_minimum_altitude_data",
       "hazard_id": "HZ-TERRAIN-001",
       "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The seconds field is read with checked arithmetic and held under 60.00, at its edges (59.99 accepted, 60.00 and 99.99 refused)."
+    },
+    {
+      "id": "OA-DOF-011",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "Rejected obstacle lines are obstacles missing from the floor; MSAW must not read as complete."
+    },
+    {
+      "id": "OA-DOF-012",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "Ignoring obstacle accuracy places the floor below a real obstacle top by up to its stated error."
+    },
+    {
+      "id": "OA-DOF-013",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "An obstacle file out of date would omit obstacles built since, while MSAW read as running."
     },
     {
       "id": "OA-JSON-001",
@@ -15407,6 +15826,12 @@
       "function": "surveillance_wire_measurement_decoding",
       "hazard_id": "HZ-SURV-INPUT-001",
       "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Snapshot decoding refuses oversized structures, row arrays, inconsistent counts, duplicate keys and invalid or sealed envelope timestamps before admitting rows; sealed row timestamps are separately dropped and counted."
+    },
+    {
+      "id": "OA-ADSB-176",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "Squawk text read as decimal refused every emergency code at the tracker, so the aircraft vanished (audit E3)."
     },
     {
       "id": "OA-ADSB-100",
@@ -17047,6 +17472,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: Suppressions lost to a full log mark the net degraded (`SuppressionLogFull`, with the count) until the log is cleared; the total lost stays counted."
     },
     {
+      "id": "OA-SAF-024",
+      "function": "safety_net_state_and_display",
+      "hazard_id": "HZ-NET-STATE-001",
+      "rationale": "A degradation hidden behind another reason, or forgotten when a log clears, would show a net as healthier than it is."
+    },
+    {
       "id": "OA-SAF-020",
       "function": "safety_net_state_and_display",
       "hazard_id": "HZ-NET-STATE-001",
@@ -17641,6 +18072,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted. The handoff events make their own operations: offer, update, acceptance, retraction, failure and taking control."
     },
     {
+      "id": "OA-FLT-045",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A malformed or unknown owner, handoff or altitude kept as sure would authorize commands and predict clearances on stale data."
+    },
+    {
       "id": "OA-FLT-019",
       "function": "flight_state_updates_and_trajectory_presentation",
       "hazard_id": "HZ-FLIGHTOPS-001",
@@ -17693,6 +18130,18 @@
       "function": "flight_state_updates_and_trajectory_presentation",
       "hazard_id": "HZ-FLIGHTOPS-001",
       "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The replay drops the position and the refile time of a flight when the table removes the flight; positions held, positions refused (table full), refile times held and refiles refused are printed, also at zero, and so are positions left out for a parent-message stamp too far ahead of receipt or a position stamp later than its availability time; the two timestamp rejection counts are separate. A rejected position does not replace the last usable position."
+    },
+    {
+      "id": "OA-FLT-046",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "Messages not decoded but a run reported complete would hide lost flight data."
+    },
+    {
+      "id": "OA-FLT-047",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A position without a time, or a stale one, shown as current would misplace the flight."
     },
     {
       "id": "OA-FLT-041",
@@ -18619,6 +19068,18 @@
       "rationale": "Admitting every ADS-B row with a valid position, at its own accuracy, keeps a real aircraft from being lost at input for its quality, source type or stale flag. Low-quality and tentative tracks are counted per frame."
     },
     {
+      "id": "OA-REG-025",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A code lost between recording and scope, or shown as 0000 when unknown, would hide or invent an emergency."
+    },
+    {
+      "id": "OA-REG-026",
+      "function": "surveillance_wire_measurement_decoding",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A malformed code in the session event line must not be read as another code."
+    },
+    {
       "id": "OA-REG-022",
       "function": "surveillance_time_gates_and_track_lifecycle",
       "hazard_id": "HZ-SURV-TIME-001",
@@ -18647,6 +19108,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "A full barometric table must not refuse surveillance; the aircraft keeps its position with its altitude age unknown."
+    },
+    {
+      "id": "OA-REG-029",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "SFDPS counts kept by the adapter but never aggregated hid lost flight data from the import report (RULESET S2)."
     }
   ],
   "unresolved_requirement_assessments": []

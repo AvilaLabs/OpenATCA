@@ -30,6 +30,9 @@ The table, not the net, decides what is shown (`net_status`, `net_statuses`):
 - A net whose last report is older than the staleness limit is **unavailable, stale**. A net that
   stops reporting can therefore never appear to be running.
 - A report dated further ahead than the future horizon is refused and counted.
+- A degradation latched with `state_latch` or `state_latch_add` (lost suppressions, rejected or
+  out-of-date obstacles, refused weather) is held for the life of the table. A running net with
+  one reads degraded, and `NetStatus.also` lists every other reason in force, so none hides another.
 - **Inhibited** is never reported by a net. It is derived from the inhibition table, so a net
   cannot claim it and an inhibition cannot be hidden.
 - Every state other than running needs a banner (`status_needs_banner`) that cannot be dismissed

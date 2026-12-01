@@ -3739,6 +3739,7 @@ mod tests {
     fn sample_adapter_counts() -> RecordedAdapterCounts {
         RecordedAdapterCounts {
             frames_adsb: 7,
+            adsb_squawk_invalid: 7_007,
             frames_sfdps: 14,
             nonmessage_frames_refused: 21,
             invalid_frame_metadata: 28,
@@ -3816,6 +3817,7 @@ mod tests {
     fn adapter_sfdps_scalars(adapter: &RecordedAdapterCounts) -> Vec<(&'static str, u64)> {
         let RecordedAdapterCounts {
             frames_adsb: _,
+            adsb_squawk_invalid: _,
             frames_sfdps: _,
             nonmessage_frames_refused: _,
             invalid_frame_metadata: _,
@@ -3930,6 +3932,7 @@ mod tests {
     fn aggregate_sfdps_scalars(aggregate: &NormalizedInputCounts) -> Vec<(&'static str, u64)> {
         let NormalizedInputCounts {
             message_frames: _,
+            adsb_squawk_invalid: _,
             candidate_events_before_receipt_filter: _,
             max_candidate_events_per_frame: _,
             outside_window_events: _,
