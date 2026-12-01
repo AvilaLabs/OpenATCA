@@ -95,7 +95,7 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | Safety nets | `oa-ca`, `oa-msaw`, `oa-safety`, `oa-runway` |
 | Airspace, terrain and weather | `oa-airspace`, `oa-adapt`, `oa-nasr`, `oa-arinc424`, `oa-tiff`, `oa-dof`, `oa-mva`, `oa-awc` |
 | Display | `oa-display`, `oa-display-present`, `oa-workstation`, `oa-scope-replay` |
-| Migration | `oa-migration`, `oa-migration-shadow`, `oa-migration-switch` |
+| Migration, not on a live product path | `oa-migration`, `oa-migration-shadow`, `oa-migration-switch` |
 | Audit and operations | `oa-audit-core`, `oa-audit-log`, `oa-quarantine`, `oa-sealed`, `oa-techops`, `tools/oa-build-info`, `tools/oa-certification` |
 | Foundations | `oa-math`, `oa-geo`, `oa-ieee`, `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-time-window` |
 | Offline replay and measurement | `oa-replay`, `oa-tfms`, `oa-tbfm`, `oa-notam` |
