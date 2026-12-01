@@ -23,6 +23,9 @@ const _: () = assert!(MAX_OFFLINE_TRACKS >= 10_000);
 // A 60 s gap of every track plus one cutoff's update rows.
 const _: () = assert!(MAX_OFFLINE_DRAIN_ROWS >= MAX_OFFLINE_TRACKS * 60 + 8_192);
 
+// A controller view for every track of the largest profile.
+const _: () = assert!(MAX_TARGET_VIEWS >= MAX_OFFLINE_TRACKS);
+
 fn config(variant: LoadVariant, aircraft: usize, seconds: u32) -> RunConfig {
     RunConfig {
         load: LoadSpec {
@@ -287,10 +290,6 @@ fn controller_views_follow_the_track_count_up_to_the_display_view_limit() {
     )
     .unwrap();
     assert_eq!(at_limit.len(), MAX_TARGET_VIEWS);
-    assert!(
-        MAX_TARGET_VIEWS >= MAX_OFFLINE_TRACKS,
-        "a view for every track"
-    );
     // One past the limit, whether the capacity or the rows exceed it.
     assert!(current_views(
         &[],
