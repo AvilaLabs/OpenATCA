@@ -256,8 +256,11 @@
     "OA-DSP-056",
     "OA-DSP-060",
     "OA-DSP-061",
+    "OA-DSP-089",
     "OA-DSP-062",
     "OA-DSP-063",
+    "OA-DSP-092",
+    "OA-DSP-094",
     "OA-DSP-064",
     "OA-DSP-065",
     "OA-DSP-066",
@@ -272,6 +275,10 @@
     "OA-DSP-075",
     "OA-DSP-076",
     "OA-DSP-077",
+    "OA-DSP-090",
+    "OA-DSP-091",
+    "OA-DSP-093",
+    "OA-DSP-095",
     "OA-DSP-078",
     "OA-DSP-079",
     "OA-DSP-080",
@@ -6302,8 +6309,11 @@
         "OA-DSP-056",
         "OA-DSP-060",
         "OA-DSP-061",
+        "OA-DSP-089",
         "OA-DSP-062",
         "OA-DSP-063",
+        "OA-DSP-092",
+        "OA-DSP-094",
         "OA-DSP-064",
         "OA-DSP-065",
         "OA-DSP-066",
@@ -6318,6 +6328,10 @@
         "OA-DSP-075",
         "OA-DSP-076",
         "OA-DSP-077",
+        "OA-DSP-090",
+        "OA-DSP-091",
+        "OA-DSP-093",
+        "OA-DSP-095",
         "OA-DSP-078",
         "OA-DSP-079",
         "OA-DSP-080",
@@ -6832,6 +6846,171 @@
           "requirement_id": "OA-DSP-084",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "declutter_never_removes_the_emergency_word_of_a_block_it_cannot_place"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "functions_never_reported_by_this_build_take_no_row_and_are_named_once"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "an_unimplemented_function_that_reports_or_is_inhibited_keeps_its_banner_row"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counted"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "reserved_header_notes_share_the_strip_notice_row_and_never_overlap"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "a_degraded_net_is_listed_before_an_inhibited_one_whatever_the_net_order"
+        },
+        {
+          "requirement_id": "OA-DSP-089",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_status_line"
+        },
+        {
+          "requirement_id": "OA-DSP-092",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "data_time_and_age_turn_alert_at_the_frozen_limit_and_not_before"
+        },
+        {
+          "requirement_id": "OA-DSP-092",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "data_age_with_no_update_or_a_future_update_is_never_fresh_and_a_bad_limit_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-092",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "the_data_age_colour_and_the_frozen_banner_change_at_the_same_instant"
+        },
+        {
+          "requirement_id": "OA-DSP-092",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "reserved_header_notes_share_the_strip_notice_row_and_never_overlap"
+        },
+        {
+          "requirement_id": "OA-DSP-092",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_frozen_limit_comes_from_the_profile_and_drives_the_banner_and_the_data_age"
+        },
+        {
+          "requirement_id": "OA-DSP-094",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "surveillance_lost_is_drawn_large_and_centred_in_the_scope_area"
+        },
+        {
+          "requirement_id": "OA-DSP-094",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "surveillance_lost_text_is_refused_when_it_does_not_fit_the_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-094",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "lost_surveillance_is_drawn_large_and_centred_only_in_that_mode"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "a_doubted_marker_has_a_dashed_outer_ring_and_the_same_pixel_bounds"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "doubt_travels_with_its_marker_when_severity_selection_reorders"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "doubts_that_do_not_parallel_the_markers_are_refused_without_drawing"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "dashes_are_reserved_before_drawing_and_only_when_doubt_is_supplied"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "a_callsign_that_is_not_plain_text_falls_back_to_the_address"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "producer_refusals_reach_the_heading_when_markers_carry_doubt"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "ca_label_is_short_and_a_doubted_pair_has_a_dashed_connector_over_the_same_span"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "only_the_first_64_doubted_connectors_of_a_frame_are_dashed"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "ca_list_rows_carry_the_identities_the_doubt_and_the_reason"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "doubt_masks_match_the_published_alert_flags_exactly"
+        },
+        {
+          "requirement_id": "OA-DSP-090",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_frame_lists_every_active_pair_including_the_suppressed_one_and_names_callsigns"
+        },
+        {
+          "requirement_id": "OA-DSP-091",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "ca_list_has_every_active_pair_with_the_reason_it_cannot_be_drawn"
+        },
+        {
+          "requirement_id": "OA-DSP-091",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_frame_lists_every_active_pair_including_the_suppressed_one_and_names_callsigns"
+        },
+        {
+          "requirement_id": "OA-DSP-091",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "doubted_pairs_drawn_solid_past_the_dash_cap_are_counted_in_the_ca_list"
+        },
+        {
+          "requirement_id": "OA-DSP-093",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "an_off_map_alert_keeps_the_warning_and_caution_counts_in_the_heading"
+        },
+        {
+          "requirement_id": "OA-DSP-093",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "a_row_lost_for_another_reason_still_makes_the_heading_partial"
+        },
+        {
+          "requirement_id": "OA-DSP-095",
+          "file": "crates/oa-display/tests/alert_markers.rs",
+          "test_name": "marker_on_map_agrees_with_the_off_map_count"
+        },
+        {
+          "requirement_id": "OA-DSP-095",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "msaw_list_rows_carry_identity_state_doubt_and_reason"
+        },
+        {
+          "requirement_id": "OA-DSP-095",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit"
         }
       ],
       "proof_refs": []
@@ -17412,6 +17591,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Every net that is not plainly running is one banner line in the alert colour above the other layers, under the legend strip, giving the name, state, reason, area, count and age of the state (and the inhibitions in force); numbers are capped so no line is cut; the banner is a function of the state alone, so it cannot be dismissed and ends with the condition."
     },
     {
+      "id": "OA-DSP-089",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Banner rows taken by functions this build never provides pushed real degraded nets off the banner."
+    },
+    {
       "id": "OA-DSP-062",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
@@ -17422,6 +17607,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The banner says `PICTURE FROZEN` with the age when the newest track update is at least the configured limit old, nothing one nanosecond before it, and says so when there has been no update; a limit that is not positive is refused."
+    },
+    {
+      "id": "OA-DSP-092",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A frame that never shows its data age can present a frozen picture as current."
+    },
+    {
+      "id": "OA-DSP-094",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Lost surveillance shown only as small text could be missed while targets are withheld."
     },
     {
       "id": "OA-DSP-064",
@@ -18280,6 +18477,30 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Bounded MSAW markers distinguish caution, warning and protection loss by shape and label, use the matching aircraft's current supplied position, and count off-map and unlocated alerts. Complete validation and list-budget checks precede mutation; a count header retains every alert category."
+    },
+    {
+      "id": "OA-DSP-090",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An alert on an aircraft with doubtful data drawn like a sure one hides the doubt (RULESET S3)."
+    },
+    {
+      "id": "OA-DSP-091",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A CA pair that is off map, unlocated or suppressed vanished from the scope; every active pair must be listed."
+    },
+    {
+      "id": "OA-DSP-093",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "One off-map alert replacing the counts with PARTIAL hid how many warnings and cautions were active."
+    },
+    {
+      "id": "OA-DSP-095",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An MSAW alert whose marker cannot show its identity, or cannot be drawn, would leave the controller unable to tell which aircraft is low."
     },
     {
       "id": "OA-DSP-078",

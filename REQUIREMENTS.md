@@ -4768,8 +4768,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-DSP-060** When every net is running with a fresh state, no inhibition is in force, every
   feed is live and the newest track update is within the limit, the safety build draws nothing at
   all, so a traffic frame (and each ZAU map frame, sha256 e34d3091...a062, 306bc3de...a0c3 and
-  06dca517...ac84) is byte for byte what it was.
-- **OA-DSP-061** Every net that is not plainly running is one banner line in the alert colour above
+  06dca517...ac84) is byte for byte what it was. Functions this build does not provide, when they
+  have never reported, are named on one `NOT PROVIDED` line instead (OA-DSP-089).
+- **OA-DSP-061** Every net that is not plainly running is one banner line (OA-DSP-089 orders them) in the alert colour above
   the other layers, under the legend strip, giving the name, state, reason, area, count and age of
   the state (and the inhibitions in force); numbers are capped so no line is cut; the banner is a
   function of the state alone, so it cannot be dismissed and ends with the condition.
@@ -4778,7 +4779,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   started or already ended is not drawn; the net's banner line reads inhibited with the count.
 - **OA-DSP-063** The banner says `PICTURE FROZEN` with the age when the newest track update is at
   least the configured limit old, nothing one nanosecond before it, and says so when there has been
-  no update; a limit that is not positive is refused.
+  no update; a limit that is not positive is refused. The limit is the profile's `frozen_limit_ns`,
+  5 s by default (OA-DSP-092).
 - **OA-DSP-064** A feed that is slow or lost is one banner line with its name and age, a live feed
   none, and more feeds than the display lists is refused, not cut (design ND-04).
 - **OA-DSP-065** The worst state (64 inhibitions of 32 vertices, every net degraded with extreme
@@ -4830,7 +4832,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-DSP-069** A build that fails before drawing still draws the net lines and `SAFETY DISPLAY
   ERROR <code>` and returns the error (an alarm to the shell); a faulted list returns the error.
 - **OA-DSP-070** A banner that does not fit the frame ends with `+N MORE STATES NOT SHOWN`, the
-  count of hidden lines.
+  count of hidden lines. Functions named on the `NOT PROVIDED` line are not counted.
 - **OA-DSP-071** The banner box is opaque; targets whose symbol is under it are counted on it
   (`TARGETS UNDER BANNER: n`) and in the stats.
 - **OA-DSP-072** The offline raw replay draws the newest observation of each address as of the
@@ -5490,7 +5492,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
 ## Current alert presentation (oa-display)
 
-- **OA-DSP-077** Bounded MSAW markers distinguish caution, warning and protection loss by shape and label, use the matching aircraft's current supplied position, and count off-map and unlocated alerts. Complete validation and list-budget checks precede mutation; a count header retains every alert category.
+- **OA-DSP-077** Bounded MSAW markers distinguish caution, warning and protection loss by shape and label, use the matching aircraft's current supplied position, and count off-map and unlocated alerts. Complete validation and list-budget checks precede mutation; a count header retains every alert category,
+  and an off-map alert keeps the WARNING and CAUTION counts with `OFF n` (OA-DSP-093).
 - **OA-DSP-078** Explicit scene and replay top insets preserve the default 104 pixel view, validate additional reserved header space before allocation, and clip map primitives to the resulting map viewport.
 
 - **OA-DSP-079** The metering field compares exact supplied Unix-millisecond STA and ETA values using `STA - ETA`; the inclusive ±60,000 ms window is the only within-window classification.
@@ -5502,6 +5505,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
   one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
   shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
+- **OA-DSP-089** Banner rows are real conditions only, ordered unavailable, then degraded, then
+  the rest. Area proximity and approach path, which this build does not provide, take no row while
+  they have never reported and are named once on `NOT PROVIDED: AREA PROXIMITY, APPROACH PATH`; one
+  that reports or is inhibited keeps its row.
+- **OA-DSP-090** Doubt on an alert is drawn without widening it. A doubted MSAW marker has its outer ring
+  dashed, with the same pixel bounds as a solid one; a doubted CA pair has a dashed connector between
+  the aircraft, labelled `CA`. The first 64 doubted connectors of a frame are dashed.
+- **OA-DSP-091** The CA list has one row per active pair, `<A>/<B>` (callsign, or the address), `?` for
+  doubt, and `OFF MAP`, `NO POSITION` or `SUPPRESSED` when the pair is not drawn. Its heading is
+  `CA <n>`, with `(+k NOT LISTED)` for rows that do not fit. Doubted pairs drawn solid past the dash
+  cap are shown as `CA DOUBT NOT DASHED <n>` in the alert colour.
+- **OA-DSP-092** The frame shows `DATA hh:mm:ss AGE n S`, the newest track update and its age, in the
+  alert colour at and after the frozen limit, at the same instant as `PICTURE FROZEN`. No update, or
+  one dated in the future, is never shown as fresh.
+- **OA-DSP-093** An off-map MSAW alert keeps the WARNING and CAUTION counts in the heading and adds
+  `OFF n`; `PARTIAL` is used only for alerts lost for another reason.
+- **OA-DSP-094** In lost-surveillance mode the scope draws `SURVEILLANCE LOST` at three times the base
+  text size, centred in the scope area; text that does not fit refuses the frame.
+- **OA-DSP-095** The MSAW list, headed `LA <n>`, has one row per retained open alert: callsign or
+  address, WARNING, CAUTION or LOST, `?` for doubt, and `OFF MAP` or `NO POSITION`. It lists alerts
+  without a marker first, then by severity; rows that do not fit are counted as `(+k NOT LISTED)`.
 
 ## Controller interaction (oa-display)
 
