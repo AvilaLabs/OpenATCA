@@ -3,7 +3,7 @@
   "measured_source_commit": "962caf8e227d7248ed00f415b4aa1945a1a02dc5",
   "crates": {
     "oa-adapt": {"too_many_lines":4,"too_many_arguments":3},
-    "oa-adsb": {"too_many_lines":1,"too_many_arguments":0},
+    "oa-adsb": {"too_many_lines":0,"too_many_arguments":0},
     "oa-adsb-model": {"too_many_lines":0,"too_many_arguments":0},
     "oa-airspace": {"too_many_lines":11,"too_many_arguments":4},
     "oa-arinc424": {"too_many_lines":2,"too_many_arguments":0},
@@ -67,6 +67,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":124,"too_many_arguments":34},
+  "totals": {"too_many_lines":123,"too_many_arguments":34},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }

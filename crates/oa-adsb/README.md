@@ -14,7 +14,4 @@ position reports. The format and its sources are documented in `src/lib.rs`.
                [--frame-ms <n>] [--allow-truncated] <part>...
   ```
 
-- **`decode_snapshot`**: validates one adsb.lol V2 API response
-  ([ADSB_LIVE_SNAPSHOT.md](../../docs/ADSB_LIVE_SNAPSHOT.md)).
-
 adsb.lol data are published under the ODbL. This crate holds no data.

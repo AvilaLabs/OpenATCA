@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use oa_feed::encode_frame;
 use oa_fixm::{clear_events, new_events, parse_iso_ms, Decoder, Events, Limits};
 use oa_flight::{
-    flight_by_address, flight_get, key_gufi, view_of, FlightConfig, Op, ALT_NIL, ALT_SIMPLE,
+    flight_get, flights_claiming_address, key_gufi, view_of, FlightConfig, Op, ALT_NIL, ALT_SIMPLE,
     ALT_VFR, OP_ADDRESS, OP_ASSIGN, OP_DEPART, OP_DOUBT, OP_HO_ACCEPT, OP_HO_INITIATE,
     OP_HO_RETRACT, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
 };
@@ -23,6 +23,13 @@ use oa_flight_sfdps::{
 use oa_xml::{Limits as XmlLimits, Parser};
 
 const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?><ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:ns2="http://www.fixm.aero/base/3.0" xmlns:ns3="http://www.fixm.aero/flight/3.0" xmlns:ns4="http://www.fixm.aero/foundation/3.0">"#;
+/// The newest flying flight that claims `address`.
+fn flight_by_address(t: &oa_flight::FlightTable, address: u32) -> Option<oa_flight::Flight> {
+    let mut out = Vec::new();
+    flights_claiming_address(t, address, &mut out, 1);
+    out.first().copied()
+}
+
 const GUFI: &str = "11111111-2222-3333-4444-555555555555";
 
 fn msg(source: &str, ts: &str, body: &str) -> String {
@@ -469,7 +476,12 @@ fn future_position_time_does_not_replace_usable_evidence_before_a_valid_followup
 }
 
 fn flight_by_callsign_via_table(rep: &oa_flight_sfdps::ReplayReport) -> usize {
-    oa_flight::flights_flying_by_callsign(&rep.table, b"ABC12\0\0\0").count
+    rep.table
+        .flights
+        .iter()
+        .filter(|f| f.key.kind != oa_flight::KEY_FREE && f.callsign == *b"ABC12\0\0\0")
+        .filter(|f| oa_flight::flight_is_flying(f))
+        .count()
 }
 
 // REQ: OA-FLT-031

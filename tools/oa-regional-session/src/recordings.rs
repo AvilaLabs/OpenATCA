@@ -34,8 +34,6 @@ pub struct RecordedPosition {
     pub source_ns: i64,
     pub sequence: u64,
     pub address: u32,
-    /// `Unique` is positive source evidence. `Unknown` and `Ambiguous` never receive a guessed ID.
-    pub identity: RecordedIdentity,
     pub centre: [u8; 4],
     pub latitude_e7: i32,
     pub longitude_e7: i32,
@@ -47,38 +45,6 @@ pub struct RecordedPosition {
     pub accuracy: PositionAccuracy,
     /// Mode 3/A code of the report (the 12-bit value of its four octal digits), if it carries one.
     pub squawk: Option<u16>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordedIdentity {
-    Unknown,
-    Unique { gufi: u128 },
-    Ambiguous,
-}
-
-// A7.2: cold shell result counters for the position adapter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AdapterCounts {
-    pub examined: u64,
-    pub emitted: u64,
-    pub unknown_identity: u64,
-    pub ambiguous_identity: u64,
-    pub invalid_record: u64,
-    pub invalid_time: u64,
-    pub sealed_time: u64,
-    pub invalid_address: u64,
-    pub invalid_coordinate: u64,
-    pub invalid_altitude: u64,
-    pub invalid_centre: u64,
-    pub over_capacity: u64,
-}
-
-// A7.2: cold shell adapter result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdapterOutput {
-    /// Emitted rows remain in the exact input order; the adapter never sorts by either clock.
-    pub events: Vec<NormalizedEvent>,
-    pub counts: AdapterCounts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,15 +146,6 @@ pub const MAX_SFDPS_ROWS_PER_ADAPTATION: usize = 100_000;
 pub const MAX_QUARANTINE_RECORDS: usize = crate::recordings_reader::MAX_RECORDING_FRAMES
     + MAX_ADSB_ROWS_PER_ADAPTATION
     + MAX_SFDPS_ROWS_PER_ADAPTATION;
-
-/// Worst-case retained normalized event storage for this profile, excluding allocator overhead.
-/// This arithmetic is deliberately based on the actual inline event size, including route payload
-/// space, rather than assuming every future input is a small position row.
-pub fn event_storage_budget(budget: RecordingBudget) -> Result<usize, AdapterError> {
-    core::mem::size_of::<NormalizedEvent>()
-        .checked_mul(budget.max_rows)
-        .ok_or(AdapterError::CountOverflow)
-}
 
 // A7.2: cold shell counters; not used in core hot-path storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2101,7 +2058,6 @@ fn publish_adsb_measurement(
         source_ns: measurement.toa_ns,
         sequence: *context.next_sequence,
         address: measurement.addr,
-        identity: RecordedIdentity::Unknown,
         centre: context.adsb_centre,
         latitude_e7: measurement.lat_e7,
         longitude_e7: measurement.lon_e7,
@@ -2115,13 +2071,13 @@ fn publish_adsb_measurement(
         // `NO_IDENT` there and counted in its stats.
         squawk: (measurement.ident != oa_track::NO_IDENT).then_some(measurement.ident),
     };
-    let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
+    // A raw position carries no GUFI; it is emitted with an explicit zero and counted.
     context.out.counts.adsb_unknown_gufi_positions = context
         .out
         .counts
         .adsb_unknown_gufi_positions
-        .saturating_add(adapted.counts.unknown_identity);
-    let Some(mut event) = adapted.events.into_iter().next() else {
+        .saturating_add(1);
+    let Some(mut event) = adapt_position(&position) else {
         context.out.counts.invalid_position_rows =
             context.out.counts.invalid_position_rows.saturating_add(1);
         return quarantine_adsb_row(context, locator, REASON_SURVEILLANCE_INVALID);
@@ -3162,137 +3118,55 @@ fn valid_padded_unit_parts(bytes: &[u8; 8]) -> bool {
     valid_padded_unit_code(&unit_code) && (sector_code == [0; 4] || valid_padded_code(&sector_code))
 }
 
-/// Converts a bounded prefix of decoded ADS-B positions. Oversize input emits no prefix: the
-/// whole recording batch is refused and `over_capacity` records its size. Missing GUFI is emitted
-/// as explicit zero for raw positions; ambiguous identity is refused. GUFI is never inferred.
-pub fn adapt_positions(
-    rows: &[RecordedPosition],
-    capacity: usize,
-) -> Result<AdapterOutput, AdapterError> {
-    if capacity == 0 {
-        return Err(AdapterError::ZeroCapacity);
+/// Converts one decoded ADS-B position, or refuses it. A raw position carries no GUFI and is
+/// emitted with an explicit zero; GUFI is never inferred.
+fn adapt_position(row: &RecordedPosition) -> Option<NormalizedEvent> {
+    if row.receipt_ns < 0 || row.source_ns < 0 || row.source_ns > row.receipt_ns {
+        return None;
     }
-    let mut counts = AdapterCounts {
-        examined: u64::try_from(rows.len()).map_err(|_| AdapterError::CountOverflow)?,
-        ..AdapterCounts::default()
+    if oa_sealed::in_sealed_window(row.receipt_ns) || oa_sealed::in_sealed_window(row.source_ns) {
+        return None;
+    }
+    if row.address == 0 || row.address > 0x01ff_ffff {
+        return None;
+    }
+    if !(-900_000_000..=900_000_000).contains(&row.latitude_e7)
+        || !(-1_800_000_000..=1_800_000_000).contains(&row.longitude_e7)
+    {
+        return None;
+    }
+    // An altitude outside the bounds keeps the row: no altitude and no vertical rate.
+    let (altitude_ft, vertical_rate_fpm) = match row.altitude_ft {
+        Some(v) if !usable_adsb_altitude(v) => (None, None),
+        _ => (row.altitude_ft, row.vertical_rate_fpm),
     };
-    let mut events = Vec::with_capacity(rows.len().min(capacity));
-    if rows.len() > capacity {
-        counts.over_capacity =
-            u64::try_from(rows.len() - capacity).map_err(|_| AdapterError::CountOverflow)?;
-        return Ok(AdapterOutput { events, counts });
+    if !crate::input::is_valid_centre_code(&row.centre) {
+        return None;
     }
-    for row in rows {
-        let gufi = match row.identity {
-            RecordedIdentity::Unknown => {
-                counts.unknown_identity += 1;
-                0
-            }
-            RecordedIdentity::Ambiguous => {
-                counts.ambiguous_identity += 1;
-                continue;
-            }
-            RecordedIdentity::Unique { gufi: 0 } => {
-                counts.invalid_record += 1;
-                continue;
-            }
-            RecordedIdentity::Unique { gufi } => gufi,
-        };
-        if row.receipt_ns < 0 || row.source_ns < 0 || row.source_ns > row.receipt_ns {
-            counts.invalid_record += 1;
-            counts.invalid_time += 1;
-            continue;
-        }
-        if oa_sealed::in_sealed_window(row.receipt_ns) || oa_sealed::in_sealed_window(row.source_ns)
-        {
-            counts.invalid_record += 1;
-            counts.sealed_time += 1;
-            continue;
-        }
-        if row.address == 0 || row.address > 0x01ff_ffff {
-            counts.invalid_record += 1;
-            counts.invalid_address += 1;
-            continue;
-        }
-        if !(-900_000_000..=900_000_000).contains(&row.latitude_e7)
-            || !(-1_800_000_000..=1_800_000_000).contains(&row.longitude_e7)
-        {
-            counts.invalid_record += 1;
-            counts.invalid_coordinate += 1;
-            continue;
-        }
-        // An altitude outside the bounds keeps the row: no altitude and no vertical rate, counted.
-        let (altitude_ft, vertical_rate_fpm) = match row.altitude_ft {
-            Some(v) if !usable_adsb_altitude(v) => {
-                counts.invalid_altitude += 1;
-                (None, None)
-            }
-            _ => (row.altitude_ft, row.vertical_rate_fpm),
-        };
-        if !crate::input::is_valid_centre_code(&row.centre) {
-            counts.invalid_record += 1;
-            counts.invalid_centre += 1;
-            continue;
-        }
-        events.push(NormalizedEvent {
-            receipt_ns: row.receipt_ns,
-            input_receipt_ns: row.receipt_ns,
-            source_ns: row.source_ns,
-            sequence: row.sequence,
-            source_message_id: None,
-            source: SourceKind::Surveillance,
-            identity: Identity {
-                flight_gufi: gufi,
-                aircraft_address: row.address,
-            },
-            centre: row.centre,
-            kind: EventKind::Position {
-                latitude_e7: row.latitude_e7,
-                longitude_e7: row.longitude_e7,
-                altitude_ft,
-                east_mmps: row.east_mmps,
-                north_mmps: row.north_mmps,
-                vertical_rate_fpm,
-                track_callsign: None,
-                accuracy: row.accuracy,
-                squawk: row.squawk,
-            },
-        });
-        counts.emitted += 1;
-    }
-    Ok(AdapterOutput { events, counts })
-}
-
-/// Serializes supported output rows using the existing normalized protocol's position grammar.
-/// The caller must supply complete output; refusal accounting remains with `AdapterOutput`.
-pub fn serialize_positions(events: &[NormalizedEvent]) -> Result<String, AdapterError> {
-    let mut out = String::from("OA-RS\t1\n");
-    for event in events {
-        let EventKind::Position { .. } = event.kind else {
-            return Err(AdapterError::UnsupportedEvent);
-        };
-        if event.source != SourceKind::Surveillance {
-            return Err(AdapterError::UnsupportedEvent);
-        }
-        if !crate::input::is_valid_centre_code(&event.centre) {
-            return Err(AdapterError::InvalidCentre);
-        }
-        use core::fmt::Write;
-        write!(
-            out,
-            "v1\t{}\t{}\t{}\tSURVEILLANCE\t{:032X}\t{:06X}\t{}\tPOS",
-            event.receipt_ns,
-            event.source_ns,
-            event.sequence,
-            event.identity.flight_gufi,
-            event.identity.aircraft_address,
-            ascii_trimmed(&event.centre)?
-        )
-        .map_err(|_| AdapterError::CountOverflow)?;
-        append_position_payload(&mut out, event)?;
-        out.push('\n');
-    }
-    Ok(out)
+    Some(NormalizedEvent {
+        receipt_ns: row.receipt_ns,
+        input_receipt_ns: row.receipt_ns,
+        source_ns: row.source_ns,
+        sequence: row.sequence,
+        source_message_id: None,
+        source: SourceKind::Surveillance,
+        identity: Identity {
+            flight_gufi: 0,
+            aircraft_address: row.address,
+        },
+        centre: row.centre,
+        kind: EventKind::Position {
+            latitude_e7: row.latitude_e7,
+            longitude_e7: row.longitude_e7,
+            altitude_ft,
+            east_mmps: row.east_mmps,
+            north_mmps: row.north_mmps,
+            vertical_rate_fpm,
+            track_callsign: None,
+            accuracy: row.accuracy,
+            squawk: row.squawk,
+        },
+    })
 }
 
 fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<(), AdapterError> {
@@ -4177,13 +4051,12 @@ mod tests {
         assert_eq!(older_rows[0].merge_key().3, expected_valid_ordinal);
     }
 
-    fn row(id: RecordedIdentity, seq: u64) -> RecordedPosition {
+    fn row(seq: u64) -> RecordedPosition {
         RecordedPosition {
             receipt_ns: 20,
             source_ns: 10,
             sequence: seq,
             address: 0xABCDEF,
-            identity: id,
             centre: *b"ZAU1",
             latitude_e7: 410_000_000,
             longitude_e7: -870_000_000,
@@ -4198,28 +4071,24 @@ mod tests {
 
     // REQ: OA-REG-027
     #[test]
-    fn the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds_and_counts_it() {
+    fn the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds() {
         // -2,001 and 100,001 ft are 1 ft outside: the row is emitted with no altitude and no
-        // rate (row() has rate Some(0)) and counted as invalid_altitude, not as an invalid record.
-        // -2,000 and 100,000 ft are in: kept with their altitude, not counted.
+        // rate (row() has rate Some(0)), not refused.
+        // -2,000 and 100,000 ft are in: kept with their altitude.
         for (altitude, kept) in [
             (-2_001, false),
             (-2_000, true),
             (100_000, true),
             (100_001, false),
         ] {
-            let mut position = row(RecordedIdentity::Unique { gufi: 0x1122 }, 1);
+            let mut position = row(1);
             position.altitude_ft = Some(altitude);
-            let got = adapt_positions(&[position], 1).unwrap();
-            assert_eq!(got.events.len(), 1, "{altitude}");
-            assert_eq!(got.counts.emitted, 1, "{altitude}");
-            assert_eq!(got.counts.invalid_record, 0, "{altitude}");
-            assert_eq!(got.counts.invalid_altitude, u64::from(!kept), "{altitude}");
+            let event = adapt_position(&position).unwrap();
             let EventKind::Position {
                 altitude_ft,
                 vertical_rate_fpm,
                 ..
-            } = got.events[0].kind
+            } = event.kind
             else {
                 panic!("not a position");
             };
@@ -4244,79 +4113,31 @@ mod tests {
     }
 
     #[test]
-    fn retains_input_order_and_source_clock_with_explicit_unknown_gufi() {
-        let rows = [
-            row(RecordedIdentity::Unique { gufi: 0x1122 }, 7),
-            row(RecordedIdentity::Unique { gufi: 0x3344 }, 6),
-        ];
-        let got = adapt_positions(&rows, 2).unwrap();
+    fn a_raw_position_is_emitted_with_an_explicit_zero_gufi_and_its_source_clock() {
+        let event = adapt_position(&row(7)).unwrap();
         assert_eq!(
-            got.events
-                .iter()
-                .map(|e| (e.sequence, e.source_ns, e.identity.flight_gufi))
-                .collect::<Vec<_>>(),
-            vec![(7, 10, 0x1122), (6, 10, 0x3344)]
-        );
-        assert_eq!(
-            serialize_positions(&got.events).unwrap(),
-            "OA-RS\t1\nv1\t20\t10\t7\tSURVEILLANCE\t00000000000000000000000000001122\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\tACCURACY\t10000\t2000\t0\tOK\nv1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0\tACCURACY\t10000\t2000\t0\tOK\n"
+            (event.sequence, event.source_ns, event.identity.flight_gufi),
+            (7, 10, 0)
         );
     }
 
     #[test]
-    fn adapts_and_serializes_padded_three_character_surveillance_centre() {
-        let mut source = row(RecordedIdentity::Unknown, 1);
+    fn adapts_padded_three_character_surveillance_centre() {
+        let mut source = row(1);
         source.centre = *b"ZAU\0";
-        let adapted = adapt_positions(&[source], 1).unwrap();
-        assert_eq!(adapted.events.len(), 1);
-        assert!(crate::input::is_valid_centre_code(
-            &adapted.events[0].centre
-        ));
-        let serialized = serialize_positions(&adapted.events).unwrap();
-        let row = serialized.split_terminator('\n').nth(1).unwrap();
-        let reparsed = crate::input::parse_event_line(row).unwrap();
-        assert_eq!(reparsed.centre, source.centre);
+        let event = adapt_position(&source).unwrap();
+        assert!(crate::input::is_valid_centre_code(&event.centre));
+        assert_eq!(event.centre, source.centre);
     }
 
     #[test]
-    fn accounts_unknown_ambiguous_invalid_and_oversize_without_guessing() {
-        let rows = [
-            row(RecordedIdentity::Unknown, 1),
-            row(RecordedIdentity::Ambiguous, 2),
-            row(RecordedIdentity::Unique { gufi: 0 }, 3),
-        ];
-        let got = adapt_positions(&rows, 3).unwrap();
-        assert_eq!(got.events.len(), 1);
-        assert_eq!(got.events[0].identity.flight_gufi, 0);
-        assert_eq!(got.counts.unknown_identity, 1);
-        assert_eq!(got.counts.ambiguous_identity, 1);
-        assert_eq!(got.counts.invalid_record, 1);
-        let too_many = [
-            row(RecordedIdentity::Unique { gufi: 1 }, 1),
-            row(RecordedIdentity::Unique { gufi: 2 }, 2),
-        ];
-        let got = adapt_positions(&too_many, 1).unwrap();
-        assert!(got.events.is_empty());
-        assert_eq!(got.counts.over_capacity, 1);
-    }
-
-    #[test]
-    fn empty_and_invalid_time_or_coordinate_have_exact_accounting() {
-        let empty = adapt_positions(&[], 4).unwrap();
-        assert!(empty.events.is_empty());
-        assert_eq!(empty.counts, AdapterCounts::default());
-        let mut bad_time = row(RecordedIdentity::Unique { gufi: 5 }, 1);
+    fn invalid_time_or_coordinate_refuses_the_row() {
+        let mut bad_time = row(1);
         bad_time.source_ns = 21;
-        let mut bad_coordinate = row(RecordedIdentity::Unique { gufi: 6 }, 2);
+        let mut bad_coordinate = row(2);
         bad_coordinate.latitude_e7 = 900_000_001;
-        let got = adapt_positions(&[bad_time, bad_coordinate], 2).unwrap();
-        assert!(got.events.is_empty());
-        assert_eq!(got.counts.examined, 2);
-        assert_eq!(got.counts.invalid_record, 2);
-        assert_eq!(
-            event_storage_budget(DEVELOPMENT_RECORDING_BUDGET).unwrap(),
-            core::mem::size_of::<NormalizedEvent>() * 100_000
-        );
+        assert!(adapt_position(&bad_time).is_none());
+        assert!(adapt_position(&bad_coordinate).is_none());
     }
 
     #[test]

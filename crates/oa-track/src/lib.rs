@@ -28,8 +28,6 @@ mod coarse_polar;
 pub mod fixed_map;
 pub mod fusion;
 pub mod fusion_params;
-pub mod gate_trace;
-pub mod latency;
 pub mod output_hash;
 pub mod params {
     pub use oa_track_core::params::{

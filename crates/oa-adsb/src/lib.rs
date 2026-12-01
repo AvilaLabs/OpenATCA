@@ -128,7 +128,6 @@
 mod archive;
 pub mod cli;
 mod frames;
-mod snapshot;
 mod summary;
 mod trace;
 
@@ -145,10 +144,6 @@ pub use oa_adsb_model::{
     is_reserved_address, jump_verdict, CategoryState, JumpPair, JumpVerdict, CAP_HIGH_KT,
     CAP_ORDINARY_KT, CAP_SPACE_KT, CATEGORY_PERSIST, CONSISTENCY_ACCEL_KT_S, CONSISTENCY_BASE_KT,
     CONSISTENCY_FACTOR, NONE_U16, SPEED_ENVELOPE_KT, SPEED_ENVELOPE_MPS,
-};
-pub use snapshot::{
-    decode_snapshot, SnapshotError, SnapshotStats, MAX_POSITION_AGE_MS, MAX_SNAPSHOT_BYTES,
-    MAX_SNAPSHOT_NODES, MAX_SNAPSHOT_ROWS,
 };
 pub use summary::{summarize, Summary, MIN_JUMP_NM};
 pub use trace::{decode_trace, TraceError};

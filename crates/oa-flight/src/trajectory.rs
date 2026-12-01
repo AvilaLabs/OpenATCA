@@ -83,14 +83,6 @@ pub const MAX_PAIR_SAMPLE_WORK: usize = MAX_ROUTE_POINTS
     + 3 * FLIGHT_KEY_IDENTITY_BYTE_WORK
     + 2 * ROUTE_BINDING_HASH_BYTE_WORK
     + OWNER_UNIT_ID_BYTE_WORK;
-/// Pair-level upper bound: two profile validations/builds, two evaluations on the merged
-/// timeline, and bounded profile merge work. The individual sample evaluator uses
-/// `MAX_PAIR_SAMPLE_WORK`; this aggregate documents the whole adapter operation.
-pub const MAX_PAIR_FORECAST_WORK: usize = 2
-    * (MAX_FORECAST_WORK + MAX_ROUTE_POINTS + MAX_PROFILE_SAMPLES * MAX_PROFILE_SAMPLES)
-    + 2 * MAX_PAIR_SAMPLE_WORK
-    + MAX_PAIR_PROFILE_SAMPLES
-    + 2 * MAX_PROFILE_SAMPLES;
 /// Pair comparisons needed to detect same-source payload conflicts at evidence capacity.
 pub const MAX_EVIDENCE_COMPARISONS: usize = MAX_REVISION_EVIDENCE * (MAX_REVISION_EVIDENCE - 1) / 2;
 /// Each evidence row's fixed identity/revision bytes and each pairwise same-source comparison.
@@ -1703,7 +1695,7 @@ pub fn trajectory_profile_offsets(
             lon_deg: f64::from(point.lon_e7) / 10_000_000.0,
         };
     }
-    // Bounded insertion sort: count <= 41 + MAX_ROUTE_POINTS; included in MAX_PAIR_FORECAST_WORK.
+    // Bounded insertion sort: count <= 41 + MAX_ROUTE_POINTS; bounded by the pair sample work.
     for index in 1..count {
         let Some(value) = offsets_ms.get(index).copied() else {
             return (output_unavailable(input, Refusal::InvalidSampleHorizon), 0);

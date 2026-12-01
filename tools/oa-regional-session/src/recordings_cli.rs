@@ -9,10 +9,7 @@ use crate::recordings_reader::{
     read_oaf_inputs, RecordingFrames, RecordingInput, RecordingReadError, RecordingSource,
     RecordingStreamProvenance, MAX_RECORDING_FRAMES,
 };
-use crate::recordings_stream::{
-    stream_normalized_events, stream_recorded_hour_normalized_events, NormalizedStreamSummary,
-    StreamInput,
-};
+use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
 
 #[derive(Debug)]
 pub enum RecordingCliError {
@@ -181,39 +178,6 @@ impl ScopedWindowWriter<'_> {
     }
 }
 
-/// Converts an explicit half-open receive interval using the guarded streaming reader. Only
-/// normalized rows and provenance rows are retained; source frames and per-frame quarantine
-/// locators are not materialized.
-pub fn convert_recordings_window(
-    inputs: &[RecordingInput],
-    adsb_centre: [u8; 4],
-    window_ns: (i64, i64),
-) -> Result<WindowRecordingCliOutput, RecordingCliError> {
-    convert_recordings_window_with_streamer(
-        inputs,
-        adsb_centre,
-        window_ns,
-        WindowStreamProfile::Legacy,
-        None,
-    )
-}
-
-/// Converts an explicit offline recorded-hour window using its separately bounded 8,192-event
-/// issue-time group profile. Legacy conversion remains capped at 256.
-pub fn convert_recorded_hour_window(
-    inputs: &[RecordingInput],
-    adsb_centre: [u8; 4],
-    window_ns: (i64, i64),
-) -> Result<WindowRecordingCliOutput, RecordingCliError> {
-    convert_recordings_window_with_streamer(
-        inputs,
-        adsb_centre,
-        window_ns,
-        WindowStreamProfile::RecordedHour,
-        None,
-    )
-}
-
 /// Converts an hour window and optionally retains only Flight events from one exact native centre.
 /// This is a centre-local replay scope; it does not model interfacility handoffs.
 pub fn convert_recorded_hour_window_scoped(
@@ -222,35 +186,7 @@ pub fn convert_recorded_hour_window_scoped(
     window_ns: (i64, i64),
     flight_centre_scope: Option<[u8; 4]>,
 ) -> Result<WindowRecordingCliOutput, RecordingCliError> {
-    convert_recordings_window_with_streamer(
-        inputs,
-        adsb_centre,
-        window_ns,
-        WindowStreamProfile::RecordedHour,
-        flight_centre_scope,
-    )
-}
-
-#[derive(Clone, Copy)]
-enum WindowStreamProfile {
-    Legacy,
-    RecordedHour,
-}
-
-fn convert_recordings_window_with_streamer(
-    inputs: &[RecordingInput],
-    adsb_centre: [u8; 4],
-    window_ns: (i64, i64),
-    profile: WindowStreamProfile,
-    flight_centre_scope: Option<[u8; 4]>,
-) -> Result<WindowRecordingCliOutput, RecordingCliError> {
-    match profile {
-        WindowStreamProfile::Legacy => validate_window_span(window_ns.0, window_ns.1, NS_PER_HOUR),
-        WindowStreamProfile::RecordedHour => {
-            validate_recorded_hour_window(window_ns.0, window_ns.1)
-        }
-    }
-    .map_err(RecordingCliError::Stream)?;
+    validate_recorded_hour_window(window_ns.0, window_ns.1).map_err(RecordingCliError::Stream)?;
     if flight_centre_scope.is_some_and(|centre| !crate::input::is_valid_centre_code(&centre)) {
         return Err(RecordingCliError::Stream(
             "flight centre scope must be a padded native ARTCC code".into(),
@@ -268,10 +204,7 @@ fn convert_recordings_window_with_streamer(
     }
     let mut normalized_tsv = String::from("OA-RS\t1\n");
     let mut provenance_rows = String::new();
-    let output_byte_limit = match profile {
-        WindowStreamProfile::Legacy => MAX_WINDOW_OUTPUT_BYTES,
-        WindowStreamProfile::RecordedHour => MAX_RECORDED_HOUR_BYTES,
-    };
+    let output_byte_limit = MAX_RECORDED_HOUR_BYTES;
     let (summary, excluded_other_centre_events, selected_normalized_events) = {
         let mut writer = ScopedWindowWriter {
             normalized_tsv: &mut normalized_tsv,
@@ -281,20 +214,12 @@ fn convert_recordings_window_with_streamer(
             event_index: 0,
             output_byte_limit,
         };
-        let summary = match profile {
-            WindowStreamProfile::Legacy => stream_normalized_events(
-                &streams,
-                Some(window_ns),
-                adsb_centre,
-                &mut |event, origin| writer.visit(event, origin),
-            ),
-            WindowStreamProfile::RecordedHour => stream_recorded_hour_normalized_events(
-                &streams,
-                Some(window_ns),
-                adsb_centre,
-                &mut |event, origin| writer.visit(event, origin),
-            ),
-        }
+        let summary = stream_normalized_events(
+            &streams,
+            Some(window_ns),
+            adsb_centre,
+            &mut |event, origin| writer.visit(event, origin),
+        )
         .map_err(RecordingCliError::Stream)?;
         let excluded = writer.excluded_other_centre_events;
         let selected = u64::try_from(writer.event_index)

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use oa_regional_session::recordings_cli::convert_recordings_window;
+use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
 use oa_regional_session::recordings_reader::{RecordingInput, RecordingSource};
 use oa_regional_session::runtime::{regional_new, regional_pixels, regional_step};
 use oa_regional_session::session::{
@@ -171,7 +171,7 @@ fn recorded_hour_adsb_adapter_roundtrip_reaches_regional_raster() {
     }
 
     let window_end = base_ns + 3_600 * SECOND_NS;
-    let converted = convert_recordings_window(
+    let converted = convert_recorded_hour_window_scoped(
         &[
             RecordingInput {
                 source: RecordingSource::Adsb,
@@ -184,6 +184,7 @@ fn recorded_hour_adsb_adapter_roundtrip_reaches_regional_raster() {
         ],
         *b"ZAU1",
         (base_ns, window_end),
+        None,
     )
     .expect("adapt the synthetic recorded-hour ADS-B stream");
     assert_eq!(converted.window_ns, (base_ns, window_end));

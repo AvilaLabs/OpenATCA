@@ -92,17 +92,6 @@ pub const ST_DROPPED: u8 = 6;
 /// Number of state codes, for tables indexed by state.
 pub const ST_COUNT: usize = 7;
 
-/// Display names, indexed by state code.
-pub const ST_NAMES: [&str; ST_COUNT] = [
-    "none",
-    "proposed",
-    "active",
-    "departed",
-    "completed",
-    "cancelled",
-    "dropped",
-];
-
 /// Handoff states of a flight.
 pub const HO_NONE: u8 = 0;
 /// Offered by the transferring unit to the receiving unit.
@@ -166,17 +155,6 @@ pub const F_ADDRESS: usize = 5;
 pub const F_IDENTITY: usize = 6;
 /// Number of stamped fields.
 pub const F_COUNT: usize = 7;
-
-/// Display names, indexed by field.
-pub const F_NAMES: [&str; F_COUNT] = [
-    "assigned_altitude",
-    "interim_altitude",
-    "requested_altitude",
-    "owner",
-    "handoff",
-    "address",
-    "identity",
-];
 
 /// One flight's record.
 // A3 exception, recorded: one array of structs, because every operation reads and writes several
@@ -458,14 +436,6 @@ pub const C_TFMS_KEY_TWICE: u8 = 3;
 /// Number of conflict kinds.
 pub const C_COUNT: usize = 4;
 
-/// Display names, indexed by conflict kind.
-pub const C_NAMES: [&str; C_COUNT] = [
-    "plan changed",
-    "plan filed again",
-    "address on two live flights",
-    "same callsign, departure and arrival on two live flights",
-];
-
 /// A conflict, as listed: `a` is the flight the operation was about and `b` the other one (the
 /// same flight for the plan conflicts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,10 +459,6 @@ pub const REM_RETIRED: u8 = 1;
 pub const REM_SILENT: u8 = 2;
 /// Number of removal reasons.
 pub const REM_COUNT: usize = 3;
-
-/// Display names, indexed by removal reason.
-pub const REM_NAMES: [&str; REM_COUNT] =
-    ["explicit", "retired after the end of its plans", "silent"];
 
 /// A flight's removal from the table, written before it is removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

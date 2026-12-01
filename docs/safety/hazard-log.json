@@ -9301,19 +9301,9 @@
           "test_name": "a_sealed_recording_directory_is_refused_with_exit_2"
         },
         {
-          "requirement_id": "OA-FLT-025",
-          "file": "crates/oa-flight/tests/flight.rs",
-          "test_name": "flights_flying_with_a_callsign_are_counted_without_the_ended_and_the_dropped"
-        },
-        {
           "requirement_id": "OA-FLT-029",
           "file": "crates/oa-flight-sfdps/tests/cli.rs",
           "test_name": "normal_replay_cli_reports_held_position_and_future_message_time_rejection"
-        },
-        {
-          "requirement_id": "OA-FLT-030",
-          "file": "crates/oa-flight/tests/flight.rs",
-          "test_name": "of_several_flying_flights_with_one_callsign_the_newest_plan_is_found_the_same_whatever_the_order"
         },
         {
           "requirement_id": "OA-FLT-031",
@@ -11019,7 +11009,7 @@
         {
           "requirement_id": "OA-REG-027",
           "file": "tools/oa-regional-session/src/recordings.rs",
-          "test_name": "the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds_and_counts_it"
+          "test_name": "the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds"
         },
         {
           "requirement_id": "OA-REG-027",
@@ -11316,16 +11306,6 @@
           "requirement_id": "OA-ADSB-173",
           "file": "crates/oa-adsb/tests/fields.rs",
           "test_name": "a_new_clip_is_ads3_an_old_clip_ads2_reads_without_nic_baro_and_an_old_magic_with_byte_79_set_is_reserved"
-        },
-        {
-          "requirement_id": "OA-ADSB-174",
-          "file": "crates/oa-adsb/tests/snapshot.rs",
-          "test_name": "maps_snapshot_fields_and_estimated_source_time_without_inventing_age"
-        },
-        {
-          "requirement_id": "OA-ADSB-175",
-          "file": "crates/oa-adsb/tests/snapshot.rs",
-          "test_name": "maps_snapshot_fields_and_estimated_source_time_without_inventing_age"
         },
         {
           "requirement_id": "OA-REG-021",

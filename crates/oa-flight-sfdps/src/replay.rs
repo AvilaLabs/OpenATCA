@@ -12,7 +12,7 @@ use oa_feed::Kind;
 use oa_fixm::{Decoder, FIELD_COUNT};
 use oa_flight::{
     flights_apply, flights_new, flights_op_avail, flights_sweep, FlightConfig, FlightTable, Op,
-    Outcome, C_COUNT, OP_COUNT, REM_COUNT, R_COUNT, ST_COUNT,
+    Outcome, OP_COUNT, REM_COUNT, R_COUNT, ST_COUNT,
 };
 use oa_replay::{
     doc_fixm_limits, doc_xml_limits, list_recordings, merge_counted, new_doc_events,
@@ -959,8 +959,6 @@ fn drain_removals(t: &mut FlightTable, rep: &mut ReplayReport, positions: &mut P
 pub const REASONS: usize = R_COUNT;
 /// The number of operation codes.
 pub const OPS: usize = OP_COUNT;
-/// The number of conflict kinds.
-pub const CONFLICTS: usize = C_COUNT;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]

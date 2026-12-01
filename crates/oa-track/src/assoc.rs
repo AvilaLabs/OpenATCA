@@ -297,11 +297,6 @@ fn assoc_scratch_new_inner(
     }
 }
 
-/// The capacities `(tracks, plots, pairs)` the scratch was built with.
-pub fn assoc_scratch_caps(sc: &AssocScratch) -> (usize, usize, usize) {
-    (sc.max_tracks, sc.max_plots, sc.max_pairs)
-}
-
 /// Exact heap bytes reserved by this scratch's fixed-capacity vectors. Used by capacity
 /// accounting; it does not include the inline `AssocScratch` value or allocator metadata.
 pub fn assoc_scratch_storage_bytes(sc: &AssocScratch) -> u64 {

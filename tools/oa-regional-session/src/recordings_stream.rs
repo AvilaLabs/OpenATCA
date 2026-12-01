@@ -21,8 +21,6 @@ pub const MAX_H2_INPUT_FRAMES: u64 = 20_000_000;
 pub const MAX_H2_FRAME_WORK_UNITS: u64 = 128 * 1024 * 1024 * 1024;
 pub const MAX_PENDING_FRAMES_PER_STREAM: usize = 4_096;
 pub const MAX_PENDING_FRAME_BYTES_PER_STREAM: usize = 4 * 1024 * 1024;
-/// Recorder-activity reporting threshold, separate from the G3 candidate's 1 s state-age rule.
-pub const H2_RECORDER_ACTIVITY_MAX_GAP_NS: i64 = 60_000_000_000;
 const INPUT_CHUNK_BYTES: usize = 4 * 1024;
 type StreamSortKey = (i64, u8, u64, u8, u64);
 type SelectedStream = Option<(usize, StreamSortKey)>;
@@ -932,13 +930,7 @@ fn sort_key(frame: &RecordedFrame) -> (i64, u8, u64, u8, u64) {
 /// Stream and merge bounded OAF segments. Input streams must each be monotone; no source payload
 /// or frame history is retained after the visitor returns. Every file is guarded before it is
 /// opened and its SHA-256 is computed over the exact bytes read from that descriptor.
-pub fn stream_oaf_segments(
-    inputs: &[StreamInput],
-    visit: impl FnMut(RecordedFrame) -> Result<(), String>,
-) -> Result<StreamSummary, String> {
-    stream_oaf_segments_in_window(inputs, None, visit)
-}
-
+///
 /// Stream one predeclared half-open UTC receive-time interval. Frames outside the interval are
 /// still included in byte/frame/work accounting and timestamp-order checks, then counted and
 /// skipped before message payload normalization. `None` preserves the general-purpose behavior.
@@ -1066,31 +1058,6 @@ pub fn stream_oaf_segments_in_window(
 /// for multiple independent runtime passes: each caller repeats the guarded source read and owns
 /// its own runtime state.
 pub fn stream_normalized_events(
-    inputs: &[StreamInput],
-    receive_window_ns: Option<(i64, i64)>,
-    centre: [u8; 4],
-    visit: impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-    ) -> Result<(), String>,
-) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_inner(inputs, receive_window_ns, centre, visit)
-}
-
-/// Recorded-hour alias; the runtime applies the same stateful cutoff classification.
-pub fn stream_recorded_hour_normalized_events(
-    inputs: &[StreamInput],
-    receive_window_ns: Option<(i64, i64)>,
-    centre: [u8; 4],
-    visit: impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-    ) -> Result<(), String>,
-) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_inner(inputs, receive_window_ns, centre, visit)
-}
-
-fn stream_normalized_events_inner(
     inputs: &[StreamInput],
     receive_window_ns: Option<(i64, i64)>,
     centre: [u8; 4],
@@ -1834,7 +1801,7 @@ fn flush_watermarked_groups(
 
 #[cfg(test)]
 mod tests {
-    use super::{stream_oaf_segments, stream_oaf_segments_in_window, RecordingSource, StreamInput};
+    use super::{stream_oaf_segments_in_window, RecordingSource, StreamInput};
     use crate::recordings_reader::RecordedFrame;
     use std::error::Error;
     use std::fs::{self, OpenOptions};
@@ -2198,7 +2165,7 @@ mod tests {
             },
         ];
         let mut seen = Vec::new();
-        let summary = stream_oaf_segments(&inputs, |frame| {
+        let summary = stream_oaf_segments_in_window(&inputs, None, |frame| {
             seen.push((frame.source, frame.receipt_ns));
             Ok(())
         });
@@ -2228,7 +2195,7 @@ mod tests {
             source: RecordingSource::Adsb,
             path: path.clone(),
         }];
-        let result = stream_oaf_segments(&input, |_| Ok(()));
+        let result = stream_oaf_segments_in_window(&input, None, |_| Ok(()));
         let _ = fs::remove_file(&path);
         assert!(result.is_err());
         Ok(())
@@ -3773,7 +3740,7 @@ mod tests {
     #[test]
     fn recorded_hour_normalizer_uses_explicit_8192_receipt_group_profile(
     ) -> Result<(), Box<dyn Error>> {
-        use super::stream_recorded_hour_normalized_events;
+        use super::stream_normalized_events;
         use std::fs::OpenOptions;
 
         let path = temporary_path("recorded_hour_group")?;
@@ -3790,7 +3757,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut visited = 0u64;
-        let result = stream_recorded_hour_normalized_events(&inputs, None, *b"ZAU1", |_, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _| {
             visited += 1;
             Ok(())
         });
