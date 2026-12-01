@@ -17,7 +17,7 @@
     "oa-csv": {"too_many_lines":0,"too_many_arguments":0},
     "oa-deflate": {"too_many_lines":0,"too_many_arguments":0},
     "oa-demo-engine": {"too_many_lines":2,"too_many_arguments":0},
-    "oa-demo-scenario": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-demo-scenario": {"too_many_lines":0,"too_many_arguments":1},
     "oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0},
     "oa-display": {"too_many_lines":2,"too_many_arguments":0},
     "oa-display-present": {"too_many_lines":1,"too_many_arguments":0},
@@ -67,6 +67,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":115,"too_many_arguments":33},
+  "totals": {"too_many_lines":115,"too_many_arguments":34},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }

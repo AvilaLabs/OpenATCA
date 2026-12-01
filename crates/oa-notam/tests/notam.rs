@@ -1590,7 +1590,7 @@ fn issue_and_cancel_times_are_window_keys_in_any_encoding_and_validity_times_are
     assert!(!decode_with_window(&canc_out, w).0.sealed_dropped);
 }
 
-// REQ: OA-NOTAM-026
+// REQ: OA-NOTAM-003
 #[test]
 fn feature_multiplicity_exceeds_default_reservation_with_explicit_capacity() {
     let mut members = Vec::new();
@@ -1622,7 +1622,7 @@ fn feature_multiplicity_exceeds_default_reservation_with_explicit_capacity() {
     assert_eq!(values.last().map(String::as_str), Some("Q19"));
 }
 
-// REQ: OA-NOTAM-026
+// REQ: OA-NOTAM-003
 #[test]
 fn feature_capacity_refusal_is_transactional() {
     let members: Vec<String> = (0..20).map(|_| airport()).collect();

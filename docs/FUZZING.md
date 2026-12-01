@@ -100,9 +100,9 @@ error is the correct outcome for bad input and is not a finding. Where a decoder
 | `adsb-payload` | `oa_adsb::decode_payload_lenient`, `decode_payload`, then `reports_row` | the OAF1 history payload |
 | `adsb-trace` | `oa_adsb::decode_trace` (readsb / adsb.lol trace JSON), with the ZAU box and with a keep-everything filter | this is the bytes-to-row entry for readsb rows; there is no separate row decoder |
 | `feed-frame` | `oa_feed::FrameReader` push/next/finish | whole input and 7-byte chunks, so the resynchronising path and partial frames are both exercised |
-| `grib2` | `scan_messages`, `decode_stream`, `inspect_stream`, `decode_message`, `sample_bilinear`, `parse_idx` | decode_stream runs template 5.40 through `oa-j2k` as well |
+| `grib2` | `decode_stream`, `inspect_stream`, `decode_message` | decode_stream runs template 5.40 through `oa-j2k` as well |
 | `j2k` | `oa_j2k::decode` | JPEG 2000 codestreams |
-| `tiff` | `oa_tiff::read_geotiff`, then `grid_elevation_at` | classic TIFF / GeoTIFF; there is no separate `open` |
+| `tiff` | `oa_tiff::read_geotiff` | classic TIFF / GeoTIFF; there is no separate `open` |
 | `xml` | `oa_xml::Parser::parse`, then namespace resolution of every element | default limits |
 | `tbfm` | `oa_tbfm::decode_bytes` and `decode_doc_prefix`, then `row_at` | |
 | `tfms` | `oa_tfms::decode_bytes` and `decode_doc_prefix`, then `flight_at` | |
@@ -111,12 +111,12 @@ error is the correct outcome for bad input and is not a finding. Where a decoder
 | `tar` | `oa_tar::TarReader` `next_entry` / `read_entry_to_vec` | |
 | `zip` | `oa_zip::Archive::parse_with_limits` (default and tight limits), `extract_entry`, `is_safe_path` | |
 | `gzip` | `oa_zip::GzipReader`, `oa_zip::Inflater`, `oa_zip::inflate` | gzip members and raw DEFLATE, 64 MiB output cap |
-| `awc` | first byte selects METAR, TAF, PIREP, SIGMET, AIRSIGMET or G-AIRMET; the rest is the file; parse then finalize | |
+| `awc` | `oa_awc::parse_metar` over the whole input, then `finalize_metar` | METAR is the only AWC product the product reads |
 | `json` | `oa_json::parse`, then every node accessor | the parser under `oa-awc` and `oa-adsb` |
 | `csv` | `oa_csv::Reader` (header, every record, every accessor), once with a `BufReader` capacity of 1-64 bytes taken from the first input byte and once with the default capacity | asserts the two give the same header, records and error, so BOM and record handling cannot depend on buffering |
 | `arinc424` | `oa_arinc424::parse_bytes` and `parse_reader` (7-byte buffer), the file accessors on the result, `parse_record` and `record_meta` on each line (as is and padded to 132 bytes), `parse_lat`, `parse_lon`, `parse_path_terminator`, `parse_cycle` | |
-| `nasr` | first byte selects a parser: airports, runways, runway ends, fixes, fix navaids, navaids, airway bases and segments, airways, ARB base and boundaries, class airspace, STAR/DP bases, airports and procedures, `parse_schemas`, `validate`; the rest is the CSV (form feed between files for the multi-file parsers) | every parser takes a `BufRead`, so the byte entry is the public one |
-| `notam` | `oa_notam::decode_bytes`, then every row accessor, plus the `scalar` field parsers on the raw bytes | `cross_check` needs an `oa-mva` model and is not fuzzed |
+| `nasr` | first byte selects a parser: airports, runway ends, fixes, navaids, airway bases and segments, airways, ARB base and boundaries, class airspace, STAR/DP bases, airports and procedures, `parse_schemas`, `validate`; the rest is the CSV (form feed between files for the multi-file parsers) | every parser takes a `BufRead`, so the byte entry is the public one |
+| `notam` | `oa_notam::decode_bytes`, then every row accessor, plus the `scalar` field parsers on the raw bytes | |
 | `nam` | `oa_nam::frame::read_header`, `unframe`, `parse`, `parse_tolerant`, then `encode` of every accepted message (byte-exact for `parse`, re-parse for `parse_tolerant`) | NAM ACC-to-ACC messages; seeds are the ICD examples |
 | `mva` | `oa_mva::load_message`, then the model accessors and every query (`sectors_containing`, `min_altitude_at`, `min_altitude_with_sub`, `sector_distance_nm`, `sectors_within_radius`) at a vertex of the chart | |
 
@@ -151,7 +151,7 @@ external input.
 | fixm | committed (`fuzz/seeds/fixm`): SFDPS documents that decode (message sources TH, HZ, FH, AH, OH, DH, CL, BA and LH, several messages, an empty collection) and refused ones (whole-message rejections, field errors, other roots, non-XML, truncation); built from the made-up fixtures of the `oa-fixm` tests |
 | tbfm, tfms, fixm (local) | real messages from the SWIM recordings, never committed |
 | tar, zip, gzip | synthetic archives from Python's standard library (committed) |
-| awc | committed (`fuzz/seeds/awc`, first byte is the product selector 0 to 5): 13 files from the made-up fixtures of the `oa-awc` tests for all six products, 6 excerpts of two or three records from the public-domain AWC files of 2026-11-14 (`*-real-*`), and 10 refused (broken records, truncation, wrong top level). Locally, the AWC files in `raw/awc`, each prefixed with its selector byte. |
+| awc | committed (`fuzz/seeds/awc`): 9 METAR files: 4 accepted fixtures from the `oa-awc` tests, one excerpt of three reports from the public-domain AWC file of 2026-11-14 (`metar-real-*`, accepted), and 4 refused (empty file, wrong top level, mixed records, truncation). Locally, the METAR files in `raw/awc`. |
 | json | committed (`fuzz/seeds/json`): 32 documents that parse and 46 refused, written from the RFC 8259 grammar and examples (escapes, surrogate pairs, number forms, depth 64 and 65, duplicate keys, a trace-shaped object) and not copied from any suite. Locally, the JSONTestSuite files, adsb.lol traces and AWC files. |
 | csv | synthetic files (committed; the first byte is the buffer capacity); locally, four chunks (header plus up to eight rows) of each NASR CSV file with a random capacity |
 | arinc424 | synthetic files (committed): the crate's fixture record layouts with the airport identifiers and names replaced, in files with a matching header count; locally, 400 chunks of 1-30 consecutive records of the real CIFP under its real header with the count patched |
@@ -161,10 +161,11 @@ external input.
 | mva | synthetic charts (committed): two squares, one with a hole; a FUS5 chart; a sub-area chart; an unclosed ring; locally, the FAA chart files in `raw/mva` and `raw/mva-zjx` |
 
 The committed seeds of `asterix`, `adsb-trace`, `awc`, `fixm`, `j2k`, `json`, `tbfm` and `tfms`
-are named `ok-*` (must be accepted), `bad-*` (must be refused with an error) and,
+are named `ok-*` (must be accepted), `bad-*` (must be refused with an error; `awc` prefixes both
+with `metar-`) and,
 for `adsb-trace`, `rowbad-*` (the trace is accepted, at least one row is refused and counted); each
 is under 64 KiB. They come from the tests' own fixtures and from the decoders' grammars; none is a
-recording, apart from the six short AWC excerpts, and no real flight, aircraft or adsb.lol data was
+recording, apart from the one short AWC excerpt, and no real flight, aircraft or adsb.lol data was
 copied (no LADD list is available to filter it against). Each decoding crate checks its folder with
 `tests/fuzz_seeds.rs` (FIXM with `crates/oa-replay/tests/fixm_fuzz_seeds.rs`), which runs the same entry points as the fuzz target and asserts the prefix
 of every file, so a decoder change that flips a seed fails `cargo test` instead of silently

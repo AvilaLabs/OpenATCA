@@ -6,7 +6,7 @@
 ## Intended use and boundary
 
 `oa-sensorsim` in `crates/oa-sensorsim` is proposed to generate deterministic, labeled synthetic
-radar and ADS-B scenarios for component tests, fault injection, and sensitivity studies. A result
+radar plots from recorded ADS-B truth for component tests, fault injection, and sensitivity studies. A result
 supports conclusions about the selected software model and frozen inputs only. It does not establish
 operational radar detection probability, surveillance accuracy, field coverage, sensor registration,
 or fidelity outside the selected model.
@@ -44,9 +44,6 @@ reclassified by changing model settings after observing results.
 - Test: `crates/oa-sensorsim/tests/sim.rs::same_seed_same_bytes_and_streams_are_per_aircraft`
   (OA-SIM-009), introduced by `43c5657fa77239e981d2a1a49775fb4b80259759`, checks deterministic
   output for a fixed seed, changed output for a different seed, and per-aircraft stream independence.
-- Test: `crates/oa-sensorsim/tests/adsb_error.rs::the_output_depends_only_on_the_arguments`
-  (OA-SIM-039), introduced by `540210e4084a4208fdf2fe89dd748acc0bb6fe25`, checks repeatability
-  from the supplied truth, reports, and error parameters.
 - Test: `crates/oa-sensorsim/tests/sim.rs::cat048_decodes_back_to_the_plots` checks a synthetic
   encoder/decoder round trip for simulated plots.
 - Test: `crates/oa-sensorsim/tests/sim.rs::same_seed_same_bytes_and_streams_are_per_aircraft`

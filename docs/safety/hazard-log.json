@@ -115,23 +115,10 @@
     "OA-AWC-002",
     "OA-AWC-003",
     "OA-AWC-004",
-    "OA-AWC-005",
     "OA-AWC-006",
     "OA-AWC-007",
     "OA-AWC-008",
-    "OA-AWC-009",
-    "OA-AWC-010",
-    "OA-AWC-011",
-    "OA-AWC-012",
-    "OA-AWC-013",
-    "OA-AWC-014",
-    "OA-AWC-025",
     "OA-AWC-015",
-    "OA-AWC-018",
-    "OA-AWC-019",
-    "OA-AWC-020",
-    "OA-AWC-021",
-    "OA-AWC-023",
     "OA-AWC-024",
     "OA-CA-001",
     "OA-CA-002",
@@ -182,7 +169,6 @@
     "OA-CSV-003",
     "OA-CSV-004",
     "OA-CSV-005",
-    "OA-DEMO-001",
     "OA-DOF-001",
     "OA-DOF-002",
     "OA-DOF-003",
@@ -362,7 +348,6 @@
     "OA-FIXM-025",
     "OA-FIXM-026",
     "OA-FIXM-027",
-    "OA-FIXM-028",
     "OA-FLT-001",
     "OA-FLT-002",
     "OA-FLT-003",
@@ -511,8 +496,6 @@
     "OA-MIG-208",
     "OA-MIG-401",
     "OA-MIG-402",
-    "OA-MIG-403",
-    "OA-MIG-404",
     "OA-MIG-405",
     "OA-MIG-406",
     "OA-MIG-408",
@@ -665,13 +648,10 @@
     "OA-NOTAM-015",
     "OA-NOTAM-016",
     "OA-NOTAM-019",
-    "OA-NOTAM-020",
-    "OA-NOTAM-021",
     "OA-NOTAM-022",
     "OA-NOTAM-023",
     "OA-NOTAM-024",
     "OA-NOTAM-025",
-    "OA-NOTAM-026",
     "OA-QUAR-001",
     "OA-QUAR-002",
     "OA-QUAR-003",
@@ -831,7 +811,6 @@
     "OA-TFMS-025",
     "OA-TFMS-026",
     "OA-TFMS-027",
-    "OA-TFMS-028",
     "OA-TFMS-029",
     "OA-TFMS-030",
     "OA-TIFF-001",
@@ -1037,7 +1016,9 @@
     "OA-ZIP-011",
     "OA-ZIP-061",
     "OA-ZIP-062",
+    "OA-DEMO-001",
     "OA-DEMO-002",
+    "OA-DEMO-003",
     "OA-REG-021",
     "OA-REG-037",
     "OA-REG-038",
@@ -1433,24 +1414,6 @@
       "register_clause": "The functions without an edition are Ed 2.7; records at the limits of I021/131 and I021/073 round-trip in Ed 2.4."
     },
     {
-      "id": "OA-AWC-016",
-      "function": "weather_sample_compatibility",
-      "rationale": "This clause covers sample compatibility or report diagnostics, not the operational weather-to-warning calculation.",
-      "register_clause": "On the real captured files (`OPENATCA_DATA/raw/awc`; skipped with a note when absent) every file parses, every METAR, PIREP and TAF record is accepted, every hazard record is accepted or refused for `reversed-band` only (any other refusal fails the test, and each refused record is printed), a point never disagrees with its `rawSigmet` position, `altim` and `rawOb` never disagree, de-duplication counts balance, and at least 90 % of the stations in the ZAU box have a trusted altimeter in at least 95 % of the hours; the test prints the counts."
-    },
-    {
-      "id": "OA-AWC-017",
-      "function": "weather_sample_compatibility",
-      "rationale": "This clause covers sample compatibility or report diagnostics, not the operational weather-to-warning calculation.",
-      "register_clause": "The retained oa_awc::summary::scan_dir API scans a supplied directory, parses recognized files by name, and returns record, refusal, duplicate, altimeter-cross-check, station-availability, refused-file and skipped-name results; summary_scans_a_directory_and_reports covers it."
-    },
-    {
-      "id": "OA-AWC-022",
-      "function": "weather_sample_compatibility",
-      "rationale": "This clause covers sample compatibility or report diagnostics, not the operational weather-to-warning calculation.",
-      "register_clause": "The scan reads each file with a length check and a capped read (`MAX_FILE_BYTES`, the `oa-json` input limit); a larger file is listed as refused whole without being read."
-    },
-    {
       "id": "OA-BENCH-091",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "The retained test is FIXM decoder root classification, while the removed SFDPS/TBFM/TFMS rejection counters and assigned-altitude rescan are extraction/report accounting. These data-quality counts do not select operational tracks or alerts; only the decoder classification remains currently verified. Historical source only: the removed oa-bench extraction counts for SFDPS, TBFM and TFMS refusals and field errors, plus assigned-altitude rescan counts; the retained decoder test does not verify those counters or their propagation into scoring.",
@@ -1811,34 +1774,10 @@
       "register_clause": "Data representation templates other than 5.0, 5.2, 5.3 and 5.40 (5.41 PNG, and the unassigned numbers) are refused with `UnsupportedPacking(template)`; the message is recorded as skipped and the next message of the file is still decoded."
     },
     {
-      "id": "OA-GRIB-012",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "Bilinear interpolation at a latitude and longitude reproduces a bilinear field exactly, returns nothing outside the grid or when any of the four surrounding points is missing, and wraps across the seam of a global grid."
-    },
-    {
-      "id": "OA-GRIB-013",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "Earth-relative wind at a point: when the resolution and component flags say u and v follow the grid axes, they are rotated by the Lambert convergence angle `n (lon - LoV)`; the rotation is checked against true east and north found independently by projecting small steps, and against the sign convention on both sides of the orientation longitude. A grid whose components are already east and north is left alone."
-    },
-    {
-      "id": "OA-GRIB-061",
-      "function": "unused_grib2_subset",
-      "rationale": "Specifies a GRIB2 sampling helper not connected to a live product path; it refuses components that are not one wind.",
-      "register_clause": "`wind_at` refuses with `FieldMismatch` unless u is UGRD, v is VGRD, and both share the level kind and value, reference time, time unit and forecast time."
-    },
-    {
       "id": "OA-GRIB-062",
       "function": "unused_grib2_subset",
       "rationale": "Specifies a GRIB2 decoding subset not connected to a live product path; a missing level is kept distinct from 0.",
       "register_clause": "A fixed-surface level whose value is missing decodes as absent (`None`), and crosses the C ABI as NaN; it is never 0."
-    },
-    {
-      "id": "OA-GRIB-014",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "The `.idx` inventory parser reads `msg:offset:d=YYYYMMDDHH:VAR:level:forecast:` lines including `N.M` message numbers for several fields in one message, refuses malformed or non-increasing lines and over-long input, finds rows by variable and level, and gives the inclusive byte range of a message."
     },
     {
       "id": "OA-GRIB-015",
@@ -1917,12 +1856,6 @@
       "function": "unused_grib2_subset",
       "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
       "register_clause": "Product templates 4.8 and 4.11 are decoded and their interval is kept: the end of the interval, the number of time ranges and the statistical process (`Field::interval`, `None` for templates 4.0 and 4.1). The interval starts at the reference time plus the forecast time."
-    },
-    {
-      "id": "OA-GRIB-058",
-      "function": "unused_grib2_subset",
-      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
-      "register_clause": "`peek_info` reads the first field's description from the first bytes of a message (through section 5), so an inventory can be checked against a file without reading its data."
     },
     {
       "id": "OA-GRIB-059",
@@ -2007,12 +1940,6 @@
       "function": "offline_notam_sample_compatibility",
       "rationale": "This checks real-message sample compatibility and does not specify an active operational consumer.",
       "register_clause": "Every real FNS message of the local sample (`OPENATCA_SCDS`, directories named `fns*`) decodes with no rejection, no field error and no unknown path; the test reports messages, rows, rejections by reason, field errors by field, feature kinds, rows with geometry and throughput, which must be at least 20,000 messages per second (parse and decode, one thread, release builds); it skips when the variable is unset."
-    },
-    {
-      "id": "OA-NOTAM-018",
-      "function": "offline_notam_sample_compatibility",
-      "rationale": "This checks real-message sample compatibility and does not specify an active operational consumer.",
-      "register_clause": "Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows' locations, airports, runways and navaids are resolved to model entries, and the polygons are tested against the model's ARTCC boundary; the distinct identifiers and rows that resolve are reported for all rows and for the model's own FIR; the test skips when either variable is unset."
     },
     {
       "id": "OA-RPL-001",
@@ -3077,42 +3004,6 @@
       "register_clause": "An invalid site or profile (latitude, period, azimuth, coverage past the CAT048 range element, earth factor, non-finite bias, probability above one) is refused with a typed error, and a plot range past the CAT048 element is refused at encoding (see OA-SIM-024 and OA-SIM-025)."
     },
     {
-      "id": "OA-SIM-012",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The ghost transform adds an aircraft with a new address on a straight track at the stated speed and track, labels exactly those rows, and leaves every original row intact and in order."
-    },
-    {
-      "id": "OA-SIM-013",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The drift transform moves the victim's reports in the window by the stated rate times the elapsed time along the stated bearing, labels exactly those rows, and changes nothing else."
-    },
-    {
-      "id": "OA-SIM-014",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The replay transform copies the victim's reports of a window shifted later in time, under the victim's or another address, with the original positions, and labels them."
-    },
-    {
-      "id": "OA-SIM-015",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The duplicate-address transform re-sends a donor aircraft's reports under the victim's address and labels them; the victim's and donor's own rows are unchanged."
-    },
-    {
-      "id": "OA-SIM-016",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Every spoof transform refuses an address already present (ghost), an address past its width, a non-positive interval, shift or window, a victim or donor without reports and equal victim and donor, with a typed error."
-    },
-    {
-      "id": "OA-SIM-017",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Transforms compose, and a detector's flags score against the labels as a confusion matrix (true and false positives and negatives, and per attack kind) whose cells sum to the row count."
-    },
-    {
       "id": "OA-SIM-018",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
@@ -3129,18 +3020,6 @@
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
       "register_clause": "Reading a clip drops only a record that cannot be read (position or flags out of range) and counts it; the other records of its frame are kept."
-    },
-    {
-      "id": "OA-SIM-021",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A ghost or drifted position is checked as a geographic position: latitude within 90 degrees (a count past it is refused, for the start and for every row of the track) and longitude within 180, as a typed `BadSpoof`; the pole and the antimeridian are accepted."
-    },
-    {
-      "id": "OA-SIM-022",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A ghost whose duration (`(count - 1) * interval`, in milliseconds and in nanoseconds) or last timestamp does not fit in `i64` is refused with the typed `BadSpoof` before any row is made."
     },
     {
       "id": "OA-SIM-023",
@@ -3195,108 +3074,6 @@
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
       "register_clause": "A radar site's `epoch_ns` outside half the signed 64-bit nanosecond range is refused by `simulate_radar` with `SimError::BadSite(\"epoch\")`, and the scan index, the scan start and the beam azimuth use checked or widened arithmetic, so no epoch or window overflows."
-    },
-    {
-      "id": "OA-SIM-032",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A drift window across the whole time range does not overflow in the elapsed time."
-    },
-    {
-      "id": "OA-SIM-033",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "`adsb_error` gives a position bias to round(`bias_fraction` * N) of the N distinct addresses and a latency to round(`lag_fraction` * N), chosen by a seeded shuffle, exactly for every seed; the two sets are chosen independently."
-    },
-    {
-      "id": "OA-SIM-034",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A biased aircraft's reports are offset from the truth by `bias_mult` times one bound per aircraft, in a direction fixed per aircraft."
-    },
-    {
-      "id": "OA-SIM-035",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A row with no usable NACp takes `bias_fallback_bound_m` as its bound where the aircraft has no usable NACp at all."
-    },
-    {
-      "id": "OA-SIM-036",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A lagged aircraft's report at time t carries the truth position and velocity of time t - L (whole milliseconds), stamped at t."
-    },
-    {
-      "id": "OA-SIM-037",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Each lagged aircraft's L is constant and within `[lag_min_s, lag_max_s]`."
-    },
-    {
-      "id": "OA-SIM-038",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Each output row carries the label bits (`ERR_BIAS`, `ERR_LAG`) of the errors its aircraft has; a row with no bits is the truth at its time."
-    },
-    {
-      "id": "OA-SIM-039",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "The output depends only on the truth, the base reports and the parameters, and changes with the seed."
-    },
-    {
-      "id": "OA-SIM-040",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "With no error the output is the truth at the base reports' times and addresses, every other field copied, and rows the truth cannot answer are counted as dropped."
-    },
-    {
-      "id": "OA-SIM-041",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A fraction outside 0 to 1, a negative or non-finite multiple, bound or latency, an inverted latency range or a latency above `MAX_LAG_S` is refused with `BadSpoof`."
-    },
-    {
-      "id": "OA-SIM-043",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A biased aircraft's magnitude uses one bound for all its rows: the median (upper middle) of its usable NACp bounds, so a NACp that changes in flight does not change the offset."
-    },
-    {
-      "id": "OA-SIM-044",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "With both fractions at one half, the biased and the lagged sets differ, for each of five seeds."
-    },
-    {
-      "id": "OA-SIM-045",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A generated row's time is its base row's time rounded to the nearest whole millisecond, exactly."
-    },
-    {
-      "id": "OA-SIM-046",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A lagged row's altitude and vertical rate are the truth's at t - L where it has them, else blank; its geometric altitude is blank."
-    },
-    {
-      "id": "OA-SIM-047",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Rows left out are counted in total and by the label their aircraft would have carried; the counts add up with the rows kept."
-    },
-    {
-      "id": "OA-SIM-048",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Per-report noise is seeded, independent per row, and per axis of standard deviation `hypot(noise_sigma_m, noise_bound_frac * row bound)`."
-    },
-    {
-      "id": "OA-SIM-049",
-      "function": "synthetic_truth_and_offline_scoring",
-      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A lagged row whose time t - L the truth cannot answer is the truth at t stepped back along its velocity by L (counted as extrapolated, by label and by reason, with its altitude and vertical rate blank), and is left out only when the truth cannot answer at t or its velocity is not finite. Base columns of different lengths (including `nac_p`) are refused."
     },
     {
       "id": "OA-TAR-001",
@@ -3365,18 +3142,6 @@
       "register_clause": "Every message of the real TBFM sample (`OPENATCA_SCDS`, directories named `tbfm*`) decodes with no reject and no unknown path; the test reports messages, rows and rejects by reason, field errors by field, distinct flights, GUFIs, airports and meter fixes, and throughput, which must be at least 20,000 messages per second (parse and decode, one thread, release builds); it skips when the variable is unset."
     },
     {
-      "id": "OA-TBFM-017",
-      "function": "offline_sample_and_coverage_diagnostics",
-      "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
-      "register_clause": "Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows' meter fixes and airports are resolved to model points, and the distinct identifiers and rows that resolve are reported for all centres and for the model's own centre; the test skips when either variable is unset."
-    },
-    {
-      "id": "OA-TBFM-018",
-      "function": "offline_sample_and_coverage_diagnostics",
-      "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
-      "register_clause": "The cross-check resolves a meter fix to a model fix, navaid or terminal waypoint and an airport to a model airport by its identifier or alternate identifier (never to a runway threshold), counts distinct identifiers and rows per role and per scope (all centres, the model's own centre) and lists the identifiers that do not resolve."
-    },
-    {
       "id": "OA-TBFM-020",
       "function": "offline_sample_and_coverage_diagnostics",
       "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
@@ -3431,28 +3196,10 @@
       "register_clause": "Every message of the real TFMS sample (`OPENATCA_SCDS`, directories named `tfms*`) decodes with no reject and no unknown path; the test reports messages, rows by type, rejects by reason, field errors by field, distinct flights and throughput, which must be at least 20,000 messages per second (parse and decode, one thread, release builds); it skips when the variable is unset."
     },
     {
-      "id": "OA-TFMS-018",
-      "function": "offline_sample_and_coverage_diagnostics",
-      "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
-      "register_clause": "Against the real SFDPS sample, TFMS flights are linked by GUFI and the overlap is reported as found; no TFMS GUFI equals an SFDPS GUFI and the two matching routes never name different flights; the test skips when the variable is unset."
-    },
-    {
       "id": "OA-TFMS-019",
       "function": "offline_sample_and_coverage_diagnostics",
       "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
       "register_clause": "Counters over many documents (accepted, messages, rows by kind, rejects by reason, field errors by field, unknown and ignored paths) are folded by a free function."
-    },
-    {
-      "id": "OA-TFMS-020",
-      "function": "offline_sample_and_coverage_diagnostics",
-      "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
-      "register_clause": "The linkage matches a TFMS flight to the SFDPS flights by its GUFI (equal to the SFDPS flight plan identifier) and, when it has no GUFI, by aircraft identification plus departure plus arrival, and cross-checks flights found both ways."
-    },
-    {
-      "id": "OA-TFMS-021",
-      "function": "offline_sample_and_coverage_diagnostics",
-      "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
-      "register_clause": "The linkage report counts, as found, the flights with and without a GUFI, UUID-shaped GUFIs, keys that name more than one SFDPS flight and empty inputs."
     },
     {
       "id": "OA-TRC-001",
@@ -4571,7 +4318,6 @@
         "OA-ASP-078",
         "OA-CORE-006",
         "OA-CORE-007",
-        "OA-DEMO-001",
         "OA-NASR-001",
         "OA-NASR-002",
         "OA-NASR-003",
@@ -4599,13 +4345,10 @@
         "OA-NOTAM-015",
         "OA-NOTAM-016",
         "OA-NOTAM-019",
-        "OA-NOTAM-020",
-        "OA-NOTAM-021",
         "OA-NOTAM-022",
         "OA-NOTAM-023",
         "OA-NOTAM-024",
         "OA-NOTAM-025",
-        "OA-NOTAM-026",
         "OA-RPL-027",
         "OA-RPL-028",
         "OA-RPL-029",
@@ -4616,7 +4359,8 @@
         "OA-RTE-005",
         "OA-RTE-010",
         "OA-RTE-011",
-        "OA-ADAPT-004"
+        "OA-ADAPT-004",
+        "OA-DEMO-001"
       ],
       "source_refs": [
         {
@@ -4964,16 +4708,6 @@
           "test_name": "field_names_bits_and_tables_agree"
         },
         {
-          "requirement_id": "OA-NOTAM-020",
-          "file": "crates/oa-notam/tests/xcheck.rs",
-          "test_name": "locations_airports_runways_and_navaids_resolve_against_the_model"
-        },
-        {
-          "requirement_id": "OA-NOTAM-021",
-          "file": "crates/oa-notam/tests/xcheck.rs",
-          "test_name": "polygons_are_tested_against_the_models_own_artcc_boundary"
-        },
-        {
           "requirement_id": "OA-NOTAM-022",
           "file": "crates/oa-notam/tests/notam.rs",
           "test_name": "decimal_overflow_in_a_ring_is_refused_and_the_next_message_decodes"
@@ -4992,46 +4726,6 @@
           "requirement_id": "OA-NOTAM-025",
           "file": "crates/oa-notam/src/scalar.rs",
           "test_name": "impossible_dates_and_years_out_of_range_are_refused"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "encoder_roundtrips_retained_scalars_and_escapes_xml_text"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "encoder_roundtrips_each_feature_and_keeps_polygon_ownership"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "encoder_roundtrips_every_single_feature_fixture"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "feature_multiplicity_exceeds_default_reservation_with_explicit_capacity"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "feature_capacity_refusal_is_transactional"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "encoder_refuses_fnse_members_not_declared_by_the_published_schema"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/notam.rs",
-          "test_name": "encoder_roundtrips_permanent_and_explicit_unknown_end_positions"
-        },
-        {
-          "requirement_id": "OA-NOTAM-026",
-          "file": "crates/oa-notam/tests/xsd_profile.rs",
-          "test_name": "encoder_emission_matches_the_pinned_xsd_profile_subset"
         },
         {
           "requirement_id": "OA-RPL-027",
@@ -5082,11 +4776,6 @@
           "requirement_id": "OA-RTE-011",
           "file": "tools/oa-adapt/tests/route_cli.rs",
           "test_name": "parser_refusal_accounts_for_the_unexamined_suffix_and_byte_cap_is_unknown"
-        },
-        {
-          "requirement_id": "OA-DEMO-001",
-          "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
-          "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
         },
         {
           "requirement_id": "OA-ADAPT-004",
@@ -5177,6 +4866,11 @@
           "requirement_id": "OA-NOTAM-030",
           "file": "crates/oa-notam/tests/notam.rs",
           "test_name": "known_elements_the_decoder_does_not_read_are_counted_as_ignored"
+        },
+        {
+          "requirement_id": "OA-DEMO-001",
+          "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
+          "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
         }
       ],
       "proof_refs": []
@@ -6245,7 +5939,8 @@
         "OA-DSP-095",
         "OA-DSP-078",
         "OA-WS-004",
-        "OA-DEMO-002"
+        "OA-DEMO-002",
+        "OA-DEMO-003"
       ],
       "source_refs": [
         {
@@ -7008,6 +6703,31 @@
           "requirement_id": "OA-DSP-072",
           "file": "crates/oa-scope-replay/tests/replay.rs",
           "test_name": "raw_only_cli_refuses_a_fifo_as_either_input_without_a_writer"
+        },
+        {
+          "requirement_id": "OA-DEMO-003",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "terminal_map_hides_inner_names_and_keeps_published_final_approach_fixes"
+        },
+        {
+          "requirement_id": "OA-DEMO-003",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "normal_push_full_hour_has_no_conflict_alerts"
+        },
+        {
+          "requirement_id": "OA-DEMO-003",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "e38_fifteen_minute_fixture_exposes_rendered_text_collisions"
+        },
+        {
+          "requirement_id": "OA-DEMO-003",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "rendered_block_and_map_geometry_is_independently_collision_free"
+        },
+        {
+          "requirement_id": "OA-DEMO-003",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "normal_push_requested_frames_have_no_outer_terminal_label_overlap"
         }
       ],
       "proof_refs": []
@@ -7024,8 +6744,6 @@
         "OA-E1-002",
         "OA-MIG-401",
         "OA-MIG-402",
-        "OA-MIG-403",
-        "OA-MIG-404",
         "OA-MIG-405",
         "OA-MIG-406",
         "OA-MIG-408",
@@ -7127,16 +6845,6 @@
           "requirement_id": "OA-MIG-402",
           "file": "crates/oa-migration-shadow/tests/compare.rs",
           "test_name": "disagreement_is_unresolved_until_scoped_review_and_evidence"
-        },
-        {
-          "requirement_id": "OA-MIG-403",
-          "file": "crates/oa-flight-sfdps/tests/migration_projection.rs",
-          "test_name": "handoff_facts_keep_parser_state_and_source_receive_clocks_separate"
-        },
-        {
-          "requirement_id": "OA-MIG-404",
-          "file": "crates/oa-flight-sfdps/tests/migration_projection.rs",
-          "test_name": "projection_maps_explicit_handoff_and_keeps_sector_snapshot_unknown"
         },
         {
           "requirement_id": "OA-MIG-405",
@@ -7367,11 +7075,6 @@
           "requirement_id": "OA-CERT-007",
           "file": "tools/oa-build-info/src/lib.rs",
           "test_name": "artifact_digest_is_exact_and_oversize_is_refused"
-        },
-        {
-          "requirement_id": "OA-CERT-008",
-          "file": "tools/oa-certification/src/lib.rs",
-          "test_name": "local_registry_claim_requires_unique_configure_row_and_binds_exact_bytes"
         },
         {
           "requirement_id": "OA-CERT-008",
@@ -8213,7 +7916,6 @@
         "OA-FIXM-025",
         "OA-FIXM-026",
         "OA-FIXM-027",
-        "OA-FIXM-028",
         "OA-NAM-036",
         "OA-NAM-037",
         "OA-NAM-038",
@@ -8310,7 +8012,6 @@
         "OA-TFMS-025",
         "OA-TFMS-026",
         "OA-TFMS-027",
-        "OA-TFMS-028",
         "OA-TFMS-029",
         "OA-TFMS-030",
         "OA-NAM-039"
@@ -8933,11 +8634,6 @@
           "test_name": "a_mach_or_decimal_speed_keeps_the_message_with_its_unit"
         },
         {
-          "requirement_id": "OA-TFMS-028",
-          "file": "crates/oa-tfms/tests/tfms.rs",
-          "test_name": "a_flight_reference_of_zero_is_told_from_no_reference"
-        },
-        {
           "requirement_id": "OA-TFMS-029",
           "file": "crates/oa-tfms/tests/tfms.rs",
           "test_name": "a_namespace_written_with_a_character_reference_is_the_same_namespace"
@@ -8946,31 +8642,6 @@
           "requirement_id": "OA-TFMS-030",
           "file": "crates/oa-tfms/src/time.rs",
           "test_name": "impossible_dates_and_years_out_of_range_are_refused"
-        },
-        {
-          "requirement_id": "OA-FIXM-028",
-          "file": "crates/oa-fixm/tests/decode.rs",
-          "test_name": "parsed_block_altitude_roundtrips_without_field_loss"
-        },
-        {
-          "requirement_id": "OA-FIXM-028",
-          "file": "crates/oa-fixm/tests/decode.rs",
-          "test_name": "route_attribute_xml_whitespace_is_preserved_with_character_references"
-        },
-        {
-          "requirement_id": "OA-FIXM-028",
-          "file": "crates/oa-fixm/tests/decode.rs",
-          "test_name": "encoded_profile_matches_pinned_official_nas3_element_namespace_rules"
-        },
-        {
-          "requirement_id": "OA-FIXM-028",
-          "file": "crates/oa-fixm/tests/decode.rs",
-          "test_name": "accepting_handoff_unit_roundtrips_as_concrete_core_subtype"
-        },
-        {
-          "requirement_id": "OA-FIXM-028",
-          "file": "crates/oa-fixm/tests/decode.rs",
-          "test_name": "transferring_unit_without_event_roundtrips"
         },
         {
           "requirement_id": "OA-NAM-039",
@@ -12649,23 +12320,10 @@
         "OA-AWC-002",
         "OA-AWC-003",
         "OA-AWC-004",
-        "OA-AWC-005",
         "OA-AWC-006",
         "OA-AWC-007",
         "OA-AWC-008",
-        "OA-AWC-009",
-        "OA-AWC-010",
-        "OA-AWC-011",
-        "OA-AWC-012",
-        "OA-AWC-013",
-        "OA-AWC-014",
-        "OA-AWC-025",
         "OA-AWC-015",
-        "OA-AWC-018",
-        "OA-AWC-019",
-        "OA-AWC-020",
-        "OA-AWC-021",
-        "OA-AWC-023",
         "OA-AWC-024",
         "OA-FFI-005",
         "OA-IWXXM-001",
@@ -12712,11 +12370,6 @@
           "test_name": "metar_duplicates_are_removed_deterministically"
         },
         {
-          "requirement_id": "OA-AWC-005",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "altimeter_lookup_returns_latest_with_age_and_refuses_stale"
-        },
-        {
           "requirement_id": "OA-AWC-006",
           "file": "crates/oa-awc/src/tests.rs",
           "test_name": "indicated_altitude_follows_the_isa_relation"
@@ -12732,64 +12385,9 @@
           "test_name": "a_bad_file_is_refused_whole_and_changes_nothing"
         },
         {
-          "requirement_id": "OA-AWC-009",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "pirep_fields_codes_and_refusals"
-        },
-        {
-          "requirement_id": "OA-AWC-010",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "sigmet_polygons_altitudes_and_validity"
-        },
-        {
-          "requirement_id": "OA-AWC-011",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "us_sigmet_altitude_band_is_the_extreme_of_the_given_values"
-        },
-        {
-          "requirement_id": "OA-AWC-012",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "gairmet_strings_hundreds_of_feet_and_freezing_level"
-        },
-        {
-          "requirement_id": "OA-AWC-013",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "hazards_dedupe_activity_and_coverage"
-        },
-        {
-          "requirement_id": "OA-AWC-014",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "taf_headers_periods_and_duplicates"
-        },
-        {
           "requirement_id": "OA-AWC-015",
           "file": "crates/oa-awc/src/tests.rs",
           "test_name": "no_input_panics"
-        },
-        {
-          "requirement_id": "OA-AWC-018",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "single_coordinate_area_is_a_point_hazard"
-        },
-        {
-          "requirement_id": "OA-AWC-019",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "point_position_is_cross_checked_against_raw_sigmet"
-        },
-        {
-          "requirement_id": "OA-AWC-020",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "point_hazards_are_found_by_distance_not_coverage"
-        },
-        {
-          "requirement_id": "OA-AWC-021",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "a_climb_or_descent_report_has_no_single_level"
-        },
-        {
-          "requirement_id": "OA-AWC-023",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "point_hazards_near_uses_the_ellipsoidal_distance"
         },
         {
           "requirement_id": "OA-AWC-024",
@@ -12860,11 +12458,6 @@
           "requirement_id": "OA-FFI-005",
           "file": "crates/openatca-core-ffi/tests/grib2_vectors.rs",
           "test_name": "bitmap_valid_truncated_unsupported_and_capacity_are_transactional"
-        },
-        {
-          "requirement_id": "OA-AWC-025",
-          "file": "crates/oa-awc/src/tests.rs",
-          "test_name": "a_ceiling_layer_with_no_base_makes_the_period_ceiling_unknown"
         },
         {
           "requirement_id": "OA-IWXXM-007",
@@ -14542,12 +14135,6 @@
       "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: The ADS-B (Mode S) address of `aircraftDescription@aircraftAddress` is decoded as exactly six hexadecimal digits, not all zero; any other value is a field error."
     },
     {
-      "id": "OA-FIXM-028",
-      "function": "flight_plan_and_coordination_message_ingestion",
-      "hazard_id": "HZ-FLIGHTDATA-001",
-      "rationale": "Engineering safety candidate: an encoder that changes represented flight or route fields, or emits a partial document after refusing an unsupported model, could create misleading downstream flight-plan state. Tests cover the explicit supported `oa-fixm` event subset and named refusal behavior only. This does not claim general FIXM conformance or FAA NAS wrapper-schema validation."
-    },
-    {
       "id": "OA-IWXXM-001",
       "function": "weather_and_pressure_altitude_inputs",
       "hazard_id": "HZ-WEATHER-001",
@@ -14864,12 +14451,6 @@
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
       "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A speed is stored in thousandths with its unit (`speed_unit`, `tas_unit`: none, knots, Mach, unknown): a whole number, `ddd.d` and `Nddddd` are knots, `d.dd` and `Mddd` are Mach; any other shape of digits, `.`, `M` and `N` is kept with unit unknown (the value when it reads as a number) and counted (`unknown_units`), and the message is kept; a byte that is none of those refuses the message as before."
-    },
-    {
-      "id": "OA-TFMS-028",
-      "function": "flight_plan_and_coordination_message_ingestion",
-      "hazard_id": "HZ-FLIGHTDATA-001",
-      "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Whether a message carried a flight reference is its own flag (`flag::FLIGHT_REF`), so a reference of 0 (\"0000000000\") is told from none; the linkage counts a row without one in `tfms_rows_without_ref` and treats it as a flight of its own, never as part of the flight whose reference is 0."
     },
     {
       "id": "OA-TFMS-029",
@@ -15352,18 +14933,6 @@
       "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Field names, bits and display tables agree."
     },
     {
-      "id": "OA-NOTAM-020",
-      "function": "navigation_and_adaptation_data",
-      "hazard_id": "HZ-AIRSPACE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The cross-check resolves a location to a model airport (identifier or alternate), fix, navaid, terminal waypoint or ARTCC; an airport to a model airport; a runway when the airport resolves and every end named is a threshold of that airport; and an ILS when the airport has a localizer; it counts distinct identifiers and rows per role and scope and lists those that do not resolve."
-    },
-    {
-      "id": "OA-NOTAM-021",
-      "function": "navigation_and_adaptation_data",
-      "hazard_id": "HZ-AIRSPACE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The cross-check reports which polygons touch the model's own ARTCC boundary (high and low) by geodesic containment of vertices and boundary samples, and how many circle centres are inside it; polygons oa-geo refuses and boundaries oa-geo refuses are counted, not errors."
-    },
-    {
       "id": "OA-NOTAM-022",
       "function": "navigation_and_adaptation_data",
       "hazard_id": "HZ-AIRSPACE-001",
@@ -15386,12 +14955,6 @@
       "function": "navigation_and_adaptation_data",
       "hazard_id": "HZ-AIRSPACE-001",
       "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the month; hour 24 is refused."
-    },
-    {
-      "id": "OA-NOTAM-026",
-      "function": "navigation_and_adaptation_data",
-      "hazard_id": "HZ-AIRSPACE-001",
-      "rationale": "Engineering safety candidate: a serialized event that changes retained scalar, feature, time-slice, or polygon data, or is partially returned after a lossy refusal, could misstate a navigation constraint to a downstream consumer. Tests cover the bounded FAA FNS AIXM 5.1 profile, explicit capacity behavior, transactional refusal, and selected structural/order/facet constraints from the SHA-pinned official AIXM 5.1 core XSD archive. The FAA Event/FNSE schemas are absent from that archive. This is not a full XSD validator, a general AIXM encoder, a SWIM publisher, or proof of downstream consumer interpretation."
     },
     {
       "id": "OA-RPL-027",
@@ -16174,12 +15737,6 @@
       "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Duplicate METARs (same station, observation time and type, as in overlapping hourly files) are removed by `finalize_metar`, keeping the greatest receipt time then text; duplicates and keys whose copies differ are counted, and the table is identical whatever the order of the files."
     },
     {
-      "id": "OA-AWC-005",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: `altimeter_at(table, station, t, max_age)` returns the latest trusted altimeter at or before `t` with its age, never a later one, skipping withheld altimeters, and refuses with a typed error an unknown station, no observation yet, no trusted altimeter, or an age over `max_age`."
-    },
-    {
       "id": "OA-AWC-006",
       "function": "weather_and_pressure_altitude_inputs",
       "hazard_id": "HZ-WEATHER-001",
@@ -16198,82 +15755,10 @@
       "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: A file that is not valid JSON, not an array, or holds more records than the limit is refused whole with a typed error and leaves the table and counts unchanged; a file that would exceed the table row limit is refused before anything is appended."
     },
     {
-      "id": "OA-AWC-009",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: A PIREP row carries time, position, flight level (hundreds of feet; none for during descent or climb, OA-AWC-021), aircraft type, temperature, wind, and two icing and two turbulence layers with coded intensity, type and frequency; a reversed base and top, an unknown code or a flight level over 600 is refused and counted; duplicates are removed and counted."
-    },
-    {
-      "id": "OA-AWC-010",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: International SIGMET records give a polygon (one ring, or several for `AREAS`) in degrees, base and top in feet with absent ends open, and validity times; a ring of under three points (other than the one-coordinate `AREA`, OA-AWC-018), an unknown geometry or a base above the top is refused and counted."
-    },
-    {
-      "id": "OA-AWC-011",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: US SIGMET/AIRMET records take the base as the smallest `altitudeLow*` and the top as the largest `altitudeHi*` given, and the creation time as the issue time."
-    },
-    {
-      "id": "OA-AWC-012",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: G-AIRMET records read text coordinates and hundreds-of-feet altitude text into feet, `SFC` as 0, a base of `FZL` as a flag, the freezing-level band and level, validity from `validTime` to `expireTime`, and refuse a bad altitude text or a base above the top."
-    },
-    {
-      "id": "OA-AWC-013",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Duplicate hazard areas across snapshots are removed and counted independently of file order; `active_hazards_at` selects the rows valid at a time; `hazard_covers` tests a point and an optional altitude against the rings (open bounds, antimeridian longitudes, and a line covers nothing)."
-    },
-    {
-      "id": "OA-AWC-014",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: TAF records give a header (station, issue, validity, position) and periods (change group, probability, wind, gust, visibility, lowest broken or overcast ceiling); a period with an end before its start refuses the whole forecast; duplicate issuances are removed and counted."
-    },
-    {
-      "id": "OA-AWC-025",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "A ceiling layer with no base read as no ceiling would overstate the weather; the period is flagged ceiling unknown."
-    },
-    {
       "id": "OA-AWC-015",
       "function": "weather_and_pressure_altitude_inputs",
       "hazard_id": "HZ-WEATHER-001",
       "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: No input panics: every prefix of a sample for each product and 400 seeded random byte mutations of each give tables or typed errors."
-    },
-    {
-      "id": "OA-AWC-018",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: An international SIGMET `AREA` with exactly one coordinate is accepted as a point hazard (`GEOM_POINT`, one vertex) that covers nothing; an `AREA` of two coordinates, and a one-coordinate area from any other product, is refused as `bad-geometry` (the AWC API schema documents no other meaning); `describe_hazard_refusals` lists each refused record of a file."
-    },
-    {
-      "id": "OA-AWC-019",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: A point's coordinate is compared with the position `rawSigmet` states after `OBS AT` or `FCST AT` (minutes or whole-degree form, optional time); checked and disagreeing points are counted, and a disagreement is never a refusal."
-    },
-    {
-      "id": "OA-AWC-020",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: `point_hazards_near` returns the point hazards within a caller-chosen great-circle distance of a position (and, optionally, whose altitude band contains an altitude), across the antimeridian; it returns nothing for a negative or non-finite distance and never returns areas."
-    },
-    {
-      "id": "OA-AWC-021",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: A PIREP with flight-level type `DURD` or `DURC` has no single flight level whatever `fltLvl` says: the level is stored as none and `pirep_alt_ft` gives none; its layers are kept."
-    },
-    {
-      "id": "OA-AWC-023",
-      "function": "weather_and_pressure_altitude_inputs",
-      "hazard_id": "HZ-WEATHER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: `point_hazards_near` measures the WGS-84 geodesic distance (`oa-geo` inverse), not a spherical one."
     },
     {
       "id": "OA-AWC-024",
@@ -18622,18 +18107,6 @@
       "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: The comparator does not generate an ERAM reference, infer controller intent, or treat SFDPS observed-state replay as independent action ground truth. Missing legacy alert observations are unobservable, never agreement. Exact pairs alone default to equivalent; every mismatch/unobservable result defaults unresolved and blocks. A `better` or `worse` judgment must bind the exact pair/source identities, both source-epoch SHA-256 values, policy, function, scope and window, a recognized reviewer role, and an evidence-artifact SHA-256 reference resolved by the outer evidence-package verifier; such review cannot clear incomplete family coverage or out-of-order streams."
     },
     {
-      "id": "OA-MIG-403",
-      "function": "migration_comparison_and_safety_evidence",
-      "hazard_id": "HZ-EVIDENCE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: The development-only SFDPS source-facts adapter consumes an already decoded `oa_fixm::Events` row and existing replay row identity. It keeps message/source time separate from observed/receive time, preserves parser absent/present/malformed states and typed values for handoff, controlling-unit, and flight-data fields, refuses missing mandatory parser columns, and does not synthesize cross-side matching ordinals. It makes no controller-intent, sector-truth, point-out, legacy-alert, or amendment-delta claim; unsupported families remain outside this projection."
-    },
-    {
-      "id": "OA-MIG-404",
-      "function": "migration_comparison_and_safety_evidence",
-      "hazard_id": "HZ-EVIDENCE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: The development-only SFDPS-to-M4 projection is fixed-capacity and consumes validated row facts. Explicit SFDPS handoff event codes map to handoff phase fields; a cross-side business key is valid only when supplied by an independent caller. `controllingUnit` and flight-data records remain source snapshots with unknown event state and missing event keys; they do not assert sector reassignment or amendment deltas. Composite/overlength values that lack a lossless normalized representation are visibly unknown or unsupported, never truncated. Point-out and alert records are not synthesized."
-    },
-    {
       "id": "OA-MIG-405",
       "function": "migration_comparison_and_safety_evidence",
       "hazard_id": "HZ-EVIDENCE-001",
@@ -18728,12 +18201,6 @@
       "function": "surveillance_time_gates_and_track_lifecycle",
       "hazard_id": "HZ-SURV-TIME-001",
       "rationale": "Engineering safety candidate: incorrect leap conversion, stale or missing clock-reference handling, or false validity of a supplied receiver frame could undermine time evidence consumed by surveillance timing. This bounded offline core neither reads nor sets the host clock, authenticates the receiver, or proves live-source provenance; successful comparisons remain unverified claims. Register clause: UTC/GPS conversion uses the IERS positive-leap history, represents the 2016-12-31 leap second distinctly, and refuses invalid leap labels. Daily clock comparison takes processor UTC samples, GPS-derived reference samples, the UTC day and alarm limit as explicit inputs; it reports missing, duplicate, unexpected, unavailable and invalid evidence and never reads a host clock or treats missing reference data as zero offset. Caller-supplied reference age is checked against an explicit freshness bound. parse_ubx_nav_timegps accepts one bounded UBX-NAV-TIMEGPS frame, verifies checksum and validity fields, checks the reported leap value against the pinned IERS table, and returns a GPS reference for the same comparison API; it does not authenticate the receiver or prove live source provenance. Conversion refuses beyond the published leap table confirmed horizon. Results remain unverified claims about supplied sources."
-    },
-    {
-      "id": "OA-DEMO-001",
-      "function": "navigation_and_adaptation_data",
-      "hazard_id": "HZ-AIRSPACE-001",
-      "rationale": "Engineering safety candidate: A wrong MAP cutoff in a CIFP-derived approach final can misplace procedure geometry that the scenario renderer presents. The requirement is scoped to a synthetic demo scenario and does not claim operational route conversion or release. Register clause: A normal-landing approach final requires exactly one published MAP marker in CIFP description column 43, includes the MAP fix, and excludes later missed-approach legs from normal-landing geometry. Missing or ambiguous MAP markers refuse the final route. ### Traceability (oa-trace)"
     },
     {
       "id": "OA-WS-001",
@@ -19054,10 +18521,22 @@
       "rationale": "A report that trusted a stored outcome byte could show a certification the record does not support."
     },
     {
+      "id": "OA-DEMO-001",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "Engineering safety candidate: a wrong MAP cutoff in a CIFP-derived approach final can misplace procedure geometry that the scenario renderer presents. Scoped to the synthetic demo scenario; it does not claim operational route conversion."
+    },
+    {
       "id": "OA-DEMO-002",
       "function": "controller_display_and_interaction",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Engineering safety candidate: overflow in pointer distance can trap the demo engine or select a wrong target. Widened deltas and pick-radius bounds precede squaring; regression exercises extreme i32 inputs and an actual valid target."
+    },
+    {
+      "id": "OA-DEMO-003",
+      "function": "controller_display_and_interaction",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A demo frame with overlapping text or a false conflict alert would misstate what the display shows; the full-hour run, the independent overlap check and its planted-overlap fixture guard both."
     },
     {
       "id": "OA-REG-021",

@@ -2056,7 +2056,7 @@ mod tests {
         assert_eq!(engine.counters.ca_open_alerts, 1);
         Ok(())
     }
-    // REQ: OA-DEMO-001
+    // REQ: OA-DEMO-003
     #[test]
     fn terminal_map_hides_inner_names_and_keeps_published_final_approach_fixes() {
         for name in ["JLOWW", "SEIKA", "WILLT"] {
@@ -2073,7 +2073,7 @@ mod tests {
         ));
         assert!(super::show_fix_name(401350167, -925917139, "IRK"));
     }
-    // REQ: OA-DEMO-001
+    // REQ: OA-DEMO-003
     #[test]
     fn normal_push_full_hour_has_no_conflict_alerts() -> Result<(), super::EngineError> {
         // Compiled public-CIFP/synthetic fixture; no SWIM or external input is read.
@@ -2115,7 +2115,7 @@ mod tests {
         assert_eq!(engine.counters.arrivals_completed, 60);
         Ok(())
     }
-    // REQ: OA-DEMO-001
+    // REQ: OA-DEMO-003
     #[test]
     fn e38_fifteen_minute_fixture_exposes_rendered_text_collisions(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2160,7 +2160,7 @@ mod tests {
         Ok(())
     }
 
-    // REQ: OA-DEMO-001
+    // REQ: OA-DEMO-003
     #[test]
     fn rendered_block_and_map_geometry_is_independently_collision_free(
     ) -> Result<(), super::EngineError> {
@@ -2247,7 +2247,7 @@ mod tests {
         }
         Ok(())
     }
-    // REQ: OA-DEMO-001
+    // REQ: OA-DEMO-003
     #[test]
     fn normal_push_requested_frames_have_no_outer_terminal_label_overlap(
     ) -> Result<(), super::EngineError> {

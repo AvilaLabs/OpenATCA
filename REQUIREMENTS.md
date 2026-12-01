@@ -479,15 +479,17 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
 - **OA-RTE-012** The route command converts a supplied model snapshot and binds the report to the exact snapshot and instruction bytes with their SHA-256 hashes.
 - **OA-RTE-013** The route command refuses a sealed snapshot path before conversion output is written.
 
-### Synthetic demo scenarios (oa-demo-scenario)
+### Demo scenario and browser demo (oa-demo-scenario, oa-demo-engine)
 
 - **OA-DEMO-001** A normal-landing approach final requires exactly one published MAP marker in
   CIFP description column 43, includes the MAP fix, and excludes later missed-approach legs from
   normal-landing geometry. Missing or ambiguous MAP markers refuse the final route.
-
 - **OA-DEMO-002** The browser engine accepts every i32 pointer coordinate without arithmetic
   overflow. A point outside the target pick radius produces a normal miss and no selection;
   valid target picking retains its existing nearest-target semantics.
+- **OA-DEMO-003** The demo's normal-push hour raises no conflict alert. Its rendered data blocks,
+  labels and map text do not overlap, and the overlap check finds the overlaps planted in a test
+  fixture. The terminal map hides inner fix names and keeps the published final approach fixes.
 
 ### Traceability (oa-trace)
 
@@ -1253,9 +1255,6 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   the rest of the row is kept.
 - **OA-FIXM-027** The ADS-B (Mode S) address of `aircraftDescription@aircraftAddress` is decoded as exactly six
   hexadecimal digits, not all zero; any other value is a field error.
-- **OA-FIXM-028** Encoding is lossless for the explicitly supported `oa-fixm` event subset: eligible decoded
-  rows round-trip without changed represented values, while malformed-field rows and forms with no
-  unambiguous encoder representation are refused with a specific error; no partial XML document is returned.
 
 ### IWXXM METAR/SPECI initial subset (oa-iwxxm)
 
@@ -1373,14 +1372,6 @@ Built on the survey in `docs/TBFM_SURVEY.md` (12,760 real messages, 20 centres).
   field errors by field, distinct flights, GUFIs, airports and meter fixes, and throughput, which
   must be at least 20,000 messages per second (parse and decode, one thread, release builds).
   Verified by a data run, not in CI.
-- **OA-TBFM-017** Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows'
-  meter fixes and airports are resolved to model points, and the distinct identifiers and rows that
-  resolve are reported for all centres and for the model's own centre. Verified by a data run, not
-  in CI.
-- **OA-TBFM-018** The cross-check resolves a meter fix to a model fix, navaid or terminal
-  waypoint and an airport to a model airport by its identifier or alternate identifier (never
-  to a runway threshold), counts distinct identifiers and rows per role and per scope (all
-  centres, the model's own centre) and lists the identifiers that do not resolve.
 - **OA-TBFM-019** A flight is decoded all or nothing, not the message: an `air` with a refused field
   is rolled back (rows and counters) and counted with its field and reason (`rejected`,
   `first_reject`, per field and per reason), its sibling flights are kept, and a `tma` with bad
@@ -1473,16 +1464,8 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   reason, field errors by field, distinct flights and throughput, which must be at least 20,000
   messages per second (parse and decode, one thread, release builds). Verified by a data run, not in
   CI.
-- **OA-TFMS-018** Against the real SFDPS sample, TFMS flights are linked by GUFI and the overlap is
-  reported as found; no TFMS GUFI equals an SFDPS GUFI and the two matching routes never name
-  different flights. Verified by a data run, not in CI.
 - **OA-TFMS-019** Counters over many documents (accepted, messages, rows by kind, rejects by
   reason, field errors by field, unknown and ignored paths) are folded by a free function.
-- **OA-TFMS-020** The linkage matches a TFMS flight to the SFDPS flights by its GUFI (equal to
-  the SFDPS flight plan identifier) and, when it has no GUFI, by aircraft identification plus
-  departure plus arrival, and cross-checks flights found both ways.
-- **OA-TFMS-021** The linkage report counts, as found, the flights with and without a GUFI,
-  UUID-shaped GUFIs, keys that name more than one SFDPS flight and empty inputs.
 - **OA-TFMS-022** The default capacities and the vocabulary tables agree with the codes.
 - **OA-TFMS-023** A refused field refuses its message, not the document: the message (or TMI flight list
   entry) is rolled back with the text table and counters, counted with its field and reason, and
@@ -1498,9 +1481,6 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   unknown): a whole number, `ddd.d` and `Nddddd` are knots, `d.dd` and `Mddd` are Mach; any other shape of
   digits, `.`, `M` and `N` is kept with unit unknown (the value when it reads as a number) and counted
   (`unknown_units`), and the message is kept; a byte that is none of those refuses the message as before.
-- **OA-TFMS-028** Whether a message carried a flight reference is its own flag (`flag::FLIGHT_REF`), so a reference
-  of 0 ("0000000000") is told from none; the linkage counts a row without one in `tfms_rows_without_ref` and
-  treats it as a flight of its own, never as part of the flight whose reference is 0.
 - **OA-TFMS-029** A namespace URI written with a character reference compares as its expanded text, so the message is
   not refused as foreign.
 - **OA-TFMS-030** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
@@ -1899,9 +1879,10 @@ the FAA event extension).
 - **OA-NOTAM-002** Times are strict: ISO-8601 UTC (`Z` only, real calendar dates, no leap second,
   1970 to 9999, a fraction of at most three digits) and the compact `YYYYMMDDhhmm` form read to
   exact Unix milliseconds; every other form is refused.
-- **OA-NOTAM-003** The output has a stated capacity for rows, text bytes, polygons and vertices,
-  reserved once; rows round-trip through the columns, a push at capacity writes nothing and says
-  so, and the staged row keeps its budgeted size (RULESET A3, A7, C2).
+- **OA-NOTAM-003** The output has a stated capacity for rows, features, text bytes, polygons and
+  vertices, reserved once; rows round-trip through the columns, a push at capacity writes nothing
+  and says so, and the staged row keeps its budgeted size (RULESET A3, A7, C2). The default
+  reserves sixteen features per row; a caller may set a larger feature capacity.
 - **OA-NOTAM-004** The features of a message (airport, runway, runway direction, runway element,
   taxiway, taxiway element, navaid, unit, obstacle area, vertical structure, radar system,
   primary surveillance radar) are recorded as a kind mask and the most specific kind, with the
@@ -1957,20 +1938,7 @@ the FAA event extension).
   rows, rejections by reason, field errors by field, feature kinds, rows with geometry and
   throughput, which must be at least 20,000 messages per second (parse and decode, one thread,
   release builds). Verified by a data run, not in CI.
-- **OA-NOTAM-018** Against an airspace snapshot of one ARTCC (`OPENATCA_SNAPSHOT`) the real rows'
-  locations, airports, runways and navaids are resolved to model entries, and the polygons are
-  tested against the model's ARTCC boundary; the distinct identifiers and rows that resolve are
-  reported for all rows and for the model's own FIR. Verified by a data run, not in CI.
 - **OA-NOTAM-019** Field names, bits and display tables agree.
-- **OA-NOTAM-020** The cross-check resolves a location to a model airport (identifier or
-  alternate), fix, navaid, terminal waypoint or ARTCC; an airport to a model airport; a runway
-  when the airport resolves and every end named is a threshold of that airport; and an ILS when
-  the airport has a localizer; it counts distinct identifiers and rows per role and scope and
-  lists those that do not resolve.
-- **OA-NOTAM-021** The cross-check reports which polygons touch the model's own ARTCC boundary
-  (high and low) by geodesic containment of vertices and boundary samples, and how many circle
-  centres are inside it; polygons oa-geo refuses and boundaries oa-geo refuses are counted, not
-  errors.
 - **OA-NOTAM-022** A ring coordinate too large for the scaler (twelve integer digits at 1e-7, or a sum past
   `i64`) is refused, not wrapped: the polygons field is a counted error with nothing kept, and a following
   message still decodes.
@@ -1981,27 +1949,6 @@ the FAA event extension).
   a year alone, is still a malformed reference.
 - **OA-NOTAM-025** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
   month; hour 24 is refused.
-- **OA-NOTAM-026** The FAA FNS AIXM 5.1 event encoder round-trips what the decoder retains.
-  - **Round trip:**
-    - event fields;
-    - ordered feature time slices;
-    - supported designators and airport indicators;
-    - polygon geometry.
-    XML text is escaped.
-  - **Permanent end.** A `PERM` end with a concrete event-valid end round-trips. With no concrete end,
-    the encoder emits `indeterminatePosition="unknown"`. The other GML indeterminate states (`after`,
-    `before`, `now`) are refused, not collapsed into `unknown`.
-  - **Refused rows.** Rows retaining `canceled`, `xovernotamID` or `icaoLocation` are refused,
-    because the FAA FNSE 5.1 EventExtension schema does not declare them. The decoded row stays
-    available.
-  - **Capacity.** Sixteen features per row is a default memory budget, not an AIXM limit. A caller
-    can supply more.
-  - **Atomic refusal.** A refusal, or a destination that is too small, leaves the output bytes
-    unchanged.
-  - **Schema check.** A test checks emitted fixtures against structural facts of the SHA-pinned AIXM
-    5.1, Event and FNSE schemas: element order, NOTAM type and classification facets, the GML
-    time-position values, and polygon-ring constraints.
-  - **Limits.** Not a full XSD validator, a general AIXM encoder or a SWIM publisher.
 - **OA-NOTAM-027** An estimated (`EST`) end is not a hard end: the NOTAM leaves on its cancelled time,
   or after thirty days without an update, counted as `expired_estimated`. A permanent NOTAM never ages
   out. One with an unknown end leaves after thirty days without an update, counted as
@@ -2732,18 +2679,6 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
 - **OA-GRIB-011** Data representation templates other than 5.0, 5.2, 5.3 and 5.40 (5.41 PNG,
   and the unassigned numbers) are refused with `UnsupportedPacking(template)`; the message is
   recorded as skipped and the next message of the file is still decoded.
-- **OA-GRIB-012** Bilinear interpolation at a latitude and longitude reproduces a bilinear
-  field exactly, returns nothing outside the grid or when any of the four surrounding points is
-  missing, and wraps across the seam of a global grid.
-- **OA-GRIB-013** Earth-relative wind at a point: when the resolution and component flags say
-  u and v follow the grid axes, they are rotated by the Lambert convergence angle
-  `n (lon - LoV)`; the rotation is checked against true east and north found independently by
-  projecting small steps, and against the sign convention on both sides of the orientation
-  longitude. A grid whose components are already east and north is left alone.
-- **OA-GRIB-014** The `.idx` inventory parser reads `msg:offset:d=YYYYMMDDHH:VAR:level:forecast:`
-  lines including `N.M` message numbers for several fields in one message, refuses malformed or
-  non-increasing lines and over-long input, finds rows by variable and level, and gives the
-  inclusive byte range of a message.
 - **OA-GRIB-015** No input makes the decoder panic: every truncation of a message and thousands
   of randomly mutated messages produce a value or a typed error.
 
@@ -2791,8 +2726,6 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
 - **OA-GRIB-057** Product templates 4.8 and 4.11 are decoded and their interval is kept: the end of the
   interval, the number of time ranges and the statistical process (`Field::interval`, `None` for
   templates 4.0 and 4.1). The interval starts at the reference time plus the forecast time.
-- **OA-GRIB-058** `peek_info` reads the first field's description from the first bytes of a message
-  (through section 5), so an inventory can be checked against a file without reading its data.
 - **OA-GRIB-059** Section and message lengths that would wrap an offset are added with checked arithmetic: a damaged length at the
   top of the address space ends the scan or is refused with a typed error, never a panic.
 - **OA-GRIB-060** Decoding is bounded by the input's size: one call of `decode_stream` (all its messages together)
@@ -2800,8 +2733,6 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   that does not fit is refused with `Grib2Error::WorkBudget` before any of it is unpacked, so a message that
   declares 16 Mi points in a few hundred bytes (a constant field, a flat codestream) costs nothing. The densest
   real input has 12.9 points per byte; reading the inventory (`inspect_stream`) is not limited.
-- **OA-GRIB-061** `wind_at` refuses with `FieldMismatch` unless u is UGRD, v is VGRD, and both share
-  the level kind and value, reference time, time unit and forecast time.
 - **OA-GRIB-062** A fixed-surface level whose value is missing decodes as absent (`None`), and crosses
   the C ABI as NaN; it is never 0.
 
@@ -2976,8 +2907,8 @@ Everything else is refused with a typed error. Pure core.
 
 ### Aviation Weather Center data (oa-awc)
 
-Built on the captured files in `raw/awc` (18 hourly METAR and PIREP files, snapshots of TAF, SIGMET,
-US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory's `SOURCE.md`.
+The crate reads AWC METAR files only; other AWC products are not read. It is built on the captured
+METAR files in `raw/awc`; fields and null patterns are recorded in that directory's `SOURCE.md`.
 
 - **OA-AWC-001** Timestamps are strict ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, optional fraction of one
   to three digits, years 2000 to 2099); other forms, impossible dates and `:60` are refused.
@@ -2992,9 +2923,6 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
 - **OA-AWC-004** Duplicate METARs (same station, observation time and type, as in overlapping hourly
   files) are removed by `finalize_metar`, keeping the greatest receipt time then text; duplicates and
   keys whose copies differ are counted, and the table is identical whatever the order of the files.
-- **OA-AWC-005** `altimeter_at(table, station, t, max_age)` returns the latest trusted altimeter at or
-  before `t` with its age, never a later one, skipping withheld altimeters, and refuses with a typed
-  error an unknown station, no observation yet, no trusted altimeter, or an age over `max_age`.
 - **OA-AWC-006** `indicated_altitude_ft` converts pressure altitude and a setting in hPa to indicated
   altitude with the ISA relation (identity at 1013.25 hPa; about 270 ft at 1023.1 hPa), and returns
   nothing for a setting or altitude outside its bounds.
@@ -3004,57 +2932,10 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
 - **OA-AWC-008** A file that is not valid JSON, not an array, or holds more records than the limit is
   refused whole with a typed error and leaves the table and counts unchanged; a file that would
   exceed the table row limit is refused before anything is appended.
-- **OA-AWC-009** A PIREP row carries time, position, flight level (hundreds of feet; none for during
-  descent or climb, OA-AWC-021), aircraft type, temperature, wind, and two icing and two turbulence layers with
-  coded intensity, type and frequency; a reversed base and top, an unknown code or a flight level over
-  600 is refused and counted; duplicates are removed and counted.
-- **OA-AWC-010** International SIGMET records give a polygon (one ring, or several for `AREAS`) in
-  degrees, base and top in feet with absent ends open, and validity times; a ring of under three
-  points (other than the one-coordinate `AREA`, OA-AWC-018), an unknown geometry or a base above
-  the top is refused and counted.
-- **OA-AWC-011** US SIGMET/AIRMET records take the base as the smallest `altitudeLow*` and the top as
-  the largest `altitudeHi*` given, and the creation time as the issue time.
-- **OA-AWC-012** G-AIRMET records read text coordinates and hundreds-of-feet altitude text into feet,
-  `SFC` as 0, a base of `FZL` as a flag, the freezing-level band and level, validity from `validTime`
-  to `expireTime`, and refuse a bad altitude text or a base above the top.
-- **OA-AWC-013** Duplicate hazard areas across snapshots are removed and counted independently of file
-  order; `active_hazards_at` selects the rows valid at a time; `hazard_covers` tests a point and an
-  optional altitude against the rings (open bounds, antimeridian longitudes, and a line covers nothing).
-- **OA-AWC-014** TAF records give a header (station, issue, validity, position) and periods (change
-  group, probability, wind, gust, visibility, lowest broken or overcast ceiling, and a ceiling-unknown flag when such a layer has no base); a
-  period with an
-  end before its start refuses the whole forecast; duplicate issuances are removed and counted.
-- **OA-AWC-015** No input panics: every prefix of a sample for each product and 400 seeded random byte
-  mutations of each give tables or typed errors.
-- **OA-AWC-016** On the real captured files (`OPENATCA_DATA/raw/awc`) every file parses, every
-  METAR, PIREP and TAF record is accepted, every hazard record is accepted or refused for
-  `reversed-band` only (any other refusal fails the test, and each refused record is printed), a
-  point never disagrees with its `rawSigmet` position, `altim` and `rawOb` never disagree,
-  de-duplication counts balance, and at least 90 % of the stations in the ZAU box have a trusted
-  altimeter in at least 95 % of the hours; the test prints the counts. Verified by a data run, not
-  in CI.
-- **OA-AWC-017** The retained `oa_awc::summary::scan_dir` API scans the supplied directory, parses recognized
-  files by name, and returns record, refusal, duplicate, altimeter-cross-check, station-availability,
-  refused-file and skipped-name results. `summary_scans_a_directory_and_reports` covers this API.
-- **OA-AWC-018** An international SIGMET `AREA` with exactly one coordinate is accepted as a point
-  hazard (`GEOM_POINT`, one vertex) that covers nothing; an `AREA` of two coordinates, and a
-  one-coordinate area from any other product, is refused as `bad-geometry` (the AWC API schema
-  documents no other meaning); `describe_hazard_refusals` lists each refused record of a file.
-- **OA-AWC-019** A point's coordinate is compared with the position `rawSigmet` states after
-  `OBS AT` or `FCST AT` (minutes or whole-degree form, optional time); checked and disagreeing
-  points are counted, and a disagreement is never a refusal.
-- **OA-AWC-020** `point_hazards_near` returns the point hazards within a caller-chosen great-circle
-  distance of a position (and, optionally, whose altitude band contains an altitude), across the
-  antimeridian; it returns nothing for a negative or non-finite distance and never returns areas.
-- **OA-AWC-021** A PIREP with flight-level type `DURD` or `DURC` has no single flight level whatever
-  `fltLvl` says: the level is stored as none and `pirep_alt_ft` gives none; its layers are kept.
-- **OA-AWC-022** The scan reads each file with a length check and a capped read (`MAX_FILE_BYTES`, the
-  `oa-json` input limit); a larger file is listed as refused whole without being read.
-- **OA-AWC-023** `point_hazards_near` measures the WGS-84 geodesic distance (`oa-geo` inverse), not a spherical one.
+- **OA-AWC-015** No input panics: every prefix of a METAR sample and 400 seeded random byte
+  mutations of it give a table or a typed error.
 - **OA-AWC-024** The ISO timestamp parser's calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that
   do not exist in the month (29 February of a non-leap year, day 31 of a 30-day month); hour 24 is refused.
-- **OA-AWC-025** A TAF period with a broken or overcast layer that has no base sets
-  `FLAG_CEILING_UNKNOWN`; it is never read as no ceiling. The lowest known base is kept.
 
 ## M2 — Benchmark truth (oa-truth)
 
@@ -3336,19 +3217,6 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-SIM-011** An invalid site or profile (latitude, period, azimuth, coverage past the CAT048 range
   element, earth factor, non-finite bias, probability above one) is refused with a typed error, and a plot
   range past the CAT048 element is refused at encoding (see OA-SIM-024 and OA-SIM-025).
-- **OA-SIM-012** The ghost transform adds an aircraft with a new address on a straight track at the stated
-  speed and track, labels exactly those rows, and leaves every original row intact and in order.
-- **OA-SIM-013** The drift transform moves the victim's reports in the window by the stated rate times the
-  elapsed time along the stated bearing, labels exactly those rows, and changes nothing else.
-- **OA-SIM-014** The replay transform copies the victim's reports of a window shifted later in time, under
-  the victim's or another address, with the original positions, and labels them.
-- **OA-SIM-015** The duplicate-address transform re-sends a donor aircraft's reports under the victim's
-  address and labels them; the victim's and donor's own rows are unchanged.
-- **OA-SIM-016** Every spoof transform refuses an address already present (ghost), an address past its
-  width, a non-positive interval, shift or window, a victim or donor without reports and equal victim and
-  donor, with a typed error.
-- **OA-SIM-017** Transforms compose, and a detector's flags score against the labels as a confusion matrix
-  (true and false positives and negatives, and per attack kind) whose cells sum to the row count.
 - **OA-SIM-018** On a real ZAU clip a terminal and an en-route radar produce plots whose CAT048
   output decodes, with a detection rate within one percentage point of the profile's. Verified by a
   data run, not in CI.
@@ -3356,11 +3224,6 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   bytes for the same arguments, and refuses to run without the bias, coverage and split parameters.
 - **OA-SIM-020** Reading a clip drops only a record that cannot be read (position or flags out of range) and
   counts it; the other records of its frame are kept.
-- **OA-SIM-021** A ghost or drifted position is checked as a geographic position: latitude within 90 degrees
-  (a count past it is refused, for the start and for every row of the track) and longitude within 180, as a
-  typed `BadSpoof`; the pole and the antimeridian are accepted.
-- **OA-SIM-022** A ghost whose duration (`(count - 1) * interval`, in milliseconds and in nanoseconds) or last
-  timestamp does not fit in `i64` is refused with the typed `BadSpoof` before any row is made.
 - **OA-SIM-023** Reading a clip that ends inside a frame (a partial header or a partial body) keeps the valid
   frames and counts the partial frame with the frames that did not decode.
 - **OA-SIM-024** Encoding a plot whose azimuth is not finite or is outside 0 to 360 degrees, or whose range is
@@ -3383,37 +3246,6 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-SIM-031** A radar site's `epoch_ns` outside half the signed 64-bit nanosecond range is refused by
   `simulate_radar` with `SimError::BadSite("epoch")`, and the scan index, the scan start and the beam
   azimuth use checked or widened arithmetic, so no epoch or window overflows.
-- **OA-SIM-032** A drift window across the whole time range does not overflow in the elapsed time.
-- **OA-SIM-033** `adsb_error` gives a position bias to round(`bias_fraction` * N) of the N distinct addresses and a
-  latency to round(`lag_fraction` * N), chosen by a seeded shuffle, exactly for every seed; the two sets are chosen
-  independently.
-- **OA-SIM-034** A biased aircraft's reports are offset from the truth by `bias_mult` times one bound per aircraft, in a
-  direction fixed per aircraft.
-- **OA-SIM-035** A row with no usable NACp takes `bias_fallback_bound_m` as its bound where the aircraft has no usable NACp at all.
-- **OA-SIM-036** A lagged aircraft's report at time t carries the truth position and velocity of time t - L (whole
-  milliseconds), stamped at t.
-- **OA-SIM-037** Each lagged aircraft's L is constant and within `[lag_min_s, lag_max_s]`.
-- **OA-SIM-038** Each output row carries the label bits (`ERR_BIAS`, `ERR_LAG`) of the errors its aircraft has; a row
-  with no bits is the truth at its time.
-- **OA-SIM-039** The output depends only on the truth, the base reports and the parameters, and changes with the seed.
-- **OA-SIM-040** With no error the output is the truth at the base reports' times and addresses, every other field
-  copied, and rows the truth cannot answer are counted as dropped.
-- **OA-SIM-041** A fraction outside 0 to 1, a negative or non-finite multiple, bound or latency, an inverted latency
-  range or a latency above `MAX_LAG_S` is refused with `BadSpoof`.
-- **OA-SIM-043** A biased aircraft's magnitude uses one bound for all its rows: the median (upper middle) of its usable
-  NACp bounds, so a NACp that changes in flight does not change the offset.
-- **OA-SIM-044** With both fractions at one half, the biased and the lagged sets differ, for each of five seeds.
-- **OA-SIM-045** A generated row's time is its base row's time rounded to the nearest whole millisecond, exactly.
-- **OA-SIM-046** A lagged row's altitude and vertical rate are the truth's at t - L where it has them, else blank; its
-  geometric altitude is blank.
-- **OA-SIM-047** Rows left out are counted in total and by the label their aircraft would have carried; the counts add
-  up with the rows kept.
-- **OA-SIM-049** A lagged row whose time t - L the truth cannot answer is the truth at t stepped back along its
-  velocity by L (counted as extrapolated, by label and by reason, with its altitude and vertical rate blank), and is
-  left out only when the truth cannot answer at t or its velocity is not finite. Base columns of different lengths
-  (including `nac_p`) are refused.
-- **OA-SIM-048** Per-report noise is seeded, independent per row, and per axis of standard deviation
-  `hypot(noise_sigma_m, noise_bound_frac * row bound)`.
 - **OA-AST-025** A compound item kept as raw bytes may have a primary subfield whose last octet sets no bit
   (real trackers write one in I062/390) and goes back as it came; a compound item with no subitem is still
   refused; in a compound item decoded into fields the trailing zero octet is refused, naming its byte.
@@ -5949,23 +5781,6 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     - the SHA-256 of an evidence artifact, which the evidence-package verifier resolves.
 
     A review cannot clear incomplete coverage or out-of-order streams.
-- **OA-MIG-403** The SFDPS source-facts adapter (development only) reads one decoded `oa_fixm::Events`
-  row with its replay row identity.
-  - **What it keeps:** message time and receive time separately; the parser's absent, present and
-    malformed states; and typed handoff, controlling-unit and flight-data values.
-  - **Refusals and limits.** A missing mandatory column is refused. The adapter invents no
-    cross-side ordinal.
-  - **No claims** about controller intent, sector truth, point-outs, legacy alerts or amendment
-    deltas.
-- **OA-MIG-404** The SFDPS-to-M4 projection (development only, fixed capacity) maps validated row
-  facts to comparator events.
-  - **Handoffs.** Explicit SFDPS handoff event codes map to handoff phases. A cross-side key is valid
-    only when an independent caller supplies it.
-  - **Snapshots.** `controllingUnit` and flight-data records stay source snapshots: event state
-    unknown and no event key. They are not sector reassignments or amendment deltas.
-  - **Values.** A value with no lossless normalized form is shown as unknown or unsupported, never
-    truncated.
-  - **Not made up.** Point-out and alert records are never synthesized.
 - **OA-MIG-405** The candidate projection (development only, fixed capacity) exports `oa-flight`
   sector, handoff, plan-view, altitude and identity snapshots.
   - **Clocks.** Each field carries its source and availability clocks, taken from its stored stamps.

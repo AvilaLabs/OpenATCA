@@ -150,6 +150,10 @@ dependencies = [
 name = "oa-demo-scenario"
 version = "0.0.1"
 dependencies = [
+ "oa-arinc424",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
  "oa-sha256",
 ]
 

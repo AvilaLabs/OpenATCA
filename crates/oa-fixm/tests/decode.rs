@@ -979,7 +979,7 @@ fn namespaced_and_foreign_elements_are_unknown_not_decoded() {
     assert_eq!(r.dec.stats().unknown_elements, 0);
 }
 
-// REQ: OA-FIXM-028
+// REQ: OA-FIXM-019
 #[test]
 fn only_the_declared_core_namespace_is_normalized_for_profile_fields() {
     let valid = format!(
@@ -1263,7 +1263,7 @@ fn route_attribute_whitespace_is_normalised() {
     assert_eq!(route_text(&r.ev, 0), "AA BB CC");
 }
 
-// REQ: OA-FIXM-028
+// REQ: OA-FIXM-015
 #[test]
 fn route_attribute_xml_whitespace_is_preserved_with_character_references() {
     let xml = doc(&[message(
