@@ -38,9 +38,15 @@ jobs:
         run: |
           python3 .github/scripts/test_commit_hygiene.py
           python3 .github/scripts/check_commit_hygiene.py
+  # Mutation testing of every changed product line, split across runners so a large change
+  # finishes in about the time of its largest shard. Each shard builds its own baseline.
   safety-mutations:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -93,8 +99,23 @@ jobs:
             --package oa-track
             --package oa-track-core
             --package oa-adapt
+            --package oa-regional-session
+            --package oa-scope-replay
+            --package oa-airspace
+            --package oa-flight
+            --package oa-mva
+            --package oa-audit-log
           )
-          cargo mutants "${packages[@]}" --in-diff "$RUNNER_TEMP/safety-source.diff"
+          cargo mutants "${packages[@]}" --in-diff "$RUNNER_TEMP/safety-source.diff" \
+            --shard "${{ matrix.shard }}/12" --output "$RUNNER_TEMP"
+      - name: Keep the mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 14
   check:
     runs-on: ubuntu-24.04
     steps:
