@@ -403,12 +403,25 @@ struct CausalOrder {
 }
 const _: () = assert!(core::mem::size_of::<CausalOrder>() == 16);
 
-/// One entry per live address. It replaces the prior eight-byte ground timestamp with a
-/// 24-byte latest-order/flag value, adding at most 16 bytes per configured live-track slot.
+/// What the latest ground evidence for an address says. Three inputs are kept apart: an airborne
+/// position (`Airborne`), a ground report (`OnGround`), and a tie or a contradicted ground report
+/// (`Unknown`). The default is `Airborne`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+enum GroundEvidence {
+    #[default]
+    Airborne,
+    OnGround,
+    Unknown,
+}
+
+/// One entry per live address: the latest causal order and what that evidence says. It replaces
+/// the prior eight-byte ground timestamp with a 24-byte value, adding at most 16 bytes per
+/// configured live-track slot. It is only ever cloned for a checkpoint, never written as bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GroundCausality {
     latest: CausalOrder,
-    on_ground: bool,
+    state: GroundEvidence,
 }
 const _: () = assert!(core::mem::size_of::<GroundCausality>() == 24);
 
@@ -441,8 +454,12 @@ pub(crate) fn phase_candidate_status(
         source_ns: event.source_ns,
         sequence: event.sequence,
     };
-    let on_ground = matches!(event.kind, EventKind::Ground);
-    Ok(if ground_resolution(evidence, order, on_ground).is_some() {
+    let reported = if matches!(event.kind, EventKind::Ground) {
+        GroundEvidence::OnGround
+    } else {
+        GroundEvidence::Unknown
+    };
+    Ok(if ground_resolution(evidence, order, reported).is_some() {
         PhaseCandidateStatus::Applicable
     } else {
         PhaseCandidateStatus::Stale
@@ -476,30 +493,30 @@ fn prune_ground_transitions(
 /// (a report stamped up to the allowed 2 s ahead of its receipt has a negative age and holds).
 fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_ns: i64) -> bool {
     ground.get(&address).is_some_and(|evidence| {
-        evidence.on_ground && now_ns.saturating_sub(evidence.latest.source_ns) < GROUND_EXPIRY_NS
+        evidence.state == GroundEvidence::OnGround
+            && now_ns.saturating_sub(evidence.latest.source_ns) < GROUND_EXPIRY_NS
     })
 }
 
-/// The ground state a block shows, from the session's one ground field, `GroundCausality::on_ground`:
-/// a ground report under [`GROUND_EXPIRY_NS`] old is `OnGround`; one that has expired (`on_ground`
-/// still set, the report old) is `Unknown`, as OA-REG-022 says. Everything else, no entry, or
-/// `on_ground` clear, claims nothing: the same clear flag is written by an airborne position, by a
-/// tie and by a contradicted ground report (all three go through `ground_resolution` with
-/// `on_ground == false`), so the session cannot tell them apart and none is shown as ground.
+/// The ground state a block shows, from `GroundCausality::state`. `OnGround` under
+/// [`GROUND_EXPIRY_NS`] old shows `OnGround`; an expired one shows `Unknown` (OA-REG-022).
+/// `Unknown` (a tie, or a contradicted ground report) shows `Unknown` and does not expire: only a
+/// later airborne position or ground report changes it. `Airborne` or no entry shows nothing.
 fn ground_for_block(
     ground: &BTreeMap<u32, GroundCausality>,
     address: u32,
     now_ns: i64,
 ) -> TrafficGround {
-    match ground.get(&address) {
-        Some(evidence) if evidence.on_ground => {
+    match ground.get(&address).map(|evidence| evidence.state) {
+        Some(GroundEvidence::OnGround) => {
             if ground_is_current(ground, address, now_ns) {
                 TrafficGround::OnGround
             } else {
                 TrafficGround::Unknown
             }
         }
-        _ => TrafficGround::NotReported,
+        Some(GroundEvidence::Unknown) => TrafficGround::Unknown,
+        Some(GroundEvidence::Airborne) | None => TrafficGround::NotReported,
     }
 }
 
@@ -523,36 +540,35 @@ fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32, 
     }
 }
 
-/// What a ground (`on_ground`) or position/unknown (`!on_ground`) report at `order` does to an
-/// address's ground evidence: the new latest order and state, or `None` when the report is stale.
-/// A ground report and a position report at one source time cannot be ordered by the stream: they
-/// resolve to GROUND_UNKNOWN whichever came first. Otherwise the later `(source time, sequence)`
-/// wins.
+/// What a report of state `reported` at `order` does to an address's ground evidence: the new
+/// latest order and state, or `None` when the report is stale. The later `(source time, sequence)`
+/// wins. Two reports at one source time with different states cannot be ordered by the stream:
+/// the result is `Unknown`, whichever came first.
 fn ground_resolution(
     evidence: &GroundCausality,
     order: CausalOrder,
-    on_ground: bool,
-) -> Option<(CausalOrder, bool)> {
-    if order.source_ns == evidence.latest.source_ns && on_ground != evidence.on_ground {
-        return Some((order.max(evidence.latest), false));
+    reported: GroundEvidence,
+) -> Option<(CausalOrder, GroundEvidence)> {
+    if order.source_ns == evidence.latest.source_ns && reported != evidence.state {
+        return Some((order.max(evidence.latest), GroundEvidence::Unknown));
     }
-    (order > evidence.latest).then_some((order, on_ground))
+    (order > evidence.latest).then_some((order, reported))
 }
 
 fn advance_if_newer(
     s: &mut Surveillance,
     address: u32,
     order: CausalOrder,
-    on_ground: bool,
+    reported: GroundEvidence,
 ) -> bool {
     let Some(evidence) = s.ground_transitions.get_mut(&address) else {
         return false;
     };
-    let Some((latest, state)) = ground_resolution(evidence, order, on_ground) else {
+    let Some((latest, state)) = ground_resolution(evidence, order, reported) else {
         return false;
     };
     evidence.latest = latest;
-    evidence.on_ground = state;
+    evidence.state = state;
     true
 }
 
@@ -562,7 +578,7 @@ fn update_position_causality(
     order: CausalOrder,
 ) -> Result<(), String> {
     if s.ground_transitions.contains_key(&address) {
-        advance_if_newer(s, address, order, false);
+        advance_if_newer(s, address, order, GroundEvidence::Airborne);
         return Ok(());
     }
     if !tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address) {
@@ -584,7 +600,7 @@ fn update_position_causality(
         address,
         GroundCausality {
             latest: order,
-            on_ground: false,
+            state: GroundEvidence::Airborne,
         },
     );
     Ok(())
@@ -1663,7 +1679,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
         }
         EventKind::GroundUnknown => {
             // This report has valid source order but no geometry fit for the tracker. It may
-            // clear older positive ground evidence only; it is not a health or filter update.
+            // replace older ground evidence with `Unknown` only; it is not a health or filter update.
             apply_ground_unknown_event(s, event);
         }
         EventKind::Operator(_) => {}
@@ -1690,7 +1706,7 @@ fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(
     if !s.ground_transitions.contains_key(&address) {
         return Err("matched track has no bounded ground-causality entry".into());
     }
-    if !advance_if_newer(s, address, order, true) {
+    if !advance_if_newer(s, address, order, GroundEvidence::OnGround) {
         s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
         return Ok(());
     }
@@ -1704,7 +1720,7 @@ fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
         source_ns: event.source_ns,
         sequence: event.sequence,
     };
-    advance_if_newer(s, address, order, false);
+    advance_if_newer(s, address, order, GroundEvidence::Unknown);
 }
 
 fn measurement_rejected(before: TrackerStats, after: TrackerStats) -> bool {
@@ -5841,16 +5857,16 @@ mod tests {
         // never count as transitions.
         assert_eq!(frame.ground_transitions_applied, 4);
         assert_eq!(frame.ground_transitions_stale, 0);
-        for (address, order, on_ground) in [
-            (pos_then_ground, 11, false),
-            (ground_then_pos, 13, false),
-            (newer_source, 14, true),
-            (exact_tie, 16, false),
+        for (address, order, evidence) in [
+            (pos_then_ground, 11, GroundEvidence::Unknown),
+            (ground_then_pos, 13, GroundEvidence::Unknown),
+            (newer_source, 14, GroundEvidence::OnGround),
+            (exact_tie, 16, GroundEvidence::Unknown),
         ] {
             assert!(s.ground_transitions.get(&address).is_some_and(|state| {
-                state.on_ground == on_ground && state.latest.sequence == order
+                state.state == evidence && state.latest.sequence == order
             }));
-            let expected = if on_ground {
+            let expected = if evidence == GroundEvidence::OnGround {
                 (oa_ca::ON_GROUND, oa_msaw::ON_GROUND)
             } else {
                 (oa_ca::GROUND_UNKNOWN, oa_msaw::GROUND_UNKNOWN)
@@ -10269,12 +10285,12 @@ mod tests {
 
     // Mutation killed: show ground for a track that was never reported on the ground, keep it after
     // an airborne position, or show an expired report as current.
-    // `ground_for_block` reads the one field `GroundCausality::on_ground`. No entry: nothing
-    // reported, no tag. `on_ground` clear (an airborne position, a tie, a contradicted report all
-    // leave it so): no tag. `on_ground` set and the report under GROUND_EXPIRY_NS (15 s) old:
-    // on the ground. Set and 15 s old or older: unknown (OA-REG-022). A report stamped ahead of
-    // `now` has a negative age and holds.
+    // `ground_for_block` reads `GroundCausality::state`. No entry, or `Airborne`: no tag.
+    // `OnGround` and the report under GROUND_EXPIRY_NS (15 s) old: on the ground. `OnGround` and
+    // 15 s old or older: unknown (OA-REG-022). `Unknown` (a tie or a contradicted report): unknown
+    // at any age. A report stamped ahead of `now` has a negative age and holds.
     // REQ: OA-DSP-088
+    // REQ: OA-REG-022
     #[test]
     fn the_ground_state_of_a_block_follows_the_sessions_ground_field() {
         let order = |source_ns| CausalOrder {
@@ -10286,14 +10302,21 @@ mod tests {
             1,
             GroundCausality {
                 latest: order(100 * SECOND_NS),
-                on_ground: true,
+                state: GroundEvidence::OnGround,
             },
         );
         ground.insert(
             2,
             GroundCausality {
                 latest: order(100 * SECOND_NS),
-                on_ground: false,
+                state: GroundEvidence::Airborne,
+            },
+        );
+        ground.insert(
+            4,
+            GroundCausality {
+                latest: order(100 * SECOND_NS),
+                state: GroundEvidence::Unknown,
             },
         );
         let at = |address, seconds_after: i64| {
@@ -10322,6 +10345,9 @@ mod tests {
             TrafficGround::Unknown
         );
         assert_eq!(at(1, 20), TrafficGround::Unknown);
+        assert_eq!(at(4, 0), TrafficGround::Unknown, "tie or contradicted");
+        assert_eq!(at(4, 20), TrafficGround::Unknown, "unknown does not expire");
+        assert_eq!(at(4, 3_600), TrafficGround::Unknown);
     }
 
     // Mutation killed: tag a track that has no ground history, miss a ground report, or keep `GND`
@@ -10385,5 +10411,245 @@ mod tests {
         let texts = frame(&mut s, 4, false)?;
         assert_eq!(count(&texts, "GND") + count(&texts, "GND?"), 0, "{texts:?}");
         Ok(())
+    }
+
+    fn ground_unknown(
+        receipt_ns: i64,
+        source_ns: i64,
+        address: u32,
+        sequence: u64,
+    ) -> NormalizedEvent {
+        let mut event = ground(receipt_ns, source_ns, address, sequence);
+        event.kind = EventKind::GroundUnknown;
+        event
+    }
+
+    /// One frame at `seconds` with `events`, rendered; the text of every data-block row.
+    fn block_texts(
+        s: &mut Surveillance,
+        seconds: i64,
+        events: &[NormalizedEvent],
+    ) -> Result<Vec<String>, String> {
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: TrafficGround::NotReported,
+            })
+        };
+        surveillance_begin(s, seconds * SECOND_NS)?;
+        for event in events {
+            surveillance_event(s, event)?;
+        }
+        surveillance_finish_with_traffic_policy_and_track_period(
+            s,
+            None,
+            true,
+            None,
+            &mut selector,
+            SECOND_NS,
+        )?;
+        Ok((0..s.scope.list.texts.layer.len())
+            .filter(|&row| s.scope.list.texts.layer.get(row) == Some(&LAYER_BLOCK))
+            .map(|row| text_at(&s.scope.list, row).to_owned())
+            .collect())
+    }
+
+    fn tag_count(texts: &[String], what: &str) -> usize {
+        texts.iter().filter(|t| *t == what).count()
+    }
+
+    // Mutation killed: show nothing, or `GND`, for a ground report and a position report at one
+    // source time. The stream cannot order them, so the block shows `GND?` in either arrival order.
+    // REQ: OA-DSP-088
+    // REQ: OA-REG-022
+    #[test]
+    fn a_ground_and_position_tie_shows_gnd_question_in_either_order() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let [pos_first, ground_first] = [0x123456, 0x123457];
+        seed_confirmed_tracks(&mut s, &[pos_first, ground_first])?;
+        let tied = 3 * SECOND_NS;
+        let texts = block_texts(
+            &mut s,
+            3,
+            &[
+                position(tied, tied, pos_first, 10),
+                ground(tied, tied, pos_first, 11),
+                ground(tied, tied, ground_first, 12),
+                position(tied, tied, ground_first, 13),
+            ],
+        )?;
+        assert_eq!(tag_count(&texts, "GND?"), 2, "{texts:?}");
+        assert_eq!(tag_count(&texts, "GND"), 0, "{texts:?}");
+        Ok(())
+    }
+
+    // Mutation killed: show nothing for a ground report the stream contradicts (a ground flag at
+    // 300 kt becomes GroundUnknown), whether it follows an airborne position or a ground report.
+    // REQ: OA-DSP-088
+    #[test]
+    fn a_contradicted_ground_report_shows_gnd_question() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let [after_position, after_ground] = [0x123456, 0x123457];
+        seed_confirmed_tracks(&mut s, &[after_position, after_ground])?;
+        let texts = block_texts(
+            &mut s,
+            3,
+            &[ground(3 * SECOND_NS, 3 * SECOND_NS, after_ground, 10)],
+        )?;
+        assert_eq!(tag_count(&texts, "GND"), 1, "{texts:?}");
+        let at = 4 * SECOND_NS;
+        let texts = block_texts(
+            &mut s,
+            4,
+            &[
+                ground_unknown(at, at, after_position, 11),
+                ground_unknown(at, at, after_ground, 12),
+            ],
+        )?;
+        assert_eq!(tag_count(&texts, "GND?"), 2, "{texts:?}");
+        assert_eq!(tag_count(&texts, "GND"), 0, "{texts:?}");
+        Ok(())
+    }
+
+    // Mutation killed: let `Unknown` expire like a ground report, or fail to clear it on a later
+    // airborne position, or to replace it on a later ground report.
+    // REQ: OA-DSP-088
+    // REQ: OA-REG-022
+    #[test]
+    fn unknown_ground_persists_until_a_later_position_or_ground_report() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let [to_airborne, to_ground] = [0x123456, 0x123457];
+        seed_confirmed_tracks(&mut s, &[to_airborne, to_ground])?;
+        let at = 3 * SECOND_NS;
+        block_texts(
+            &mut s,
+            3,
+            &[
+                ground_unknown(at, at, to_airborne, 10),
+                ground_unknown(at, at, to_ground, 11),
+            ],
+        )?;
+        // Well past GROUND_EXPIRY_NS with no new report, the state is still unknown.
+        for address in [to_airborne, to_ground] {
+            assert_eq!(
+                ground_for_block(&s.ground_transitions, address, at + GROUND_EXPIRY_NS * 4),
+                TrafficGround::Unknown
+            );
+            assert_eq!(
+                ground_state_for_track(&s.ground_transitions, address, at + GROUND_EXPIRY_NS * 4),
+                oa_ca::GROUND_UNKNOWN
+            );
+        }
+        let texts = block_texts(&mut s, 4, &[])?;
+        assert_eq!(tag_count(&texts, "GND?"), 2, "{texts:?}");
+        let later = 5 * SECOND_NS;
+        let texts = block_texts(
+            &mut s,
+            5,
+            &[
+                position(later, later, to_airborne, 12),
+                ground(later, later, to_ground, 13),
+            ],
+        )?;
+        assert_eq!(tag_count(&texts, "GND?"), 0, "{texts:?}");
+        assert_eq!(tag_count(&texts, "GND"), 1, "{texts:?}");
+        assert_eq!(
+            ground_for_block(&s.ground_transitions, to_airborne, later),
+            TrafficGround::NotReported
+        );
+        assert_eq!(
+            ground_for_block(&s.ground_transitions, to_ground, later),
+            TrafficGround::OnGround
+        );
+        Ok(())
+    }
+
+    // Mutation killed: show an expired ground report as `GND` or as nothing; it is `GND?`.
+    // REQ: OA-DSP-088
+    // REQ: OA-REG-022
+    #[test]
+    fn an_expired_ground_report_is_still_gnd_question() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let address = 0x123456;
+        seed_confirmed_tracks(&mut s, &[address])?;
+        let at = 3 * SECOND_NS;
+        block_texts(&mut s, 3, &[ground(at, at, address, 10)])?;
+        assert_eq!(
+            ground_for_block(&s.ground_transitions, address, at + GROUND_EXPIRY_NS - 1),
+            TrafficGround::OnGround
+        );
+        assert_eq!(
+            ground_for_block(&s.ground_transitions, address, at + GROUND_EXPIRY_NS),
+            TrafficGround::Unknown
+        );
+        Ok(())
+    }
+
+    // Mutation killed: hand conflict alert or MSAW anything but GROUND_UNKNOWN for a tie or an
+    // unknown ground state.
+    // REQ: OA-DSP-088
+    // REQ: OA-REG-022
+    #[test]
+    fn a_tie_and_an_unknown_ground_state_give_conflict_alert_and_msaw_ground_unknown(
+    ) -> Result<(), String> {
+        let mut s = new_surveillance();
+        let [tie, unknown] = [0x123456, 0x123457];
+        seed_confirmed_tracks(&mut s, &[tie, unknown])?;
+        let at = 3 * SECOND_NS;
+        block_texts(
+            &mut s,
+            3,
+            &[
+                position(at, at, tie, 10),
+                ground(at, at, tie, 11),
+                ground_unknown(at, at, unknown, 12),
+            ],
+        )?;
+        for address in [tie, unknown] {
+            assert_eq!(
+                ground_state_for_track(&s.ground_transitions, address, at),
+                oa_ca::GROUND_UNKNOWN
+            );
+            assert_eq!(
+                ground_state_for_msaw(&s.ground_transitions, address, at),
+                oa_msaw::GROUND_UNKNOWN
+            );
+        }
+        Ok(())
+    }
+
+    // Mutation killed: treat a report with exactly the latest `(source time, sequence)` as newer.
+    // It is a replay, so it is stale; a later sequence at the same time and state still wins.
+    // REQ: OA-DSP-088
+    // REQ: OA-REG-022
+    #[test]
+    fn a_report_at_the_latest_order_is_stale_and_a_later_sequence_wins() {
+        let order = |sequence| CausalOrder {
+            source_ns: 3 * SECOND_NS,
+            sequence,
+        };
+        let evidence = GroundCausality {
+            latest: order(5),
+            state: GroundEvidence::OnGround,
+        };
+        assert_eq!(
+            ground_resolution(&evidence, order(5), GroundEvidence::OnGround),
+            None
+        );
+        assert_eq!(
+            ground_resolution(&evidence, order(6), GroundEvidence::OnGround),
+            Some((order(6), GroundEvidence::OnGround))
+        );
+        assert_eq!(
+            ground_resolution(&evidence, order(4), GroundEvidence::OnGround),
+            None
+        );
+        // A different state at the same source time is a tie: unknown, at the later order.
+        assert_eq!(
+            ground_resolution(&evidence, order(4), GroundEvidence::Airborne),
+            Some((order(5), GroundEvidence::Unknown))
+        );
     }
 }
