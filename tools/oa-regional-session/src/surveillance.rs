@@ -1,6 +1,10 @@
 //! Offline regional surveillance composition (**shell**, B1/B3/C6). Real tracker output at
 //! the issue tick feeds both conflict alert and scope; intended routes never suppress CA.
 
+use crate::block_grid::{
+    BlockGrid, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED, BLOCK_KIND_PRIORITY,
+    BLOCK_KIND_SYMBOL,
+};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::track_counts::{
     alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
@@ -278,6 +282,8 @@ pub struct Surveillance {
     data_blocks_decluttered: usize,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
+    /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
+    block_grid: BlockGrid,
     /// Addresses (strictly increasing) whose traffic detail is `SymbolOnly` in the current frame:
     /// the renderer draws their symbol and no data block, so block collection expects none.
     symbol_only_targets: Vec<u32>,
@@ -376,6 +382,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
         )?,
+        block_grid: source.block_grid.empty_like()?,
         symbol_only_targets: crate::checkpoint::clone_vec(
             &source.symbol_only_targets,
             source.symbol_only_targets.capacity(),
@@ -1126,6 +1133,16 @@ pub fn surveillance_new_with_profile_and_ca(
         data_blocks_decluttered: 0,
         priority_text_start: None,
         traffic_blocks: Vec::new(),
+        block_grid: BlockGrid::new(
+            if profile.render_scope {
+                profile.max_tracks
+            } else {
+                0
+            },
+            profile.frame_width,
+            profile.frame_height,
+            BLOCK_GRID_TEXT_ENTRIES,
+        )?,
         symbol_only_targets: Vec::new(),
     })
 }
@@ -2788,14 +2805,17 @@ fn render_scope_frame(
         context.traffic_block_policies,
     ));
     let mut counts = BlockCounts::default();
-    let mut map_labels_yielded = declutter_scope_blocks(
+    let mut map_labels_yielded = declutter_blocks(
         &mut s.scope.list,
-        &s.scope.view.proj,
-        &displayed,
-        &s.symbol_only_targets,
+        &BlockPass {
+            projection: &s.scope.view.proj,
+            targets: &displayed,
+            symbol_only: &s.symbol_only_targets,
+            obstacle_start: None,
+        },
         &mut s.traffic_blocks,
-        None,
         &mut counts,
+        &mut s.block_grid,
     )?;
     let appended_text_start = s.scope.list.texts.x.len();
     let names = current_callsigns(s, context.tracks);
@@ -2821,14 +2841,17 @@ fn render_scope_frame(
         &names,
     )?;
     map_labels_yielded = map_labels_yielded
-        .checked_add(declutter_scope_blocks(
+        .checked_add(declutter_blocks(
             &mut s.scope.list,
-            &s.scope.view.proj,
-            &targets_columns(&s.scope.set),
-            &s.symbol_only_targets,
+            &BlockPass {
+                projection: &s.scope.view.proj,
+                targets: &targets_columns(&s.scope.set),
+                symbol_only: &s.symbol_only_targets,
+                obstacle_start: Some(appended_text_start),
+            },
             &mut s.traffic_blocks,
-            Some(appended_text_start),
             &mut counts,
+            &mut s.block_grid,
         )?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
@@ -3634,7 +3657,7 @@ fn block_bounds(list: &DisplayList, start: usize, end: usize) -> Result<TextBoun
     bounds.ok_or_else(|| "empty traffic text block".into())
 }
 
-fn overlap_area(a: TextBounds, b: TextBounds) -> i64 {
+pub(crate) fn overlap_area(a: TextBounds, b: TextBounds) -> i64 {
     i64::from((a.x1.min(b.x1) - a.x0.max(b.x0)).max(0))
         .saturating_mul(i64::from((a.y1.min(b.y1) - a.y0.max(b.y0)).max(0)))
 }
@@ -3650,13 +3673,135 @@ fn symbol_bounds(center: (i32, i32)) -> TextBounds {
     }
 }
 
+/// The obstacles of the exhaustive placement, the reference the indexed one is tested against.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct BlockPlacementObstacles<'a> {
     placed: &'a [TextBounds],
     priority: &'a [TextBounds],
 }
+#[cfg(test)]
 const _: () = assert!(core::mem::size_of::<BlockPlacementObstacles<'_>>() == 32);
+
+/// What a candidate block position is tested against. Every method is a sum or an any over the
+/// obstacles it names, so the order in which an implementation visits them cannot change a result.
+trait BlockObstacles {
+    /// Total overlap area with the warning text, which a block must never cover.
+    fn priority_overlap(&self, candidate: TextBounds) -> i64;
+    /// Total overlap area with the placed blocks and the symbols, and with the map labels when
+    /// `with_map` is set.
+    fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64;
+    /// Whether any map label overlaps `bounds`.
+    fn label_hit(&self, bounds: TextBounds) -> bool;
+    /// Whether warning text, a placed block or a symbol overlaps `bounds`.
+    fn blocked(&self, bounds: TextBounds) -> bool;
+}
+
+/// The obstacles as the exhaustive placement tests them: every one, in turn.
+#[cfg(test)]
+struct BruteScene<'a> {
+    obstacles: BlockPlacementObstacles<'a>,
+    symbols: &'a [(i32, i32)],
+    labels: &'a [(usize, TextBounds)],
+}
+
+#[cfg(test)]
+impl BlockObstacles for BruteScene<'_> {
+    fn priority_overlap(&self, candidate: TextBounds) -> i64 {
+        self.obstacles.priority.iter().fold(0i64, |sum, &bounds| {
+            sum.saturating_add(overlap_area(candidate, bounds))
+        })
+    }
+
+    fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64 {
+        let labels: &[(usize, TextBounds)] = if with_map { self.labels } else { &[] };
+        self.obstacles
+            .placed
+            .iter()
+            .fold(0i64, |sum, &bounds| {
+                sum.saturating_add(overlap_area(candidate, bounds))
+            })
+            .saturating_add(self.symbols.iter().fold(0i64, |sum, &at| {
+                sum.saturating_add(overlap_area(candidate, symbol_bounds(at)))
+            }))
+            .saturating_add(labels.iter().fold(0i64, |sum, (_, bounds)| {
+                sum.saturating_add(overlap_area(candidate, *bounds))
+            }))
+    }
+
+    fn label_hit(&self, bounds: TextBounds) -> bool {
+        self.labels
+            .iter()
+            .any(|(_, label)| overlap_area(bounds, *label) > 0)
+    }
+
+    fn blocked(&self, bounds: TextBounds) -> bool {
+        self.obstacles
+            .priority
+            .iter()
+            .chain(self.obstacles.placed)
+            .any(|obstacle| overlap_area(bounds, *obstacle) > 0)
+            || self
+                .symbols
+                .iter()
+                .any(|&center| overlap_area(bounds, symbol_bounds(center)) > 0)
+    }
+}
+
+/// The obstacles of one declutter pass, looked up through the grid: only those in the cells a
+/// candidate covers are tested, and the sums are the same as the exhaustive ones.
+struct GridScene<'a> {
+    grid: &'a BlockGrid,
+    priority: &'a [TextBounds],
+    placed: &'a [TextBounds],
+    symbols: &'a [TextBounds],
+    labels: &'a [(usize, TextBounds)],
+    #[cfg(test)]
+    centers: &'a [(i32, i32)],
+}
+
+impl BlockObstacles for GridScene<'_> {
+    fn priority_overlap(&self, candidate: TextBounds) -> i64 {
+        self.grid
+            .overlap_sum(BLOCK_KIND_PRIORITY, candidate, self.priority, |b| *b)
+    }
+
+    fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64 {
+        let labels = if with_map {
+            self.grid
+                .overlap_sum(BLOCK_KIND_LABEL, candidate, self.labels, |(_, b)| *b)
+        } else {
+            0
+        };
+        self.grid
+            .overlap_sum(BLOCK_KIND_PLACED, candidate, self.placed, |b| *b)
+            .saturating_add(self.grid.overlap_sum(
+                BLOCK_KIND_SYMBOL,
+                candidate,
+                self.symbols,
+                |b| *b,
+            ))
+            .saturating_add(labels)
+    }
+
+    fn label_hit(&self, bounds: TextBounds) -> bool {
+        self.grid
+            .any_overlap(BLOCK_KIND_LABEL, bounds, self.labels, |(_, b)| *b)
+    }
+
+    fn blocked(&self, bounds: TextBounds) -> bool {
+        self.grid
+            .any_overlap(BLOCK_KIND_PRIORITY, bounds, self.priority, |b| *b)
+            || self
+                .grid
+                .any_overlap(BLOCK_KIND_PLACED, bounds, self.placed, |b| *b)
+            || self
+                .grid
+                .any_overlap(BLOCK_KIND_SYMBOL, bounds, self.symbols, |b| *b)
+    }
+}
+
 const BLOCK_PLACEMENT_DIRECTIONS: [(i32, i32); 8] = [
     (1, -1),
     (1, 0),
@@ -3674,6 +3819,8 @@ const BLOCK_PLACEMENT_MAX_CANDIDATES: usize =
     BLOCK_PLACEMENT_DIRECTIONS.len() * (BLOCK_PLACEMENT_BASE_DISTANCES_PX.len() + 1);
 const _: () = assert!(BLOCK_PLACEMENT_MAX_CANDIDATES == 24);
 
+/// The exhaustive placement of a block, as the tests state it.
+#[cfg(test)]
 fn choose_block_bounds(
     center: (i32, i32),
     width: i32,
@@ -3681,6 +3828,24 @@ fn choose_block_bounds(
     obstacles: BlockPlacementObstacles<'_>,
     symbols: &[(i32, i32)],
     map_labels: &[(usize, TextBounds)],
+    projection: &Projection,
+) -> TextBounds {
+    let scene = BruteScene {
+        obstacles,
+        symbols,
+        labels: map_labels,
+    };
+    place_block_bounds(center, width, height, &scene, true, projection)
+}
+
+/// The best of the candidate positions around `center` for a block `width` by `height`, with the
+/// map labels counted as soft costs when `with_map` is set.
+fn place_block_bounds(
+    center: (i32, i32),
+    width: i32,
+    height: i32,
+    scene: &impl BlockObstacles,
+    with_map: bool,
     projection: &Projection,
 ) -> TextBounds {
     let (x, y) = (center.0 / 16, center.1 / 16);
@@ -3728,21 +3893,8 @@ fn choose_block_bounds(
         };
         let outside =
             (i64::from(width) * i64::from(height)).saturating_sub(overlap_area(candidate, view));
-        let priority_overlap = obstacles.priority.iter().fold(0i64, |sum, &bounds| {
-            sum.saturating_add(overlap_area(candidate, bounds))
-        });
-        let ordinary_overlap = obstacles
-            .placed
-            .iter()
-            .fold(0i64, |sum, &bounds| {
-                sum.saturating_add(overlap_area(candidate, bounds))
-            })
-            .saturating_add(symbols.iter().fold(0i64, |sum, &at| {
-                sum.saturating_add(overlap_area(candidate, symbol_bounds(at)))
-            }))
-            .saturating_add(map_labels.iter().fold(0i64, |sum, (_, bounds)| {
-                sum.saturating_add(overlap_area(candidate, *bounds))
-            }));
+        let priority_overlap = scene.priority_overlap(candidate);
+        let ordinary_overlap = scene.ordinary_overlap(candidate, with_map);
         // Warning text is a hard exclusion; ordinary scene collisions remain soft costs.
         let cost = (
             priority_overlap,
@@ -4071,18 +4223,9 @@ fn collect_priority_text_bounds(
 fn block_candidate_is_safe(
     projection: &Projection,
     bounds: TextBounds,
-    obstacles: BlockPlacementObstacles<'_>,
-    symbols: &[(i32, i32)],
+    scene: &impl BlockObstacles,
 ) -> bool {
-    block_bounds_in_view(projection, bounds)
-        && obstacles
-            .priority
-            .iter()
-            .chain(obstacles.placed)
-            .all(|obstacle| overlap_area(bounds, *obstacle) == 0)
-        && symbols
-            .iter()
-            .all(|&center| overlap_area(bounds, symbol_bounds(center)) == 0)
+    block_bounds_in_view(projection, bounds) && !scene.blocked(bounds)
 }
 
 /// Where one block goes.
@@ -4096,6 +4239,8 @@ enum BlockChoice {
     NotPlaced,
 }
 
+/// The exhaustive choice of a block's place, as the tests state it.
+#[cfg(test)]
 fn choose_renderable_block(
     group: &BlockGroup,
     list: &DisplayList,
@@ -4104,51 +4249,45 @@ fn choose_renderable_block(
     symbols: &[(i32, i32)],
     labels: &[(usize, TextBounds)],
 ) -> Result<BlockChoice, String> {
-    let width = group.original.x1 - group.original.x0;
-    let height = group.original.y1 - group.original.y0;
-    let with_map = choose_block_bounds(
-        group.center,
-        width,
-        height,
+    let scene = BruteScene {
         obstacles,
         symbols,
         labels,
-        projection,
-    );
-    let without_map = choose_block_bounds(
-        group.center,
-        width,
-        height,
-        obstacles,
-        symbols,
-        &[],
-        projection,
-    );
-    let full = if labels
-        .iter()
-        .any(|(_, bounds)| overlap_area(without_map, *bounds) > 0)
-    {
+    };
+    place_renderable_block(group, list, projection, &scene)
+}
+
+fn place_renderable_block(
+    group: &BlockGroup,
+    list: &DisplayList,
+    projection: &Projection,
+    scene: &impl BlockObstacles,
+) -> Result<BlockChoice, String> {
+    let width = group.original.x1 - group.original.x0;
+    let height = group.original.y1 - group.original.y0;
+    let with_map = place_block_bounds(group.center, width, height, scene, true, projection);
+    let without_map = place_block_bounds(group.center, width, height, scene, false, projection);
+    let full = if scene.label_hit(without_map) {
         without_map
     } else {
         with_map
     };
-    if block_candidate_is_safe(projection, full, obstacles, symbols) {
+    if block_candidate_is_safe(projection, full, scene) {
         return Ok(BlockChoice::Whole(full));
     }
 
     let Some(reduced) = reduced_block(list, group)? else {
         return Ok(BlockChoice::NotPlaced);
     };
-    let short = choose_block_bounds(
+    let short = place_block_bounds(
         group.center,
         reduced.bounds.x1 - reduced.bounds.x0,
         reduced.bounds.y1 - reduced.bounds.y0,
-        obstacles,
-        symbols,
-        labels,
+        scene,
+        true,
         projection,
     );
-    if block_candidate_is_safe(projection, short, obstacles, symbols) {
+    if block_candidate_is_safe(projection, short, scene) {
         Ok(BlockChoice::Shortened(Reduced {
             bounds: short,
             ..reduced
@@ -4156,6 +4295,33 @@ fn choose_renderable_block(
     } else {
         Ok(BlockChoice::NotPlaced)
     }
+}
+
+/// The scene of the group in the exhaustive placement: only the map labels near the block count.
+#[cfg(test)]
+fn choose_block_exhaustively(
+    group: &BlockGroup,
+    list: &DisplayList,
+    projection: &Projection,
+    scene: &GridScene<'_>,
+) -> Result<BlockChoice, String> {
+    let labels = map_rows_near_block(
+        scene.labels,
+        group.center,
+        group.original.x1 - group.original.x0,
+        group.original.y1 - group.original.y0,
+    );
+    choose_renderable_block(
+        group,
+        list,
+        projection,
+        BlockPlacementObstacles {
+            placed: scene.placed,
+            priority: scene.priority,
+        },
+        scene.centers,
+        &labels,
+    )
 }
 
 fn move_block_rows(
@@ -4215,6 +4381,7 @@ fn apply_reduced(
     hide_block_rows_from(list, group, reduced.kept)
 }
 
+#[cfg(test)]
 fn map_rows_near_block(
     map_rows: &[(usize, TextBounds)],
     center: (i32, i32),
@@ -4302,6 +4469,30 @@ fn yield_map_labels_against_appended_text(
     yield_map_labels_in_bounds(list, &mut map_rows, &obstacles)
 }
 
+/// Where one group's block goes. The tests can run the exhaustive placement in its place.
+fn choose_block(
+    group: &BlockGroup,
+    list: &DisplayList,
+    projection: &Projection,
+    scene: &GridScene<'_>,
+) -> Result<BlockChoice, String> {
+    #[cfg(test)]
+    if scene.grid.exhaustive {
+        return choose_block_exhaustively(group, list, projection, scene);
+    }
+    place_renderable_block(group, list, projection, scene)
+}
+
+/// What one declutter pass lays out and against what.
+struct BlockPass<'a> {
+    projection: &'a Projection,
+    targets: &'a oa_display::core::traffic::TargetColumns<'a>,
+    symbol_only: &'a [u32],
+    obstacle_start: Option<usize>,
+}
+
+/// A declutter pass over a list with the exhaustive placement, as the tests call it.
+#[cfg(test)]
 fn declutter_scope_blocks(
     list: &mut DisplayList,
     projection: &Projection,
@@ -4311,31 +4502,70 @@ fn declutter_scope_blocks(
     obstacle_start: Option<usize>,
     counts: &mut BlockCounts,
 ) -> Result<usize, String> {
+    let mut grid = BlockGrid::new(
+        targets.addr.len(),
+        projection.width,
+        projection.height,
+        BLOCK_GRID_TEXT_ENTRIES,
+    )?;
+    declutter_blocks(
+        list,
+        &BlockPass {
+            projection,
+            targets,
+            symbol_only,
+            obstacle_start,
+        },
+        cached_groups,
+        counts,
+        &mut grid,
+    )
+}
+
+fn declutter_blocks(
+    list: &mut DisplayList,
+    pass: &BlockPass<'_>,
+    cached_groups: &mut Vec<BlockGroup>,
+    counts: &mut BlockCounts,
+    grid: &mut BlockGrid,
+) -> Result<usize, String> {
+    let projection = pass.projection;
     let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, targets, symbol_only)?
+        collect_block_groups(list, projection, pass.targets, pass.symbol_only)?
     } else {
         refresh_block_groups(list, cached_groups)?
     };
-    let priority_obstacles = collect_priority_text_bounds(list, obstacle_start.unwrap_or(0))?;
+    let priority_obstacles = collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0))?;
     let mut map_rows = collect_map_text_rows(list)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
+    let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
+    grid.begin(projection.width, projection.height)?;
+    for (id, &bounds) in priority_obstacles.iter().enumerate() {
+        grid.insert(BLOCK_KIND_PRIORITY, id, bounds)?;
+    }
+    for (id, &bounds) in symbol_boxes.iter().enumerate() {
+        grid.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+    }
+    for (id, &(_, bounds)) in map_rows.iter().enumerate() {
+        grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
+    }
     let mut placed = Vec::with_capacity(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
     *counts = BlockCounts::default();
     for group in groups {
-        let labels = map_rows_near_block(
-            &map_rows,
-            group.center,
-            group.original.x1 - group.original.x0,
-            group.original.y1 - group.original.y0,
-        );
-        let obstacles = BlockPlacementObstacles {
-            placed: &placed,
-            priority: &priority_obstacles,
+        let choice = {
+            let scene = GridScene {
+                grid,
+                priority: &priority_obstacles,
+                placed: &placed,
+                symbols: &symbol_boxes,
+                labels: &map_rows,
+                #[cfg(test)]
+                centers: &symbols,
+            };
+            choose_block(&group, list, projection, &scene)?
         };
-        let choice =
-            choose_renderable_block(&group, list, projection, obstacles, &symbols, &labels)?;
         let updated = match choice {
             BlockChoice::Whole(chosen) | BlockChoice::Shortened(Reduced { bounds: chosen, .. }) => {
                 move_block_rows(list, &group, chosen)?;
@@ -4357,6 +4587,7 @@ fn declutter_scope_blocks(
                         std::slice::from_ref(&bounds),
                     )?)
                     .ok_or("map label yield count overflow")?;
+                grid.insert(BLOCK_KIND_PLACED, placed.len(), bounds)?;
                 placed.push(bounds);
                 bounds
             }
@@ -4603,14 +4834,17 @@ fn surveillance_present_controls_inner(
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
     let mut counts = BlockCounts::default();
-    let traffic_yielded = declutter_scope_blocks(
+    let traffic_yielded = declutter_blocks(
         &mut s.scope.list,
-        &s.scope.view.proj,
-        &targets_columns(&s.scope.set),
-        &s.symbol_only_targets,
+        &BlockPass {
+            projection: &s.scope.view.proj,
+            targets: &targets_columns(&s.scope.set),
+            symbol_only: &s.symbol_only_targets,
+            obstacle_start: Some(priority_text_start),
+        },
         &mut s.traffic_blocks,
-        Some(priority_text_start),
         &mut counts,
+        &mut s.block_grid,
     )?;
     s.data_blocks_not_placed = counts.not_placed;
     s.data_blocks_decluttered = counts.decluttered;
@@ -11096,5 +11330,252 @@ mod tests {
                 + crate::alert_control::NOTICE_MAX_CHARS
                 + NOTE_TEXT_BYTES
         );
+    }
+
+    // ---- The block index: the same layout as the exhaustive placement. ----
+
+    /// One synthetic scene for the placer: `targets` blocks in the pixel box `region`
+    /// (left, top, right, bottom), `labels` map labels over the whole scope and `warnings` rows of
+    /// warning text placed after the blocks. Deterministic in `seed`.
+    struct IndexScene {
+        list: DisplayList,
+        set: TargetSet,
+        warning_start: usize,
+    }
+
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    fn lcg_range(state: &mut u64, low: i32, high: i32) -> i32 {
+        let span = u64::try_from(high - low).expect("ordered range");
+        low + i32::try_from(lcg(state) % span).expect("fits")
+    }
+
+    fn index_scene(
+        seed: u64,
+        targets: usize,
+        region: (i32, i32, i32, i32),
+        labels: usize,
+        warnings: usize,
+    ) -> IndexScene {
+        use oa_display::core::project::unproject;
+        let projection = block_projection();
+        let mut state = seed;
+        let mut set = targets_new(targets.max(1)).expect("target slots");
+        for index in 0..targets {
+            let x = lcg_range(&mut state, region.0, region.2);
+            let y = lcg_range(&mut state, region.1, region.3);
+            let (lat_e7, lon_e7) = unproject(&projection, x * 16, y * 16).expect("on the globe");
+            let mut target = block_target(
+                [0, T_LOW_QUALITY, 3, 48, 1 | 16 | 64]
+                    [usize::try_from(lcg_range(&mut state, 0, 5)).expect("index")],
+            );
+            target.addr = 0x100 + u32::try_from(index).expect("small");
+            target.lat_e7 = lat_e7;
+            target.lon_e7 = lon_e7;
+            target.callsign = *b"UAL1\0\0\0\0";
+            if lcg(&mut state) % 3 == 0 {
+                target.callsign = *b"SWA2468\0";
+            }
+            targets_push(&mut set, &target).expect("well-formed target");
+        }
+        let extra = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: labels + warnings,
+            text_bytes: (labels + warnings) * 48,
+        };
+        let caps = caps_add(
+            &traffic_caps(targets.max(1), &DEFAULT_STYLE).expect("traffic caps"),
+            &extra,
+        )
+        .expect("capacity");
+        let mut list = list_new(caps).expect("bounded list");
+        oa_display::core::traffic::build_traffic(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+        )
+        .expect("traffic render");
+        for index in 0..labels {
+            let x = lcg_range(&mut state, -30, 830);
+            let y = lcg_range(&mut state, 90, 620);
+            let length = usize::try_from(lcg_range(&mut state, 2, 12)).expect("length");
+            let layer = if index % 4 == 0 {
+                LAYER_ARTCC_HIGH
+            } else {
+                LAYER_TEXT
+            };
+            push_text(
+                &mut list,
+                (x * 16, y * 16),
+                10,
+                0,
+                oa_display::core::palette::TEXT,
+                layer,
+                &"FIXLBLABCDEF"[..length],
+            )
+            .expect("map label");
+        }
+        let warning_start = list.texts.x.len();
+        for _ in 0..warnings {
+            let x = lcg_range(&mut state, -10, 760);
+            let y = lcg_range(&mut state, 100, 600);
+            let length = usize::try_from(lcg_range(&mut state, 4, 40)).expect("length");
+            push_text(
+                &mut list,
+                (x * 16, y * 16),
+                10,
+                0,
+                oa_display::core::palette::ALERT,
+                oa_display::core::interaction::LAYER_INTERACTION,
+                &"W".repeat(length),
+            )
+            .expect("warning row");
+        }
+        IndexScene {
+            list,
+            set,
+            warning_start,
+        }
+    }
+
+    /// What a pass returned: map labels yielded, counts, the list, and each group's address, text
+    /// start, symbol centre and bounds.
+    type IndexPass = (
+        usize,
+        BlockCounts,
+        DisplayList,
+        Vec<(u32, u32, (i32, i32), TextBounds)>,
+    );
+
+    /// Runs the passes of a frame (blocks, then the warning text over them, then the cached
+    /// groups once more) and returns what each left behind.
+    fn index_scene_passes(scene: &mut IndexScene, exhaustive: bool) -> Vec<IndexPass> {
+        let projection = block_projection();
+        let mut grid = BlockGrid::new(
+            targets_columns(&scene.set).addr.len(),
+            projection.width,
+            projection.height,
+            BLOCK_GRID_TEXT_ENTRIES,
+        )
+        .expect("grid");
+        grid.exhaustive = exhaustive;
+        let mut groups = Vec::new();
+        let mut out = Vec::new();
+        for obstacle_start in [None, Some(scene.warning_start), Some(scene.warning_start)] {
+            let mut counts = BlockCounts::default();
+            let yielded = declutter_blocks(
+                &mut scene.list,
+                &BlockPass {
+                    projection: &projection,
+                    targets: &targets_columns(&scene.set),
+                    symbol_only: &[],
+                    obstacle_start,
+                },
+                &mut groups,
+                &mut counts,
+                &mut grid,
+            )
+            .expect("declutter pass");
+            out.push((
+                yielded,
+                counts,
+                scene.list.clone(),
+                groups
+                    .iter()
+                    .map(|group| (group.address, group.start, group.center, group.original))
+                    .collect(),
+            ));
+        }
+        out
+    }
+
+    // Mutation killed: skip a cell a candidate covers, count an obstacle listed in several cells
+    // twice, drop an obstacle clamped to an edge cell, or order obstacles so the winner changes.
+    // Derivation: the indexed placement only leaves out tests that cannot hit, so on every scene
+    // below (a dense cluster, blocks along every screen edge, scattered traffic, map labels
+    // part off screen, warning text of every length) its display lists, counts, yielded labels
+    // and group records equal those of the exhaustive placement after each of three passes. The
+    // scenes together place blocks in all eight directions, shorten some, leave some unplaced
+    // and yield map labels, so each branch of the choice is compared.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn the_indexed_layout_equals_the_exhaustive_layout_on_synthetic_scenes() {
+        // (targets, region, labels, warnings)
+        let shapes: [(usize, (i32, i32, i32, i32), usize, usize); 8] = [
+            (60, (380, 300, 430, 330), 20, 4),
+            (140, (100, 150, 700, 580), 120, 10),
+            (90, (4, 108, 40, 590), 30, 6),
+            (90, (760, 108, 796, 590), 30, 6),
+            (90, (4, 108, 796, 136), 30, 6),
+            (90, (4, 560, 796, 596), 30, 6),
+            (30, (300, 250, 500, 450), 200, 40),
+            (1, (400, 340, 401, 341), 0, 0),
+        ];
+        let (mut directions, mut shortened, mut unplaced, mut yielded_labels, mut far) =
+            ([false; 9], 0usize, 0usize, 0usize, 0usize);
+        for seed in 1..=3u64 {
+            for (shape, &(targets, region, labels, warnings)) in shapes.iter().enumerate() {
+                let seed = seed * 100 + u64::try_from(shape).expect("small");
+                let mut indexed = index_scene(seed, targets, region, labels, warnings);
+                let mut exhaustive = index_scene(seed, targets, region, labels, warnings);
+                let got = index_scene_passes(&mut indexed, false);
+                let want = index_scene_passes(&mut exhaustive, true);
+                assert_eq!(got.len(), want.len());
+                for (pass, (got, want)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(got.0, want.0, "yielded, seed {seed} pass {pass}");
+                    assert_eq!(got.1, want.1, "counts, seed {seed} pass {pass}");
+                    assert_eq!(got.3, want.3, "groups, seed {seed} pass {pass}");
+                    assert!(got.2 == want.2, "display list, seed {seed} pass {pass}");
+                }
+                let (yielded, counts, list, groups) = &got[0];
+                shortened += counts.decluttered;
+                unplaced += counts.not_placed;
+                yielded_labels += yielded;
+                for &(_, start, center, bounds) in groups {
+                    let shown = list.texts.len[usize::try_from(start).expect("small")] > 0;
+                    if !shown {
+                        continue;
+                    }
+                    let (x, y) = (center.0 / 16, center.1 / 16);
+                    let dx = if bounds.x1 <= x {
+                        0
+                    } else if bounds.x0 >= x {
+                        2
+                    } else {
+                        1
+                    };
+                    let dy = if bounds.y1 <= y {
+                        0
+                    } else if bounds.y0 >= y {
+                        2
+                    } else {
+                        1
+                    };
+                    if (bounds.x0 - x).abs().max((bounds.y0 - y).abs()) >= 300 {
+                        far += 1;
+                    }
+                    directions[dy * 3 + dx] = true;
+                }
+            }
+        }
+        assert!(
+            directions
+                .iter()
+                .enumerate()
+                .all(|(i, seen)| *seen || i == 4),
+            "every direction is chosen somewhere: {directions:?}"
+        );
+        assert!(shortened > 0 && unplaced > 0 && yielded_labels > 0 && far > 0);
     }
 }
