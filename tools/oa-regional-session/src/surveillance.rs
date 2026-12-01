@@ -11512,7 +11512,7 @@ mod tests {
     #[test]
     fn the_indexed_layout_equals_the_exhaustive_layout_on_synthetic_scenes() {
         // (targets, region, labels, warnings)
-        let shapes: [(usize, (i32, i32, i32, i32), usize, usize); 8] = [
+        let shapes = [
             (60, (380, 300, 430, 330), 20, 4),
             (140, (100, 150, 700, 580), 120, 10),
             (90, (4, 108, 40, 590), 30, 6),
