@@ -132,11 +132,11 @@ fn publish(net: &mut StateTable, report: NetReport, t_ns: i64, stats: &mut Cycle
     }
 }
 
-/// Reports the net unavailable because its configuration was refused (it cannot run). Returns
-/// false if the state table refused the report.
-pub fn msaw_publish_refused(net: &mut StateTable, t_ns: i64) -> bool {
+/// Reports the net unavailable because its cycle failed (it cannot run until rebuilt), with the
+/// reason `CycleFailed`, not a missing input. Returns false if the state table refused the report.
+pub fn msaw_publish_cycle_failed(net: &mut StateTable, t_ns: i64) -> bool {
     let r = NetReport::Unavailable {
-        reason: Reason::InputMissing,
+        reason: Reason::CycleFailed,
     };
     state_report(net, NetId::Msaw, r, t_ns, t_ns).is_ok()
 }

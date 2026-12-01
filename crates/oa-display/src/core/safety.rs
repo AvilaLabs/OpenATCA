@@ -753,6 +753,7 @@ pub(crate) fn reserved_header_maximum_width(
             Reason::SuppressionLogFull,
             Reason::RadiusCapped,
             Reason::DevelopmentParameters,
+            Reason::CycleFailed,
         ] {
             for area in [Area::Whole, Area::Polygon(u32::MAX)] {
                 let degraded = NetStatus {

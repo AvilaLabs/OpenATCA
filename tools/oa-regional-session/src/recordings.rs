@@ -761,7 +761,7 @@ fn adsb_ground_class(flags: u8, baro_alt_ft: i32, category: u8) -> AdsGroundClas
 }
 
 fn usable_adsb_altitude(altitude_ft: i32) -> bool {
-    (-2_000..=100_000).contains(&altitude_ft)
+    crate::input::altitude_in_bounds(altitude_ft)
 }
 
 /// Parses OAF messages, ceilings exact receipts to runtime issue cutoffs, then emits the complete
@@ -1902,20 +1902,6 @@ fn publish_adsb_measurement(
         .counts
         .adsb_unknown_gufi_positions
         .saturating_add(adapted.counts.unknown_identity);
-    if adapted.events.is_empty()
-        && adapted.counts.invalid_record == 1
-        && adapted.counts.invalid_altitude == 1
-    {
-        context.out.counts.invalid_position_rows =
-            context.out.counts.invalid_position_rows.saturating_add(1);
-        return publish_adsb_state(
-            context,
-            source_row,
-            source_ordinal,
-            issue_receipt_ns,
-            EventKind::GroundUnknown,
-        );
-    }
     let Some(mut event) = adapted.events.into_iter().next() else {
         context.out.counts.invalid_position_rows =
             context.out.counts.invalid_position_rows.saturating_add(1);
@@ -3023,11 +3009,14 @@ pub fn adapt_positions(
             counts.invalid_coordinate += 1;
             continue;
         }
-        if row.altitude_ft.is_some_and(|v| !usable_adsb_altitude(v)) {
-            counts.invalid_record += 1;
-            counts.invalid_altitude += 1;
-            continue;
-        }
+        // An altitude outside the bounds keeps the row: no altitude and no vertical rate, counted.
+        let (altitude_ft, vertical_rate_fpm) = match row.altitude_ft {
+            Some(v) if !usable_adsb_altitude(v) => {
+                counts.invalid_altitude += 1;
+                (None, None)
+            }
+            _ => (row.altitude_ft, row.vertical_rate_fpm),
+        };
         if !crate::input::is_valid_centre_code(&row.centre) {
             counts.invalid_record += 1;
             counts.invalid_centre += 1;
@@ -3048,10 +3037,10 @@ pub fn adapt_positions(
             kind: EventKind::Position {
                 latitude_e7: row.latitude_e7,
                 longitude_e7: row.longitude_e7,
-                altitude_ft: row.altitude_ft,
+                altitude_ft,
                 east_mmps: row.east_mmps,
                 north_mmps: row.north_mmps,
-                vertical_rate_fpm: row.vertical_rate_fpm,
+                vertical_rate_fpm,
                 track_callsign: None,
                 accuracy: row.accuracy,
             },
@@ -3969,6 +3958,38 @@ mod tests {
             north_mmps: -456,
             vertical_rate_fpm: Some(0),
             accuracy: PositionAccuracy::FIXED_10M,
+        }
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds_and_counts_it() {
+        // -2,001 and 100,001 ft are 1 ft outside: the row is emitted with no altitude and no
+        // rate (row() has rate Some(0)) and counted as invalid_altitude, not as an invalid record.
+        // -2,000 and 100,000 ft are in: kept with their altitude, not counted.
+        for (altitude, kept) in [
+            (-2_001, false),
+            (-2_000, true),
+            (100_000, true),
+            (100_001, false),
+        ] {
+            let mut position = row(RecordedIdentity::Unique { gufi: 0x1122 }, 1);
+            position.altitude_ft = Some(altitude);
+            let got = adapt_positions(&[position], 1).unwrap();
+            assert_eq!(got.events.len(), 1, "{altitude}");
+            assert_eq!(got.counts.emitted, 1, "{altitude}");
+            assert_eq!(got.counts.invalid_record, 0, "{altitude}");
+            assert_eq!(got.counts.invalid_altitude, u64::from(!kept), "{altitude}");
+            let EventKind::Position {
+                altitude_ft,
+                vertical_rate_fpm,
+                ..
+            } = got.events[0].kind
+            else {
+                panic!("not a position");
+            };
+            assert_eq!(altitude_ft, kept.then_some(altitude), "{altitude}");
+            assert_eq!(vertical_rate_fpm, kept.then_some(0), "{altitude}");
         }
     }
 

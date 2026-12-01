@@ -153,6 +153,16 @@ pub struct RegionalProvenance {
     pub dof_records: usize,
     pub metar_rows: u64,
     pub metar_stations: u64,
+    /// METAR records the parser refused, and records whose altimeter disagreed with the report
+    /// text: either degrades MSAW. Records without an altimeter, and each reason an observation
+    /// was left out, are counted beside them.
+    pub metar_refused: u64,
+    pub metar_altim_disagree: u64,
+    pub metar_altim_missing: u64,
+    pub metar_altim_no_raw: u64,
+    pub metar_skipped_cutoff: u64,
+    pub metar_skipped_receipt: u64,
+    pub metar_skipped_no_altimeter: u64,
 }
 
 /// A7.2: cold startup service container, size guard waived.
@@ -508,6 +518,13 @@ pub fn load_regional_data(
         dof_records: dof_total_records,
         metar_rows: qnh.stats.rows,
         metar_stations: qnh.stats.stations,
+        metar_refused: qnh.stats.metar_refused,
+        metar_altim_disagree: qnh.stats.altim_disagree,
+        metar_altim_missing: qnh.stats.altim_missing,
+        metar_altim_no_raw: qnh.stats.altim_no_raw,
+        metar_skipped_cutoff: qnh.stats.skipped_cutoff,
+        metar_skipped_receipt: qnh.stats.skipped_receipt,
+        metar_skipped_no_altimeter: qnh.stats.skipped_no_altimeter,
     };
     Ok(RegionalData {
         settings,

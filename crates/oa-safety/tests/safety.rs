@@ -223,6 +223,16 @@ fn development_parameters_reason_has_the_next_code_and_a_banner_sized_text() {
     assert_eq!(reason_text(Reason::DevelopmentParameters).len(), 20);
 }
 
+// REQ: OA-MSAW-082
+#[test]
+fn cycle_failed_reason_has_the_next_code_and_a_banner_sized_text() {
+    // 12 reasons existed (codes 1..=12), so the next unused code is 13.
+    assert_eq!(Reason::CycleFailed as u8, 13);
+    // "CYCLE FAILED" is C-Y-C-L-E (5) + space (1) + F-A-I-L-E-D (6) = 12, within the 20 limit.
+    assert_eq!(reason_text(Reason::CycleFailed), "CYCLE FAILED");
+    assert_eq!(reason_text(Reason::CycleFailed).len(), 12);
+}
+
 // REQ: OA-SAF-004
 #[test]
 fn a_running_net_with_an_inhibition_in_force_is_inhibited_and_a_degraded_one_says_both() {

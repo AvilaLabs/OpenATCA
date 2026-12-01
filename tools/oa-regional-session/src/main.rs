@@ -7,10 +7,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use oa_regional_session::{
-    flush_receipt_group, parse_event_line, push_event, session_cursor_new_with_profile_limits,
-    session_total_events, summarize_input_batch_with_limit, FrameEvidence, InputError,
-    MAX_EVENTS_PER_RECEIPT, MAX_EVENT_LINE_BYTES, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
-    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    flush_receipt_group, parse_event_line_counted, push_event,
+    session_cursor_new_with_profile_limits, session_total_events, summarize_input_batch_with_limit,
+    FrameEvidence, InputError, MAX_EVENTS_PER_RECEIPT, MAX_EVENT_LINE_BYTES,
+    MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -597,10 +597,22 @@ fn parse_input_with_limit(bytes: &[u8], max_events: usize) -> Result<Vec<FrameEv
     parse_input_with_profile_limits(bytes, max_events, MAX_EVENTS_PER_RECEIPT)
 }
 
+#[cfg(test)]
 fn parse_input_with_profile_limits(
     bytes: &[u8],
     max_events: usize,
     max_events_per_receipt: usize,
+) -> Result<Vec<FrameEvidence>, CliError> {
+    parse_input_counted(bytes, max_events, max_events_per_receipt, &mut 0)
+}
+
+/// As the profile parse, adding to `altitude_out_of_range` each position whose altitude was
+/// outside the bounds and was dropped (the position is kept).
+fn parse_input_counted(
+    bytes: &[u8],
+    max_events: usize,
+    max_events_per_receipt: usize,
+    altitude_out_of_range: &mut u64,
 ) -> Result<Vec<FrameEvidence>, CliError> {
     let text = std::str::from_utf8(bytes).map_err(|_| CliError::InvalidUtf8)?;
     let mut lines = text.split('\n');
@@ -637,8 +649,12 @@ fn parse_input_with_profile_limits(
                 accounting,
             });
         }
-        let event = match parse_event_line(line) {
-            Ok(event) => event,
+        let event = match parse_event_line_counted(line) {
+            Ok((event, out_of_range)) => {
+                *altitude_out_of_range =
+                    altitude_out_of_range.saturating_add(u64::from(out_of_range));
+                event
+            }
             Err(error) => {
                 let accounting = row_failure_accounting(&cursor, lines)?;
                 return Err(CliError::BadLine {
@@ -709,7 +725,11 @@ fn cursor_total(cursor: &oa_regional_session::SessionCursor) -> u64 {
     session_total_events(cursor)
 }
 
-fn write_report(path: &Path, frames: &[FrameEvidence]) -> Result<(), CliError> {
+fn write_report(
+    path: &Path,
+    frames: &[FrameEvidence],
+    altitude_out_of_range: u64,
+) -> Result<(), CliError> {
     oa_sealed::refuse_io(path).map_err(CliError::Io)?;
     if path.exists() {
         return Err(CliError::OutputExists);
@@ -737,6 +757,7 @@ fn write_report(path: &Path, frames: &[FrameEvidence]) -> Result<(), CliError> {
             .sum::<u64>()
     )
     .map_err(CliError::Io)?;
+    writeln!(file, "altitude_out_of_range\t{altitude_out_of_range}").map_err(CliError::Io)?;
     writeln!(file, "subsystem_execution\tNOT_IMPLEMENTED").map_err(CliError::Io)?;
     writeln!(file, "receipt_ns\tinput_events\tsurveillance\tflight\troute\tweather\tadaptation\tsource_clock_regressions").map_err(CliError::Io)?;
     for frame in frames {
@@ -802,9 +823,14 @@ fn run() -> Result<(), CliError> {
                     MAX_EVENTS_PER_RECEIPT
                 }
             };
-            let frames =
-                parse_input_with_profile_limits(&bytes, max_events, max_events_per_receipt)?;
-            write_report(&output, &frames)
+            let mut altitude_out_of_range = 0;
+            let frames = parse_input_counted(
+                &bytes,
+                max_events,
+                max_events_per_receipt,
+                &mut altitude_out_of_range,
+            )?;
+            write_report(&output, &frames, altitude_out_of_range)
         }
     }
 }
@@ -1140,6 +1166,40 @@ mod tests {
                 denominator: 0,
             },
         }
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn staged_input_counts_each_position_whose_altitude_was_outside_the_bounds() {
+        // Three positions at one receipt: 100,001 ft and -2,001 ft are 1 ft outside and dropped
+        // (2 counted), 100,000 ft is inside (not counted). All three rows are admitted.
+        let row = |sequence: u32, altitude: i32| {
+            format!(
+                "v1\t2000000000\t1000000000\t{sequence}\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500\n"
+            )
+        };
+        let input = format!(
+            "OA-RS\t1\n{}{}{}",
+            row(1, 100_001),
+            row(2, -2_001),
+            row(3, 100_000)
+        );
+        let mut counted = 0;
+        let frames = super::parse_input_counted(
+            input.as_bytes(),
+            MAX_RECORDED_PROFILE_EVENTS,
+            MAX_EVENTS_PER_RECEIPT,
+            &mut counted,
+        )
+        .expect("rows admitted");
+        assert_eq!(counted, 2);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|f| u64::from(f.input_events))
+                .sum::<u64>(),
+            3
+        );
     }
 
     fn ordering_accounting(

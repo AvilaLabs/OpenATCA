@@ -9,8 +9,8 @@
 //! only raise an alert) and the track is counted as having no setting (`QnhMissing`).
 //!
 //! A lookup is made for the 0.1 degree cell of the track at the 5 minute bucket of the time: at
-//! the cell's centre, with observations at or before the start of the bucket and at most the age
-//! old at its end, so that the age of what a track uses is never more than the limit.
+//! the cell's centre, with observations at or before the start of the bucket, received by then, and
+//! at most the age old at its end, so that the age of what a track uses is never more than the limit.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -60,6 +60,30 @@ pub fn cold_correction_ft(h_ft: f64, elev_ft: f64, t_c: f64) -> f64 {
     h_ft * (15.0 - t_c) / den
 }
 
+/// True if observation `k` of the station had been received by `at_ms`. One with no receipt time
+/// recorded is not taken as received.
+fn received_by(s: &Station, k: usize, at_ms: i64) -> bool {
+    s.receipt_ms.get(k).is_some_and(|&r| r <= at_ms)
+}
+
+/// Adds the parser's counts to the lookup stats: every refusal and every altimeter doubt is kept.
+fn add_metar_stats(stats: &mut QnhStats, ms: &MetarStats) {
+    let refused = ms
+        .refused
+        .iter()
+        .fold(0u64, |a, &c| a.saturating_add(u64::from(c)));
+    stats.metar_refused = stats.metar_refused.saturating_add(refused);
+    stats.altim_disagree = stats
+        .altim_disagree
+        .saturating_add(u64::from(ms.altim_disagree));
+    stats.altim_missing = stats
+        .altim_missing
+        .saturating_add(u64::from(ms.altim_missing));
+    stats.altim_no_raw = stats
+        .altim_no_raw
+        .saturating_add(u64::from(ms.altim_no_raw));
+}
+
 /// A station given directly: latitude, longitude and observations (Unix seconds, hPa).
 pub type StationSpec = (f64, f64, Vec<(i64, f64)>);
 
@@ -72,6 +96,9 @@ struct Station {
     /// degrees C (NaN where absent), parallel to `obs`.
     elev_ft: f64,
     temp_c: Vec<f64>,
+    /// When each observation was received, Unix milliseconds, parallel to `obs`. An observation
+    /// is not used before it was received, whatever time it was made.
+    receipt_ms: Vec<i64>,
 }
 
 /// What a lookup finds: the altimeter setting (hPa), the temperature at the station (degrees C, NaN
@@ -94,8 +121,23 @@ pub struct QnhStats {
     pub fallback: u64,
     /// Altitudes lowered by the cold-temperature correction.
     pub cold: u64,
-    /// Altitudes over [`COLD_MAX_HEIGHT_FT`] above the station in cold air: not corrected.
+    /// Altitudes over [`COLD_MAX_HEIGHT_FT`] above the station in cold air: lowered by the
+    /// correction at that height, not more.
     pub cold_high: u64,
+    /// METAR records refused by the parser, over every reason, in the files read.
+    pub metar_refused: u64,
+    /// Records whose `altim` and `rawOb` altimeter disagreed: the setting was withheld.
+    pub altim_disagree: u64,
+    /// Records with no `altim`.
+    pub altim_missing: u64,
+    /// Records with `altim` but no altimeter group in `rawOb`.
+    pub altim_no_raw: u64,
+    /// Observations left out because they were made or received after the cutoff.
+    pub skipped_cutoff: u64,
+    /// Observations left out because they were received after their file's receipt time.
+    pub skipped_receipt: u64,
+    /// Observations left out because they carry no usable altimeter setting.
+    pub skipped_no_altimeter: u64,
     pub lookups: u64,
     pub cache_hits: u64,
 }
@@ -142,6 +184,11 @@ impl Qnh {
                         station.temp_c.capacity(),
                     )
                     .ok()?,
+                    receipt_ms: crate::checkpoint::clone_vec(
+                        &station.receipt_ms,
+                        station.receipt_ms.capacity(),
+                    )
+                    .ok()?,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -173,6 +220,8 @@ impl Qnh {
                 lat,
                 lon,
                 temp_c: vec![f64::NAN; obs.len()],
+                // Received when it was made: no later receipt is known.
+                receipt_ms: obs.iter().map(|&(o, _)| o.saturating_mul(1000)).collect(),
                 obs,
                 elev_ft: f64::NAN,
             })
@@ -240,11 +289,14 @@ impl Qnh {
                         f64::from(elev) / FT_M
                     },
                     temp_c: Vec::new(),
+                    receipt_ms: Vec::new(),
                 });
             }
             if let (Some(hpa), Some(s)) = (metar_altim_hpa(&table, i), stations.last_mut()) {
                 let t = table.temp_dc.get(i).copied().unwrap_or(NONE_I16);
                 s.obs.push((obs, hpa));
+                s.receipt_ms
+                    .push(table.receipt_ms.get(i).copied().unwrap_or(i64::MAX));
                 s.temp_c.push(if t == NONE_I16 {
                     f64::NAN
                 } else {
@@ -254,6 +306,7 @@ impl Qnh {
         }
         let mut q = Qnh::empty(radius_nm, max_age_s);
         q.stats.files = files;
+        add_metar_stats(&mut q.stats, &ms);
         q.stats.rows = metar_len(&table) as u64;
         q.stats.stations = stations.len() as u64;
         q.stations = stations;
@@ -272,9 +325,11 @@ impl Qnh {
     ) -> Result<Qnh, String> {
         let cutoff_s = cutoff_ms.div_euclid(1000);
         // A7.2: cold startup station grouping, not a real-time record.
-        type AdmittedStation = (f64, f64, f64, BTreeMap<i64, (f64, f64)>);
+        // The rows are (setting, temperature, receipt in ms) by observation time.
+        type AdmittedStation = (f64, f64, f64, BTreeMap<i64, (f64, f64, i64)>);
         let mut grouped: BTreeMap<u32, AdmittedStation> = BTreeMap::new();
         let mut retained_rows = 0u64;
+        let mut counts = QnhStats::default();
         for (name, bytes, received_at_ms) in files {
             if *received_at_ms > cutoff_ms {
                 return Err(format!("{name}: METAR source was received after cutoff"));
@@ -282,6 +337,7 @@ impl Qnh {
             let mut table = new_metar_table();
             let mut stats = MetarStats::default();
             parse_metar(bytes, &mut table, &mut stats).map_err(|e| format!("{name}: {e}"))?;
+            add_metar_stats(&mut counts, &stats);
             finalize_metar(&mut table);
             for i in 0..metar_len(&table) {
                 let (Some(&id), Some(&la), Some(&lo), Some(&obs), Some(&receipt)) = (
@@ -293,10 +349,16 @@ impl Qnh {
                 ) else {
                     continue;
                 };
-                if obs > cutoff_s || receipt > cutoff_ms || receipt > *received_at_ms {
+                if obs > cutoff_s || receipt > cutoff_ms {
+                    counts.skipped_cutoff = counts.skipped_cutoff.saturating_add(1);
+                    continue;
+                }
+                if receipt > *received_at_ms {
+                    counts.skipped_receipt = counts.skipped_receipt.saturating_add(1);
                     continue;
                 }
                 let Some(hpa) = metar_altim_hpa(&table, i) else {
+                    counts.skipped_no_altimeter = counts.skipped_no_altimeter.saturating_add(1);
                     continue;
                 };
                 let temp = table.temp_dc.get(i).copied().unwrap_or(NONE_I16);
@@ -326,7 +388,7 @@ impl Qnh {
                 } else {
                     f64::from(temp) / 10.0
                 };
-                if let Some(existing) = entry.3.get(&obs) {
+                if let Some(existing) = entry.3.get_mut(&obs) {
                     let same_temp =
                         existing.1 == temp_c || (existing.1.is_nan() && temp_c.is_nan());
                     if existing.0 != hpa || !same_temp {
@@ -334,27 +396,33 @@ impl Qnh {
                             "{name}: conflicting METAR values at the same station time"
                         ));
                     }
+                    // The same report received twice is usable from its first receipt.
+                    existing.2 = existing.2.min(receipt);
                 } else {
-                    entry.3.insert(obs, (hpa, temp_c));
+                    entry.3.insert(obs, (hpa, temp_c, receipt));
                     retained_rows += 1;
                 }
             }
         }
         let mut stations = Vec::with_capacity(grouped.len());
         for (_, (lat, lon, elev_ft, rows)) in grouped {
-            let (obs, temp_c): (Vec<(i64, f64)>, Vec<f64>) = rows
-                .into_iter()
-                .map(|(time, (hpa, temp))| ((time, hpa), temp))
-                .unzip();
-            stations.push(Station {
+            let mut station = Station {
                 lat,
                 lon,
-                obs,
+                obs: Vec::with_capacity(rows.len()),
                 elev_ft,
-                temp_c,
-            });
+                temp_c: Vec::with_capacity(rows.len()),
+                receipt_ms: Vec::with_capacity(rows.len()),
+            };
+            for (time, (hpa, temp, receipt)) in rows {
+                station.obs.push((time, hpa));
+                station.temp_c.push(temp);
+                station.receipt_ms.push(receipt);
+            }
+            stations.push(station);
         }
         let mut q = Qnh::empty(radius_nm, max_age_s);
+        q.stats = counts;
         q.stats.files = files.len() as u64;
         q.stats.rows = retained_rows;
         q.stats.stations = stations.len() as u64;
@@ -392,6 +460,7 @@ impl Qnh {
             (f64::from(key.1) + 0.5) * CELL_DEG,
         );
         let (start, end) = (key.2 * BUCKET_S, (key.2 + 1) * BUCKET_S);
+        let start_ms = start.saturating_mul(1000);
         let cos = clat.to_radians().cos().max(0.01);
         let mut near: Vec<(f64, usize)> = Vec::new();
         for (i, s) in self.stations.iter().enumerate() {
@@ -408,10 +477,16 @@ impl Qnh {
                 continue;
             };
             let upto = s.obs.partition_point(|&(o, _)| o <= start);
-            if let Some((k, &(o, hpa))) = upto
-                .checked_sub(1)
-                .and_then(|k| s.obs.get(k).map(|x| (k, x)))
-            {
+            // The latest observation made by the bucket's start and received by it.
+            let latest = s
+                .obs
+                .get(..upto)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|&(k, _)| received_by(s, k, start_ms));
+            if let Some((k, &(o, hpa))) = latest {
                 if end - o <= self.max_age_s {
                     let t = s.temp_c.get(k).copied().unwrap_or(f64::NAN);
                     return Some(((hpa, t, s.elev_ft), end - o));
@@ -444,14 +519,22 @@ impl Qnh {
             }
             let hi = s.obs.partition_point(|&(o, _)| o <= start);
             let lo = s.obs.partition_point(|&(o, _)| o < start - FALLBACK_AGE_S);
-            for &(_, hpa) in s.obs.get(lo..hi).unwrap_or(&[]) {
-                if low.is_none_or(|l| hpa < l) {
+            for (k, &(_, hpa)) in s.obs.iter().enumerate().take(hi).skip(lo) {
+                if received_by(s, k, start.saturating_mul(1000)) && low.is_none_or(|l| hpa < l) {
                     low = Some(hpa);
                 }
             }
         }
         self.low_cache.insert(key, low);
         low
+    }
+
+    /// Sets the receipt time of each observation of the station `i` given to
+    /// [`Qnh::from_stations`], Unix milliseconds. For a test.
+    pub fn set_station_receipts(&mut self, i: usize, receipt_ms: Vec<i64>) {
+        if let Some(s) = self.stations.get_mut(i) {
+            s.receipt_ms = receipt_ms;
+        }
     }
 
     /// Sets the weather of the station `i` given to [`Qnh::from_stations`]: its elevation in feet and
@@ -466,7 +549,8 @@ impl Qnh {
     /// The cold-temperature correction (ICAO Doc 8168) of an altitude that was corrected with the
     /// setting at (`lat`, `lon`), `t_s`: the altitude lowered by the correction for the temperature
     /// at the station of that setting, and a code (0: not needed, 1: corrected, 2: the temperature
-    /// or elevation of the station not known, 3: over 5,000 ft above it: no correction). Never raises an altitude.
+    /// or elevation of the station not known, 3: over 5,000 ft above it: the correction at 5,000 ft,
+    /// capped and never dropped). Never raises an altitude.
     pub fn cold_ft(&mut self, lat: f64, lon: f64, t_s: i64, indicated_ft: f64) -> (f64, u8) {
         self.stats.lookups += 1;
         let key = (cell_of(lat), cell_of(lon), t_s.div_euclid(BUCKET_S));
@@ -489,10 +573,12 @@ impl Qnh {
             return (indicated_ft, 0);
         }
         // The correction is for the terminal and approach: above this the air column is too tall for
-        // one station's temperature to stand for it.
+        // one station's temperature to stand for it, so it is held at its value at this height.
+        // Dropping it would raise the altitude judged by the whole correction at the limit.
         if h > COLD_MAX_HEIGHT_FT {
             self.stats.cold_high += 1;
-            return (indicated_ft, 3);
+            let dh = cold_correction_ft(COLD_MAX_HEIGHT_FT, elev, t);
+            return (indicated_ft - dh, 3);
         }
         let dh = cold_correction_ft(h, elev, t);
         self.stats.cold += 1;
@@ -541,4 +627,178 @@ pub fn path_parts(p: &Path) -> Vec<PathBuf> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    use super::*;
+
+    /// A station at 41N 87W, elevation 0 ft, reporting -20 C at time 0, and the time of a lookup.
+    fn cold_station() -> Qnh {
+        let mut q = Qnh::from_stations(vec![(41.0, -87.0, vec![(0, 1013.25)])], 50.0, 3600);
+        q.set_station_weather(0, 0.0, vec![-20.0]);
+        q
+    }
+
+    // REQ: OA-MSAW-080
+    #[test]
+    fn cold_correction_is_capped_at_the_limit_height_never_skipped() {
+        // Elevation 0, -20 C, so (15 - t) = 35 and the lapse term at h is 0.5 * 0.00198 * h.
+        // At h = 5,000 ft: den = 273 - 20 - 4.95 = 248.05 and dh = 5,000 * 35 / 248.05 = 705.50 ft.
+        // At h = 4,999 ft: den = 273 - 20 - 4.94901 = 248.05099 and dh = 4,999 * 35 / 248.05099
+        // = 705.36 ft. Above the limit the correction stays at the value at 5,000 ft.
+        let at_limit = 5_000.0 - 705.50;
+        let mut q = cold_station();
+        let (below, code) = q.cold_ft(41.0, -87.0, 100, 4_999.0);
+        assert_eq!(code, 1);
+        assert!((below - (4_999.0 - 705.36)).abs() < 0.01, "{below}");
+        let (at, code) = q.cold_ft(41.0, -87.0, 100, 5_000.0);
+        assert_eq!(code, 1);
+        assert!((at - at_limit).abs() < 0.01, "{at}");
+        assert_eq!(q.stats.cold_high, 0);
+        // One foot above: code 3, lowered by the same 705.50 ft, not left at 5,001.
+        let (above, code) = q.cold_ft(41.0, -87.0, 100, 5_001.0);
+        assert_eq!(code, 3);
+        assert!((above - (5_001.0 - 705.50)).abs() < 0.01, "{above}");
+        // Well above: the correction is still 705.50 ft.
+        let (high, code) = q.cold_ft(41.0, -87.0, 100, 17_000.0);
+        assert_eq!(code, 3);
+        assert!((high - (17_000.0 - 705.50)).abs() < 0.01, "{high}");
+        assert_eq!(q.stats.cold_high, 2);
+        assert_eq!(q.stats.cold, 2);
+    }
+
+    // REQ: OA-MSAW-080
+    #[test]
+    fn cold_correction_above_the_limit_never_raises_an_altitude() {
+        // Warm air (15 C or more) needs no correction at any height: 6,000 ft stays 6,000 ft, code 0.
+        let mut q = Qnh::from_stations(vec![(41.0, -87.0, vec![(0, 1013.25)])], 50.0, 3600);
+        q.set_station_weather(0, 0.0, vec![15.0]);
+        assert_eq!(q.cold_ft(41.0, -87.0, 100, 6_000.0), (6_000.0, 0));
+        assert_eq!(q.stats.cold_high, 0);
+    }
+
+    /// One METAR record of `station` observed at Unix second `obs`, received at `receipt`, with the
+    /// altimeter setting `altim` hPa and the report text carrying the group `raw_altim` (A3023 is
+    /// 30.23 inHg, 1023.7 hPa to 0.1).
+    fn metar(station: &str, obs: i64, receipt: &str, altim: &str, raw_altim: &str) -> String {
+        format!(
+            r#"{{"icaoId":"{station}","receiptTime":"{receipt}","obsTime":{obs},"temp":6.1,"dewp":-0.6,"wdir":330,"wspd":9,"visib":"10+","altim":{altim},"metarType":"METAR","rawOb":"METAR {station} 010000Z AUTO 33009KT 10SM CLR 06/M01 {raw_altim} RMK AO2","lat":45.126,"lon":-87.639,"elev":188,"fltCat":"VFR"}}"#
+        )
+    }
+
+    // REQ: OA-MSAW-083
+    #[test]
+    fn metar_refusals_disagreements_and_skips_are_counted_by_reason() {
+        // T0 = 1,794,657,420 s is 2026-11-14T11:57:00Z. Six records in one file received at
+        // T0 + 200 s (12:00:20Z), cutoff T0 + 300 s (12:02:00Z):
+        // 1. KAAA obs T0, receipt T0 + 1.5 s, altim 1023.8 with A3023: kept.
+        // 2. KBBB obs T0 + 60 s, altim 1000.0 against A3023: the two disagree, the setting is
+        //    withheld: 1 altim_disagree and, with no setting, 1 skipped_no_altimeter.
+        // 3. KCCC obs T0 + 120 s, altim null: 1 altim_missing and 1 skipped_no_altimeter.
+        // 4. KDDD obs T0 + 3,600 s, after the cutoff: 1 skipped_cutoff.
+        // 5. KEEE obs T0 + 180 s, receipt T0 + 210 s, after its file's receipt: 1 skipped_receipt.
+        // 6. A record whose obsTime is a string: refused by the parser, 1 metar_refused.
+        const T0: i64 = 1_794_657_420;
+        let good = metar("KAAA", T0, "2026-11-14T11:57:01.500Z", "1023.8", "A3023");
+        let disagree = metar(
+            "KBBB",
+            T0 + 60,
+            "2026-11-14T11:58:01.000Z",
+            "1000.0",
+            "A3023",
+        );
+        let missing = metar(
+            "KCCC",
+            T0 + 120,
+            "2026-11-14T11:59:01.000Z",
+            "null",
+            "A3023",
+        );
+        let late_obs = metar(
+            "KDDD",
+            T0 + 3_600,
+            "2026-11-14T11:59:30.000Z",
+            "1023.8",
+            "A3023",
+        );
+        let late_receipt = metar(
+            "KEEE",
+            T0 + 180,
+            "2026-11-14T12:00:30.000Z",
+            "1023.8",
+            "A3023",
+        );
+        let refused = metar(
+            "KFFF",
+            T0 + 100,
+            "2026-11-14T11:58:40.000Z",
+            "1023.8",
+            "A3023",
+        )
+        .replace(&format!("\"obsTime\":{}", T0 + 100), "\"obsTime\":\"x\"");
+        let json = format!("[{good},{disagree},{missing},{late_obs},{late_receipt},{refused}]");
+        let received_ms = (T0 + 200) * 1000;
+        let cutoff_ms = (T0 + 300) * 1000;
+        let q = Qnh::from_admitted_bytes(
+            &[("m.json", json.as_bytes(), received_ms)],
+            cutoff_ms,
+            50.0,
+            3600,
+        )
+        .unwrap();
+        assert_eq!(q.stats.metar_refused, 1);
+        assert_eq!(q.stats.altim_disagree, 1);
+        assert_eq!(q.stats.altim_missing, 1);
+        assert_eq!(q.stats.altim_no_raw, 0);
+        assert_eq!(q.stats.skipped_cutoff, 1);
+        assert_eq!(q.stats.skipped_receipt, 1);
+        assert_eq!(q.stats.skipped_no_altimeter, 2);
+        // Only KAAA is kept.
+        assert_eq!((q.stats.rows, q.stats.stations), (1, 1));
+    }
+
+    // REQ: OA-MSAW-084
+    #[test]
+    fn a_metar_is_used_only_from_the_time_it_was_received() {
+        // One observation made at 100 s. The lookup is at 300 s, the start of its bucket, which is
+        // 300,000 ms. Received at 299,999 ms (1 ms before) and at 300,000 ms (at): used.
+        // Received at 300,001 ms (1 ms after): not used, so no setting and no fallback either.
+        for (receipt_ms, used) in [(299_999, true), (300_000, true), (300_001, false)] {
+            let mut q = Qnh::from_stations(vec![(41.0, -87.0, vec![(100, 1005.0)])], 50.0, 3600);
+            q.set_station_receipts(0, vec![receipt_ms]);
+            let expect = used.then_some(1005.0);
+            assert_eq!(q.setting_hpa(41.0, -87.0, 300), expect, "{receipt_ms}");
+            assert_eq!(
+                q.lowest_recent_hpa(41.0, -87.0, 300),
+                expect,
+                "{receipt_ms}"
+            );
+        }
+    }
+
+    // REQ: OA-MSAW-084
+    #[test]
+    fn a_newer_metar_not_yet_received_leaves_the_older_one_in_use() {
+        // Observations at 100 s (1000.0 hPa, received at 0) and 200 s (1010.0 hPa, received at
+        // 300,001 ms). At 300 s only the first has been received: 1000.0, not the newer 1010.0.
+        let mut q = Qnh::from_stations(
+            vec![(41.0, -87.0, vec![(100, 1000.0), (200, 1010.0)])],
+            50.0,
+            3600,
+        );
+        q.set_station_receipts(0, vec![0, 300_001]);
+        assert_eq!(q.setting_hpa(41.0, -87.0, 300), Some(1000.0));
+        // The fallback takes the lowest of those received, 1000.0 (1010.0 is not yet received).
+        assert_eq!(q.lowest_recent_hpa(41.0, -87.0, 300), Some(1000.0));
+        // Once the second is received (at 300,000 ms) it is the latest: 1010.0.
+        let mut q = Qnh::from_stations(
+            vec![(41.0, -87.0, vec![(100, 1000.0), (200, 1010.0)])],
+            50.0,
+            3600,
+        );
+        q.set_station_receipts(0, vec![0, 300_000]);
+        assert_eq!(q.setting_hpa(41.0, -87.0, 300), Some(1010.0));
+    }
 }

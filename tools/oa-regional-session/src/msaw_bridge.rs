@@ -11,7 +11,7 @@ use oa_msaw::{
     SkipLog, Skipped, FLOOR_NONE, F_COLD_CORRECTED, F_COLD_HIGH, F_COLD_UNKNOWN, F_QNH_MISSING,
 };
 use oa_safety::inhibit::InhibitTable;
-use oa_safety::net::{NetReport, StateTable};
+use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 use qnh::Qnh;
 use regional::RegionalData;
 use std::path::{Path, PathBuf};
@@ -183,6 +183,53 @@ pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
     service.settings.msaw.max_open
 }
 
+/// Why a cycle failed, published beside the `CycleFailed` reason. A7.2: cold plain value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CycleErrorKind {
+    /// The cycle time was not positive and increasing.
+    Time,
+    /// The selected profile's cycle limit was reached.
+    CycleLimit,
+    /// The input set was admitted after this frame's cutoff.
+    Admission,
+    /// More rows than the service holds, or more path points than its budget.
+    Capacity,
+    /// The rows were not distinct and in increasing address order.
+    RowOrder,
+    /// A pressure or temperature correction could not be represented.
+    Correction,
+    /// The floor service was absent or failed.
+    Floor,
+    /// The safety table refused a report.
+    Table,
+    /// An earlier cycle failed and the service has not been rebuilt.
+    Latched,
+}
+
+/// The METAR records behind the datum that the parser refused or whose altimeter setting
+/// disagreed with the report text.
+fn weather_doubt(stats: &qnh::QnhStats) -> u64 {
+    stats.metar_refused.saturating_add(stats.altim_disagree)
+}
+
+/// The report of a cycle with the weather doubt counted in: a running net with `doubt` records
+/// refused or disagreeing reads degraded, `AltimeterRefused`, with that count. A report that is
+/// already degraded or unavailable is kept; it is already shown.
+fn weather_degraded(report: NetReport, doubt: u64) -> NetReport {
+    if doubt > 0 && report == NetReport::Running {
+        NetReport::Degraded {
+            reason: Reason::AltimeterRefused,
+            area: Area::Whole,
+            count: u32::try_from(doubt).unwrap_or(u32::MAX),
+        }
+    } else {
+        report
+    }
+}
+
+/// A cycle error: its kind and the text kept in the frame.
+type CycleError = (CycleErrorKind, String);
+
 // A3/C6: bounded cold frame evidence; all rows are copied before the core logs are drained.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionalMsawFrame {
@@ -205,6 +252,8 @@ pub struct RegionalMsawFrame {
     pub vfr_service_eligibility_available: bool,
     pub terrain_tiles: Vec<(String, [u8; 32])>,
     pub failure: String,
+    /// The kind of the cycle error behind `failure`; `None` when the cycle ran.
+    pub failure_kind: Option<CycleErrorKind>,
     pub planned_points: usize,
     pub completed_floor_samples: usize,
     pub evaluation_attempted: bool,
@@ -381,31 +430,101 @@ fn synthetic_floor(point: &oa_msaw::SamplePoint) -> FloorSample {
     }
 }
 
+/// The row with its pressure altitude put on the datum of the floors: the altimeter setting, then
+/// the cold-temperature correction. A row whose altitude or position cannot be corrected (not
+/// finite or out of range) is passed on as it is, for the core to count.
+fn correct_row_altitude(
+    service: &mut RegionalMsaw,
+    time_ns: i64,
+    input: MsawTrack,
+) -> Result<MsawTrack, CycleError> {
+    let mut row = input;
+    if !(row.alt_ft.is_finite()
+        && f64::from(row.alt_ft).abs() <= oa_msaw::MAX_ABS_ALT_FT
+        && row.lat_deg.is_finite()
+        && row.lat_deg.abs() <= oa_msaw::MAX_ABS_LAT_DEG
+        && row.lon_deg.is_finite()
+        && row.lon_deg.abs() <= 180.0)
+    {
+        return Ok(row);
+    }
+    let (altitude, missing) = service.qnh.datum_ft(
+        row.lat_deg,
+        row.lon_deg,
+        time_ns / 1_000_000_000,
+        f64::from(row.alt_ft),
+        service.settings.no_qnh_allowance_ft,
+    );
+    if !altitude.is_finite() || altitude.abs() > oa_msaw::MAX_ABS_ALT_FT {
+        return Err((
+            CycleErrorKind::Correction,
+            "unrepresentable MSAW datum correction".into(),
+        ));
+    }
+    row.alt_ft = altitude as f32;
+    if missing {
+        row.flags |= F_QNH_MISSING;
+    }
+    let (cold_altitude, flag) =
+        service
+            .qnh
+            .cold_ft(row.lat_deg, row.lon_deg, time_ns / 1_000_000_000, altitude);
+    if !cold_altitude.is_finite() || cold_altitude.abs() > oa_msaw::MAX_ABS_ALT_FT {
+        return Err((
+            CycleErrorKind::Correction,
+            "unrepresentable MSAW temperature correction".into(),
+        ));
+    }
+    row.alt_ft = cold_altitude as f32;
+    row.flags |= match flag {
+        1 => F_COLD_CORRECTED,
+        2 => F_COLD_UNKNOWN,
+        3 => F_COLD_HIGH,
+        _ => 0,
+    };
+    Ok(row)
+}
+
 fn evaluate_cycle(
     service: &mut RegionalMsaw,
     time_ns: i64,
     pressure_rows: &[MsawTrack],
     states: &mut StateTable,
     inhibits: &mut InhibitTable,
-) -> Result<RegionalMsawFrame, String> {
+) -> Result<RegionalMsawFrame, CycleError> {
     if service.last_ns.is_some_and(|last| time_ns <= last) || time_ns <= 0 {
-        return Err("MSAW cycle time must be positive and increase".into());
+        return Err((
+            CycleErrorKind::Time,
+            "MSAW cycle time must be positive and increase".into(),
+        ));
     }
     if service.cycles >= service.max_cycles {
-        return Err("MSAW selected-profile cycle limit exceeded before evaluation".into());
+        return Err((
+            CycleErrorKind::CycleLimit,
+            "MSAW selected-profile cycle limit exceeded before evaluation".into(),
+        ));
     }
     if time_ns / 1_000_000 < service.admitted_cutoff_ms {
-        return Err("MSAW input set was admitted after this frame cutoff".into());
+        return Err((
+            CycleErrorKind::Admission,
+            "MSAW input set was admitted after this frame cutoff".into(),
+        ));
     }
     if pressure_rows.len() > service.max_rows {
-        return Err("MSAW row capacity exceeded before evaluation".into());
+        return Err((
+            CycleErrorKind::Capacity,
+            "MSAW row capacity exceeded before evaluation".into(),
+        ));
     }
     if pressure_rows.windows(2).any(|rows| {
         rows.first()
             .zip(rows.get(1))
             .is_none_or(|(a, b)| a.addr >= b.addr)
     }) {
-        return Err("MSAW rows must have distinct increasing full addresses".into());
+        return Err((
+            CycleErrorKind::RowOrder,
+            "MSAW rows must have distinct increasing full addresses".into(),
+        ));
     }
     service.last_ns = Some(time_ns);
     service.cycles += 1;
@@ -414,43 +533,7 @@ fn evaluate_cycle(
     alert_log_clear(&mut service.alerts);
     skip_log_clear(&mut service.skips);
     for &input in pressure_rows {
-        let mut row = input;
-        if row.alt_ft.is_finite()
-            && f64::from(row.alt_ft).abs() <= oa_msaw::MAX_ABS_ALT_FT
-            && row.lat_deg.is_finite()
-            && row.lat_deg.abs() <= oa_msaw::MAX_ABS_LAT_DEG
-            && row.lon_deg.is_finite()
-            && row.lon_deg.abs() <= 180.0
-        {
-            let (altitude, missing) = service.qnh.datum_ft(
-                row.lat_deg,
-                row.lon_deg,
-                time_ns / 1_000_000_000,
-                f64::from(row.alt_ft),
-                service.settings.no_qnh_allowance_ft,
-            );
-            if !altitude.is_finite() || altitude.abs() > oa_msaw::MAX_ABS_ALT_FT {
-                return Err("unrepresentable MSAW datum correction".into());
-            }
-            row.alt_ft = altitude as f32;
-            if missing {
-                row.flags |= F_QNH_MISSING;
-            }
-            let (cold_altitude, flag) =
-                service
-                    .qnh
-                    .cold_ft(row.lat_deg, row.lon_deg, time_ns / 1_000_000_000, altitude);
-            if !cold_altitude.is_finite() || cold_altitude.abs() > oa_msaw::MAX_ABS_ALT_FT {
-                return Err("unrepresentable MSAW temperature correction".into());
-            }
-            row.alt_ft = cold_altitude as f32;
-            row.flags |= match flag {
-                1 => F_COLD_CORRECTED,
-                2 => F_COLD_UNKNOWN,
-                3 => F_COLD_HIGH,
-                _ => 0,
-            };
-        }
+        let row = correct_row_altitude(service, time_ns, input)?;
         service.rows.push(row);
     }
     msaw_plan(
@@ -462,7 +545,10 @@ fn evaluate_cycle(
     let points = msaw_points(&service.state);
     let planned_points = points.len();
     if points.len() > service.max_points {
-        return Err("MSAW core exceeded the preflight point budget".into());
+        return Err((
+            CycleErrorKind::Capacity,
+            "MSAW core exceeded the preflight point budget".into(),
+        ));
     }
     for point in points {
         let sample = if service.synthetic {
@@ -471,8 +557,12 @@ fn evaluate_cycle(
             service
                 .floors
                 .as_mut()
-                .ok_or("MSAW floor service absent")?
-                .floor_at(point)?
+                .ok_or((
+                    CycleErrorKind::Floor,
+                    "MSAW floor service absent".to_owned(),
+                ))?
+                .floor_at(point)
+                .map_err(|error| (CycleErrorKind::Floor, error))?
         };
         service.samples.push(sample);
     }
@@ -484,13 +574,24 @@ fn evaluate_cycle(
         states,
         inhibits,
     );
+    // A METAR the parser refused, or whose altimeter disagreed with its text, means the settings
+    // behind the datum may be incomplete or wrong: the net is not read as running.
+    let report = weather_degraded(cycle.report, weather_doubt(&service.qnh.stats));
+    if report != cycle.report
+        && state_report(states, NetId::Msaw, report, time_ns, time_ns).is_err()
+    {
+        return Err((
+            CycleErrorKind::Table,
+            "regional safety table refused a weather-degraded MSAW report".into(),
+        ));
+    }
     let terrain_tiles = service
         .floors
         .as_ref()
         .map_or_else(Vec::new, |floors| floors.terrain_hashes().to_vec());
     Ok(RegionalMsawFrame {
         time_ns,
-        report: cycle.report,
+        report,
         stats: Some(cycle.stats),
         open_table_refused: cycle.stats.open_full,
         open_table_refused_caution: cycle.stats.open_full_caution,
@@ -504,6 +605,7 @@ fn evaluate_cycle(
         vfr_service_eligibility_available: false,
         terrain_tiles,
         failure: String::new(),
+        failure_kind: None,
         planned_points,
         completed_floor_samples: service.samples.len(),
         evaluation_attempted: true,
@@ -527,22 +629,25 @@ pub fn regional_msaw_cycle(
     service.samples.clear();
     let attempted = !service.failed;
     let result = if service.failed {
-        Err("MSAW service failed; reconstruct before resuming evaluation".into())
+        Err((
+            CycleErrorKind::Latched,
+            "MSAW service failed; reconstruct before resuming evaluation".to_owned(),
+        ))
     } else {
         evaluate_cycle(service, time_ns, pressure_rows, states, inhibits)
     };
     match result {
         Ok(frame) => Ok(frame),
-        Err(reason) => {
+        Err((kind, reason)) => {
             service.failed = true;
             service.last_ns = Some(time_ns);
-            if !oa_msaw::msaw_publish_refused(states, time_ns) {
+            if !oa_msaw::msaw_publish_cycle_failed(states, time_ns) {
                 return Err("regional safety table refused an MSAW unavailable report".into());
             }
             Ok(RegionalMsawFrame {
                 time_ns,
                 report: NetReport::Unavailable {
-                    reason: oa_safety::net::Reason::InputMissing,
+                    reason: oa_safety::net::Reason::CycleFailed,
                 },
                 stats: None,
                 open_table_refused: 0,
@@ -560,6 +665,7 @@ pub fn regional_msaw_cycle(
                     .as_ref()
                     .map_or_else(Vec::new, |floors| floors.terrain_hashes().to_vec()),
                 failure: reason,
+                failure_kind: Some(kind),
                 planned_points: if attempted {
                     msaw_points(&service.state).len()
                 } else {
@@ -669,6 +775,159 @@ mod tests {
         .unwrap();
         assert!(frame.stats.unwrap().alt_stale > 0);
         assert_ne!(frame.report, NetReport::Running);
+    }
+
+    // REQ: OA-MSAW-083
+    #[test]
+    fn weather_doubt_degrades_a_running_net_with_its_count_and_keeps_a_worse_report() {
+        // The doubt is the refused records plus the disagreeing ones: 3 + 4 = 7.
+        let stats = qnh::QnhStats {
+            metar_refused: 3,
+            altim_disagree: 4,
+            ..Default::default()
+        };
+        assert_eq!(weather_doubt(&stats), 7);
+        assert_eq!(weather_doubt(&qnh::QnhStats::default()), 0);
+        let degraded = |count| NetReport::Degraded {
+            reason: Reason::AltimeterRefused,
+            area: Area::Whole,
+            count,
+        };
+        // No doubt: running stays running. One record: degraded with count 1.
+        assert_eq!(weather_degraded(NetReport::Running, 0), NetReport::Running);
+        assert_eq!(weather_degraded(NetReport::Running, 1), degraded(1));
+        // The largest count the report holds, and one over it, which is held at the largest.
+        assert_eq!(
+            weather_degraded(NetReport::Running, u64::from(u32::MAX)),
+            degraded(u32::MAX)
+        );
+        assert_eq!(
+            weather_degraded(NetReport::Running, u64::from(u32::MAX) + 1),
+            degraded(u32::MAX)
+        );
+        // A report already degraded or unavailable is kept.
+        let worse = NetReport::Unavailable {
+            reason: Reason::CycleFailed,
+        };
+        assert_eq!(weather_degraded(worse, 5), worse);
+        assert_eq!(weather_degraded(degraded(2), 5), degraded(2));
+    }
+
+    // REQ: OA-MSAW-083
+    #[test]
+    fn a_cycle_over_refused_weather_publishes_degraded_with_the_count() {
+        let mut service = regional_msaw_synthetic(LEGACY_MAX_ROWS).unwrap();
+        service.qnh.stats.metar_refused = 2;
+        service.qnh.stats.altim_disagree = 1;
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        // 2 refused + 1 disagreeing = 3. A synthetic cycle of one healthy track alone is running.
+        let frame = regional_msaw_cycle(
+            &mut service,
+            2_000_000_000,
+            &[track(1500.0, 0.0)],
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        let expected = NetReport::Degraded {
+            reason: Reason::AltimeterRefused,
+            area: Area::Whole,
+            count: 3,
+        };
+        assert_eq!(frame.report, expected);
+        assert_eq!(
+            oa_safety::net::net_status(&states, &inhibits, NetId::Msaw, 2_000_000_000).state,
+            oa_safety::net::NetState::Degraded {
+                reason: Reason::AltimeterRefused,
+                area: Area::Whole,
+                count: 3,
+            }
+        );
+    }
+
+    // REQ: OA-MSAW-082
+    #[test]
+    fn a_forced_cycle_error_publishes_cycle_failed_with_its_kind_and_stays_latched() {
+        let mut service = regional_msaw_synthetic(LEGACY_MAX_ROWS).unwrap();
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        let failed = NetReport::Unavailable {
+            reason: oa_safety::net::Reason::CycleFailed,
+        };
+        // Two rows with addresses 2 then 1 are not in increasing order: kind RowOrder.
+        let (mut first, mut second) = (track(1500.0, 0.0), track(1500.0, 0.0));
+        (first.addr, second.addr) = (2, 1);
+        let frame = regional_msaw_cycle(
+            &mut service,
+            2_000_000_000,
+            &[first, second],
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        assert_eq!(frame.report, failed);
+        assert_eq!(frame.failure_kind, Some(CycleErrorKind::RowOrder));
+        assert!(!frame.failure.is_empty());
+        assert_eq!(
+            oa_safety::net::net_status(
+                &states,
+                &inhibits,
+                oa_safety::net::NetId::Msaw,
+                2_000_000_000
+            )
+            .state,
+            oa_safety::net::NetState::Unavailable {
+                reason: oa_safety::net::Reason::CycleFailed
+            }
+        );
+        // The latch stays: a valid next cycle is refused with the same reason and the Latched kind.
+        let next = regional_msaw_cycle(
+            &mut service,
+            3_000_000_000,
+            &[track(1500.0, 0.0)],
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        assert_eq!(next.report, failed);
+        assert_eq!(next.failure_kind, Some(CycleErrorKind::Latched));
+        assert!(!next.evaluation_attempted);
+    }
+
+    // REQ: OA-MSAW-082
+    #[test]
+    fn rows_over_the_capacity_fail_the_cycle_with_the_capacity_kind() {
+        // The service holds 32 rows: 33 rows, addresses 1..=33 in order, is one over.
+        let mut service = regional_msaw_synthetic(LEGACY_MAX_ROWS).unwrap();
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        let rows: Vec<MsawTrack> = (1..=33)
+            .map(|addr| MsawTrack {
+                addr,
+                ..track(1500.0, 0.0)
+            })
+            .collect();
+        let frame = regional_msaw_cycle(
+            &mut service,
+            2_000_000_000,
+            &rows,
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        assert_eq!(frame.failure_kind, Some(CycleErrorKind::Capacity));
+        // At the capacity (32 rows) a fresh service runs.
+        let mut fresh = regional_msaw_synthetic(LEGACY_MAX_ROWS).unwrap();
+        let frame = regional_msaw_cycle(
+            &mut fresh,
+            2_000_000_000,
+            &rows[..32],
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        assert_eq!(frame.failure_kind, None);
     }
 
     fn regional(service: RegionalMsaw) -> crate::runtime::RegionalRuntime {
@@ -2142,7 +2401,15 @@ mod tests {
         assert_eq!(frame.surveillance.ca_stats.tracks, 1);
         assert_eq!(frame.surveillance.displayed, 1);
         let msaw = frame.surveillance.msaw.as_ref().unwrap();
-        assert!(matches!(msaw.report, NetReport::Unavailable { .. }));
+        // The floor service failed on the malformed tiles: the reason is the cycle failure, not a
+        // missing input, and the kind of the error is the floor's.
+        assert_eq!(
+            msaw.report,
+            NetReport::Unavailable {
+                reason: oa_safety::net::Reason::CycleFailed
+            }
+        );
+        assert_eq!(msaw.failure_kind, Some(CycleErrorKind::Floor));
         assert!(msaw.stats.is_none());
         assert!(!msaw.failure.is_empty());
         assert!(frame

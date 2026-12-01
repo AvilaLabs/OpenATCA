@@ -1044,10 +1044,7 @@ fn quarantine_stats(
 fn surveillance_refusal_reason(error: surveillance::SurveillanceStageError) -> Option<u16> {
     match error {
         surveillance::SurveillanceStageError::FailedSession => None,
-        surveillance::SurveillanceStageError::BarometricEvidenceCapacity
-        | surveillance::SurveillanceStageError::GroundEvidenceCapacity => {
-            Some(REASON_RESOURCE_LIMIT)
-        }
+        surveillance::SurveillanceStageError::GroundEvidenceCapacity => Some(REASON_RESOURCE_LIMIT),
         surveillance::SurveillanceStageError::WrongSourceKind
         | surveillance::SurveillanceStageError::InvalidPosition => {
             Some(REASON_SURVEILLANCE_INVALID)

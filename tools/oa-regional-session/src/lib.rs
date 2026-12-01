@@ -36,8 +36,9 @@ pub mod session;
 pub mod surveillance;
 
 pub use input::{
-    parse_event_line, EventKind, FlightOperation, HandoffOperation, Identity, InputError,
-    NormalizedEvent, PositionAccuracy, RouteFixInput, SourceKind, MAX_EVENT_LINE_BYTES,
+    parse_event_line, parse_event_line_counted, EventKind, FlightOperation, HandoffOperation,
+    Identity, InputError, NormalizedEvent, PositionAccuracy, RouteFixInput, SourceKind,
+    MAX_EVENT_LINE_BYTES,
 };
 pub use runtime::{
     regional_last_cutoff_audit, regional_new_with_profile, regional_phase_candidate_totals,

@@ -193,7 +193,9 @@ pub struct Surveillance {
     symbol_only_targets: Vec<u32>,
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
     msaw_marker_budget: usize,
-    baro_seen: BTreeMap<u32, i64>,
+    baro_seen: BTreeMap<u32, BaroEvidence>,
+    altitude_out_of_range: u64,
+    baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
     ground_transitions: BTreeMap<u32, GroundCausality>,
     ground_transitions_applied: u64,
@@ -276,6 +278,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
+        altitude_out_of_range: source.altitude_out_of_range,
+        baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
         ground_transitions: source.ground_transitions.clone(),
         ground_transitions_applied: source.ground_transitions_applied,
@@ -475,7 +479,6 @@ pub enum SurveillanceStageError {
     WrongReceiptOrTimestamp,
     WrongSourceKind,
     InvalidPosition,
-    BarometricEvidenceCapacity,
     GroundEvidenceCapacity,
 }
 
@@ -489,7 +492,6 @@ impl SurveillanceStageError {
             Self::WrongReceiptOrTimestamp => "event does not belong to the current receipt cutoff",
             Self::WrongSourceKind => "event kind/source category mismatch",
             Self::InvalidPosition => "position fields are outside the supported input bounds",
-            Self::BarometricEvidenceCapacity => "barometric evidence capacity exhausted",
             Self::GroundEvidenceCapacity => "ground evidence capacity exhausted",
         }
     }
@@ -657,6 +659,12 @@ pub struct SurveillanceFrame {
     pub withheld_ca_records: u32,
     pub withheld_msaw_records: u32,
     pub measurement_rejections: u64,
+    /// Position reports kept with their altitude dropped because it was outside
+    /// [`crate::input::ALTITUDE_MIN_FT`]..=[`crate::input::ALTITUDE_MAX_FT`] (the session total).
+    pub altitude_out_of_range: u64,
+    /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
+    /// altitude age is unknown to MSAW (the session total).
+    pub baro_table_full: u64,
     /// Confirmed tracks in this frame whose latest report fails the 91.227 bar
     /// (`O_LOW_QUALITY`): tracked and shown, not hidden.
     pub low_quality_tracks: u32,
@@ -703,6 +711,57 @@ fn err(e: impl std::fmt::Debug) -> String {
 pub(crate) fn regional_status_plan(
 ) -> Result<oa_display::core::status_strip::RegionalStatusPlan, String> {
     oa_display::core::status_strip::regional_status_plan().map_err(err)
+}
+
+/// The longest age, nanoseconds, at which any consumer takes a barometric altitude: MSAW holds a
+/// stale altitude to `stale_hold_s`, which its configuration check bounds by `MAX_LOOK_AHEAD_S`.
+/// Older evidence is of no use, so it is dropped.
+const BARO_EVIDENCE_MAX_AGE_NS: i64 = oa_msaw::MAX_LOOK_AHEAD_S as i64 * 1_000_000_000;
+
+/// The newest accepted barometric altitude of an aircraft: when it was measured and its value.
+/// A7.2: cold per-aircraft evidence, bounded by the profile's `max_baro_evidence`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BaroEvidence {
+    source_ns: i64,
+    alt_ft: i32,
+}
+
+/// Keeps the newest measured altitude of `address`. A new aircraft with no room in the table is
+/// counted and left without evidence, so MSAW reads its altitude age as unknown.
+fn note_baro_evidence(s: &mut Surveillance, address: u32, source_ns: i64, alt_ft: i32) {
+    if let Some(known) = s.baro_seen.get_mut(&address) {
+        if source_ns > known.source_ns {
+            *known = BaroEvidence { source_ns, alt_ft };
+        }
+    } else if s.baro_seen.len() < s.profile.max_baro_evidence {
+        s.baro_seen
+            .insert(address, BaroEvidence { source_ns, alt_ft });
+    } else {
+        s.baro_table_full = s.baro_table_full.saturating_add(1);
+    }
+}
+
+/// Drops the evidence older than any consumer accepts at `now_ns`.
+fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) {
+    baro_seen.retain(|_, evidence| {
+        now_ns
+            .checked_sub(evidence.source_ns)
+            .is_none_or(|age| age <= BARO_EVIDENCE_MAX_AGE_NS)
+    });
+}
+
+/// The altitude MSAW judges: the lower of the last measured altitude and the tracker's altitude at
+/// the frame time. A climber is not credited with climb that was never measured, and a descent is
+/// followed. NaN when the tracker's altitude is not a number.
+fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
+    let measured = measured_ft as f32;
+    if predicted_ft.is_nan() {
+        f32::NAN
+    } else if predicted_ft < measured {
+        predicted_ft
+    } else {
+        measured
+    }
 }
 
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
@@ -824,6 +883,8 @@ pub fn surveillance_new_with_profile_and_ca(
         msaw: None,
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
+        altitude_out_of_range: 0,
+        baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
         ground_transitions: BTreeMap::new(),
         ground_transitions_applied: 0,
@@ -1243,7 +1304,6 @@ fn surveillance_stage_event_at_cutoff(
     if let EventKind::Position {
         latitude_e7,
         longitude_e7,
-        altitude_ft,
         track_callsign,
         accuracy,
         ..
@@ -1254,15 +1314,8 @@ fn surveillance_stage_event_at_cutoff(
             || !accuracy.is_valid()
             || !(-900_000_000..=900_000_000).contains(&latitude_e7)
             || !(-1_800_000_000..=1_800_000_000).contains(&longitude_e7)
-            || altitude_ft.is_some_and(|alt| !(-2_000..=100_000).contains(&alt))
         {
             return Err(SurveillanceStageError::InvalidPosition);
-        }
-        if altitude_ft.is_some()
-            && !s.baro_seen.contains_key(&event.identity.aircraft_address)
-            && s.baro_seen.len() >= s.profile.max_baro_evidence
-        {
-            return Err(SurveillanceStageError::BarometricEvidenceCapacity);
         }
         if track_callsign.is_some_and(|callsign| !valid_track_callsign(callsign)) {
             return Err(SurveillanceStageError::InvalidPosition);
@@ -1295,6 +1348,15 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             *s.down.get_mut(index).ok_or("source index")? = false;
+            // An altitude that cannot be a barometric altitude is not used: the position is kept,
+            // tracked altitude-unknown, and the rate that pairs with the altitude goes with it.
+            let (altitude_ft, vertical_rate_fpm) = match altitude_ft {
+                Some(alt) if !crate::input::altitude_in_bounds(alt) => {
+                    s.altitude_out_of_range = s.altitude_out_of_range.saturating_add(1);
+                    (None, None)
+                }
+                _ => (altitude_ft, vertical_rate_fpm),
+            };
             let before = *tracker_stats(&s.tracker);
             // The report's own noise (never a fixed value), in variances of metres squared.
             let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
@@ -1392,12 +1454,10 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                         s.track_callsigns.remove(&event.identity.aircraft_address);
                     }
                 }
-                if altitude_ft.is_some() && after.alt_rejected == before.alt_rejected {
-                    let address = event.identity.aircraft_address;
-                    let known = s.baro_seen.entry(address).or_insert(event.source_ns);
-                    if event.source_ns > *known {
-                        *known = event.source_ns;
-                    }
+                if let (Some(alt_ft), true) =
+                    (altitude_ft, after.alt_rejected == before.alt_rejected)
+                {
+                    note_baro_evidence(s, event.identity.aircraft_address, event.source_ns, alt_ft);
                 }
             }
         }
@@ -1830,6 +1890,7 @@ fn prepare_current_frame_rows(
         return Err("tracker live identity budget exceeded".into());
     }
     prune_ground_transitions(&mut s.ground_transitions, &newest);
+    prune_baro_evidence(&mut s.baro_seen, time_ns);
     let mut prepared = PreparedFrameRows {
         snapshot: output_new(s.profile.max_tracks),
         ca_rows: Vec::with_capacity(s.profile.max_tracks),
@@ -1965,11 +2026,11 @@ fn append_msaw_track(
     if row.flags & O_IDENTITY_UNCONFIRMED != 0 {
         msaw_flags |= oa_msaw::F_IDENTITY_UNCONFIRMED;
     }
-    let source = s.baro_seen.get(&address).copied();
-    let age_s = match source {
-        Some(at) if at <= time_ns => {
+    let evidence = s.baro_seen.get(&address).copied();
+    let age_s = match evidence {
+        Some(known) if known.source_ns <= time_ns => {
             let age = time_ns
-                .checked_sub(at)
+                .checked_sub(known.source_ns)
                 .ok_or("barometric source age overflow")?;
             let exact = age as f64 / 1e9;
             let rounded = exact as f32;
@@ -2002,10 +2063,11 @@ fn append_msaw_track(
         vel_east_mps: row.vel_east_mps,
         vel_north_mps: row.vel_north_mps,
         r95_m: radius as f32,
-        alt_ft: if row.flags & O_HAS_ALT != 0 && source.is_some() {
-            row.alt_ft
-        } else {
-            f32::NAN
+        alt_ft: match evidence {
+            Some(known) if row.flags & O_HAS_ALT != 0 => {
+                msaw_input_altitude_ft(row.alt_ft, known.alt_ft)
+            }
+            _ => f32::NAN,
         },
         vrate_fpm: msaw_rate,
         flags: msaw_flags,
@@ -2579,6 +2641,8 @@ fn surveillance_finish_with_policy(
         withheld_ca_records,
         withheld_msaw_records,
         measurement_rejections: s.measurement_rejections,
+        altitude_out_of_range: s.altitude_out_of_range,
+        baro_table_full: s.baro_table_full,
         low_quality_tracks,
         tentative_tracks,
         ground_transitions_applied: s.ground_transitions_applied,
@@ -5753,31 +5817,171 @@ mod tests {
         Ok(())
     }
 
-    // REQ: OA-REG-018
-    #[test]
-    fn barometric_evidence_capacity_refuses_before_tracker_or_health_mutation() {
-        let mut s = new_surveillance();
-        surveillance_begin(&mut s, SECOND_NS).expect("begin frame before capacity check");
-        for address in 1..=u32::try_from(DEFAULT_SURVEILLANCE_PROFILE.max_baro_evidence).unwrap() {
-            s.baro_seen.insert(address, SECOND_NS);
+    fn position_at_altitude(altitude: i32) -> NormalizedEvent {
+        let mut event = position(SECOND_NS, SECOND_NS, 0x00ab_cdef, 1);
+        if let EventKind::Position {
+            altitude_ft,
+            vertical_rate_fpm,
+            ..
+        } = &mut event.kind
+        {
+            *altitude_ft = Some(altitude);
+            *vertical_rate_fpm = Some(500);
         }
-        let event = position(SECOND_NS, SECOND_NS, 0x00ab_cdef, 1);
-        let seen_before = s.seen;
-        let down_before = s.down;
-        let tracker_before = *tracker_stats(&s.tracker);
-        let newest_before = tracker_newest_update_ns(&s.tracker);
-        let map_len_before = s.baro_seen.len();
+        event
+    }
 
+    // REQ: OA-REG-027
+    #[test]
+    fn an_altitude_outside_the_bounds_keeps_the_position_and_is_counted() {
+        // The bounds are -2,000 and 100,000 ft inclusive: each end is used, 1 ft outside is not.
+        // The out-of-range cases count 1 and leave the position tracked without an altitude;
+        // the in-range cases count 0 and keep their altitude as barometric evidence.
+        for (altitude, kept) in [
+            (-2_001, false),
+            (-2_000, true),
+            (100_000, true),
+            (100_001, false),
+            (i32::MIN, false),
+            (i32::MAX, false),
+        ] {
+            let mut s = new_surveillance();
+            surveillance_begin(&mut s, SECOND_NS).expect("begin frame");
+            let event = position_at_altitude(altitude);
+            assert_eq!(surveillance_stage_event(&s, &event), Ok(()), "{altitude}");
+            surveillance_event(&mut s, &event).expect("position event");
+            assert_eq!(s.altitude_out_of_range, u64::from(!kept), "{altitude}");
+            assert_eq!(s.baro_seen.contains_key(&0x00ab_cdef), kept, "{altitude}");
+            if kept {
+                assert_eq!(s.baro_seen[&0x00ab_cdef].alt_ft, altitude);
+            }
+            // The position itself was tracked and counted as seen, kept or not.
+            assert_eq!(s.seen[0], Some(SECOND_NS), "{altitude}");
+            assert_eq!(tracker_stats(&s.tracker).started, 1, "{altitude}");
+            assert_eq!(s.track_measurement_seen_ns, Some(SECOND_NS), "{altitude}");
+        }
+    }
+
+    // REQ: OA-REG-028
+    #[test]
+    fn the_baro_table_at_capacity_counts_a_new_aircraft_and_still_updates_a_known_one() {
+        // A capacity of 3: 2 entries leave room, 3 fill it, a 4th aircraft finds no room.
+        let mut s = new_surveillance();
+        s.profile.max_baro_evidence = 3;
+        note_baro_evidence(&mut s, 1, SECOND_NS, 1_000);
+        note_baro_evidence(&mut s, 2, SECOND_NS, 2_000);
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (2, 0));
+        note_baro_evidence(&mut s, 3, SECOND_NS, 3_000);
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 0));
+        note_baro_evidence(&mut s, 4, SECOND_NS, 4_000);
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
+        assert!(!s.baro_seen.contains_key(&4));
+        // A known aircraft at capacity: a newer report replaces, an older or equal one does not.
+        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 2_500);
         assert_eq!(
-            surveillance_stage_event(&s, &event),
-            Err(SurveillanceStageError::BarometricEvidenceCapacity)
+            s.baro_seen[&2],
+            BaroEvidence {
+                source_ns: 2 * SECOND_NS,
+                alt_ft: 2_500
+            }
         );
-        assert!(surveillance_event(&mut s, &event).is_err());
-        assert_eq!(s.seen, seen_before);
-        assert_eq!(s.down, down_before);
-        assert_eq!(*tracker_stats(&s.tracker), tracker_before);
-        assert_eq!(tracker_newest_update_ns(&s.tracker), newest_before);
-        assert_eq!(s.baro_seen.len(), map_len_before);
+        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 9_999);
+        note_baro_evidence(&mut s, 2, SECOND_NS, 9_999);
+        assert_eq!(s.baro_seen[&2].alt_ft, 2_500);
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
+        // Room made by pruning is used again.
+        let now = 2 * SECOND_NS + BARO_EVIDENCE_MAX_AGE_NS + 1;
+        prune_baro_evidence(&mut s.baro_seen, now);
+        assert_eq!(s.baro_seen.len(), 0);
+        note_baro_evidence(&mut s, 4, now, 4_000);
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (1, 1));
+    }
+
+    // REQ: OA-REG-028
+    #[test]
+    fn baro_evidence_is_dropped_only_once_older_than_the_longest_age_any_consumer_accepts() {
+        // MSAW's stale hold is at most MAX_LOOK_AHEAD_S = 600 s, so the limit is 600e9 ns.
+        assert_eq!(BARO_EVIDENCE_MAX_AGE_NS, 600_000_000_000);
+        let now = 1_000 * SECOND_NS;
+        let mut s = new_surveillance();
+        for (address, age_ns) in [
+            (1, BARO_EVIDENCE_MAX_AGE_NS - 1),
+            (2, BARO_EVIDENCE_MAX_AGE_NS),
+            (3, BARO_EVIDENCE_MAX_AGE_NS + 1),
+            (4, 0),
+        ] {
+            note_baro_evidence(&mut s, address, now - age_ns, 1_000);
+        }
+        // Evidence dated after `now` is kept (the row builder refuses it by name).
+        note_baro_evidence(&mut s, 5, now + SECOND_NS, 1_000);
+        prune_baro_evidence(&mut s.baro_seen, now);
+        let kept: Vec<u32> = s.baro_seen.keys().copied().collect();
+        assert_eq!(kept, vec![1, 2, 4, 5]);
+    }
+
+    fn msaw_row_with_evidence(
+        predicted_ft: f32,
+        evidence: Option<BaroEvidence>,
+    ) -> oa_msaw::MsawTrack {
+        let s = {
+            let mut s = new_surveillance();
+            if let Some(evidence) = evidence {
+                s.baro_seen.insert(1, evidence);
+            }
+            s
+        };
+        let mut row = rate_row(O_HAS_ALT, 0.0, 1.0);
+        row.alt_ft = predicted_ft;
+        let mut prepared = PreparedFrameRows {
+            snapshot: output_new(1),
+            ca_rows: Vec::new(),
+            tracks: Vec::new(),
+            flags: Vec::new(),
+            msaw_rows: Vec::new(),
+            msaw_altitude_source_unknown: 0,
+            ca_rate_unknown_rows: 0,
+            msaw_rate_unknown_rows: 0,
+            duplicate_rows_replaced: 0,
+        };
+        append_msaw_track(&s, 10 * SECOND_NS, 1, row, 100.0, &mut prepared).expect("msaw row");
+        prepared.msaw_rows[0]
+    }
+
+    // REQ: OA-MSAW-081
+    #[test]
+    fn msaw_is_given_the_lower_of_the_measured_and_the_predicted_altitude_at_the_measurement_age() {
+        // Measured at 4 s, judged at 10 s: age 6 s. The tracker predicts 5,000 ft at 10 s.
+        let at = |measured_ft| BaroEvidence {
+            source_ns: 4 * SECOND_NS,
+            alt_ft: measured_ft,
+        };
+        // Climber: measured 4,000 < predicted 5,000, so 4,000 (the climb was never measured).
+        let row = msaw_row_with_evidence(5_000.0, Some(at(4_000)));
+        assert_eq!((row.alt_ft, row.alt_age_s), (4_000.0, 6.0));
+        // One foot either side: measured 4,999 gives 4,999; measured 5,001 gives the predicted 5,000.
+        assert_eq!(
+            msaw_row_with_evidence(5_000.0, Some(at(4_999))).alt_ft,
+            4_999.0
+        );
+        assert_eq!(
+            msaw_row_with_evidence(5_000.0, Some(at(5_001))).alt_ft,
+            5_000.0
+        );
+        // Descender: measured 6,000 > predicted 5,000, so the prediction, 5,000.
+        let row = msaw_row_with_evidence(5_000.0, Some(at(6_000)));
+        assert_eq!((row.alt_ft, row.alt_age_s), (5_000.0, 6.0));
+        // Level: both 5,000, so 5,000.
+        assert_eq!(
+            msaw_row_with_evidence(5_000.0, Some(at(5_000))).alt_ft,
+            5_000.0
+        );
+        // No evidence: the altitude and its age are unknown, never the prediction.
+        let row = msaw_row_with_evidence(5_000.0, None);
+        assert!(row.alt_ft.is_nan() && row.alt_age_s.is_nan());
+        // A prediction that is not a number is not turned into the measurement.
+        assert!(msaw_row_with_evidence(f32::NAN, Some(at(4_000)))
+            .alt_ft
+            .is_nan());
     }
 
     #[test]

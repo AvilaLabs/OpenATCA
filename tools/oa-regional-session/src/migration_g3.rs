@@ -649,7 +649,7 @@ fn compare_row_with_age(
         result.disposition = Disposition::MissingAltitude;
         return result;
     };
-    if !(-2_000..=100_000).contains(&raw_altitude_ft) {
+    if !crate::input::altitude_in_bounds(raw_altitude_ft) {
         result.disposition = Disposition::InvalidAltitude;
         return result;
     }

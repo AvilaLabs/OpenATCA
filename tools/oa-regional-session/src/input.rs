@@ -296,7 +296,6 @@ pub enum InputError {
     AddressOutOfRange,
     SourceAfterReceipt,
     InvalidCoordinate,
-    InvalidAltitude,
     InvalidCentre,
     InvalidLabel,
     TooManyFixes,
@@ -416,11 +415,25 @@ fn parse_source(text: &str) -> Result<SourceKind, InputError> {
     }
 }
 
+/// The lowest and highest altitude of a position report that is used, feet. A report outside them
+/// keeps its position and has no altitude. The one place the bounds are written: the text parser,
+/// the recorded-row adapter and the session's staging all read them here.
+pub const ALTITUDE_MIN_FT: i32 = -2_000;
+pub const ALTITUDE_MAX_FT: i32 = 100_000;
+
+/// True if `altitude_ft` is within [`ALTITUDE_MIN_FT`]..=[`ALTITUDE_MAX_FT`].
+pub fn altitude_in_bounds(altitude_ft: i32) -> bool {
+    (ALTITUDE_MIN_FT..=ALTITUDE_MAX_FT).contains(&altitude_ft)
+}
+
 fn valid_lat_lon(lat: i32, lon: i32) -> bool {
     (-900_000_000..=900_000_000).contains(&lat) && (-1_800_000_000..=1_800_000_000).contains(&lon)
 }
 
-fn parse_position(parts: &[&str]) -> Result<EventKind, InputError> {
+fn parse_position(
+    parts: &[&str],
+    altitude_out_of_range: &mut bool,
+) -> Result<EventKind, InputError> {
     let lat = parse_i32(part(parts, 9)?)?;
     let lon = parse_i32(part(parts, 10)?)?;
     let alt = option_i32(part(parts, 11)?)?;
@@ -430,9 +443,15 @@ fn parse_position(parts: &[&str]) -> Result<EventKind, InputError> {
     if !valid_lat_lon(lat, lon) {
         return Err(InputError::InvalidCoordinate);
     }
-    if alt.is_some_and(|v| !(-2_000..=100_000).contains(&v)) {
-        return Err(InputError::InvalidAltitude);
-    }
+    // A number outside the bounds keeps the position: no altitude, and no vertical rate, which
+    // pairs with it. Text that is not a number was refused above.
+    let (alt, vertical) = match alt {
+        Some(v) if !altitude_in_bounds(v) => {
+            *altitude_out_of_range = true;
+            (None, None)
+        }
+        _ => (alt, vertical),
+    };
     // Optional trailing groups, in this order: `CALLSIGN <text>`, then `ACCURACY <pos mm> <vel mm/s
     // or -> <lag ms> <LOW|OK>`.
     let mut tail = parts.get(15..).unwrap_or(&[]);
@@ -641,9 +660,15 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
     })
 }
 
-fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputError> {
+fn parse_event_kind(
+    kind_name: &str,
+    parts: &[&str],
+    altitude_out_of_range: &mut bool,
+) -> Result<EventKind, InputError> {
     let kind = match kind_name {
-        "POS" if matches!(parts.len(), 15 | 17 | 20 | 22) => parse_position(parts)?,
+        "POS" if matches!(parts.len(), 15 | 17 | 20 | 22) => {
+            parse_position(parts, altitude_out_of_range)?
+        }
         "GROUND" if parts.len() == 9 => EventKind::Ground,
         "GROUND_UNKNOWN" if parts.len() == 9 => EventKind::GroundUnknown,
         "FLIGHT" => parse_flight(parts)?,
@@ -740,6 +765,12 @@ fn parse_event_kind(kind_name: &str, parts: &[&str]) -> Result<EventKind, InputE
 /// flight and route payloads use the field counts checked below. Recorded rows may append
 /// `RAWRECEIPT<TAB>ns` to preserve an exact source receipt distinct from the issue cutoff.
 pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
+    parse_event_line_counted(line).map(|(event, _)| event)
+}
+
+/// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
+/// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
+pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {
     if line.len() > MAX_EVENT_LINE_BYTES {
         return Err(InputError::RowTooLong);
     }
@@ -829,8 +860,9 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     if source_message_id.is_some() && (source != SourceKind::Flight || kind_name != "FLIGHT") {
         return Err(InputError::InvalidOperation);
     }
-    let kind = parse_event_kind(kind_name, &parts)?;
-    Ok(NormalizedEvent {
+    let mut altitude_out_of_range = false;
+    let kind = parse_event_kind(kind_name, &parts, &mut altitude_out_of_range)?;
+    let event = NormalizedEvent {
         input_receipt_ns,
         receipt_ns,
         source_ns,
@@ -843,14 +875,87 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
         },
         centre,
         kind,
-    })
+    };
+    Ok((event, altitude_out_of_range))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::{is_valid_centre_code, parse_event_line};
+    use super::{
+        altitude_in_bounds, is_valid_centre_code, parse_event_line, parse_event_line_counted,
+        InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
+    };
     use crate::recordings::serialize_recorded_events;
+
+    fn position_line(altitude: &str) -> String {
+        format!(
+            "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
+        )
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn the_shared_altitude_bounds_are_minus_2000_to_100000_inclusive() {
+        // The bounds are -2,000 and 100,000 ft: each end is in, 1 ft outside is out.
+        assert_eq!((ALTITUDE_MIN_FT, ALTITUDE_MAX_FT), (-2_000, 100_000));
+        assert!(!altitude_in_bounds(-2_001));
+        assert!(altitude_in_bounds(-2_000));
+        assert!(altitude_in_bounds(100_000));
+        assert!(!altitude_in_bounds(100_001));
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn a_parsed_altitude_outside_the_bounds_keeps_the_position_and_drops_altitude_and_rate() {
+        // In bounds (-2,000 and 100,000) the altitude and the rate 500 stay and nothing is
+        // counted; 1 ft outside (-2,001 and 100,001) the position stays with no altitude and no
+        // rate, and the row is counted once.
+        for (altitude, kept) in [
+            (-2_001, false),
+            (-2_000, true),
+            (100_000, true),
+            (100_001, false),
+        ] {
+            let (event, counted) = parse_event_line_counted(&position_line(&altitude.to_string()))
+                .expect("the position is kept");
+            assert_eq!(counted, !kept, "{altitude}");
+            let crate::input::EventKind::Position {
+                latitude_e7,
+                altitude_ft,
+                vertical_rate_fpm,
+                ..
+            } = event.kind
+            else {
+                panic!("not a position");
+            };
+            assert_eq!(latitude_e7, 410_000_000);
+            assert_eq!(altitude_ft, kept.then_some(altitude), "{altitude}");
+            assert_eq!(vertical_rate_fpm, kept.then_some(500), "{altitude}");
+        }
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn a_malformed_altitude_is_still_a_parse_error_and_an_absent_one_is_not_counted() {
+        assert_eq!(
+            parse_event_line(&position_line("12x")).map(|_| ()),
+            Err(InputError::InvalidInteger)
+        );
+        let (_, counted) = parse_event_line_counted(&position_line("-")).unwrap();
+        assert!(!counted);
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn a_position_without_altitude_round_trips_through_the_serializer() {
+        // 100,001 ft is dropped on parse; the serialized row has "-" and reparses identically.
+        let event = parse_event_line(&position_line("100001")).unwrap();
+        let text = serialize_recorded_events(std::slice::from_ref(&event)).unwrap();
+        let row = text.lines().nth(1).unwrap();
+        let reparsed = parse_event_line_counted(row).unwrap();
+        assert_eq!(reparsed, (event, false));
+    }
 
     #[test]
     fn padded_sfdps_centre_and_short_plan_id_round_trip_without_aliasing() {

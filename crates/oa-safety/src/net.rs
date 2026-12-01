@@ -77,6 +77,9 @@ pub enum Reason {
     /// The net runs on development settings, not facility minima (a session without an issued
     /// adaptation package). Set by the session that owns the settings, not by a net.
     DevelopmentParameters = 12,
+    /// The net's cycle failed and the service stays failed until it is rebuilt: its evaluation can
+    /// no longer be relied on. The session that owns the service carries the kind of the failure.
+    CycleFailed = 13,
 }
 
 /// The text of a reason: at most 20 characters, so that the longest banner line fits its buffer.
@@ -95,6 +98,7 @@ pub fn reason_text(r: Reason) -> &'static str {
         Reason::RadiusCapped => "UNCERTAINTY CAPPED",
         // The 20-character limit leaves no room to add "not facility minima".
         Reason::DevelopmentParameters => "DEVELOPMENT SETTINGS",
+        Reason::CycleFailed => "CYCLE FAILED",
     }
 }
 

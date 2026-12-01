@@ -1101,8 +1101,22 @@ fn a_cycle_out_of_order_or_with_the_wrong_floors_publishes_unavailable() {
             reason: Reason::StateStale
         }
     ));
+}
+
+// REQ: OA-MSAW-082
+#[test]
+fn a_failed_cycle_is_published_unavailable_with_the_cycle_failed_reason() {
+    // A table of 1 s staleness: a report made at 3 s and read at 3 s is 0 s old, so it is read as
+    // published, not as stale. The reason is the one passed, not an input shortfall.
     let mut net = state_table_new(S, S).unwrap();
-    assert!(msaw_publish_refused(&mut net, 3 * S));
+    let inh = inhibits_new();
+    assert!(msaw_publish_cycle_failed(&mut net, 3 * S));
+    assert_eq!(
+        net_status(&net, &inh, NetId::Msaw, 3 * S).state,
+        NetState::Unavailable {
+            reason: Reason::CycleFailed
+        }
+    );
 }
 
 // REQ: OA-MSAW-015, OA-MSAW-046

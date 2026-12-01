@@ -53,7 +53,7 @@ pub use calc::{
 };
 pub use corridor::{corridor_hit_at, corridor_index_new, corridor_runway_elev_at, CorridorIndex};
 pub use cycle::{
-    msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_refused, net_report_of, CycleOut,
+    msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_cycle_failed, net_report_of, CycleOut,
 };
 pub use state::{
     alert_log_clear, alert_log_new, msaw_check, msaw_checkpoint, msaw_new, msaw_note_lost_input,
