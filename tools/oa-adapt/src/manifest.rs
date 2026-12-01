@@ -1131,13 +1131,9 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
         }
     }
     names.sort_by(|a, b| a.0.cmp(&b.0));
-    // The snapshot and manifest are always present; each companion is optional here and must then
-    // agree with the manifest (`verify_current` checks that), so every subset of the three
-    // companions is an admissible inventory.
-    let has = |wanted: &str| names.iter().any(|(name, _)| name == wanted);
-    if !has(SNAPSHOT_FILE) || !has(MANIFEST_FILE) {
-        return Err(VerifyError::InvalidField("package component set"));
-    }
+    // Each companion is optional here and must then agree with the manifest (`verify_current`
+    // checks that), so every subset of the three companions is an admissible inventory. A missing
+    // snapshot or manifest is refused where each is looked up (`inventory_stamp`).
     if root_stamp(root)? != (device, inode) {
         return Err(VerifyError::PackageChanged(
             "root identity during inventory",
@@ -1706,6 +1702,65 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Mutation killed: move any companion's size bound at issue by one, or accept an empty one.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn issue_bounds_each_companion_before_parsing_it() {
+        let max_fm = oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES;
+        let max_ca = oa_ca::CA_PRESET_MAX_BYTES;
+        let max_pver = MAX_PVER_CATALOG_BYTES;
+        let body = b"OAFM-1\nfacility=ZAU\n";
+        let components =
+            |fm: &'static [u8], ca: Option<&'static [u8]>, pver: Option<&'static [u8]>| {
+                check_issue_components(
+                    &IssueComponents {
+                        snapshot: b"",
+                        final_monitor: fm,
+                        ca_preset: ca,
+                        pver_catalog: pver,
+                    },
+                    "ZAU",
+                )
+            };
+        let filler =
+            |len: usize| -> &'static [u8] { Box::leak(vec![b'x'; len].into_boxed_slice()) };
+        let oversize = |what: &'static str| Err(VerifyError::Oversize(what));
+        // The final-monitor adaptation: empty and one over are size refusals, the maximum is
+        // read and refused as a bad schema instead.
+        assert_eq!(
+            components(b"", None, None),
+            oversize("final-monitor adaptation")
+        );
+        assert_eq!(
+            components(filler(max_fm + 1), None, None),
+            oversize("final-monitor adaptation")
+        );
+        assert_eq!(
+            components(filler(max_fm), None, None),
+            Err(VerifyError::InvalidField(
+                "final-monitor adaptation schema or facility"
+            ))
+        );
+        assert_eq!(components(body, None, None), Ok(()));
+        // The CA preset.
+        assert_eq!(components(body, Some(b""), None), oversize("CA preset"));
+        assert_eq!(
+            components(body, Some(filler(max_ca + 1)), None),
+            oversize("CA preset")
+        );
+        assert_eq!(
+            components(body, Some(filler(max_ca)), None),
+            Err(VerifyError::InvalidField("CA preset schema or facility"))
+        );
+        // The PVER catalog has no parser here: the maximum is accepted.
+        assert_eq!(components(body, None, Some(b"")), oversize("PVER catalog"));
+        assert_eq!(
+            components(body, None, Some(filler(max_pver + 1))),
+            oversize("PVER catalog")
+        );
+        assert_eq!(components(body, None, Some(filler(max_pver))), Ok(()));
+    }
 
     // Mutation killed: move any companion's length bound by one, accept an empty companion, or
     // lose a v5 flag when the manifest is written.

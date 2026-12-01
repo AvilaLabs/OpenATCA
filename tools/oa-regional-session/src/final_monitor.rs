@@ -130,7 +130,8 @@ impl RegionalFinalMonitorFrame {
         use oa_display::core::alert_markers::{FinalMonitorMarker, FinalMonitorSeverity};
         let mut markers = Vec::new();
         markers
-            .try_reserve_exact(self.alerts.len() + self.degraded.len())
+            .try_reserve_exact(self.alerts.len())
+            .and_then(|()| markers.try_reserve(self.degraded.len()))
             .map_err(|_| "final-monitor marker allocation refused")?;
         for alert in &self.alerts {
             markers.push(FinalMonitorMarker {
@@ -435,15 +436,20 @@ impl ConfiguredPair {
     /// degraded on its own: it is left out of the evaluation and listed, so a stale aircraft can
     /// neither suppress the alerts of a fresh one nor be shown as healthy. The fresh aircraft are
     /// evaluated and any alert they have is kept.
-    fn evaluate(&mut self, frame: &SurveillanceFrame, surveillance_unavailable: bool) -> PairFrame {
+    fn evaluate(
+        &mut self,
+        time_ns: i64,
+        tracks: &[ObservedTrack],
+        surveillance_unavailable: bool,
+    ) -> PairFrame {
         if surveillance_unavailable {
             return self.degrade(FinalMonitorDegradation::SurveillanceUnavailable, &[], None);
         }
-        let feed = match self.feed(&frame.tracks) {
+        let feed = match self.feed(tracks) {
             Ok(feed) => feed,
             Err(reason) => return self.degrade(reason, &[], None),
         };
-        let Ok(now_ns) = u64::try_from(frame.time_ns) else {
+        let Ok(now_ns) = u64::try_from(time_ns) else {
             return self.degrade(FinalMonitorDegradation::InvalidPrediction, &feed, None);
         };
         let (stale, fresh): (Vec<FeedTrack>, Vec<FeedTrack>) = feed
@@ -666,6 +672,21 @@ fn merge_alert(alerts: &mut Vec<RegionalFinalMonitorAlert>, alert: RegionalFinal
     }
 }
 
+/// Add each degraded aircraft once, and none that already shows an alert in another pair.
+fn list_degraded(
+    alerts: &[RegionalFinalMonitorAlert],
+    listed: &mut Vec<RegionalFinalMonitorDegradedTrack>,
+    found: Vec<RegionalFinalMonitorDegradedTrack>,
+) {
+    for track in found {
+        let alerting = alerts.iter().any(|alert| alert.address == track.address);
+        let held = listed.iter().any(|held| held.address == track.address);
+        if !alerting && !held {
+            listed.push(track);
+        }
+    }
+}
+
 impl FinalMonitorSession {
     /// A session whose adaptation names no pair: no monitor runs.
     pub fn not_configured() -> Self {
@@ -786,7 +807,7 @@ impl FinalMonitorSession {
         };
         let mut degraded = Vec::new();
         for configured in &mut self.pairs {
-            let result = configured.evaluate(frame, unavailable);
+            let result = configured.evaluate(frame.time_ns, &frame.tracks, unavailable);
             out.pairs.push(RegionalFinalMonitorPair {
                 id: configured.pair.id,
                 status: result.status,
@@ -801,19 +822,7 @@ impl FinalMonitorSession {
             }
             degraded.extend(result.degraded);
         }
-        for track in degraded {
-            let alerting = out
-                .alerts
-                .iter()
-                .any(|alert| alert.address == track.address);
-            let listed = out
-                .degraded
-                .iter()
-                .any(|held| held.address == track.address);
-            if !alerting && !listed {
-                out.degraded.push(track);
-            }
-        }
+        list_degraded(&out.alerts, &mut out.degraded, degraded);
         out.alerts.sort_by_key(|alert| alert.address);
         out.degraded.sort_by_key(|track| track.address);
         out
@@ -960,8 +969,12 @@ mod tests {
         merge_alert(&mut alerts, alert(8, core::FinalSeverity::Warning));
         merge_alert(&mut alerts, alert(7, core::FinalSeverity::Warning));
         merge_alert(&mut alerts, alert(8, core::FinalSeverity::Caution));
-        merge_alert(&mut alerts, alert(8, core::FinalSeverity::Warning));
+        // A second warning for the same aircraft does not replace the one held.
+        let mut later = alert(8, core::FinalSeverity::Warning);
+        later.seconds_to_entry_milli = 99;
+        merge_alert(&mut alerts, later);
         assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[1].seconds_to_entry_milli, 1_234);
         assert_eq!(alerts[0].address, 7);
         assert_eq!(alerts[0].severity, core::FinalSeverity::Warning);
         assert_eq!(alerts[1].address, 8);
@@ -1158,5 +1171,105 @@ mod tests {
         assert_eq!(copy.pair_ids(), session.pair_ids());
         assert_eq!(copy.marker_budget(), session.marker_budget());
         assert_eq!(copy.settings_text(), session.settings_text());
+    }
+
+    fn observed(address: u32, lat_e7: i32, lon_e7: i32, newest_source_ns: i64) -> ObservedTrack {
+        ObservedTrack {
+            state_ns: 0,
+            newest_source_ns,
+            address,
+            lat_e7,
+            lon_e7,
+            altitude_ft: 1_500,
+            vertical_rate_fpm: 0,
+            east_mmps: -70_000,
+            north_mmps: 0,
+            r95_mm: 50_000,
+        }
+    }
+
+    // Mutation killed: hand over a wrong unit, take a time of exactly zero as invalid or a
+    // negative one as valid, or pass an aircraft off the segment or with no address.
+    // REQ: OA-RWY-015, OA-RWY-016
+    #[test]
+    fn the_feed_converts_units_and_refuses_what_cannot_be_predicted() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &session.pairs[0];
+        // 3 km out on the 27R final, flying west at 70 m/s, with a 50 m position radius.
+        let on_final = |address, newest| observed(address, 420_028_308, -878_628_000, newest);
+        let feed = pair.feed(&[on_final(5, 0)]).unwrap();
+        assert_eq!(feed.len(), 1);
+        let row = &feed[0];
+        assert_eq!((row.address, row.newest_source_ns), (5, 0));
+        assert_eq!((row.lat_e7, row.lon_e7), (420_028_308, -878_628_000));
+        assert!(
+            (row.velocity_east_mps + 70.0).abs() < 0.5,
+            "{}",
+            row.velocity_east_mps
+        );
+        assert!(row.velocity_north_mps.abs() < 0.5);
+        assert_eq!(row.r95_m, 50.0);
+        // Rows come back sorted by address, whatever the order they were given in.
+        let feed = pair.feed(&[on_final(9, 1), on_final(5, 2)]).unwrap();
+        assert_eq!(
+            feed.iter().map(|row| row.address).collect::<Vec<_>>(),
+            [5, 9]
+        );
+        // Refusals: no address, a negative time, a repeated address.
+        let refused = Err(FinalMonitorDegradation::InvalidPrediction);
+        assert_eq!(pair.feed(&[on_final(0, 1)]).map(|_| ()), refused);
+        assert_eq!(pair.feed(&[on_final(5, -1)]).map(|_| ()), refused);
+        assert_eq!(
+            pair.feed(&[on_final(5, 1), on_final(5, 2)]).map(|_| ()),
+            refused
+        );
+        // An aircraft beside the segment is not handed over, so it cannot be refused either.
+        let beside = observed(6, 420_028_308 + 400_000, -878_628_000, -1);
+        assert_eq!(pair.feed(&[beside]).map(|rows| rows.len()), Ok(0));
+    }
+
+    // Mutation killed: treat an input of exactly 4.8 s as stale, or one 1 ns older as fresh.
+    // REQ: OA-RWY-016
+    #[test]
+    fn a_prediction_is_stale_only_when_older_than_4_8_seconds() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let now = 100_000_000_000i64;
+        let degraded_after = i64::try_from(core::DEGRADED_AFTER_NS).unwrap();
+        for (age, stale) in [(degraded_after, false), (degraded_after + 1, true)] {
+            let mut session =
+                FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+            let track = observed(5, 420_028_308, -878_628_000, now - age);
+            let result = session.pairs[0].evaluate(now, &[track], false);
+            assert_eq!(result.degraded.len(), usize::from(stale), "age {age}");
+            assert_eq!(
+                result.status == FinalMonitorStatus::Available,
+                !stale,
+                "age {age}: {:?}",
+                result.status
+            );
+        }
+    }
+
+    // Mutation killed: list an aircraft that already alerts, or list one aircraft twice.
+    // REQ: OA-RWY-016, OA-RWY-017
+    #[test]
+    fn a_degraded_aircraft_is_listed_once_and_never_beside_its_own_alert() {
+        let degraded = |address| RegionalFinalMonitorDegradedTrack {
+            address,
+            pair_id: pair_id(),
+            lat_e7: 0,
+            lon_e7: 0,
+        };
+        let alerts = [alert(7, core::FinalSeverity::Warning)];
+        let mut listed = vec![degraded(4)];
+        list_degraded(
+            &alerts,
+            &mut listed,
+            vec![degraded(7), degraded(9), degraded(9), degraded(4)],
+        );
+        let addresses: Vec<u32> = listed.iter().map(|track| track.address).collect();
+        assert_eq!(addresses, [4, 9]);
     }
 }
