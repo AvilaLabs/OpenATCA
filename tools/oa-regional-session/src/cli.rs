@@ -592,12 +592,30 @@ struct RecordedHourSummary {
     cutoff_non_applicable_phase_events_peak: u64,
     cutoff_non_applicable_phase_audit_retained_peak: u64,
     cutoff_non_applicable_phase_dropped_peak: u64,
+    tracks_not_shown_total: u64,
+    live_without_row_total: u64,
+    tracks_dropped_total: u64,
+    alerting_track_dropped_total: u64,
+    source_clock_regressions_total: u64,
+    /// The tracker's counters as of the newest frame.
+    final_tracker_stats: oa_track::TrackerStats,
 }
 
 impl RecordedHourSummary {
-    /// The low-quality and tentative counts of one frame; every other field is left at zero.
-    fn quality_of(frame: &crate::surveillance::SurveillanceFrame) -> Self {
+    /// The low-quality and tentative counts, the track-loss counts and the tracker's counters of
+    /// one frame; every other field is left at zero.
+    fn counts_of(
+        frame: &crate::surveillance::SurveillanceFrame,
+        source_clock_regressions: u64,
+    ) -> Self {
+        let loss = &frame.track_loss;
         Self {
+            tracks_not_shown_total: u64::from(loss.tracks_not_shown),
+            live_without_row_total: u64::from(loss.live_without_row),
+            tracks_dropped_total: u64::from(loss.tracks_dropped),
+            alerting_track_dropped_total: u64::from(loss.alerting_track_dropped),
+            source_clock_regressions_total: source_clock_regressions,
+            final_tracker_stats: frame.tracker_stats,
             low_quality_total: u64::from(frame.low_quality_tracks),
             low_quality_peak: frame.low_quality_tracks,
             tentative_total: u64::from(frame.tentative_tracks),
@@ -615,6 +633,163 @@ fn event_source_bounds(events: &[NormalizedEvent]) -> (Option<i64>, Option<i64>)
         maximum = Some(maximum.map_or(event.source_ns, |value: i64| value.max(event.source_ns)));
     }
     (minimum, maximum)
+}
+
+/// A product's availability as the index prints it.
+fn product_text(product: crate::surveillance::ProductAvailability) -> String {
+    use crate::surveillance::{ProductAvailability, ProductUnavailableReason};
+    match product {
+        ProductAvailability::Available => "AVAILABLE".to_owned(),
+        ProductAvailability::NotConfigured => "NOT_CONFIGURED".to_owned(),
+        ProductAvailability::Withheld(reason) => format!(
+            "WITHHELD_{}",
+            match reason {
+                ProductUnavailableReason::OperatorSelectedFlightDataOnly =>
+                    "OPERATOR_FLIGHT_DATA_ONLY",
+                ProductUnavailableReason::SurveillanceFeedUnavailable => "SURVEILLANCE_FEED",
+                ProductUnavailableReason::FusionUnavailable => "FUSION_UNAVAILABLE",
+            }
+        ),
+    }
+}
+
+/// The TRACK feed's state as the index prints it.
+fn feed_state_text(state: oa_display::core::safety::FeedState) -> String {
+    use oa_display::core::safety::FeedState;
+    match state {
+        FeedState::Live => "LIVE".to_owned(),
+        FeedState::Slow { age_ms } => format!("SLOW_{age_ms}_MS"),
+        FeedState::Lost { age_ms } => format!("LOST_{age_ms}_MS"),
+        FeedState::NoMessageSeen => "NO_MESSAGE_SEEN".to_owned(),
+        FeedState::RejectedInput { count } => format!("REJECTED_INPUT_{count}"),
+        FeedState::ClockMismatch => "CLOCK_MISMATCH".to_owned(),
+        FeedState::SlowAgeOverflow => "SLOW_AGE_OVERFLOW".to_owned(),
+        FeedState::LostAgeOverflow => "LOST_AGE_OVERFLOW".to_owned(),
+        FeedState::Disconnected => "DISCONNECTED".to_owned(),
+        FeedState::CoverageLimited => "COVERAGE_LIMITED".to_owned(),
+        FeedState::InvalidHealth => "INVALID_HEALTH".to_owned(),
+    }
+}
+
+/// The frame index columns after the ground audit, by name and value: the TRACK feed state, the
+/// products' availability and withheld counts, source clock regressions, targets off the map,
+/// the conflict-alert work and input shortfalls, the tracks the nets or the scope did not see and
+/// the tracks lost, then every tracker counter cumulative and as this frame's change.
+fn recorded_hour_extra_columns(
+    frame: &crate::surveillance::SurveillanceFrame,
+    source_clock_regressions: u64,
+) -> Vec<(String, String)> {
+    let track_feed = frame
+        .feeds
+        .iter()
+        .find(|feed| feed.name.starts_with(b"TRACK\0"))
+        .map_or_else(
+            || "UNAVAILABLE".to_owned(),
+            |feed| feed_state_text(feed.state),
+        );
+    let loss = &frame.track_loss;
+    let mut columns: Vec<(String, String)> = [
+        ("track_feed_state", track_feed),
+        ("track_product", product_text(frame.track_product)),
+        ("ca_product", product_text(frame.ca_product)),
+        ("msaw_product", product_text(frame.msaw_product)),
+        (
+            "surveillance_withheld",
+            u8::from(frame.surveillance_withheld).to_string(),
+        ),
+        ("withheld_tracks", frame.withheld_tracks.to_string()),
+        ("withheld_alerts", frame.withheld_alerts.to_string()),
+        ("withheld_ca_records", frame.withheld_ca_records.to_string()),
+        (
+            "withheld_msaw_records",
+            frame.withheld_msaw_records.to_string(),
+        ),
+        (
+            "source_clock_regressions",
+            source_clock_regressions.to_string(),
+        ),
+        ("off_map", frame.off_map.to_string()),
+        ("ca_work_short", frame.ca_work_short.to_string()),
+        ("ca_input_short", frame.ca_input_short.to_string()),
+        ("tracks_not_shown", loss.tracks_not_shown.to_string()),
+        ("tracks_not_shown_basis", loss.basis.text().to_owned()),
+        ("live_without_row", loss.live_without_row.to_string()),
+        ("tracks_dropped", loss.tracks_dropped.to_string()),
+        (
+            "alerting_track_dropped",
+            loss.alerting_track_dropped.to_string(),
+        ),
+        (
+            "alert_track_lost_shown",
+            loss.alert_track_lost.len().to_string(),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    columns.extend(crate::track_counts::tracker_count_columns(
+        &frame.tracker_stats,
+        &frame.tracker_stats_delta,
+    ));
+    columns
+}
+
+/// The names of [`recorded_hour_extra_columns`], which do not depend on a frame.
+fn recorded_hour_extra_names() -> Vec<String> {
+    let none = oa_track::TrackerStats::default();
+    let mut names: Vec<String> = [
+        "track_feed_state",
+        "track_product",
+        "ca_product",
+        "msaw_product",
+        "surveillance_withheld",
+        "withheld_tracks",
+        "withheld_alerts",
+        "withheld_ca_records",
+        "withheld_msaw_records",
+        "source_clock_regressions",
+        "off_map",
+        "ca_work_short",
+        "ca_input_short",
+        "tracks_not_shown",
+        "tracks_not_shown_basis",
+        "live_without_row",
+        "tracks_dropped",
+        "alerting_track_dropped",
+        "alert_track_lost_shown",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    names.extend(
+        crate::track_counts::tracker_count_columns(&none, &none)
+            .into_iter()
+            .map(|(name, _)| name),
+    );
+    names
+}
+
+/// The frame index header: the base columns and the tracker and track-loss columns.
+fn recorded_hour_frame_columns() -> String {
+    let mut header = RECORDED_HOUR_FRAME_COLUMNS
+        .trim_end_matches('\n')
+        .to_owned();
+    for name in recorded_hour_extra_names() {
+        header.push('\t');
+        header.push_str(&name);
+    }
+    header.push('\n');
+    header
+}
+
+/// Conflict alerts, open or closed, that began at this frame's receipt time.
+fn ca_episode_onsets(frame: &crate::surveillance::SurveillanceFrame, receipt_ns: i64) -> usize {
+    frame
+        .ca_open
+        .iter()
+        .chain(frame.ca_closed.iter())
+        .filter(|alert| alert.start_ns == receipt_ns)
+        .count()
 }
 
 fn recorded_hour_frame_row(
@@ -647,20 +822,7 @@ fn recorded_hour_frame_row(
                 .count()
         })
         .unwrap_or(0);
-    let ca_episode_onsets = frame
-        .surveillance
-        .ca_open
-        .iter()
-        .filter(|alert| alert.start_ns == batch.receipt_ns)
-        .count()
-        .saturating_add(
-            frame
-                .surveillance
-                .ca_closed
-                .iter()
-                .filter(|alert| alert.start_ns == batch.receipt_ns)
-                .count(),
-        );
+    let ca_episode_onsets = ca_episode_onsets(&frame.surveillance, batch.receipt_ns);
     let (msaw_caution_onsets, msaw_warning_onsets) = frame
         .surveillance
         .msaw
@@ -755,8 +917,18 @@ fn recorded_hour_frame_row(
             .display_stats
             .map_or(0, |stats| stats.omitted),
     );
+    let mut row =
+        recorded_hour_ground_audit(row, &frame.surveillance, frame.phase_candidates_dropped);
+    row.truncate(row.trim_end_matches('\n').len());
+    for (_, value) in
+        recorded_hour_extra_columns(&frame.surveillance, batch.source_clock_regressions)
+    {
+        row.push('\t');
+        row.push_str(&value);
+    }
+    row.push('\n');
     (
-        recorded_hour_ground_audit(row, &frame.surveillance, frame.phase_candidates_dropped),
+        row,
         RecordedHourSummary {
             tracks_total: tracks as u64,
             tracks_peak: tracks,
@@ -773,7 +945,7 @@ fn recorded_hour_frame_row(
             cutoff_non_applicable_phase_dropped_peak: frame
                 .cutoff_audit
                 .non_applicable_phase_dropped,
-            ..RecordedHourSummary::quality_of(&frame.surveillance)
+            ..RecordedHourSummary::counts_of(&frame.surveillance, batch.source_clock_regressions)
         },
     )
 }
@@ -852,6 +1024,17 @@ fn recorded_hour_compact_frame_report(row: &str) -> Result<String, String> {
     ];
     let values = row.trim_end_matches('\n').split('\t').collect::<Vec<_>>();
     let mut report = String::from("OA_REGIONAL_FRAME_COMPACT\t1\n");
+    // The columns after the ground audit are all in the report, under their index names.
+    let extra_start = RECORDED_HOUR_FRAME_COLUMNS.split('\t').count();
+    for (offset, name) in recorded_hour_extra_names().iter().enumerate() {
+        let value = values
+            .get(extra_start + offset)
+            .ok_or("recorded-hour frame row is missing a track count field")?;
+        report.push_str(name);
+        report.push('\t');
+        report.push_str(value);
+        report.push('\n');
+    }
     for (name, index) in FIELDS {
         let value = values
             .get(index)
@@ -1765,9 +1948,12 @@ fn render_session_frames<'runtime, 'input, 'data>(
         manifest,
         frame_count: admission.frame_count,
         admitted_event_total: admission.admitted_event_total,
-        hour_rows: options
-            .recorded_hour
-            .map(|_| format!("OA_REGIONAL_FRAME_INDEX\t1\n{RECORDED_HOUR_FRAME_COLUMNS}")),
+        hour_rows: options.recorded_hour.map(|_| {
+            format!(
+                "OA_REGIONAL_FRAME_INDEX\t1\n{}",
+                recorded_hour_frame_columns()
+            )
+        }),
         hour_summary: RecordedHourSummary::default(),
         processed_frames: 0,
         processed_warmup_frames: 0,
@@ -1922,6 +2108,22 @@ fn add_hour_summary(total: &mut RecordedHourSummary, current: RecordedHourSummar
     total.msaw_warning_onsets = total
         .msaw_warning_onsets
         .saturating_add(current.msaw_warning_onsets);
+    total.tracks_not_shown_total = total
+        .tracks_not_shown_total
+        .saturating_add(current.tracks_not_shown_total);
+    total.live_without_row_total = total
+        .live_without_row_total
+        .saturating_add(current.live_without_row_total);
+    total.tracks_dropped_total = total
+        .tracks_dropped_total
+        .saturating_add(current.tracks_dropped_total);
+    total.alerting_track_dropped_total = total
+        .alerting_track_dropped_total
+        .saturating_add(current.alerting_track_dropped_total);
+    total.source_clock_regressions_total = total
+        .source_clock_regressions_total
+        .saturating_add(current.source_clock_regressions_total);
+    total.final_tracker_stats = current.final_tracker_stats;
     total.cutoff_measurement_events_peak = total
         .cutoff_measurement_events_peak
         .max(current.cutoff_measurement_events_peak);
@@ -2000,7 +2202,7 @@ fn write_recorded_hour_outputs(
     {
         return Err("recorded-hour output did not contain its declared frame steps".into());
     }
-    let summary = format!(
+    let mut summary = format!(
         "OA_REGIONAL_HOUR_SUMMARY\t1\nframes\t{}\nadmitted_input_events\t{}\ntracks_mean_milli\t{}\ntracks_peak\t{}\nlow_quality_confirmed_mean_milli\t{}\nlow_quality_confirmed_peak\t{}\ntentative_tracks_mean_milli\t{}\ntentative_tracks_peak\t{}\nca_episode_onsets\t{}\nmsaw_episode_onsets\t{}\nmsaw_caution_transition_onsets\t{}\nmsaw_warning_transition_onsets\t{}\ncutoff_measurement_events_peak\t{}\ncutoff_clear_events_peak\t{}\ncutoff_non_applicable_phase_events_peak\t{}\ncutoff_non_applicable_phase_audit_retained_peak\t{}\ncutoff_non_applicable_phase_dropped_peak\t{}\nsource_time_domain\tOA-RS-v1-unqualified-source-ns\nsource_window_start_ns_inclusive\t{}\nsource_window_end_ns_exclusive\t{}\nrender_cutoff_clock_basis\tOA-RS-v1-ceiling-receipt-cutoff-ns\nrender_cutoff_start_ns_exclusive\t{}\nrender_cutoff_end_ns_inclusive\t{}\n",
         context.frame_count,
         context.admitted_event_total,
@@ -2026,6 +2228,19 @@ fn write_recorded_hour_outputs(
         window.start_ns,
         window.end_ns,
     );
+    summary.push_str(&format!(
+        "tracks_not_shown_total\t{}\nlive_without_row_total\t{}\ntracks_dropped_total\t{}\nalerting_track_dropped_total\t{}\nsource_clock_regressions_total\t{}\n",
+        context.hour_summary.tracks_not_shown_total,
+        context.hour_summary.live_without_row_total,
+        context.hour_summary.tracks_dropped_total,
+        context.hour_summary.alerting_track_dropped_total,
+        context.hour_summary.source_clock_regressions_total,
+    ));
+    for (name, value) in
+        crate::track_counts::tracker_counters(&context.hour_summary.final_tracker_stats)
+    {
+        summary.push_str(&format!("tracker_final_{name}\t{value}\n"));
+    }
     write_new(&context.output.join("frame-index.tsv"), rows.as_bytes())?;
     write_new(&context.output.join("hour-summary.tsv"), summary.as_bytes())?;
     context.manifest.push_str(&format!(
@@ -2756,6 +2971,107 @@ mod recorded_hour_tests {
         assert!(unavailable_row.contains("\tUNAVAILABLE\t"));
     }
 
+    // Derivation: the frame is a real synthetic frame whose published counts are then set to known
+    // values: tracker counters alt_rejected 3, jump_rejected 4, resyncs 5, numerical_refused 6,
+    // capacity_refused 7 (frame change 1 each less, so 2, 3, 4, 5, 6), 9 targets off the map, CA
+    // work and input shortfalls 11 and 13, 17 withheld tracks, 2 source clock regressions, 5 tracks
+    // not shown over 1 live without a row, 4 dropped of which 1 alerting. Each must be a column of
+    // the index row under its own header name and a line of the compact report with that value.
+    // REQ: OA-REG-040, OA-REG-036
+    #[test]
+    fn the_index_and_compact_report_publish_every_tracker_count_and_the_track_state() {
+        let mut runtime = synthetic_hour_runtime();
+        let receipt_ns = 1_800_000_000_000_000_000i64;
+        let batch = ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 2,
+            events: vec![event(receipt_ns, 1)],
+        };
+        let mut frame = regional_step(&mut runtime, &batch).expect("synthetic frame");
+        let surveillance = &mut frame.surveillance;
+        surveillance.tracker_stats = oa_track::TrackerStats {
+            alt_rejected: 3,
+            jump_rejected: 4,
+            resyncs: 5,
+            numerical_refused: 6,
+            capacity_refused: 7,
+            ..oa_track::TrackerStats::default()
+        };
+        surveillance.tracker_stats_delta = oa_track::TrackerStats {
+            alt_rejected: 2,
+            jump_rejected: 3,
+            resyncs: 4,
+            numerical_refused: 5,
+            capacity_refused: 6,
+            ..oa_track::TrackerStats::default()
+        };
+        surveillance.off_map = 9;
+        surveillance.ca_work_short = 11;
+        surveillance.ca_input_short = 13;
+        surveillance.withheld_tracks = 17;
+        surveillance.track_loss = crate::track_counts::TrackLossFrame {
+            tracks_not_shown: 5,
+            basis: crate::track_counts::NotShownBasis::Events,
+            live_without_row: 1,
+            tracks_dropped: 4,
+            alerting_track_dropped: 1,
+            alert_track_lost: Vec::new(),
+        };
+        let (row, summary) = recorded_hour_frame_row(&frame, &batch, 0, 0, &[0; 32]);
+        let header = recorded_hour_frame_columns();
+        let names: Vec<&str> = header.trim_end().split('\t').collect();
+        let values: Vec<&str> = row.trim_end().split('\t').collect();
+        assert_eq!(names.len(), values.len(), "every column has a value");
+        let value_of = |name: &str| {
+            let at = names.iter().position(|n| *n == name).expect(name);
+            *values.get(at).expect("value")
+        };
+        for (name, expected) in [
+            ("alt_rejected", "3"),
+            ("jump_rejected", "4"),
+            ("resyncs", "5"),
+            ("numerical_refused", "6"),
+            ("capacity_refused", "7"),
+            ("alt_rejected_delta", "2"),
+            ("capacity_refused_delta", "6"),
+            ("off_map", "9"),
+            ("ca_work_short", "11"),
+            ("ca_input_short", "13"),
+            ("withheld_tracks", "17"),
+            ("source_clock_regressions", "2"),
+            ("tracks_not_shown", "5"),
+            ("tracks_not_shown_basis", "EVENTS"),
+            ("live_without_row", "1"),
+            ("tracks_dropped", "4"),
+            ("alerting_track_dropped", "1"),
+            ("track_product", "AVAILABLE"),
+            ("surveillance_withheld", "0"),
+        ] {
+            assert_eq!(value_of(name), expected, "{name}");
+        }
+        assert!(
+            ["LIVE", "NO_MESSAGE_SEEN"].contains(&value_of("track_feed_state"))
+                || value_of("track_feed_state").starts_with("SLOW")
+                || value_of("track_feed_state").starts_with("LOST"),
+            "the TRACK feed state is published"
+        );
+        let report = recorded_hour_compact_frame_report(&row).expect("compact report");
+        for name in recorded_hour_extra_names() {
+            assert!(
+                report.contains(&format!("{name}\t{}\n", value_of(&name))),
+                "compact report lacks {name}"
+            );
+        }
+        assert!(report.len() <= MAX_FRAME_REPORT_BYTES);
+        // The hour summary carries the run totals and the newest cumulative counters.
+        let mut total = RecordedHourSummary::default();
+        add_hour_summary(&mut total, summary);
+        add_hour_summary(&mut total, RecordedHourSummary::default());
+        assert_eq!(total.tracks_not_shown_total, 5);
+        assert_eq!(total.alerting_track_dropped_total, 1);
+        assert_eq!(total.source_clock_regressions_total, 2);
+    }
+
     // Mutation killed: a source-only cutoff skips its scheduled hour tick and loses its audit
     // maximum when the runtime's last-cutoff summary is replaced by the empty tick.
     // REQ: OA-REG-019
@@ -3399,6 +3715,24 @@ mod recorded_hour_tests {
         let index = std::fs::read_to_string(output.join("frame-index.tsv"))
             .expect("published display frame index");
         assert_eq!(index.lines().skip(2).count(), window.frame_count());
+        // The index header names the tracker counts and the track state, and every row has a
+        // value for each column.
+        let header = index.lines().nth(1).expect("index header");
+        for name in [
+            "capacity_refused_delta",
+            "tracks_not_shown",
+            "off_map",
+            "track_feed_state",
+        ] {
+            assert!(header.split('\t').any(|column| column == name), "{name}");
+        }
+        for row in index.lines().skip(2) {
+            assert_eq!(row.split('\t').count(), header.split('\t').count());
+        }
+        let summary = std::fs::read_to_string(output.join("hour-summary.tsv"))
+            .expect("published hour summary");
+        assert!(summary.contains("tracks_not_shown_total\t0\n"));
+        assert!(summary.contains("tracker_final_capacity_refused\t0\n"));
         for sequence in 1..=window.warmup_frame_count() {
             for extension in ["ppm", "txt"] {
                 let name = format!("frame-{sequence:04}.{extension}");

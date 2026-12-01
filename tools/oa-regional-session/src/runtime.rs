@@ -3188,6 +3188,7 @@ mod transaction_tests {
 
     mod overflow_pixels;
     mod steer104_overflow_tests;
+    mod track_loss_tests;
 
     use super::*;
     use crate::cli::synthetic_model;

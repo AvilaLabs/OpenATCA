@@ -2,6 +2,10 @@
 //! the issue tick feeds both conflict alert and scope; intended routes never suppress CA.
 
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
+use crate::track_counts::{
+    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
+    TrackLossFrame, TrackLossState,
+};
 use oa_airspace::core::model::Model;
 use oa_ca::{
     alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, ca_preset_apply,
@@ -33,7 +37,7 @@ use oa_track::{
     M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
     O_LOW_QUALITY, O_UNCERTAIN,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
@@ -269,6 +273,15 @@ pub struct Surveillance {
     profile: SurveillanceProfile,
     tracker_drop_after_ns: i64,
     ca_run: CaRunSettings,
+    /// What the tracker counted that left aircraft out of the frame, and the lost alerting tracks.
+    loss: TrackLossState,
+    /// The not-shown count and the lost alerting tracks the current frame's strip carries.
+    notice_tracks_not_shown: u32,
+    notice_lost_tracks: Vec<LostAlertTrack>,
+    /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
+    /// lost a row would leave them.
+    #[cfg(test)]
+    test_hidden_rows: Vec<u32>,
 }
 
 /// Where a session's conflict-alert settings came from.
@@ -353,6 +366,11 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         profile: source.profile,
         tracker_drop_after_ns: source.tracker_drop_after_ns,
         ca_run: source.ca_run,
+        loss: source.loss.clone(),
+        notice_tracks_not_shown: source.notice_tracks_not_shown,
+        notice_lost_tracks: source.notice_lost_tracks.clone(),
+        #[cfg(test)]
+        test_hidden_rows: source.test_hidden_rows.clone(),
     })
 }
 
@@ -625,6 +643,10 @@ struct PreparedFrameRows {
     /// Rows sent to the terrain warning with an unknown vertical rate.
     msaw_rate_unknown_rows: u32,
     duplicate_rows_replaced: u32,
+    /// Live confirmed tracks that had no row stamped at the frame time, by address.
+    live_without_row: Vec<u32>,
+    /// Every live confirmed track's address.
+    live_now: BTreeSet<u32>,
 }
 
 struct ProductCycleContext<'a, 'policy> {
@@ -635,6 +657,8 @@ struct ProductCycleContext<'a, 'policy> {
     ca_rows: &'a [CaTrack],
     msaw_rows: &'a [oa_msaw::MsawTrack],
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
+    /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
+    tracks_not_shown: u32,
 }
 
 struct ProductCycleOutput {
@@ -709,6 +733,10 @@ pub struct SurveillanceFrame {
     pub ca_work_short: u64,
     pub ca_input_short: u64,
     pub tracker_stats: TrackerStats,
+    /// What each tracker counter gained since the previous frame.
+    pub tracker_stats_delta: TrackerStats,
+    /// Aircraft that may be missing from the scope or the nets, and tracks lost.
+    pub track_loss: TrackLossFrame,
     pub track_transport_seen_ns: Option<i64>,
     pub track_measurement_seen_ns: Option<i64>,
     /// Source health shared by the display and regional automation mode selector.
@@ -848,6 +876,27 @@ fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns:
     });
 }
 
+/// How the strip names a lost track: its callsign while the tracker held one, else its address.
+fn lost_track_label(callsigns: &BTreeMap<u32, TrackCallsignEvidence>, address: u32) -> String {
+    if let Some(evidence) = callsigns.get(&address) {
+        if valid_track_callsign(evidence.callsign) {
+            let end = evidence
+                .callsign
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(evidence.callsign.len());
+            if let Some(name) = evidence
+                .callsign
+                .get(..end)
+                .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            {
+                return name.to_owned();
+            }
+        }
+    }
+    format!("{address:06X}")
+}
+
 pub(crate) fn status_aux_text_rows() -> Result<usize, String> {
     let mode = "W".repeat(64);
     let console = "W".repeat(128);
@@ -965,6 +1014,11 @@ pub fn surveillance_new_with_profile_and_ca(
         profile,
         tracker_drop_after_ns: tracker_config.drop_after_ns,
         ca_run,
+        loss: TrackLossState::default(),
+        notice_tracks_not_shown: 0,
+        notice_lost_tracks: Vec::new(),
+        #[cfg(test)]
+        test_hidden_rows: Vec::new(),
         previous_ns: None,
         frames: 0,
         completed: true,
@@ -1310,6 +1364,8 @@ fn surveillance_begin_with_resolution(
     s.overlay_base = None;
     s.map_labels_yielded = 0;
     s.data_blocks_not_placed = 0;
+    s.notice_tracks_not_shown = 0;
+    s.notice_lost_tracks.clear();
     s.priority_text_start = None;
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
@@ -1487,6 +1543,8 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 &mut s.drain,
             );
             let after = *tracker_stats(&s.tracker);
+            s.loss
+                .note_measurement(&before, &after, event.identity.aircraft_address);
             // Clock epochs and filter/slot reconstruction invalidate a cached altitude's
             // identity. A source timestamp from the previous generation must not make a
             // restarted filter's older observation appear younger. Re-filtering is handled
@@ -2122,6 +2180,10 @@ fn prepare_current_frame_rows(
     for (i, &time) in frame_output.t_ns.iter().enumerate() {
         if time == time_ns {
             let address = required(&frame_output.addr, i)?;
+            #[cfg(test)]
+            if s.test_hidden_rows.contains(&address) {
+                continue;
+            }
             if replace_latest_row(&mut last, address, i, s.profile.max_tracks)? {
                 duplicate_rows_replaced = duplicate_rows_replaced.saturating_add(1);
             }
@@ -2135,7 +2197,17 @@ fn prepare_current_frame_rows(
     }
     prune_ground_transitions(&mut s.ground_transitions, &newest);
     prune_baro_evidence(&mut s.baro_seen, time_ns);
+    // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
+    // counted, never silently absent.
+    let live_without_row: Vec<u32> = newest
+        .keys()
+        .copied()
+        .filter(|address| !last.contains_key(address))
+        .collect();
+    let live_now: BTreeSet<u32> = newest.keys().copied().collect();
     let mut prepared = PreparedFrameRows {
+        live_without_row,
+        live_now,
         snapshot: output_new(s.profile.max_tracks),
         ca_rows: Vec::with_capacity(s.profile.max_tracks),
         tracks: Vec::with_capacity(s.profile.max_tracks),
@@ -2352,6 +2424,15 @@ fn run_frame_products(
     } else {
         None
     };
+    if context.tracks_not_shown > 0 {
+        // Rows the tracker lost before they reached the nets: both nets read this cycle as
+        // degraded for missing input, with that count (their own lost-input account).
+        let lost = u64::from(context.tracks_not_shown);
+        oa_ca::ca_note_lost_input(&mut s.ca, lost);
+        if let Some(service) = s.msaw.as_mut() {
+            crate::msaw_bridge::regional_msaw_note_lost_input(service, lost);
+        }
+    }
     let msaw = match s.msaw.as_mut() {
         Some(service) => Some(crate::msaw_bridge::regional_msaw_cycle(
             service,
@@ -2677,17 +2758,36 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
     .map_err(err)
 }
 
+/// The parts of the status strip's notice row for the current frame, in drawing order: the data
+/// blocks not placed, the tracks not shown, the alerting tracks lost. The parts are joined into the
+/// one row, which holds a text at most as long as its reservation.
+fn strip_notice_parts(s: &Surveillance) -> Result<Vec<String>, String> {
+    let mut parts = Vec::with_capacity(3);
+    if s.data_blocks_not_placed > 0 {
+        let notice =
+            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
+                .map_err(err)?;
+        parts.push(oa_display::core::text::text_str(&notice).to_owned());
+    }
+    if s.notice_tracks_not_shown > 0 {
+        parts.push(tracks_not_shown_text(s.notice_tracks_not_shown));
+    }
+    if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
+        parts.push(text);
+    }
+    Ok(parts)
+}
+
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
-    if s.data_blocks_not_placed == 0 {
+    let parts = strip_notice_parts(s)?;
+    if parts.is_empty() {
         return Ok(());
     }
     let placement = regional_status_plan()?
         .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
         .ok_or("data-block notice row is unavailable")?;
-    let text = oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
-        .map_err(err)?;
-    let text = oa_display::core::text::text_str(&text);
-    let bounds = placement.bounds_for(text).map_err(err)?;
+    let text = parts.join(" | ");
+    let bounds = placement.bounds_for(&text).map_err(err)?;
     let right = u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge")?;
     let bottom = u32::try_from(bounds.y1).map_err(|_| "data-block notice bottom edge")?;
     if bounds.x0 < 0 || bounds.y0 < 0 || right > s.scope.spec.width || bottom > s.scope.spec.height
@@ -2701,7 +2801,7 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         oa_display::core::list::ALIGN_LEFT,
         placement.colour(),
         placement.layer(),
-        text,
+        &text,
     )
     .map_err(err)
 }
@@ -2919,12 +3019,7 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     if s.map_labels_yielded > 0 {
         warnings.push(format!("MAP LABELS YIELDED: {}", s.map_labels_yielded));
     }
-    if s.data_blocks_not_placed > 0 {
-        let notice =
-            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
-                .map_err(err)?;
-        warnings.push(oa_display::core::text::text_str(&notice).to_owned());
-    }
+    warnings.extend(strip_notice_parts(s)?);
     Ok(warnings)
 }
 
@@ -2940,6 +3035,53 @@ fn quality_counts(s: &Surveillance, flags: &[u16]) -> Result<(u32, u32), String>
     let tentative = u32::try_from(tracker_counts(&s.tracker).0)
         .map_err(|_| "tentative track count overflow")?;
     Ok((low_quality, tentative))
+}
+
+/// What a finished frame carries from the scope render, or from the projection digest when the
+/// profile renders no scope.
+struct FrameRender {
+    ca_overlay: Option<CaOverlayStats>,
+    safety_stats: Option<SafetyStats>,
+    msaw_markers: Option<oa_display::core::alert_markers::MarkerStats>,
+    traffic_stats: Option<oa_display::core::traffic::TrafficStats>,
+    digest: [u8; 32],
+    displayed: u32,
+    off_map: u32,
+    warnings: Vec<String>,
+}
+
+fn render_or_project(
+    s: &mut Surveillance,
+    context: ScopeRenderContext<'_>,
+) -> Result<FrameRender, String> {
+    if !s.profile.render_scope {
+        let digest = if context.include_surveillance {
+            offline_projection_digest(context.time_ns, context.tracks, context.ca_presented)?
+        } else {
+            offline_projection_digest(context.time_ns, &[], &[])?
+        };
+        return Ok(FrameRender {
+            ca_overlay: None,
+            safety_stats: None,
+            msaw_markers: None,
+            traffic_stats: None,
+            digest,
+            displayed: 0,
+            off_map: 0,
+            warnings: Vec::new(),
+        });
+    }
+    let rendered = render_scope_frame(s, context)?;
+    Ok(FrameRender {
+        ca_overlay: rendered.ca_overlay,
+        safety_stats: Some(rendered.safety_stats),
+        msaw_markers: rendered.msaw_markers,
+        traffic_stats: Some(rendered.traffic_stats),
+        digest: rendered.digest,
+        displayed: rendered.displayed,
+        off_map: rendered.off_map,
+        warnings: rendered.warnings,
+    })
 }
 
 fn surveillance_finish_with_policy(
@@ -2965,7 +3107,21 @@ fn surveillance_finish_with_policy(
         ca_rate_unknown_rows,
         msaw_rate_unknown_rows,
         duplicate_rows_replaced,
+        live_without_row,
+        live_now,
     } = prepared;
+    let FrameLoss {
+        stats: stats_now,
+        delta: stats_delta,
+        loss: track_loss,
+    } = account_frame_loss(
+        s,
+        time_ns,
+        include_surveillance,
+        &live_without_row,
+        &live_now,
+    );
+    let tracks_not_shown = track_loss.tracks_not_shown;
     let products = run_frame_products(
         s,
         ProductCycleContext {
@@ -2976,6 +3132,11 @@ fn surveillance_finish_with_policy(
             ca_rows: &ca_rows,
             msaw_rows: &msaw_rows,
             policy_for_track,
+            tracks_not_shown: if include_surveillance {
+                tracks_not_shown
+            } else {
+                0
+            },
         },
     )?;
     let ProductCycleOutput {
@@ -2997,7 +3158,7 @@ fn surveillance_finish_with_policy(
         ca_input_short,
     } = products;
     let msaw_configured = msaw.is_some();
-    let (
+    let FrameRender {
         ca_overlay,
         safety_stats,
         msaw_markers,
@@ -3006,40 +3167,30 @@ fn surveillance_finish_with_policy(
         displayed,
         off_map,
         warnings,
-    ) = if !s.profile.render_scope {
-        let digest = if include_surveillance {
-            offline_projection_digest(time_ns, &tracks, &ca_presented)?
-        } else {
-            offline_projection_digest(time_ns, &[], &[])?
-        };
-        (None, None, None, None, digest, 0, 0, Vec::new())
-    } else {
-        let rendered = render_scope_frame(
-            s,
-            ScopeRenderContext {
-                time_ns,
-                include_surveillance,
-                ownership,
-                snapshot: &snapshot,
-                tracks: &tracks,
-                ca_presented: &ca_presented,
-                ca_suppressed_open: &ca_suppressed_open,
-                feeds: &feeds,
-                traffic_block_policies: traffic_block_policies.as_deref(),
-                msaw: msaw.as_ref(),
-            },
-        )?;
-        (
-            rendered.ca_overlay,
-            Some(rendered.safety_stats),
-            rendered.msaw_markers,
-            Some(rendered.traffic_stats),
-            rendered.digest,
-            rendered.displayed,
-            rendered.off_map,
-            rendered.warnings,
+    } = render_or_project(
+        s,
+        ScopeRenderContext {
+            time_ns,
+            include_surveillance,
+            ownership,
+            snapshot: &snapshot,
+            tracks: &tracks,
+            ca_presented: &ca_presented,
+            ca_suppressed_open: &ca_suppressed_open,
+            feeds: &feeds,
+            traffic_block_policies: traffic_block_policies.as_deref(),
+            msaw: msaw.as_ref(),
+        },
+    )?;
+    let alerting: Vec<u32> = ca_presented
+        .iter()
+        .flat_map(|alert| [alert.addr_a, alert.addr_b])
+        .chain(
+            msaw.iter()
+                .flat_map(|frame| frame.open.iter().map(|alert| alert.addr)),
         )
-    };
+        .collect();
+    s.loss.finish_frame(&stats_now, alerting);
     let track_transport_seen_ns = s.seen.first().copied().flatten();
     let (low_quality_tracks, tentative_tracks) = quality_counts(s, &flags)?;
     s.completed = true;
@@ -3069,7 +3220,9 @@ fn surveillance_finish_with_policy(
         ca_stats,
         ca_work_short,
         ca_input_short,
-        tracker_stats: *tracker_stats(&s.tracker),
+        tracker_stats: stats_now,
+        tracker_stats_delta: stats_delta,
+        track_loss,
         track_transport_seen_ns,
         track_measurement_seen_ns: s.track_measurement_seen_ns,
         feeds,
@@ -3099,6 +3252,53 @@ fn surveillance_finish_with_policy(
         off_map,
         warnings,
     })
+}
+
+/// What the tracker counted this frame, and the account of the aircraft it left out.
+struct FrameLoss {
+    stats: TrackerStats,
+    delta: TrackerStats,
+    loss: TrackLossFrame,
+}
+
+/// Counts the aircraft that may be missing from the frame (the tracker's refusals, and the live
+/// confirmed tracks with no row) and the tracks it dropped, and sets the notices the strip carries.
+fn account_frame_loss(
+    s: &mut Surveillance,
+    time_ns: i64,
+    include_surveillance: bool,
+    live_without_row: &[u32],
+    live_now: &BTreeSet<u32>,
+) -> FrameLoss {
+    let stats = *tracker_stats(&s.tracker);
+    let delta = tracker_stats_delta(&stats, &s.loss.stats_prev);
+    let (tracks_not_shown, basis) = s.loss.not_shown(&stats, live_without_row);
+    // The callsign evidence is read before the products prune it with the dropped tracks.
+    let callsigns = &s.track_callsigns;
+    let (tracks_dropped, alerting_track_dropped) = s.loss.drops(
+        &stats,
+        oa_track::tracker_log(&s.tracker),
+        live_now,
+        time_ns,
+        &|address| lost_track_label(callsigns, address),
+    );
+    let alert_track_lost = s.loss.shown_lost(time_ns);
+    if include_surveillance {
+        s.notice_tracks_not_shown = tracks_not_shown;
+        s.notice_lost_tracks = alert_track_lost.clone();
+    }
+    FrameLoss {
+        stats,
+        delta,
+        loss: TrackLossFrame {
+            tracks_not_shown,
+            basis,
+            live_without_row: u32::try_from(live_without_row.len()).unwrap_or(u32::MAX),
+            tracks_dropped,
+            alerting_track_dropped,
+            alert_track_lost,
+        },
+    }
 }
 
 fn finish_frame_preconditions(
@@ -4260,10 +4460,20 @@ pub(crate) fn surveillance_text_rows(s: &Surveillance) -> Result<Vec<Surveillanc
     Ok(rows)
 }
 
+/// The colour the scope drew the text row `text` in, or `None` when no row has that text.
+#[cfg(test)]
+pub(crate) fn surveillance_text_colour(s: &Surveillance, text: &str) -> Option<u8> {
+    let list = &s.scope.list;
+    (0..list.texts.x.len())
+        .find(|&row| text_at(list, row) == text)
+        .and_then(|row| list.texts.colour.get(row).copied())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+    use crate::track_counts::NotShownBasis;
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
     use oa_display::core::alert_markers::MarkerState;
@@ -4325,6 +4535,8 @@ mod tests {
                 ca_rate_unknown_rows: 0,
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
+                live_without_row: Vec::new(),
+                live_now: BTreeSet::new(),
             };
             append_current_track_row(&s, 0, &out, &newest, 1, 0, &mut prepared).expect("row");
             append_msaw_track(&s, 0, 1, row, 100.0, &mut prepared).expect("msaw row");
@@ -6402,6 +6614,8 @@ mod tests {
             ca_rate_unknown_rows: 0,
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
+            live_without_row: Vec::new(),
+            live_now: BTreeSet::new(),
         };
         append_msaw_track(&s, 10 * SECOND_NS, 1, row, 100.0, &mut prepared).expect("msaw row");
         prepared.msaw_rows[0]
@@ -8862,6 +9076,336 @@ mod tests {
                 texts.iter().any(|text| text.starts_with("CA DOUBT")),
                 note.is_some()
             );
+    /// A surveillance on a CA preset (so conflict alert reads running when nothing is wrong) with
+    /// the terrain warning attached, and room for `max_tracks` tracks.
+    fn loss_session(max_tracks: usize) -> Surveillance {
+        let bytes = crate::runtime::test_ca_preset_bytes(1300, 300);
+        let preset = oa_ca::ca_preset_parse(&bytes, "ZAU").expect("test preset parses");
+        let profile = SurveillanceProfile {
+            max_tracks,
+            max_candidate_pairs: max_tracks * (max_tracks - 1) / 2,
+            max_open_alerts: max_tracks,
+            ..DEFAULT_SURVEILLANCE_PROFILE
+        };
+        let mut s = surveillance_new_with_profile_and_ca(
+            test_model(),
+            test_config(100.0),
+            profile,
+            Some((&preset, oa_sha256::sha256(&bytes))),
+        )
+        .expect("loss session");
+        surveillance_enable_msaw(
+            &mut s,
+            crate::msaw_bridge::regional_msaw_synthetic(32).unwrap(),
+            4,
+        )
+        .expect("terrain warning attaches before the first frame");
+        s
+    }
+
+    /// Aircraft `k` flies at its own longitude, 0.5 degree (about 42 km) from the next, so no two
+    /// are in conflict.
+    fn loss_lon(k: u32) -> i32 {
+        -870_000_000 + 5_000_000 * i32::try_from(k).unwrap()
+    }
+
+    /// One frame at `t_s` seconds in which each `(aircraft k, reports)` is reported `reports`
+    /// times, stationary at 20,000 ft; returns the frame.
+    fn loss_frame(s: &mut Surveillance, t_s: i64, reports: &[(u32, u32)]) -> SurveillanceFrame {
+        let time = t_s * SECOND_NS;
+        surveillance_begin(s, time).expect("frame begins");
+        let mut sequence = u64::try_from(t_s).unwrap() * 100;
+        for &(k, count) in reports {
+            for _ in 0..count {
+                sequence += 1;
+                let event = position_with(
+                    time,
+                    0x0010_0000 + k,
+                    sequence,
+                    loss_lon(k),
+                    0,
+                    Some(20_000),
+                );
+                surveillance_event(s, &event).expect("report is staged");
+            }
+        }
+        surveillance_finish(s, None).expect("frame finishes")
+    }
+
+    fn net_now(s: &Surveillance, net: NetId, t_s: i64) -> oa_safety::net::NetState {
+        oa_safety::net::net_status(&s.states, &s.inhibits, net, t_s * SECOND_NS).state
+    }
+
+    fn missing_input(count: u32) -> oa_safety::net::NetState {
+        oa_safety::net::NetState::Degraded {
+            reason: Reason::InputMissing,
+            area: oa_safety::net::Area::Whole,
+            count,
+        }
+    }
+
+    /// The colour the status strip drew `text` in, or `None` when it is not drawn.
+    fn drawn_colour(s: &Surveillance, text: &str) -> Option<u8> {
+        surveillance_text_colour(s, text)
+    }
+
+    // Derivation: the tracker table holds 2 tracks, so aircraft 0 and 1 take both slots and each
+    // report of aircraft 2, 3 or 4 is refused for capacity. Zero refused: nothing is counted, no
+    // notice, both nets read running. One aircraft reporting twice in the frame: 2 events but 1
+    // distinct aircraft, so the strip says 1. Three aircraft (one twice): 4 events, 3 distinct.
+    // Both nets read degraded for missing input with that count; the next clean frame reads
+    // running again and the notice is gone, so the degrade is for that frame only.
+    // REQ: OA-REG-037, OA-DSP-096
+    #[test]
+    fn aircraft_the_tracker_refused_are_counted_distinct_on_the_strip_and_degrade_both_nets() {
+        use oa_safety::net::NetState;
+        for (refused, events, distinct) in [
+            (&[][..], 0u64, 0u32),
+            (&[(2, 2)][..], 2, 1),
+            (&[(2, 2), (3, 1), (4, 1)][..], 4, 3),
+        ] {
+            let mut s = loss_session(2);
+            let mut reports = vec![(0, 1), (1, 1)];
+            reports.extend_from_slice(refused);
+            loss_frame(&mut s, 1, &reports);
+            let frame = loss_frame(&mut s, 2, &reports);
+            let notice = format!("TRACKS NOT SHOWN {distinct}");
+            assert_eq!(frame.tracker_stats_delta.capacity_refused, events);
+            assert_eq!(frame.track_loss.tracks_not_shown, distinct);
+            assert_eq!(frame.track_loss.basis, NotShownBasis::Distinct);
+            assert_eq!(frame.tracks.len(), 2, "the two tracked aircraft stay shown");
+            if distinct == 0 {
+                assert_eq!(drawn_colour(&s, &notice), None);
+                assert!(!rendered_texts(&s)
+                    .iter()
+                    .any(|text| text.starts_with("TRACKS NOT SHOWN")));
+                for net in [NetId::ConflictAlert, NetId::Msaw] {
+                    assert_eq!(net_now(&s, net, 2), NetState::Running, "{net:?} at 0");
+                }
+            } else {
+                assert_eq!(
+                    drawn_colour(&s, &notice),
+                    Some(oa_display::palette::ALERT),
+                    "one notice, in the alert colour"
+                );
+                assert!(frame.warnings.contains(&notice));
+                for net in [NetId::ConflictAlert, NetId::Msaw] {
+                    assert_eq!(net_now(&s, net, 2), missing_input(distinct), "{net:?}");
+                }
+            }
+            let clean = loss_frame(&mut s, 3, &[(0, 1), (1, 1)]);
+            assert_eq!(clean.track_loss.tracks_not_shown, 0);
+            assert_eq!(
+                drawn_colour(&s, &notice),
+                None,
+                "the notice lasts one frame"
+            );
+            for net in [NetId::ConflictAlert, NetId::Msaw] {
+                assert_eq!(net_now(&s, net, 3), NetState::Running, "{net:?} after");
+            }
+        }
+    }
+
+    // Derivation: aircraft 0 and 1 confirm in frames 1 and 2 and have rows in frame 3. With the
+    // frame-time row of aircraft 0 lost (the fault the cross-check is for) a live confirmed track
+    // has no row: 1 counted, 0 events behind it, so the notice reads 1 and both nets read degraded
+    // for missing input with count 1. With both rows lost the count is 2. The frames either side
+    // lose nothing and read running with no notice.
+    // REQ: OA-REG-038
+    #[test]
+    fn a_live_track_without_a_row_is_counted_and_degrades_the_nets_for_that_frame_only() {
+        use oa_safety::net::NetState;
+        let mut s = loss_session(4);
+        loss_frame(&mut s, 1, &[(0, 1), (1, 1)]);
+        let before = loss_frame(&mut s, 2, &[(0, 1), (1, 1)]);
+        assert_eq!(before.track_loss.live_without_row, 0);
+        assert_eq!(net_now(&s, NetId::ConflictAlert, 2), NetState::Running);
+        for (hidden, t_s) in [(vec![0x0010_0000], 3), (vec![0x0010_0000, 0x0010_0001], 4)] {
+            let count = u32::try_from(hidden.len()).unwrap();
+            s.test_hidden_rows = hidden;
+            let frame = loss_frame(&mut s, t_s, &[(0, 1), (1, 1)]);
+            s.test_hidden_rows.clear();
+            assert_eq!(frame.track_loss.live_without_row, count);
+            assert_eq!(frame.track_loss.tracks_not_shown, count);
+            assert_eq!(frame.tracker_stats_delta.capacity_refused, 0);
+            assert_eq!(frame.tracks.len(), usize::try_from(2 - count).unwrap());
+            assert!(drawn_colour(&s, &format!("TRACKS NOT SHOWN {count}")).is_some());
+            for net in [NetId::ConflictAlert, NetId::Msaw] {
+                assert_eq!(net_now(&s, net, t_s), missing_input(count), "{net:?}");
+            }
+        }
+        let after = loss_frame(&mut s, 5, &[(0, 1), (1, 1)]);
+        assert_eq!(after.track_loss.live_without_row, 0);
+        assert_eq!(after.tracks.len(), 2);
+        assert!(!rendered_texts(&s)
+            .iter()
+            .any(|text| text.starts_with("TRACKS NOT SHOWN")));
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            assert_eq!(net_now(&s, net, 5), NetState::Running, "{net:?}");
+        }
+    }
+
+    /// Aircraft 0 and 1 report at 1 s and 2 s; aircraft 1 alone reports every second to
+    /// `last_s`. Aircraft 0 is `apart` or on top of aircraft 1 (an open conflict alert). Returns
+    /// the frames and the text the strip showed in each.
+    fn drop_scenario(
+        apart: bool,
+        last_s: i64,
+    ) -> (Surveillance, Vec<(SurveillanceFrame, Vec<String>)>) {
+        let mut s = loss_session(4);
+        let mut out = Vec::new();
+        for t_s in 1..=last_s {
+            let time = t_s * SECOND_NS;
+            surveillance_begin(&mut s, time).unwrap();
+            for k in if t_s <= 2 { vec![0, 1] } else { vec![1] } {
+                let lon = if k == 0 && !apart {
+                    loss_lon(1)
+                } else {
+                    loss_lon(k)
+                };
+                let mut event = position_with(
+                    time,
+                    0x0010_0000 + k,
+                    u64::try_from(t_s).unwrap() * 10 + u64::from(k),
+                    lon,
+                    0,
+                    Some(20_000),
+                );
+                if let (0, EventKind::Position { track_callsign, .. }) = (k, &mut event.kind) {
+                    *track_callsign = Some(*b"UAL123\0\0");
+                }
+                surveillance_event(&mut s, &event).unwrap();
+            }
+            let frame = surveillance_finish(&mut s, None).unwrap();
+            out.push((frame, rendered_texts(&s)));
+        }
+        (s, out)
+    }
+
+    // Derivation: aircraft 0 last reports at 2 s. The tracker drops a track whose age is over
+    // DROP_AFTER_NS = 60 s (oa-track-core params.rs), so at 62 s the age is exactly 60 s and the
+    // track lives, and at 63 s the age is 61 s and it is dropped: frame 63 counts 1 dropped track.
+    // Aircraft 0 sat on aircraft 1 at the same altitude, so frame 62 held a conflict alert on it:
+    // the drop at 63 s is an alerting track lost, named by its callsign. The strip shows it while
+    // its age (frame time minus 63 s) is at most 10 s: at 72 s (9 s), 73 s (10 s, the limit) it is
+    // shown and at 74 s (11 s) it is gone. The drop is no degrade: both nets read running.
+    // REQ: OA-REG-039, OA-DSP-097
+    #[test]
+    fn a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds() {
+        let (s, frames) = drop_scenario(false, 74);
+        let at = |t_s: i64| &frames[usize::try_from(t_s - 1).unwrap()];
+        assert!(
+            !at(62).0.ca_open.is_empty(),
+            "the pair is in conflict before the drop"
+        );
+        assert_eq!(
+            at(62).0.track_loss.tracks_dropped,
+            0,
+            "age 60 s is not over the limit"
+        );
+        let notice = "ALERT TRACK LOST UAL123";
+        for (t_s, shown) in [(62, false), (63, true), (72, true), (73, true), (74, false)] {
+            let (frame, texts) = at(t_s);
+            assert_eq!(
+                frame.track_loss.alert_track_lost.len(),
+                usize::from(shown),
+                "{t_s} s"
+            );
+            assert_eq!(texts.iter().any(|text| text == notice), shown, "{t_s} s");
+            assert_eq!(
+                frame.track_loss.tracks_not_shown, 0,
+                "a drop is not a missing track"
+            );
+        }
+        let dropped = &at(63).0;
+        assert_eq!(dropped.track_loss.tracks_dropped, 1);
+        assert_eq!(dropped.track_loss.alerting_track_dropped, 1);
+        assert_eq!(
+            dropped.tracker_stats_delta.ended[usize::from(oa_track::END_DROPPED)],
+            1
+        );
+        for t_s in 64..=74 {
+            assert_eq!(at(t_s).0.track_loss.tracks_dropped, 0, "{t_s} s");
+            assert_eq!(at(t_s).0.track_loss.alerting_track_dropped, 0, "{t_s} s");
+        }
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            assert_eq!(
+                net_now(&s, net, 74),
+                oa_safety::net::NetState::Running,
+                "{net:?}"
+            );
+        }
+        // The notice is drawn in the alert colour at the frame where it is shown.
+        let shown = drop_scenario(false, 63).0;
+        assert_eq!(
+            drawn_colour(&shown, notice),
+            Some(oa_display::palette::ALERT)
+        );
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            assert_eq!(
+                net_now(&shown, net, 63),
+                oa_safety::net::NetState::Running,
+                "{net:?}"
+            );
+        }
+    }
+
+    // Derivation: the same drop of aircraft 0 at 63 s, with aircraft 0 40 km from aircraft 1 and in
+    // no alert at 62 s. It is counted (1 dropped) and is not an alerting loss: no alerting count,
+    // nothing on the strip at any frame, and both nets read running through it.
+    // REQ: OA-REG-039
+    #[test]
+    fn a_dropped_track_in_no_alert_is_counted_and_shows_nothing() {
+        let (s, frames) = drop_scenario(true, 74);
+        assert!(frames[61].0.ca_open.is_empty(), "no alert before the drop");
+        let dropped = &frames[62].0;
+        assert_eq!(dropped.track_loss.tracks_dropped, 1);
+        assert_eq!(dropped.track_loss.alerting_track_dropped, 0);
+        for (frame, texts) in &frames {
+            assert!(frame.track_loss.alert_track_lost.is_empty());
+            assert!(!texts
+                .iter()
+                .any(|text| text.starts_with("ALERT TRACK LOST")));
+        }
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            assert_eq!(
+                net_now(&s, net, 74),
+                oa_safety::net::NetState::Running,
+                "{net:?}"
+            );
+        }
+    }
+
+    // Derivation: with 2 data blocks not placed, 3 tracks not shown and one lost alerting track
+    // "UAL1", the strip's notice row is one text: the three parts in that order joined by " | ",
+    // 24 + 3 + 18 + 3 + 21 = 69 characters, drawn once, in the alert colour, within the reserved
+    // row; each part is also in the frame's warnings.
+    // REQ: OA-DSP-096, OA-DSP-097
+    #[test]
+    fn the_strip_notices_join_into_the_one_notice_row() {
+        let mut s = loss_session(4);
+        loss_frame(&mut s, 1, &[(0, 1)]);
+        s.data_blocks_not_placed = 2;
+        s.notice_tracks_not_shown = 3;
+        s.notice_lost_tracks = vec![LostAlertTrack {
+            address: 1,
+            label: "UAL1".to_owned(),
+            lost_ns: SECOND_NS,
+        }];
+        append_data_block_notice(&mut s).expect("the joined notice fits its row");
+        let joined = "DATA BLOCK +2 NOT PLACED | TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1";
+        assert_eq!(joined.len(), 69);
+        assert_eq!(
+            rendered_texts(&s)
+                .iter()
+                .filter(|text| *text == joined)
+                .count(),
+            1
+        );
+        assert_eq!(drawn_colour(&s, joined), Some(oa_display::palette::ALERT));
+        let warnings = surveillance_current_warnings(&s).unwrap();
+        for part in joined.split(" | ") {
+            assert!(warnings.iter().any(|warning| warning == part), "{part}");
         }
     }
 }

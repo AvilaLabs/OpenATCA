@@ -35,7 +35,10 @@ const OVERFLOW_ROW_MAX_CHARS: usize = "MSAW +".len()
     + " (".len()
     + MAX_DECIMAL_U64_DIGITS
     + " WARNING)".len();
-const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
+/// The notice row carries the data-block notice and, joined to it, the tracks-not-shown and the
+/// lost-alert-track notices of the regional session; its width stays within the safety rows' 96
+/// characters, so the profile's minimum width is unchanged.
+const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 96;
 
 /// One stable row in the composed regional status band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -642,6 +645,27 @@ mod tests {
         assert_eq!(bounds.x1, 6 + 27 * 8 + 4);
     }
 
+    // Derivation: the notice row carries the data-block notice and the regional session's tracks-not-
+    // shown and lost-alert-track notices joined by " | ". The longest the session writes is
+    // "DATA BLOCK +4096 NOT PLACED" (27) + 3 + "TRACKS NOT SHOWN 4294967295" (27) + 3 +
+    // "ALERT TRACK LOST ABCDEF12 +7" (28) = 88 characters; the row holds 96, whose padded right
+    // edge 6 + 96 * 8 + 4 = 778 is the profile's existing minimum width, so nothing widens. A 97th
+    // character is refused.
+    // REQ: OA-DSP-096
+    #[test]
+    fn the_notice_row_holds_the_joined_session_notices_within_the_profile_width() {
+        let plan = regional_status_plan().unwrap();
+        let row = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
+        let longest = "DATA BLOCK +4096 NOT PLACED | TRACKS NOT SHOWN 4294967295 | ALERT TRACK LOST ABCDEF12 +7";
+        assert_eq!(longest.len(), 88);
+        assert_eq!(row.bounds_for(longest).unwrap().x1, 6 + 88 * 8 + 4);
+        assert!(row.bounds_for(&"W".repeat(96)).unwrap().x1 <= 778);
+        assert_eq!(row.bounds_for(&"W".repeat(96)).unwrap().x1, 778);
+        assert!(row.bounds_for(&"W".repeat(97)).is_err());
+        assert_eq!(row.max_chars(), 96);
+        assert_eq!(row.colour(), palette::ALERT);
+    }
+
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
     // REQ: OA-REG-020
     #[test]
@@ -688,7 +712,7 @@ mod tests {
                 228,
                 8,
                 10,
-                64,
+                96,
                 palette::ALERT,
             ),
             (StatusStripRow::Console(0), 242, 7, 9, 64, palette::TEXT),

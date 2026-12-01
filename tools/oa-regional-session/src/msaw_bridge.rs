@@ -416,6 +416,12 @@ pub(crate) fn regional_msaw_synthetic_with_reported_open_limit_for_test(
     Ok(service)
 }
 
+/// Tells the terrain warning that `n` aircraft the tracker lost reached it as no row: its next
+/// cycle counts them and reads degraded for missing input (`oa_msaw::msaw_note_lost_input`).
+pub(crate) fn regional_msaw_note_lost_input(service: &mut RegionalMsaw, n: u64) {
+    oa_msaw::msaw_note_lost_input(&mut service.state, n);
+}
+
 pub fn regional_msaw_net_policy(service: &RegionalMsaw) -> (i64, i64) {
     (
         service.settings.net_stale_limit_ns,

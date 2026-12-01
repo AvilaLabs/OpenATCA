@@ -34,6 +34,7 @@ pub mod route;
 pub mod runtime;
 pub mod session;
 pub mod surveillance;
+pub mod track_counts;
 
 pub use input::{
     parse_event_line, parse_event_line_counted, EventKind, FlightOperation, HandoffOperation,
