@@ -1,0 +1,123 @@
+//! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
+//!
+//! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
+//! [--seed N] [--render] [--msaw]` runs a deterministic synthetic ADS-B load through the real
+//! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
+//! The load and every product are deterministic; wall-clock time and memory are printed, never
+//! hashed (RULESET B6). Build and run in release.
+
+use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
+use oa_regional_session::scale_run::{report, run, RunConfig};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress]";
+
+struct Args {
+    variants: Vec<LoadVariant>,
+    aircraft: usize,
+    seconds: u32,
+    warmup_s: u32,
+    seed: u64,
+    render: bool,
+    msaw: bool,
+    ca_reference: bool,
+    progress: bool,
+}
+
+fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
+    value
+        .ok_or_else(|| USAGE.to_string())?
+        .parse()
+        .map_err(|_| USAGE.to_string())
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut out = Args {
+        variants: vec![LoadVariant::Conus, LoadVariant::Dense],
+        aircraft: 10_000,
+        seconds: 600,
+        warmup_s: 30,
+        seed: 20_261_201,
+        render: false,
+        msaw: false,
+        ca_reference: false,
+        progress: false,
+    };
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--variant" => {
+                let name = args.next().ok_or_else(|| USAGE.to_string())?;
+                out.variants = if name == "both" {
+                    vec![LoadVariant::Conus, LoadVariant::Dense]
+                } else {
+                    vec![LoadVariant::parse(&name).ok_or_else(|| USAGE.to_string())?]
+                };
+            }
+            "--aircraft" => out.aircraft = number(args.next())?,
+            "--seconds" => out.seconds = number(args.next())?,
+            "--warmup" => out.warmup_s = number(args.next())?,
+            "--seed" => out.seed = number(args.next())?,
+            "--render" => out.render = true,
+            "--msaw" => out.msaw = true,
+            "--ca-reference" => out.ca_reference = true,
+            "--progress" => out.progress = true,
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|l| {
+                l.strip_prefix("model name")
+                    .map(|r| r.trim_start_matches([' ', '\t', ':']).to_string())
+            })
+        })
+        .unwrap_or_default();
+    let cores = std::thread::available_parallelism().map_or(0, usize::from);
+    println!("machine: {cpu}, {cores} logical cores, single-threaded run");
+    for variant in args.variants {
+        let config = RunConfig {
+            load: LoadSpec {
+                seed: args.seed,
+                aircraft: args.aircraft,
+                variant,
+            },
+            seconds: args.seconds,
+            warmup_s: args.warmup_s,
+            render: args.render,
+            msaw: args.msaw,
+            ca_reference: args.ca_reference,
+        };
+        let progress = args.progress;
+        let result = run(&config, |sample| {
+            if progress {
+                eprintln!(
+                    "second {} tracks {} step {:.0} ms rss {} MiB",
+                    sample.second,
+                    sample.tracks,
+                    sample.step_ns as f64 / 1.0e6,
+                    sample.peak_rss_kib / 1024
+                );
+            }
+        });
+        match result {
+            Ok(result) => println!("{}", report(&result)),
+            Err(message) => {
+                eprintln!("run failed: {message}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}

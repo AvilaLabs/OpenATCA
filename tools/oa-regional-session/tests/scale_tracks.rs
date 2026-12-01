@@ -1,0 +1,254 @@
+//! Scale checks on the real regional runtime (CAP gate J1c): every simulated aircraft is tracked
+//! and nothing is dropped silently. The regular tests run at reduced scale; the full 10,000 are
+//! `#[ignore]`d and run by `regional-scale-load`, which also measures them.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use oa_regional_session::runtime::RegionalRunProfile;
+use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
+use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
+use oa_regional_session::surveillance::{
+    SurveillanceConfig, MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS,
+};
+
+// The capacities the gate needs, checked when this file compiles.
+const _: () = assert!(MAX_OFFLINE_TRACKS >= 10_000);
+// A 60 s gap of every track plus one cutoff's update rows.
+const _: () = assert!(MAX_OFFLINE_DRAIN_ROWS >= MAX_OFFLINE_TRACKS * 60 + 8_192);
+
+fn config(variant: LoadVariant, aircraft: usize, seconds: u32) -> RunConfig {
+    RunConfig {
+        load: LoadSpec {
+            seed: 20_261_201,
+            aircraft,
+            variant,
+        },
+        seconds,
+        warmup_s: 12,
+        render: false,
+        msaw: false,
+        ca_reference: false,
+    }
+}
+
+fn losses(result: &RunResult) -> u64 {
+    let pick: [fn(&oa_regional_session::scale_run::Counters) -> u64; 12] = [
+        |c| c.tracker_capacity_refused,
+        |c| c.tracker_numerical_refused,
+        |c| c.tracker_rows_unrepresentable,
+        |c| c.tracker_nan_covariance,
+        |c| c.tracker_late_window,
+        |c| c.ca_rows_over_capacity,
+        |c| c.ca_tracks_unscanned,
+        |c| c.ca_candidates_dropped,
+        |c| c.ca_not_evaluated,
+        |c| c.ca_work_short,
+        |c| c.ca_input_short,
+        |c| c.tracks_not_shown + c.live_without_row + c.baro_table_full + c.measurement_rejections,
+    ];
+    pick.iter()
+        .map(|p| spread(result, |f| p(&f.counters)).3)
+        .sum()
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn the_scale_profile_is_the_largest_offline_envelope() {
+    let profile = RegionalRunProfile::scale_tracks();
+    assert_eq!(profile.surveillance.max_tracks, MAX_OFFLINE_TRACKS);
+    assert_eq!(
+        profile.surveillance.max_candidate_pairs,
+        MAX_OFFLINE_TRACKS * (MAX_OFFLINE_TRACKS - 1) / 2
+    );
+    assert_eq!(MAX_OFFLINE_CANDIDATE_PAIRS, 75_491_328);
+    assert!(
+        RegionalRunProfile::scale_tracks_rendered()
+            .surveillance
+            .render_scope
+    );
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn every_aircraft_of_a_reduced_conus_load_is_tracked_and_nothing_is_dropped() {
+    let result = run(&config(LoadVariant::Conus, 1_000, 30), |_| {}).unwrap();
+    assert_eq!(measured(&result).len(), 30);
+    for sample in measured(&result) {
+        assert_eq!(sample.tracks, 1_000, "second {}", sample.second);
+        assert_eq!(sample.tentative, 0, "second {}", sample.second);
+    }
+    assert_eq!(losses(&result), 0);
+    let (_, _, _, candidates) = spread(&result, |f| f.counters.ca_candidates);
+    assert!(candidates > 0, "the terminal cluster produces pair work");
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn every_aircraft_of_a_reduced_dense_load_is_tracked_with_real_pair_work() {
+    let result = run(&config(LoadVariant::Dense, 1_000, 20), |_| {}).unwrap();
+    for sample in measured(&result) {
+        assert_eq!(sample.tracks, 1_000, "second {}", sample.second);
+    }
+    assert_eq!(losses(&result), 0);
+    let (_, _, _, open) = spread(&result, |f| f.counters.ca_open);
+    assert!(open > 0, "a dense region opens conflict alerts");
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
+    // Two runs of one seed agree on every deterministic count. Then a profile with room for 40
+    // tracks takes 50 aircraft: 40 are tracked, and the other ten are counted as refused, not
+    // dropped silently.
+    let a = run(&config(LoadVariant::Conus, 300, 10), |_| {}).unwrap();
+    let b = run(&config(LoadVariant::Conus, 300, 10), |_| {}).unwrap();
+    let key = |r: &RunResult| {
+        r.frames
+            .iter()
+            .map(|f| (f.tracks, f.events, f.counters))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&a), key(&b));
+    let small =
+        oa_regional_session::scale_run::run_with_capacity(&config(LoadVariant::Conus, 50, 10), 40)
+            .unwrap();
+    for sample in measured(&small) {
+        assert_eq!(sample.tracks, 40, "second {}", sample.second);
+    }
+    let (_, _, _, refused) = spread(&small, |f| f.counters.tracker_capacity_refused);
+    assert!(refused > 0, "the refused reports are counted");
+    let (_, _, _, not_shown) = spread(&small, |f| f.counters.tracks_not_shown);
+    assert!(
+        not_shown > 0,
+        "the session reports aircraft that may be missing"
+    );
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn msaw_runs_over_every_track_of_a_reduced_load() {
+    let mut cfg = config(LoadVariant::Conus, 500, 10);
+    cfg.msaw = true;
+    let result = run(&cfg, |_| {}).unwrap();
+    for sample in measured(&result) {
+        assert_eq!(sample.tracks, 500);
+    }
+    assert_eq!(losses(&result), 0);
+    assert_eq!(spread(&result, |f| f.counters.msaw_rows_over_capacity).3, 0);
+    assert_eq!(spread(&result, |f| f.counters.msaw_open_table_refused).3, 0);
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn the_scope_is_drawn_with_every_track_of_a_small_load() {
+    let mut cfg = config(LoadVariant::Conus, 200, 3);
+    cfg.render = true;
+    let result = run(&cfg, |_| {}).unwrap();
+    for sample in measured(&result) {
+        assert_eq!(sample.tracks, 200);
+        assert_eq!(
+            sample.displayed + sample.counters.display_off_screen as u32,
+            200
+        );
+    }
+    assert_eq!(spread(&result, |f| f.counters.display_refused).3, 0);
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+#[ignore = "full scale: about three minutes in the test profile; `regional-scale-load` measures the same load"]
+fn all_ten_thousand_aircraft_are_tracked_in_both_variants() {
+    for variant in [LoadVariant::Conus, LoadVariant::Dense] {
+        let mut cfg = config(variant, 10_000, 30);
+        cfg.warmup_s = 30;
+        let result = run(&cfg, |_| {}).unwrap();
+        for sample in measured(&result) {
+            assert_eq!(
+                sample.tracks, 10_000,
+                "{variant:?} second {}",
+                sample.second
+            );
+        }
+        assert_eq!(losses(&result), 0, "{variant:?}");
+    }
+}
+
+fn small_gap_config() -> RunConfig {
+    let mut cfg = config(LoadVariant::Conus, 300, 0);
+    cfg.warmup_s = 12;
+    cfg
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken() {
+    // 300 aircraft over a 30 s gap emit about 9,000 tick rows. A table of 4,096 cannot hold
+    // them: the cutoff is refused with its reason, never half applied.
+    let mut small = RegionalRunProfile::scale_tracks();
+    small.surveillance.max_tracks = 512;
+    small.surveillance.max_drain_rows = 4_096;
+    let refused = gap_probe(&small_gap_config(), small, 30).unwrap();
+    assert_eq!(refused.tracks_before, 300);
+    assert_eq!(refused.refusal.as_deref(), Some("tracker output lost work"));
+    // The same gap on the scale profile's table is taken, and every aircraft is still tracked
+    // (coasting, not dropped: the tracker drops one only after 60 s without an update).
+    let taken = gap_probe(&small_gap_config(), RegionalRunProfile::scale_tracks(), 30).unwrap();
+    assert_eq!(taken.refusal, None);
+    assert_eq!(taken.tracks_after, 300);
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
+    let build = |profile: RegionalRunProfile| {
+        let model = oa_regional_session::cli::synthetic_model().unwrap();
+        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+        oa_regional_session::runtime::regional_new_with_profile(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            SurveillanceConfig {
+                centre_lat_e7: 390_000_000,
+                centre_lon_e7: -960_000_000,
+                range_nm: 1_600.0,
+            },
+            profile,
+        )
+    };
+    let at_limit = RegionalRunProfile::scale_tracks();
+    assert!(build(at_limit).is_ok());
+    let mut tracks = at_limit;
+    tracks.surveillance.max_tracks = MAX_OFFLINE_TRACKS + 1;
+    tracks.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS;
+    let error = build(tracks).err().unwrap();
+    assert!(error.contains("track capacity"), "{error}");
+    let mut empty = at_limit;
+    empty.surveillance.max_tracks = 0;
+    assert!(build(empty).err().unwrap().contains("track capacity"));
+    let mut pairs = at_limit;
+    pairs.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS + 1;
+    assert!(build(pairs).is_err());
+    let mut short = at_limit;
+    short.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS - 1;
+    assert!(
+        build(short).is_err(),
+        "fewer slots than pairs of the tracks"
+    );
+    let mut rows = at_limit;
+    rows.surveillance.max_drain_rows = MAX_OFFLINE_DRAIN_ROWS + 1;
+    assert!(build(rows).is_err());
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+#[ignore = "full scale: a minute in the test profile; also shows why the output table was raised"]
+fn a_sixty_second_gap_at_ten_thousand_tracks_is_taken_only_on_the_scale_profile() {
+    let mut cfg = config(LoadVariant::Conus, 10_000, 0);
+    cfg.warmup_s = 30;
+    let taken = gap_probe(&cfg, RegionalRunProfile::scale_tracks(), 60).unwrap();
+    assert_eq!(taken.refusal, None);
+    assert_eq!(taken.tracks_before, 10_000);
+    let mut old = RegionalRunProfile::scale_tracks();
+    old.surveillance.max_drain_rows = 262_144;
+    let refused = gap_probe(&cfg, old, 60).unwrap();
+    assert_eq!(refused.refusal.as_deref(), Some("tracker output lost work"));
+}

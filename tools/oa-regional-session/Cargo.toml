@@ -77,6 +77,10 @@ name = "oa-regional-session"
 path = "src/main.rs"
 
 [[bin]]
+name = "regional-scale-load"
+path = "src/bin/regional-scale-load.rs"
+
+[[bin]]
 name = "regional-recovery-worker"
 path = "src/bin/regional-recovery-worker.rs"
 

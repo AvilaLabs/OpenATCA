@@ -29,6 +29,8 @@ pub mod recordings_reader;
 pub mod recordings_stream;
 pub mod route;
 pub mod runtime;
+pub mod scale_load;
+pub mod scale_run;
 pub mod session;
 pub mod surveillance;
 pub mod track_counts;
