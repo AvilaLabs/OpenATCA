@@ -44,6 +44,7 @@ const MAX_CHANGE_REF_BYTES: usize = 128;
 const MAX_PRINCIPAL_ID_BYTES: usize = 64;
 const MAX_ISSUE_REASON_BYTES: usize = 256;
 const FIXED_HEADER_BYTES: usize = 58;
+#[cfg(test)]
 const ISSUED_HEADER_BYTES: usize = FIXED_HEADER_BYTES + 45;
 
 /// Explicit refusal reason; safe to include in operator-facing status.
