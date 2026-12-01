@@ -18,7 +18,9 @@
 //! nothing overflows.
 
 use crate::core::font::{strokes_of, ADVANCE, CAP_HEIGHT, MAX_GLYPH_STROKES};
-use crate::core::list::{DisplayList, MAX_LAYERS, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES};
+use crate::core::list::{
+    DisplayList, MAX_LAYERS, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES, WIDTH_DASHED,
+};
 use crate::core::palette::{bytes_of, BACKGROUND, PALETTE_LEN};
 use oa_sha256::core::sha256::{Digest, Sha256};
 use std::fmt;
@@ -355,6 +357,99 @@ fn draw_line_w(c: &mut Canvas<'_>, bytes: [u8; 4], p0: (i64, i64), p1: (i64, i64
     }
 }
 
+/// Dash length and period of a dashed polyline, 1/16 pixel. A dash from 0 to 7 pixels lights the
+/// 8 pixels 0 to 7 (both ends are drawn); the 6 pixels to the next period are off.
+const DASH_ON: i128 = 7 * 16;
+const DASH_PERIOD: i128 = 14 * 16;
+
+/// A fraction `(numerator, denominator)` with a positive denominator.
+type Frac = (i128, i128);
+
+fn frac_lt(a: Frac, b: Frac) -> bool {
+    a.0 * b.1 < b.0 * a.1
+}
+
+/// The part of the segment `a` to `b` (as fractions of its length) inside the canvas widened by
+/// one pixel, by Liang-Barsky in exact integers; `None` when none of it is.
+fn visible_span(c: &Canvas<'_>, a: (i64, i64), b: (i64, i64)) -> Option<(Frac, Frac)> {
+    let (lo_x, hi_x) = (-16_i128, (i128::from(c.w) + 1) * 16);
+    let (lo_y, hi_y) = (-16_i128, (i128::from(c.h) + 1) * 16);
+    let (ax, ay) = (i128::from(a.0), i128::from(a.1));
+    let (dx, dy) = (i128::from(b.0) - ax, i128::from(b.1) - ay);
+    let mut lo: Frac = (0, 1);
+    let mut hi: Frac = (1, 1);
+    // Each bound is `p * t <= q`.
+    for (p, q) in [
+        (-dx, ax - lo_x),
+        (dx, hi_x - ax),
+        (-dy, ay - lo_y),
+        (dy, hi_y - ay),
+    ] {
+        if p == 0 {
+            if q < 0 {
+                return None;
+            }
+        } else if p < 0 {
+            let t = (-q, -p);
+            if frac_lt(lo, t) {
+                lo = t;
+            }
+        } else {
+            let t = (q, p);
+            if frac_lt(t, hi) {
+                hi = t;
+            }
+        }
+    }
+    (!frac_lt(hi, lo)).then_some((lo, hi))
+}
+
+/// Draws a polyline as dashes, 8 pixels on and 6 off, the pattern running on unbroken from one
+/// vertex to the next. Only the part of each segment inside the canvas is walked, so the work is
+/// bounded by the frame size however long a segment is.
+fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i32], width: u8) {
+    let mut phase: i128 = 0;
+    let mut prev: Option<(i64, i64)> = None;
+    for (x, y) in xs.iter().zip(ys) {
+        let cur = (i64::from(*x), i64::from(*y));
+        let Some(a) = prev.replace(cur) else {
+            if xs.len() == 1 {
+                draw_line_w(c, bytes, cur, cur, width);
+            }
+            continue;
+        };
+        let (dx, dy) = (i128::from(cur.0 - a.0), i128::from(cur.1 - a.1));
+        let len = i128::try_from((dx * dx + dy * dy).unsigned_abs().isqrt()).unwrap_or(0);
+        if len == 0 {
+            continue;
+        }
+        if let Some((lo, hi)) = visible_span(c, a, cur) {
+            let d_lo = lo.0 * len / lo.1;
+            let d_hi = (hi.0 * len + hi.1 - 1) / hi.1;
+            let point = |d: i128| {
+                let at = |origin: i64, delta: i128| {
+                    let off = i128::div_euclid(delta * d + len / 2, len);
+                    i64::try_from(i128::from(origin) + off).unwrap_or(origin)
+                };
+                (at(a.0, dx), at(a.1, dy))
+            };
+            let mut k = (phase + d_lo) / DASH_PERIOD;
+            loop {
+                let start = k * DASH_PERIOD - phase;
+                if start > d_hi {
+                    break;
+                }
+                let (s, e) = (start.max(0), (start + DASH_ON).min(len));
+                if e >= s && e >= d_lo {
+                    draw_line_w(c, bytes, point(s), point(e), width);
+                }
+                k += 1;
+            }
+        }
+        phase = (phase + len) % DASH_PERIOD;
+    }
+}
+
 /// Fills the pixels whose centres lie inside the rectangle between two corners.
 fn fill_rect(c: &mut Canvas<'_>, bytes: [u8; 4], x0: i64, y0: i64, x1: i64, y1: i64) {
     let (xa, xb) = (x0.min(x1), x0.max(x1));
@@ -534,12 +629,12 @@ pub fn validate_list(l: &DisplayList) -> Result<(), RenderError> {
             "a colour or layer index is out of range",
         ));
     }
-    if !l
-        .lines
-        .width
-        .iter()
-        .chain(&l.polylines.width)
-        .all(|w| (1..=2).contains(w))
+    if !l.lines.width.iter().all(|w| (1..=2).contains(w))
+        || !l
+            .polylines
+            .width
+            .iter()
+            .all(|w| (1..=2).contains(&(w & !WIDTH_DASHED)))
     {
         return Err(RenderError::BadList("a line width is not 1 or 2"));
     }
@@ -699,6 +794,10 @@ fn draw_layer(c: &mut Canvas<'_>, l: &DisplayList, layer: u8) {
             continue;
         };
         let b = colour(*k);
+        if w & WIDTH_DASHED != 0 {
+            draw_dashed_polyline(c, b, xs, ys, w & !WIDTH_DASHED);
+            continue;
+        }
         let mut prev: Option<(i64, i64)> = None;
         for (x, y) in xs.iter().zip(ys) {
             let cur = (i64::from(*x), i64::from(*y));
@@ -1430,7 +1529,7 @@ mod tests {
         }
         assert_eq!(
             h(&l, 64, 48),
-            "42328fff6fd1a21230b6dc56e10db03cf7e4b28037c0d06a28b87755e97e445a"
+            "d99f0b146df464c1b513f260e91af2f762fc10b1ab3740115a8eab9358fa85c9"
         );
         // Text: every glyph class, three sizes, three alignments.
         let mut t = list_new(big()).unwrap();
@@ -1506,7 +1605,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             h(&t, 200, 160),
-            "bb3de42bf3290d28e58605a3484f7d92aa603e732f0a60bb21ad902689fd74d0"
+            "19a1ed76f4ac3e1c556b902bb206b0bb24cec7becf35b79573ad7a519ba88e88"
         );
         // Layers: a later layer covers an earlier one whatever the push order; clipped shapes.
         let mut c = list_new(big()).unwrap();
@@ -1517,7 +1616,7 @@ mod tests {
         push_text(&mut c, (-8 * 16, 20 * 16), 12, ALIGN_LEFT, 1, 5, "CLIPPED").unwrap();
         assert_eq!(
             h(&c, 64, 48),
-            "e59d8040562bfe137fe7220b99c455be7f1390f3c7d624ee3b0c0c78cad96ab0"
+            "3ab022af6882a1ec1e8676bc9ebda7a2e17cbec415b63fa732b77729da47d9ed"
         );
     }
 
@@ -1550,6 +1649,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    // A dashed polyline is 8 pixels on and 6 off, the pattern running on across a vertex and
+    // never started again; a segment far longer than the frame costs no more than one that fits.
+    // REQ: OA-DSP-017
+    #[test]
+    fn a_dashed_polyline_is_eight_pixels_on_and_six_off_across_vertices() {
+        let row = |l: &DisplayList| {
+            let mut f = fb(112, 8, 0);
+            rasterize(l, &f.spec, &mut f.buf).unwrap();
+            (0..112)
+                .map(|x| {
+                    let o = (4 * 112 + x) * 4;
+                    f.buf[o..o + 4] != PALETTE[0].to_le_bytes()
+                })
+                .collect::<Vec<bool>>()
+        };
+        let mut l = list_new(big()).unwrap();
+        begin_polyline_dashed(&mut l, TEXT, 0, 1).unwrap();
+        // A vertex in the middle of a dash and a second one in the middle of a gap.
+        for x in [0, 4, 11, 112] {
+            push_vertex(&mut l, x * 16, 4 * 16).unwrap();
+        }
+        let lit = row(&l);
+        for (x, on) in lit.iter().enumerate() {
+            assert_eq!(*on, x % 14 < 8, "pixel {x}");
+        }
+        // The same dashes however far the last vertex lies off the frame.
+        let mut far = list_new(big()).unwrap();
+        begin_polyline_dashed(&mut far, TEXT, 0, 1).unwrap();
+        push_vertex(&mut far, 0, 4 * 16).unwrap();
+        push_vertex(&mut far, 2_000_000_000, 4 * 16).unwrap();
+        assert_eq!(row(&far), lit);
+        // Only the dashed flag is accepted beside a width of 1 or 2.
+        l.polylines.width[0] = WIDTH_DASHED | 3;
+        let mut f = fb(8, 8, 0);
+        assert!(rasterize(&l, &f.spec, &mut f.buf).is_err());
     }
 
     // REQ: OA-DSP-024
@@ -1633,7 +1769,7 @@ mod tests {
         assert_intact(&f);
         assert_eq!(
             to_hex(&d),
-            "0af409950f76dc896b0fd5a15e2d753af1df8348b7aae218b5b3fb292d481e9e"
+            "6a2fd8afa2d25b65acc266f5a908bbb85710ad7e4586452b9cc65a5697754948"
         );
         // A width other than 1 or 2 is refused when pushed and when found in a list.
         let mut bad = list_new(big()).unwrap();

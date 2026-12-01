@@ -69,9 +69,9 @@
 
 use crate::core::font::{text_width_units, CAP_HEIGHT};
 use crate::core::list::{
-    begin_polyline_w, check_limit, list_clear, push_circle, push_line, push_line_w, push_rect,
-    push_text, push_vertex, DisplayError, DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
-    MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
+    begin_polyline_dashed, begin_polyline_w, check_limit, list_clear, push_circle, push_line,
+    push_line_w, push_rect, push_text, push_vertex, DisplayError, DisplayList, ListCaps,
+    ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
 };
 use crate::core::palette;
 use crate::core::project::{
@@ -1305,7 +1305,12 @@ fn boundaries(
         let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
             continue;
         };
-        begin_polyline_w(l, colour, layer, width)?;
+        // LOW boundaries are dashed: colour alone never tells HIGH from LOW (FAA-HF-STD-010A 5.2).
+        if *s == stratum::ARTCC_LOW {
+            begin_polyline_dashed(l, colour, layer, width)?;
+        } else {
+            begin_polyline_w(l, colour, layer, width)?;
+        }
         if own {
             st.own_boundaries += 1;
         } else {

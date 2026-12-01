@@ -345,7 +345,7 @@ fn the_map_draws_boundaries_airways_symbols_rings_and_legend_in_their_colours() 
         l.polylines.layer,
         vec![LAYER_ARTCC_HIGH, LAYER_NEIGHBOUR, LAYER_ARTCC_LOW]
     );
-    assert_eq!(l.polylines.width, vec![2, 1, 2]);
+    assert_eq!(l.polylines.width, vec![2, 1, 2 | WIDTH_DASHED]);
     // The open own HIGH ring is closed back to its first vertex; the closed LOW ring is not doubled.
     let ring = |i: usize| {
         let (s, n) = (l.polylines.start[i] as usize, l.polylines.len[i] as usize);
@@ -600,7 +600,10 @@ fn the_own_boundary_is_two_pixels_in_full_colour_and_neighbours_one_pixel_and_di
     // ZAU's HIGH and LOW: width 2, strata colours; ZMP's HIGH: width 1, the dim colour, under it.
     let by_colour = |c: u8| l.polylines.colour.iter().position(|&x| x == c).unwrap();
     assert_eq!(l.polylines.width[by_colour(pal::ARTCC_HIGH)], 2);
-    assert_eq!(l.polylines.width[by_colour(pal::ARTCC_LOW)], 2);
+    assert_eq!(
+        l.polylines.width[by_colour(pal::ARTCC_LOW)],
+        2 | WIDTH_DASHED
+    );
     assert_eq!(l.polylines.width[by_colour(pal::NEIGHBOUR_HIGH)], 1);
     assert!(
         l.polylines.layer[by_colour(pal::NEIGHBOUR_HIGH)]
@@ -617,6 +620,65 @@ fn the_own_boundary_is_two_pixels_in_full_colour_and_neighbours_one_pixel_and_di
     let (l, st, _) = build(&other, 50.0, |_| {});
     assert_eq!((st.own_boundaries, st.neighbour_boundaries), (1, 2));
     assert!(l.polylines.colour.contains(&pal::NEIGHBOUR_LOW));
+}
+
+// The form table the colour-blind palette test relies on matches what the scene draws.
+// REQ: OA-DSP-016
+#[test]
+fn the_drawn_forms_match_the_palette_form_table() {
+    use oa_display::palette::{form_of, Form};
+    let m = model(Tail::None);
+    let mut other = model(Tail::None);
+    other.meta.artcc = "ZMP".into();
+    for model in [&m, &other] {
+        let (l, _, _) = build(model, 50.0, |_| {});
+        let mut seen = 0;
+        for (i, colour) in l.polylines.colour.iter().enumerate() {
+            let stored = l.polylines.width[i];
+            let drawn = Form::Line {
+                width: stored & !WIDTH_DASHED,
+                dashed: stored & WIDTH_DASHED != 0,
+            };
+            assert_eq!(form_of(*colour), Some(drawn), "colour {colour}");
+            seen += 1;
+        }
+        assert!(seen >= 3);
+        for (i, colour) in l.lines.colour.iter().enumerate() {
+            if *colour == pal::AIRWAY {
+                let drawn = Form::Line {
+                    width: l.lines.width[i],
+                    dashed: false,
+                };
+                assert_eq!(form_of(pal::AIRWAY), Some(drawn));
+            }
+        }
+    }
+    // Every strata combination was drawn: both own and neighbour, HIGH and LOW.
+    let colours: Vec<u8> = [&m, &other]
+        .into_iter()
+        .flat_map(|model| build(model, 50.0, |_| {}).0.polylines.colour)
+        .collect();
+    for c in [
+        pal::ARTCC_HIGH,
+        pal::ARTCC_LOW,
+        pal::NEIGHBOUR_HIGH,
+        pal::NEIGHBOUR_LOW,
+    ] {
+        assert!(colours.contains(&c), "colour {c} was not drawn");
+    }
+}
+
+// A LOW boundary is a dashed polyline, a HIGH boundary a solid one.
+// REQ: OA-DSP-017
+#[test]
+fn low_boundaries_are_dashed_and_high_boundaries_solid() {
+    let m = model(Tail::None);
+    let (l, _, _) = build(&m, 50.0, |_| {});
+    for (i, colour) in l.polylines.colour.iter().enumerate() {
+        let dashed = l.polylines.width[i] & WIDTH_DASHED != 0;
+        let low = *colour == pal::ARTCC_LOW || *colour == pal::NEIGHBOUR_LOW;
+        assert_eq!(dashed, low, "colour {colour}");
+    }
 }
 
 // REQ: OA-DSP-023
@@ -1534,7 +1596,7 @@ fn the_hand_built_map_renders_to_a_pinned_hash() {
     // row remains wider than 800 pixels at 50 NM and is marked at the right edge by a bar.
     assert_eq!(
         to_hex(&d),
-        "e175668098385b3e90994ec902aa2e33779f39743d15130b7984894e8413a210"
+        "3c3b11866f01f2d53352c6b2bacf27e7f0d821c143608652f3672c5615be4267"
     );
 }
 

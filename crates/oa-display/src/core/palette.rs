@@ -23,25 +23,71 @@ pub const NEIGHBOUR_LOW: u8 = 11;
 /// Live targets: the position symbol, velocity leader and data block (light mint).
 pub const TARGET: u8 = 12;
 
+/// Map colours avoid the alert and caution hues: FAA-HF-STD-010A 5.2 reserves orange/amber for
+/// alerts (5.2c) and yellow for cautions (5.2d), so no map role is red, orange or yellow.
+///
 /// XRGB8888 values: `0x00RRGGBB`. Entries 13 to 15 are reserved and black.
 pub const PALETTE: [u32; PALETTE_LEN] = [
     0x000B_0F14, // background
     0x00E8_EDF2, // text
     0x0056_B4E9, // ARTCC HIGH (Okabe-Ito sky blue)
-    0x00E6_9F00, // ARTCC LOW (Okabe-Ito orange)
+    0x00CC_79A7, // ARTCC LOW (Okabe-Ito reddish purple; orange is reserved for alerts)
     0x008A_97A6, // airway
-    0x00F0_E442, // fix, navaid (Okabe-Ito yellow)
+    0x0007_CDED, // fix, navaid (FAA-HF-STD-010A Aqua; yellow is reserved for cautions)
     0x00F2_F5F8, // airport (white, apart from the grey airway under every colour-vision type)
     0x002F_3B48, // range ring
     0x007E_8B99, // dim text
     0x00FF_5A4F, // alert
     0x002F_6F96, // neighbour ARTCC HIGH (dim sky blue)
-    0x009A_6B00, // neighbour ARTCC LOW (dim orange)
+    0x0089_5170, // neighbour ARTCC LOW (dim reddish purple: ARTCC LOW at 0.67 per channel)
     0x007F_E0B0, // target (light mint: apart from every data colour under all three deficiencies)
     0,
     0,
     0,
 ];
+
+/// How a data colour is drawn. Colour is never the only code (FAA-HF-STD-010A 5.2): data items of
+/// different forms are told apart by their form, so only items of the same form, and the alert
+/// colour against every data colour, must be apart in every colour-vision type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A line `width` pixels wide, solid or dashed.
+    Line { width: u8, dashed: bool },
+    /// A symbol, a ring or text.
+    Symbol,
+    /// Any form: the alert colour.
+    Any,
+}
+
+/// The form in which the map draws palette entry `i`, or `None` for an entry that is not data.
+/// A scene test checks this table against what the renderer produces.
+pub const fn form_of(i: u8) -> Option<Form> {
+    Some(match i {
+        ARTCC_HIGH => Form::Line {
+            width: 2,
+            dashed: false,
+        },
+        ARTCC_LOW => Form::Line {
+            width: 2,
+            dashed: true,
+        },
+        NEIGHBOUR_HIGH => Form::Line {
+            width: 1,
+            dashed: false,
+        },
+        NEIGHBOUR_LOW => Form::Line {
+            width: 1,
+            dashed: true,
+        },
+        AIRWAY => Form::Line {
+            width: 1,
+            dashed: false,
+        },
+        TARGET | FIX | AIRPORT => Form::Symbol,
+        ALERT => Form::Any,
+        _ => return None,
+    })
+}
 
 /// The four bytes of palette entry `i` as stored in an XRGB8888 buffer on a little-endian
 /// machine (the byte order of a KMS dumb buffer): blue, green, red, unused. `None` for an index
@@ -180,10 +226,18 @@ mod tests {
             ("deutan", deutan),
             ("tritan", tritan),
         ] {
+            // Plain RGB: every pair. A deficiency: pairs drawn in the same form, and the alert
+            // against everything; items in different forms are told apart by their form.
             let mut worst = f64::MAX;
             let mut pair = (0, 0);
             for (k, &a) in data.iter().enumerate() {
                 for &b in &data[k + 1..] {
+                    let (fa, fb) = (form_of(a).unwrap(), form_of(b).unwrap());
+                    let counted =
+                        kind == "normal" || fa == fb || fa == Form::Any || fb == Form::Any;
+                    if !counted {
+                        continue;
+                    }
                     let d = dist(simulate(a, &m), simulate(b, &m));
                     if d < worst {
                         worst = d;
@@ -200,6 +254,54 @@ mod tests {
         // The two boundary colours, which share a line style, differ in more than hue: they must
         // differ clearly in plain RGB distance too.
         assert!(dist(rgb(ARTCC_HIGH), rgb(ARTCC_LOW)) > 120.0);
+    }
+
+    /// CIE 1976 u'v' chromaticity of palette entry `i` (sRGB, D65).
+    fn uv(i: u8) -> [f64; 2] {
+        let [r, g, b] = rgb(i).map(linear);
+        let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
+        let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
+        let z = 0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b;
+        let d = x + 15.0 * y + 3.0 * z;
+        [4.0 * x / d, 9.0 * y / d]
+    }
+
+    // FAA-HF-STD-010A 5.2: orange/amber is for alerts, yellow for cautions.
+    // REQ: OA-DSP-016
+    #[test]
+    fn no_map_colour_resembles_an_alert_or_caution() {
+        const MIN_UV: f64 = 0.04;
+        const D65: [f64; 2] = [0.1978, 0.4683];
+        let uv_dist =
+            |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let references = [
+            ("FAA Red", [0.44, 0.518]),
+            ("FAA Orange", [0.294, 0.541]),
+            ("FAA Yellow", [0.193, 0.55]),
+            ("palette ALERT", uv(ALERT)),
+        ];
+        for (name, i) in [
+            ("text", TEXT),
+            ("ARTCC HIGH", ARTCC_HIGH),
+            ("ARTCC LOW", ARTCC_LOW),
+            ("airway", AIRWAY),
+            ("fix", FIX),
+            ("airport", AIRPORT),
+            ("range ring", RING),
+            ("dim text", DIM_TEXT),
+            ("neighbour HIGH", NEIGHBOUR_HIGH),
+            ("neighbour LOW", NEIGHBOUR_LOW),
+            ("target", TARGET),
+        ] {
+            let c = uv(i);
+            if uv_dist(c, D65) < 0.005 {
+                continue; // a neutral cannot be mistaken for a hue
+            }
+            for (rname, r) in references {
+                let d = uv_dist(c, r);
+                assert!(d >= MIN_UV, "{name} is only {d:.3} from {rname} in u'v'");
+            }
+        }
     }
 
     // REQ: OA-DSP-016

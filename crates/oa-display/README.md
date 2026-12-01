@@ -213,9 +213,11 @@ these pairs differs in at least 4 of the grid's 40 cells.
 A dark background, so a controller's eyes stay dark-adapted, and line colours from the
 Okabe-Ito set, chosen to stay distinguishable under every common form of colour-vision
 deficiency. Tests check that every foreground colour reaches at least 4.5:1 contrast against the
-background (WCAG AA), and that no two data colours come within 55 (of 255, in RGB) of each other as
-seen with protanopia, deuteranopia or tritanopia (Machado et al. 2009 simulation). Information is
-never carried by colour alone: ARTCC HIGH and LOW are named in the legend in their own colours,
+background (WCAG AA), and that no two data colours come within 55 (of 255, in RGB) of each other, and, as seen with
+protanopia, deuteranopia or tritanopia (Machado et al. 2009 simulation), that no two data items
+drawn in the same form (line style and width, or symbol) do, nor the alert colour against any data
+colour. Information is never carried by colour alone: LOW boundaries are dashed (8 pixels on, 6
+off) and HIGH boundaries solid, and ARTCC HIGH and LOW are named in the legend in their own colours,
 and symbol shape separates fixes (triangle), navaids (small ring and dot) and airports (ring and
 dot).
 
@@ -224,16 +226,20 @@ dot).
 | 0     | background | `#0B0F14` | clear colour                     |
 | 1     | text       | `#E8EDF2` | legend, labels                   |
 | 2     | ARTCC HIGH | `#56B4E9` | sky blue boundary                |
-| 3     | ARTCC LOW  | `#E69F00` | orange boundary                  |
+| 3     | ARTCC LOW  | `#CC79A7` | reddish purple, dashed boundary  |
 | 4     | airway     | `#8A97A6` | thin grey-blue lines             |
-| 5     | fix        | `#F0E442` | fix and navaid symbols           |
+| 5     | fix        | `#07CDED` | aqua fix and navaid symbols      |
 | 6     | airport    | `#F2F5F8` | white airport symbols and idents |
 | 7     | range ring | `#2F3B48` | dim rings (decoration, not data) |
 | 8     | dim text   | `#7E8B99` | ring labels                      |
 | 9     | alert      | `#FF5A4F` | attention conditions only        |
 | 10    | neighbour HIGH | `#2F6F96` | dim neighbour boundary      |
-| 11    | neighbour LOW  | `#9A6B00` | dim neighbour boundary      |
+| 11    | neighbour LOW  | `#895170` | dim neighbour boundary      |
 | 12    | target     | `#7FE0B0` | live targets: symbol, leader, data block |
+
+FAA-HF-STD-010A 5.2: orange/amber and yellow are reserved for alerts and cautions, so no map colour
+is orange, yellow or red; a test keeps every map colour at least 0.04 (CIE 1976 u'v') from the FAA
+red, orange and yellow and from the alert colour. Aqua is the standard's own Aqua (Table 5.13.1-I).
 
 ## Tests
 

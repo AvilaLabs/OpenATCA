@@ -45,13 +45,17 @@
   an inconsistent state, is refused before any pixel is written.
 - **OA-DSP-015** Text is anchored left, centre or right at the top of its capitals, and its
   extent is the glyph grid scaled by the size.
-- **OA-DSP-016** Every foreground palette colour has at least 4.5:1 contrast on the background,
-  and no two data colours come within 55 (of 255) of each other in plain RGB or as seen with
-  protanopia, deuteranopia or tritanopia.
-- **OA-DSP-017** The airspace map draws ARTCC HIGH and LOW boundaries (closed, in distinct
-  colours and layers), airway legs, fixes, navaids and airports as distinct symbols, labels below
-  configurable range thresholds, range rings at their true radius with labels, and a legend naming
-  the facility, cycles, range, ring spacing and both strata.
+- **OA-DSP-016** Every foreground palette colour has at least 4.5:1 contrast on the background
+  (neighbour boundaries at least 3:1). No two data colours come within 55 (of 255) of each other in
+  plain RGB. As seen with protanopia, deuteranopia or tritanopia, the same 55 holds for every pair
+  of data items drawn in the same form (same line style and width, or both symbols) and for the
+  alert colour against every data colour; items drawn in different forms are told apart by their
+  form, never by colour alone. No map, text or target colour lies in the hue of the alert, alarm or
+  caution colours of FAA-HF-STD-010A 5.2 (red, orange or amber, yellow).
+- **OA-DSP-017** The airspace map draws ARTCC HIGH and LOW boundaries (closed, in distinct colours
+  and layers, LOW dashed), airway legs, fixes, navaids and airports as distinct symbols, labels
+  below configurable range thresholds, range rings at their true radius with labels, and a legend
+  naming the facility, cycles, range, ring spacing and both strata.
 - **OA-DSP-018** A scene that overflows any table fails with an error naming it, leaves the list
   faulted and is never drawn, and the capacities computed from the model hold at every range and
   centre including the poles and the antimeridian.

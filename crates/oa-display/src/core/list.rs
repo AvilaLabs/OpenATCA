@@ -380,6 +380,9 @@ fn check_style(l: &mut DisplayList, colour: u8, layer: u8) -> Result<(), Display
     Ok(())
 }
 
+/// Set in a polyline's stored width when it is drawn dashed; the low bits are the width.
+pub const WIDTH_DASHED: u8 = 0x80;
+
 fn check_width(l: &mut DisplayList, width: u8) -> Result<(), DisplayError> {
     if !(1..=2).contains(&width) {
         return fault(l, DisplayError::BadWidth(width));
@@ -492,6 +495,27 @@ pub fn begin_polyline_w(
     layer: u8,
     width: u8,
 ) -> Result<(), DisplayError> {
+    open_polyline(l, colour, layer, width, 0)
+}
+
+/// Opens a polyline `width` pixels wide, 1 or 2, drawn dashed: 8 pixels on, 6 off, the pattern
+/// continuing unbroken from vertex to vertex (see [`crate::core::raster`]).
+pub fn begin_polyline_dashed(
+    l: &mut DisplayList,
+    colour: u8,
+    layer: u8,
+    width: u8,
+) -> Result<(), DisplayError> {
+    open_polyline(l, colour, layer, width, WIDTH_DASHED)
+}
+
+fn open_polyline(
+    l: &mut DisplayList,
+    colour: u8,
+    layer: u8,
+    width: u8,
+    flag: u8,
+) -> Result<(), DisplayError> {
     check_style(l, colour, layer)?;
     check_width(l, width)?;
     check_room(l, "polylines", l.polylines.start.len(), l.caps.polylines)?;
@@ -502,7 +526,7 @@ pub fn begin_polyline_w(
     l.polylines.len.push(0);
     l.polylines.colour.push(colour);
     l.polylines.layer.push(layer);
-    l.polylines.width.push(width);
+    l.polylines.width.push(width | flag);
     mark(l, layer);
     Ok(())
 }
