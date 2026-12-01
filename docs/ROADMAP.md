@@ -122,8 +122,8 @@ Builds:
 - legacy interface emulators that misbehave on purpose.
 
 Exit:
-- Every incident in [LEGACY_SHORTCOMINGS.md](LEGACY_SHORTCOMINGS.md) replays as a passing
-  scenario.
+- Every scenario in [resilience/README.md](resilience/README.md), including each incident in
+  [LEGACY_SHORTCOMINGS.md](LEGACY_SHORTCOMINGS.md), passes.
 - Failover loses no state and leaves no surveillance gap under fault injection.
 - Availability is argued from measured failover results.
 
