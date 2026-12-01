@@ -23,6 +23,7 @@
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
 //! | move unconfirmed      | the track is retained, with the data block tag `MOV?` ([`T_MOVE_UNCONFIRMED`]) |
 //! | identity unconfirmed  | the track is retained, with the data block tag `ID?` ([`T_IDENTITY_UNCONFIRMED`]) |
+//! | flight plan in doubt  | a flight plan claims the aircraft but is not shown; the data block tag `FP?` ([`T_FLIGHT_PLAN_DOUBT`], set by the block policy, never by a target) |
 //! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
 //! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
 //!
@@ -33,7 +34,7 @@
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
 //! rounded down (never above the measured altitude), the vertical trend and the ground speed in
 //! knots over ten (`---` or `--` when absent), line 3 the state tags above when there are any, in
-//! the order `CST UNC CS? RADAR? MOV? ID? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
+//! the order `CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
 //! one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500 ft/min,
 //! nothing between, and `?` when the rate is unknown.
 //!
@@ -144,13 +145,20 @@ pub const T_LOW_QUALITY: u16 = 64;
 pub const T_ON_GROUND: u16 = 128;
 /// Whether the aircraft is on the ground is not known; tag `GND?`.
 pub const T_GROUND_UNKNOWN: u16 = 256;
-/// Every flag bit this module knows; a target with another bit is refused.
+/// A flight plan claims this aircraft but is not shown (the address is claimed by several flights,
+/// the plan's identity is not corroborated, or the lookup was refused); tag `FP?`. Unlike the
+/// bits above it is not part of a target's own flags, which are a wire format of nine bits: the
+/// block policy carries it ([`TrafficBlockPolicy::flight_plan_in_doubt`]) and [`policy_flags`]
+/// sets it for drawing. A target that carries it is refused as an unknown bit.
+pub const T_FLIGHT_PLAN_DOUBT: u16 = 512;
+/// Every flag bit a target may carry; a target with another bit is refused.
 /// The nine flags are the bits 1 to 256 with none missing, so the known set is every bit below
 /// the one after the highest.
 const FLAGS_KNOWN: u16 = (T_GROUND_UNKNOWN << 1) - 1;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
-pub const DOUBT_FLAGS: u16 = FLAGS_KNOWN & !T_CS_CONFLICT;
+/// The ten flags are the bits 1 to 512 with none missing, so every bit below the one after the highest.
+pub const DOUBT_FLAGS: u16 = ((T_FLIGHT_PLAN_DOUBT << 1) - 1) & !T_CS_CONFLICT;
 
 /// Largest leader, minutes.
 pub const MAX_LEADER_MIN: f64 = 30.0;
@@ -186,8 +194,8 @@ const NOTICE_PITCH: i32 = 14;
 const NOTICES: usize = 2;
 const MAX_BLOCK_LINES: usize = 4;
 /// Text bytes one target can need: line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
-/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 46 (`CST UNC CS? RADAR? MOV? ID?
-/// LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 92 in all, 128 allowed.
+/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 50 (`CST UNC CS? RADAR? MOV? ID?
+/// FP? LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 96 in all, 128 allowed.
 const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;
 
@@ -582,6 +590,8 @@ pub struct TrafficBlockPolicy {
     pub flight_callsign: Option<[u8; 8]>,
     /// The ground state the block shows; see [`TrafficGround`].
     pub ground: TrafficGround,
+    /// A flight plan claims this aircraft but is not shown: tag `FP?` at every detail level.
+    pub flight_plan_in_doubt: bool,
 }
 
 /// Both ground bits (128 and 256); a test checks it against the two flags.
@@ -595,6 +605,17 @@ pub fn effective_flags(flags: u16, ground: TrafficGround) -> u16 {
         TrafficGround::Airborne => flags & !GROUND_FLAGS,
         TrafficGround::OnGround => (flags | T_ON_GROUND) & !T_GROUND_UNKNOWN,
         TrafficGround::Unknown => (flags | T_GROUND_UNKNOWN) & !T_ON_GROUND,
+    }
+}
+
+/// The flags a block shows: [`effective_flags`], and [`T_FLIGHT_PLAN_DOUBT`] when the policy says
+/// a flight plan is in doubt.
+pub fn policy_flags(flags: u16, policy: &TrafficBlockPolicy) -> u16 {
+    let flags = effective_flags(flags, policy.ground);
+    if policy.flight_plan_in_doubt {
+        flags | T_FLIGHT_PLAN_DOUBT
+    } else {
+        flags
     }
 }
 
@@ -836,6 +857,7 @@ pub fn tags_text(b: &mut TextBuf, flags: u16, reacquired: bool, r95_unknown: boo
         (flags & T_RADAR_DISAGREES != 0, "RADAR?"),
         (flags & T_MOVE_UNCONFIRMED != 0, "MOV?"),
         (flags & T_IDENTITY_UNCONFIRMED != 0, "ID?"),
+        (flags & T_FLIGHT_PLAN_DOUBT != 0, "FP?"),
         (flags & T_LOW_QUALITY != 0, "LQ"),
         (flags & T_ON_GROUND != 0, "GND"),
         (flags & T_GROUND_UNKNOWN != 0, "GND?"),
@@ -862,8 +884,8 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, r95_unknown: bool) {
 }
 
 /// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 11] = [
-    "CST", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "LQ", "GND", "GND?", "R95?", "REACQ",
+const TAG_WORDS: [&str; 12] = [
+    "CST", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "R95?", "REACQ",
 ];
 
 /// True when `line` is a tag line: one or more tags of [`tags_text`] and nothing else. A placer
@@ -1449,7 +1471,7 @@ pub fn build_traffic_with_policy(
         });
         let detail = entry.map_or(TrafficBlockDetail::Full, |entry| entry.detail);
         if let Some(entry) = entry {
-            t.flags = effective_flags(t.flags, entry.ground);
+            t.flags = policy_flags(t.flags, entry);
             if let Some(callsign) = entry.flight_callsign {
                 t.callsign = callsign;
             }

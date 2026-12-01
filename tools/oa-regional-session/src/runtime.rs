@@ -144,7 +144,37 @@ fn traffic_detail_for_current_view(
     }
 }
 
-fn flight_identity_corroborates(
+/// Exactly one flight claims the address and exactly one of its views was written.
+fn plan_found_alone(result: FlightViewResult) -> bool {
+    result.claimants == 1 && result.views_written == 1
+}
+
+/// Whether a flight plan claims the aircraft but the block does not show it, so the block says
+/// so with `FP?` and an aircraft with a plan never looks like one with none (S1). `identity_matched`
+/// is [`flight_identity_matches`] for the plan found, in any plan state.
+///
+/// - Several flights claim the address, the lookup was refused (unknown centre, future snapshot,
+///   output capacity), or the plan found was not corroborated (callsign mismatch, stale or
+///   missing receipt, wrong centre or address): in doubt.
+/// - No flight has the address: no plan, nothing to doubt.
+/// - A plan that matches the aircraft but whose state is not active or departed (proposed,
+///   cancelled, completed): not in doubt. Its state says no flight is under way, so it claims
+///   nothing of this aircraft that the block holds back; the plan is not shown only because it
+///   is not a flight in progress.
+fn flight_plan_in_doubt(result: FlightViewResult, identity_matched: bool) -> bool {
+    match result.status {
+        FlightViewStatus::UnknownFlight => false,
+        FlightViewStatus::Found => !(plan_found_alone(result) && identity_matched),
+        FlightViewStatus::AmbiguousAddress
+        | FlightViewStatus::UnknownCentre
+        | FlightViewStatus::FutureSnapshot
+        | FlightViewStatus::OutputCapacity => true,
+    }
+}
+
+/// The plan is this aircraft's: callsign, address, centre, receipt and snapshot all agree, in any
+/// plan state.
+fn flight_identity_matches(
     track: &crate::surveillance::ObservedTrack,
     observation: Option<crate::surveillance::TrackCallsignEvidence>,
     view: &SharedFlightView,
@@ -162,10 +192,6 @@ fn flight_identity_corroborates(
         && view.gufi != 0
         && view.address == track.address
         && view.centre == runtime_centre
-        && matches!(
-            view.plan_state,
-            oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
-        )
         && flight_message_is_fresh(
             freshness.last_receipt_ns,
             freshness.now_ns,
@@ -1916,65 +1942,70 @@ fn execute(
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
         let track_drop_after_ns = surveillance::tracker_drop_after_ns(&runtime.surveillance);
-        let mut select_traffic_detail =
-            |observed: &surveillance::ObservedTrack,
-             observation: Option<surveillance::TrackCallsignEvidence>|
-             -> Result<oa_display::core::traffic::TrafficBlockPolicy, String> {
-                let result = flight::flight_views_for_address(
-                    flight_driver,
-                    observed.address,
-                    runtime_centre,
-                    flight_cutoff_ms,
-                    &mut views,
-                );
-                let candidate = (result.status == FlightViewStatus::Found)
-                    .then(|| views.first().copied())
-                    .flatten();
-                let last_flight_receipt = candidate
-                    .map(|view| known_flight_receipt(known_flights, &view))
-                    .transpose()?
-                    .flatten();
-                let identity_corroborated = candidate.is_some_and(|view| {
-                    result.claimants == 1
-                        && result.views_written == 1
-                        && flight_identity_corroborates(
-                            observed,
-                            observation,
-                            &view,
-                            runtime_centre,
-                            FlightFreshness {
-                                last_receipt_ns: last_flight_receipt,
-                                now_ns: flight_liveness_now_ns,
-                                drop_after_ns: track_drop_after_ns,
-                                cutoff_ms: flight_cutoff_ms,
-                            },
-                        )
-                });
-                let view = candidate.filter(|_| identity_corroborated);
-                let detail = traffic_detail_for_current_view(
-                    observed,
-                    result,
-                    candidate,
-                    runtime_centre,
-                    identity_corroborated,
-                );
-                current_flight_views.push(CurrentFlightView {
-                    address: observed.address,
-                    result,
-                    view,
-                    identity_corroborated,
-                });
-                Ok(oa_display::core::traffic::TrafficBlockPolicy {
-                    address: observed.address,
-                    detail,
-                    flight_callsign: (detail
-                        == oa_display::core::traffic::TrafficBlockDetail::Full)
-                        .then(|| view.map(|row| row.callsign))
-                        .flatten(),
-                    // The session sets the ground state when it takes the policy.
-                    ground: oa_display::core::traffic::TrafficGround::NotReported,
-                })
+        let mut select_traffic_detail = |observed: &surveillance::ObservedTrack,
+                                         observation: Option<
+            surveillance::TrackCallsignEvidence,
+        >|
+         -> Result<
+            oa_display::core::traffic::TrafficBlockPolicy,
+            String,
+        > {
+            let result = flight::flight_views_for_address(
+                flight_driver,
+                observed.address,
+                runtime_centre,
+                flight_cutoff_ms,
+                &mut views,
+            );
+            let candidate = (result.status == FlightViewStatus::Found)
+                .then(|| views.first().copied())
+                .flatten();
+            let last_flight_receipt = candidate
+                .map(|view| known_flight_receipt(known_flights, &view))
+                .transpose()?
+                .flatten();
+            let freshness = FlightFreshness {
+                last_receipt_ns: last_flight_receipt,
+                now_ns: flight_liveness_now_ns,
+                drop_after_ns: track_drop_after_ns,
+                cutoff_ms: flight_cutoff_ms,
             };
+            let identity_matched = plan_found_alone(result)
+                && candidate.is_some_and(|view| {
+                    flight_identity_matches(observed, observation, &view, runtime_centre, freshness)
+                });
+            let identity_corroborated = identity_matched
+                && candidate.is_some_and(|view| {
+                    matches!(
+                        view.plan_state,
+                        oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+                    )
+                });
+            let view = candidate.filter(|_| identity_corroborated);
+            let detail = traffic_detail_for_current_view(
+                observed,
+                result,
+                candidate,
+                runtime_centre,
+                identity_corroborated,
+            );
+            current_flight_views.push(CurrentFlightView {
+                address: observed.address,
+                result,
+                view,
+                identity_corroborated,
+            });
+            Ok(oa_display::core::traffic::TrafficBlockPolicy {
+                address: observed.address,
+                detail,
+                flight_callsign: (detail == oa_display::core::traffic::TrafficBlockDetail::Full)
+                    .then(|| view.map(|row| row.callsign))
+                    .flatten(),
+                // The session sets the ground state when it takes the policy.
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+            })
+        };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(
             &mut runtime.surveillance,
             None,
@@ -2485,6 +2516,7 @@ mod transaction_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     mod block_overflow_tests;
+    mod flight_doubt_tests;
     mod overflow_pixels;
     mod track_loss_tests;
 

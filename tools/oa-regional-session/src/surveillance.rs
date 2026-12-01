@@ -20,8 +20,8 @@ use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    doubt_tags_present, effective_flags, is_tag_line, targets_columns, TrafficGround,
-    DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY,
+    doubt_tags_present, is_tag_line, policy_flags, targets_columns, TrafficGround, DEFAULT_STYLE,
+    LAYER_BLOCK, LAYER_EMERGENCY,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -3457,7 +3457,7 @@ fn blockless_targets(
                 .ok()
                 .and_then(|index| policies?.get(index))?;
             (policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
-                && !doubt_tags_present(effective_flags(flags, policy.ground)))
+                && !doubt_tags_present(policy_flags(flags, policy)))
             .then_some(address)
         })
         .collect();
@@ -5528,6 +5528,7 @@ mod tests {
                 },
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
             })
         };
         let mut sequence = 0u64;
@@ -6136,6 +6137,7 @@ mod tests {
                 detail: oa_display::core::traffic::TrafficBlockDetail::AltitudeOnly,
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
             })
         };
         surveillance_finish_with_traffic_policy_and_track_period(
@@ -8081,6 +8083,7 @@ mod tests {
                 flight_callsign: matches!(detail, TrafficBlockDetail::Full)
                     .then_some(*b"UAL1\0\0\0\0"),
                 ground: TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
             })
         };
         let altitude = (detail != TrafficBlockDetail::SymbolOnly).then_some(20_000);
@@ -9667,6 +9670,7 @@ mod tests {
             detail,
             flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
             ground: TrafficGround::Airborne,
+            flight_plan_in_doubt: false,
         }];
         let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
             .expect("bounded list");
@@ -10244,6 +10248,7 @@ mod tests {
                 detail,
                 flight_callsign: None,
                 ground,
+                flight_plan_in_doubt: false,
             })
             .collect();
         policies.sort_unstable_by_key(|policy| policy.address);
@@ -10366,6 +10371,7 @@ mod tests {
                 detail: TrafficBlockDetail::AltitudeOnly,
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
             })
         };
         let mut sequence = 0u64;
@@ -10436,6 +10442,7 @@ mod tests {
                 detail: TrafficBlockDetail::AltitudeOnly,
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
             })
         };
         surveillance_begin(s, seconds * SECOND_NS)?;

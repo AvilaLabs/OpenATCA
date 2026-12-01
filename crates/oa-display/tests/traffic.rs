@@ -113,18 +113,21 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             detail: TrafficBlockDetail::Full,
             flight_callsign: Some(callsign("UAL4321")),
             ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
         },
         TrafficBlockPolicy {
             address: 2,
             detail: TrafficBlockDetail::AltitudeOnly,
             flight_callsign: None,
             ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
         },
         TrafficBlockPolicy {
             address: 3,
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
             ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
         },
     ];
     let mut list = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
@@ -208,6 +211,7 @@ fn regional_policy_rejects_over_capacity_sorted_complete_input_atomically() {
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
             ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
         })
         .collect();
     assert_bad_policy_is_atomic(&target, &policy);
@@ -224,6 +228,7 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
             ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
         })
         .collect();
     let mut set = targets_new(1).unwrap();
@@ -252,6 +257,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         detail: TrafficBlockDetail::Full,
         flight_callsign: None,
         ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_full);
 
@@ -260,6 +266,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         detail: TrafficBlockDetail::AltitudeOnly,
         flight_callsign: None,
         ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_altitude_only);
 
@@ -269,6 +276,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         detail: TrafficBlockDetail::SymbolOnly,
         flight_callsign: None,
         ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_symbol_only);
 }
@@ -1116,6 +1124,7 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         detail,
         flight_callsign: matches!(detail, TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -1351,6 +1360,16 @@ fn draw_with_policy(
     detail: TrafficBlockDetail,
     ground: TrafficGround,
 ) -> (DisplayList, TrafficStats) {
+    draw_with_doubt(target, detail, ground, false)
+}
+
+/// As [`draw_with_policy`], with the policy's flight plan doubt.
+fn draw_with_doubt(
+    target: Target,
+    detail: TrafficBlockDetail,
+    ground: TrafficGround,
+    flight_plan_in_doubt: bool,
+) -> (DisplayList, TrafficStats) {
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &target).unwrap();
     let policy = [TrafficBlockPolicy {
@@ -1358,6 +1377,7 @@ fn draw_with_policy(
         detail,
         flight_callsign: (detail == TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground,
+        flight_plan_in_doubt,
     }];
     let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
@@ -1674,7 +1694,10 @@ fn a_full_block_puts_the_tags_before_the_mode_a_line() {
 #[test]
 fn a_tag_line_is_only_tags() {
     assert!(is_tag_line("CST"));
-    assert!(is_tag_line("CST UNC CS? RADAR? MOV? ID? LQ GND R95? REACQ"));
+    assert!(is_tag_line(
+        "CST UNC CS? RADAR? MOV? ID? FP? LQ GND R95? REACQ"
+    ));
+    assert!(is_tag_line("FP?"));
     assert!(is_tag_line("GND?"));
     assert!(!is_tag_line(""));
     assert!(!is_tag_line("CST  UNC"));
@@ -1692,11 +1715,130 @@ fn a_tag_line_is_only_tags() {
         | T_LOW_QUALITY
         | T_ON_GROUND
         | T_GROUND_UNKNOWN;
-    assert!(is_tag_line(&tags(all, true, true)));
+    assert!(is_tag_line(&tags(all | T_FLIGHT_PLAN_DOUBT, true, true)));
+    assert_eq!(
+        tags(all | T_FLIGHT_PLAN_DOUBT, true, true),
+        "CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ"
+    );
+    // Without the flight plan bit the line is as it was.
     assert_eq!(
         tags(all, true, true),
         "CST UNC CS? RADAR? MOV? ID? LQ GND GND? R95? REACQ"
     );
+}
+
+// The longest tag line is line 3 of a full block with every tag: `FP?` joins the order right after
+// `ID?`. `GND` and `GND?` never show together (a policy replaces both ground bits with one), so
+// the maximum is 50 bytes: the 46 of the other tags and ` FP?`. The text allowance per
+// target (128 bytes) holds it: 8 + 11 + 50 + 27 = 96.
+// REQ: OA-DSP-085
+// REQ: OA-DSP-098
+#[test]
+fn the_longest_tag_line_is_fifty_bytes() {
+    let every = T_COAST
+        | T_UNCERTAIN
+        | T_CS_CONFLICT
+        | T_RADAR_DISAGREES
+        | T_MOVE_UNCONFIRMED
+        | T_IDENTITY_UNCONFIRMED
+        | T_FLIGHT_PLAN_DOUBT
+        | T_LOW_QUALITY
+        | T_GROUND_UNKNOWN;
+    let line = tags(every, true, true);
+    assert_eq!(line.len(), 50, "{line}");
+    assert_eq!(tags(every & !T_FLIGHT_PLAN_DOUBT, true, true).len(), 46);
+    // A full block carrying it is drawn whole: no text is clipped.
+    let mut t = measured(1);
+    t.flags = every & !T_FLIGHT_PLAN_DOUBT;
+    t.r95_m = f32::NAN;
+    t.reacq_age_s = 0;
+    let (l, st) = draw_with_doubt(
+        t,
+        TrafficBlockDetail::Full,
+        TrafficGround::NotReported,
+        true,
+    );
+    assert_eq!(st.text_clipped, 0);
+    assert!(block_lines(&l).iter().any(|row| row.len() == 50));
+}
+
+// `policy_flags` is `effective_flags` and the doubt bit, set whether or not it already is.
+// REQ: OA-DSP-085
+// REQ: OA-DSP-098
+#[test]
+fn policy_flags_add_only_the_doubt_bit() {
+    let policy = |ground, flight_plan_in_doubt| TrafficBlockPolicy {
+        address: 1,
+        detail: TrafficBlockDetail::Full,
+        flight_callsign: None,
+        ground,
+        flight_plan_in_doubt,
+    };
+    let own = T_COAST | T_ON_GROUND;
+    for ground in [
+        TrafficGround::NotReported,
+        TrafficGround::Airborne,
+        TrafficGround::OnGround,
+        TrafficGround::Unknown,
+    ] {
+        let shown = effective_flags(own, ground);
+        assert_eq!(policy_flags(own, &policy(ground, false)), shown);
+        assert_eq!(
+            policy_flags(own, &policy(ground, true)),
+            shown | T_FLIGHT_PLAN_DOUBT
+        );
+        assert_eq!(
+            policy_flags(own | T_FLIGHT_PLAN_DOUBT, &policy(ground, true)),
+            shown | T_FLIGHT_PLAN_DOUBT
+        );
+    }
+}
+
+// `FP?` comes from the block policy: after `ID?` and before `LQ` at every block level, and a
+// target that carries its bit itself is refused, so a data source cannot raise it.
+// REQ: OA-DSP-085
+// REQ: OA-DSP-098
+#[test]
+fn the_policy_raises_fp_at_every_block_level() {
+    let mut t = measured(1);
+    t.flags = T_IDENTITY_UNCONFIRMED | T_LOW_QUALITY;
+    let (l, _) = draw_with_doubt(
+        t,
+        TrafficBlockDetail::Full,
+        TrafficGround::NotReported,
+        true,
+    );
+    assert_eq!(block_lines(&l), ["UAL1", "270 --", "ID? FP? LQ"]);
+    let (l, _) = draw_with_doubt(
+        t,
+        TrafficBlockDetail::AltitudeOnly,
+        TrafficGround::NotReported,
+        true,
+    );
+    assert_eq!(block_lines(&l), ["270", "ID? FP? LQ"]);
+    t.flags = 0;
+    t.alt_ft = NO_ALT;
+    t.vrate_fpm = NO_VRATE;
+    let (l, _) = draw_with_doubt(
+        t,
+        TrafficBlockDetail::SymbolOnly,
+        TrafficGround::NotReported,
+        true,
+    );
+    assert_eq!(block_lines(&l), ["FP?"]);
+    // Without the doubt there is no tag, and a symbol-only block has no block.
+    let (l, _) = draw_with_doubt(
+        t,
+        TrafficBlockDetail::SymbolOnly,
+        TrafficGround::NotReported,
+        false,
+    );
+    assert!(block_lines(&l).is_empty());
+    // The target's own flags are a wire format of nine bits: the tag bit is not one of them.
+    let mut set = targets_new(1).unwrap();
+    let mut bad = measured(1);
+    bad.flags = T_FLIGHT_PLAN_DOUBT;
+    assert!(targets_push(&mut set, &bad).is_err());
 }
 
 // `doubt_tags_present` is true for exactly the flags of the short line: every bit but the
@@ -1706,6 +1848,7 @@ fn a_tag_line_is_only_tags() {
 fn the_short_line_is_empty_exactly_when_no_doubt_is_active() {
     assert!(!doubt_tags_present(0));
     assert!(!doubt_tags_present(T_CS_CONFLICT));
+    assert!(doubt_tags_present(T_FLIGHT_PLAN_DOUBT));
     for (flag, _) in DOUBT_TAGS {
         assert!(doubt_tags_present(flag));
         assert!(doubt_tags_present(flag | T_CS_CONFLICT));
