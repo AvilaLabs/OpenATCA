@@ -150,10 +150,6 @@ dependencies = [
 name = "oa-demo-scenario"
 version = "0.0.1"
 dependencies = [
- "oa-arinc424",
- "oa-geo",
- "oa-ieee",
- "oa-math",
  "oa-sha256",
 ]
 
@@ -325,12 +321,8 @@ dependencies = [
 name = "oa-notam"
 version = "0.0.1"
 dependencies = [
- "oa-airspace",
- "oa-geo",
- "oa-sha256",
  "oa-time-window",
  "oa-xml",
- "oa-zip",
 ]
 
 [[package]]
@@ -473,7 +465,6 @@ version = "0.0.1"
 name = "oa-tbfm"
 version = "0.0.1"
 dependencies = [
- "oa-airspace",
  "oa-sealed",
  "oa-time-window",
  "oa-xml",
@@ -487,7 +478,6 @@ version = "0.0.1"
 name = "oa-tfms"
 version = "0.0.1"
 dependencies = [
- "oa-fixm",
  "oa-sealed",
  "oa-time-window",
  "oa-xml",

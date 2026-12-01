@@ -90,14 +90,6 @@ pub struct Decoded {
     pub stopped: Option<Skipped>,
 }
 
-/// Position and discipline of one message in a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// A7.2: cold struct, size guard waived
-pub struct MessageSpan {
-    pub offset: usize,
-    pub length: usize,
-}
-
 /// Reads section 0 at `pos` and returns the message length. Refuses edition other than 2 and
 /// lengths outside `[20, MAX_MESSAGE_BYTES]` or past the end of `data`.
 pub fn message_length(data: &[u8], pos: usize) -> Result<usize, Grib2Error> {
@@ -123,22 +115,6 @@ pub fn message_length(data: &[u8], pos: usize) -> Result<usize, Grib2Error> {
         return Err(Grib2Error::Truncated("message"));
     }
     Ok(len as usize)
-}
-
-/// Lists the messages of a file without decoding them. Stops with an error at the first framing
-/// fault.
-pub fn scan_messages(data: &[u8]) -> Result<Vec<MessageSpan>, Grib2Error> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < data.len() {
-        let length = message_length(data, pos)?;
-        out.push(MessageSpan {
-            offset: pos,
-            length,
-        });
-        pos = pos.saturating_add(length);
-    }
-    Ok(out)
 }
 
 /// Decodes every message of `data`. See the module comment for what is skipped and what stops.
@@ -263,68 +239,6 @@ pub fn inspect_stream(data: &[u8]) -> Inspected {
         pos = pos.saturating_add(length);
     }
     out
-}
-
-/// What the first field of a message is, read from the first bytes of the message (`head`, at
-/// least through its data representation section) without its length being known to fit: the
-/// indicator, identification, grid, product and data representation sections are read and the
-/// rest is not looked at. For checking an inventory against the file without reading the data.
-pub fn peek_info(head: &[u8]) -> Result<FieldInfo, Grib2Error> {
-    if head.get(0..4) != Some(b"GRIB".as_slice()) {
-        return Err(Grib2Error::NotGrib { offset: 0 });
-    }
-    let edition = u8_at(head, 7).ok_or(Grib2Error::Truncated("indicator section"))?;
-    if edition != 2 {
-        return Err(Grib2Error::UnsupportedEdition(edition));
-    }
-    let discipline = u8_at(head, 6).ok_or(Grib2Error::Truncated("indicator section"))?;
-    let mut ref_time = None;
-    let mut grid = None;
-    let mut product = None;
-    let mut pos = 16usize;
-    loop {
-        let slen = u32_at(head, pos).ok_or(Grib2Error::Truncated("section header"))? as usize;
-        let num = pos
-            .checked_add(4)
-            .and_then(|p| u8_at(head, p))
-            .ok_or(Grib2Error::Truncated("section header"))?;
-        if slen < 5 {
-            return Err(Grib2Error::BadSectionLength {
-                section: num,
-                length: slen as u32,
-            });
-        }
-        let end = pos
-            .checked_add(slen)
-            .ok_or(Grib2Error::Truncated("section"))?;
-        let sect = head.get(pos..end).ok_or(Grib2Error::Truncated("section"))?;
-        match num {
-            1 => ref_time = Some(parse_ref_time(sect)?),
-            3 => grid = Some(parse_grid(sect)?),
-            4 => product = Some(parse_product(sect)?),
-            5 => {
-                let packing_template = crate::bits::u16_at(sect, 9)
-                    .ok_or(Grib2Error::Truncated("data representation"))?;
-                let product = product.ok_or(Grib2Error::MissingSection("product definition"))?;
-                return Ok(FieldInfo {
-                    discipline,
-                    category: product.category,
-                    number: product.number,
-                    parameter: parameter_of(discipline, product.category, product.number),
-                    level: product.level,
-                    ref_time: ref_time.ok_or(Grib2Error::MissingSection("identification"))?,
-                    time_unit: product.time_unit,
-                    forecast_time: product.forecast_time,
-                    product_template: product.template,
-                    interval: product.interval,
-                    packing_template,
-                    grid: grid.ok_or(Grib2Error::MissingSection("grid definition"))?,
-                });
-            }
-            _ => {}
-        }
-        pos = end;
-    }
 }
 
 /// A field's description and, when the walk unpacks, its values.

@@ -12,12 +12,12 @@
 
 mod common;
 
-use common::{close, distance_bearing, file_of, records};
+use common::{close, distance_bearing, file_of, is_clean, procedures_at, records};
 use oa_arinc424::{
-    controlling_agency, is_clean, is_closed, levels_of_service, mora_value_at, procedures_at,
-    runway_designator, Airport, Airspace, AirspaceKind, Altitude, AltitudeDescription,
-    AltitudeUnit, BoundaryVia, DistanceOrTime, GridMora, Leg, Localizer, Ndb, PathTerminator,
-    ProcedureKind, Record, Runway, TurnDirection, VhfNavaid, Waypoint, WaypointKind,
+    controlling_agency, is_closed, runway_designator, Airport, Airspace, AirspaceKind, Altitude,
+    AltitudeDescription, AltitudeUnit, BoundaryVia, DistanceOrTime, GridMora, Leg, Localizer, Ndb,
+    PathTerminator, ProcedureKind, Record, Runway, TurnDirection, VhfNavaid, Waypoint,
+    WaypointKind,
 };
 
 fn airports() -> Vec<Airport> {
@@ -670,12 +670,6 @@ fn continuation_records_attach_to_their_primary_leg() {
     assert_eq!(seika.continuations.len(), 1);
     let c = &seika.continuations[0];
     assert_eq!((c.number, c.application_type), ('2', 'W'));
-    let los = levels_of_service(c).expect("level of service");
-    let want = [(true, "LPV"), (true, "LNAV/VNAV"), (true, "LNAV")];
-    assert_eq!(los.len(), 3);
-    for (got, (auth, name)) in los.iter().zip(want) {
-        assert_eq!((got.authorized, got.name.as_str()), (auth, name));
-    }
     // Other legs have none.
     assert_eq!(
         r28c.routes[0]
@@ -852,25 +846,17 @@ fn grid_mora_rows_decode_and_locate_cells() {
     assert_eq!(n41.cells[20], Some(17));
     assert_eq!(n41.cells[21], None); // UNK: open water
     assert_eq!(n41.cells.iter().flatten().count(), 21);
-    // 41 N 88 W: the cell [-88, -87] west to east from -90 is index 2, 3500 ft.
-    assert_eq!(mora_value_at(n41, 41.0, -88.0), Some(3500));
-    assert_eq!(mora_value_at(n41, 41.999, -87.001), Some(3500));
-    assert_eq!(mora_value_at(n41, 42.0, -88.0), None); // next row
-    assert_eq!(mora_value_at(n41, 41.5, -60.0), None); // beyond the row
-    assert_eq!(mora_value_at(n41, 41.5, -90.5), None);
-    assert_eq!(mora_value_at(n41, f64::NAN, -88.0), None);
     // Catskills (Slide Mountain, 42.0 N 74.4 W) sit in cell index 15 of the N41 row: 6500 ft.
-    assert_eq!(mora_value_at(n41, 41.99, -74.4), Some(6500));
+    assert_eq!(n41.cells[15], Some(65));
     // Mount Whitney (36.58 N 118.29 W): the highest cell in the N36W120 row is index 1,
     // [-119, -118], which holds the Sierra Nevada crest.
     let n36 = rows.iter().find(|r| r.start_lat == 36).expect("N36W120");
     assert_eq!(n36.start_lon, -120);
-    assert_eq!(mora_value_at(n36, 36.578, -118.292), Some(16_800));
     assert_eq!(n36.cells.iter().flatten().max(), Some(&168));
     // Southern hemisphere row with every cell unknown.
     let s11 = rows.iter().find(|r| r.start_lat == -11).expect("S11W180");
     assert_eq!(s11.start_lon, -180);
     assert!(s11.cells.iter().all(Option::is_none));
     let n44 = rows.iter().find(|r| r.start_lat == 44).expect("N44W090");
-    assert_eq!(mora_value_at(n44, 44.1127, -73.9237), Some(7600)); // Mount Marcy's cell, index 16
+    assert_eq!(n44.cells[16], Some(76)); // Mount Marcy's cell, index 16
 }

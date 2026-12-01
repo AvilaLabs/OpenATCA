@@ -1,4 +1,4 @@
-//! Airports: `APT_BASE`, `APT_RWY` (runways) and `APT_RWY_END` (runway ends).
+//! Airports: `APT_BASE` and `APT_RWY_END` (runway ends).
 //!
 //! An airport is identified by `SITE_NO` (unique per facility record) and `ARPT_ID`. Runways and
 //! runway ends carry the airport's `SITE_NO`, `ARPT_ID` and the runway's `RWY_ID` (`18/36`) so
@@ -86,36 +86,6 @@ pub struct Airport {
     pub icao_id: Option<String>,
 }
 
-/// A row of `APT_RWY`.
-#[derive(Clone, Debug, PartialEq)]
-// A7.2: cold struct, size guard waived
-pub struct Runway {
-    /// 1-based line in the file.
-    pub line: u64,
-    /// `EFF_DATE`.
-    pub eff_date: String,
-    /// `SITE_NO`.
-    pub site_no: String,
-    /// `SITE_TYPE_CODE`.
-    pub site_type_code: String,
-    /// `STATE_CODE`.
-    pub state_code: Option<String>,
-    /// `ARPT_ID`.
-    pub arpt_id: String,
-    /// `RWY_ID`, e.g. `10L/28R`.
-    pub rwy_id: String,
-    /// `RWY_LEN`, feet.
-    pub rwy_len: f64,
-    /// `RWY_WIDTH`, feet.
-    pub rwy_width: f64,
-    /// `SURFACE_TYPE_CODE`.
-    pub surface_type_code: Option<String>,
-    /// `COND`.
-    pub cond: Option<String>,
-    /// `RWY_LGT_CODE`.
-    pub rwy_lgt_code: Option<String>,
-}
-
 /// A row of `APT_RWY_END`.
 #[derive(Clone, Debug, PartialEq)]
 // A7.2: cold struct, size guard waived
@@ -188,26 +158,6 @@ pub fn parse_airports<R: BufRead>(source: &str, reader: R) -> Result<Parsed<Airp
             arpt_status: r.req("ARPT_STATUS")?,
             twr_type_code: r.req("TWR_TYPE_CODE")?,
             icao_id: r.opt("ICAO_ID")?,
-        })
-    })
-}
-
-/// Parses `APT_RWY`.
-pub fn parse_runways<R: BufRead>(source: &str, reader: R) -> Result<Parsed<Runway>, NasrError> {
-    parse_rows(source, reader, |r: &Row| {
-        Ok(Runway {
-            line: r.line(),
-            eff_date: r.req("EFF_DATE")?,
-            site_no: r.req("SITE_NO")?,
-            site_type_code: r.req("SITE_TYPE_CODE")?,
-            state_code: r.opt("STATE_CODE")?,
-            arpt_id: r.req("ARPT_ID")?,
-            rwy_id: r.req("RWY_ID")?,
-            rwy_len: r.req_f64("RWY_LEN")?,
-            rwy_width: r.req_f64("RWY_WIDTH")?,
-            surface_type_code: r.opt("SURFACE_TYPE_CODE")?,
-            cond: r.opt("COND")?,
-            rwy_lgt_code: r.opt("RWY_LGT_CODE")?,
         })
     })
 }

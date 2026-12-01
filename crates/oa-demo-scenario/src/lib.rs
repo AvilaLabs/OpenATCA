@@ -17,7 +17,4 @@ pub mod core;
 pub mod shell;
 
 pub use crate::core::*;
-pub use crate::shell::{
-    resolve_procedure_route, resolve_route_chain, AltitudeValueKind, ArtifactError, ArtifactHeader,
-    RouteResolveError, ScenarioArtifact, ScenarioArtifactRecord,
-};
+pub use crate::shell::{ArtifactError, ArtifactHeader, ScenarioArtifact, ScenarioArtifactRecord};

@@ -10,8 +10,6 @@
 //!   to Unix ms), [`scalar`] (strict field parsers), [`rows`] (the two row records, their
 //!   struct-of-arrays and the text table), [`fields`] (field and error types), [`schema`] (the
 //!   static element tables), [`decode`] (a parsed [`oa_xml::Doc`] to rows) and [`stats`].
-//! * Shell/offline: [`link`], which reports how many TFMS flights match SFDPS flights
-//!   ([`oa_fixm::Events`]).
 //!
 //! The decoder follows the interface rules (INTERFACES.md): one message is decoded all or
 //! nothing, a refused field rejects that message (its siblings are kept) and says which field and
@@ -22,7 +20,6 @@
 
 pub mod decode;
 pub mod fields;
-pub mod link;
 pub mod rows;
 pub mod scalar;
 pub mod schema;
@@ -38,7 +35,6 @@ pub use fields::{
     FIELD_COUNT, REJECT_CAP_FLIGHTS, REJECT_CAP_FLOWS, REJECT_CAP_STRINGS, REJECT_COUNT,
     REJECT_FIELD, REJECT_NAMES, REJECT_NOT_TFMS, REJECT_XML,
 };
-pub use link::{format_link_report, link_flights, LinkReport};
 pub use rows::{
     clear_rows, flag_get, flight_at, flights_len, flow_at, flows_len, name_str, new_rows,
     push_flight, push_flow, text, truncate_flights, truncate_flows, truncate_rows, FlightRow,

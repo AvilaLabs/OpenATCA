@@ -1,6 +1,6 @@
 //! Whole-corpus tests against real TBFM messages. They need `OPENATCA_SCDS` (a directory searched
 //! recursively for `*.msg` files inside directories named `tbfm*`) and fail when it is unset (the tests are
-//! `#[ignore]`d; run them with `--ignored`); the cross-check also needs `OPENATCA_SNAPSHOT` (an `oa-adapt build` snapshot of one ARTCC).
+//! `#[ignore]`d; run them with `--ignored`).
 //! The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
@@ -10,9 +10,8 @@
 )]
 
 use oa_tbfm::{
-    clear_rows, cross_check, decode_bytes, default_limits, error_kind_name, field_name,
-    format_cross_check, new_rows, new_stats, observe, rows_len, DocError, MsgKind, Rows,
-    FIELD_COUNT, MSG_KIND_NAMES, REJECT_NAMES,
+    clear_rows, decode_bytes, default_limits, error_kind_name, field_name, new_rows, new_stats,
+    observe, rows_len, DocError, MsgKind, Rows, FIELD_COUNT, MSG_KIND_NAMES, REJECT_NAMES,
 };
 use oa_xml::Parser;
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,41 +217,4 @@ fn every_real_tbfm_message_decodes_and_is_reported() {
             "throughput {per_s:.0} messages/s is below 20,000"
         );
     }
-}
-
-// REQ: OA-TBFM-017
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_meter_fixes_and_airports_resolve_against_the_model() {
-    let data = corpus();
-    let Some(snap) = std::env::var_os("OPENATCA_SNAPSHOT") else {
-        panic!("OPENATCA_SNAPSHOT is not set: the model cross-check needs an oa-adapt snapshot");
-    };
-    let model = oa_airspace::snapshot::decode(&oa_sealed::read(snap).unwrap()).unwrap();
-    let mut rows = new_rows(200_000, oa_sealed::DropWindow::empty_for_tests_and_fuzz());
-    let stats = decode_all(&data, &mut rows, true);
-    assert_eq!(stats.rejects.iter().sum::<u64>(), 0);
-    let x = cross_check(&model, &rows);
-    eprintln!("model ARTCC {}", model.meta.artcc);
-    eprint!("{}", format_cross_check(&x));
-    // Structure only (no identifiers printed): what the unresolved own-centre meter fixes share.
-    let mp = x
-        .own
-        .unresolved_fixes
-        .iter()
-        .filter(|f| f.ends_with("MP"))
-        .count();
-    eprintln!(
-        "  own unresolved meter fixes: {}, of which {} end in \"MP\"",
-        x.own.unresolved_fixes.len(),
-        mp
-    );
-    // The model's own centre must contribute rows, and at least some of its fixes and
-    // airports must resolve, or the link between feed and model is broken.
-    assert!(
-        x.own.meter_fix.rows > 0,
-        "no rows from the model's own centre"
-    );
-    assert!(x.own.meter_fix.resolved > 0);
-    assert!(x.own.arrival_airport.resolved > 0);
 }

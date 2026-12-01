@@ -43,16 +43,13 @@ pub use airspace::{
 pub use airway::{Airway, AirwayFix};
 pub use error::{Error, ErrorKind};
 pub use field::{parse_lat, parse_lon};
-pub use file::{
-    cifp_cycle, find_airport, is_clean, mora_at, parse_bytes, parse_reader, procedures_at,
-    runways_at, Cifp,
-};
+pub use file::{cifp_cycle, parse_bytes, parse_reader, Cifp};
 pub use header::Header;
-pub use mora::{mora_value_at, GridMora};
+pub use mora::GridMora;
 pub use navaid::{Ndb, VhfNavaid};
 pub use procedure::{
-    levels_of_service, parse_path_terminator, DistanceOrTime, Leg, LegContinuation, LevelOfService,
-    PathTerminator, Procedure, ProcedureKind, Route,
+    parse_path_terminator, DistanceOrTime, Leg, LegContinuation, PathTerminator, Procedure,
+    ProcedureKind, Route,
 };
 pub use record::{parse_record, record_meta, Record};
 pub use types::{

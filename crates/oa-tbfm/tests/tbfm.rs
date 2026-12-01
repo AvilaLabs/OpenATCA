@@ -9,10 +9,10 @@
 
 use oa_tbfm::rows::{change, pt, sch_flag, section};
 use oa_tbfm::{
-    clear_rows, cross_check, decode_bytes, decode_doc, default_limits, field_name, is_cleared,
-    name_str, new_rows, new_stats, observe, parse_iso_ms, push_row, row_at, rows_len, sch_get,
-    truncate_rows, DocError, Field, FieldError, FieldErrorKind, MsgKind, Outcome, Rows, TimeError,
-    BLANK_ROW, FIELD_COUNT, NO_BCN, NO_NUM, NO_TIME,
+    clear_rows, decode_bytes, decode_doc, default_limits, field_name, is_cleared, name_str,
+    new_rows, new_stats, observe, parse_iso_ms, push_row, row_at, rows_len, sch_get, truncate_rows,
+    DocError, Field, FieldError, FieldErrorKind, MsgKind, Outcome, Rows, TimeError, BLANK_ROW,
+    FIELD_COUNT, NO_BCN, NO_NUM, NO_TIME,
 };
 use oa_xml::Parser;
 use std::collections::BTreeSet;
@@ -1044,85 +1044,6 @@ fn decoding_reuses_its_memory() {
     }
     assert_eq!(caps(&rows), before, "a column was reallocated");
     assert_eq!(p.table_capacity(), parser_cap);
-}
-
-// REQ: OA-TBFM-018
-#[test]
-fn cross_check_counts_resolved_and_unresolved_identifiers() {
-    use oa_airspace::model::{empty_model, point_kind, Meta, StrIx};
-    let meta = Meta {
-        nasr_effective: 20261029,
-        cifp_cycle: 2611,
-        artcc: "ZTT".to_string(),
-        buffer_m: 0,
-        nasr_sha256: [0; 32],
-        cifp_sha256: [0; 32],
-    };
-    let mut m = empty_model(meta);
-    let mut s = |text: &str| {
-        let ix = StrIx::new((m.strings.offsets.len() - 1) as u32);
-        m.strings.text.push_str(text);
-        m.strings.offsets.push(m.strings.text.len() as u32);
-        ix
-    };
-    let fixa = s("MFXA1");
-    let apt1 = s("KQQA");
-    let apt1_alt = s("QQA");
-    let apt2 = s("QQB");
-    let thr = s("QQC");
-    for (kind, ident, alt) in [
-        (point_kind::FIX, fixa, StrIx::NONE),
-        (point_kind::AIRPORT, apt1, apt1_alt),
-        (point_kind::AIRPORT, apt2, StrIx::NONE),
-        // A threshold named like an airport must not resolve an airport.
-        (point_kind::THRESHOLD, thr, StrIx::NONE),
-    ] {
-        m.points.kind.push(kind);
-        m.points.ident.push(ident);
-        m.points.alt_ident.push(alt);
-    }
-    // Rows: two from the model's centre, one from another.
-    let mk = |center: &str, mfx: &str, apt: &str, dap: &str| {
-        let mut r = BLANK_ROW;
-        r.section = section::ETA;
-        r.center = n(center);
-        r.mfx = n(mfx);
-        r.apt = n(apt);
-        r.dap = n(dap);
-        r
-    };
-    let mut rows = new_rows(8, oa_sealed::DropWindow::empty_for_tests_and_fuzz());
-    for r in [
-        mk("ZTT", "MFXA1", "QQA", "QQB"),
-        mk("ZTT", "NOFIX", "QQC", ""),
-        mk("ZXX", "MFXA1", "QQA", "QQZ"),
-        mk("ZXX", "", "", ""),
-    ] {
-        assert!(push_row(&mut rows, &r));
-    }
-    let x = cross_check(&m, &rows);
-    let tl = |d, r, rr, rrr| oa_tbfm::Tally {
-        distinct: d,
-        resolved: r,
-        rows: rr,
-        rows_resolved: rrr,
-    };
-    assert_eq!(x.all.meter_fix, tl(2, 1, 3, 2));
-    assert_eq!(x.own.meter_fix, tl(2, 1, 2, 1));
-    assert_eq!(x.all.arrival_airport, tl(2, 1, 3, 2));
-    assert_eq!(x.own.arrival_airport, tl(2, 1, 2, 1));
-    assert_eq!(x.all.departure_airport, tl(2, 1, 2, 1));
-    assert_eq!(x.own.departure_airport, tl(1, 1, 1, 1));
-    assert_eq!(x.own.unresolved_fixes, vec!["NOFIX".to_string()]);
-    assert_eq!(x.own.unresolved_arrival, vec!["QQC".to_string()]);
-    assert_eq!(x.all.unresolved_departure, vec!["QQZ".to_string()]);
-    assert!(oa_tbfm::format_cross_check(&x).contains("meter fix: 1/2 distinct resolve"));
-    // No rows, no counts.
-    let none = cross_check(
-        &m,
-        &new_rows(1, oa_sealed::DropWindow::empty_for_tests_and_fuzz()),
-    );
-    assert_eq!(none.all.meter_fix, oa_tbfm::Tally::default());
 }
 
 // ---- OA-TBFM-019 .. 023: flights refused alone, speed units, unknown words, labels, text ----

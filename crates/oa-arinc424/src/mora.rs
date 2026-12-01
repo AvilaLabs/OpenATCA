@@ -27,25 +27,6 @@ pub struct GridMora {
     pub cells: [Option<u32>; CELLS_PER_RECORD],
 }
 
-/// MORA in feet for a position inside this row, `None` outside it or for `UNK`.
-pub fn mora_value_at(row: &GridMora, lat: f64, lon: f64) -> Option<u32> {
-    if !lat.is_finite() || !lon.is_finite() {
-        return None;
-    }
-    if lat.floor() != f64::from(row.start_lat) {
-        return None;
-    }
-    let idx = lon.floor() - f64::from(row.start_lon);
-    if !(0.0..CELLS_PER_RECORD as f64).contains(&idx) {
-        return None;
-    }
-    row.cells
-        .get(idx as usize)
-        .copied()
-        .flatten()
-        .map(|h| h.saturating_mul(100))
-}
-
 pub(crate) fn parse_mora(r: &Rec, meta: Meta) -> Result<GridMora, ErrorKind> {
     let lat_digits = r.uint("starting latitude", 15, 16)?;
     let lat_sign = match r.ch(14) {

@@ -12,10 +12,12 @@ use std::fs::File;
 use std::io::BufReader;
 use std::time::Instant;
 
+mod common;
+
+use common::{find_airport, is_clean, procedures_at, runways_at};
 use oa_arinc424::{
-    controlling_agency, cycle_is_after, find_airport, is_clean, is_closed, mora_at, parse_reader,
-    procedures_at, runway_designator, runways_at, AirspaceKind, BoundaryVia, Cifp, Cycle,
-    PathTerminator, ProcedureKind,
+    controlling_agency, cycle_is_after, is_closed, parse_reader, runway_designator, AirspaceKind,
+    BoundaryVia, Cifp, Cycle, PathTerminator, ProcedureKind,
 };
 
 fn load() -> (Cifp, std::time::Duration) {
@@ -221,11 +223,6 @@ fn the_real_cifp_parses_with_zero_errors_and_expected_content() {
             .count()
             >= 1000
     );
-
-    // Grid MORA covers 41 N 88 W.
-    let m = mora_at(&c, 41.0, -88.0).expect("MORA at 41N 88W");
-    assert_eq!(m, 3500);
-    assert_eq!(mora_at(&c, 36.578, -118.292), Some(16_800)); // Mount Whitney cell
 
     // Internal consistency (OA-424-007): a runway end whose crossing-height indicator is `I`
     // names a localizer, and that localizer's glide slope crossing height is the same number.

@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 oa-time-window = { path = "../oa-time-window" }
 oa-xml = { path = "../oa-xml" }
-oa-airspace = { path = "../oa-airspace" }
 
 [dev-dependencies]
 oa-sealed = { path = "../oa-sealed" }

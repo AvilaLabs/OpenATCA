@@ -197,42 +197,6 @@ pub struct LegContinuation {
     pub text: String,
 }
 
-/// A level of service from an approach continuation (`LPV`, `LNAV/VNAV`, `LNAV`, ...).
-#[derive(Debug, Clone, PartialEq, Eq)]
-// A7.2: cold struct, size guard waived
-pub struct LevelOfService {
-    /// `A` in the first column of the pair: authorized.
-    pub authorized: bool,
-    pub name: String,
-}
-
-/// Decodes an application-type `W` record as three authorized/name pairs (cols 41-73:
-/// authorization flag and 10-character name, three times). `None` for other records or
-/// records that do not follow the pattern.
-pub fn levels_of_service(c: &LegContinuation) -> Option<Vec<LevelOfService>> {
-    if c.application_type != 'W' {
-        return None;
-    }
-    // `text` starts at column 41.
-    let mut out = Vec::new();
-    for i in 0..3usize {
-        let start = i * 11;
-        let flag = c.text.get(start..start + 1)?;
-        let rest = c.text.get(start + 1..).unwrap_or("");
-        let name = rest.get(..10).unwrap_or(rest);
-        let authorized = match flag {
-            "A" => true,
-            "N" => false,
-            _ => return None,
-        };
-        out.push(LevelOfService {
-            authorized,
-            name: name.trim().to_string(),
-        });
-    }
-    Some(out)
-}
-
 /// The continuation fields of a procedure record, before attachment.
 pub(crate) fn parse_leg_continuation(r: &Rec, meta: Meta) -> LegContinuation {
     LegContinuation {

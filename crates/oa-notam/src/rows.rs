@@ -4,17 +4,6 @@
 
 use crate::fields::{Field, FIELD_COUNT};
 
-/// Rows a [`Notams`] holds by default: the 2026-11-14 sample of the feed is 112 messages, so
-/// this is 73 times that.
-pub const DEFAULT_ROW_CAPACITY: usize = 8192;
-/// Bytes of text in the default string table: 1 KiB per row, against a longest surveyed NOTAM
-/// text of 341 bytes and a schedule of 21.
-pub const DEFAULT_STRING_BYTES: usize = 8192 * 1024;
-/// Polygons in the default table: four per row; the survey shows at most two in a message.
-pub const DEFAULT_POLYGONS: usize = 8192 * 4;
-/// Polygon vertices in the default table: 128 per row, against 83 per message with geometry in
-/// the survey (903 vertices in 11 messages, the largest polygon 588 vertices).
-pub const DEFAULT_VERTICES: usize = 8192 * 128;
 /// Default feature-capacity reservation per row. This is a memory-sizing default, not a model
 /// or AIXM occurrence limit; callers may provide a larger total via
 /// [`new_notams_with_feature_capacity`]. The 16-per-row budget uses 48 bytes per feature column
@@ -415,16 +404,6 @@ pub fn new_notams_with_feature_capacity(
     }
 }
 
-/// `new_notams` at the default capacities.
-pub fn default_notams() -> Notams {
-    new_notams(
-        DEFAULT_ROW_CAPACITY,
-        DEFAULT_STRING_BYTES,
-        DEFAULT_POLYGONS,
-        DEFAULT_VERTICES,
-    )
-}
-
 /// Number of rows.
 pub fn notams_len(n: &Notams) -> usize {
     n.len
@@ -664,11 +643,6 @@ pub fn row_at(n: &Notams, i: usize) -> Option<Row> {
         icao_location: *n.icao_location.get(i)?,
         apt_icao: *n.apt_icao.get(i)?,
     })
-}
-
-/// The number of feature slices retained across all rows.
-pub fn feature_slices_len(n: &Notams) -> usize {
-    n.feature_kind.len()
 }
 
 /// Appends one feature slice if its total capacity is available.

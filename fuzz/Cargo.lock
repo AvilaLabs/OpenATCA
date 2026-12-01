@@ -91,20 +91,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oa-airspace"
-version = "0.0.1"
-dependencies = [
- "oa-arinc424",
- "oa-csv",
- "oa-geo",
- "oa-ieee",
- "oa-math",
- "oa-nasr",
- "oa-sha256",
- "oa-zip",
-]
-
-[[package]]
 name = "oa-arinc424"
 version = "0.0.1"
 
@@ -250,8 +236,6 @@ dependencies = [
 name = "oa-notam"
 version = "0.0.1"
 dependencies = [
- "oa-airspace",
- "oa-geo",
  "oa-time-window",
  "oa-xml",
 ]
@@ -283,7 +267,6 @@ version = "0.0.1"
 name = "oa-tbfm"
 version = "0.0.1"
 dependencies = [
- "oa-airspace",
  "oa-time-window",
  "oa-xml",
 ]
@@ -292,7 +275,6 @@ dependencies = [
 name = "oa-tfms"
 version = "0.0.1"
 dependencies = [
- "oa-fixm",
  "oa-time-window",
  "oa-xml",
 ]

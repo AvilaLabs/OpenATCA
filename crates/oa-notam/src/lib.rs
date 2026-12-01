@@ -7,9 +7,6 @@
 //!   [`scalar`] (strict parsers), [`rows`] (the row record and its struct-of-arrays, with
 //!   shared polygon vertices and a bounded text table), [`fields`] (field, feature and error
 //!   types), [`decode`] (a parsed [`oa_xml::Doc`] to a row) and [`stats`].
-//! * Shell/offline: [`xcheck`], which resolves the rows' locations, airports, runways and
-//!   navaids against an [`oa_airspace::model::Model`] and tests the polygons against its ARTCC
-//!   boundary.
 //!
 //! The decoder follows the interface rules (INTERFACES.md): one document is decoded all or
 //! nothing, the output has stated capacities and reaching one is a reported refusal (IF-R1),
@@ -20,16 +17,13 @@
 //! the counts from [`Stats`] and reports them.
 
 pub mod decode;
-pub mod encode;
 pub mod fields;
 mod known;
 pub mod rows;
 pub mod scalar;
 pub mod stats;
-pub mod xcheck;
 
 pub use decode::{decode_bytes, decode_doc, new_decoder, Decoder, Limits, Outcome};
-pub use encode::{encode_row, EncodeError, MAX_ENCODED_BYTES};
 pub use fields::{
     feat_name, field_name, reject_index, CapacityKind, DocError, Field, Reject, ALL_FIELDS,
     ALT_UNLIMITED, CLASS_DOM, CLASS_INTL, CLASS_MIL, FEAT_AIRPORT, FEAT_COUNT, FEAT_NAMES,
@@ -44,15 +38,13 @@ pub use fields::{
     SLICE_SEQUENCE_PRESENT, TRAFFIC_I, TRAFFIC_K, TRAFFIC_V, TYPE_CANCEL, TYPE_NEW, TYPE_REPLACE,
 };
 pub use rows::{
-    clear_notams, code_str, default_notams, feature_at, feature_slices_len, field_bit, field_error,
-    has_circle, has_field, has_geometry, mark, new_notams, new_notams_with_feature_capacity,
-    notams_len, polygon_vertices, polygons_of, push_feature_slice, push_row, row_at, schedule_of,
-    set_feature_slice, text_of, truncate_notams, FeatureSlice, Mark, Notams, Row, BLANK_ROW,
-    DEFAULT_FEATURES_PER_ROW, FEATURE_ERROR_CORRECTION, FEATURE_ERROR_DESIGNATOR,
-    FEATURE_ERROR_INTERPRETATION, FEATURE_ERROR_SEQUENCE, FEATURE_ERROR_TIME,
-    FEATURE_META_CORRECTION, FEATURE_META_SEQUENCE, FEATURE_TIME_BEGIN_PRESENT,
-    FEATURE_TIME_END_PRESENT, FEATURE_TIME_INSTANT, FEATURE_TIME_INSTANT_PRESENT,
-    FEATURE_TIME_PERIOD,
+    clear_notams, code_str, feature_at, field_bit, field_error, has_circle, has_field,
+    has_geometry, mark, new_notams, new_notams_with_feature_capacity, notams_len, polygon_vertices,
+    polygons_of, push_feature_slice, push_row, row_at, schedule_of, set_feature_slice, text_of,
+    truncate_notams, FeatureSlice, Mark, Notams, Row, BLANK_ROW, DEFAULT_FEATURES_PER_ROW,
+    FEATURE_ERROR_CORRECTION, FEATURE_ERROR_DESIGNATOR, FEATURE_ERROR_INTERPRETATION,
+    FEATURE_ERROR_SEQUENCE, FEATURE_ERROR_TIME, FEATURE_META_CORRECTION, FEATURE_META_SEQUENCE,
+    FEATURE_TIME_BEGIN_PRESENT, FEATURE_TIME_END_PRESENT, FEATURE_TIME_INSTANT,
+    FEATURE_TIME_INSTANT_PRESENT, FEATURE_TIME_PERIOD,
 };
 pub use stats::{new_stats, unknown_text, Stats, UnknownPath, MAX_PATH_TEXT};
-pub use xcheck::{cross_check, format_cross_check, CrossCheck, PolyCheck, Scope, Tally};

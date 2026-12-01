@@ -572,11 +572,6 @@ pub fn pipeline_stale_count(p: &Pipeline) -> usize {
         + adsb_stale_count(&p.adsb)
 }
 
-/// Adds `n` to an error count (for failures found before the pipeline, such as frame errors).
-pub fn add_errors(p: &mut Pipeline, k: ErrKind, n: u64) {
-    count_error(&mut p.errors, k, n);
-}
-
 fn next_boundary(now: i64, step: i64) -> i64 {
     now.div_euclid(step).saturating_add(1).saturating_mul(step)
 }

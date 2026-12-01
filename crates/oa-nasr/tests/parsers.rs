@@ -6,9 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_nasr::schema::{
-    self, parse_schemas, validate, ColumnSpec, DataType, FileSchema, ViolationKind,
-};
+use oa_nasr::schema::{parse_schemas, validate, ColumnSpec, DataType, FileSchema, ViolationKind};
 use oa_nasr::{
     apt, arb, awy, cls, dms_to_decimal, fix, nav, open, position, procedure, NasrError,
     RowErrorKind, MAX_VIOLATIONS_PER_FILE,
@@ -171,7 +169,7 @@ fn validation_collects_every_kind_with_file_line_column() {
         ]
     );
     assert!(v.violations.iter().all(|x| x.file == "T"));
-    assert_eq!(schema::total_violations(&v), 8);
+    assert_eq!(v.violations.len() as u64 + v.dropped, 8);
 }
 
 // REQ: OA-NASR-001
@@ -241,7 +239,7 @@ fn violation_storage_is_capped_but_counted() {
     assert_eq!(v.violations.len(), MAX_VIOLATIONS_PER_FILE);
     assert_eq!(v.dropped, 7);
     assert_eq!(
-        schema::total_violations(&v),
+        v.violations.len() as u64 + v.dropped,
         MAX_VIOLATIONS_PER_FILE as u64 + 7
     );
 }
@@ -337,21 +335,6 @@ fn fix_positions_match_published_decimals_to_rounding() {
 
 // REQ: OA-NASR-003
 #[test]
-fn fix_nav_rows_keep_raw_identity_and_optional_numbers() {
-    let p = fix::parse_fix_navs("FIX_NAV.csv", fx("FIX_NAV")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(p.records.len(), 4);
-    let a = &p.records[0];
-    assert_eq!(
-        (a.fix_id.as_str(), a.nav_id.as_str(), a.nav_type.as_str()),
-        ("AABEE", "PDK", "LOC")
-    );
-    assert_eq!(a.bearing, Some(25.51));
-    assert_eq!(p.records[2].bearing, Some(348.0));
-    assert_eq!(p.records[3].distance, None);
-}
-
-// REQ: OA-NASR-003
-#[test]
 fn bad_position_rows_are_rejected_with_line_and_column() {
     let head = "\"EFF_DATE\",\"FIX_ID\",\"ICAO_REGION_CODE\",\"STATE_CODE\",\"COUNTRY_CODE\",\"LAT_DEG\",\"LAT_MIN\",\"LAT_SEC\",\"LAT_HEMIS\",\"LAT_DECIMAL\",\"LONG_DEG\",\"LONG_MIN\",\"LONG_SEC\",\"LONG_HEMIS\",\"LONG_DECIMAL\",\"FIX_ID_OLD\",\"CHARTING_REMARK\",\"FIX_USE_CODE\",\"ARTCC_ID_HIGH\",\"ARTCC_ID_LOW\",\"PITCH_FLAG\",\"CATCH_FLAG\",\"SUA_ATCAA_FLAG\",\"MIN_RECEP_ALT\",\"COMPULSORY\",\"CHARTS\"\r\n";
     let row = |lat_min: &str, hemis: &str, lat_dec: &str, flag: &str| {
@@ -421,7 +404,7 @@ fn navaids_record_the_real_dms_decimal_disagreement() {
 
 // REQ: OA-NASR-003
 #[test]
-fn airport_runways_and_ends_join_by_site_and_runway() {
+fn airport_runway_ends_are_read_by_site() {
     let a = apt::parse_airports("APT_BASE.csv", fx("APT_BASE")).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(a.records.len(), 1);
     let ord = &a.records[0];
@@ -436,21 +419,6 @@ fn airport_runways_and_ends_join_by_site_and_runway() {
     assert_eq!(ord.elev, 680.0);
     assert!(position::max_diff(&ord.position) < 1e-7);
 
-    let r = apt::parse_runways("APT_RWY.csv", fx("APT_RWY")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(r.records.len(), 10);
-    assert!(r.rejected.is_empty());
-    assert!(r
-        .records
-        .iter()
-        .all(|x| x.site_no == ord.site_no && x.arpt_id == "ORD"));
-    let big = r
-        .records
-        .iter()
-        .find(|x| x.rwy_id == "10L/28R")
-        .expect("runway");
-    assert_eq!((big.rwy_len, big.rwy_width), (13000.0, 150.0));
-    assert_eq!(big.surface_type_code.as_deref(), Some("ASPH-CONC"));
-
     let e = apt::parse_runway_ends("APT_RWY_END.csv", fx("APT_RWY_END"))
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(e.rejected.is_empty(), "{:?}", e.rejected);
@@ -460,13 +428,6 @@ fn airport_runways_and_ends_join_by_site_and_runway() {
         .filter(|x| x.site_no == ord.site_no)
         .collect();
     assert!(ord_ends.len() >= 16);
-    for end in &ord_ends {
-        assert!(
-            r.records.iter().any(|x| x.rwy_id == end.rwy_id),
-            "{}",
-            end.rwy_id
-        );
-    }
     let e10l = ord_ends
         .iter()
         .find(|x| x.rwy_end_id == "10L")
@@ -974,10 +935,8 @@ fn run_all_parsers(bytes: &[u8]) {
     let _ = arb::parse_base("t", Cursor::new(bytes));
     let _ = arb::parse_boundaries("t", Cursor::new(bytes));
     let _ = fix::parse_fixes("t", Cursor::new(bytes));
-    let _ = fix::parse_fix_navs("t", Cursor::new(bytes));
     let _ = nav::parse_navaids("t", Cursor::new(bytes));
     let _ = apt::parse_airports("t", Cursor::new(bytes));
-    let _ = apt::parse_runways("t", Cursor::new(bytes));
     let _ = apt::parse_runway_ends("t", Cursor::new(bytes));
     let _ = awy::parse_airway_bases("t", Cursor::new(bytes));
     let _ = awy::parse_airway_segments("t", Cursor::new(bytes));

@@ -11,13 +11,15 @@ mod common;
 
 use std::io::{BufRead, Read};
 
-use common::{file_of, fixture, patch, records, with_header, Rng};
+use common::{
+    file_of, find_airport, fixture, is_clean, patch, records, runways_at, with_header, Rng,
+};
 use oa_arinc424::{
-    altitude_feet, cifp_cycle, cycle_is_after, find_airport, is_clean, mora_at, parse_bytes,
-    parse_cycle, parse_lat, parse_lon, parse_path_terminator, parse_reader, parse_record,
-    runways_at, Cycle, Error, ErrorKind, Record, MAX_AIRWAY_FIXES, MAX_BOUNDARY_POINTS,
-    MAX_CONTINUATIONS_PER_PRIMARY, MAX_HEADER_RECORDS, MAX_LINE_LEN, MAX_RECORDS,
-    MAX_RECORD_ERRORS, MAX_ROUTES_PER_PROCEDURE, MAX_ROUTE_LEGS, RECORD_LEN,
+    altitude_feet, cifp_cycle, cycle_is_after, parse_bytes, parse_cycle, parse_lat, parse_lon,
+    parse_path_terminator, parse_reader, parse_record, Cycle, Error, ErrorKind, Record,
+    MAX_AIRWAY_FIXES, MAX_BOUNDARY_POINTS, MAX_CONTINUATIONS_PER_PRIMARY, MAX_HEADER_RECORDS,
+    MAX_LINE_LEN, MAX_RECORDS, MAX_RECORD_ERRORS, MAX_ROUTES_PER_PROCEDURE, MAX_ROUTE_LEGS,
+    RECORD_LEN,
 };
 
 fn parse(text: &str) -> Result<oa_arinc424::Cifp, Error> {
@@ -251,9 +253,6 @@ fn every_fixture_parses_as_one_file_with_counts_and_lookups() {
     assert!(find_airport(&c, "KXXX").is_none());
     assert_eq!(runways_at(&c, "KORD").count(), 3);
     assert_eq!(runways_at(&c, "KMDW").count(), 2);
-    assert_eq!(mora_at(&c, 41.0, -88.0), Some(3500));
-    assert_eq!(mora_at(&c, 36.578, -118.292), Some(16_800));
-    assert_eq!(mora_at(&c, 10.0, 10.0), None);
 }
 
 // REQ: OA-424-004

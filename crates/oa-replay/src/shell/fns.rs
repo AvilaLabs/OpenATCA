@@ -63,8 +63,8 @@
 //! The state is hashed by [`fns_hash_into`] in key order.
 
 use oa_notam::{
-    code_str, field_error, has_field, polygon_vertices, polygons_of, row_at, Field, Notams,
-    ALT_UNLIMITED, FLAG_ESTIMATED, FLAG_PERMANENT, TYPE_CANCEL, TYPE_REPLACE,
+    field_error, has_field, polygon_vertices, polygons_of, row_at, Field, Notams, FLAG_ESTIMATED,
+    FLAG_PERMANENT, TYPE_CANCEL, TYPE_REPLACE,
 };
 use oa_sha256::Sha256;
 
@@ -1209,16 +1209,6 @@ pub fn fns_tomb_basis_into(h: &mut Sha256, t: &FnsTable) {
         put(h, &k.2.to_le_bytes());
         put(h, &[u8::from(replay)]);
     }
-}
-
-/// The ICAO location text of slot `s` (for readers and reports), empty when absent.
-pub fn fns_icao_str(t: &FnsTable, s: usize) -> &str {
-    t.icao.get(s).map_or("", |c| code_str(c))
-}
-
-/// Whether the NOTAM in slot `s` has unlimited ceiling.
-pub fn fns_ceiling_unlimited(t: &FnsTable, s: usize) -> bool {
-    t.alt_ft.get(s).is_some_and(|a| a[1] == ALT_UNLIMITED)
 }
 
 #[cfg(test)]

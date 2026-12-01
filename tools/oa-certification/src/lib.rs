@@ -586,83 +586,6 @@ enum AuthorizationLevelClaim {
     Configure,
 }
 
-/// Parse a small local principal registry and require a `configure` entry. The digest binds the
-/// exact registry bytes read by the caller; it does not authenticate the file or its author.
-pub fn authorize_configure_claim(
-    registry: &[u8],
-    principal_id: u64,
-) -> Result<PrincipalAuthorizationClaim, CertificationError> {
-    if registry.is_empty() || registry.len() > MAX_AUTH_REGISTRY_BYTES || principal_id == 0 {
-        return Err(CertificationError::Invalid(
-            "principal registry exceeds fixed bounds",
-        ));
-    }
-    let text = std::str::from_utf8(registry)
-        .map_err(|_| CertificationError::Invalid("principal registry is not UTF-8"))?;
-    let mut lines = text.lines();
-    if lines.next() != Some("OACERT-LOCAL-PRINCIPALS-V1") {
-        return Err(CertificationError::Invalid(
-            "principal registry schema is unsupported",
-        ));
-    }
-    let mut found = false;
-    let mut count = 0usize;
-    let mut seen = Vec::with_capacity(MAX_PROCESSORS);
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        count = count.checked_add(1).ok_or(CertificationError::Invalid(
-            "principal registry count overflow",
-        ))?;
-        if count > MAX_PROCESSORS {
-            return Err(CertificationError::Invalid(
-                "principal registry row cap exceeded",
-            ));
-        }
-        let Some((id_text, level)) = line.split_once('\t') else {
-            return Err(CertificationError::Invalid(
-                "principal registry row is malformed",
-            ));
-        };
-        let id = id_text
-            .parse::<u64>()
-            .map_err(|_| CertificationError::Invalid("principal registry ID is invalid"))?;
-        if id == 0
-            || id_text != id.to_string()
-            || !matches!(level, "configure" | "operate" | "monitor")
-        {
-            return Err(CertificationError::Invalid(
-                "principal registry value is invalid",
-            ));
-        }
-        if seen.contains(&id) {
-            return Err(CertificationError::Invalid(
-                "principal registry contains duplicate IDs",
-            ));
-        }
-        seen.push(id);
-        if id == principal_id {
-            if found || level != "configure" {
-                return Err(CertificationError::Invalid(
-                    "principal is duplicate or lacks configure claim",
-                ));
-            }
-            found = true;
-        }
-    }
-    if !found {
-        return Err(CertificationError::Invalid(
-            "principal has no configure claim",
-        ));
-    }
-    Ok(PrincipalAuthorizationClaim {
-        principal_id,
-        registry_sha256: oa_sha256::sha256(registry),
-        level: AuthorizationLevelClaim::Configure,
-    })
-}
-
 /// Build the certification claim only from a role derived by the shared bounded principal
 /// registry. `registry_sha256` is the independently supplied pin verified by the shell loader;
 /// it does not authenticate who supplied the registry or principal ID.
@@ -2192,16 +2115,6 @@ fn decided_outcome(
     }
 }
 
-/// Hash the processor's observed software artifact bytes through the `oa-build-info` shell API.
-pub fn software_artifact_digest(
-    path: &Path,
-    max_bytes: u64,
-) -> Result<oa_sha256::Digest, CertificationError> {
-    oa_build_info::digest_artifact(path, max_bytes)
-        .map(|item| item.sha256)
-        .map_err(|_| CertificationError::Invalid("processor software artifact digest failed"))
-}
-
 /// Append the canonical certification event to the verified audit chain. Timestamp and principal
 /// are caller claims; the shell function does not authenticate or read a host clock.
 #[cfg(test)]
@@ -3415,6 +3328,15 @@ mod tests {
         }
     }
 
+    /// A configure claim over exactly these registry bytes, for fixtures.
+    fn configure_claim(registry: &[u8], principal_id: u64) -> PrincipalAuthorizationClaim {
+        PrincipalAuthorizationClaim {
+            principal_id,
+            registry_sha256: oa_sha256::sha256(registry),
+            level: AuthorizationLevelClaim::Configure,
+        }
+    }
+
     fn log_path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "oa-certification-{}-{}.audit",
@@ -3423,26 +3345,11 @@ mod tests {
         ))
     }
 
-    // REQ: OA-CERT-008
-    #[test]
-    fn local_registry_claim_requires_unique_configure_row_and_binds_exact_bytes() {
-        let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n12\tmonitor\n";
-        let claim = authorize_configure_claim(registry, 11).expect("configure claim parses");
-        assert_eq!(claim.principal_id, 11);
-        assert_eq!(claim.registry_sha256, oa_sha256::sha256(registry));
-        assert!(authorize_configure_claim(registry, 12).is_err());
-        assert!(authorize_configure_claim(
-            b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n11\tconfigure\n",
-            11
-        )
-        .is_err());
-    }
-
     // REQ: OA-CERT-007, OA-CERT-008
     #[test]
     fn request_caps_are_refused_before_any_processor_path_is_opened() {
         let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n";
-        let authorization = authorize_configure_claim(registry, 11).expect("claim");
+        let authorization = configure_claim(registry, 11);
         let request = CertificationRequest {
             authorization,
             time_ns: 1,
@@ -4251,7 +4158,7 @@ mod tests {
     fn refused_package_request(root: &std::path::Path) -> CertificationRequest {
         let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n";
         CertificationRequest {
-            authorization: authorize_configure_claim(registry, 11).expect("claim"),
+            authorization: configure_claim(registry, 11),
             time_ns: 1_800_000_000_000_000_000,
             service_id: "synthetic".to_owned(),
             mode: PverMode::Full,

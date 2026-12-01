@@ -89,24 +89,6 @@ pub fn req_int(
     }
 }
 
-/// The array node of `key` (required).
-pub fn req_array(doc: &Doc<'_>, obj: NodeIx, key: &'static str) -> Result<NodeIx, Refusal> {
-    match present(doc, obj, key) {
-        None => refuse(Reason::MissingField, key),
-        Some(n) if doc.kind(n) == Some(Kind::Array) => Ok(n),
-        Some(_) => refuse(Reason::BadType, key),
-    }
-}
-
-/// The array node of `key` if present and not null.
-pub fn opt_array(doc: &Doc<'_>, obj: NodeIx, key: &'static str) -> Result<Option<NodeIx>, Refusal> {
-    match present(doc, obj, key) {
-        None => Ok(None),
-        Some(n) if doc.kind(n) == Some(Kind::Array) => Ok(Some(n)),
-        Some(_) => refuse(Reason::BadType, key),
-    }
-}
-
 /// Checks that an array element is an object.
 pub fn require_object(doc: &Doc<'_>, n: NodeIx) -> Result<(), Refusal> {
     if doc.kind(n) == Some(Kind::Object) {

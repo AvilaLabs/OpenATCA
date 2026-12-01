@@ -180,16 +180,12 @@ print('traces', n)
 for f in gl(R + '/jsontestsuite/test_parsing/*.json'):
     out('json', 'jts-' + os.path.basename(f), rb(f))
 # awc
-awc = {0: ['metar'], 1: ['taf'], 2: ['pirep'], 3: ['sigmet', 'isigmet'], 4: ['airsigmet'], 5: ['gairmet']}
 for f in gl(R + '/awc/*/*.json'):
     nm = os.path.basename(f)
-    for sel, keys in awc.items():
-        if any(nm.startswith(k + '-') or nm.startswith(k + '_') for k in keys):
-            if nm.startswith('sigmet') and sel != 3: continue
-            d = rb(f)
-            out('awc', nm, bytes([sel]) + d, 1_500_000)
-            out('json', 'awc-' + nm, d, 1_500_000) if len(d) < 400_000 and random.random() < .3 else None
-            break
+    if nm.startswith('metar-') or nm.startswith('metar_'):
+        d = rb(f)
+        out('awc', nm, d, 1_500_000)
+        out('json', 'awc-' + nm, d, 1_500_000) if len(d) < 400_000 and random.random() < .3 else None
 
 # --- grib2 + j2k
 def gsplit(b):

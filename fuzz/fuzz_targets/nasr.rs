@@ -42,10 +42,8 @@ fuzz_target!(|data: &[u8]| {
     };
     match sel & 0x7f {
         0 => touch(apt::parse_airports(s, body)),
-        1 => touch(apt::parse_runways(s, body)),
         2 => touch(apt::parse_runway_ends(s, body)),
         3 => touch(fix::parse_fixes(s, body)),
-        4 => touch(fix::parse_fix_navs(s, body)),
         5 => touch(nav::parse_navaids(s, body)),
         6 => touch(awy::parse_airway_bases(s, body)),
         7 => touch(awy::parse_airway_segments(s, body)),
@@ -90,7 +88,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(sc) = schema::parse_schemas(s, head) {
                 for fs in sc.files.values().take(2) {
                     if let Ok(v) = schema::validate(fs, s, rest) {
-                        let _ = schema::total_violations(&v);
+                        let _ = v.violations.len() as u64 + v.dropped;
                         let _ = format!("{v:?}");
                     }
                 }

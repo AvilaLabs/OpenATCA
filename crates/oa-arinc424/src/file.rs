@@ -9,9 +9,9 @@ use crate::airway::{Airway, AirwayFix};
 use crate::error::{Error, ErrorKind};
 use crate::field::Rec;
 use crate::header::{parse_hdr01, Header};
-use crate::mora::{mora_value_at, GridMora};
+use crate::mora::GridMora;
 use crate::navaid::{Ndb, VhfNavaid};
-use crate::procedure::{Leg, Procedure, ProcedureKind, Route};
+use crate::procedure::{Leg, Procedure, Route};
 use crate::record::{parse_record, record_meta, section_code, Record};
 use crate::types::{cycle_is_after, Cycle};
 use crate::waypoint::{Waypoint, WaypointKind};
@@ -58,39 +58,6 @@ pub struct Cifp {
 /// The cycle named by the header.
 pub fn cifp_cycle(c: &Cifp) -> Option<Cycle> {
     c.header.as_ref().map(|h| h.cycle)
-}
-
-/// True when no record failed to decode.
-pub fn is_clean(c: &Cifp) -> bool {
-    c.errors.is_empty() && c.errors_dropped == 0
-}
-
-/// The airport with this identifier (first match).
-pub fn find_airport<'a>(c: &'a Cifp, ident: &str) -> Option<&'a Airport> {
-    c.airports.iter().find(|a| a.ident == ident)
-}
-
-/// The runways of one airport.
-pub fn runways_at<'a>(c: &'a Cifp, airport_ident: &'a str) -> impl Iterator<Item = &'a Runway> {
-    c.runways
-        .iter()
-        .filter(move |r| r.airport_ident == airport_ident)
-}
-
-/// The SIDs, STARs or approaches of one airport.
-pub fn procedures_at<'a>(
-    c: &'a Cifp,
-    airport_ident: &'a str,
-    kind: ProcedureKind,
-) -> impl Iterator<Item = &'a Procedure> {
-    c.procedures
-        .iter()
-        .filter(move |p| p.airport_ident == airport_ident && p.kind == kind)
-}
-
-/// Grid MORA in feet at a position; `None` when no cell holds a value there.
-pub fn mora_at(c: &Cifp, lat: f64, lon: f64) -> Option<u32> {
-    c.mora.iter().find_map(|m| mora_value_at(m, lat, lon))
 }
 
 /// Parses a whole file held in memory. `source` names it in errors.

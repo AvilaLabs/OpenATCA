@@ -20,7 +20,7 @@ use crate::units::{
     hpa_to_dhpa, pack_ident, parse_iso_ms, raw_altimeter_dhpa, MAX_TIME_S, MIN_TIME_S, NONE_I16,
     NONE_U16,
 };
-use crate::{AltimeterError, MAX_RAW_BYTES, MAX_RECORDS_PER_FILE, MAX_TABLE_ROWS};
+use crate::{MAX_RAW_BYTES, MAX_RECORDS_PER_FILE, MAX_TABLE_ROWS};
 use oa_json::{parse, Doc, Kind, NodeIx, DEFAULT_LIMITS};
 
 /// Bound: largest accepted difference between `altim` and the `rawOb` group, tenths of hPa.
@@ -391,72 +391,4 @@ pub fn finalize_metar(t: &mut MetarTable) -> DedupeReport {
     t.raw = raw;
     debug_assert_eq!(pool_len(&t.raw), metar_len(t));
     rep
-}
-
-/// A found altimeter setting.
-// A7.2: cold struct (one per lookup), size guard waived
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AltimeterFix {
-    /// Altimeter setting, hPa.
-    pub hpa: f64,
-    /// Observation time, Unix seconds.
-    pub obs_s: i64,
-    /// Seconds from the observation to the requested time (never negative).
-    pub age_s: i64,
-    /// Row in the table (valid until the table changes).
-    pub row: u32,
-}
-
-/// The latest trusted altimeter setting of `station` observed at or before `t_s`, with its age.
-/// Observations without a trusted altimeter are skipped. Refuses when the station is unknown,
-/// nothing was observed yet, no observation has an altimeter, or the altimeter is older than
-/// `max_age_s` (use [`crate::DEFAULT_MAX_ALTIMETER_AGE_S`] unless the caller states another).
-/// The table must have been through [`finalize_metar`]. Binary search; no allocation.
-pub fn altimeter_at(
-    t: &MetarTable,
-    station: &str,
-    t_s: i64,
-    max_age_s: i64,
-) -> Result<AltimeterFix, AltimeterError> {
-    let Some(id) = pack_ident(station, 3) else {
-        return Err(AltimeterError::UnknownStation);
-    };
-    let lo = t.station.partition_point(|&s| s < id);
-    let hi = t.station.partition_point(|&s| s <= id);
-    if lo == hi {
-        return Err(AltimeterError::UnknownStation);
-    }
-    let run = t.obs_s.get(lo..hi).unwrap_or(&[]);
-    let upto = lo + run.partition_point(|&o| o <= t_s);
-    if upto == lo {
-        return Err(AltimeterError::NoObservationYet);
-    }
-    for i in (lo..upto).rev() {
-        if let (Some(hpa), Some(&obs)) = (metar_altim_hpa(t, i), t.obs_s.get(i)) {
-            let age_s = t_s - obs;
-            if age_s > max_age_s {
-                return Err(AltimeterError::Stale { age_s });
-            }
-            return Ok(AltimeterFix {
-                hpa,
-                obs_s: obs,
-                age_s,
-                row: i as u32,
-            });
-        }
-    }
-    Err(AltimeterError::NoAltimeter)
-}
-
-/// Number of distinct stations in a finalized table.
-pub fn metar_station_count(t: &MetarTable) -> usize {
-    let mut n = 0;
-    let mut prev = None;
-    for &s in &t.station {
-        if prev != Some(s) {
-            n += 1;
-            prev = Some(s);
-        }
-    }
-    n
 }

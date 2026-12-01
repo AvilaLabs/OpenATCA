@@ -7,7 +7,10 @@
     clippy::indexing_slicing
 )]
 
-use oa_arinc424::{parse_bytes, parse_record, Cifp, Position, Record, RECORD_LEN};
+use oa_arinc424::{
+    parse_bytes, parse_record, Airport, Cifp, Position, Procedure, ProcedureKind, Record, Runway,
+    RECORD_LEN,
+};
 
 pub fn fixture(name: &str) -> String {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -87,4 +90,32 @@ impl Rng {
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
+}
+
+/// True when no record failed to decode.
+pub fn is_clean(c: &Cifp) -> bool {
+    c.errors.is_empty() && c.errors_dropped == 0
+}
+
+/// The airport with this identifier (first match).
+pub fn find_airport<'a>(c: &'a Cifp, ident: &str) -> Option<&'a Airport> {
+    c.airports.iter().find(|a| a.ident == ident)
+}
+
+/// The runways of one airport.
+pub fn runways_at<'a>(c: &'a Cifp, airport_ident: &'a str) -> impl Iterator<Item = &'a Runway> {
+    c.runways
+        .iter()
+        .filter(move |r| r.airport_ident == airport_ident)
+}
+
+/// The SIDs, STARs or approaches of one airport.
+pub fn procedures_at<'a>(
+    c: &'a Cifp,
+    airport_ident: &'a str,
+    kind: ProcedureKind,
+) -> impl Iterator<Item = &'a Procedure> {
+    c.procedures
+        .iter()
+        .filter(move |p| p.airport_ident == airport_ident && p.kind == kind)
 }

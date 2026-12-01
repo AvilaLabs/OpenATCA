@@ -54,20 +54,6 @@ pub fn parameter_of(discipline: u8, category: u8, number: u8) -> Parameter {
     }
 }
 
-/// The wgrib2 / `.idx` name of a parameter, `None` for [`Parameter::Other`].
-pub fn parameter_name(p: Parameter) -> Option<&'static str> {
-    match p {
-        Parameter::Tmp => Some("TMP"),
-        Parameter::Rh => Some("RH"),
-        Parameter::Ugrd => Some("UGRD"),
-        Parameter::Vgrd => Some("VGRD"),
-        Parameter::Vvel => Some("VVEL"),
-        Parameter::Hgt => Some("HGT"),
-        Parameter::Pres => Some("PRES"),
-        Parameter::Other => None,
-    }
-}
-
 /// A fixed surface: its code (table 4.5) and its value in the code's unit (Pa for isobaric,
 /// m for height above ground), already scaled. `value` is `None` when the message gives the
 /// surface no value (type 255, or scale and value octets all ones): a missing level is not
@@ -265,32 +251,4 @@ fn days_in_month(year: u16, month: u8) -> u8 {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
-}
-
-/// Reference time as Unix seconds (proleptic Gregorian, no leap seconds).
-pub fn ref_unix_seconds(t: &RefTime) -> i64 {
-    let y = i64::from(t.year) - i64::from(t.month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let m = i64::from(t.month);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(t.day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    days * 86_400 + i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second)
-}
-
-/// Forecast lead in seconds for the time units used by NCEP (code table 4.4: minute, hour, day,
-/// 3, 6 and 12 hours, second); `None` for any other unit.
-pub fn forecast_seconds(unit: u8, value: u32) -> Option<i64> {
-    let per: i64 = match unit {
-        0 => 60,
-        1 => 3600,
-        2 => 86_400,
-        10 => 3 * 3600,
-        11 => 6 * 3600,
-        12 => 12 * 3600,
-        13 => 1,
-        _ => return None,
-    };
-    Some(i64::from(value) * per)
 }

@@ -86,16 +86,6 @@ const ALLOW: &[Allow] = &[
         reason: "--buffer-nm: the product in metres is checked finite and within 0 to the limit on the next lines",
     },
     Allow {
-        file: "crates/oa-awc/src/hazard.rs",
-        needle: "s.parse::<f64>().ok()",
-        reason: "the value is checked finite and range-checked by deg_e5 on the lines after it",
-    },
-    Allow {
-        file: "crates/oa-awc/src/hazard.rs",
-        needle: ".parse::<f64>()",
-        reason: "ICAO position digits: the text is ASCII digits only (checked above), so the value is finite",
-    },
-    Allow {
         file: "crates/oa-awc/src/units.rs",
         needle: "body.parse().ok()?",
         reason: "checked finite and within 0 to 100 on the next line",

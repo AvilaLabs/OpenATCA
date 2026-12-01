@@ -1,6 +1,6 @@
 //! Whole-corpus tests against real FNS messages. They need `OPENATCA_SCDS` (a directory searched
 //! recursively for `*.msg` files inside directories named `fns*`) and fail when it is unset (the tests are
-//! `#[ignore]`d; run them with `--ignored`); the cross-check also needs `OPENATCA_SNAPSHOT` (an `oa-adapt build` snapshot of one ARTCC). The
+//! `#[ignore]`d; run them with `--ignored`). The
 //! data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
@@ -10,9 +10,9 @@
 )]
 
 use oa_notam::{
-    clear_notams, cross_check, decode_bytes, default_notams, feat_name, field_name,
-    format_cross_check, has_circle, new_decoder, new_notams, new_stats, polygons_of, unknown_text,
-    Decoder, Field, Limits, Notams, Stats, ALL_FIELDS, FEAT_COUNT, FIELD_COUNT, REJECT_SLOT_NAMES,
+    clear_notams, decode_bytes, feat_name, field_name, has_circle, new_decoder, new_notams,
+    new_stats, polygons_of, unknown_text, Decoder, Limits, Notams, Stats, ALL_FIELDS, FEAT_COUNT,
+    FIELD_COUNT, REJECT_SLOT_NAMES,
 };
 use oa_xml::Parser;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ fn every_real_fns_message_decodes_and_is_reported() {
     let total: usize = data.iter().map(Vec::len).sum();
 
     // Pass 1, keeping every row, for the distinct counts.
-    let mut rows = default_notams();
+    let mut rows = new_notams(8192, 8192 * 1024, 8192 * 4, 8192 * 128);
     let mut dec = new_decoder(Limits::new(
         oa_time_window::DropWindow::empty_for_tests_and_fuzz(),
     ));
@@ -190,44 +190,4 @@ fn every_real_fns_message_decodes_and_is_reported() {
             "throughput {per_s:.0} messages/s is below 20,000"
         );
     }
-}
-
-// REQ: OA-NOTAM-018
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_locations_and_polygons_resolve_against_the_model() {
-    let data = corpus();
-    let Some(snap) = std::env::var_os("OPENATCA_SNAPSHOT") else {
-        panic!("OPENATCA_SNAPSHOT is not set: the model cross-check needs an oa-adapt snapshot");
-    };
-    let model = oa_airspace::snapshot::decode(&oa_sealed::read(snap).unwrap()).unwrap();
-    let mut rows = default_notams();
-    let mut dec = new_decoder(Limits::new(
-        oa_time_window::DropWindow::empty_for_tests_and_fuzz(),
-    ));
-    let mut stats = new_stats(256);
-    decode_all(&data, &mut dec, &mut rows, &mut stats, true);
-    assert_eq!(stats.rejects.iter().sum::<u64>(), 0);
-    let t = Instant::now();
-    let x = cross_check(&model, &rows);
-    eprintln!("model ARTCC {}", model.meta.artcc);
-    eprint!("{}", format_cross_check(&x));
-    eprintln!(
-        "  rows in the model's ARTCC: {}; cross-check took {:.2} s",
-        x.own_rows,
-        t.elapsed().as_secs_f64()
-    );
-    eprintln!(
-        "  unresolved own-FIR locations {:?}, airports {:?}",
-        x.own.unresolved_locations.len(),
-        x.own.unresolved_airports.len()
-    );
-    assert!(x.all.location.rows > 0);
-    assert!(x.all.location.resolved > 0, "no location resolves at all");
-    assert!(
-        x.polygons.boundaries > 0,
-        "the model's ARTCC has no usable boundary"
-    );
-    assert_eq!(x.polygons.rows_with_polygons, stats.with_polygons as u32);
-    let _ = Field::Text;
 }

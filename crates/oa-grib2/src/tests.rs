@@ -24,45 +24,6 @@ fn temp_product(level_hpa: u32) -> Vec<u8> {
     sect4(0, 0, 0, 100, 0, level_hpa * 100)
 }
 
-fn lambert_field(values: Vec<f32>, flags: u8) -> Field {
-    let mut spec = hrrr_spec(4, 3);
-    spec.flags = flags;
-    let g = parse_grid(&sect3_lambert(&spec)).unwrap();
-    Field {
-        discipline: 0,
-        category: 2,
-        number: 2,
-        parameter: Parameter::Ugrd,
-        level: Level {
-            kind: 100,
-            value: Some(25_000.0),
-        },
-        ref_time: RefTime {
-            year: 2026,
-            month: 11,
-            day: 14,
-            hour: 18,
-            minute: 0,
-            second: 0,
-        },
-        time_unit: 1,
-        forecast_time: 0,
-        product_template: 0,
-        interval: None,
-        packing_template: 0,
-        grid: g,
-        missing_count: values.iter().filter(|v| v.is_nan()).count() as u32,
-        values,
-    }
-}
-
-/// `f` as the v-component (VGRD, 0-2-3) of the wind whose u-component `lambert_field` makes.
-fn vgrd(mut f: Field) -> Field {
-    f.number = 3;
-    f.parameter = Parameter::Vgrd;
-    f
-}
-
 // REQ: OA-GRIB-001
 #[test]
 fn bit_reader_and_sign_magnitude() {
@@ -386,9 +347,6 @@ fn files_with_several_messages_and_fields() {
     let mut file = a.clone();
     file.extend(&b);
     file.extend(&c);
-    let spans = scan_messages(&file).unwrap();
-    assert_eq!(spans.len(), 3);
-    assert_eq!(spans[1].offset, a.len());
     let d = decode_stream(&file);
     assert_eq!(d.messages, 3);
     assert!(d.skipped.is_empty());
@@ -806,43 +764,6 @@ fn product_templates_parameters_and_levels() {
             (Parameter::Hgt, template)
         );
     }
-    assert_eq!(parameter_name(Parameter::Ugrd), Some("UGRD"));
-    assert_eq!(parameter_name(Parameter::Other), None);
-}
-
-// REQ: OA-GRIB-006
-#[test]
-fn times() {
-    let t = RefTime {
-        year: 2026,
-        month: 11,
-        day: 14,
-        hour: 18,
-        minute: 0,
-        second: 0,
-    };
-    assert_eq!(ref_unix_seconds(&t), 1_794_679_200);
-    let epoch = RefTime {
-        year: 1970,
-        month: 1,
-        day: 1,
-        hour: 0,
-        minute: 0,
-        second: 0,
-    };
-    assert_eq!(ref_unix_seconds(&epoch), 0);
-    let leap = RefTime {
-        year: 2024,
-        month: 3,
-        day: 1,
-        hour: 0,
-        minute: 0,
-        second: 0,
-    };
-    assert_eq!(ref_unix_seconds(&leap), 1_709_251_200);
-    assert_eq!(forecast_seconds(1, 6), Some(21_600));
-    assert_eq!(forecast_seconds(10, 1), Some(10_800));
-    assert_eq!(forecast_seconds(9, 1), None);
 }
 
 fn hrrr_grid() -> Grid {
@@ -864,55 +785,6 @@ fn lambert_template_is_read() {
     // Tangent cone at 38.5: n = sin(38.5 deg).
     assert!((l.n - 38.5f64.to_radians().sin()).abs() < 1e-12);
     assert_eq!(l.flags, 0x08);
-    assert!(components_grid_relative(&Grid::Lambert(l)));
-}
-
-// REQ: OA-GRIB-003
-#[test]
-fn lambert_projection_round_trips_and_hits_the_first_point() {
-    let g = hrrr_grid();
-    // First point maps to (0, 0) and back to the stated latitude and longitude.
-    let (i, j) = latlon_to_ij(&g, 21.138123, 237.280472 - 360.0).unwrap();
-    assert!(i.abs() < 1e-6 && j.abs() < 1e-6, "{i} {j}");
-    let (la, lo) = ij_to_latlon(&g, 0.0, 0.0).unwrap();
-    assert!((la - 21.138123).abs() < 1e-9 && (lo - (237.280472 - 360.0)).abs() < 1e-9);
-    // Round trip over the whole grid, including the corners.
-    for &(i, j) in &[
-        (0.0, 0.0),
-        (1798.0, 0.0),
-        (0.0, 1058.0),
-        (1798.0, 1058.0),
-        (899.5, 529.25),
-        (12.3, 987.6),
-    ] {
-        let (la, lo) = ij_to_latlon(&g, i, j).unwrap();
-        let (i2, j2) = latlon_to_ij(&g, la, lo).unwrap();
-        assert!(
-            (i - i2).abs() < 1e-6 && (j - j2).abs() < 1e-6,
-            "{i},{j} -> {la},{lo} -> {i2},{j2}"
-        );
-    }
-    // Longitudes given as 0..360 or -180..180 agree.
-    assert_eq!(latlon_to_ij(&g, 40.0, 270.0), latlon_to_ij(&g, 40.0, -90.0));
-    // Grid length: neighbouring points are 3000 m apart on the sphere (at the standard parallel).
-    let (la_a, lo_a) = ij_to_latlon(&g, 899.0, 500.0).unwrap();
-    let (la_b, lo_b) = ij_to_latlon(&g, 900.0, 500.0).unwrap();
-    let d = great_circle(la_a, lo_a, la_b, lo_b, 6_371_229.0);
-    // Row 500 is at about 38.5 degrees north only roughly; the map factor is within a few percent.
-    assert!((d - 3000.0).abs() < 90.0, "{d}");
-    // The standard parallel is where the scale is exact: find j with latitude 38.5 on LoV.
-    let (i0, j0) = latlon_to_ij(&g, 38.5, 262.5).unwrap();
-    let (la_a, lo_a) = ij_to_latlon(&g, i0, j0).unwrap();
-    let (la_b, lo_b) = ij_to_latlon(&g, i0 + 1.0, j0).unwrap();
-    let d = great_circle(la_a, lo_a, la_b, lo_b, 6_371_229.0);
-    assert!((d - 3000.0).abs() < 0.5, "{d}");
-}
-
-fn great_circle(la1: f64, lo1: f64, la2: f64, lo2: f64, r: f64) -> f64 {
-    let (p1, p2) = (la1.to_radians(), la2.to_radians());
-    let dl = (lo2 - lo1).to_radians();
-    let a = ((p2 - p1) / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
-    2.0 * r * a.sqrt().asin()
 }
 
 // REQ: OA-GRIB-003
@@ -942,12 +814,7 @@ fn lambert_secant_and_southern_hemisphere() {
         mk(30.0, 60.0, 35.0, 40.0),
         mk(-30.0, -60.0, -50.0, -45.0),
     ] {
-        let g = Grid::Lambert(g);
-        for &(i, j) in &[(0.0, 0.0), (99.0, 79.0), (40.5, 20.25)] {
-            let (la, lo) = ij_to_latlon(&g, i, j).unwrap();
-            let (i2, j2) = latlon_to_ij(&g, la, lo).unwrap();
-            assert!((i - i2).abs() < 1e-6 && (j - j2).abs() < 1e-6, "{i},{j}");
-        }
+        assert!(g.n.abs() > 0.0);
     }
     // Southern cone constant is negative; parallels on opposite sides are refused.
     assert!(mk(-30.0, -60.0, -50.0, -45.0).n < 0.0);
@@ -975,18 +842,15 @@ fn latlon_template_gfs() {
     let m = parse_grid(&sect3_latlon(&gfs_spec())).unwrap();
     let Grid::LatLon(l) = m else { panic!() };
     assert!(l.global && l.j_dir == -1);
-    assert_eq!(latlon_to_ij(&m, 90.0, 0.0), Some((0.0, 0.0)));
-    let (i, j) = latlon_to_ij(&m, 40.0, -105.0).unwrap();
-    assert!((i - 1020.0).abs() < 1e-9 && (j - 200.0).abs() < 1e-9);
-    assert_eq!(ij_to_latlon(&m, 1020.0, 200.0), Some((40.0, -105.0)));
     // South-to-north variant.
     let mut s = gfs_spec();
     s.scan = 0x40;
     s.la1_micro = -90_000_000;
     s.la2_micro = 90_000_000;
-    let m = parse_grid(&sect3_latlon(&s)).unwrap();
-    let (_, j) = latlon_to_ij(&m, -89.75, 0.0).unwrap();
-    assert!((j - 1.0).abs() < 1e-9);
+    let Grid::LatLon(l) = parse_grid(&sect3_latlon(&s)).unwrap() else {
+        panic!()
+    };
+    assert!(l.global && l.j_dir == 1);
     // Disagreeing far corner refused.
     let mut s = gfs_spec();
     s.la2_micro = -80_000_000;
@@ -1037,214 +901,6 @@ fn unsupported_grid_features_are_refused() {
     let mut g = small_grid();
     g[12..14].copy_from_slice(&20u16.to_be_bytes());
     assert_eq!(parse_grid(&g), Err(Grib2Error::UnsupportedGridTemplate(20)));
-}
-
-// REQ: OA-GRIB-012
-#[test]
-fn bilinear_interpolation() {
-    // v = 2 i + 3 j + 1 on the grid, so any bilinear sample of grid indexes is exact.
-    let vals: Vec<f32> = (0..3)
-        .flat_map(|j| (0..4).map(move |i| 2.0 * i as f32 + 3.0 * j as f32 + 1.0))
-        .collect();
-    let f = lambert_field(vals, 0x08);
-    for &(i, j) in &[
-        (0.0, 0.0),
-        (3.0, 2.0),
-        (1.5, 0.5),
-        (2.25, 1.75),
-        (3.0, 0.0),
-        (0.0, 2.0),
-    ] {
-        let (la, lo) = ij_to_latlon(&f.grid, i, j).unwrap();
-        let v = sample_bilinear(&f, la, lo).unwrap();
-        assert!(
-            (f64::from(v) - (2.0 * i + 3.0 * j + 1.0)).abs() < 1e-4,
-            "{i},{j}: {v}"
-        );
-    }
-    // Outside.
-    let (la, lo) = ij_to_latlon(&f.grid, 3.2, 1.0).unwrap();
-    assert_eq!(sample_bilinear(&f, la, lo), None);
-    let (la, lo) = ij_to_latlon(&f.grid, 1.0, -0.2).unwrap();
-    assert_eq!(sample_bilinear(&f, la, lo), None);
-    assert_eq!(sample_bilinear(&f, f64::NAN, 0.0), None);
-    // Missing neighbour spoils the cell but not cells that avoid it.
-    let mut vals = f.values.clone();
-    vals[5] = f32::NAN; // (i=1, j=1)
-    let g = lambert_field(vals, 0x08);
-    let (la, lo) = ij_to_latlon(&g.grid, 1.5, 0.5).unwrap();
-    assert_eq!(sample_bilinear(&g, la, lo), None);
-    let (la, lo) = ij_to_latlon(&g.grid, 2.5, 1.5).unwrap();
-    assert!(sample_bilinear(&g, la, lo).is_some());
-}
-
-// REQ: OA-GRIB-012
-#[test]
-fn bilinear_wraps_on_a_global_grid() {
-    // A 4 x 3 global grid with 90 degree spacing.
-    let s = LatLonSpec {
-        ni: 4,
-        nj: 3,
-        la1_micro: 90_000_000,
-        lo1_micro: 0,
-        la2_micro: -90_000_000,
-        lo2_micro: 270_000_000,
-        di_micro: 90_000_000,
-        dj_micro: 90_000_000,
-        scan: 0,
-    };
-    let grid = parse_grid(&sect3_latlon(&s)).unwrap();
-    let mut f = lambert_field(
-        vec![
-            0.0, 10.0, 20.0, 30.0, 0.0, 10.0, 20.0, 30.0, 0.0, 10.0, 20.0, 30.0,
-        ],
-        0,
-    );
-    f.grid = grid;
-    // Between column 3 (270 E = 30) and column 0 (360 E = 0): halfway is 15 mixing 30 and 0.
-    assert!((sample_bilinear(&f, 0.0, 315.0).unwrap() - 15.0).abs() < 1e-5);
-    assert!((sample_bilinear(&f, 0.0, -45.0).unwrap() - 15.0).abs() < 1e-5);
-    assert!((sample_bilinear(&f, 0.0, 45.0).unwrap() - 5.0).abs() < 1e-5);
-}
-
-/// Direction vectors of true east and true north at a point, in grid (x, y) axes, found by
-/// projecting small steps. Independent of the closed-form rotation angle.
-fn local_axes(g: &Grid, lat: f64, lon: f64) -> ((f64, f64), (f64, f64)) {
-    let h = 1e-4;
-    let (i0, j0) = latlon_to_ij(g, lat, lon).unwrap();
-    let (ie, je) = latlon_to_ij(g, lat, lon + h).unwrap();
-    let (inn, jn) = latlon_to_ij(g, lat + h, lon).unwrap();
-    // +j is north in a 0x40 grid, so index steps are metric up to one scale shared by both axes.
-    let e = (ie - i0, je - j0);
-    let n = (inn - i0, jn - j0);
-    let ne = e.0.hypot(e.1);
-    let nn = n.0.hypot(n.1);
-    ((e.0 / ne, e.1 / ne), (n.0 / nn, n.1 / nn))
-}
-
-// REQ: OA-GRIB-013
-#[test]
-fn wind_rotation_matches_finite_difference_axes() {
-    let g = hrrr_grid();
-    let pts = [
-        (38.5, -97.5),
-        (40.0, -75.0),
-        (45.0, -110.0),
-        (30.0, -120.0),
-        (48.0, -62.0),
-        (25.0, -85.0),
-    ];
-    for &(lat, lon) in &pts {
-        let (east, north) = local_axes(&g, lat, lon);
-        // A grid is turned: east is not along +x unless on the central meridian.
-        for &(ue, ve) in &[(10.0, 0.0), (0.0, 10.0), (-7.0, 12.0), (25.0, -30.0)] {
-            // Construct the grid-relative components from the earth-relative wind.
-            let ug = ue * east.0 + ve * north.0;
-            let vg = ue * east.1 + ve * north.1;
-            let (e2, n2) = to_earth_relative(&g, lon, ug, vg);
-            assert!(
-                (e2 - ue).abs() < 2e-3 && (n2 - ve).abs() < 2e-3,
-                "{lat},{lon}: {e2},{n2} vs {ue},{ve}"
-            );
-        }
-        // The convergence angle is the angle of true north from the grid's +y.
-        let th = grid_rotation(&g, lon);
-        assert!((north.0 + th.sin()).abs() < 1e-3 && (north.1 - th.cos()).abs() < 1e-3);
-    }
-}
-
-// REQ: OA-GRIB-013
-#[test]
-fn wind_rotation_signs_and_end_to_end() {
-    let g = hrrr_grid();
-    // On the central meridian grid and earth axes agree.
-    let (e, n) = to_earth_relative(&g, -97.5, 10.0, 5.0);
-    assert!((e - 10.0).abs() < 1e-9 && (n - 5.0).abs() < 1e-9);
-    // East of the central meridian (northern hemisphere) a grid-relative +y vector (grid north)
-    // points east of true north: it has a positive east component. West of it, negative.
-    let (e, _) = to_earth_relative(&g, -75.0, 0.0, 10.0);
-    assert!(e > 0.0);
-    let (e, _) = to_earth_relative(&g, -120.0, 0.0, 10.0);
-    assert!(e < 0.0);
-    // Magnitude is preserved.
-    let (e, n) = to_earth_relative(&g, -70.0, 3.0, 4.0);
-    assert!((e.hypot(n) - 5.0).abs() < 1e-9);
-    // A grid already earth-relative is left alone.
-    let mut spec = hrrr_spec(4, 3);
-    spec.flags = 0;
-    let g2 = parse_grid(&sect3_lambert(&spec)).unwrap();
-    assert_eq!(to_earth_relative(&g2, -70.0, 3.0, 4.0), (3.0, 4.0));
-    // End to end on a small grid: a uniform grid-relative wind (0, 10) is a different earth wind
-    // at different longitudes; with the flag clear the same field is returned unrotated.
-    let u = lambert_field(vec![0.0; 12], 0x08);
-    let v = vgrd(lambert_field(vec![10.0; 12], 0x08));
-    let (la, lo) = ij_to_latlon(&u.grid, 3.0, 1.0).unwrap();
-    let w = wind_at(&u, &v, la, lo).unwrap().unwrap();
-    let th = grid_rotation(&u.grid, lo);
-    assert!((f64::from(w.east) - 10.0 * th.sin()).abs() < 1e-4);
-    assert!((f64::from(w.north) - 10.0 * th.cos()).abs() < 1e-4);
-    assert!(
-        th.abs() > 0.05,
-        "test grid is far enough from LoV to rotate"
-    );
-    let (u0, v0) = (
-        lambert_field(vec![0.0; 12], 0),
-        vgrd(lambert_field(vec![10.0; 12], 0)),
-    );
-    let w0 = wind_at(&u0, &v0, la, lo).unwrap().unwrap();
-    assert_eq!((w0.east, w0.north), (0.0, 10.0));
-    // Mismatched grids and outside positions.
-    assert_eq!(wind_at(&u, &v0, la, lo), Err(Grib2Error::GridMismatch));
-    assert_eq!(wind_at(&u, &v, 0.0, 0.0), Ok(None));
-}
-
-// REQ: OA-GRIB-014
-#[test]
-fn idx_parses_and_finds_byte_ranges() {
-    let text = "1:0:d=2026111418:HGT:500 mb:anl:\n2:1000:d=2026111418:TMP:500 mb:anl:\n3:2500:d=2026111418:UGRD:250 mb:anl:\r\n\n4:4000:d=2026111418:VGRD:250 mb:anl:\n5:5000:d=2026111418:UGRD:250 mb:6 hour fcst:ens:x:\n";
-    let i = parse_idx(text).unwrap();
-    assert_eq!(idx_len(&i), 5);
-    assert_eq!(i.date[0], 2026111418);
-    let rows = find_rows(&i, "UGRD", &isobaric_label(250));
-    assert_eq!(rows, vec![2, 4]);
-    assert_eq!(byte_range(&i, 2, None), Some((2500, Some(3999))));
-    assert_eq!(byte_range(&i, 4, None), Some((5000, None)));
-    assert_eq!(byte_range(&i, 4, Some(9000)), Some((5000, Some(8999))));
-    assert_eq!(byte_range(&i, 9, None), None);
-    // Two fields in one message share an offset and one range.
-    let multi = "1:0:d=2026111418:UGRD:250 mb:anl:\n2.1:700:d=2026111418:UGRD:300 mb:anl:\n2.2:700:d=2026111418:VGRD:300 mb:anl:\n3:900:d=2026111418:TMP:300 mb:anl:\n";
-    let m = parse_idx(multi).unwrap();
-    assert_eq!(
-        (m.msg.clone(), m.sub.clone()),
-        (vec![1, 2, 2, 3], vec![0, 1, 2, 0])
-    );
-    assert_eq!(byte_range(&m, 1, None), Some((700, Some(899))));
-    assert_eq!(byte_range(&m, 2, None), Some((700, Some(899))));
-    assert!(parse_idx("2.1:5:d=2026111418:A:b:c:\n2.2:6:d=2026111418:A:b:c:").is_err());
-    assert!(parse_idx("2.2:5:d=2026111418:A:b:c:\n2.1:5:d=2026111418:A:b:c:").is_err());
-    assert!(find_rows(&i, "UGRD", "300 mb").is_empty());
-    for (bad, why) in [
-        ("x:0:d=2026111418:A:b:c:", "message number"),
-        ("1:y:d=2026111418:A:b:c:", "byte offset"),
-        ("1:0:2026111418:A:b:c:", "missing d="),
-        ("1:0:d=20261114:A:b:c:", "date is not YYYYMMDDHH"),
-        ("1:0:d=2026111418::b:c:", "missing variable"),
-        ("1:0:d=2026111418:A:b", "missing forecast"),
-        (
-            "2:5:d=2026111418:A:b:c:\n3:5:d=2026111418:A:b:c:",
-            "message number or offset does not increase",
-        ),
-    ] {
-        match parse_idx(bad) {
-            Err(Grib2Error::BadIdx { why: w, .. }) => assert_eq!(w, why, "{bad}"),
-            other => panic!("{bad}: {other:?}"),
-        }
-    }
-    let long = format!("1:0:d=2026111418:A:{}:c:", "x".repeat(2000));
-    assert!(matches!(
-        parse_idx(&long),
-        Err(Grib2Error::BadIdx { line: 1, .. })
-    ));
 }
 
 // REQ: OA-GRIB-015
@@ -1651,23 +1307,6 @@ fn statistical_interval_is_exposed() {
     assert!(parse_product(&bad).is_err());
 }
 
-// REQ: OA-GRIB-058
-#[test]
-fn peek_reads_the_first_field_from_the_head_of_a_message() {
-    let p = encode_simple(&[1; 12], 0.0, 0, 0);
-    let m = simple_message(
-        small_grid(),
-        sect4(0, 2, 3, 100, 0, 25_000),
-        &p,
-        sect6(None, false),
-    );
-    let whole = inspect_stream(&m).fields.remove(0);
-    // Section 5 ends by octet 173; the rest is never looked at.
-    assert_eq!(peek_info(&m[..175]).unwrap(), whole);
-    assert!(peek_info(&m[..60]).is_err());
-    assert!(peek_info(b"not a message at all").is_err());
-}
-
 // REQ: OA-GRIB-059
 #[test]
 fn section_and_message_lengths_at_the_top_of_the_address_space_never_panic() {
@@ -1699,9 +1338,7 @@ fn section_and_message_lengths_at_the_top_of_the_address_space_never_panic() {
                     d[at..at + w].copy_from_slice(&v.to_be_bytes()[8 - w..]);
                     let _ = decode_stream(&d);
                     let _ = inspect_stream(&d);
-                    let _ = peek_info(&d);
                     let _ = decode_message(&d);
-                    let _ = scan_messages(&d);
                 }
             }
         }
@@ -1824,49 +1461,6 @@ fn the_committed_point_seeds_are_what_the_builders_write_and_are_refused() {
             Err(Grib2Error::WorkBudget { .. })
         ));
     }
-}
-
-// REQ: OA-GRIB-061
-#[test]
-fn wind_at_refuses_fields_that_are_not_one_wind() {
-    let u = lambert_field(vec![0.0; 12], 0x08);
-    let v = vgrd(lambert_field(vec![10.0; 12], 0x08));
-    let (la, lo) = ij_to_latlon(&u.grid, 3.0, 1.0).unwrap();
-    // A matching UGRD/VGRD pair works (the reference the refusals are measured against).
-    assert!(wind_at(&u, &v, la, lo).unwrap().is_some());
-    // Swapped: u is VGRD and v is UGRD.
-    assert_eq!(wind_at(&v, &u, la, lo), Err(Grib2Error::FieldMismatch));
-    // Two UGRD fields, and a temperature as v.
-    assert_eq!(wind_at(&u, &u, la, lo), Err(Grib2Error::FieldMismatch));
-    let mut t = v.clone();
-    t.parameter = Parameter::Tmp;
-    assert_eq!(wind_at(&u, &t, la, lo), Err(Grib2Error::FieldMismatch));
-    // A different level: v at 500 hPa (50,000 Pa) against u at 250 hPa (25,000 Pa), the value
-    // of `lambert_field`.
-    let mut other = v.clone();
-    other.level.value = Some(50_000.0);
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    // A different level kind with the same value.
-    let mut other = v.clone();
-    other.level.kind = LEVEL_HEIGHT_ABOVE_GROUND;
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    // A different forecast time (0 against 6), time unit and reference time.
-    let mut other = v.clone();
-    other.forecast_time = 6;
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    let mut other = v.clone();
-    other.time_unit = 0;
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    let mut other = v.clone();
-    other.ref_time.hour = 19;
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    // One missing level against a present one differs; two missing levels are the same level.
-    let mut other = v.clone();
-    other.level.value = None;
-    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
-    let mut u_none = u.clone();
-    u_none.level.value = None;
-    assert!(wind_at(&u_none, &other, la, lo).unwrap().is_some());
 }
 
 // REQ: OA-GRIB-062

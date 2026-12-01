@@ -81,11 +81,6 @@ impl<'a> BitReader<'a> {
         self.pos = self.pos.div_ceil(8) * 8;
     }
 
-    /// Whole octets consumed so far (after [`align`](Self::align), exact).
-    pub fn byte_pos(&self) -> usize {
-        self.pos / 8
-    }
-
     /// Bits left.
     pub fn remaining_bits(&self) -> usize {
         self.data.len() * 8 - self.pos.min(self.data.len() * 8)

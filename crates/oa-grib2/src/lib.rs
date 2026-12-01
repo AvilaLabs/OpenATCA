@@ -14,8 +14,6 @@
 //! * [`product`]: templates 4.0 and 4.8, parameter names, fixed surfaces, times.
 //! * [`pack`]: templates 5.0, 5.2, 5.3 and 5.40, and the section 6 bitmap. Template 5.41 and
 //!   others are refused with [`Grib2Error::UnsupportedPacking`].
-//! * [`sample`]: bilinear interpolation and [`wind_at`].
-//! * [`idx`]: the `.idx` inventory parser for byte-range requests.
 //!
 //! Every input is bounded by the constants below and refused with a typed error when it
 //! exceeds them or is inconsistent (RULESET E5, OA-GEN-003).
@@ -23,11 +21,9 @@
 pub mod bits;
 pub mod error;
 pub mod grid;
-pub mod idx;
 pub mod message;
 pub mod pack;
 pub mod product;
-pub mod sample;
 
 /// Test encoder for this crate's tests and for downstream crates' (feature `testenc`).
 #[cfg(any(test, feature = "testenc"))]
@@ -36,21 +32,16 @@ pub mod testenc;
 mod tests;
 
 pub use error::Grib2Error;
-pub use grid::{
-    components_grid_relative, grid_dims, grid_rotation, ij_to_latlon, lambert_setup, latlon_to_ij,
-    parse_grid, to_earth_relative, Grid, LambertGrid, LambertInput, LatLonGrid,
-};
-pub use idx::{byte_range, find_rows, idx_len, isobaric_label, parse_idx, Idx};
+pub use grid::{grid_dims, lambert_setup, parse_grid, Grid, LambertGrid, LambertInput, LatLonGrid};
 pub use message::{
-    decode_message, decode_stream, inspect_stream, message_length, peek_info, scan_messages,
-    Decoded, Field, FieldInfo, Inspected, MessageSpan, Skipped,
+    decode_message, decode_stream, inspect_stream, message_length, Decoded, Field, FieldInfo,
+    Inspected, Skipped,
 };
 pub use pack::MISSING;
 pub use product::{
-    forecast_seconds, parameter_name, parameter_of, ref_unix_seconds, Interval, Level, Parameter,
-    RefTime, LEVEL_HEIGHT_ABOVE_GROUND, LEVEL_ISOBARIC, LEVEL_SURFACE,
+    parameter_of, Interval, Level, Parameter, RefTime, LEVEL_HEIGHT_ABOVE_GROUND, LEVEL_ISOBARIC,
+    LEVEL_SURFACE,
 };
-pub use sample::{bilinear_ij, sample_bilinear, wind_at, Wind};
 
 /// Limit: largest message accepted, 256 MiB. A full HRRR pressure-level file is about 130 MB
 /// and a single field message a few MB, so this is ~50x headroom over one field.

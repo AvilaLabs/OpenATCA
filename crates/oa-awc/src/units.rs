@@ -94,11 +94,6 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
-/// Whether a Unix-seconds timestamp lies in the accepted years.
-pub fn time_in_bounds(t_s: i64) -> bool {
-    (MIN_TIME_S..MAX_TIME_S).contains(&t_s)
-}
-
 /// Packs an identifier of `min_len..=4` upper-case letters or digits into a `u32` (big-endian,
 /// zero-padded on the right, so packed values sort like the text). `None` if it does not fit.
 pub fn pack_ident(s: &str, min_len: usize) -> Option<u32> {
@@ -169,11 +164,6 @@ pub fn parse_visib(s: &str) -> Option<(u16, bool)> {
         return None;
     }
     Some(((v * 100.0).round() as u16, plus))
-}
-
-/// Flight level (hundreds of feet) to feet.
-pub fn fl_to_ft(fl: u16) -> i32 {
-    i32::from(fl) * 100
 }
 
 /// Converts a pressure altitude (feet, the standard-setting altitude an ADS-B or Mode C report

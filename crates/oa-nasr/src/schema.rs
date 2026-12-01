@@ -211,11 +211,6 @@ pub struct Validation {
     pub dropped: u64,
 }
 
-/// Total violations in a validation, stored or not.
-pub fn total_violations(v: &Validation) -> u64 {
-    v.violations.len() as u64 + v.dropped
-}
-
 // A7.2: cold struct, size guard waived
 struct Collector {
     file: String,

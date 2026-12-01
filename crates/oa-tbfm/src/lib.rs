@@ -6,8 +6,6 @@
 //! * Core (pure, no I/O, no clock, no allocation after [`new_rows`]): [`time`] (strict ISO-8601
 //!   to Unix ms), [`rows`] (the row record and its struct-of-arrays), [`fields`] (field and
 //!   error types), [`decode`] (a parsed [`oa_xml::Doc`] to rows) and [`stats`].
-//! * Shell/offline: [`xcheck`], which resolves the rows' meter fixes and airports against an
-//!   [`oa_airspace::model::Model`].
 //!
 //! The decoder follows the interface rules (INTERFACES.md): one flight is decoded all or
 //! nothing, a refused field rejects that flight (its siblings are kept) and says which field and
@@ -21,7 +19,6 @@ pub mod fields;
 pub mod rows;
 pub mod stats;
 pub mod time;
-pub mod xcheck;
 
 pub use decode::{decode_bytes, decode_doc, decode_doc_prefix, default_limits, Outcome, NAMESPACE};
 pub use fields::{
@@ -35,4 +32,3 @@ pub use rows::{
 };
 pub use stats::{new_stats, observe, Stats};
 pub use time::{parse_iso_ms, TimeError};
-pub use xcheck::{cross_check, format_cross_check, CrossCheck, Scope, Tally};

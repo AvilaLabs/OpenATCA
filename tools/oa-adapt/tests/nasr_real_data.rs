@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_nasr::schema::{self, parse_schemas, validate, Schemas, Validation, ViolationKind};
+use oa_nasr::schema::{parse_schemas, validate, Schemas, Validation, ViolationKind};
 use oa_nasr::{apt, arb, awy, cls, fix, nav, position, procedure, Parsed, Position};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -100,7 +100,7 @@ fn real_schema_validation_report() {
             "{}: {} rows, {} violations",
             v.file,
             v.rows,
-            schema::total_violations(v)
+            v.violations.len() as u64 + v.dropped
         );
         for ((k, c), n) in &by_kind {
             println!("    {k} {c}: {n}");
@@ -219,11 +219,6 @@ fn real_fixes_navaids_airports() {
         .iter()
         .any(|f| f.fix_id == "AAALL" && f.icao_region_code == "K6"));
 
-    let (n, r) = file(&dir, "FIX_NAV");
-    let fnav = fix::parse_fix_navs(&n, r).unwrap_or_else(|e| panic!("{e}"));
-    report("FIX_NAV", &fnav, (0.0, 0.0));
-    assert!(fnav.records.len() > 10_000);
-
     let (n, r) = file(&dir, "NAV_BASE");
     let navs = nav::parse_navaids(&n, r).unwrap_or_else(|e| panic!("{e}"));
     let dme = navs
@@ -266,17 +261,6 @@ fn real_fixes_navaids_airports() {
     assert_eq!(ord.site_type_code, "A");
     assert_eq!(ord.resp_artcc_id, "ZAU");
 
-    let (n, r) = file(&dir, "APT_RWY");
-    let rwys = apt::parse_runways(&n, r).unwrap_or_else(|e| panic!("{e}"));
-    report("APT_RWY", &rwys, (0.0, 0.0));
-    let ord_rwys: Vec<_> = rwys
-        .records
-        .iter()
-        .filter(|x| x.site_no == ord.site_no)
-        .collect();
-    assert!(ord_rwys.len() >= 6, "ORD has {} runways", ord_rwys.len());
-    assert!(ord_rwys.iter().any(|x| x.rwy_id == "10L/28R"));
-
     let (n, r) = file(&dir, "APT_RWY_END");
     let ends = apt::parse_runway_ends(&n, r).unwrap_or_else(|e| panic!("{e}"));
     let a = max_diff(ends.records.iter().filter_map(|e| e.position.as_ref()));
@@ -292,9 +276,6 @@ fn real_fixes_navaids_airports() {
         .filter(|x| x.site_no == ord.site_no)
         .collect();
     assert!(ord_ends.len() >= 12);
-    assert!(ord_ends
-        .iter()
-        .all(|e| ord_rwys.iter().any(|r| r.rwy_id == e.rwy_id)));
     assert!(ord_ends
         .iter()
         .any(|e| e.rwy_end_id == "10L" && e.position.is_some()));

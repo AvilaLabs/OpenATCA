@@ -1,4 +1,4 @@
-//! Fixes: `FIX_BASE` (named fixes) and `FIX_NAV` (navaid references of a fix).
+//! Fixes: `FIX_BASE` (named fixes).
 //!
 //! A fix is identified by `FIX_ID` plus `ICAO_REGION_CODE` (plus `STATE_CODE`, since the same
 //! name can recur); all three are kept as published so sources can be matched later.
@@ -50,32 +50,6 @@ pub struct Fix {
     pub charts: Option<String>,
 }
 
-/// A row of `FIX_NAV`: a navaid-relative definition of a fix.
-#[derive(Clone, Debug, PartialEq)]
-// A7.2: cold struct, size guard waived
-pub struct FixNav {
-    /// 1-based line in the file.
-    pub line: u64,
-    /// `EFF_DATE`.
-    pub eff_date: String,
-    /// `FIX_ID`.
-    pub fix_id: String,
-    /// `ICAO_REGION_CODE`.
-    pub icao_region_code: String,
-    /// `STATE_CODE`.
-    pub state_code: Option<String>,
-    /// `COUNTRY_CODE`.
-    pub country_code: String,
-    /// `NAV_ID`.
-    pub nav_id: String,
-    /// `NAV_TYPE`, e.g. `VORTAC`, `LOC`.
-    pub nav_type: String,
-    /// `BEARING`, degrees.
-    pub bearing: Option<f64>,
-    /// `DISTANCE`, nautical miles.
-    pub distance: Option<f64>,
-}
-
 /// Parses `FIX_BASE`.
 pub fn parse_fixes<R: BufRead>(source: &str, reader: R) -> Result<Parsed<Fix>, NasrError> {
     parse_rows(source, reader, |r: &Row| {
@@ -98,24 +72,6 @@ pub fn parse_fixes<R: BufRead>(source: &str, reader: R) -> Result<Parsed<Fix>, N
             min_recep_alt: r.opt_i64("MIN_RECEP_ALT")?,
             compulsory: r.opt("COMPULSORY")?,
             charts: r.opt("CHARTS")?,
-        })
-    })
-}
-
-/// Parses `FIX_NAV`.
-pub fn parse_fix_navs<R: BufRead>(source: &str, reader: R) -> Result<Parsed<FixNav>, NasrError> {
-    parse_rows(source, reader, |r: &Row| {
-        Ok(FixNav {
-            line: r.line(),
-            eff_date: r.req("EFF_DATE")?,
-            fix_id: r.req("FIX_ID")?,
-            icao_region_code: r.req("ICAO_REGION_CODE")?,
-            state_code: r.opt("STATE_CODE")?,
-            country_code: r.req("COUNTRY_CODE")?,
-            nav_id: r.req("NAV_ID")?,
-            nav_type: r.req("NAV_TYPE")?,
-            bearing: r.opt_f64("BEARING")?,
-            distance: r.opt_f64("DISTANCE")?,
         })
     })
 }

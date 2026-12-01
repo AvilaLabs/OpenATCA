@@ -30,19 +30,6 @@ pub enum Reason {
 /// Number of [`Reason`] values; the length of a counts array.
 pub const REASON_COUNT: usize = 9;
 
-/// Names for reports, indexed by `Reason as usize`.
-pub const REASON_NAMES: [&str; REASON_COUNT] = [
-    "not-object",
-    "missing-field",
-    "bad-type",
-    "out-of-range",
-    "bad-ident",
-    "bad-time",
-    "unknown-code",
-    "reversed-band",
-    "bad-geometry",
-];
-
 /// Counts of refused records, indexed by `Reason as usize`.
 pub type RefusedCounts = [u32; REASON_COUNT];
 
@@ -97,29 +84,3 @@ impl From<JsonError> for ParseError {
         ParseError::Json(e)
     }
 }
-
-/// Why [`crate::altimeter_at`] gave no altimeter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AltimeterError {
-    /// The station id is not a valid identifier, or has no observation in the table.
-    UnknownStation,
-    /// Every observation of the station is after the requested time.
-    NoObservationYet,
-    /// The station has observations not after the time, but none carries a trusted altimeter.
-    NoAltimeter,
-    /// The latest altimeter is older than the allowed age.
-    Stale { age_s: i64 },
-}
-
-impl fmt::Display for AltimeterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AltimeterError::UnknownStation => write!(f, "unknown station"),
-            AltimeterError::NoObservationYet => write!(f, "no observation at or before the time"),
-            AltimeterError::NoAltimeter => write!(f, "no trusted altimeter setting"),
-            AltimeterError::Stale { age_s } => write!(f, "altimeter is {age_s} s old"),
-        }
-    }
-}
-
-impl std::error::Error for AltimeterError {}

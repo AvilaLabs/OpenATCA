@@ -1,6 +1,5 @@
 //! Whole-corpus tests against real TFMS messages. They need `OPENATCA_SCDS` (a directory
-//! searched recursively for `*.msg` files inside directories named `tfms*`; the linkage test
-//! also reads `sfdps*`) and fail when it is unset (the tests are `#[ignore]`d; run them with `--ignored`). The data is never copied into the repository.
+//! searched recursively for `*.msg` files inside directories named `tfms*`) and fail when it is unset (the tests are `#[ignore]`d; run them with `--ignored`). The data is never copied into the repository.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,13 +7,11 @@
     clippy::panic
 )]
 
-use oa_fixm::{clear_events, new_events, Decoder, Limits as FixmLimits};
 use oa_tfms::rows::{fkind, kind, prog};
 use oa_tfms::{
-    clear_rows, decode_bytes, default_limits, error_kind_name, field_name, flights_len,
-    format_link_report, link_flights, name_str, new_rows, new_stats, observe, DocError, Rows,
-    DEFAULT_FLIGHT_CAPACITY, DEFAULT_FLOW_CAPACITY, DEFAULT_STRING_BYTES, DOC_KIND_NAMES,
-    FIELD_COUNT, REJECT_NAMES,
+    clear_rows, decode_bytes, default_limits, error_kind_name, field_name, flights_len, name_str,
+    new_rows, new_stats, observe, DocError, Rows, DEFAULT_FLIGHT_CAPACITY, DEFAULT_FLOW_CAPACITY,
+    DEFAULT_STRING_BYTES, DOC_KIND_NAMES, FIELD_COUNT, REJECT_NAMES,
 };
 use oa_xml::Parser;
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,45 +230,4 @@ fn every_real_tfms_message_decodes_and_is_reported() {
             "throughput {per_s:.0} messages/s is below 20,000"
         );
     }
-}
-
-// REQ: OA-TFMS-018
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_tfms_flights_link_to_real_sfdps_flights() {
-    let (tfms, sfdps) = (corpus("tfms"), corpus("sfdps"));
-    let mut parser = Parser::new(default_limits()).unwrap();
-    let mut rows = new_rows(
-        tfms.len() * 24,
-        tfms.len() * 2,
-        64 << 20,
-        oa_sealed::DropWindow::empty_for_tests_and_fuzz(),
-    );
-    for bytes in &tfms {
-        decode_bytes(&mut parser, bytes, &mut rows).unwrap();
-    }
-    let mut dec = Decoder::new(FixmLimits::new(oa_sealed::sealed_drop_window()));
-    let mut ev = new_events(200_000, 16 << 20);
-    let mut sparser = Parser::new(oa_xml::Limits::default()).unwrap();
-    for bytes in &sfdps {
-        let doc = sparser.parse(bytes).unwrap();
-        // The decoder is all or nothing per document; rows accumulate across documents.
-        match dec.decode(&doc, bytes, &mut ev) {
-            Ok(_) | Err(oa_fixm::FixmError::UnsupportedRoot) => {}
-            Err(e) => panic!("SFDPS decode failed: {e}"),
-        }
-    }
-    let rep = link_flights(&ev, &rows);
-    eprintln!("{}", format_link_report(&rep));
-    assert_eq!(rep.tfms_rows as usize, flights_len(&rows.flights));
-    assert!(rep.tfms_flights > 0 && rep.sfdps_flights > 0);
-    // The two feeds' gufi elements differ in form: no TFMS gufi is a UUID, so none can match an
-    // SFDPS gufi; the plan-identifier match is where the overlap is.
-    assert_eq!(rep.uuid_matched, 0);
-    assert!(
-        rep.by_gufi > 0,
-        "the sample minutes overlap in some flights"
-    );
-    assert_eq!(rep.disagree, 0, "plan identifier and acid+route must agree");
-    clear_events(&mut ev);
 }

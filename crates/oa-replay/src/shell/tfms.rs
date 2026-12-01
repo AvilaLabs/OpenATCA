@@ -1053,16 +1053,6 @@ fn flow_find(t: &FlowTable, k: &FlowKey, title: &[u8], element: &[u8]) -> Option
     })
 }
 
-/// The slot of the programme with this key, if held, whose title and element fit the key.
-pub fn flow_slot_of(t: &FlowTable, k: &FlowKey) -> Option<usize> {
-    let trim = |v: &[u8]| -> usize { v.iter().position(|&b| b == 0).unwrap_or(v.len()) };
-    let (title, element) = (
-        k.4.get(..trim(&k.4)).unwrap_or(&[]),
-        k.5.get(..trim(&k.5)).unwrap_or(&[]),
-    );
-    flow_find(t, k, title, element)
-}
-
 /// Number of programmes held.
 pub fn flow_live(t: &FlowTable) -> usize {
     t.slots.live
