@@ -15,21 +15,29 @@
 //! * Every control has a finite window starting at the command time and ends by itself; each can
 //!   be removed earlier by id, which is audited the same way.
 
+use crate::surveillance::SECOND_NS;
 use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
 use oa_safety::geom::Vertex;
 use oa_safety::inhibit::{
     alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
-    group_suppress_create, inhibit_create, inhibit_remove, inhibits_in_force, pair_suppress_create,
-    AlertControlText, GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError,
-    InhibitRequest, InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES, EVENT_CAP,
-    GROUP_TRACK_CAP,
+    group_suppress_create, group_suppressions, inhibit_create, inhibit_remove, inhibits_in_force,
+    pair_suppress_create, pair_suppressions, AlertControlText, Event as InhibitEvent, EventKind,
+    GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError, InhibitRequest,
+    InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES, EVENT_CAP, GROUP_TRACK_CAP,
 };
 use oa_safety::net::NetId;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// Characters reserved on the strip for the controls-in-force notice (the text is at most 31).
+/// Characters reserved on the strip for the controls notice (the text is at most 40).
 pub const NOTICE_MAX_CHARS: usize = 40;
+
+/// How long a control that ended stays counted on the strip: the window for its review.
+pub const ENDED_NOTICE_NS: i64 = 60 * SECOND_NS;
+
+/// Ended controls held for the strip. A control past this count is lost to the record and counted
+/// into the safety banner's event losses.
+pub const ENDED_CAP: usize = 64;
 
 /// Which control a command creates or removes.
 // A7.2: cold enum, size guard waived; one operator command.
@@ -154,12 +162,94 @@ pub fn policy_from_preset(preset: Option<&oa_ca::CaPreset>) -> InhibitConfig {
     policy
 }
 
-/// The strip text for the controls in force, or `None` when there are none. Suppressions are the
-/// pair and group controls; inhibits are the conflict-alert area inhibits. At most 144 and 64
-/// (their table sizes), so the text is at most 31 characters.
-pub fn alert_controls_text(suppressions: u32, inhibits: u32) -> Option<String> {
-    (suppressions > 0 || inhibits > 0)
-        .then(|| format!("CA SUPPRESSIONS {suppressions} INHIBITS {inhibits}"))
+/// The strip text for the controls in force and the ones that ended in the last minute, or `None`
+/// when there are none of either. Suppressions are the pair and group controls; inhibits are the
+/// conflict-alert area inhibits; ended are the controls that ran out or were removed. At most 144,
+/// 64 and `ENDED_CAP`, so the text is at most 40 characters.
+pub fn alert_controls_text(suppressions: u32, inhibits: u32, ended: u32) -> Option<String> {
+    (suppressions > 0 || inhibits > 0 || ended > 0)
+        .then(|| format!("CA SUPPRESSIONS {suppressions} INHIBITS {inhibits} ENDED {ended}"))
+}
+
+/// One control that ended: which kind, its id, and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndedControl {
+    // An area inhibit is dated by the pass that found it end, a pair or group control by its end.
+    pub kind: AlertControlKind,
+    pub id: u32,
+    pub end_ns: i64,
+}
+
+const ENDED_EMPTY: EndedControl = EndedControl {
+    kind: AlertControlKind::Pair,
+    id: 0,
+    end_ns: 0,
+};
+
+/// The controls that ended in the last `ENDED_NOTICE_NS` of session time, in the order they were
+/// found. Fixed size; it never grows and nothing is allocated to fill it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedControls {
+    items: [EndedControl; ENDED_CAP],
+    len: usize,
+}
+
+impl EndedControls {
+    pub fn new() -> Self {
+        Self {
+            items: [ENDED_EMPTY; ENDED_CAP],
+            len: 0,
+        }
+    }
+
+    /// The controls held, oldest found first.
+    pub fn items(&self) -> &[EndedControl] {
+        self.items.get(..self.len).unwrap_or(&[])
+    }
+
+    /// How many ended within `ENDED_NOTICE_NS` before `now_ns`.
+    pub fn count(&self, now_ns: i64) -> u32 {
+        let n = self
+            .items()
+            .iter()
+            .filter(|c| now_ns.saturating_sub(c.end_ns) < ENDED_NOTICE_NS)
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// Drops what ended `ENDED_NOTICE_NS` or more before `now_ns`.
+    fn prune(&mut self, now_ns: i64) {
+        let mut kept = 0usize;
+        for i in 0..self.len {
+            if let Some(c) = self.items.get(i).copied() {
+                if now_ns.saturating_sub(c.end_ns) < ENDED_NOTICE_NS {
+                    if let Some(slot) = self.items.get_mut(kept) {
+                        *slot = c;
+                    }
+                    kept += 1;
+                }
+            }
+        }
+        self.len = kept;
+    }
+
+    /// Holds `control`; false (and nothing held) when the record is full.
+    fn push(&mut self, control: EndedControl) -> bool {
+        match self.items.get_mut(self.len) {
+            Some(slot) => {
+                *slot = control;
+                self.len += 1;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Default for EndedControls {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The pair and group controls and the conflict-alert area inhibits in force at `now_ns`.
@@ -170,25 +260,73 @@ pub fn alert_control_counts(table: &InhibitTable, now_ns: i64) -> (u32, u32) {
     )
 }
 
-/// Clears the area inhibits that ended and the review events they and the commands queued. Run each
-/// cycle: an inhibit that stayed past its end would fill the table and the event log.
-pub(crate) fn housekeeping(table: &mut InhibitTable, now_ns: i64) {
+/// Clears what ended from the table into `ended`: the pair and group controls whose end has come
+/// (then dropped from their tables), the area inhibits that expired, and the area inhibits taken
+/// out by command (their review events). Run each cycle and around each command: a control that
+/// stayed past its end would fill the tables and the event log, and its end would go unreviewed.
+/// An end that does not fit in `ended` is counted into the table's event losses, which the safety
+/// banner shows.
+pub(crate) fn housekeeping(table: &mut InhibitTable, ended: &mut EndedControls, now_ns: i64) {
+    ended.prune(now_ns);
+    let mut lost = 0u64;
+    let mut note = |ended: &mut EndedControls, control: EndedControl| {
+        if !ended.push(control) {
+            lost = lost.saturating_add(1);
+        }
+    };
+    for c in pair_suppressions(table)
+        .iter()
+        .filter(|c| c.end_ns <= now_ns)
+    {
+        note(
+            ended,
+            EndedControl {
+                kind: AlertControlKind::Pair,
+                id: c.id,
+                end_ns: c.end_ns,
+            },
+        );
+    }
+    for c in group_suppressions(table)
+        .iter()
+        .filter(|c| c.end_ns <= now_ns)
+    {
+        note(
+            ended,
+            EndedControl {
+                kind: AlertControlKind::Group,
+                id: c.id,
+                end_ns: c.end_ns,
+            },
+        );
+    }
+    alert_control_expire(table, now_ns);
     oa_safety::inhibit::inhibit_expire(table, now_ns);
-    drain_events(table);
+    let mut events = [EVENT_EMPTY; EVENT_CAP];
+    let taken = events_take(table, &mut events);
+    for event in events.iter().take(taken) {
+        // A creation is in the command's audit record; an expiry or a removal is the end to review.
+        if event.kind != EventKind::Created {
+            note(
+                ended,
+                EndedControl {
+                    kind: AlertControlKind::Area,
+                    id: event.id,
+                    end_ns: event.time_ns,
+                },
+            );
+        }
+    }
+    oa_safety::inhibit::events_overflow_add(table, lost);
 }
 
-/// Drops the creation, removal and expiry events; the audit record of each command is the account
-/// of its creation and removal.
-fn drain_events(table: &mut InhibitTable) {
-    let mut drained = [oa_safety::inhibit::Event {
-        time_ns: 0,
-        id: 0,
-        kind: oa_safety::inhibit::EventKind::Created,
-        net: NetId::ConflictAlert,
-        by: [0; AUTHOR_BYTES],
-    }; EVENT_CAP];
-    events_take(table, &mut drained);
-}
+const EVENT_EMPTY: InhibitEvent = InhibitEvent {
+    time_ns: 0,
+    id: 0,
+    kind: EventKind::Created,
+    net: NetId::ConflictAlert,
+    by: [0; AUTHOR_BYTES],
+};
 
 /// `text` as printable ASCII of at most `max` characters, anything else shown as `?`.
 fn clean(text: &str, max: usize) -> String {
@@ -549,6 +687,7 @@ fn audit_event(
 /// the session clock (a command may not be dated before it).
 pub(crate) fn run(
     inhibits: &mut InhibitTable,
+    ended: &mut EndedControls,
     open: &[oa_ca::Alert],
     policy: &InhibitConfig,
     clock_ns: Option<i64>,
@@ -573,6 +712,8 @@ pub(crate) fn run(
     let outcome = if clock_ns.is_some_and(|clock| now_ns < clock) {
         Err("the command is dated before the session clock".to_owned())
     } else {
+        // Note what ended before the command's own expiry pass would drop it unseen.
+        housekeeping(inhibits, ended, now_ns);
         let mut trial = Box::new(inhibits.clone());
         match apply(&mut trial, open, policy, cmd, &author, now_ns) {
             Ok(applied) => Ok((applied, trial)),
@@ -592,7 +733,7 @@ pub(crate) fn run(
                     .map_err(|error| refuse(format!("alert control audit append: {error:?}")))?;
             audit.checkpoint = checkpoint;
             *inhibits = *trial;
-            drain_events(inhibits);
+            housekeeping(inhibits, ended, now_ns);
             Ok(AlertControlReceipt {
                 kind: planned.kind,
                 id: applied.id,
@@ -820,25 +961,29 @@ mod tests {
         b
     }
 
-    // Derivation: the notice shows nothing with nothing in force and otherwise both counts, each
-    // one even when zero, so the inhibits and the suppressions are never confused.
-    // REQ: OA-CA-060
+    // Derivation: the notice shows nothing with nothing in force or ended and otherwise all three
+    // counts, each one even when zero, so the inhibits, the suppressions and the ended controls
+    // are never confused. The longest, 144 suppressions, 64 inhibits and a full ended record, is
+    // 40 characters.
+    // REQ: OA-CA-060, OA-SAF-012
     #[test]
-    fn the_notice_text_names_both_counts_and_is_absent_when_none_are_in_force() {
-        assert_eq!(alert_controls_text(0, 0), None);
+    fn the_notice_text_names_all_three_counts_and_is_absent_when_there_are_none() {
+        assert_eq!(alert_controls_text(0, 0, 0), None);
         assert_eq!(
-            alert_controls_text(3, 0).as_deref(),
-            Some("CA SUPPRESSIONS 3 INHIBITS 0")
+            alert_controls_text(3, 0, 0).as_deref(),
+            Some("CA SUPPRESSIONS 3 INHIBITS 0 ENDED 0")
         );
         assert_eq!(
-            alert_controls_text(0, 2).as_deref(),
-            Some("CA SUPPRESSIONS 0 INHIBITS 2")
+            alert_controls_text(0, 2, 0).as_deref(),
+            Some("CA SUPPRESSIONS 0 INHIBITS 2 ENDED 0")
         );
         assert_eq!(
-            alert_controls_text(144, 64).as_deref(),
-            Some("CA SUPPRESSIONS 144 INHIBITS 64")
+            alert_controls_text(0, 0, 5).as_deref(),
+            Some("CA SUPPRESSIONS 0 INHIBITS 0 ENDED 5")
         );
-        assert!(alert_controls_text(144, 64).unwrap().len() <= NOTICE_MAX_CHARS);
+        let longest = alert_controls_text(144, 64, ENDED_CAP as u32).unwrap();
+        assert_eq!(longest, "CA SUPPRESSIONS 144 INHIBITS 64 ENDED 64");
+        assert_eq!(longest.len(), NOTICE_MAX_CHARS);
     }
 
     // Derivation: text copied into an audit record is printable ASCII and bounded: other bytes
@@ -886,8 +1031,10 @@ mod tests {
             .unwrap();
         }
         assert_eq!(oa_safety::inhibit::events_len(&table), 20);
-        housekeeping(&mut table, S);
+        let mut ended = EndedControls::new();
+        housekeeping(&mut table, &mut ended, S);
         assert_eq!(oa_safety::inhibit::events_len(&table), 0);
+        assert!(ended.items().is_empty());
         assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 20);
     }
 
@@ -908,7 +1055,7 @@ mod tests {
             reason: "R",
             author: "P1",
         };
-        oa_safety::inhibit::pair_suppress_create(
+        let pair_id = oa_safety::inhibit::pair_suppress_create(
             &mut table,
             &policy,
             &PairSuppressRequest {
@@ -922,7 +1069,7 @@ mod tests {
             S,
         )
         .unwrap();
-        oa_safety::inhibit::group_suppress_create(
+        let group_id = oa_safety::inhibit::group_suppress_create(
             &mut table,
             &policy,
             &GroupSuppressRequest {
@@ -936,33 +1083,144 @@ mod tests {
         )
         .unwrap();
         let vertices = [(1, 1), (1, 9), (9, 9)];
+        let mut area_ids = Vec::new();
         for (net, end) in [(NetId::ConflictAlert, 4 * S), (NetId::Msaw, 8 * S)] {
-            inhibit_create(
-                &mut table,
-                &policy,
-                &InhibitRequest {
-                    net,
-                    vertices: &vertices,
-                    alt_low_ft: 0,
-                    alt_high_ft: 1,
-                    start_ns: S,
-                    end_ns: end,
-                    reason: "R",
-                    author: "P1",
-                },
-                S,
-            )
-            .unwrap();
+            area_ids.push(
+                inhibit_create(
+                    &mut table,
+                    &policy,
+                    &InhibitRequest {
+                        net,
+                        vertices: &vertices,
+                        alt_low_ft: 0,
+                        alt_high_ft: 1,
+                        start_ns: S,
+                        end_ns: end,
+                        reason: "R",
+                        author: "P1",
+                    },
+                    S,
+                )
+                .unwrap(),
+            );
         }
         assert_eq!(alert_control_counts(&table, 0), (0, 0));
         assert_eq!(alert_control_counts(&table, S), (2, 1));
         assert_eq!(alert_control_counts(&table, 4 * S), (2, 0));
         assert_eq!(alert_control_counts(&table, 5 * S), (0, 0));
         assert_eq!(oa_safety::inhibit::events_len(&table), 2);
-        housekeeping(&mut table, 4 * S);
+        let mut ended = EndedControls::new();
+        housekeeping(&mut table, &mut ended, 4 * S);
         assert_eq!(oa_safety::inhibit::events_len(&table), 0);
         assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 1);
-        housekeeping(&mut table, 9 * S);
+        assert_eq!(
+            ended.items(),
+            [EndedControl {
+                kind: AlertControlKind::Area,
+                id: area_ids[0],
+                end_ns: 4 * S
+            }]
+        );
+        housekeeping(&mut table, &mut ended, 9 * S);
         assert!(oa_safety::inhibit::inhibits_slice(&table).is_empty());
+        // The pair and group ended at 5 s and are dropped from their tables; the Msaw inhibit's
+        // expiry is kept as well, not discarded with the other net's events; an area end is dated
+        // by the pass that found it.
+        assert!(pair_suppressions(&table).is_empty());
+        assert!(group_suppressions(&table).is_empty());
+        let ids: Vec<_> = ended
+            .items()
+            .iter()
+            .map(|c| (c.kind, c.id, c.end_ns))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                (AlertControlKind::Area, area_ids[0], 4 * S),
+                (AlertControlKind::Pair, pair_id, 5 * S),
+                (AlertControlKind::Group, group_id, 5 * S),
+                (AlertControlKind::Area, area_ids[1], 9 * S),
+            ]
+        );
+        assert_eq!(ended.count(9 * S), 4);
+    }
+
+    fn ended_at(id: u32, end_ns: i64) -> EndedControl {
+        EndedControl {
+            kind: AlertControlKind::Pair,
+            id,
+            end_ns,
+        }
+    }
+
+    // Derivation: a control ended at T is counted while now - T < 60 s and not from 60 s on; the
+    // count does not need a housekeeping pass, and pruning drops the same ones.
+    // REQ: OA-SAF-012, OA-CA-060
+    #[test]
+    fn an_ended_control_is_counted_for_exactly_sixty_seconds() {
+        let mut ended = EndedControls::new();
+        assert!(ended.push(ended_at(1, 10 * S)));
+        assert_eq!(ended.count(10 * S), 1);
+        assert_eq!(ended.count(70 * S - 1), 1);
+        assert_eq!(ended.count(70 * S), 0);
+        ended.prune(70 * S - 1);
+        assert_eq!(ended.items().len(), 1);
+        ended.prune(70 * S);
+        assert!(ended.items().is_empty());
+    }
+
+    // Derivation: pruning keeps the newer ones in order and drops the older ones among them.
+    // REQ: OA-SAF-012
+    #[test]
+    fn pruning_keeps_the_recent_ones_in_order() {
+        let mut ended = EndedControls::new();
+        for (id, end) in [(1, 0), (2, 30 * S), (3, S), (4, 50 * S)] {
+            assert!(ended.push(ended_at(id, end)));
+        }
+        ended.prune(62 * S);
+        let ids: Vec<_> = ended.items().iter().map(|c| c.id).collect();
+        assert_eq!(ids, [2, 4]);
+    }
+
+    // Derivation: a full record holds `ENDED_CAP` and refuses the next one; housekeeping counts
+    // each end it cannot hold into the table's event losses, which the safety banner shows.
+    // REQ: OA-SAF-012
+    #[test]
+    fn a_full_record_counts_the_ends_it_cannot_hold_as_event_losses() {
+        let mut ended = EndedControls::new();
+        for id in 0..ENDED_CAP as u32 {
+            assert!(ended.push(ended_at(id, 5 * S)));
+        }
+        assert_eq!(ended.items().len(), ENDED_CAP);
+        assert!(!ended.push(ended_at(999, 5 * S)));
+        assert_eq!(ended.items().len(), ENDED_CAP);
+
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(10 * S);
+        for n in 0..3u32 {
+            oa_safety::inhibit::pair_suppress_create(
+                &mut table,
+                &policy,
+                &PairSuppressRequest {
+                    addr_a: 1 + n,
+                    addr_b: 100,
+                    alert_start_ns: 0,
+                    start_ns: S,
+                    end_ns: 2 * S,
+                    text: AlertControlText {
+                        reason: "R",
+                        author: "P1",
+                    },
+                },
+                S,
+            )
+            .unwrap();
+        }
+        assert_eq!(oa_safety::inhibit::events_overflow(&table), 0);
+        housekeeping(&mut table, &mut ended, 3 * S);
+        assert_eq!(oa_safety::inhibit::events_overflow(&table), 3);
+        assert_eq!(ended.items().len(), ENDED_CAP);
+        assert!(pair_suppressions(&table).is_empty());
     }
 }

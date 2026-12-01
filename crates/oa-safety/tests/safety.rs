@@ -1595,3 +1595,19 @@ fn spent_controls_are_dropped_in_order_and_free_their_slots() {
     )
     .is_ok());
 }
+
+// Derivation: a caller that cannot keep review events adds them to the table's loss count, which
+// the safety banner reads: zero adds nothing, counts add up, and the sum saturates.
+// REQ: OA-SAF-012
+#[test]
+fn review_events_the_caller_cannot_keep_are_added_to_the_event_losses() {
+    let mut t = inhibits_new();
+    assert_eq!(events_overflow(&t), 0);
+    events_overflow_add(&mut t, 0);
+    assert_eq!(events_overflow(&t), 0);
+    events_overflow_add(&mut t, 3);
+    events_overflow_add(&mut t, 4);
+    assert_eq!(events_overflow(&t), 7);
+    events_overflow_add(&mut t, u64::MAX);
+    assert_eq!(events_overflow(&t), u64::MAX);
+}

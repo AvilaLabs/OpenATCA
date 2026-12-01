@@ -258,6 +258,11 @@ fn strip_texts(runtime: &RegionalRuntime) -> Vec<String> {
         .collect()
 }
 
+/// The strip text with nothing in force and `n` controls ended in the last minute.
+fn ended_only(n: u32) -> String {
+    format!("CA SUPPRESSIONS 0 INHIBITS 0 ENDED {n}")
+}
+
 fn list_marks_suppressed(runtime: &RegionalRuntime) -> usize {
     surveillance::surveillance_text_rows(&runtime.surveillance)
         .expect("runtime text rows")
@@ -319,7 +324,10 @@ fn a_pair_suppression_is_audited_first_stays_detected_and_is_counted_then_expire
             .ca_suppressed
             .iter()
             .any(|r| r.source == 1 && r.inhibition_id == receipt.id && r.alert_start_ns == start));
-        assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 0"]);
+        assert_eq!(
+            strip_texts(&f.runtime),
+            ["CA SUPPRESSIONS 1 INHIBITS 0 ENDED 0"]
+        );
         assert_eq!(list_marks_suppressed(&f.runtime), 1);
     }
     let back = step(&mut f.runtime, 8);
@@ -332,7 +340,7 @@ fn a_pair_suppression_is_audited_first_stays_detected_and_is_counted_then_expire
     assert_eq!(alert.start_ns, start, "the same alert instance");
     assert_eq!(alert.flags & oa_ca::AF_SUPPRESSED, 0);
     assert_eq!(back.surveillance.ca_stats.suppressed, 0);
-    assert!(strip_texts(&f.runtime).is_empty());
+    assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
     assert_eq!(list_marks_suppressed(&f.runtime), 0);
 }
 
@@ -361,10 +369,13 @@ fn a_group_suppression_hides_only_pairs_inside_the_set_and_expires() {
         .ca_suppressed
         .iter()
         .any(|r| r.source == 2 && r.inhibition_id == receipt.id));
-    assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 0"]);
+    assert_eq!(
+        strip_texts(&f.runtime),
+        ["CA SUPPRESSIONS 1 INHIBITS 0 ENDED 0"]
+    );
     let back = step(&mut f.runtime, 7);
     assert!(has_pair(&back, 1));
-    assert!(strip_texts(&f.runtime).is_empty());
+    assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
 }
 
 // Derivation: the area covers aircraft 0 and 1 (41 N, 87 W) between 10,000 and 30,000 ft; the
@@ -398,13 +409,16 @@ fn an_area_inhibit_hides_the_alerts_inside_it_and_expires() {
             .ca_suppressed
             .iter()
             .any(|r| r.source == 0 && r.inhibition_id == receipt.id));
-        assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 0 INHIBITS 1"]);
+        assert_eq!(
+            strip_texts(&f.runtime),
+            ["CA SUPPRESSIONS 0 INHIBITS 1 ENDED 0"]
+        );
         assert_eq!(list_marks_suppressed(&f.runtime), 1);
     }
     let back = step(&mut f.runtime, 9);
     assert!(has_pair(&back, 0));
     assert_eq!(back.surveillance.ca_stats.suppressed, 0);
-    assert!(strip_texts(&f.runtime).is_empty());
+    assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
     assert!(!back
         .surveillance
         .ca_suppressed
@@ -481,7 +495,7 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
             "{kind:?} removed, alert is back"
         );
         assert_eq!(frame.surveillance.ca_stats.suppressed, 0);
-        assert!(strip_texts(&f.runtime).is_empty());
+        assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
 
         let again = regional_alert_control(
             &mut f.runtime,
@@ -747,7 +761,7 @@ fn a_command_dated_before_the_session_clock_is_refused() {
 // are dropped, and area inhibits stay in the 64-slot table unless they are cleaned each cycle. 140
 // back-to-back one-second pair suppressions and 70 one-second area inhibits all succeed, so
 // neither table fills; the conflict-alert net's event log is drained, so an area inhibit is never
-// refused for a full log.
+// refused for a full log. The strip counts the 60 that ended in the last minute.
 // REQ: OA-CA-060, OA-SAF-021
 #[test]
 fn spent_controls_do_not_fill_the_tables_in_a_long_session() {
@@ -762,32 +776,33 @@ fn spent_controls_do_not_fill_the_tables_in_a_long_session() {
         control(&mut f, &command(51, second, area_request(1)));
         let frame = step(&mut f.runtime, second + 1);
         assert!(has_pair(&frame, 0));
-        assert!(strip_texts(&f.runtime).is_empty());
     }
+    // One control ended each second; those of the last minute (ending 156 s to 215 s) are counted.
+    assert_eq!(strip_texts(&f.runtime), [ended_only(60)]);
 }
 
-// Derivation: the strip text appears on the mode row, right-aligned, only while a control is in
-// force, and is at most `NOTICE_MAX_CHARS` characters. The longest it can be, 144 suppressions
-// (128 pair and 16 group) and 64 inhibits, is 31 characters; on the 778 px minimum width the mode
-// row's longest possible text (its 64-character reservation) ends at 6 + 64 * 7 + 4 = 458 px, and
-// the notice starts at 778 - 8 - 31 * 7 - 2 = 551 px, so the two never meet. The strict helper
-// then finds no overlap among every row actually drawn on a 778 px frame holding a suppression and
-// an inhibit at once.
+// Derivation: the strip text appears on the mode row, right-aligned, while a control is in force
+// or ended in the last minute, and is at most `NOTICE_MAX_CHARS` characters. The longest it can
+// be, 144 suppressions (128 pair and 16 group), 64 inhibits and 64 ended, is 40 characters; on the
+// 778 px minimum width the mode row's longest possible text (its 64-character reservation) ends at
+// 8 + 64 * 7 + 2 = 458 px, and the notice starts at 778 - 8 - 40 * 7 = 490 px, so the two
+// never meet. The strict helper then finds no overlap among every row actually drawn on a 778 px
+// frame holding a suppression and an inhibit at once.
 // REQ: OA-CA-060, OA-DSP-097
 #[test]
 fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
-    let longest = alert_controls_text(144, 64).expect("controls in force");
-    assert_eq!(longest, "CA SUPPRESSIONS 144 INHIBITS 64");
-    assert_eq!(longest.len(), 31);
+    let longest = alert_controls_text(144, 64, 64).expect("controls in force");
+    assert_eq!(longest, "CA SUPPRESSIONS 144 INHIBITS 64 ENDED 64");
+    assert_eq!(longest.len(), 40);
     assert!(longest.len() <= NOTICE_MAX_CHARS);
-    assert_eq!(alert_controls_text(0, 0), None);
+    assert_eq!(alert_controls_text(0, 0, 0), None);
     assert_eq!(
-        alert_controls_text(1, 0).as_deref(),
-        Some("CA SUPPRESSIONS 1 INHIBITS 0")
+        alert_controls_text(1, 0, 0).as_deref(),
+        Some("CA SUPPRESSIONS 1 INHIBITS 0 ENDED 0")
     );
     assert_eq!(
-        alert_controls_text(0, 1).as_deref(),
-        Some("CA SUPPRESSIONS 0 INHIBITS 1")
+        alert_controls_text(0, 1, 2).as_deref(),
+        Some("CA SUPPRESSIONS 0 INHIBITS 1 ENDED 2")
     );
 
     let plan = oa_display::status_strip::regional_status_plan().unwrap();
@@ -806,6 +821,7 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         mode_row.pitch_px(),
     )
     .x0;
+    assert_eq!(notice_left, 778 - 8 - 40 * 7);
     assert!(mode_right < notice_left, "{mode_right} {notice_left}");
 
     let mut f = fixture_with(Some(PRESET), 778, 600);
@@ -813,11 +829,14 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
     control(&mut f, &command(51, 5, pair_request(1, 30)));
     control(&mut f, &command(51, 5, area_request(30)));
     step(&mut f.runtime, 6);
-    assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 1"]);
+    assert_eq!(
+        strip_texts(&f.runtime),
+        ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"]
+    );
     let rows = surveillance::surveillance_text_rows(&f.runtime.surveillance).unwrap();
     let notice = rows
         .iter()
-        .find(|row| row.text == "CA SUPPRESSIONS 1 INHIBITS 1")
+        .find(|row| row.text == "CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0")
         .unwrap();
     let mode = rows
         .iter()
@@ -837,4 +856,106 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         Some(oa_display::palette::ALERT)
     );
     super::overflow_pixels::assert_all_text_disjoint(&f.runtime);
+}
+
+// Derivation: a pair control given at 5 s for 3 s ends at 8 s. At the 8 s frame the strip reads
+// ENDED 1 with nothing in force, so the end is shown for review rather than discarded; the count
+// stays through 67 s (59 s after the end) and is gone at 68 s (60 s after it), when no text is
+// left at all.
+// REQ: OA-SAF-012, OA-DSP-068, OA-CA-060
+#[test]
+fn an_expired_control_is_shown_as_ended_for_sixty_seconds() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    control(&mut f, &command(51, 5, pair_request(0, 3)));
+    step(&mut f.runtime, 7);
+    assert_eq!(
+        strip_texts(&f.runtime),
+        ["CA SUPPRESSIONS 1 INHIBITS 0 ENDED 0"]
+    );
+    step(&mut f.runtime, 8);
+    assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
+    step(&mut f.runtime, 67);
+    assert_eq!(strip_texts(&f.runtime), [ended_only(1)]);
+    step(&mut f.runtime, 68);
+    assert!(strip_texts(&f.runtime).is_empty());
+}
+
+// Derivation: the three kinds end together at 8 s (a 3 s window from 5 s): the strip reads ENDED 3,
+// with no suppressions or inhibits in force, and the ended record holds one of each kind with the
+// control ids the commands returned and the end time 8 s.
+// REQ: OA-SAF-012, OA-DSP-068, OA-CA-060
+#[test]
+fn every_kind_that_expires_is_recorded_with_its_id_and_end_time() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let pair_id = control(&mut f, &command(51, 5, pair_request(0, 3))).id;
+    let group_id = control(&mut f, &command(51, 5, group_request(3))).id;
+    let area_id = control(&mut f, &command(51, 5, area_request(3))).id;
+    step(&mut f.runtime, 7);
+    assert!(f.runtime.surveillance.ended_controls().items().is_empty());
+    step(&mut f.runtime, 8);
+    assert_eq!(strip_texts(&f.runtime), [ended_only(3)]);
+    let mut got: Vec<_> = f
+        .runtime
+        .surveillance
+        .ended_controls()
+        .items()
+        .iter()
+        .map(|c| (c.kind, c.id, c.end_ns))
+        .collect();
+    got.sort_by_key(|c| c.1);
+    let mut want = vec![
+        (AlertControlKind::Pair, pair_id, 8 * S),
+        (AlertControlKind::Group, group_id, 8 * S),
+        (AlertControlKind::Area, area_id, 8 * S),
+    ];
+    want.sort_by_key(|c| c.1);
+    assert_eq!(got, want);
+}
+
+// Derivation: a removal at 6 s is recorded at once, at the command's time, without waiting for the
+// next frame: the strip, drawn at the 6 s frame, reads ENDED 1; and the ended record holds the
+// control with end 6 s. The same holds for each kind.
+// REQ: OA-SAF-012, OA-DSP-068, OA-CA-060
+#[test]
+fn a_removed_control_is_recorded_at_the_command_time() {
+    for (kind, request) in [
+        (AlertControlKind::Pair, pair_request(0, 60)),
+        (AlertControlKind::Group, group_request(60)),
+        (AlertControlKind::Area, area_request(60)),
+    ] {
+        let mut f = fixture();
+        warm(&mut f.runtime);
+        let made = control(&mut f, &command(51, 5, request));
+        assert!(f.runtime.surveillance.ended_controls().items().is_empty());
+        control(
+            &mut f,
+            &command(53, 6, AlertControlRequest::Remove { kind, id: made.id }),
+        );
+        let items = f.runtime.surveillance.ended_controls().items();
+        assert_eq!(items.len(), 1, "{kind:?}");
+        assert_eq!(
+            (items[0].kind, items[0].id, items[0].end_ns),
+            (kind, made.id, 6 * S)
+        );
+    }
+}
+
+// Derivation: a pair control that ended at 8 s is dropped from the table by the next command's own
+// expiry pass; the command first notes it, so a second command given after the end and before
+// any frame does not lose the review. Both the ended pair and the new group are then counted.
+// REQ: OA-SAF-012, OA-DSP-068
+#[test]
+fn a_command_does_not_drop_an_end_it_has_not_recorded() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let pair_id = control(&mut f, &command(51, 5, pair_request(0, 3))).id;
+    control(&mut f, &command(51, 9, group_request(30)));
+    let items = f.runtime.surveillance.ended_controls().items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].kind, items[0].id, items[0].end_ns),
+        (AlertControlKind::Pair, pair_id, 8 * S)
+    );
 }

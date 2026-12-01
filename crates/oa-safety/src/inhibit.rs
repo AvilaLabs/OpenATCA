@@ -1201,6 +1201,12 @@ pub fn events_overflow(t: &InhibitTable) -> u64 {
     t.events_overflow
 }
 
+/// Counts `n` review events the caller had no room to keep, into the loss count the safety banner
+/// shows (saturating).
+pub fn events_overflow_add(t: &mut InhibitTable, n: u64) {
+    t.events_overflow = t.events_overflow.saturating_add(n);
+}
+
 /// Requests refused as not valid.
 pub fn inhibits_refused_invalid(t: &InhibitTable) -> u32 {
     t.refused_invalid

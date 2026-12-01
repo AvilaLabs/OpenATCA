@@ -259,6 +259,7 @@ pub struct Surveillance {
     events: oa_ca::EventLog,
     states: StateTable,
     inhibits: Box<InhibitTable>,
+    ended_controls: Box<crate::alert_control::EndedControls>,
     /// The facility's alert-control limits from the issued preset; none without one.
     alert_policy: oa_safety::inhibit::InhibitConfig,
     seen: [Option<i64>; 5],
@@ -352,6 +353,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         events,
         states: source.states.clone(),
         inhibits: Box::new(source.inhibits.as_ref().clone()),
+        ended_controls: Box::new(source.ended_controls.as_ref().clone()),
         alert_policy: source.alert_policy,
         seen: source.seen,
         down: source.down,
@@ -1066,6 +1068,7 @@ pub fn surveillance_new_with_profile_and_ca(
         events: event_log_new(profile.max_tracks).map_err(err)?,
         states: state_table_new(10 * SECOND_NS, 0).map_err(err)?,
         inhibits: Box::new(inhibits_new()),
+        ended_controls: Box::new(crate::alert_control::EndedControls::new()),
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
         seen: [None; 5],
         down: [false; 5],
@@ -1297,12 +1300,21 @@ pub fn surveillance_alert_control(
 ) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
     crate::alert_control::run(
         &mut s.inhibits,
+        &mut s.ended_controls,
         ca_open(&s.ca),
         &s.alert_policy,
         s.previous_ns,
         audit,
         command,
     )
+}
+
+impl Surveillance {
+    /// The controls that ended in the last minute, for the tests.
+    #[cfg(test)]
+    pub(crate) fn ended_controls(&self) -> &crate::alert_control::EndedControls {
+        &self.ended_controls
+    }
 }
 
 /// The conflict-alert settings this session runs on.
@@ -2523,7 +2535,7 @@ fn run_frame_products(
             crate::msaw_bridge::regional_msaw_note_lost_input(service, lost);
         }
     }
-    crate::alert_control::housekeeping(&mut s.inhibits, context.time_ns);
+    crate::alert_control::housekeeping(&mut s.inhibits, &mut s.ended_controls, context.time_ns);
     let msaw = match s.msaw.as_mut() {
         Some(service) => Some(crate::msaw_bridge::regional_msaw_cycle(
             service,
@@ -2904,7 +2916,7 @@ fn push_strip_notice(
 }
 
 /// The controls in force, drawn right-aligned on the strip's mode row, in the alert colour: the
-/// mode label is at most 54 characters from the left margin and the notice at most 31 from the
+/// mode label is at most 54 characters from the left margin and the notice at most 40 from the
 /// right, so the two never meet at the 778 px minimum width (checked by the strip test).
 fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
@@ -2912,7 +2924,9 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
         return Ok(());
     };
     let (suppressions, inhibits) = crate::alert_control::alert_control_counts(&s.inhibits, now_ns);
-    let Some(text) = crate::alert_control::alert_controls_text(suppressions, inhibits) else {
+    let ended = s.ended_controls.count(now_ns);
+    let Some(text) = crate::alert_control::alert_controls_text(suppressions, inhibits, ended)
+    else {
         return Ok(());
     };
     let placement = regional_status_plan()?
