@@ -424,6 +424,12 @@ mod tests {
         assert_eq!(grid.entries.len(), 5, "the one left fits and is filled");
         grid.begin(800, 600).unwrap();
         assert!(grid.entries.is_empty());
+        let cells = 25 * 19;
+        assert_eq!(grid.heads.len(), cells * KINDS);
+        assert!(
+            grid.heads.iter().all(|&head| head == NIL),
+            "every head is cleared"
+        );
         assert_eq!(
             grid.overlap_sum(BLOCK_KIND_PLACED, block, &[block], |b| *b),
             0
@@ -457,5 +463,20 @@ mod tests {
         assert_eq!(copy.entry_capacity, 10 * ENTRIES_PER_TARGET + 100);
         assert_eq!(copy.cell_capacity, 25 * 19);
         assert_eq!(copy.heads.len(), 25 * 19 * KINDS);
+    }
+
+    // Mutation killed: change the arithmetic of the entries one target needs.
+    // Derivation: the widest block is a 50 byte tag line, 50 * 10 + 4 = 504 px; at 32 px cells it
+    // starts in one of 504 / 32 = 15.75, rounded up to 16, columns and may cross into a 17th; its
+    // four rows are 58 px, 2 cells high plus one for where it starts, 3; the symbol (19 px) is in
+    // at most 2 columns by 2 rows. So 17 * 3 + 2 * 2 = 55 listings.
+    // REQ: OA-REG-019
+    #[test]
+    fn one_target_is_budgeted_the_listings_of_its_widest_block_and_its_symbol() {
+        assert_eq!(ENTRIES_PER_TARGET, 55);
+        assert_eq!(BLOCK_GRID_CELL_PX, 32);
+        assert_eq!(CELL_PX_U32, 32);
+        let widest = (504 + BLOCK_GRID_CELL_PX - 1) / BLOCK_GRID_CELL_PX + 1;
+        assert_eq!(widest, 17);
     }
 }
