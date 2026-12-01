@@ -100,13 +100,7 @@ impl AuditStatusRuntime {
                 ),
             )?;
         }
-        let status = if snapshot.stale_checkpoint {
-            "stale_checkpoint_contract"
-        } else if snapshot.checkpoint_diverged {
-            "checkpoint_diverged"
-        } else {
-            status_name(snapshot.status)
-        };
+        let status = status_label(snapshot);
         self.write_line(out, &format!(
             "status\t{}\t{}\tverified_count={}\texpected_count={}\tgeneration={}\tstale={}\tdiverged={}\tactive_alarms={}",
             self.polls, status,
@@ -133,9 +127,34 @@ impl AuditStatusRuntime {
     }
 }
 
+/// The status name printed for one poll. A stale checkpoint contract or a diverged checkpoint
+/// takes precedence over the watch status.
+fn status_label(snapshot: &WatchSnapshot) -> &'static str {
+    if snapshot.stale_checkpoint {
+        "stale_checkpoint_contract"
+    } else if snapshot.checkpoint_diverged {
+        "checkpoint_diverged"
+    } else {
+        status_name(snapshot.status)
+    }
+}
+
+/// Whether one poll verified the audit log against the exact pinned checkpoint.
+fn poll_is_valid(snapshot: &WatchSnapshot) -> bool {
+    !snapshot.stale_checkpoint
+        && !snapshot.checkpoint_diverged
+        && snapshot.status == WatchStatus::Valid
+}
+
 /// Run a finite status query with persistent alarm state for this process.
 /// Arguments after `techops-status`: `<log> <checkpoint-config> <max-polls> <max-records>`.
-pub fn run_techops_status(args: &[String], out: &mut impl Write) -> Result<(), String> {
+///
+/// Every poll's status line is written. The result is `Ok(None)` only when every poll ended
+/// `Valid`; otherwise it names the first poll status that was not, so the caller can fail.
+pub fn run_techops_status(
+    args: &[String],
+    out: &mut impl Write,
+) -> Result<Option<&'static str>, String> {
     if args.len() != 4 {
         return Err("usage: oa-certification techops-status <log> <checkpoint-config> <max-polls 1..86400> <max-records 1..65536>".into());
     }
@@ -158,13 +177,17 @@ pub fn run_techops_status(args: &[String], out: &mut impl Write) -> Result<(), S
         config_path.to_path_buf(),
         max_records,
     )?;
+    let mut first_non_valid = None;
     for poll in 0..max_polls {
-        runtime.poll(out)?;
+        let snapshot = runtime.poll(out)?;
+        if first_non_valid.is_none() && !poll_is_valid(&snapshot) {
+            first_non_valid = Some(status_label(&snapshot));
+        }
         if poll + 1 < max_polls {
             std::thread::sleep(STATUS_POLL_INTERVAL);
         }
     }
-    Ok(())
+    Ok(first_non_valid)
 }
 
 fn parse_bounded(text: &str, min: u64, max: u64, name: &str) -> Result<u64, String> {
@@ -251,7 +274,8 @@ mod tests {
             "64".into(),
         ];
         let mut output = Vec::new();
-        run_techops_status(&args, &mut output).expect("status query");
+        let verdict = run_techops_status(&args, &mut output).expect("status query");
+        assert_eq!(verdict, None);
         let text = String::from_utf8(output).expect("UTF-8 output");
         assert!(text.contains("verified_exact_checkpoint"));
         assert!(text.contains("verified_count=0"));
@@ -267,5 +291,117 @@ mod tests {
         let error = parse_bounded("86401", 1, MAX_STATUS_POLLS, "max-polls").expect_err("poll cap");
         assert!(error.contains("max-polls"));
         assert!(WatchPoller::new(0).is_err());
+    }
+    fn config_text(count: u64, tail_hex: &str) -> String {
+        format!("OA-AUDIT-WATCH-V1\ngeneration=1\ncount={count}\ntail={tail_hex}\nrefresh_ms=0\n")
+    }
+
+    /// One poll over the given log bytes and config text: the verdict and the printed text.
+    fn one_poll(log_bytes: &[u8], config: &str) -> (Option<&'static str>, String) {
+        let log = temp_path("log");
+        let config_path = temp_path("config");
+        fs::write(&log, log_bytes).expect("log");
+        fs::write(&config_path, config).expect("config");
+        let args = vec![
+            log.display().to_string(),
+            config_path.display().to_string(),
+            "1".into(),
+            "64".into(),
+        ];
+        let mut output = Vec::new();
+        let verdict = run_techops_status(&args, &mut output).expect("status query runs");
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+        (verdict, String::from_utf8(output).expect("UTF-8 output"))
+    }
+
+    // REQ: OA-CERT-011
+    #[test]
+    fn status_verdict_is_none_only_for_an_exact_verified_checkpoint() {
+        let genesis_tail = oa_sha256::to_hex(&genesis().tail);
+        let (verdict, text) = one_poll(b"", &config_text(0, &genesis_tail));
+        assert_eq!(verdict, None, "{text}");
+    }
+
+    // REQ: OA-CERT-011
+    #[test]
+    fn status_verdict_names_each_non_valid_status_the_fixtures_produce() {
+        let genesis_tail = oa_sha256::to_hex(&genesis().tail);
+        let full_garbage_record = vec![0xff; 262_144];
+        let cases: [(&[u8], String, &str); 5] = [
+            (
+                b"",
+                "not a checkpoint".to_owned(),
+                "verification_unavailable",
+            ),
+            (
+                b"",
+                config_text(5, &genesis_tail),
+                "checkpoint_ahead_pending",
+            ),
+            (
+                b"",
+                config_text(0, &"ab".repeat(32)),
+                "checkpoint_unmatched_pending",
+            ),
+            (
+                &[0xff; 200],
+                config_text(0, &genesis_tail),
+                "incomplete_record_pending",
+            ),
+            (
+                &full_garbage_record,
+                config_text(0, &genesis_tail),
+                "chain_broken",
+            ),
+        ];
+        for (log, config, label) in cases {
+            let (verdict, text) = one_poll(log, &config);
+            assert_eq!(verdict, Some(label), "{label}: {text}");
+            assert!(text.contains(label), "{label}: {text}");
+        }
+    }
+
+    // REQ: OA-CERT-011
+    #[test]
+    fn every_status_other_than_valid_and_every_stale_or_diverged_flag_is_non_valid() {
+        let log = temp_path("log");
+        let config = temp_path("config");
+        fs::write(&log, b"").expect("log");
+        fs::write(&config, config_text(0, &oa_sha256::to_hex(&genesis().tail))).expect("config");
+        let mut poller = WatchPoller::new(64).expect("poller");
+        let base = poller.poll(&log, &config, 0).expect("poll");
+        fs::remove_file(&config).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+        assert!(poll_is_valid(&base));
+        assert_eq!(status_label(&base), "verified_exact_checkpoint");
+        for status in [
+            WatchStatus::GenerationRegression,
+            WatchStatus::GenerationChangedWithoutAdvance,
+            WatchStatus::GenerationAdvancedUnverified,
+            WatchStatus::CheckpointAhead,
+            WatchStatus::CheckpointUnmatched,
+            WatchStatus::IncompleteRecord,
+            WatchStatus::ChainBroken,
+            WatchStatus::WrongRoleAction,
+            WatchStatus::LimitReached,
+            WatchStatus::VerificationUnavailable,
+        ] {
+            let snapshot = WatchSnapshot { status, ..base };
+            assert!(!poll_is_valid(&snapshot), "{status:?}");
+            assert_eq!(status_label(&snapshot), status_name(status));
+        }
+        let stale = WatchSnapshot {
+            stale_checkpoint: true,
+            ..base
+        };
+        assert!(!poll_is_valid(&stale));
+        assert_eq!(status_label(&stale), "stale_checkpoint_contract");
+        let diverged = WatchSnapshot {
+            checkpoint_diverged: true,
+            ..base
+        };
+        assert!(!poll_is_valid(&diverged));
+        assert_eq!(status_label(&diverged), "checkpoint_diverged");
     }
 }

@@ -38,6 +38,14 @@ const FULL_REPORTS_PER_TARGET: usize = 12;
 const BASE_TIME_NS: i64 = 1_800_000_000_000_000_000;
 const NS_PER_SECOND: i64 = 1_000_000_000;
 const METERS_PER_DEGREE: f64 = 111_319.5;
+/// Time of the last report every target receives. A target passes only on a row at this time.
+const FINAL_REPORT_NS: i64 = BASE_TIME_NS + (FULL_REPORTS_PER_TARGET as i64 - 1) * NS_PER_SECOND;
+/// Tolerance ceilings: the values of the embedded catalog. A catalog, including one issued in an
+/// adaptation package, may not loosen them.
+const MAX_POSITION_TOLERANCE_M: f64 = 1500.0;
+const MAX_VELOCITY_TOLERANCE_MPS: f64 = 35.0;
+/// Catalog version recorded when the PVER could not start (see `not_run_pver`).
+pub const PVER_NOT_RUN_VERSION: &str = "pver-not-run";
 
 /// Fixed scope selected by the caller. Target membership and tolerances come from the verified
 /// external catalog; the abbreviation is exactly its three declared rows.
@@ -698,6 +706,8 @@ pub enum CertificationOutcome {
 #[derive(Debug)]
 pub enum CertificationError {
     Catalog(&'static str),
+    /// A catalog tolerance above the fixed ceiling (the embedded catalog's values).
+    ToleranceCeiling(&'static str),
     Tracker(oa_track::TrackError),
     Invalid(&'static str),
     Adaptation(oa_adapt::manifest::VerifyError),
@@ -709,6 +719,12 @@ impl std::fmt::Display for CertificationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Catalog(why) => write!(f, "synthetic PVER catalog refused: {why}"),
+            Self::ToleranceCeiling(which) => {
+                write!(
+                    f,
+                    "synthetic PVER catalog refused: {which} tolerance exceeds its ceiling"
+                )
+            }
             Self::Tracker(error) => write!(f, "tracker refused: {error}"),
             Self::Invalid(why) => write!(f, "certification record refused: {why}"),
             Self::Adaptation(error) => write!(f, "G2 adaptation verification failed: {error}"),
@@ -796,6 +812,12 @@ fn parse_pver_catalog(
             return Err(CertificationError::Catalog(
                 "target values are out of range",
             ));
+        }
+        if target.position_tolerance_m > MAX_POSITION_TOLERANCE_M {
+            return Err(CertificationError::ToleranceCeiling("position"));
+        }
+        if target.velocity_tolerance_mps > MAX_VELOCITY_TOLERANCE_MPS {
+            return Err(CertificationError::ToleranceCeiling("velocity"));
         }
         let cos_lat = (target.latitude_e7 as f64 / 10_000_000.0)
             .to_radians()
@@ -908,7 +930,12 @@ fn run_catalog(
     mode: PverMode,
     adaptation_evidence: DigestEvidence,
 ) -> Result<PverResult, CertificationError> {
-    run_catalog_impl(catalog, mode, adaptation_evidence, None, [0, 0])
+    run_catalog_impl(
+        catalog,
+        mode,
+        adaptation_evidence,
+        InputVariation::default(),
+    )
 }
 
 #[cfg(test)]
@@ -916,45 +943,112 @@ fn run_catalog_with_test_input_variation(
     catalog: &SyntheticCatalog,
     mode: PverMode,
     adaptation_evidence: DigestEvidence,
-    omitted_target: Option<&str>,
-    position_offset_e7: [i32; 2],
+    variation: InputVariation<'_>,
 ) -> Result<PverResult, CertificationError> {
-    run_catalog_impl(
-        catalog,
-        mode,
-        adaptation_evidence,
-        omitted_target,
-        position_offset_e7,
-    )
+    run_catalog_impl(catalog, mode, adaptation_evidence, variation)
+}
+
+/// Optional deliberate input defects. Only the tests build a non-default value.
+#[derive(Clone, Copy, Debug, Default)]
+struct InputVariation<'a> {
+    /// A target none of whose reports reach the tracker.
+    omitted_target: Option<&'a str>,
+    /// A target whose final report never reaches the tracker.
+    truncated_target: Option<&'a str>,
+    position_offset_e7: [i32; 2],
+    /// A smaller output table than the production profile, to force counted overflow.
+    out_capacity: Option<usize>,
 }
 
 fn run_catalog_impl(
     catalog: &SyntheticCatalog,
     mode: PverMode,
     adaptation_evidence: DigestEvidence,
-    omitted_target: Option<&str>,
-    position_offset_e7: [i32; 2],
+    variation: InputVariation<'_>,
 ) -> Result<PverResult, CertificationError> {
     let targets = match mode {
         PverMode::Full => &catalog.full,
         PverMode::Abbreviated => &catalog.abbreviated,
     };
-    let config = TrackerConfig {
+    let config = pver_tracker_config(variation.out_capacity.unwrap_or(512));
+    let feed = feed_tracker(targets, &config, variation)?;
+    let mut target_results = Vec::with_capacity(targets.len());
+    for (target, row) in targets.iter().zip(feed.emitted.iter().copied()) {
+        target_results.push(target_result(target, row)?);
+    }
+    let counts = PverCounts {
+        tracker_loss_rows: feed.losses.saturating_add(feed.overflow),
+        tracker_refusals: feed.refusals,
+        counters_clean: feed.refusals == 0
+            && feed.velocity_gated == 0
+            && feed.losses == 0
+            && feed.overflow == 0,
+    };
+    finish_pver(
+        catalog,
+        mode,
+        adaptation_evidence,
+        &config,
+        target_results,
+        counts,
+    )
+}
+
+/// The fixed tracker profile of every PVER run.
+fn pver_tracker_config(out_capacity: usize) -> TrackerConfig {
+    TrackerConfig {
         max_tracks: MAX_CATALOG_TARGETS,
-        out_capacity: 512,
+        out_capacity,
         log_capacity: 512,
         tick_ns: NS_PER_SECOND,
         expected_interval_ns: NS_PER_SECOND,
         init_interval_ns: NS_PER_SECOND,
         ..TrackerConfig::default()
-    };
-    let mut tracker = tracker_new(&config).map_err(CertificationError::Tracker)?;
+    }
+}
+
+/// The fewest updates on which a target must emit a row for its output to count as complete.
+///
+/// Derivation from the confirmation rule: a tentative track is filtered but not output, and the
+/// update that brings its hits to `init_m` confirms it and emits the first row. Updates
+/// `1..init_m` therefore emit nothing, and every later update of the run must emit a row:
+/// `FULL_REPORTS_PER_TARGET - init_m + 1` updates, each at least one row.
+fn min_updates_with_rows(config: &TrackerConfig) -> usize {
+    FULL_REPORTS_PER_TARGET
+        .saturating_sub(usize::from(config.init_m))
+        .saturating_add(1)
+}
+
+/// What one tracker run produced for the catalog targets.
+struct TrackerFeed {
+    /// Per target, the newest row, only when the output is complete: a row at the final report
+    /// time and a row on at least [`min_updates_with_rows`] updates. Otherwise `None`.
+    emitted: Vec<Option<OutRow>>,
+    /// The tracker's cumulative output-table overflow count, read once after the last update.
+    overflow: u64,
+    /// Refused reports plus capacity refusals.
+    refusals: u64,
+    velocity_gated: u64,
+    /// Unrepresentable rows plus non-finite covariances.
+    losses: u64,
+}
+
+fn feed_tracker(
+    targets: &[SyntheticTarget],
+    config: &TrackerConfig,
+    variation: InputVariation<'_>,
+) -> Result<TrackerFeed, CertificationError> {
+    let mut tracker = tracker_new(config).map_err(CertificationError::Tracker)?;
     let mut output = output_new(config.out_capacity);
     let mut latest: Vec<Option<OutRow>> = vec![None; targets.len()];
-    let mut output_overflow = 0u64;
+    let mut updates_with_rows = vec![0usize; targets.len()];
+    let mut seen = vec![false; targets.len()];
     for second in 0..FULL_REPORTS_PER_TARGET {
         for target in targets {
-            if omitted_target.is_some_and(|target_id| target.id == target_id) {
+            let skipped = variation.omitted_target == Some(target.id.as_str())
+                || (variation.truncated_target == Some(target.id.as_str())
+                    && second + 1 == FULL_REPORTS_PER_TARGET);
+            if skipped {
                 continue;
             }
             let time_ns = BASE_TIME_NS
@@ -965,21 +1059,21 @@ fn run_catalog_impl(
                 )
                 .ok_or(CertificationError::Invalid("synthetic time overflow"))?;
             let mut m = measurement(target, time_ns, second as f64);
-            m.lat_e7 =
-                m.lat_e7
-                    .checked_add(position_offset_e7[0])
-                    .ok_or(CertificationError::Invalid(
-                        "PVER input latitude offset overflow",
-                    ))?;
-            m.lon_e7 =
-                m.lon_e7
-                    .checked_add(position_offset_e7[1])
-                    .ok_or(CertificationError::Invalid(
-                        "PVER input longitude offset overflow",
-                    ))?;
+            m.lat_e7 = m
+                .lat_e7
+                .checked_add(variation.position_offset_e7[0])
+                .ok_or(CertificationError::Invalid(
+                    "PVER input latitude offset overflow",
+                ))?;
+            m.lon_e7 = m
+                .lon_e7
+                .checked_add(variation.position_offset_e7[1])
+                .ok_or(CertificationError::Invalid(
+                    "PVER input longitude offset overflow",
+                ))?;
             output_clear(&mut output);
             tracker_update(&mut tracker, &m, &mut output);
-            output_overflow = output_overflow.saturating_add(output.overflow);
+            seen.fill(false);
             for row_index in 0..output_len(&output) {
                 let Some(address) = output.addr.get(row_index).copied() else {
                     continue;
@@ -993,6 +1087,16 @@ fn run_catalog_impl(
                 let Some(row) = output_row(&output, row_index) else {
                     continue;
                 };
+                if row.t_ns == time_ns {
+                    if let Some(flag) = seen.get_mut(target_index) {
+                        if !*flag {
+                            *flag = true;
+                            if let Some(count) = updates_with_rows.get_mut(target_index) {
+                                *count = count.saturating_add(1);
+                            }
+                        }
+                    }
+                }
                 if latest
                     .get(target_index)
                     .is_some_and(|old| old.is_none_or(|current| current.t_ns <= row.t_ns))
@@ -1005,188 +1109,68 @@ fn run_catalog_impl(
         }
     }
     let stats = *tracker_stats(&tracker);
-    let refused = stats
-        .refused
-        .iter()
-        .copied()
-        .fold(0u64, u64::saturating_add);
-    let losses = stats
-        .rows_unrepresentable
-        .saturating_add(stats.nan_covariance);
-    let no_loss = refused == 0
-        && stats.capacity_refused == 0
-        && stats.velocity_gated == 0
-        && losses == 0
-        && output_overflow == 0;
-    let mut passed = no_loss
-        && adaptation_evidence.state == EvidenceState::Present
-        && adaptation_evidence.sha256.is_some();
+    let min_updates = min_updates_with_rows(config);
+    let emitted = latest
+        .into_iter()
+        .zip(updates_with_rows)
+        .map(|(row, updates)| {
+            row.filter(|row| row.t_ns == FINAL_REPORT_NS && updates >= min_updates)
+        })
+        .collect();
+    Ok(TrackerFeed {
+        emitted,
+        // `output.overflow` accumulates across `output_clear`; summing it per update would count
+        // the same lost row once per later update.
+        overflow: output.overflow,
+        refusals: stats
+            .refused
+            .iter()
+            .copied()
+            .fold(0u64, u64::saturating_add)
+            .saturating_add(stats.capacity_refused),
+        velocity_gated: stats.velocity_gated,
+        losses: stats
+            .rows_unrepresentable
+            .saturating_add(stats.nan_covariance),
+    })
+}
+
+/// Counters from one tracker run, or zero for a run that never started.
+struct PverCounts {
+    tracker_loss_rows: u64,
+    tracker_refusals: u64,
+    counters_clean: bool,
+}
+
+fn finish_pver(
+    catalog: &SyntheticCatalog,
+    mode: PverMode,
+    adaptation_evidence: DigestEvidence,
+    config: &TrackerConfig,
+    target_results: Vec<TargetResult>,
+    counts: PverCounts,
+) -> Result<PverResult, CertificationError> {
     let runner_artifact_evidence = current_runner_artifact_evidence();
-    passed &= runner_artifact_evidence.state == EvidenceState::Present;
-    let count = targets.len();
-    let mut target_results = Vec::with_capacity(count);
-    let mut targets_passed = 0usize;
-    for (index, target) in targets.iter().enumerate() {
-        let tolerance_pos = micro_units(target.position_tolerance_m)?;
-        let tolerance_vel = micro_units(target.velocity_tolerance_mps)?;
-        let (target_id, target_id_len) = target_id_bytes(&target.id)?;
-        let expected_east_um_s = signed_micro_units(target.east_mps)?;
-        let expected_north_um_s = signed_micro_units(target.north_mps)?;
-        let evidence = match latest.get(index).copied().flatten() {
-            None => TargetResult {
-                target_id: target.id.clone(),
-                state: TargetResultState::MissingOutput,
-                output_time_ns: None,
-                position_error_um: None,
-                position_tolerance_um: tolerance_pos,
-                velocity_error_um_s: None,
-                velocity_tolerance_um_s: tolerance_vel,
-                target_map: oa_techops::PverTargetMapRow {
-                    target_id,
-                    target_id_len,
-                    state: oa_techops::PverTargetMapState::MissingOutput,
-                    output_time_ns: None,
-                    target_lat_e7: target.latitude_e7,
-                    target_lon_e7: target.longitude_e7,
-                    expected_lat_e7: None,
-                    expected_lon_e7: None,
-                    observed_lat_e7: None,
-                    observed_lon_e7: None,
-                    expected_east_um_s,
-                    expected_north_um_s,
-                    observed_east_um_s: None,
-                    observed_north_um_s: None,
-                    east_position_residual_um: None,
-                    north_position_residual_um: None,
-                    east_velocity_residual_um_s: None,
-                    north_velocity_residual_um_s: None,
-                    position_error_um: None,
-                    position_tolerance_um: tolerance_pos,
-                    velocity_error_um_s: None,
-                    velocity_tolerance_um_s: tolerance_vel,
-                },
-            },
-            Some(row) => {
-                let elapsed = (row.t_ns.saturating_sub(BASE_TIME_NS)) as f64 / NS_PER_SECOND as f64;
-                let expected_lat = target.latitude_e7 as f64
-                    + target.north_mps * elapsed / METERS_PER_DEGREE * 10_000_000.0;
-                let cos_lat = (target.latitude_e7 as f64 / 10_000_000.0)
-                    .to_radians()
-                    .cos();
-                let expected_lon = target.longitude_e7 as f64
-                    + target.east_mps * elapsed / (METERS_PER_DEGREE * cos_lat) * 10_000_000.0;
-                let position_error_m =
-                    ((row.lat_e7 as f64 - expected_lat) / 10_000_000.0 * METERS_PER_DEGREE).hypot(
-                        (row.lon_e7 as f64 - expected_lon) / 10_000_000.0
-                            * METERS_PER_DEGREE
-                            * cos_lat,
-                    );
-                let velocity_error_mps = (row.vel_east_mps as f64 - target.east_mps)
-                    .hypot(row.vel_north_mps as f64 - target.north_mps);
-                if !position_error_m.is_finite() || !velocity_error_mps.is_finite() {
-                    return Err(CertificationError::Invalid(
-                        "PVER produced a non-finite target residual",
-                    ));
-                }
-                let position_error_um = micro_units(position_error_m)?;
-                let velocity_error_um_s = micro_units(velocity_error_mps)?;
-                let expected_lat_e7 = coordinate_e7(expected_lat)?;
-                let expected_lon_e7 = coordinate_e7(expected_lon)?;
-                let east_position_residual_um = signed_micro_units(
-                    (row.lon_e7 as f64 - expected_lon) / 10_000_000.0 * METERS_PER_DEGREE * cos_lat,
-                )?;
-                let north_position_residual_um = signed_micro_units(
-                    (row.lat_e7 as f64 - expected_lat) / 10_000_000.0 * METERS_PER_DEGREE,
-                )?;
-                let observed_east_um_s = signed_micro_units(f64::from(row.vel_east_mps))?;
-                let observed_north_um_s = signed_micro_units(f64::from(row.vel_north_mps))?;
-                let east_velocity_residual_um_s =
-                    observed_east_um_s.checked_sub(expected_east_um_s).ok_or(
-                        CertificationError::Invalid("east velocity residual overflow"),
-                    )?;
-                let north_velocity_residual_um_s =
-                    observed_north_um_s.checked_sub(expected_north_um_s).ok_or(
-                        CertificationError::Invalid("north velocity residual overflow"),
-                    )?;
-                let position_ok = within_micro_tolerance(position_error_um, tolerance_pos);
-                let velocity_ok = within_micro_tolerance(velocity_error_um_s, tolerance_vel);
-                let state = match (position_ok, velocity_ok) {
-                    (true, true) => TargetResultState::Passed,
-                    (false, true) => TargetResultState::PositionExceeded,
-                    (true, false) => TargetResultState::VelocityExceeded,
-                    (false, false) => TargetResultState::BothExceeded,
-                };
-                if state == TargetResultState::Passed {
-                    targets_passed = targets_passed
-                        .checked_add(1)
-                        .ok_or(CertificationError::Invalid("PVER target count overflow"))?;
-                }
-                TargetResult {
-                    target_id: target.id.clone(),
-                    state,
-                    output_time_ns: Some(row.t_ns),
-                    position_error_um: Some(position_error_um),
-                    position_tolerance_um: tolerance_pos,
-                    velocity_error_um_s: Some(velocity_error_um_s),
-                    velocity_tolerance_um_s: tolerance_vel,
-                    target_map: oa_techops::PverTargetMapRow {
-                        target_id,
-                        target_id_len,
-                        state: match state {
-                            TargetResultState::Passed => oa_techops::PverTargetMapState::Passed,
-                            TargetResultState::PositionExceeded => {
-                                oa_techops::PverTargetMapState::PositionExceeded
-                            }
-                            TargetResultState::VelocityExceeded => {
-                                oa_techops::PverTargetMapState::VelocityExceeded
-                            }
-                            TargetResultState::BothExceeded => {
-                                oa_techops::PverTargetMapState::BothExceeded
-                            }
-                            TargetResultState::MissingOutput => {
-                                oa_techops::PverTargetMapState::MissingOutput
-                            }
-                        },
-                        output_time_ns: Some(row.t_ns),
-                        target_lat_e7: target.latitude_e7,
-                        target_lon_e7: target.longitude_e7,
-                        expected_lat_e7: Some(expected_lat_e7),
-                        expected_lon_e7: Some(expected_lon_e7),
-                        observed_lat_e7: Some(row.lat_e7),
-                        observed_lon_e7: Some(row.lon_e7),
-                        expected_east_um_s,
-                        expected_north_um_s,
-                        observed_east_um_s: Some(observed_east_um_s),
-                        observed_north_um_s: Some(observed_north_um_s),
-                        east_position_residual_um: Some(east_position_residual_um),
-                        north_position_residual_um: Some(north_position_residual_um),
-                        east_velocity_residual_um_s: Some(east_velocity_residual_um_s),
-                        north_velocity_residual_um_s: Some(north_velocity_residual_um_s),
-                        position_error_um: Some(position_error_um),
-                        position_tolerance_um: tolerance_pos,
-                        velocity_error_um_s: Some(velocity_error_um_s),
-                        velocity_tolerance_um_s: tolerance_vel,
-                    },
-                }
-            }
-        };
-        if evidence.state != TargetResultState::Passed {
-            passed = false;
-        }
-        target_results.push(evidence);
-    }
-    let tracker_config_sha256 = tracker_config_digest(&config)?;
+    let count = target_results.len();
+    let targets_passed = target_results
+        .iter()
+        .filter(|result| result.state == TargetResultState::Passed)
+        .count();
+    let passed = counts.counters_clean
+        && adaptation_evidence.state == EvidenceState::Present
+        && adaptation_evidence.sha256.is_some()
+        && runner_artifact_evidence.state == EvidenceState::Present
+        && targets_passed == count;
+    let tracker_config_sha256 = tracker_config_digest(config)?;
     let runner_build_claim_sha256 = oa_sha256::sha256(oa_build_info::BUILD.as_bytes());
-    let profile_binding_sha256 = adaptation_evidence.sha256.map(|adaptation_sha256| {
-        profile_binding(
-            catalog.sha256,
-            mode,
-            adaptation_sha256,
-            runner_artifact_evidence.sha256.unwrap_or([0; 32]),
-            tracker_config_sha256,
-            runner_build_claim_sha256,
-        )
-    });
+    let profile_binding_sha256 = bound_profile(
+        catalog.sha256,
+        mode,
+        adaptation_evidence,
+        runner_artifact_evidence,
+        tracker_config_sha256,
+        runner_build_claim_sha256,
+    );
     Ok(PverResult {
         mode,
         catalog_version: catalog.version.clone(),
@@ -1211,8 +1195,239 @@ fn run_catalog_impl(
         targets_checked: count,
         targets_passed,
         passed,
-        tracker_loss_rows: losses.saturating_add(output_overflow),
-        tracker_refusals: refused.saturating_add(stats.capacity_refused),
+        tracker_loss_rows: counts.tracker_loss_rows,
+        tracker_refusals: counts.tracker_refusals,
+    })
+}
+
+/// A not-run record binds no catalog, so its catalog digest is exactly zero; any other record
+/// binds a real catalog, so a zero digest there is a sentinel standing in for a value.
+fn catalog_binding_consistent(version: &str, digest: oa_sha256::Digest) -> bool {
+    (version == PVER_NOT_RUN_VERSION) == (digest == [0; 32])
+}
+
+/// A PVER result for a run that could not start because the issued adaptation package was refused
+/// or carried no usable catalog. Target identities and tolerances come from the embedded fixed
+/// catalog so the record has its fixed shape; the catalog version names the run as not run, the
+/// catalog digest is zero because no catalog was bound, every target is `MissingOutput`, the
+/// adaptation evidence is `Refused`, and no profile binding exists. It can never pass.
+fn not_run_pver(mode: PverMode) -> Result<PverResult, CertificationError> {
+    let mut catalog = synthetic_catalog()?;
+    catalog.version = PVER_NOT_RUN_VERSION.to_owned();
+    catalog.sha256 = [0; 32];
+    catalog.adaptation_version = None;
+    let targets = match mode {
+        PverMode::Full => &catalog.full,
+        PverMode::Abbreviated => &catalog.abbreviated,
+    };
+    let mut target_results = Vec::with_capacity(targets.len());
+    for target in targets {
+        target_results.push(missing_target_result(target, &target_frame(target)?));
+    }
+    let config = pver_tracker_config(512);
+    finish_pver(
+        &catalog,
+        mode,
+        DigestEvidence::refused(),
+        &config,
+        target_results,
+        PverCounts {
+            tracker_loss_rows: 0,
+            tracker_refusals: 0,
+            counters_clean: true,
+        },
+    )
+}
+
+/// The profile binding exists only when every digest it covers exists: the adaptation snapshot and
+/// the locally observed runner artifact. A refused artifact is never replaced by zeros.
+fn bound_profile(
+    catalog_sha256: oa_sha256::Digest,
+    mode: PverMode,
+    adaptation: DigestEvidence,
+    runner_artifact: DigestEvidence,
+    tracker_config_sha256: oa_sha256::Digest,
+    runner_build_claim_sha256: oa_sha256::Digest,
+) -> Option<oa_sha256::Digest> {
+    if runner_artifact.state != EvidenceState::Present {
+        return None;
+    }
+    let adaptation_sha256 = adaptation.sha256?;
+    let runner_sha256 = runner_artifact.sha256?;
+    Some(profile_binding(
+        catalog_sha256,
+        mode,
+        adaptation_sha256,
+        runner_sha256,
+        tracker_config_sha256,
+        runner_build_claim_sha256,
+    ))
+}
+
+/// Per-target constants shared by present and missing results.
+struct TargetFrame {
+    id: [u8; 32],
+    id_len: u8,
+    position_tolerance_um: u64,
+    velocity_tolerance_um_s: u64,
+    east_um_s: i64,
+    north_um_s: i64,
+}
+
+fn target_frame(target: &SyntheticTarget) -> Result<TargetFrame, CertificationError> {
+    let (id, id_len) = target_id_bytes(&target.id)?;
+    Ok(TargetFrame {
+        id,
+        id_len,
+        position_tolerance_um: micro_units(target.position_tolerance_m)?,
+        velocity_tolerance_um_s: micro_units(target.velocity_tolerance_mps)?,
+        east_um_s: signed_micro_units(target.east_mps)?,
+        north_um_s: signed_micro_units(target.north_mps)?,
+    })
+}
+
+fn target_map_state(state: TargetResultState) -> oa_techops::PverTargetMapState {
+    match state {
+        TargetResultState::Passed => oa_techops::PverTargetMapState::Passed,
+        TargetResultState::PositionExceeded => oa_techops::PverTargetMapState::PositionExceeded,
+        TargetResultState::VelocityExceeded => oa_techops::PverTargetMapState::VelocityExceeded,
+        TargetResultState::BothExceeded => oa_techops::PverTargetMapState::BothExceeded,
+        TargetResultState::MissingOutput => oa_techops::PverTargetMapState::MissingOutput,
+    }
+}
+
+fn target_result(
+    target: &SyntheticTarget,
+    row: Option<OutRow>,
+) -> Result<TargetResult, CertificationError> {
+    let frame = target_frame(target)?;
+    match row {
+        None => Ok(missing_target_result(target, &frame)),
+        Some(row) => measured_target_result(target, &frame, row),
+    }
+}
+
+fn missing_target_result(target: &SyntheticTarget, frame: &TargetFrame) -> TargetResult {
+    TargetResult {
+        target_id: target.id.clone(),
+        state: TargetResultState::MissingOutput,
+        output_time_ns: None,
+        position_error_um: None,
+        position_tolerance_um: frame.position_tolerance_um,
+        velocity_error_um_s: None,
+        velocity_tolerance_um_s: frame.velocity_tolerance_um_s,
+        target_map: oa_techops::PverTargetMapRow {
+            target_id: frame.id,
+            target_id_len: frame.id_len,
+            state: oa_techops::PverTargetMapState::MissingOutput,
+            output_time_ns: None,
+            target_lat_e7: target.latitude_e7,
+            target_lon_e7: target.longitude_e7,
+            expected_lat_e7: None,
+            expected_lon_e7: None,
+            observed_lat_e7: None,
+            observed_lon_e7: None,
+            expected_east_um_s: frame.east_um_s,
+            expected_north_um_s: frame.north_um_s,
+            observed_east_um_s: None,
+            observed_north_um_s: None,
+            east_position_residual_um: None,
+            north_position_residual_um: None,
+            east_velocity_residual_um_s: None,
+            north_velocity_residual_um_s: None,
+            position_error_um: None,
+            position_tolerance_um: frame.position_tolerance_um,
+            velocity_error_um_s: None,
+            velocity_tolerance_um_s: frame.velocity_tolerance_um_s,
+        },
+    }
+}
+
+fn measured_target_result(
+    target: &SyntheticTarget,
+    frame: &TargetFrame,
+    row: OutRow,
+) -> Result<TargetResult, CertificationError> {
+    let elapsed = (row.t_ns.saturating_sub(BASE_TIME_NS)) as f64 / NS_PER_SECOND as f64;
+    let expected_lat =
+        target.latitude_e7 as f64 + target.north_mps * elapsed / METERS_PER_DEGREE * 10_000_000.0;
+    let cos_lat = (target.latitude_e7 as f64 / 10_000_000.0)
+        .to_radians()
+        .cos();
+    let expected_lon = target.longitude_e7 as f64
+        + target.east_mps * elapsed / (METERS_PER_DEGREE * cos_lat) * 10_000_000.0;
+    let position_error_m = ((row.lat_e7 as f64 - expected_lat) / 10_000_000.0 * METERS_PER_DEGREE)
+        .hypot((row.lon_e7 as f64 - expected_lon) / 10_000_000.0 * METERS_PER_DEGREE * cos_lat);
+    let velocity_error_mps = (row.vel_east_mps as f64 - target.east_mps)
+        .hypot(row.vel_north_mps as f64 - target.north_mps);
+    if !position_error_m.is_finite() || !velocity_error_mps.is_finite() {
+        return Err(CertificationError::Invalid(
+            "PVER produced a non-finite target residual",
+        ));
+    }
+    let position_error_um = micro_units(position_error_m)?;
+    let velocity_error_um_s = micro_units(velocity_error_mps)?;
+    let expected_lat_e7 = coordinate_e7(expected_lat)?;
+    let expected_lon_e7 = coordinate_e7(expected_lon)?;
+    let east_position_residual_um = signed_micro_units(
+        (row.lon_e7 as f64 - expected_lon) / 10_000_000.0 * METERS_PER_DEGREE * cos_lat,
+    )?;
+    let north_position_residual_um =
+        signed_micro_units((row.lat_e7 as f64 - expected_lat) / 10_000_000.0 * METERS_PER_DEGREE)?;
+    let observed_east_um_s = signed_micro_units(f64::from(row.vel_east_mps))?;
+    let observed_north_um_s = signed_micro_units(f64::from(row.vel_north_mps))?;
+    let east_velocity_residual_um_s =
+        observed_east_um_s
+            .checked_sub(frame.east_um_s)
+            .ok_or(CertificationError::Invalid(
+                "east velocity residual overflow",
+            ))?;
+    let north_velocity_residual_um_s =
+        observed_north_um_s
+            .checked_sub(frame.north_um_s)
+            .ok_or(CertificationError::Invalid(
+                "north velocity residual overflow",
+            ))?;
+    let position_ok = within_micro_tolerance(position_error_um, frame.position_tolerance_um);
+    let velocity_ok = within_micro_tolerance(velocity_error_um_s, frame.velocity_tolerance_um_s);
+    let state = match (position_ok, velocity_ok) {
+        (true, true) => TargetResultState::Passed,
+        (false, true) => TargetResultState::PositionExceeded,
+        (true, false) => TargetResultState::VelocityExceeded,
+        (false, false) => TargetResultState::BothExceeded,
+    };
+    Ok(TargetResult {
+        target_id: target.id.clone(),
+        state,
+        output_time_ns: Some(row.t_ns),
+        position_error_um: Some(position_error_um),
+        position_tolerance_um: frame.position_tolerance_um,
+        velocity_error_um_s: Some(velocity_error_um_s),
+        velocity_tolerance_um_s: frame.velocity_tolerance_um_s,
+        target_map: oa_techops::PverTargetMapRow {
+            target_id: frame.id,
+            target_id_len: frame.id_len,
+            state: target_map_state(state),
+            output_time_ns: Some(row.t_ns),
+            target_lat_e7: target.latitude_e7,
+            target_lon_e7: target.longitude_e7,
+            expected_lat_e7: Some(expected_lat_e7),
+            expected_lon_e7: Some(expected_lon_e7),
+            observed_lat_e7: Some(row.lat_e7),
+            observed_lon_e7: Some(row.lon_e7),
+            expected_east_um_s: frame.east_um_s,
+            expected_north_um_s: frame.north_um_s,
+            observed_east_um_s: Some(observed_east_um_s),
+            observed_north_um_s: Some(observed_north_um_s),
+            east_position_residual_um: Some(east_position_residual_um),
+            north_position_residual_um: Some(north_position_residual_um),
+            east_velocity_residual_um_s: Some(east_velocity_residual_um_s),
+            north_velocity_residual_um_s: Some(north_velocity_residual_um_s),
+            position_error_um: Some(position_error_um),
+            position_tolerance_um: frame.position_tolerance_um,
+            velocity_error_um_s: Some(velocity_error_um_s),
+            velocity_tolerance_um_s: frame.velocity_tolerance_um_s,
+        },
     })
 }
 
@@ -1463,7 +1678,9 @@ pub fn observe_processor_evidence(
 
 /// Prepare a complete attempt from an explicit expected inventory and per-processor local
 /// evidence sources. Missing IDs are retained as `Missing`; failed local reads or G2 verification
-/// become `Refused`. This function never infers a healthy result from absent data.
+/// become `Refused`. A PVER package that fails verification or carries no catalog is recorded the
+/// same way: PVER is not run and the attempt is `NotCertified`. This function never infers a
+/// healthy result from absent data.
 fn prepare_certification(
     request: CertificationRequest,
 ) -> Result<Certification, CertificationError> {
@@ -1533,31 +1750,23 @@ fn prepare_certification(
             "processor inventory or path exceeds its fixed bound",
         ));
     }
-    let pver_adaptation = match sources
+    // A refused or catalog-less PVER package is evidence, not an early exit: the run is recorded
+    // as NotCertified with PVER not run. Only a request with no adaptation package at all, which
+    // names no PVER source, is refused as a malformed request.
+    let pver = match sources
         .iter()
         .find_map(|source| source.adaptation_package.as_ref())
     {
-        Some((root, manifest_pin)) => {
-            let package = oa_adapt::manifest::verify_current(root, *manifest_pin)
-                .map_err(CertificationError::Adaptation)?;
-            let bytes = package
-                .pver_catalog_bytes()
-                .ok_or(CertificationError::Catalog(
-                    "verified package has no issued PVER catalog",
-                ))?;
-            let catalog = parse_pver_catalog(bytes, package.identity().adaptation_version)?;
-            (
-                catalog,
-                DigestEvidence::present(package.identity().snapshot_sha256),
-            )
-        }
+        Some((root, manifest_pin)) => match pver_catalog_from_package(root, *manifest_pin) {
+            Ok((catalog, adaptation)) => run_catalog(&catalog, mode, adaptation)?,
+            Err(_) => not_run_pver(mode)?,
+        },
         None => {
             return Err(CertificationError::Catalog(
                 "issued PVER catalog package is required",
             ))
         }
     };
-    let pver = run_catalog(&pver_adaptation.0, mode, pver_adaptation.1)?;
     let processor_evidence = sources
         .iter()
         .map(|source| {
@@ -1589,6 +1798,25 @@ fn prepare_certification(
     Ok(certification)
 }
 
+/// Verify the issued package and parse its PVER catalog, with the snapshot digest as evidence.
+fn pver_catalog_from_package(
+    root: &Path,
+    manifest_pin: oa_sha256::Digest,
+) -> Result<(SyntheticCatalog, DigestEvidence), CertificationError> {
+    let package = oa_adapt::manifest::verify_current(root, manifest_pin)
+        .map_err(CertificationError::Adaptation)?;
+    let bytes = package
+        .pver_catalog_bytes()
+        .ok_or(CertificationError::Catalog(
+            "verified package has no issued PVER catalog",
+        ))?;
+    let catalog = parse_pver_catalog(bytes, package.identity().adaptation_version)?;
+    Ok((
+        catalog,
+        DigestEvidence::present(package.identity().snapshot_sha256),
+    ))
+}
+
 /// Run the fixed synthetic PVER, gather all stated processor evidence, decide the outcome, and
 /// return it only after the append-only audit event commits successfully.
 pub fn record_certification(
@@ -1607,23 +1835,19 @@ pub fn record_certification(
     })
 }
 
-/// Decide certification using the actual PVER result, all processor digest comparisons, and the
-/// exception text. Every mismatch and failed check forces NotCertified.
-fn decide_certification(
+/// Validate the caller-controlled decision inputs and return the sorted expected processor IDs.
+fn validated_expected_ids(
     principal_id: u64,
-    time_ns: u64,
-    service_id: String,
-    pver: PverResult,
-    expected_processor_ids: Vec<u32>,
-    processors: Vec<ProcessorEvidence>,
-    exceptions: String,
-) -> Result<Certification, CertificationError> {
+    service_id: &str,
+    expected_processor_ids: &[u32],
+    processor_count: usize,
+) -> Result<Vec<u32>, CertificationError> {
     if principal_id == 0
         || service_id.is_empty()
         || service_id.len() > 96
         || expected_processor_ids.is_empty()
         || expected_processor_ids.len() > 128
-        || processors.len() > 128
+        || processor_count > 128
     {
         return Err(CertificationError::Invalid(
             "principal, service, or processor inventory is invalid",
@@ -1634,7 +1858,7 @@ fn decide_certification(
             "expected processor IDs must be nonzero",
         ));
     }
-    let mut expected_sorted = expected_processor_ids.clone();
+    let mut expected_sorted = expected_processor_ids.to_vec();
     expected_sorted.sort_unstable();
     if expected_sorted
         .windows(2)
@@ -1644,21 +1868,12 @@ fn decide_certification(
             "expected processor IDs must be unique",
         ));
     }
-    let expected_processor_ids = expected_sorted;
-    let mut observed_processor_ids = processors
-        .iter()
-        .map(|processor| processor.processor_id)
-        .collect::<Vec<_>>();
-    observed_processor_ids.sort_unstable();
-    let mut normalized_processors = processors;
-    for processor in &mut normalized_processors {
-        normalize_processor_evidence(processor);
-    }
-    if exceptions.len() > MAX_EXCEPTION_BYTES {
-        return Err(CertificationError::Invalid(
-            "exception text exceeds 1024 bytes",
-        ));
-    }
+    Ok(expected_sorted)
+}
+
+/// The PVER result must be exactly the fixed-catalog contract: identities, bindings, per-target
+/// states, counts, and the freshness of every pass.
+fn pver_contract_holds(pver: &PverResult) -> bool {
     let expected_targets = match pver.mode {
         PverMode::Full => 6,
         PverMode::Abbreviated => 3,
@@ -1677,19 +1892,7 @@ fn decide_certification(
                 let map = result.target_map;
                 let id_len = usize::from(map.target_id_len);
                 let map_id = map.target_id.get(..id_len).unwrap_or(&[]);
-                let expected_map_state = match result.state {
-                    TargetResultState::MissingOutput => {
-                        oa_techops::PverTargetMapState::MissingOutput
-                    }
-                    TargetResultState::Passed => oa_techops::PverTargetMapState::Passed,
-                    TargetResultState::PositionExceeded => {
-                        oa_techops::PverTargetMapState::PositionExceeded
-                    }
-                    TargetResultState::VelocityExceeded => {
-                        oa_techops::PverTargetMapState::VelocityExceeded
-                    }
-                    TargetResultState::BothExceeded => oa_techops::PverTargetMapState::BothExceeded,
-                };
+                let expected_map_state = target_map_state(result.state);
                 let map_presence_valid = if result.state == TargetResultState::MissingOutput {
                     map.output_time_ns.is_none()
                         && map.expected_lat_e7.is_none()
@@ -1763,26 +1966,28 @@ fn decide_certification(
                                 return false;
                             }
                             if result.state == TargetResultState::Passed {
+                                // A pass on anything but the final report is stale output.
+                                if result.output_time_ns != Some(FINAL_REPORT_NS) {
+                                    return false;
+                                }
                                 checked_target_results = checked_target_results.saturating_add(1);
                             }
                             true
                         }
                     }
             });
-    if !digest_evidence_consistent(pver.adaptation_evidence)
+    !(!digest_evidence_consistent(pver.adaptation_evidence)
         || pver.full_catalog_targets.len() != MAX_CATALOG_TARGETS
         || pver.abbreviated_catalog_targets.len() != 3
         || pver.profile_binding_sha256
-            != pver.adaptation_evidence.sha256.map(|digest| {
-                profile_binding(
-                    pver.catalog_sha256,
-                    pver.mode,
-                    digest,
-                    pver.runner_artifact_evidence.sha256.unwrap_or([0; 32]),
-                    pver.tracker_config_sha256,
-                    pver.runner_build_claim_sha256,
-                )
-            })
+            != bound_profile(
+                pver.catalog_sha256,
+                pver.mode,
+                pver.adaptation_evidence,
+                pver.runner_artifact_evidence,
+                pver.tracker_config_sha256,
+                pver.runner_build_claim_sha256,
+            )
         || pver.targets_checked != expected_targets
         || pver.targets_passed > pver.targets_checked
         || !target_results_valid
@@ -1795,12 +2000,24 @@ fn decide_certification(
                 || pver.adaptation_evidence.sha256.is_none()))
         || (pver.passed
             && (pver.runner_artifact_evidence.state != EvidenceState::Present
-                || pver.runner_artifact_evidence.sha256.is_none()))
-    {
-        return Err(CertificationError::Invalid(
-            "PVER result does not match the fixed catalog contract",
-        ));
-    }
+                || pver.runner_artifact_evidence.sha256.is_none())))
+}
+
+/// The processor evidence of one decision, with every finding it implies.
+struct ProcessorFindings {
+    complete: Vec<ProcessorEvidence>,
+    missing: Vec<u32>,
+    duplicate: Vec<u32>,
+    unexpected: Vec<u32>,
+}
+
+/// One evidence row per expected processor (missing or invalid when absent or repeated) plus one
+/// per unexpected observed processor, sorted by ID.
+fn complete_processor_set(
+    expected_processor_ids: &[u32],
+    observed_processor_ids: &[u32],
+    normalized_processors: &[ProcessorEvidence],
+) -> Result<ProcessorFindings, CertificationError> {
     let mut complete_processors = Vec::with_capacity(expected_processor_ids.len());
     let missing_processor_ids = expected_processor_ids
         .iter()
@@ -1818,7 +2035,7 @@ fn decide_certification(
         .collect::<Vec<_>>();
     duplicate_processor_ids.sort_unstable();
     duplicate_processor_ids.dedup();
-    for processor_id in &expected_processor_ids {
+    for processor_id in expected_processor_ids {
         let mut matching = normalized_processors
             .iter()
             .filter(|p| p.processor_id == *processor_id);
@@ -1852,27 +2069,71 @@ fn decide_certification(
         ));
     }
     complete_processors.sort_by_key(|p| p.processor_id);
-    let mismatch = pver.adaptation_evidence.state != EvidenceState::Present
-        || pver.adaptation_evidence.sha256.is_none()
-        || !unexpected_processor_ids.is_empty()
-        || !missing_processor_ids.is_empty()
-        || !duplicate_processor_ids.is_empty()
-        || complete_processors.iter().any(|p| {
-            p.expected_software.state != EvidenceState::Present
-                || p.observed_software.state != EvidenceState::Present
-                || p.expected_adaptation.state != EvidenceState::Present
-                || p.observed_adaptation.state != EvidenceState::Present
-                || p.expected_software.sha256 != p.observed_software.sha256
-                || p.expected_adaptation.sha256 != p.observed_adaptation.sha256
-                || p.expected_adaptation.sha256 != pver.adaptation_evidence.sha256
-        });
-    let outcome = if !pver.passed || mismatch {
-        CertificationOutcome::NotCertified
-    } else if exceptions.is_empty() {
-        CertificationOutcome::Certified
-    } else {
-        CertificationOutcome::CertifiedWithExceptions
-    };
+    Ok(ProcessorFindings {
+        complete: complete_processors,
+        missing: missing_processor_ids,
+        duplicate: duplicate_processor_ids,
+        unexpected: unexpected_processor_ids,
+    })
+}
+
+/// Decide certification using the actual PVER result, all processor digest comparisons, and the
+/// exception text. Every mismatch and failed check forces NotCertified.
+fn decide_certification(
+    principal_id: u64,
+    time_ns: u64,
+    service_id: String,
+    pver: PverResult,
+    expected_processor_ids: Vec<u32>,
+    processors: Vec<ProcessorEvidence>,
+    exceptions: String,
+) -> Result<Certification, CertificationError> {
+    let expected_processor_ids = validated_expected_ids(
+        principal_id,
+        &service_id,
+        &expected_processor_ids,
+        processors.len(),
+    )?;
+    let mut observed_processor_ids = processors
+        .iter()
+        .map(|processor| processor.processor_id)
+        .collect::<Vec<_>>();
+    observed_processor_ids.sort_unstable();
+    let mut normalized_processors = processors;
+    for processor in &mut normalized_processors {
+        normalize_processor_evidence(processor);
+    }
+    if exceptions.len() > MAX_EXCEPTION_BYTES {
+        return Err(CertificationError::Invalid(
+            "exception text exceeds 1024 bytes",
+        ));
+    }
+    if !pver_contract_holds(&pver)
+        || !catalog_binding_consistent(&pver.catalog_version, pver.catalog_sha256)
+        || (pver.catalog_version == PVER_NOT_RUN_VERSION && pver.passed)
+    {
+        return Err(CertificationError::Invalid(
+            "PVER result does not match the fixed catalog contract",
+        ));
+    }
+    let ProcessorFindings {
+        complete: complete_processors,
+        missing: missing_processor_ids,
+        duplicate: duplicate_processor_ids,
+        unexpected: unexpected_processor_ids,
+    } = complete_processor_set(
+        &expected_processor_ids,
+        &observed_processor_ids,
+        &normalized_processors,
+    )?;
+    let mismatch = processor_mismatch(
+        pver.adaptation_evidence,
+        &unexpected_processor_ids,
+        &missing_processor_ids,
+        &duplicate_processor_ids,
+        &complete_processors,
+    );
+    let outcome = decided_outcome(pver.passed, mismatch, exceptions.is_empty());
     Ok(Certification {
         principal_id,
         authorization_registry_sha256: [0; 32],
@@ -1890,6 +2151,45 @@ fn decide_certification(
         outcome,
         exceptions,
     })
+}
+
+/// True when the PVER adaptation evidence, the processor findings or any processor digest pair
+/// forbids certification. Shared by the decision and by the report's re-derivation.
+fn processor_mismatch(
+    adaptation: DigestEvidence,
+    unexpected: &[u32],
+    missing: &[u32],
+    duplicate: &[u32],
+    processors: &[ProcessorEvidence],
+) -> bool {
+    adaptation.state != EvidenceState::Present
+        || adaptation.sha256.is_none()
+        || !unexpected.is_empty()
+        || !missing.is_empty()
+        || !duplicate.is_empty()
+        || processors.iter().any(|p| {
+            p.expected_software.state != EvidenceState::Present
+                || p.observed_software.state != EvidenceState::Present
+                || p.expected_adaptation.state != EvidenceState::Present
+                || p.observed_adaptation.state != EvidenceState::Present
+                || p.expected_software.sha256 != p.observed_software.sha256
+                || p.expected_adaptation.sha256 != p.observed_adaptation.sha256
+                || p.expected_adaptation.sha256 != adaptation.sha256
+        })
+}
+
+fn decided_outcome(
+    pver_passed: bool,
+    mismatch: bool,
+    exceptions_empty: bool,
+) -> CertificationOutcome {
+    if !pver_passed || mismatch {
+        CertificationOutcome::NotCertified
+    } else if exceptions_empty {
+        CertificationOutcome::Certified
+    } else {
+        CertificationOutcome::CertifiedWithExceptions
+    }
 }
 
 /// Hash the processor's observed software artifact bytes through the `oa-build-info` shell API.
@@ -2129,15 +2429,24 @@ fn append_digest_evidence(out: &mut Vec<u8>, evidence: DigestEvidence) {
     }
 }
 
-fn decode_details(bytes: &[u8]) -> Result<String, CertificationError> {
-    let mut cursor = 0usize;
-    let magic = take(bytes, &mut cursor, DETAILS_MAGIC.len())?;
-    let schema_v7 = magic == DETAILS_MAGIC_V7;
-    let schema_v6 = schema_v7 || magic == DETAILS_MAGIC_V6;
-    let schema_v5 = schema_v6 || magic == DETAILS_MAGIC_V5;
-    let schema_v4 = schema_v5 || magic == DETAILS_MAGIC_V4;
-    let schema_v3 = schema_v4 || magic == DETAILS_MAGIC;
-    let schema_v2 = if schema_v3 || magic == DETAILS_MAGIC_V2 {
+/// Which detail schema one record uses; each flag includes every later schema.
+#[derive(Clone, Copy)]
+struct Schema {
+    v2: bool,
+    v3: bool,
+    v4: bool,
+    v5: bool,
+    v6: bool,
+    v7: bool,
+}
+
+fn schema_of(magic: &[u8]) -> Result<Schema, CertificationError> {
+    let v7 = magic == DETAILS_MAGIC_V7;
+    let v6 = v7 || magic == DETAILS_MAGIC_V6;
+    let v5 = v6 || magic == DETAILS_MAGIC_V5;
+    let v4 = v5 || magic == DETAILS_MAGIC_V4;
+    let v3 = v4 || magic == DETAILS_MAGIC;
+    let v2 = if v3 || magic == DETAILS_MAGIC_V2 {
         true
     } else if magic == DETAILS_MAGIC_V1 {
         false
@@ -2146,199 +2455,450 @@ fn decode_details(bytes: &[u8]) -> Result<String, CertificationError> {
             "audit detail schema is unsupported",
         ));
     };
-    let outcome = match read_u8(bytes, &mut cursor)? {
+    Ok(Schema {
+        v2,
+        v3,
+        v4,
+        v5,
+        v6,
+        v7,
+    })
+}
+
+/// The fixed leading fields of one record.
+struct DetailsHead {
+    outcome_code: u8,
+    outcome: &'static str,
+    mode: &'static str,
+    passed: bool,
+    checked: u16,
+    passed_targets: u16,
+    losses: u64,
+    refusals: u64,
+    catalog_digest: oa_sha256::Digest,
+    catalog_version: Option<String>,
+    adaptation_version: Option<u64>,
+}
+
+fn decode_head(
+    bytes: &[u8],
+    cursor: &mut usize,
+    schema: Schema,
+) -> Result<DetailsHead, CertificationError> {
+    let outcome_code = read_u8(bytes, cursor)?;
+    let outcome = match outcome_code {
         1 => "certified",
         2 => "certified_with_exceptions",
         3 => "not_certified",
         _ => return Err(CertificationError::Invalid("audit outcome is invalid")),
     };
-    let mode = match read_u8(bytes, &mut cursor)? {
+    let mode = match read_u8(bytes, cursor)? {
         1 => "full",
         2 => "abbreviated",
         _ => return Err(CertificationError::Invalid("audit PVER mode is invalid")),
     };
-    let passed = match read_u8(bytes, &mut cursor)? {
-        0 => "false",
-        1 => "true",
+    let passed = match read_u8(bytes, cursor)? {
+        0 => false,
+        1 => true,
         _ => return Err(CertificationError::Invalid("audit PVER result is invalid")),
     };
-    let checked = read_u16(bytes, &mut cursor)?;
-    let passed_targets = read_u16(bytes, &mut cursor)?;
-    let losses = read_u64(bytes, &mut cursor)?;
-    let refusals = read_u64(bytes, &mut cursor)?;
-    let catalog_digest = read_digest(bytes, &mut cursor)?;
-    let (catalog_version, adaptation_version) = if schema_v6 {
-        let len = usize::from(read_u8(bytes, &mut cursor)?);
+    let checked = read_u16(bytes, cursor)?;
+    let passed_targets = read_u16(bytes, cursor)?;
+    if passed_targets > checked {
+        return Err(CertificationError::Invalid(
+            "audit passed targets exceed checked targets",
+        ));
+    }
+    let losses = read_u64(bytes, cursor)?;
+    let refusals = read_u64(bytes, cursor)?;
+    let catalog_digest = read_digest(bytes, cursor)?;
+    let (catalog_version, adaptation_version) = if schema.v6 {
+        let len = usize::from(read_u8(bytes, cursor)?);
         if len == 0 || len > 64 {
             return Err(CertificationError::Invalid(
                 "audit catalog version length is invalid",
             ));
         }
-        let version = std::str::from_utf8(take(bytes, &mut cursor, len)?)
+        let version = std::str::from_utf8(take(bytes, cursor, len)?)
             .map_err(|_| CertificationError::Invalid("audit catalog version is not UTF-8"))?;
-        let issued = read_u64(bytes, &mut cursor)?;
+        let issued = read_u64(bytes, cursor)?;
         (Some(version.to_owned()), (issued != 0).then_some(issued))
     } else {
         (None, None)
     };
-    let (tracker_config_digest, runner_build_digest, target_report) = if schema_v2 {
-        let config_digest = read_digest(bytes, &mut cursor)?;
-        let runner_digest = read_digest(bytes, &mut cursor)?;
-        let (registry_digest, authorization_level) = if schema_v3 {
-            let registry = read_digest(bytes, &mut cursor)?;
-            let level = match read_u8(bytes, &mut cursor)? {
-                1 => "configure_claim",
-                _ => {
-                    return Err(CertificationError::Invalid(
-                        "audit authorization claim is invalid",
-                    ))
-                }
-            };
-            (Some(registry), level)
-        } else {
-            (None, "unbound_legacy")
-        };
-        let expected_inventory_digest = if schema_v4 {
-            let digest = read_digest(bytes, &mut cursor)?;
-            if digest == [0; 32] {
-                return Err(CertificationError::Invalid(
-                    "audit expected roster digest is absent",
-                ));
-            }
-            Some(digest)
-        } else {
-            None
-        };
-        let runner_artifact = read_digest_evidence(bytes, &mut cursor)?;
-        if !digest_evidence_consistent(runner_artifact) {
+    if let Some(version) = &catalog_version {
+        if !catalog_binding_consistent(version, catalog_digest) {
             return Err(CertificationError::Invalid(
-                "audit runner artifact evidence is inconsistent",
+                "audit catalog digest disagrees with its not-run marker",
             ));
         }
-        let target_count = usize::from(read_u8(bytes, &mut cursor)?);
-        if target_count != usize::from(checked) || target_count > MAX_CATALOG_TARGETS {
-            return Err(CertificationError::Invalid(
-                "audit PVER target result count is invalid",
-            ));
-        }
-        let mut lines = String::new();
-        if let Some(registry) = registry_digest {
-            use std::fmt::Write as _;
-            let _ = writeln!(
-                &mut lines,
-                "authorization_level_claim={authorization_level}\nauthorization_registry_sha256={}",
-                oa_sha256::to_hex(&registry)
-            );
-        }
-        if let Some(inventory) = expected_inventory_digest {
-            use std::fmt::Write as _;
-            let _ = writeln!(
-                &mut lines,
-                "expected_inventory_sha256={}",
-                oa_sha256::to_hex(&inventory)
-            );
-        }
-        let mut ids = Vec::with_capacity(target_count);
-        for _ in 0..target_count {
-            let id_len = usize::from(read_u8(bytes, &mut cursor)?);
-            if id_len == 0 || id_len > 32 {
+    }
+    Ok(DetailsHead {
+        outcome_code,
+        outcome,
+        mode,
+        passed,
+        checked,
+        passed_targets,
+        losses,
+        refusals,
+        catalog_digest,
+        catalog_version,
+        adaptation_version,
+    })
+}
+
+/// The bindings, runner evidence and per-target lines of schemas v2 and later.
+#[derive(Default)]
+struct DecodedBindings {
+    tracker_config_digest: Option<oa_sha256::Digest>,
+    runner_build_digest: Option<oa_sha256::Digest>,
+    runner_artifact: Option<DigestEvidence>,
+    target_state_codes: Vec<u8>,
+    lines: Option<String>,
+}
+
+fn decode_bindings(
+    bytes: &[u8],
+    cursor: &mut usize,
+    schema: Schema,
+    checked: u16,
+) -> Result<DecodedBindings, CertificationError> {
+    use std::fmt::Write as _;
+    if !schema.v2 {
+        return Ok(DecodedBindings::default());
+    }
+    let config_digest = read_digest(bytes, cursor)?;
+    let runner_digest = read_digest(bytes, cursor)?;
+    let (registry_digest, authorization_level) = if schema.v3 {
+        let registry = read_digest(bytes, cursor)?;
+        let level = match read_u8(bytes, cursor)? {
+            1 => "configure_claim",
+            _ => {
                 return Err(CertificationError::Invalid(
-                    "audit PVER target ID length is invalid",
-                ));
+                    "audit authorization claim is invalid",
+                ))
             }
-            let id = std::str::from_utf8(take(bytes, &mut cursor, id_len)?)
-                .map_err(|_| CertificationError::Invalid("audit PVER target ID is not UTF-8"))?;
-            if id
-                .bytes()
-                .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'-')
-                || ids.iter().any(|existing| existing == id)
-            {
-                return Err(CertificationError::Invalid(
-                    "audit PVER target ID is invalid or duplicate",
-                ));
-            }
-            ids.push(id.to_owned());
-            let state = match read_u8(bytes, &mut cursor)? {
-                1 => "missing_output",
-                2 => "passed",
-                3 => "position_exceeded",
-                4 => "velocity_exceeded",
-                5 => "both_exceeded",
-                _ => {
-                    return Err(CertificationError::Invalid(
-                        "audit PVER target state is invalid",
-                    ))
-                }
-            };
-            let output_time_ns = read_i64(bytes, &mut cursor)?;
-            let position_error_um = read_u64(bytes, &mut cursor)?;
-            let position_tolerance_um = read_u64(bytes, &mut cursor)?;
-            let velocity_error_um_s = read_u64(bytes, &mut cursor)?;
-            let velocity_tolerance_um_s = read_u64(bytes, &mut cursor)?;
-            let missing = state == "missing_output";
-            let map_report = if schema_v7 {
-                let target_lat_e7 = read_i32(bytes, &mut cursor)?;
-                let target_lon_e7 = read_i32(bytes, &mut cursor)?;
-                let expected_east_um_s = read_i64(bytes, &mut cursor)?;
-                let expected_north_um_s = read_i64(bytes, &mut cursor)?;
-                let present = match read_u8(bytes, &mut cursor)? {
-                    0 => false,
-                    1 => true,
-                    _ => {
-                        return Err(CertificationError::Invalid(
-                            "target map presence marker is invalid",
-                        ))
-                    }
-                };
-                if present == missing {
-                    return Err(CertificationError::Invalid(
-                        "target map presence disagrees with PVER state",
-                    ));
-                }
-                if present {
-                    let expected_lat_e7 = read_i32(bytes, &mut cursor)?;
-                    let expected_lon_e7 = read_i32(bytes, &mut cursor)?;
-                    let observed_lat_e7 = read_i32(bytes, &mut cursor)?;
-                    let observed_lon_e7 = read_i32(bytes, &mut cursor)?;
-                    let observed_east_um_s = read_i64(bytes, &mut cursor)?;
-                    let observed_north_um_s = read_i64(bytes, &mut cursor)?;
-                    let east_position_residual_um = read_i64(bytes, &mut cursor)?;
-                    let north_position_residual_um = read_i64(bytes, &mut cursor)?;
-                    let east_velocity_residual_um_s = read_i64(bytes, &mut cursor)?;
-                    let north_velocity_residual_um_s = read_i64(bytes, &mut cursor)?;
-                    format!(
-                        "target_lat_e7={target_lat_e7},target_lon_e7={target_lon_e7},expected_lat_e7={expected_lat_e7},expected_lon_e7={expected_lon_e7},observed_lat_e7={observed_lat_e7},observed_lon_e7={observed_lon_e7},expected_east_um_s={expected_east_um_s},expected_north_um_s={expected_north_um_s},observed_east_um_s={observed_east_um_s},observed_north_um_s={observed_north_um_s},east_position_residual_um={east_position_residual_um},north_position_residual_um={north_position_residual_um},east_velocity_residual_um_s={east_velocity_residual_um_s},north_velocity_residual_um_s={north_velocity_residual_um_s}")
-                } else {
-                    format!("target_lat_e7={target_lat_e7},target_lon_e7={target_lon_e7},expected_lat_e7=absent,expected_lon_e7=absent,observed_lat_e7=absent,observed_lon_e7=absent,expected_east_um_s={expected_east_um_s},expected_north_um_s={expected_north_um_s},observed_east_um_s=absent,observed_north_um_s=absent,east_position_residual_um=absent,north_position_residual_um=absent,east_velocity_residual_um_s=absent,north_velocity_residual_um_s=absent")
-                }
-            } else {
-                String::from("target_map=unavailable_legacy")
-            };
-            if position_tolerance_um == 0
-                || velocity_tolerance_um_s == 0
-                || (missing
-                    && (output_time_ns != 0 || position_error_um != 0 || velocity_error_um_s != 0))
-                || (!missing && output_time_ns <= 0)
-            {
-                return Err(CertificationError::Invalid(
-                    "audit PVER target evidence is inconsistent",
-                ));
-            }
-            use std::fmt::Write as _;
-            let _ = writeln!(
-                &mut lines,
-                "pver_target={id},state={state},output_time_ns={},position_error_um={},position_tolerance_um={},velocity_error_um_s={},velocity_tolerance_um_s={},registration_qc={map_report}",
-                if missing { "absent".to_owned() } else { output_time_ns.to_string() },
-                if missing { "absent".to_owned() } else { position_error_um.to_string() },
-                position_tolerance_um,
-                if missing { "absent".to_owned() } else { velocity_error_um_s.to_string() },
-                velocity_tolerance_um_s,
-            );
-        }
-        (Some(config_digest), Some(runner_digest), Some(lines))
+        };
+        (Some(registry), level)
     } else {
-        (None, None, None)
+        (None, "unbound_legacy")
     };
+    let expected_inventory_digest = if schema.v4 {
+        let digest = read_digest(bytes, cursor)?;
+        if digest == [0; 32] {
+            return Err(CertificationError::Invalid(
+                "audit expected roster digest is absent",
+            ));
+        }
+        Some(digest)
+    } else {
+        None
+    };
+    let runner_artifact = read_digest_evidence(bytes, cursor)?;
+    if !digest_evidence_consistent(runner_artifact) {
+        return Err(CertificationError::Invalid(
+            "audit runner artifact evidence is inconsistent",
+        ));
+    }
+    let target_count = usize::from(read_u8(bytes, cursor)?);
+    if target_count != usize::from(checked) || target_count > MAX_CATALOG_TARGETS {
+        return Err(CertificationError::Invalid(
+            "audit PVER target result count is invalid",
+        ));
+    }
+    let mut lines = String::new();
+    if let Some(registry) = registry_digest {
+        let _ = writeln!(
+            &mut lines,
+            "authorization_level_claim={authorization_level}\nauthorization_registry_sha256={}",
+            oa_sha256::to_hex(&registry)
+        );
+    }
+    if let Some(inventory) = expected_inventory_digest {
+        let _ = writeln!(
+            &mut lines,
+            "expected_inventory_sha256={}",
+            oa_sha256::to_hex(&inventory)
+        );
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(target_count);
+    let mut target_state_codes = Vec::with_capacity(target_count);
+    for _ in 0..target_count {
+        target_state_codes.push(decode_target_row(
+            bytes, cursor, schema, &mut ids, &mut lines,
+        )?);
+    }
+    Ok(DecodedBindings {
+        tracker_config_digest: Some(config_digest),
+        runner_build_digest: Some(runner_digest),
+        runner_artifact: Some(runner_artifact),
+        target_state_codes,
+        lines: Some(lines),
+    })
+}
+
+/// One per-target row: validates it, appends its report line, and returns the state code.
+fn decode_target_row(
+    bytes: &[u8],
+    cursor: &mut usize,
+    schema: Schema,
+    ids: &mut Vec<String>,
+    lines: &mut String,
+) -> Result<u8, CertificationError> {
+    use std::fmt::Write as _;
+    let id_len = usize::from(read_u8(bytes, cursor)?);
+    if id_len == 0 || id_len > 32 {
+        return Err(CertificationError::Invalid(
+            "audit PVER target ID length is invalid",
+        ));
+    }
+    let id = std::str::from_utf8(take(bytes, cursor, id_len)?)
+        .map_err(|_| CertificationError::Invalid("audit PVER target ID is not UTF-8"))?;
+    if id
+        .bytes()
+        .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'-')
+        || ids.iter().any(|existing| existing == id)
+    {
+        return Err(CertificationError::Invalid(
+            "audit PVER target ID is invalid or duplicate",
+        ));
+    }
+    ids.push(id.to_owned());
+    let state_code = read_u8(bytes, cursor)?;
+    let state = match state_code {
+        1 => "missing_output",
+        2 => "passed",
+        3 => "position_exceeded",
+        4 => "velocity_exceeded",
+        5 => "both_exceeded",
+        _ => {
+            return Err(CertificationError::Invalid(
+                "audit PVER target state is invalid",
+            ))
+        }
+    };
+    let output_time_ns = read_i64(bytes, cursor)?;
+    let position_error_um = read_u64(bytes, cursor)?;
+    let position_tolerance_um = read_u64(bytes, cursor)?;
+    let velocity_error_um_s = read_u64(bytes, cursor)?;
+    let velocity_tolerance_um_s = read_u64(bytes, cursor)?;
+    let missing = state == "missing_output";
+    let map_report = if schema.v7 {
+        decode_target_map(bytes, cursor, missing)?
+    } else {
+        String::from("target_map=unavailable_legacy")
+    };
+    if position_tolerance_um == 0
+        || velocity_tolerance_um_s == 0
+        || (missing && (output_time_ns != 0 || position_error_um != 0 || velocity_error_um_s != 0))
+        || (!missing && output_time_ns <= 0)
+    {
+        return Err(CertificationError::Invalid(
+            "audit PVER target evidence is inconsistent",
+        ));
+    }
+    let _ = writeln!(
+        lines,
+        "pver_target={id},state={state},output_time_ns={},position_error_um={},position_tolerance_um={},velocity_error_um_s={},velocity_tolerance_um_s={},registration_qc={map_report}",
+        if missing { "absent".to_owned() } else { output_time_ns.to_string() },
+        if missing { "absent".to_owned() } else { position_error_um.to_string() },
+        position_tolerance_um,
+        if missing { "absent".to_owned() } else { velocity_error_um_s.to_string() },
+        velocity_tolerance_um_s,
+    );
+    Ok(state_code)
+}
+
+/// The schema-v7 registration/QC block of one target, as its report text.
+fn decode_target_map(
+    bytes: &[u8],
+    cursor: &mut usize,
+    missing: bool,
+) -> Result<String, CertificationError> {
+    let target_lat_e7 = read_i32(bytes, cursor)?;
+    let target_lon_e7 = read_i32(bytes, cursor)?;
+    let expected_east_um_s = read_i64(bytes, cursor)?;
+    let expected_north_um_s = read_i64(bytes, cursor)?;
+    let present = match read_u8(bytes, cursor)? {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err(CertificationError::Invalid(
+                "target map presence marker is invalid",
+            ))
+        }
+    };
+    if present == missing {
+        return Err(CertificationError::Invalid(
+            "target map presence disagrees with PVER state",
+        ));
+    }
+    if !present {
+        return Ok(format!("target_lat_e7={target_lat_e7},target_lon_e7={target_lon_e7},expected_lat_e7=absent,expected_lon_e7=absent,observed_lat_e7=absent,observed_lon_e7=absent,expected_east_um_s={expected_east_um_s},expected_north_um_s={expected_north_um_s},observed_east_um_s=absent,observed_north_um_s=absent,east_position_residual_um=absent,north_position_residual_um=absent,east_velocity_residual_um_s=absent,north_velocity_residual_um_s=absent"));
+    }
+    let expected_lat_e7 = read_i32(bytes, cursor)?;
+    let expected_lon_e7 = read_i32(bytes, cursor)?;
+    let observed_lat_e7 = read_i32(bytes, cursor)?;
+    let observed_lon_e7 = read_i32(bytes, cursor)?;
+    let observed_east_um_s = read_i64(bytes, cursor)?;
+    let observed_north_um_s = read_i64(bytes, cursor)?;
+    let east_position_residual_um = read_i64(bytes, cursor)?;
+    let north_position_residual_um = read_i64(bytes, cursor)?;
+    let east_velocity_residual_um_s = read_i64(bytes, cursor)?;
+    let north_velocity_residual_um_s = read_i64(bytes, cursor)?;
+    Ok(format!(
+        "target_lat_e7={target_lat_e7},target_lon_e7={target_lon_e7},expected_lat_e7={expected_lat_e7},expected_lon_e7={expected_lon_e7},observed_lat_e7={observed_lat_e7},observed_lon_e7={observed_lon_e7},expected_east_um_s={expected_east_um_s},expected_north_um_s={expected_north_um_s},observed_east_um_s={observed_east_um_s},observed_north_um_s={observed_north_um_s},east_position_residual_um={east_position_residual_um},north_position_residual_um={north_position_residual_um},east_velocity_residual_um_s={east_velocity_residual_um_s},north_velocity_residual_um_s={north_velocity_residual_um_s}"))
+}
+
+/// The processor-ID lists of one record.
+struct DecodedInventory {
+    expected: Vec<u32>,
+    observed: Vec<u32>,
+    unexpected: Vec<u32>,
+    missing: Vec<u32>,
+    duplicate: Vec<u32>,
+}
+
+fn read_id_list(
+    bytes: &[u8],
+    cursor: &mut usize,
+    what: &'static str,
+) -> Result<Vec<u32>, CertificationError> {
+    let count = usize::from(read_u16(bytes, cursor)?);
+    if count > 128 {
+        return Err(CertificationError::Invalid(what));
+    }
+    let mut ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        ids.push(read_u32(bytes, cursor)?);
+    }
+    Ok(ids)
+}
+
+fn decode_inventory(
+    bytes: &[u8],
+    cursor: &mut usize,
+    schema: Schema,
+) -> Result<DecodedInventory, CertificationError> {
+    let expected = read_id_list(bytes, cursor, "audit expected inventory count is invalid")?;
+    if expected.is_empty() {
+        return Err(CertificationError::Invalid(
+            "audit expected inventory count is invalid",
+        ));
+    }
+    let observed = if schema.v5 {
+        read_id_list(bytes, cursor, "audit observed inventory count is invalid")?
+    } else {
+        Vec::new()
+    };
+    let unexpected = read_id_list(bytes, cursor, "audit unexpected inventory count is invalid")?;
+    let (missing, duplicate) = if schema.v4 {
+        (
+            read_id_list(bytes, cursor, "audit missing inventory count is invalid")?,
+            read_id_list(bytes, cursor, "audit duplicate inventory count is invalid")?,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let inventory = DecodedInventory {
+        expected,
+        observed,
+        unexpected,
+        missing,
+        duplicate,
+    };
+    if schema.v5 {
+        check_inventory_findings(&inventory)?;
+    }
+    Ok(inventory)
+}
+
+fn strictly_sorted(ids: &[u32]) -> bool {
+    ids.windows(2).all(|pair| {
+        pair.first()
+            .zip(pair.get(1))
+            .is_some_and(|(left, right)| left < right)
+    })
+}
+
+/// The preserved findings must be exactly what the roster and observations imply.
+fn check_inventory_findings(inventory: &DecodedInventory) -> Result<(), CertificationError> {
+    let observed_sorted = inventory.observed.windows(2).all(|pair| {
+        pair.first()
+            .zip(pair.get(1))
+            .is_some_and(|(left, right)| left <= right)
+    });
+    let derived_missing = inventory
+        .expected
+        .iter()
+        .filter(|id| inventory.observed.binary_search(id).is_err())
+        .copied()
+        .collect::<Vec<_>>();
+    let mut derived_duplicate = inventory
+        .observed
+        .windows(2)
+        .filter_map(|pair| {
+            pair.first()
+                .zip(pair.get(1))
+                .filter(|(a, b)| a == b)
+                .map(|(a, _)| *a)
+        })
+        .collect::<Vec<_>>();
+    derived_duplicate.dedup();
+    let mut derived_unexpected = inventory
+        .observed
+        .iter()
+        .filter(|id| inventory.expected.binary_search(id).is_err())
+        .copied()
+        .collect::<Vec<_>>();
+    derived_unexpected.dedup();
+    if inventory.expected.contains(&0)
+        || inventory.observed.contains(&0)
+        || !strictly_sorted(&inventory.expected)
+        || !observed_sorted
+        || !strictly_sorted(&inventory.missing)
+        || !strictly_sorted(&inventory.duplicate)
+        || !strictly_sorted(&inventory.unexpected)
+        || derived_missing != inventory.missing
+        || derived_duplicate != inventory.duplicate
+        || derived_unexpected != inventory.unexpected
+    {
+        return Err(CertificationError::Invalid(
+            "audit processor findings do not match the preserved roster and observations",
+        ));
+    }
+    Ok(())
+}
+
+fn decode_processors(
+    bytes: &[u8],
+    cursor: &mut usize,
+) -> Result<Vec<ProcessorEvidence>, CertificationError> {
+    let count = usize::from(read_u16(bytes, cursor)?);
+    if count == 0 || count > 128 {
+        return Err(CertificationError::Invalid(
+            "audit processor inventory count is invalid",
+        ));
+    }
+    let mut processors = Vec::with_capacity(count);
+    for _ in 0..count {
+        processors.push(ProcessorEvidence {
+            processor_id: read_u32(bytes, cursor)?,
+            expected_software: read_digest_evidence(bytes, cursor)?,
+            observed_software: read_digest_evidence(bytes, cursor)?,
+            expected_adaptation: read_digest_evidence(bytes, cursor)?,
+            observed_adaptation: read_digest_evidence(bytes, cursor)?,
+        });
+    }
+    Ok(processors)
+}
+
+fn decode_details(bytes: &[u8]) -> Result<String, CertificationError> {
+    let mut cursor = 0usize;
+    let schema = schema_of(take(bytes, &mut cursor, DETAILS_MAGIC.len())?)?;
+    let head = decode_head(bytes, &mut cursor, schema)?;
+    let bindings = decode_bindings(bytes, &mut cursor, schema, head.checked)?;
     let adaptation_evidence = read_digest_evidence(bytes, &mut cursor)?;
     let binding_digest = read_optional_digest(bytes, &mut cursor)?;
     let exception_len = usize::from(read_u16(bytes, &mut cursor)?);
@@ -2349,174 +2909,180 @@ fn decode_details(bytes: &[u8]) -> Result<String, CertificationError> {
     }
     let exceptions = std::str::from_utf8(take(bytes, &mut cursor, exception_len)?)
         .map_err(|_| CertificationError::Invalid("audit exception text is not UTF-8"))?;
-    let expected_count = usize::from(read_u16(bytes, &mut cursor)?);
-    if expected_count == 0 || expected_count > 128 {
-        return Err(CertificationError::Invalid(
-            "audit expected inventory count is invalid",
-        ));
-    }
-    let mut expected_ids = Vec::with_capacity(expected_count);
-    for _ in 0..expected_count {
-        expected_ids.push(read_u32(bytes, &mut cursor)?);
-    }
-    let observed_ids = if schema_v5 {
-        let observed_count = usize::from(read_u16(bytes, &mut cursor)?);
-        if observed_count > 128 {
-            return Err(CertificationError::Invalid(
-                "audit observed inventory count is invalid",
-            ));
-        }
-        let mut observed = Vec::with_capacity(observed_count);
-        for _ in 0..observed_count {
-            observed.push(read_u32(bytes, &mut cursor)?);
-        }
-        observed
-    } else {
-        Vec::new()
-    };
-    let unexpected_count = usize::from(read_u16(bytes, &mut cursor)?);
-    if unexpected_count > 128 {
-        return Err(CertificationError::Invalid(
-            "audit unexpected inventory count is invalid",
-        ));
-    }
-    let mut unexpected_ids = Vec::with_capacity(unexpected_count);
-    for _ in 0..unexpected_count {
-        unexpected_ids.push(read_u32(bytes, &mut cursor)?);
-    }
-    let (missing_ids, duplicate_ids) = if schema_v4 {
-        let missing_count = usize::from(read_u16(bytes, &mut cursor)?);
-        if missing_count > 128 {
-            return Err(CertificationError::Invalid(
-                "audit missing inventory count is invalid",
-            ));
-        }
-        let mut missing = Vec::with_capacity(missing_count);
-        for _ in 0..missing_count {
-            missing.push(read_u32(bytes, &mut cursor)?);
-        }
-        let duplicate_count = usize::from(read_u16(bytes, &mut cursor)?);
-        if duplicate_count > 128 {
-            return Err(CertificationError::Invalid(
-                "audit duplicate inventory count is invalid",
-            ));
-        }
-        let mut duplicate = Vec::with_capacity(duplicate_count);
-        for _ in 0..duplicate_count {
-            duplicate.push(read_u32(bytes, &mut cursor)?);
-        }
-        (missing, duplicate)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    if schema_v5 {
-        let expected_sorted = expected_ids.windows(2).all(|pair| {
-            pair.first()
-                .zip(pair.get(1))
-                .is_some_and(|(left, right)| left < right)
-        });
-        let observed_sorted = observed_ids.windows(2).all(|pair| {
-            pair.first()
-                .zip(pair.get(1))
-                .is_some_and(|(left, right)| left <= right)
-        });
-        let missing_sorted = missing_ids.windows(2).all(|pair| {
-            pair.first()
-                .zip(pair.get(1))
-                .is_some_and(|(left, right)| left < right)
-        });
-        let duplicate_sorted = duplicate_ids.windows(2).all(|pair| {
-            pair.first()
-                .zip(pair.get(1))
-                .is_some_and(|(left, right)| left < right)
-        });
-        let unexpected_sorted = unexpected_ids.windows(2).all(|pair| {
-            pair.first()
-                .zip(pair.get(1))
-                .is_some_and(|(left, right)| left < right)
-        });
-        let derived_missing = expected_ids
-            .iter()
-            .filter(|id| observed_ids.binary_search(id).is_err())
-            .copied()
-            .collect::<Vec<_>>();
-        let mut derived_duplicate = observed_ids
-            .windows(2)
-            .filter_map(|pair| {
-                pair.first()
-                    .zip(pair.get(1))
-                    .filter(|(a, b)| a == b)
-                    .map(|(a, _)| *a)
-            })
-            .collect::<Vec<_>>();
-        derived_duplicate.dedup();
-        let mut derived_unexpected = observed_ids
-            .iter()
-            .filter(|id| expected_ids.binary_search(id).is_err())
-            .copied()
-            .collect::<Vec<_>>();
-        derived_unexpected.dedup();
-        if expected_ids.contains(&0)
-            || observed_ids.contains(&0)
-            || !expected_sorted
-            || !observed_sorted
-            || !missing_sorted
-            || !duplicate_sorted
-            || !unexpected_sorted
-            || derived_missing != missing_ids
-            || derived_duplicate != duplicate_ids
-            || derived_unexpected != unexpected_ids
-        {
-            return Err(CertificationError::Invalid(
-                "audit processor findings do not match the preserved roster and observations",
-            ));
-        }
-    }
-    let count = usize::from(read_u16(bytes, &mut cursor)?);
-    if count == 0 || count > 128 {
-        return Err(CertificationError::Invalid(
-            "audit processor inventory count is invalid",
-        ));
-    }
-    use std::fmt::Write as _;
-    let mut report = String::new();
-    let _ = writeln!(
-        &mut report,
-        "outcome={outcome}\npver_mode={mode}\npver_passed={passed}\ntargets={passed_targets}/{checked}\ntracker_loss_rows={losses}\ntracker_refusals={refusals}\ncatalog_version={}\ncatalog_adaptation_version={}\ncatalog_sha256={}\ntracker_config_sha256={}\nrunner_build_claim_sha256={}\nadaptation_state={:?}\nadaptation_sha256={}\nprofile_binding_sha256={}\nexpected_processors={expected_ids:?}\nobserved_processors={observed_ids:?}\nmissing_processors={missing_ids:?}\nduplicate_processors={duplicate_ids:?}\nunexpected_processors={unexpected_ids:?}\nexceptions={}",
-        catalog_version.as_deref().unwrap_or("legacy_unrecorded"),
-        adaptation_version.map_or_else(|| "unrecorded".to_owned(), |v| v.to_string()),
-        oa_sha256::to_hex(&catalog_digest),
-        tracker_config_digest.map_or_else(|| "unbound_v1".to_owned(), |digest| oa_sha256::to_hex(&digest)),
-        runner_build_digest.map_or_else(|| "unbound_v1".to_owned(), |digest| oa_sha256::to_hex(&digest)),
-        adaptation_evidence.state,
-        digest_text(adaptation_evidence.sha256),
-        digest_text(binding_digest),
-        escape_report(exceptions),
-    );
-    if let Some(targets) = target_report {
-        report.push_str(&targets);
-    }
-    for _ in 0..count {
-        let processor = read_u32(bytes, &mut cursor)?;
-        let expected_software = read_digest_evidence(bytes, &mut cursor)?;
-        let software = read_digest_evidence(bytes, &mut cursor)?;
-        let expected_adaptation = read_digest_evidence(bytes, &mut cursor)?;
-        let adaptation = read_digest_evidence(bytes, &mut cursor)?;
-        let _ = writeln!(
-            &mut report,
-            "processor={processor},software_expected_state={:?},software_expected_sha256={},software_observed_state={:?},software_observed_sha256={},software_observed_source=local_artifact_file,adaptation_expected_state={:?},adaptation_expected_sha256={},adaptation_observed_state={:?},adaptation_observed_sha256={},adaptation_observed_source=verified_local_g2_snapshot,runtime_loaded_image=unavailable,runtime_loaded_adaptation=unavailable,runtime_disk_adaptation=unavailable",
-            expected_software.state, digest_text(expected_software.sha256),
-            software.state, digest_text(software.sha256),
-            expected_adaptation.state, digest_text(expected_adaptation.sha256),
-            adaptation.state, digest_text(adaptation.sha256)
-        );
+    let inventory = decode_inventory(bytes, &mut cursor, schema)?;
+    let processors = decode_processors(bytes, &mut cursor)?;
+    // Schemas from v5 keep every input of the decision, so the stored outcome is re-derived and
+    // any disagreement is refused. Older schemas cannot be re-derived and are marked.
+    let outcome_rederived = schema.v5;
+    if outcome_rederived {
+        rederive_outcome(&DecodedDecision {
+            outcome_code: head.outcome_code,
+            pver_passed: head.passed,
+            checked: head.checked,
+            passed_targets: head.passed_targets,
+            losses: head.losses,
+            refusals: head.refusals,
+            adaptation: adaptation_evidence,
+            runner_artifact: bindings.runner_artifact,
+            target_state_codes: &bindings.target_state_codes,
+            exceptions_empty: exceptions.is_empty(),
+            expected_ids: &inventory.expected,
+            missing_ids: &inventory.missing,
+            duplicate_ids: &inventory.duplicate,
+            unexpected_ids: &inventory.unexpected,
+            processors: &processors,
+        })?;
     }
     if cursor != bytes.len() {
         return Err(CertificationError::Invalid(
             "audit details have trailing bytes",
         ));
     }
-    Ok(report)
+    Ok(render_details(&DecodedRecord {
+        head,
+        bindings,
+        adaptation_evidence,
+        binding_digest,
+        exceptions,
+        inventory,
+        processors,
+        outcome_rederived,
+    }))
+}
+
+/// Everything decoded from one record, ready to render.
+struct DecodedRecord<'a> {
+    head: DetailsHead,
+    bindings: DecodedBindings,
+    adaptation_evidence: DigestEvidence,
+    binding_digest: Option<oa_sha256::Digest>,
+    exceptions: &'a str,
+    inventory: DecodedInventory,
+    processors: Vec<ProcessorEvidence>,
+    outcome_rederived: bool,
+}
+
+fn render_details(record: &DecodedRecord<'_>) -> String {
+    use std::fmt::Write as _;
+    let DecodedRecord {
+        head,
+        bindings,
+        adaptation_evidence,
+        binding_digest,
+        exceptions,
+        inventory,
+        processors,
+        outcome_rederived,
+    } = record;
+    // A not-run record binds no catalog: its all-zero digest is a sentinel, never printed as one.
+    let catalog_sha256 = if head
+        .catalog_version
+        .as_deref()
+        .is_some_and(|version| version == PVER_NOT_RUN_VERSION)
+    {
+        "absent".to_owned()
+    } else {
+        oa_sha256::to_hex(&head.catalog_digest)
+    };
+    let (expected_ids, observed_ids) = (&inventory.expected, &inventory.observed);
+    let (missing_ids, duplicate_ids) = (&inventory.missing, &inventory.duplicate);
+    let unexpected_ids = &inventory.unexpected;
+    let (outcome, mode, passed) = (head.outcome, head.mode, head.passed);
+    let (passed_targets, checked) = (head.passed_targets, head.checked);
+    let (losses, refusals) = (head.losses, head.refusals);
+    let mut report = String::new();
+    let _ = writeln!(
+        &mut report,
+        "outcome={outcome}\noutcome_rederived={outcome_rederived}\npver_mode={mode}\npver_passed={passed}\ntargets={passed_targets}/{checked}\ntracker_loss_rows={losses}\ntracker_refusals={refusals}\ncatalog_version={}\ncatalog_adaptation_version={}\ncatalog_sha256={catalog_sha256}\ntracker_config_sha256={}\nrunner_build_claim_sha256={}\nadaptation_state={:?}\nadaptation_sha256={}\nprofile_binding_sha256={}\nexpected_processors={expected_ids:?}\nobserved_processors={observed_ids:?}\nmissing_processors={missing_ids:?}\nduplicate_processors={duplicate_ids:?}\nunexpected_processors={unexpected_ids:?}\nexceptions={}",
+        head.catalog_version.as_deref().unwrap_or("legacy_unrecorded"),
+        head.adaptation_version.map_or_else(|| "unrecorded".to_owned(), |v| v.to_string()),
+        bindings.tracker_config_digest.map_or_else(|| "unbound_v1".to_owned(), |digest| oa_sha256::to_hex(&digest)),
+        bindings.runner_build_digest.map_or_else(|| "unbound_v1".to_owned(), |digest| oa_sha256::to_hex(&digest)),
+        adaptation_evidence.state,
+        digest_text(adaptation_evidence.sha256),
+        digest_text(*binding_digest),
+        escape_report(exceptions),
+    );
+    if let Some(targets) = &bindings.lines {
+        report.push_str(targets);
+    }
+    for processor in processors {
+        let _ = writeln!(
+            &mut report,
+            "processor={},software_expected_state={:?},software_expected_sha256={},software_observed_state={:?},software_observed_sha256={},software_observed_source=local_artifact_file,adaptation_expected_state={:?},adaptation_expected_sha256={},adaptation_observed_state={:?},adaptation_observed_sha256={},adaptation_observed_source=verified_local_g2_snapshot,runtime_loaded_image=unavailable,runtime_loaded_adaptation=unavailable,runtime_disk_adaptation=unavailable",
+            processor.processor_id,
+            processor.expected_software.state, digest_text(processor.expected_software.sha256),
+            processor.observed_software.state, digest_text(processor.observed_software.sha256),
+            processor.expected_adaptation.state, digest_text(processor.expected_adaptation.sha256),
+            processor.observed_adaptation.state, digest_text(processor.observed_adaptation.sha256)
+        );
+    }
+    report
+}
+
+/// Every stored input of one certification decision, as decoded from an audit record.
+struct DecodedDecision<'a> {
+    outcome_code: u8,
+    pver_passed: bool,
+    checked: u16,
+    passed_targets: u16,
+    losses: u64,
+    refusals: u64,
+    adaptation: DigestEvidence,
+    runner_artifact: Option<DigestEvidence>,
+    target_state_codes: &'a [u8],
+    exceptions_empty: bool,
+    expected_ids: &'a [u32],
+    missing_ids: &'a [u32],
+    duplicate_ids: &'a [u32],
+    unexpected_ids: &'a [u32],
+    processors: &'a [ProcessorEvidence],
+}
+
+/// Re-run the decision predicates over a decoded record. A stored PVER pass must be backed by its
+/// own counts, evidence and target states, and the stored outcome must equal the one the
+/// predicates give. Any disagreement is a decode error, never a report line.
+fn rederive_outcome(d: &DecodedDecision<'_>) -> Result<(), CertificationError> {
+    let passed_states = d
+        .target_state_codes
+        .iter()
+        .filter(|code| **code == TargetResultState::Passed as u8)
+        .count();
+    let runner_present = d
+        .runner_artifact
+        .is_some_and(|evidence| evidence.state == EvidenceState::Present);
+    if usize::from(d.passed_targets) != passed_states
+        || (d.pver_passed
+            && (d.passed_targets != d.checked
+                || passed_states != d.target_state_codes.len()
+                || d.losses != 0
+                || d.refusals != 0
+                || d.adaptation.state != EvidenceState::Present
+                || !runner_present))
+    {
+        return Err(CertificationError::Invalid(
+            "audit PVER result disagrees with its target evidence",
+        ));
+    }
+    let mismatch = processor_mismatch(
+        d.adaptation,
+        d.unexpected_ids,
+        d.missing_ids,
+        d.duplicate_ids,
+        d.processors,
+    ) || d.expected_ids.len()
+        != d.processors.len().saturating_sub(d.unexpected_ids.len());
+    let derived = match decided_outcome(d.pver_passed, mismatch, d.exceptions_empty) {
+        CertificationOutcome::Certified => 1,
+        CertificationOutcome::CertifiedWithExceptions => 2,
+        CertificationOutcome::NotCertified => 3,
+    };
+    if derived != d.outcome_code {
+        return Err(CertificationError::Invalid(
+            "audit outcome disagrees with its recorded evidence",
+        ));
+    }
+    Ok(())
 }
 
 fn take<'a>(
@@ -3013,8 +3579,10 @@ mod tests {
             &catalog,
             PverMode::Full,
             DigestEvidence::present([2; 32]),
-            None,
-            [200_000, 0],
+            InputVariation {
+                position_offset_e7: [200_000, 0],
+                ..InputVariation::default()
+            },
         )
         .expect("shifted synthetic tracker run completes");
         assert!(!shifted.passed());
@@ -3047,8 +3615,10 @@ mod tests {
             &catalog,
             PverMode::Full,
             DigestEvidence::present([2; 32]),
-            Some(omitted_id),
-            [0, 0],
+            InputVariation {
+                omitted_target: Some(omitted_id),
+                ..InputVariation::default()
+            },
         )
         .expect("missing-output run completes with an explicit row");
         let missing_row = missing
@@ -3510,5 +4080,369 @@ mod tests {
         .expect("maximal service inventory accepted");
         let details = encode_details(&record).expect("bounded encoding");
         assert!(details.len() <= oa_audit_log::DETAILS_CAPACITY);
+    }
+    fn catalog_with_tolerances(position_m: &str, velocity_mps: &str) -> Vec<u8> {
+        String::from_utf8(CATALOG_BYTES.to_vec())
+            .expect("embedded catalog is UTF-8")
+            .replace(",1500,35", &format!(",{position_m},{velocity_mps}"))
+            .into_bytes()
+    }
+
+    // REQ: OA-CERT-013
+    #[test]
+    fn tolerances_are_capped_at_the_embedded_catalog_values() {
+        let embedded = synthetic_catalog().expect("embedded catalog");
+        let widest_position = embedded
+            .full
+            .iter()
+            .map(|target| target.position_tolerance_m)
+            .fold(0.0, f64::max);
+        let widest_velocity = embedded
+            .full
+            .iter()
+            .map(|target| target.velocity_tolerance_mps)
+            .fold(0.0, f64::max);
+        assert_eq!(widest_position, MAX_POSITION_TOLERANCE_M);
+        assert_eq!(widest_velocity, MAX_VELOCITY_TOLERANCE_MPS);
+        assert!(parse_pver_catalog(&catalog_with_tolerances("1500", "35"), None).is_ok());
+        assert!(parse_pver_catalog(&catalog_with_tolerances("1499.999", "34.999"), None).is_ok());
+        assert!(matches!(
+            parse_pver_catalog(&catalog_with_tolerances("1500.001", "35"), None),
+            Err(CertificationError::ToleranceCeiling("position"))
+        ));
+        assert!(matches!(
+            parse_pver_catalog(&catalog_with_tolerances("1500", "35.001"), None),
+            Err(CertificationError::ToleranceCeiling("velocity"))
+        ));
+        assert!(matches!(
+            parse_pver_catalog(&catalog_with_tolerances("1e12", "35"), None),
+            Err(CertificationError::ToleranceCeiling("position"))
+        ));
+    }
+
+    // REQ: OA-CERT-012
+    #[test]
+    fn pver_requires_the_final_row_and_the_confirmed_update_count() {
+        let catalog = synthetic_catalog().expect("catalog validates");
+        // init_m = 2: the first row comes on update 2, so rows are due on 11 of the 12 updates.
+        assert_eq!(min_updates_with_rows(&pver_tracker_config(512)), 11);
+        let complete = test_pver(PverMode::Full);
+        assert!(complete.passed());
+        assert!(complete
+            .target_results()
+            .iter()
+            .all(|row| row.output_time_ns == Some(FINAL_REPORT_NS)));
+
+        // Output that stops one update early is stale: the old row is not a pass.
+        let early_id = catalog.full.get(2).expect("third fixed target").id.as_str();
+        let stopped = run_catalog_with_test_input_variation(
+            &catalog,
+            PverMode::Full,
+            DigestEvidence::present([2; 32]),
+            InputVariation {
+                truncated_target: Some(early_id),
+                ..InputVariation::default()
+            },
+        )
+        .expect("truncated run completes");
+        assert!(!stopped.passed());
+        assert_eq!(stopped.targets_passed(), 5);
+        let row = stopped.target_results().get(2).expect("truncated row");
+        assert_eq!(row.target_id, early_id);
+        assert_eq!(row.state, TargetResultState::MissingOutput);
+        assert!(row.output_time_ns.is_none());
+        assert_eq!(
+            certification(stopped, "").outcome,
+            CertificationOutcome::NotCertified
+        );
+
+        // A recorded pass whose row is not the final one is refused as a contract violation.
+        let mut stale = test_pver(PverMode::Full);
+        let stale_time = FINAL_REPORT_NS - NS_PER_SECOND;
+        if let Some(row) = stale.target_results.first_mut() {
+            row.output_time_ns = Some(stale_time);
+            row.target_map.output_time_ns = Some(stale_time);
+        }
+        assert!(decide_certification(
+            11,
+            1_800_000_000_000_000_000,
+            "synthetic-service".to_owned(),
+            stale,
+            vec![7],
+            vec![processor()],
+            String::new(),
+        )
+        .is_err());
+    }
+
+    // REQ: OA-CERT-002
+    #[test]
+    fn forced_output_overflow_is_counted_once_not_summed_per_update() {
+        let catalog = synthetic_catalog().expect("catalog validates");
+        let config = pver_tracker_config(512);
+        // Independent count: rows each update produces with room, less one slot each update.
+        let mut tracker = tracker_new(&config).expect("tracker");
+        let mut output = output_new(config.out_capacity);
+        let mut expected_lost = 0u64;
+        for second in 0..FULL_REPORTS_PER_TARGET {
+            for target in &catalog.full {
+                let time_ns = BASE_TIME_NS + second as i64 * NS_PER_SECOND;
+                output_clear(&mut output);
+                tracker_update(
+                    &mut tracker,
+                    &measurement(target, time_ns, second as f64),
+                    &mut output,
+                );
+                expected_lost += (output_len(&output) as u64).saturating_sub(1);
+            }
+        }
+        assert!(expected_lost > 0, "the fixture must force overflow");
+        let result = run_catalog_with_test_input_variation(
+            &catalog,
+            PverMode::Full,
+            DigestEvidence::present([2; 32]),
+            InputVariation {
+                out_capacity: Some(1),
+                ..InputVariation::default()
+            },
+        )
+        .expect("overflowing run completes");
+        assert_eq!(result.tracker_loss_rows(), expected_lost);
+        assert!(!result.passed());
+    }
+
+    // REQ: OA-CERT-009
+    #[test]
+    fn profile_binding_exists_only_when_the_runner_artifact_is_present() {
+        let adaptation = DigestEvidence::present([2; 32]);
+        let present = DigestEvidence::present([5; 32]);
+        let bound = |runner| {
+            bound_profile(
+                [1; 32],
+                PverMode::Full,
+                adaptation,
+                runner,
+                [3; 32],
+                [4; 32],
+            )
+        };
+        assert!(bound(present).is_some());
+        assert_eq!(bound(DigestEvidence::refused()), None);
+        assert_eq!(bound(DigestEvidence::missing()), None);
+        let zero_digest_binding =
+            profile_binding([1; 32], PverMode::Full, [2; 32], [0; 32], [3; 32], [4; 32]);
+        assert_ne!(bound(present), Some(zero_digest_binding));
+        // A stored binding over a refused runner artifact is a contract violation.
+        let mut forged = test_pver(PverMode::Full);
+        forged.runner_artifact_evidence = DigestEvidence::refused();
+        forged.passed = false;
+        assert!(decide_certification(
+            11,
+            1_800_000_000_000_000_000,
+            "synthetic-service".to_owned(),
+            forged,
+            vec![7],
+            vec![processor()],
+            String::new(),
+        )
+        .is_err());
+    }
+
+    fn refused_package_request(root: &std::path::Path) -> CertificationRequest {
+        let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n";
+        CertificationRequest {
+            authorization: authorize_configure_claim(registry, 11).expect("claim"),
+            time_ns: 1_800_000_000_000_000_000,
+            service_id: "synthetic".to_owned(),
+            mode: PverMode::Full,
+            expected_processor_ids: vec![7],
+            expected_inventory_sha256: [4; 32],
+            processors: vec![ProcessorSource {
+                processor_id: 7,
+                expected_software: DigestEvidence::present([1; 32]),
+                software_artifact_path: None,
+                expected_adaptation: DigestEvidence::present([2; 32]),
+                adaptation_package: Some((root.join("no-such-package"), [9; 32])),
+            }],
+            exceptions: String::new(),
+            max_software_bytes: 1_000_000,
+        }
+    }
+
+    // REQ: OA-CERT-014
+    #[test]
+    fn refused_pver_package_is_recorded_as_not_certified_with_pver_not_run() {
+        let path = log_path();
+        let root = std::env::temp_dir();
+        let committed = record_certification(
+            &path,
+            oa_audit_core::genesis(),
+            refused_package_request(&root),
+        )
+        .expect("a refused package is recorded, not an early error");
+        assert_eq!(committed.outcome(), CertificationOutcome::NotCertified);
+        let pver = &committed.record.pver;
+        assert!(!pver.passed());
+        assert_eq!(pver.catalog_version(), PVER_NOT_RUN_VERSION);
+        assert_eq!(pver.adaptation_state(), EvidenceState::Refused);
+        assert_eq!(pver.profile_binding_sha256(), None);
+        assert_eq!(pver.targets_checked(), 6);
+        assert_eq!(pver.targets_passed(), 0);
+        assert!(pver
+            .target_results()
+            .iter()
+            .all(|row| row.state == TargetResultState::MissingOutput));
+        let report = certification_report(&path, committed.checkpoint()).expect("report");
+        assert!(report.contains("outcome=not_certified"), "{report}");
+        assert!(report.contains("catalog_version=pver-not-run"), "{report}");
+        assert!(report.contains("outcome_rederived=true"), "{report}");
+        assert!(report.contains("catalog_sha256=absent"), "{report}");
+        assert!(!report.contains(&"0".repeat(64)), "{report}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn details_of(record: &Certification) -> Vec<u8> {
+        encode_details(record).expect("details encode")
+    }
+
+    // REQ: OA-CERT-015
+    #[test]
+    fn report_decoder_rederives_the_outcome_and_refuses_a_forged_one() {
+        let certified = certification(test_pver(PverMode::Full), "");
+        let good = details_of(&certified);
+        let text = decode_details(&good).expect("honest record decodes");
+        assert!(
+            text.contains("outcome=certified\noutcome_rederived=true"),
+            "{text}"
+        );
+        let exception = certification(test_pver(PverMode::Full), "limit");
+        assert!(decode_details(&details_of(&exception)).is_ok());
+
+        // Stored NotCertified over Certified evidence, and the reverse.
+        let mut forged = good.clone();
+        forged[8] = 3;
+        assert!(decode_details(&forged).is_err());
+        let mut refused_pver = test_pver(PverMode::Full);
+        refused_pver.passed = false;
+        refused_pver.tracker_refusals = 1;
+        let denied = certification(refused_pver, "");
+        assert_eq!(denied.outcome, CertificationOutcome::NotCertified);
+        let honest = details_of(&denied);
+        assert!(decode_details(&honest).is_ok());
+        let mut upgraded = honest.clone();
+        upgraded[8] = 1;
+        assert!(decode_details(&upgraded).is_err());
+        upgraded[8] = 2;
+        assert!(decode_details(&upgraded).is_err());
+
+        // A stored PVER pass that its own counts and states do not support.
+        let catalog = synthetic_catalog().expect("catalog");
+        let omitted = catalog.full.first().expect("target").id.as_str();
+        let missing = run_catalog_with_test_input_variation(
+            &catalog,
+            PverMode::Full,
+            DigestEvidence::present([2; 32]),
+            InputVariation {
+                omitted_target: Some(omitted),
+                ..InputVariation::default()
+            },
+        )
+        .expect("missing-target run");
+        let mut pass_flag = details_of(&certification(missing, ""));
+        assert!(decode_details(&pass_flag).is_ok());
+        pass_flag[10] = 1;
+        let error = decode_details(&pass_flag).expect_err("forged pass");
+        assert!(error.to_string().contains("target evidence"), "{error}");
+
+        // passed_targets above checked is refused outright.
+        let mut counts = good;
+        counts[13..15].copy_from_slice(&99u16.to_le_bytes());
+        assert!(decode_details(&counts).is_err());
+    }
+
+    // REQ: OA-CERT-015
+    #[test]
+    fn legacy_schema_records_decode_marked_as_not_rederived() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(DETAILS_MAGIC_V1);
+        bytes.extend_from_slice(&[3, 1, 0]);
+        bytes.extend_from_slice(&6u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&[7; 32]);
+        append_digest_evidence(&mut bytes, DigestEvidence::refused());
+        bytes.push(EvidenceState::Missing as u8);
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+        for _ in 0..4 {
+            append_digest_evidence(&mut bytes, DigestEvidence::missing());
+        }
+        let text = decode_details(&bytes).expect("legacy record keeps decoding");
+        assert!(
+            text.contains("outcome=not_certified\noutcome_rederived=false"),
+            "{text}"
+        );
+    }
+    // REQ: OA-CERT-014
+    #[test]
+    fn zero_catalog_digest_is_a_sentinel_only_for_a_not_run_record() {
+        assert!(catalog_binding_consistent(PVER_NOT_RUN_VERSION, [0; 32]));
+        assert!(!catalog_binding_consistent(PVER_NOT_RUN_VERSION, [1; 32]));
+        assert!(catalog_binding_consistent(CATALOG_VERSION, [1; 32]));
+        assert!(!catalog_binding_consistent(CATALOG_VERSION, [0; 32]));
+
+        // The decision refuses both inconsistent shapes.
+        let decide = |pver: PverResult| {
+            decide_certification(
+                11,
+                1_800_000_000_000_000_000,
+                "synthetic-service".to_owned(),
+                pver,
+                vec![7],
+                vec![processor()],
+                String::new(),
+            )
+        };
+        let mut run_with_zero = test_pver(PverMode::Full);
+        run_with_zero.catalog_sha256 = [0; 32];
+        assert!(decide(run_with_zero).is_err());
+        let mut not_run_with_digest = not_run_pver(PverMode::Full).expect("not-run result");
+        assert!(decide(not_run_with_digest.clone()).is_ok());
+        not_run_with_digest.catalog_sha256 = [3; 32];
+        assert!(decide(not_run_with_digest).is_err());
+
+        // The decoder refuses them in stored bytes, and prints `absent` for a real not-run one.
+        let honest = details_of(&certification(
+            not_run_pver(PverMode::Full).expect("not-run result"),
+            "",
+        ));
+        let text = decode_details(&honest).expect("not-run record decodes");
+        assert!(text.contains("catalog_sha256=absent"), "{text}");
+        let digest_at = 8 + 3 + 2 + 2 + 8 + 8;
+        let mut with_digest = honest;
+        with_digest[digest_at..digest_at + 32].copy_from_slice(&[3; 32]);
+        assert!(decode_details(&with_digest).is_err());
+        let mut run_record = details_of(&certification(test_pver(PverMode::Full), ""));
+        run_record[digest_at..digest_at + 32].copy_from_slice(&[0; 32]);
+        assert!(decode_details(&run_record).is_err());
+    }
+    // REQ: OA-CERT-014
+    #[test]
+    fn request_with_no_adaptation_package_is_refused_and_leaves_no_record() {
+        let path = log_path();
+        let mut request = refused_package_request(&std::env::temp_dir());
+        for source in &mut request.processors {
+            source.adaptation_package = None;
+        }
+        assert!(matches!(
+            record_certification(&path, oa_audit_core::genesis(), request),
+            Err(CertificationError::Catalog(_))
+        ));
+        assert!(!path.exists(), "a refused request must not create a log");
     }
 }

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 //! Minimal shell commands for the bounded synthetic PVER and verified log report.
+//!
+//! Exit codes: 0 success; 1 refused or failed; 2 certified with exceptions; 3 not certified, or an
+//! audit status that is not a verified exact checkpoint.
 
 use std::io::Read;
 use std::path::Path;
@@ -7,189 +10,299 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.as_slice() {
-        [command, ..] if command == "techops-status" => {
-            let mut output = std::io::stdout().lock();
-            args.get(1..).map_or_else(
-                || Err("missing technician status arguments".to_owned()),
-                |status_args| {
-                    oa_certification::audit_status::run_techops_status(status_args, &mut output)
-                },
-            )
+    match args.as_slice() {
+        [command, status_args @ ..] if command == "techops-status" => {
+            techops_status_command(status_args)
         }
         [command, mode, package_root, manifest_pin] if command == "pver" => {
-            let mode = match mode.as_str() {
-                "full" => oa_certification::PverMode::Full,
-                "abbreviated" => oa_certification::PverMode::Abbreviated,
-                _ => {
-                    usage();
-                    return ExitCode::FAILURE;
-                }
-            };
-            let Some(pin) = parse_digest(manifest_pin) else {
-                eprintln!("manifest pin must be exactly 64 lowercase hexadecimal characters");
-                return ExitCode::FAILURE;
-            };
-            oa_certification::run_bound_performance(mode, std::path::Path::new(package_root), pin).map_err(|error| error.to_string()).and_then(|result| {
-                println!("mode={mode:?} passed={} targets={}/{} refusals={} losses={} catalog_version={} catalog_adaptation_version={:?} catalog_sha256={} adaptation_sha256={} profile_binding_sha256={}",
-                    result.passed(), result.targets_passed(), result.targets_checked(), result.tracker_refusals(),
-                    result.tracker_loss_rows(), result.catalog_version(), result.adaptation_version(), oa_sha256::to_hex(&result.catalog_sha256()),
-                    digest_text(result.adaptation_sha256()), digest_text(result.profile_binding_sha256()));
-                println!("tracker_config_sha256={} runner_build_claim_sha256={} runner_artifact_state={:?} runner_artifact_sha256={}", oa_sha256::to_hex(&result.tracker_config_sha256()), oa_sha256::to_hex(&result.runner_build_claim_sha256()), result.runner_artifact_state(), digest_text(result.runner_artifact_sha256()));
-                for target in result.target_results() {
-                    let map = target.target_map;
-                    println!("target={} state={:?} output_time_ns={:?} position_error_um={:?} position_tolerance_um={} velocity_error_um_s={:?} velocity_tolerance_um_s={} registration_qc=target_lat_e7:{},target_lon_e7:{},expected_lat_e7:{:?},expected_lon_e7:{:?},observed_lat_e7:{:?},observed_lon_e7:{:?},expected_east_um_s:{},expected_north_um_s:{},observed_east_um_s:{:?},observed_north_um_s:{:?},east_position_residual_um:{:?},north_position_residual_um:{:?},east_velocity_residual_um_s:{:?},north_velocity_residual_um_s:{:?}", target.target_id, target.state, target.output_time_ns, target.position_error_um, target.position_tolerance_um, target.velocity_error_um_s, target.velocity_tolerance_um_s,
-                        map.target_lat_e7, map.target_lon_e7, map.expected_lat_e7, map.expected_lon_e7,
-                        map.observed_lat_e7, map.observed_lon_e7, map.expected_east_um_s, map.expected_north_um_s,
-                        map.observed_east_um_s, map.observed_north_um_s, map.east_position_residual_um,
-                        map.north_position_residual_um, map.east_velocity_residual_um_s, map.north_velocity_residual_um_s);
-                }
-                result.passed().then_some(()).ok_or_else(|| "synthetic PVER checks did not pass".to_owned())
-            })
+            pver_command(mode, package_root, manifest_pin)
         }
-        [command, path, count, tail] if command == "report" => {
-            let count = match count.parse::<u64>() {
-                Ok(value) => value,
-                Err(_) => {
-                    eprintln!("record count must be a nonnegative integer");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let Some(tail) = parse_digest(tail) else {
-                eprintln!("tail must be exactly 64 lowercase hexadecimal characters");
-                return ExitCode::FAILURE;
-            };
-            let checkpoint = oa_audit_core::Checkpoint { count, tail };
-            oa_certification::certification_report(std::path::Path::new(path), checkpoint)
-                .map(|report| print!("{report}"))
-                .map_err(|error| error.to_string())
-        }
+        [command, path, count, tail] if command == "report" => report_command(path, count, tail),
         [command, log, count, tail, registry_path, registry_pin, principal, time_ns, service, mode, expected_path, observations_path, exceptions, max_bytes]
             if command == "certify" =>
         {
-            let Some(registry_pin) = parse_digest(registry_pin) else {
-                eprintln!("registry pin must be exactly 64 lowercase hexadecimal characters");
-                return ExitCode::FAILURE;
-            };
-            let Some(principal_id) = principal.parse::<u64>().ok().filter(|value| *value != 0)
-            else {
-                eprintln!("principal must be a nonzero unsigned integer claim");
-                return ExitCode::FAILURE;
-            };
-            let Some(time_ns) = time_ns.parse::<u64>().ok() else {
-                eprintln!("time must be unsigned nanoseconds supplied by caller");
-                return ExitCode::FAILURE;
-            };
-            let Some(mode) = parse_mode(mode) else {
-                eprintln!("mode must be full or abbreviated");
-                return ExitCode::FAILURE;
-            };
-            let Some(max_software_bytes) = max_bytes.parse::<u64>().ok() else {
-                eprintln!("artifact cap must be an unsigned integer");
-                return ExitCode::FAILURE;
-            };
-            if service.is_empty()
-                || service.len() > 96
-                || exceptions.len() > 1024
-                || max_software_bytes == 0
-                || max_software_bytes > oa_build_info::MAX_ARTIFACT_BYTES
-            {
-                eprintln!("request service, exception text, or artifact cap exceeds fixed bounds");
-                return ExitCode::FAILURE;
-            }
-            let expected_checkpoint = match parse_checkpoint(count, tail) {
-                Some(value) => value,
-                None => {
-                    eprintln!("invalid expected checkpoint");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let prepared = (|| -> Result<(), String> {
-                let registry = oa_audit_log::shell::load_principal_registry(
-                    Path::new(registry_path),
-                    registry_pin,
-                )
-                .map_err(|error| error.to_string())?;
-                let authorization = oa_certification::authorize_configure_registry_claim(
-                    &registry,
-                    registry_pin,
-                    principal_id,
-                )
-                .map_err(|error| error.to_string())?;
-                let expected_bytes = read_guarded(
-                    expected_path,
-                    oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
-                )?;
-                let (expected_processor_ids, expected_evidence) =
-                    parse_expected_processors(&expected_bytes)?;
-                let expected_inventory_sha256 = oa_sha256::sha256(&expected_bytes);
-                let observations = read_guarded(
-                    observations_path,
-                    oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
-                )?;
-                let processors = parse_observations(&observations, &expected_evidence)?;
-                let request = oa_certification::CertificationRequest {
-                    authorization,
-                    time_ns,
-                    service_id: service.clone(),
-                    mode,
-                    expected_processor_ids,
-                    expected_inventory_sha256,
-                    processors,
-                    exceptions: exceptions.clone(),
-                    max_software_bytes,
-                };
-                let committed = oa_certification::record_certification(
-                    Path::new(log),
-                    expected_checkpoint,
-                    request,
-                )
-                .map_err(|error| error.to_string())?;
-                let mut target_rows = [None; oa_techops::MAX_CERTIFICATION_TARGET_ROWS];
-                let mut processor_rows = [None; oa_techops::MAX_CERTIFICATION_PROCESSOR_ROWS];
-                let committed_view = committed
-                    .service_view(&mut target_rows, &mut processor_rows)
-                    .map_err(|error| error.to_string())?;
-                let view = committed_view.view();
-                let exceptions = view
-                    .exceptions
-                    .chars()
-                    .flat_map(char::escape_default)
-                    .collect::<String>();
-                println!("outcome={:?} checkpoint_count={} checkpoint_tail={} audit_sequence={} audit_digest={} audit_durable=true", committed.outcome(), committed.checkpoint().count, oa_sha256::to_hex(&committed.checkpoint().tail), committed.receipt().sequence(), oa_sha256::to_hex(&committed.receipt().digest()));
-                println!("techops_certification_view=committed outcome={:?} mode={:?} pver_passed={} targets={}/{} tracker_loss_rows={} tracker_refusals={} catalog_version={} catalog_sha256={} adaptation_version={:?} adaptation_state={:?} adaptation_sha256={} profile_binding_sha256={} tracker_config_sha256={} runner_build_claim_sha256={} runner_artifact_state={:?} runner_artifact_sha256={} expected_inventory_sha256={} processors_expected={} observed={} missing={} duplicate={} unexpected={} principal_id_claim={} authorization_registry_sha256={} authorization_level_claim={} time_ns_claim={} service_id={} exceptions={}",
-                    view.outcome, view.mode, view.pver_passed, view.targets_passed, view.targets_checked,
-                    view.tracker_loss_rows, view.tracker_refusals, view.catalog_version,
-                    oa_sha256::to_hex(&view.catalog_sha256), view.adaptation_version,
-                    view.adaptation.state, digest_text(view.adaptation.sha256),
-                    digest_text(view.profile_binding_sha256), oa_sha256::to_hex(&view.tracker_config_sha256),
-                    oa_sha256::to_hex(&view.runner_build_claim_sha256), view.runner_artifact.state,
-                    digest_text(view.runner_artifact.sha256), oa_sha256::to_hex(&view.expected_inventory_sha256),
-                    view.expected_processor_count, view.observed_processor_count, view.missing_processor_count,
-                    view.duplicate_processor_count, view.unexpected_processor_count, view.principal_id_claim,
-                    oa_sha256::to_hex(&view.authorization_registry_sha256), view.authorization_level_claim,
-                    view.time_ns_claim, view.service_id, exceptions);
-                for row in view.target_rows.iter().flatten() {
-                    println!("techops_target_map={row:?}");
-                }
-                for row in view.processor_rows.iter().flatten() {
-                    println!("techops_processor_evidence={row:?}");
-                }
-                Ok(())
-            })();
-            prepared
+            certify_command(&CertifyArgs {
+                log,
+                count,
+                tail,
+                registry_path,
+                registry_pin,
+                principal,
+                time_ns,
+                service,
+                mode,
+                expected_path,
+                observations_path,
+                exceptions,
+                max_bytes,
+            })
         }
+        _ => {
+            usage();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// An argument was malformed: print the plain message and refuse.
+fn refuse(message: &str) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::FAILURE
+}
+
+/// A command ran and failed: print the prefixed error and refuse.
+fn fail(error: &str) -> ExitCode {
+    eprintln!("oa-certification: {error}");
+    ExitCode::FAILURE
+}
+
+fn techops_status_command(status_args: &[String]) -> ExitCode {
+    let mut output = std::io::stdout().lock();
+    match oa_certification::audit_status::run_techops_status(status_args, &mut output) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(status)) => {
+            eprintln!("oa-certification: audit status is not verified: {status}");
+            ExitCode::from(EXIT_NOT_CERTIFIED)
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn pver_command(mode: &str, package_root: &str, manifest_pin: &str) -> ExitCode {
+    let mode = match mode {
+        "full" => oa_certification::PverMode::Full,
+        "abbreviated" => oa_certification::PverMode::Abbreviated,
         _ => {
             usage();
             return ExitCode::FAILURE;
         }
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("oa-certification: {error}");
-            ExitCode::FAILURE
+    let Some(pin) = parse_digest(manifest_pin) else {
+        return refuse("manifest pin must be exactly 64 lowercase hexadecimal characters");
+    };
+    match oa_certification::run_bound_performance(mode, Path::new(package_root), pin) {
+        Err(error) => fail(&error.to_string()),
+        Ok(result) => {
+            print_pver(mode, &result);
+            if result.passed() {
+                ExitCode::SUCCESS
+            } else {
+                fail("synthetic PVER checks did not pass")
+            }
         }
+    }
+}
+
+fn print_pver(mode: oa_certification::PverMode, result: &oa_certification::PverResult) {
+    println!("mode={mode:?} passed={} targets={}/{} refusals={} losses={} catalog_version={} catalog_adaptation_version={:?} catalog_sha256={} adaptation_sha256={} profile_binding_sha256={}",
+        result.passed(), result.targets_passed(), result.targets_checked(), result.tracker_refusals(),
+        result.tracker_loss_rows(), result.catalog_version(), result.adaptation_version(), oa_sha256::to_hex(&result.catalog_sha256()),
+        digest_text(result.adaptation_sha256()), digest_text(result.profile_binding_sha256()));
+    println!("tracker_config_sha256={} runner_build_claim_sha256={} runner_artifact_state={:?} runner_artifact_sha256={}", oa_sha256::to_hex(&result.tracker_config_sha256()), oa_sha256::to_hex(&result.runner_build_claim_sha256()), result.runner_artifact_state(), digest_text(result.runner_artifact_sha256()));
+    for target in result.target_results() {
+        let map = target.target_map;
+        println!("target={} state={:?} output_time_ns={:?} position_error_um={:?} position_tolerance_um={} velocity_error_um_s={:?} velocity_tolerance_um_s={} registration_qc=target_lat_e7:{},target_lon_e7:{},expected_lat_e7:{:?},expected_lon_e7:{:?},observed_lat_e7:{:?},observed_lon_e7:{:?},expected_east_um_s:{},expected_north_um_s:{},observed_east_um_s:{:?},observed_north_um_s:{:?},east_position_residual_um:{:?},north_position_residual_um:{:?},east_velocity_residual_um_s:{:?},north_velocity_residual_um_s:{:?}", target.target_id, target.state, target.output_time_ns, target.position_error_um, target.position_tolerance_um, target.velocity_error_um_s, target.velocity_tolerance_um_s,
+            map.target_lat_e7, map.target_lon_e7, map.expected_lat_e7, map.expected_lon_e7,
+            map.observed_lat_e7, map.observed_lon_e7, map.expected_east_um_s, map.expected_north_um_s,
+            map.observed_east_um_s, map.observed_north_um_s, map.east_position_residual_um,
+            map.north_position_residual_um, map.east_velocity_residual_um_s, map.north_velocity_residual_um_s);
+    }
+}
+
+fn report_command(path: &str, count: &str, tail: &str) -> ExitCode {
+    let Ok(count) = count.parse::<u64>() else {
+        return refuse("record count must be a nonnegative integer");
+    };
+    let Some(tail) = parse_digest(tail) else {
+        return refuse("tail must be exactly 64 lowercase hexadecimal characters");
+    };
+    let checkpoint = oa_audit_core::Checkpoint { count, tail };
+    match oa_certification::certification_report(Path::new(path), checkpoint) {
+        Ok(report) => {
+            print!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error.to_string()),
+    }
+}
+
+/// The fourteen positional arguments of `certify`, still unparsed.
+struct CertifyArgs<'a> {
+    log: &'a str,
+    count: &'a str,
+    tail: &'a str,
+    registry_path: &'a str,
+    registry_pin: &'a str,
+    principal: &'a str,
+    time_ns: &'a str,
+    service: &'a str,
+    mode: &'a str,
+    expected_path: &'a str,
+    observations_path: &'a str,
+    exceptions: &'a str,
+    max_bytes: &'a str,
+}
+
+/// The validated scalar arguments of `certify`.
+struct CertifyScalars {
+    registry_pin: oa_sha256::Digest,
+    principal_id: u64,
+    time_ns: u64,
+    mode: oa_certification::PverMode,
+    max_software_bytes: u64,
+    expected_checkpoint: oa_audit_core::Checkpoint,
+}
+
+/// Parse and bound every scalar before any file is opened; the error is the message to print.
+fn parse_certify_scalars(args: &CertifyArgs<'_>) -> Result<CertifyScalars, &'static str> {
+    let registry_pin = parse_digest(args.registry_pin)
+        .ok_or("registry pin must be exactly 64 lowercase hexadecimal characters")?;
+    let principal_id = args
+        .principal
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value != 0)
+        .ok_or("principal must be a nonzero unsigned integer claim")?;
+    let time_ns = args
+        .time_ns
+        .parse::<u64>()
+        .map_err(|_| "time must be unsigned nanoseconds supplied by caller")?;
+    let mode = parse_mode(args.mode).ok_or("mode must be full or abbreviated")?;
+    let max_software_bytes = args
+        .max_bytes
+        .parse::<u64>()
+        .map_err(|_| "artifact cap must be an unsigned integer")?;
+    if args.service.is_empty()
+        || args.service.len() > 96
+        || args.exceptions.len() > 1024
+        || max_software_bytes == 0
+        || max_software_bytes > oa_build_info::MAX_ARTIFACT_BYTES
+    {
+        return Err("request service, exception text, or artifact cap exceeds fixed bounds");
+    }
+    let expected_checkpoint =
+        parse_checkpoint(args.count, args.tail).ok_or("invalid expected checkpoint")?;
+    Ok(CertifyScalars {
+        registry_pin,
+        principal_id,
+        time_ns,
+        mode,
+        max_software_bytes,
+        expected_checkpoint,
+    })
+}
+
+fn certify_command(args: &CertifyArgs<'_>) -> ExitCode {
+    let scalars = match parse_certify_scalars(args) {
+        Ok(scalars) => scalars,
+        Err(message) => return refuse(message),
+    };
+    match certify_and_print(args, scalars) {
+        Ok(outcome) => outcome_exit_code(outcome),
+        Err(error) => fail(&error),
+    }
+}
+
+/// Build the request from the local files, commit it, and print the committed record. The exit
+/// code is decided by the caller only after this has returned.
+fn certify_and_print(
+    args: &CertifyArgs<'_>,
+    scalars: CertifyScalars,
+) -> Result<oa_certification::CertificationOutcome, String> {
+    let registry = oa_audit_log::shell::load_principal_registry(
+        Path::new(args.registry_path),
+        scalars.registry_pin,
+    )
+    .map_err(|error| error.to_string())?;
+    let authorization = oa_certification::authorize_configure_registry_claim(
+        &registry,
+        scalars.registry_pin,
+        scalars.principal_id,
+    )
+    .map_err(|error| error.to_string())?;
+    let expected_bytes = read_guarded(
+        args.expected_path,
+        oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
+    )?;
+    let (expected_processor_ids, expected_evidence) = parse_expected_processors(&expected_bytes)?;
+    let expected_inventory_sha256 = oa_sha256::sha256(&expected_bytes);
+    let observations = read_guarded(
+        args.observations_path,
+        oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
+    )?;
+    let processors = parse_observations(&observations, &expected_evidence)?;
+    let request = oa_certification::CertificationRequest {
+        authorization,
+        time_ns: scalars.time_ns,
+        service_id: args.service.to_owned(),
+        mode: scalars.mode,
+        expected_processor_ids,
+        expected_inventory_sha256,
+        processors,
+        exceptions: args.exceptions.to_owned(),
+        max_software_bytes: scalars.max_software_bytes,
+    };
+    let committed = oa_certification::record_certification(
+        Path::new(args.log),
+        scalars.expected_checkpoint,
+        request,
+    )
+    .map_err(|error| error.to_string())?;
+    print_committed(&committed)?;
+    Ok(committed.outcome())
+}
+
+fn print_committed(committed: &oa_certification::CommittedCertification) -> Result<(), String> {
+    let mut target_rows = [None; oa_techops::MAX_CERTIFICATION_TARGET_ROWS];
+    let mut processor_rows = [None; oa_techops::MAX_CERTIFICATION_PROCESSOR_ROWS];
+    let committed_view = committed
+        .service_view(&mut target_rows, &mut processor_rows)
+        .map_err(|error| error.to_string())?;
+    let view = committed_view.view();
+    let exceptions = view
+        .exceptions
+        .chars()
+        .flat_map(char::escape_default)
+        .collect::<String>();
+    // A not-run record binds no catalog; its zero digest is never printed as a value.
+    let catalog_sha256 = if view.catalog_version == oa_certification::PVER_NOT_RUN_VERSION {
+        "absent".to_owned()
+    } else {
+        oa_sha256::to_hex(&view.catalog_sha256)
+    };
+    println!("outcome={:?} checkpoint_count={} checkpoint_tail={} audit_sequence={} audit_digest={} audit_durable=true", committed.outcome(), committed.checkpoint().count, oa_sha256::to_hex(&committed.checkpoint().tail), committed.receipt().sequence(), oa_sha256::to_hex(&committed.receipt().digest()));
+    println!("techops_certification_view=committed outcome={:?} mode={:?} pver_passed={} targets={}/{} tracker_loss_rows={} tracker_refusals={} catalog_version={} catalog_sha256={} adaptation_version={:?} adaptation_state={:?} adaptation_sha256={} profile_binding_sha256={} tracker_config_sha256={} runner_build_claim_sha256={} runner_artifact_state={:?} runner_artifact_sha256={} expected_inventory_sha256={} processors_expected={} observed={} missing={} duplicate={} unexpected={} principal_id_claim={} authorization_registry_sha256={} authorization_level_claim={} time_ns_claim={} service_id={} exceptions={}",
+        view.outcome, view.mode, view.pver_passed, view.targets_passed, view.targets_checked,
+        view.tracker_loss_rows, view.tracker_refusals, view.catalog_version,
+        catalog_sha256, view.adaptation_version,
+        view.adaptation.state, digest_text(view.adaptation.sha256),
+        digest_text(view.profile_binding_sha256), oa_sha256::to_hex(&view.tracker_config_sha256),
+        oa_sha256::to_hex(&view.runner_build_claim_sha256), view.runner_artifact.state,
+        digest_text(view.runner_artifact.sha256), oa_sha256::to_hex(&view.expected_inventory_sha256),
+        view.expected_processor_count, view.observed_processor_count, view.missing_processor_count,
+        view.duplicate_processor_count, view.unexpected_processor_count, view.principal_id_claim,
+        oa_sha256::to_hex(&view.authorization_registry_sha256), view.authorization_level_claim,
+        view.time_ns_claim, view.service_id, exceptions);
+    for row in view.target_rows.iter().flatten() {
+        println!("techops_target_map={row:?}");
+    }
+    for row in view.processor_rows.iter().flatten() {
+        println!("techops_processor_evidence={row:?}");
+    }
+    Ok(())
+}
+
+const EXIT_CERTIFIED_WITH_EXCEPTIONS: u8 = 2;
+const EXIT_NOT_CERTIFIED: u8 = 3;
+
+/// Exit 0 only for `Certified`; a committed exception or denial is not a success.
+fn outcome_exit_code(outcome: oa_certification::CertificationOutcome) -> ExitCode {
+    match outcome {
+        oa_certification::CertificationOutcome::Certified => ExitCode::SUCCESS,
+        oa_certification::CertificationOutcome::CertifiedWithExceptions => {
+            ExitCode::from(EXIT_CERTIFIED_WITH_EXCEPTIONS)
+        }
+        oa_certification::CertificationOutcome::NotCertified => ExitCode::from(EXIT_NOT_CERTIFIED),
     }
 }
 
@@ -199,6 +312,7 @@ fn digest_text(value: Option<oa_sha256::Digest>) -> String {
 
 fn usage() {
     eprintln!("usage: oa-certification pver <full|abbreviated> <g2-package-dir> <manifest-sha256> | report <log> <count> <tail-hex> | certify <log> <count> <tail-hex> <local-registry> <registry-sha256-pin> <principal-claim> <time-ns-claim> <service> <full|abbreviated> <expected-roster.tsv> <observations.tsv> <exceptions> <artifact-cap> | techops-status <audit-log> <checkpoint-config> <max-polls 1..86400> <max-records 1..65536>");
+    eprintln!("exit codes: 0 success (certify: Certified; techops-status: every poll verified); 1 refused or failed; 2 certify: CertifiedWithExceptions (record committed); 3 certify: NotCertified (record committed), or techops-status: a poll was not a verified exact checkpoint");
 }
 
 fn parse_checkpoint(count: &str, tail: &str) -> Option<oa_audit_core::Checkpoint> {

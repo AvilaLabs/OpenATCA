@@ -112,9 +112,37 @@ fn certify_mode(
         .expect("run certification CLI")
 }
 
-// REQ: OA-CERT-001, OA-CERT-002, OA-CERT-003, OA-CERT-004, OA-CERT-005, OA-CERT-006, OA-CERT-007, OA-CERT-008, OA-CERT-009, OA-CERT-010
-#[test]
-fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs() {
+struct Setup {
+    root: PathBuf,
+    artifact: PathBuf,
+    package: PathBuf,
+    manifest: oa_sha256::Digest,
+    snapshot: Vec<u8>,
+    previous: PathBuf,
+    previous_pin: oa_sha256::Digest,
+    software_digest: oa_sha256::Digest,
+    adaptation_digest: oa_sha256::Digest,
+    registry: PathBuf,
+    expected: PathBuf,
+    observations: PathBuf,
+    log: PathBuf,
+}
+
+impl Setup {
+    fn inputs(&self) -> CliInputs<'_> {
+        CliInputs {
+            executable: &self.artifact,
+            log: &self.log,
+            registry: &self.registry,
+            expected: &self.expected,
+            observations: &self.observations,
+        }
+    }
+}
+
+/// An issued synthetic G2 package with the embedded PVER catalog, a copied runner binary, and a
+/// matching one-processor roster and observation.
+fn setup() -> Setup {
     let root = fresh_root();
     let package = root.join("adaptation");
     let legacy_snapshot =
@@ -154,6 +182,66 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         .expect("copy standalone binary for guarded artifact hashing");
     let software_digest = oa_sha256::sha256(&fs::read(&artifact).expect("read synthetic binary"));
     let adaptation_digest = oa_sha256::sha256(&snapshot);
+    let registry = root.join("principals.tsv");
+    fs::write(&registry, b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n")
+        .expect("configure claim fixture");
+    let expected = root.join("expected.tsv");
+    let observations = root.join("observations.tsv");
+    fs::write(
+        &expected,
+        format!(
+            "OA-CERT-EXPECTED-PROCESSORS-V1\n7\t{}\t{}\n",
+            oa_sha256::to_hex(&software_digest),
+            oa_sha256::to_hex(&adaptation_digest)
+        ),
+    )
+    .expect("independent roster fixture");
+    fs::write(
+        &observations,
+        format!(
+            "OA-CERT-OBSERVATIONS-V1\n7\t{}\t{}\t{}\n",
+            artifact.display(),
+            package.display(),
+            oa_sha256::to_hex(&manifest)
+        ),
+    )
+    .expect("local observation fixture");
+    let log = root.join("certification.audit");
+    Setup {
+        root,
+        artifact,
+        package,
+        manifest,
+        snapshot,
+        previous,
+        previous_pin,
+        software_digest,
+        adaptation_digest,
+        registry,
+        expected,
+        observations,
+        log,
+    }
+}
+
+// REQ: OA-CERT-001, OA-CERT-002, OA-CERT-003, OA-CERT-004, OA-CERT-005, OA-CERT-006, OA-CERT-007, OA-CERT-008, OA-CERT-009, OA-CERT-010
+#[test]
+fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs() {
+    let fixture = setup();
+    let inputs = fixture.inputs();
+    let root = fixture.root.clone();
+    let artifact = fixture.artifact.clone();
+    let package = fixture.package.clone();
+    let manifest = fixture.manifest;
+    let snapshot = fixture.snapshot.clone();
+    let previous = fixture.previous.clone();
+    let previous_pin = fixture.previous_pin;
+    let software_digest = fixture.software_digest;
+    let adaptation_digest = fixture.adaptation_digest;
+    let expected = fixture.expected.clone();
+    let observations = fixture.observations.clone();
+    let log = fixture.log.clone();
+    let catalog = include_bytes!("../data/synthetic-pver-v1.csv");
     let pver = Command::new(&artifact)
         .arg("pver")
         .arg("full")
@@ -196,39 +284,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         abbreviated_output.contains("targets=3/3"),
         "{abbreviated_output}"
     );
-    let registry = root.join("principals.tsv");
-    fs::write(&registry, b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n")
-        .expect("configure claim fixture");
-    let expected = root.join("expected.tsv");
-    let observations = root.join("observations.tsv");
-    fs::write(
-        &expected,
-        format!(
-            "OA-CERT-EXPECTED-PROCESSORS-V1\n7\t{}\t{}\n",
-            oa_sha256::to_hex(&software_digest),
-            oa_sha256::to_hex(&adaptation_digest)
-        ),
-    )
-    .expect("independent roster fixture");
-    fs::write(
-        &observations,
-        format!(
-            "OA-CERT-OBSERVATIONS-V1\n7\t{}\t{}\t{}\n",
-            artifact.display(),
-            package.display(),
-            oa_sha256::to_hex(&manifest)
-        ),
-    )
-    .expect("local observation fixture");
-    let log = root.join("certification.audit");
     let genesis = (0, "00".repeat(32));
-    let inputs = CliInputs {
-        executable: &artifact,
-        log: &log,
-        registry: &registry,
-        expected: &expected,
-        observations: &observations,
-    };
 
     let first = certify(&inputs, genesis, "", 1_800_000_000_000_000_000);
     assert!(
@@ -264,8 +320,9 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         "synthetic exception",
         1_800_000_000_000_000_001,
     );
-    assert!(
-        second.status.success(),
+    assert_eq!(
+        second.status.code(),
+        Some(2),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
@@ -312,8 +369,9 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
     )
     .expect("mismatched expected digest fixture");
     let third = certify(&inputs, checkpoint, "", 1_800_000_000_000_000_003);
-    assert!(
-        third.status.success(),
+    assert_eq!(
+        third.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&third.stderr)
     );
@@ -364,7 +422,7 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         "adaptation_observed_sha256={}",
         oa_sha256::to_hex(&adaptation_digest)
     )));
-    let report_len = fs::metadata(&log).expect("final audit length").len();
+    let mut checkpoint = checkpoint;
     let unknown_version = String::from_utf8(catalog.to_vec())
         .expect("catalog UTF-8")
         .replacen("catalog v1;", "catalog v2;", 1)
@@ -429,17 +487,148 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
             ),
         )
         .expect("bad package observation");
+        // A refused PVER package is recorded as NotCertified with PVER not run, never dropped.
+        let before_len = fs::metadata(&log).expect("audit length before").len();
         let refused = certify(&inputs, checkpoint.clone(), "", 1_800_000_000_000_000_010);
-        assert!(
-            !refused.status.success(),
-            "{label} must refuse certification"
-        );
         assert_eq!(
-            fs::metadata(&log).expect("audit remains readable").len(),
-            report_len
+            refused.status.code(),
+            Some(3),
+            "{label} must be recorded as not certified: {}",
+            String::from_utf8_lossy(&refused.stderr)
         );
+        let refused_output = String::from_utf8_lossy(&refused.stdout);
+        assert!(
+            refused_output.contains("outcome=NotCertified"),
+            "{refused_output}"
+        );
+        assert!(
+            refused_output.contains("catalog_version=pver-not-run"),
+            "{refused_output}"
+        );
+        assert!(
+            refused_output.contains("pver_passed=false targets=0/6"),
+            "{refused_output}"
+        );
+        assert!(
+            refused_output.contains("catalog_sha256=absent"),
+            "{refused_output}"
+        );
+        assert!(
+            fs::metadata(&log).expect("audit length after").len() > before_len,
+            "{label} must append a record"
+        );
+        checkpoint = checkpoint_from(&refused_output);
     }
+    let final_report = Command::new(&artifact)
+        .arg("report")
+        .arg(&log)
+        .arg(checkpoint.0.to_string())
+        .arg(checkpoint.1.clone())
+        .output()
+        .expect("report over the refused-package records");
+    assert!(
+        final_report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&final_report.stderr)
+    );
+    let final_report = String::from_utf8_lossy(&final_report.stdout);
+    assert_eq!(
+        final_report.matches("catalog_version=pver-not-run").count(),
+        3
+    );
+    assert_eq!(final_report.matches("outcome_rederived=true").count(), 7);
     fs::remove_dir_all(root).expect("fixture cleanup");
+}
+
+fn run_one_outcome(
+    exceptions: &str,
+    break_roster: bool,
+    expected_code: i32,
+    expected_outcome: &str,
+) {
+    let fixture = setup();
+    if break_roster {
+        fs::write(
+            &fixture.expected,
+            format!(
+                "OA-CERT-EXPECTED-PROCESSORS-V1\n7\t{}\t{}\n",
+                oa_sha256::to_hex(&[0xa5; 32]),
+                oa_sha256::to_hex(&fixture.adaptation_digest),
+            ),
+        )
+        .expect("mismatched roster");
+    }
+    let inputs = fixture.inputs();
+    let run = certify(
+        &inputs,
+        (0, "00".repeat(32)),
+        exceptions,
+        1_800_000_000_000_000_000,
+    );
+    assert_eq!(
+        run.status.code(),
+        Some(expected_code),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains(&format!("outcome={expected_outcome} ")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("audit_durable=true"), "{stdout}");
+    // The record is appended whatever the exit code is, and the report reads it back.
+    let checkpoint = checkpoint_from(&stdout);
+    assert_eq!(checkpoint.0, 1);
+    let report = Command::new(&fixture.artifact)
+        .arg("report")
+        .arg(&fixture.log)
+        .arg(checkpoint.0.to_string())
+        .arg(checkpoint.1)
+        .output()
+        .expect("report");
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    fs::remove_dir_all(&fixture.root).expect("fixture cleanup");
+}
+
+// REQ: OA-CERT-011
+#[test]
+fn certify_exits_zero_only_when_certified() {
+    run_one_outcome("", false, 0, "Certified");
+}
+
+// REQ: OA-CERT-011
+#[test]
+fn certify_exits_two_when_certified_with_exceptions_and_still_appends() {
+    run_one_outcome("reviewed limitation", false, 2, "CertifiedWithExceptions");
+}
+
+// REQ: OA-CERT-011
+#[test]
+fn certify_exits_three_when_not_certified_and_still_appends() {
+    run_one_outcome("", true, 3, "NotCertified");
+}
+
+// REQ: OA-CERT-011
+#[test]
+fn certify_exits_one_without_a_record_when_the_request_is_refused() {
+    let fixture = setup();
+    let inputs = fixture.inputs();
+    let mut refused = certify(&inputs, (0, "ff".repeat(32)), "", 1_800_000_000_000_000_000);
+    // A wrong expected checkpoint cannot append: refusal, not a certification outcome.
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("outcome="));
+    refused.stdout.clear();
+    fs::remove_dir_all(&fixture.root).expect("fixture cleanup");
 }
 
 // REQ: OA-AUDIT-002, OA-AUDIT-003, OA-AUDIT-005
@@ -492,7 +681,7 @@ fn certification_cli_requires_pinned_configure_principal_before_any_append() {
     fs::remove_dir_all(root).expect("fixture cleanup");
 }
 
-// REQ: OA-AUDIT-012
+// REQ: OA-AUDIT-012, OA-CERT-011
 #[test]
 fn techops_status_cli_reports_verified_empty_log_and_unverified_bad_config() {
     let root = fresh_root();
@@ -533,7 +722,15 @@ fn techops_status_cli_reports_verified_empty_log_and_unverified_bad_config() {
 
     fs::write(&config, b"not a checkpoint").expect("replace config with malformed bytes");
     let unavailable = invoke();
-    assert!(unavailable.status.success(), "{:?}", unavailable.stderr);
+    // The status line is still printed, but a poll that was not verified exits 3 and names it.
+    assert_eq!(
+        unavailable.status.code(),
+        Some(3),
+        "{:?}",
+        unavailable.stderr
+    );
+    let stderr = String::from_utf8_lossy(&unavailable.stderr);
+    assert!(stderr.contains("verification_unavailable"), "{stderr}");
     let output = String::from_utf8(unavailable.stdout).expect("UTF-8 unavailable status");
     assert!(output.contains("verification_unavailable"));
     assert!(output.contains("verified_count=-"));
