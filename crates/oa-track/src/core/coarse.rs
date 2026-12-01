@@ -1927,6 +1927,18 @@ mod tests {
 
     // REQ: OA-TRK-306
     #[test]
+    fn the_bands_of_latitude_run_from_pole_to_pole_and_stop_at_the_last() {
+        assert_eq!(lat_cell(-90.0), 0);
+        assert_eq!(lat_cell(0.0), N_LAT / 2);
+        assert_eq!(lat_cell(90.0 - CELL_DEG / 2.0), N_LAT - 1);
+        // the pole itself, and a value beyond it, stay in the last band
+        assert_eq!(lat_cell(90.0), N_LAT - 1);
+        assert_eq!(lat_cell(95.0), N_LAT - 1);
+        assert_eq!(lat_cell(-95.0), 0);
+    }
+
+    // REQ: OA-TRK-306
+    #[test]
     fn a_cell_is_about_the_same_size_everywhere_and_the_numbers_of_cells_are_distinct() {
         let ix = coarse_new(1);
         assert_eq!(ix.lon_cells.len(), N_LAT as usize);

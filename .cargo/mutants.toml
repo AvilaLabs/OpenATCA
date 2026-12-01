@@ -19,5 +19,8 @@ exclude_re = [
   '^crates/oa-display/src/core/alert_markers\.rs:371:30: replace > with >= in maximum_header_stats$',
   # At an age of exactly zero, extrapolation is the identity: min(alt, alt + rate * 0) = alt.
   '^crates/oa-msaw/src/cycle\.rs:238:24: replace > with >= in msaw_plan$',
+  # `lon + 180.0` to `lon - 180.0` moves `floor(x * n)` by exactly `n` cells, and the Euclidean
+  # remainder by `n` takes it back out: the same cell for every longitude.
+  '^crates/oa-track/src/core/coarse\.rs:115:50: replace \+ with - in cell_of$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']
