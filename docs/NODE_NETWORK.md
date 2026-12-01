@@ -1,7 +1,8 @@
 # Node network design
 
 This is the target design of the network of facility nodes; SCOPE.md design principle 8 states
-the principle. None of the network is built. Deterministic replay, which it relies on, is
+the principle; [design/BITCOIN_CORE_LESSONS.md](design/BITCOIN_CORE_LESSONS.md) sets its security
+decisions. None of the network is built. Deterministic replay, which it relies on, is
 ([STATUS.md](STATUS.md)).
 
 ## 1. Why a node network
