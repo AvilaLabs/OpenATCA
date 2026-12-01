@@ -259,6 +259,8 @@ pub struct Surveillance {
     events: oa_ca::EventLog,
     states: StateTable,
     inhibits: Box<InhibitTable>,
+    /// The facility's alert-control limits from the issued preset; none without one.
+    alert_policy: oa_safety::inhibit::InhibitConfig,
     seen: [Option<i64>; 5],
     down: [bool; 5],
     track_down: bool,
@@ -350,6 +352,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         events,
         states: source.states.clone(),
         inhibits: Box::new(source.inhibits.as_ref().clone()),
+        alert_policy: source.alert_policy,
         seen: source.seen,
         down: source.down,
         track_down: source.track_down,
@@ -984,6 +987,8 @@ pub(crate) fn status_aux_text_rows() -> Result<usize, String> {
         .and_then(|rows| rows.checked_add(1))
         // The track-loss notice row.
         .and_then(|rows| rows.checked_add(1))
+        // The alert-control notice, on the mode row.
+        .and_then(|rows| rows.checked_add(1))
         .and_then(|rows| rows.checked_add(NOTE_TEXT_ROWS))
         .ok_or_else(|| "operator status rows overflow".into())
 }
@@ -999,6 +1004,7 @@ pub(crate) fn status_aux_text_bytes() -> Result<usize, String> {
     STATUS_AUX_TEXT_BYTES
         .checked_add(notice.max_chars())
         .and_then(|bytes| bytes.checked_add(loss.max_chars()))
+        .and_then(|bytes| bytes.checked_add(crate::alert_control::NOTICE_MAX_CHARS))
         .and_then(|bytes| bytes.checked_add(NOTE_TEXT_BYTES))
         .ok_or_else(|| "operator status text reservation overflow".into())
 }
@@ -1060,6 +1066,7 @@ pub fn surveillance_new_with_profile_and_ca(
         events: event_log_new(profile.max_tracks).map_err(err)?,
         states: state_table_new(10 * SECOND_NS, 0).map_err(err)?,
         inhibits: Box::new(inhibits_new()),
+        alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
         seen: [None; 5],
         down: [false; 5],
         track_down: false,
@@ -1252,8 +1259,8 @@ fn new_regional_scope(
 
 /// The conflict-alert configuration of a session: the development settings, with the default
 /// volume and ordered volumes replaced by the issued facility preset when there is one. The
-/// preset's alert-control policy (`max_alert_suppression_ns`, `allow_military_group_suppression`)
-/// has no field in `CaConfig` and is not applied here.
+/// preset's alert-control and inhibit policy has no field in `CaConfig`; the session reads it from
+/// the preset for its operator commands (`alert_control::policy_from_preset`).
 pub(crate) fn regional_ca_config(
     profile: SurveillanceProfile,
     preset: Option<&CaPreset>,
@@ -1278,6 +1285,24 @@ pub(crate) fn regional_ca_config(
         ca_preset_apply(&mut config, preset);
     }
     config
+}
+
+/// Takes one operator alert-control command (pair or group suppression, area inhibit, or the
+/// removal of one) on this session's table, audited before it takes effect. See
+/// [`crate::alert_control`].
+pub fn surveillance_alert_control(
+    s: &mut Surveillance,
+    audit: &mut crate::alert_control::AlertControlAudit,
+    command: &crate::alert_control::AlertControlCommand,
+) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    crate::alert_control::run(
+        &mut s.inhibits,
+        ca_open(&s.ca),
+        &s.alert_policy,
+        s.previous_ns,
+        audit,
+        command,
+    )
 }
 
 /// The conflict-alert settings this session runs on.
@@ -2498,6 +2523,7 @@ fn run_frame_products(
             crate::msaw_bridge::regional_msaw_note_lost_input(service, lost);
         }
     }
+    crate::alert_control::housekeeping(&mut s.inhibits, context.time_ns);
     let msaw = match s.msaw.as_mut() {
         Some(service) => Some(crate::msaw_bridge::regional_msaw_cycle(
             service,
@@ -2877,8 +2903,38 @@ fn push_strip_notice(
     .map_err(err)
 }
 
+/// The controls in force, drawn right-aligned on the strip's mode row, in the alert colour: the
+/// mode label is at most 54 characters from the left margin and the notice at most 31 from the
+/// right, so the two never meet at the 778 px minimum width (checked by the strip test).
+fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::status_strip::StatusStripRow;
+    let Some(now_ns) = s.previous_ns else {
+        return Ok(());
+    };
+    let (suppressions, inhibits) = crate::alert_control::alert_control_counts(&s.inhibits, now_ns);
+    let Some(text) = crate::alert_control::alert_controls_text(suppressions, inhibits) else {
+        return Ok(());
+    };
+    let placement = regional_status_plan()?
+        .row(StatusStripRow::Mode)
+        .ok_or("status notice row is unavailable")?;
+    let width = i32::try_from(s.scope.spec.width).map_err(|_| "frame width")?;
+    let right = width.checked_sub(8).ok_or("frame width")?;
+    oa_display::core::list::push_text(
+        &mut s.scope.list,
+        (right * 16, placement.y_px() * 16),
+        placement.size(),
+        oa_display::core::list::ALIGN_RIGHT,
+        oa_display::core::palette::ALERT,
+        placement.layer(),
+        &text,
+    )
+    .map_err(err)
+}
+
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
+    push_alert_controls_notice(s)?;
     let (data_block, loss) = strip_notice_parts(s)?;
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;

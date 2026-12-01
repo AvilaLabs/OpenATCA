@@ -1,0 +1,968 @@
+//! Operator conflict-alert controls (shell, I10): a pair suppression, a group suppression or an
+//! area inhibit, and the removal of each, taken from one named principal and recorded in the audit
+//! log before it takes effect. The libraries own the rules (`oa_safety::inhibit`) and the facility
+//! policy comes from the issued CA preset; this module only checks the principal, asks the library,
+//! appends the audit record and then applies the result.
+//!
+//! * A command names its principal. The registry must hold that principal, enabled, with a role
+//!   that may acknowledge alerts; otherwise the command is refused unaudited (an audit record
+//!   needs a valid role and the registry gave none).
+//! * A command the facility policy or the tables refuse is refused with its reason and an audit
+//!   record that says it was refused.
+//! * An accepted command is tried on a copy of the table first. Its audit record is appended
+//!   next, and only when the append succeeds does the copy replace the live table, so a control
+//!   never exists without its record.
+//! * Every control has a finite window starting at the command time and ends by itself; each can
+//!   be removed earlier by id, which is audited the same way.
+
+use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
+use oa_safety::geom::Vertex;
+use oa_safety::inhibit::{
+    alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
+    group_suppress_create, inhibit_create, inhibit_remove, inhibits_in_force, pair_suppress_create,
+    AlertControlText, GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError,
+    InhibitRequest, InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES, EVENT_CAP,
+    GROUP_TRACK_CAP,
+};
+use oa_safety::net::NetId;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+/// Characters reserved on the strip for the controls-in-force notice (the text is at most 31).
+pub const NOTICE_MAX_CHARS: usize = 40;
+
+/// Which control a command creates or removes.
+// A7.2: cold enum, size guard waived; one operator command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertControlKind {
+    /// One identified alert between two tracks.
+    Pair,
+    /// Alerts among a named set of tracks (a military special operation).
+    Group,
+    /// Alerts inside an area and altitude band.
+    Area,
+}
+
+impl AlertControlKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Pair => "pair",
+            Self::Group => "group",
+            Self::Area => "area",
+        }
+    }
+}
+
+/// What a command asks for.
+// A7.2: cold enum, size guard waived; one operator command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AlertControlRequest {
+    /// Suppress the open alert between the two tracks for `duration_ns` from the command time.
+    PairSuppress {
+        addr_a: u32,
+        addr_b: u32,
+        duration_ns: i64,
+    },
+    /// Suppress alerts among `members` for `duration_ns`.
+    GroupSuppress {
+        members: Vec<u32>,
+        purpose: GroupSuppressPurpose,
+        duration_ns: i64,
+    },
+    /// Inhibit conflict alert in the polygon and the altitude band for `duration_ns`.
+    AreaInhibit {
+        vertices: Vec<Vertex>,
+        alt_low_ft: i32,
+        alt_high_ft: i32,
+        duration_ns: i64,
+    },
+    /// End the control `id` of `kind` now.
+    Remove { kind: AlertControlKind, id: u32 },
+}
+
+/// One operator command: who, when, why, what.
+// A7.2: cold struct, size guard waived; one operator command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertControlCommand {
+    /// The principal that gives the command; the audit record and the control carry it.
+    pub principal: u64,
+    /// The command time, nanoseconds since the epoch: when the control starts.
+    pub time_ns: u64,
+    /// The operator's reason, at most 32 printable ASCII bytes.
+    pub reason: String,
+    pub request: AlertControlRequest,
+}
+
+/// The audit chain a session records its commands on: the log file, the chain position the caller
+/// last saw and the principal registry. The checkpoint moves forward with each appended record.
+// A7.2: cold struct, size guard waived; one per session.
+pub struct AlertControlAudit {
+    pub audit_log: PathBuf,
+    pub checkpoint: Checkpoint,
+    pub registry: PrincipalRegistry,
+}
+
+/// An accepted command.
+// A7.2: cold struct, size guard waived; one per command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertControlReceipt {
+    pub kind: AlertControlKind,
+    /// The control created, or the control removed.
+    pub id: u32,
+    /// True when a control was removed, false when one was created.
+    pub removed: bool,
+    pub start_ns: i64,
+    /// The end of a created control; the removal instant for a removal.
+    pub end_ns: i64,
+    /// Sequence of the audit record appended before the command took effect.
+    pub audit_sequence: u64,
+}
+
+/// A refused command and why.
+// A7.2: cold struct, size guard waived; one per refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertControlRefusal {
+    pub reason: String,
+    /// True when an audit record of the refusal was appended.
+    pub audited: bool,
+}
+
+fn refuse(reason: impl Into<String>) -> AlertControlRefusal {
+    AlertControlRefusal {
+        reason: reason.into(),
+        audited: false,
+    }
+}
+
+/// The session's conflict-alert control policy, from the issued preset: pair and group limits and
+/// the area-inhibit limits for the conflict-alert net. A session without a preset has none, so
+/// every command is refused (the libraries accept nothing without a configured maximum).
+pub fn policy_from_preset(preset: Option<&oa_ca::CaPreset>) -> InhibitConfig {
+    let mut policy = oa_safety::inhibit::inhibit_config_none();
+    if let Some(preset) = preset {
+        if let Some(slot) = policy
+            .max_duration_ns
+            .get_mut(oa_safety::net::net_index(NetId::ConflictAlert))
+        {
+            *slot = preset.inhibit_max_duration_ns;
+        }
+        policy.max_start_ahead_ns = preset.inhibit_max_start_ahead_ns;
+        policy.max_extent_e7 = preset.inhibit_max_extent_e7;
+        policy.max_alert_suppression_ns = preset.max_alert_suppression_ns;
+        policy.allow_military_group_suppression = preset.allow_military_group_suppression;
+    }
+    policy
+}
+
+/// The strip text for the controls in force, or `None` when there are none. Suppressions are the
+/// pair and group controls; inhibits are the conflict-alert area inhibits. At most 144 and 64
+/// (their table sizes), so the text is at most 31 characters.
+pub fn alert_controls_text(suppressions: u32, inhibits: u32) -> Option<String> {
+    (suppressions > 0 || inhibits > 0)
+        .then(|| format!("CA SUPPRESSIONS {suppressions} INHIBITS {inhibits}"))
+}
+
+/// The pair and group controls and the conflict-alert area inhibits in force at `now_ns`.
+pub fn alert_control_counts(table: &InhibitTable, now_ns: i64) -> (u32, u32) {
+    (
+        alert_controls_in_force(table, now_ns),
+        inhibits_in_force(table, NetId::ConflictAlert, now_ns),
+    )
+}
+
+/// Clears the area inhibits that ended and the review events they and the commands queued. Run each
+/// cycle: an inhibit that stayed past its end would fill the table and the event log.
+pub(crate) fn housekeeping(table: &mut InhibitTable, now_ns: i64) {
+    oa_safety::inhibit::inhibit_expire(table, now_ns);
+    drain_events(table);
+}
+
+/// Drops the creation, removal and expiry events; the audit record of each command is the account
+/// of its creation and removal.
+fn drain_events(table: &mut InhibitTable) {
+    let mut drained = [oa_safety::inhibit::Event {
+        time_ns: 0,
+        id: 0,
+        kind: oa_safety::inhibit::EventKind::Created,
+        net: NetId::ConflictAlert,
+        by: [0; AUTHOR_BYTES],
+    }; EVENT_CAP];
+    events_take(table, &mut drained);
+}
+
+/// `text` as printable ASCII of at most `max` characters, anything else shown as `?`.
+fn clean(text: &str, max: usize) -> String {
+    text.chars()
+        .take(max)
+        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
+        .collect()
+}
+
+fn hex_list(values: impl Iterator<Item = u32>) -> String {
+    let mut out = String::new();
+    for (i, v) in values.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{v:06X}");
+    }
+    out
+}
+
+/// What a command resolved to before the audit record is written.
+struct Planned {
+    kind: AlertControlKind,
+    op: &'static str,
+    target: String,
+    detail: String,
+}
+
+fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planned {
+    match &cmd.request {
+        AlertControlRequest::PairSuppress {
+            addr_a,
+            addr_b,
+            duration_ns,
+        } => {
+            let (lo, hi) = (*addr_a.min(addr_b), *addr_a.max(addr_b));
+            let alert = open
+                .iter()
+                .find(|a| a.addr_a.min(a.addr_b) == lo && a.addr_a.max(a.addr_b) == hi);
+            Planned {
+                kind: AlertControlKind::Pair,
+                op: "create",
+                target: format!("CA-PAIR {lo:06X}/{hi:06X}"),
+                detail: format!(
+                    "addrs\t{lo:06X},{hi:06X}\nalert_start_ns\t{}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}",
+                    alert.map_or_else(|| "none".to_owned(), |a| a.start_ns.to_string()),
+                ),
+            }
+        }
+        AlertControlRequest::GroupSuppress {
+            members,
+            purpose,
+            duration_ns,
+        } => {
+            let mut sorted = members.clone();
+            sorted.sort_unstable();
+            Planned {
+                kind: AlertControlKind::Group,
+                op: "create",
+                target: format!(
+                    "CA-GROUP n={} first={:06X}",
+                    sorted.len(),
+                    sorted.first().copied().unwrap_or(0)
+                ),
+                detail: format!(
+                    "members\t{}\npurpose\t{purpose:?}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}",
+                    hex_list(sorted.iter().copied())
+                ),
+            }
+        }
+        AlertControlRequest::AreaInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
+        } => {
+            let mut verts = String::new();
+            for (i, (lat, lon)) in vertices.iter().enumerate() {
+                if i > 0 {
+                    verts.push(',');
+                }
+                let _ = write!(verts, "{lat}:{lon}");
+            }
+            Planned {
+                kind: AlertControlKind::Area,
+                op: "create",
+                target: format!("CA-AREA vertices={}", vertices.len()),
+                detail: format!(
+                    "vertices\t{verts}\nalt_ft\t{alt_low_ft}..{alt_high_ft}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}"
+                ),
+            }
+        }
+        AlertControlRequest::Remove { kind, id } => Planned {
+            kind: *kind,
+            op: "remove",
+            target: format!("CA-REMOVE {} id={id}", kind.word()),
+            detail: format!("id\t{id}\nat_ns\t{now_ns}"),
+        },
+    }
+}
+
+/// Why the library refused a create, in the words the controller reads. `BadAlertControl` covers
+/// several causes, so the policy is read back to name the one that applies.
+fn create_reason(
+    error: &InhibitError,
+    policy: &InhibitConfig,
+    request: &AlertControlRequest,
+) -> String {
+    let text = match error {
+        InhibitError::NoMaxConfigured => "facility policy sets no area inhibit duration limit",
+        InhibitError::NoStartHorizonConfigured => {
+            "facility policy sets no area inhibit start horizon"
+        }
+        InhibitError::NoExtentConfigured => "facility policy sets no area inhibit extent limit",
+        InhibitError::EndNotAfterStart => "the end is not after the start",
+        InhibitError::StartTooFar => "the start is beyond the facility start horizon",
+        InhibitError::AreaTooLarge => "the area exceeds the facility extent limit",
+        InhibitError::EventLogFull => "the inhibit event log is full",
+        InhibitError::IdsExhausted | InhibitError::AlertControlIdsExhausted => {
+            "control identifiers are exhausted"
+        }
+        InhibitError::AlreadyExpired => "the window has already ended",
+        InhibitError::TooLong => "the duration exceeds the facility maximum",
+        InhibitError::BadPolygon(why) => return format!("invalid area: {why}"),
+        InhibitError::BadBand => "the altitude band is inverted",
+        InhibitError::EmptyReason => "a reason is required",
+        InhibitError::EmptyAuthor => "a principal is required",
+        InhibitError::BadText(why) => return format!("invalid text: {why}"),
+        InhibitError::TableFull => "the inhibit table is full",
+        InhibitError::AlertControlFull => "the suppression table is full",
+        InhibitError::AlertControlWorkLimit => "the suppression lookup budget is too small",
+        InhibitError::BadAlertControl => {
+            let duration = match request {
+                AlertControlRequest::PairSuppress { duration_ns, .. }
+                | AlertControlRequest::GroupSuppress { duration_ns, .. } => Some(*duration_ns),
+                _ => None,
+            };
+            match (request, policy.max_alert_suppression_ns) {
+                (_, None) => "facility policy permits no alert suppression",
+                (_, Some(max)) if duration.is_some_and(|d| d > max) => {
+                    "the duration exceeds the facility maximum suppression"
+                }
+                (_, Some(_)) if duration.is_some_and(|d| d <= 0) => "the duration must be positive",
+                (
+                    AlertControlRequest::GroupSuppress { purpose, .. },
+                    Some(_),
+                ) if *purpose != GroupSuppressPurpose::MilitarySpecialOperation => {
+                    "group suppression is permitted only for a military special operation"
+                }
+                (AlertControlRequest::GroupSuppress { .. }, Some(_))
+                    if !policy.allow_military_group_suppression =>
+                {
+                    "facility policy does not permit group suppression"
+                }
+                (AlertControlRequest::GroupSuppress { members, .. }, Some(_))
+                    if members.len() < 2 || members.len() > GROUP_TRACK_CAP =>
+                {
+                    "a group needs two to 64 tracks"
+                }
+                (AlertControlRequest::GroupSuppress { .. }, Some(_)) => {
+                    "the group has a zero or repeated track, or the same group is already suppressed"
+                }
+                _ => "the pair is invalid, or the same alert is already suppressed",
+            }
+        }
+    };
+    text.to_owned()
+}
+
+/// What the command did to the trial table.
+struct Applied {
+    id: u32,
+    removed: bool,
+    start_ns: i64,
+    end_ns: i64,
+}
+
+fn apply(
+    trial: &mut InhibitTable,
+    open: &[oa_ca::Alert],
+    policy: &InhibitConfig,
+    cmd: &AlertControlCommand,
+    author: &str,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    let text = AlertControlText {
+        reason: &cmd.reason,
+        author,
+    };
+    let created = |trial_id: Result<u32, InhibitError>, duration: i64| -> Result<Applied, String> {
+        let end_ns = now_ns.saturating_add(duration);
+        trial_id
+            .map(|id| Applied {
+                id,
+                removed: false,
+                start_ns: now_ns,
+                end_ns,
+            })
+            .map_err(|error| create_reason(&error, policy, &cmd.request))
+    };
+    match &cmd.request {
+        AlertControlRequest::PairSuppress {
+            addr_a,
+            addr_b,
+            duration_ns,
+        } => {
+            let (lo, hi) = (*addr_a.min(addr_b), *addr_a.max(addr_b));
+            let Some(alert) = open
+                .iter()
+                .find(|a| a.addr_a.min(a.addr_b) == lo && a.addr_a.max(a.addr_b) == hi)
+            else {
+                return Err("no open conflict alert between those tracks".to_owned());
+            };
+            let end_ns = now_ns
+                .checked_add(*duration_ns)
+                .ok_or("the duration overflows")?;
+            alert_control_expire(trial, now_ns);
+            created(
+                pair_suppress_create(
+                    trial,
+                    policy,
+                    &PairSuppressRequest {
+                        addr_a: lo,
+                        addr_b: hi,
+                        alert_start_ns: alert.start_ns,
+                        start_ns: now_ns,
+                        end_ns,
+                        text,
+                    },
+                    now_ns,
+                ),
+                *duration_ns,
+            )
+        }
+        AlertControlRequest::GroupSuppress {
+            members,
+            purpose,
+            duration_ns,
+        } => {
+            let end_ns = now_ns
+                .checked_add(*duration_ns)
+                .ok_or("the duration overflows")?;
+            alert_control_expire(trial, now_ns);
+            created(
+                group_suppress_create(
+                    trial,
+                    policy,
+                    &GroupSuppressRequest {
+                        members,
+                        start_ns: now_ns,
+                        end_ns,
+                        purpose: *purpose,
+                        text,
+                    },
+                    now_ns,
+                ),
+                *duration_ns,
+            )
+        }
+        AlertControlRequest::AreaInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
+        } => {
+            let end_ns = now_ns
+                .checked_add(*duration_ns)
+                .ok_or("the duration overflows")?;
+            created(
+                inhibit_create(
+                    trial,
+                    policy,
+                    &InhibitRequest {
+                        net: NetId::ConflictAlert,
+                        vertices,
+                        alt_low_ft: *alt_low_ft,
+                        alt_high_ft: *alt_high_ft,
+                        start_ns: now_ns,
+                        end_ns,
+                        reason: &cmd.reason,
+                        author,
+                    },
+                    now_ns,
+                ),
+                *duration_ns,
+            )
+        }
+        AlertControlRequest::Remove { kind, id } => {
+            let result = match kind {
+                AlertControlKind::Area => inhibit_remove(trial, *id, author, now_ns),
+                AlertControlKind::Pair | AlertControlKind::Group => {
+                    alert_control_remove(trial, *id, author, now_ns)
+                }
+            };
+            match result {
+                Ok(()) => Ok(Applied {
+                    id: *id,
+                    removed: true,
+                    start_ns: now_ns,
+                    end_ns: now_ns,
+                }),
+                Err(RemoveError::NotFound) => Err("no such control in force".to_owned()),
+                Err(RemoveError::EventLogFull) => Err("the inhibit event log is full".to_owned()),
+                Err(RemoveError::BadAuthor) => Err("a principal is required".to_owned()),
+            }
+        }
+    }
+}
+
+fn audit_event(
+    principal: u64,
+    role: oa_audit_core::Role,
+    planned: &Planned,
+    cmd: &AlertControlCommand,
+    outcome: Result<&Applied, &str>,
+) -> Result<Event, String> {
+    let mut details = String::from("ALERT-CONTROL-V1\n");
+    let _ = write!(
+        details,
+        "op\t{}\nkind\t{}\nprincipal\t{principal}\noperator_reason\t{}\n{}\n",
+        planned.op,
+        planned.kind.word(),
+        clean(&cmd.reason, 64),
+        planned.detail
+    );
+    match outcome {
+        Ok(applied) => {
+            let _ = write!(details, "result\taccepted\nid\t{}\n", applied.id);
+        }
+        Err(reason) => {
+            let _ = write!(
+                details,
+                "result\trefused\nrefusal\t{}\n",
+                clean(reason, 160)
+            );
+        }
+    }
+    let (target, target_len) = oa_audit_core::target(planned.target.as_bytes())
+        .map_err(|error| format!("alert control audit target: {error:?}"))?;
+    let (details, details_len) = oa_audit_core::details(details.as_bytes())
+        .map_err(|error| format!("alert control audit details: {error:?}"))?;
+    let event = Event {
+        principal,
+        role,
+        action: Action::AlertAcknowledge,
+        target,
+        target_len,
+        time_ns: cmd.time_ns,
+        details,
+        details_len,
+    };
+    oa_audit_core::validate_event(&event)
+        .map_err(|error| format!("alert control audit event: {error:?}"))?;
+    Ok(event)
+}
+
+/// Runs one command against the session's table. `open` are the open conflict alerts, `clock_ns`
+/// the session clock (a command may not be dated before it).
+pub(crate) fn run(
+    inhibits: &mut InhibitTable,
+    open: &[oa_ca::Alert],
+    policy: &InhibitConfig,
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    cmd: &AlertControlCommand,
+) -> Result<AlertControlReceipt, AlertControlRefusal> {
+    if cmd.principal == 0 || cmd.time_ns == 0 {
+        return Err(refuse("audit principal and timestamp must be positive"));
+    }
+    let role = oa_audit_core::authorize_principal(
+        &audit.registry,
+        cmd.principal,
+        Action::AlertAcknowledge,
+    )
+    .map_err(|error| refuse(format!("alert control principal refused: {error:?}")))?;
+    let now_ns = i64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+    if oa_sealed::in_sealed_window(now_ns) {
+        return Err(refuse("command time is in a sealed window"));
+    }
+    let author = format!("P{}", cmd.principal);
+    let planned = plan(cmd, open, now_ns);
+    let outcome = if clock_ns.is_some_and(|clock| now_ns < clock) {
+        Err("the command is dated before the session clock".to_owned())
+    } else {
+        let mut trial = Box::new(inhibits.clone());
+        match apply(&mut trial, open, policy, cmd, &author, now_ns) {
+            Ok(applied) => Ok((applied, trial)),
+            Err(reason) => {
+                // A refusal is counted in the table the library keeps; keep that count.
+                *inhibits = *trial;
+                Err(reason)
+            }
+        }
+    };
+    match outcome {
+        Ok((applied, trial)) => {
+            let event =
+                audit_event(cmd.principal, role, &planned, cmd, Ok(&applied)).map_err(refuse)?;
+            let (checkpoint, receipt) =
+                oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
+                    .map_err(|error| refuse(format!("alert control audit append: {error:?}")))?;
+            audit.checkpoint = checkpoint;
+            *inhibits = *trial;
+            drain_events(inhibits);
+            Ok(AlertControlReceipt {
+                kind: planned.kind,
+                id: applied.id,
+                removed: applied.removed,
+                start_ns: applied.start_ns,
+                end_ns: applied.end_ns,
+                audit_sequence: receipt.sequence(),
+            })
+        }
+        Err(reason) => {
+            let event =
+                audit_event(cmd.principal, role, &planned, cmd, Err(&reason)).map_err(refuse)?;
+            match oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event) {
+                Ok((checkpoint, _)) => {
+                    audit.checkpoint = checkpoint;
+                    Err(AlertControlRefusal {
+                        reason,
+                        audited: true,
+                    })
+                }
+                Err(error) => Err(refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}"
+                ))),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use oa_safety::inhibit::{inhibit_config_none, inhibits_new};
+
+    const S: i64 = 1_000_000_000;
+
+    fn pair_request(duration_ns: i64) -> AlertControlRequest {
+        AlertControlRequest::PairSuppress {
+            addr_a: 2,
+            addr_b: 1,
+            duration_ns,
+        }
+    }
+
+    fn group_request(
+        members: Vec<u32>,
+        purpose: GroupSuppressPurpose,
+        duration_ns: i64,
+    ) -> AlertControlRequest {
+        AlertControlRequest::GroupSuppress {
+            members,
+            purpose,
+            duration_ns,
+        }
+    }
+
+    fn area_request() -> AlertControlRequest {
+        AlertControlRequest::AreaInhibit {
+            vertices: vec![(1, 1), (1, 9), (9, 9)],
+            alt_low_ft: 0,
+            alt_high_ft: 1,
+            duration_ns: S,
+        }
+    }
+
+    // Derivation: each library refusal has its own controller-facing text; the ones the preset
+    // policy decides are read back from the policy (no limit, over the limit, not positive, group
+    // not permitted, wrong purpose, bad member count, other).
+    // REQ: OA-CA-060, OA-SAF-021, OA-SAF-022
+    #[test]
+    fn every_library_refusal_has_its_own_reason() {
+        let none = inhibit_config_none();
+        let mut open = inhibit_config_none();
+        open.max_alert_suppression_ns = Some(10 * S);
+        open.allow_military_group_suppression = true;
+        let military = GroupSuppressPurpose::MilitarySpecialOperation;
+        let reason = |e: InhibitError| create_reason(&e, &none, &area_request());
+        let fixed = [
+            (
+                InhibitError::NoMaxConfigured,
+                "facility policy sets no area inhibit duration limit",
+            ),
+            (
+                InhibitError::NoStartHorizonConfigured,
+                "facility policy sets no area inhibit start horizon",
+            ),
+            (
+                InhibitError::NoExtentConfigured,
+                "facility policy sets no area inhibit extent limit",
+            ),
+            (
+                InhibitError::EndNotAfterStart,
+                "the end is not after the start",
+            ),
+            (
+                InhibitError::StartTooFar,
+                "the start is beyond the facility start horizon",
+            ),
+            (
+                InhibitError::AreaTooLarge,
+                "the area exceeds the facility extent limit",
+            ),
+            (InhibitError::EventLogFull, "the inhibit event log is full"),
+            (
+                InhibitError::IdsExhausted,
+                "control identifiers are exhausted",
+            ),
+            (
+                InhibitError::AlertControlIdsExhausted,
+                "control identifiers are exhausted",
+            ),
+            (InhibitError::AlreadyExpired, "the window has already ended"),
+            (
+                InhibitError::TooLong,
+                "the duration exceeds the facility maximum",
+            ),
+            (InhibitError::BadBand, "the altitude band is inverted"),
+            (InhibitError::EmptyReason, "a reason is required"),
+            (InhibitError::EmptyAuthor, "a principal is required"),
+            (InhibitError::TableFull, "the inhibit table is full"),
+            (
+                InhibitError::AlertControlFull,
+                "the suppression table is full",
+            ),
+            (
+                InhibitError::AlertControlWorkLimit,
+                "the suppression lookup budget is too small",
+            ),
+        ];
+        for (error, text) in fixed {
+            assert_eq!(reason(error), text);
+        }
+        assert_eq!(
+            reason(InhibitError::BadPolygon("three")),
+            "invalid area: three"
+        );
+        assert_eq!(reason(InhibitError::BadText("long")), "invalid text: long");
+
+        let bad = |policy: &InhibitConfig, request: &AlertControlRequest| {
+            create_reason(&InhibitError::BadAlertControl, policy, request)
+        };
+        assert_eq!(
+            bad(&none, &pair_request(S)),
+            "facility policy permits no alert suppression"
+        );
+        assert_eq!(
+            bad(&open, &pair_request(10 * S + 1)),
+            "the duration exceeds the facility maximum suppression"
+        );
+        assert_eq!(
+            bad(&open, &pair_request(10 * S)),
+            "the pair is invalid, or the same alert is already suppressed"
+        );
+        assert_eq!(
+            bad(&open, &pair_request(0)),
+            "the duration must be positive"
+        );
+        assert_eq!(
+            bad(&open, &pair_request(-S)),
+            "the duration must be positive"
+        );
+        assert_eq!(
+            bad(
+                &open,
+                &group_request(vec![1, 2], GroupSuppressPurpose::Other, S)
+            ),
+            "group suppression is permitted only for a military special operation"
+        );
+        let mut closed = open;
+        closed.allow_military_group_suppression = false;
+        assert_eq!(
+            bad(&closed, &group_request(vec![1, 2], military, S)),
+            "facility policy does not permit group suppression"
+        );
+        assert_eq!(
+            bad(&open, &group_request(vec![1], military, S)),
+            "a group needs two to 64 tracks"
+        );
+        assert_eq!(
+            bad(&open, &group_request((1..=65).collect(), military, S)),
+            "a group needs two to 64 tracks"
+        );
+        assert_eq!(
+            bad(&open, &group_request((1..=64).collect(), military, S)),
+            "the group has a zero or repeated track, or the same group is already suppressed"
+        );
+        assert_eq!(
+            bad(&open, &group_request(vec![1, 2], military, S)),
+            "the group has a zero or repeated track, or the same group is already suppressed"
+        );
+        assert_eq!(
+            bad(&open, &area_request()),
+            "the pair is invalid, or the same alert is already suppressed"
+        );
+    }
+
+    // Derivation: the preset's pair/group limit, military permission and the three inhibit limits
+    // become the library's policy, the inhibit limits on the conflict-alert net only; no preset
+    // gives a policy that allows nothing.
+    // REQ: OA-CA-036, OA-CA-060
+    #[test]
+    fn the_preset_policy_maps_field_for_field_and_no_preset_allows_nothing() {
+        assert_eq!(policy_from_preset(None), inhibit_config_none());
+        let body = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=7\nallow_military_group_suppression=true\ninhibit_max_duration_ns=11\ninhibit_max_start_ahead_ns=13\ninhibit_max_extent_e7=17\n";
+        let preset = oa_ca::ca_preset_parse(body, "ZAU").unwrap();
+        let policy = policy_from_preset(Some(&preset));
+        assert_eq!(policy.max_alert_suppression_ns, Some(7));
+        assert!(policy.allow_military_group_suppression);
+        assert_eq!(policy.max_start_ahead_ns, Some(13));
+        assert_eq!(policy.max_extent_e7, Some(17));
+        for net in oa_safety::net::NETS {
+            let expected = (net == NetId::ConflictAlert).then_some(11);
+            assert_eq!(
+                policy.max_duration_ns[oa_safety::net::net_index(net)],
+                expected
+            );
+        }
+        let bare = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
+        let preset = oa_ca::ca_preset_parse(bytes_of(bare), "ZAU").unwrap();
+        assert_eq!(policy_from_preset(Some(&preset)), inhibit_config_none());
+    }
+
+    fn bytes_of(b: &'static [u8]) -> &'static [u8] {
+        b
+    }
+
+    // Derivation: the notice shows nothing with nothing in force and otherwise both counts, each
+    // one even when zero, so the inhibits and the suppressions are never confused.
+    // REQ: OA-CA-060
+    #[test]
+    fn the_notice_text_names_both_counts_and_is_absent_when_none_are_in_force() {
+        assert_eq!(alert_controls_text(0, 0), None);
+        assert_eq!(
+            alert_controls_text(3, 0).as_deref(),
+            Some("CA SUPPRESSIONS 3 INHIBITS 0")
+        );
+        assert_eq!(
+            alert_controls_text(0, 2).as_deref(),
+            Some("CA SUPPRESSIONS 0 INHIBITS 2")
+        );
+        assert_eq!(
+            alert_controls_text(144, 64).as_deref(),
+            Some("CA SUPPRESSIONS 144 INHIBITS 64")
+        );
+        assert!(alert_controls_text(144, 64).unwrap().len() <= NOTICE_MAX_CHARS);
+    }
+
+    // Derivation: text copied into an audit record is printable ASCII and bounded: other bytes
+    // read `?`, the cut is exact, and a short text is unchanged.
+    // REQ: OA-AUDIT-001
+    #[test]
+    fn audit_text_is_printable_and_bounded() {
+        assert_eq!(clean("ABC", 3), "ABC");
+        assert_eq!(clean("ABCD", 3), "ABC");
+        assert_eq!(clean("", 3), "");
+        assert_eq!(clean("A\tB\u{e9}~ ", 9), "A?B?~ ");
+        assert_eq!(
+            hex_list([1u32, 0xabcdef, 0].into_iter()),
+            "000001,ABCDEF,000000"
+        );
+        assert_eq!(hex_list(std::iter::empty()), "");
+    }
+
+    // Derivation: 20 inhibits queue 20 creation events, more than the 16 a short buffer would
+    // hold; one cleaning leaves none.
+    // REQ: OA-CA-060
+    #[test]
+    fn cleaning_drains_every_queued_event_at_once() {
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_duration_ns = [Some(10 * S); oa_safety::net::NET_COUNT];
+        policy.max_start_ahead_ns = Some(0);
+        policy.max_extent_e7 = Some(100);
+        for _ in 0..20 {
+            inhibit_create(
+                &mut table,
+                &policy,
+                &InhibitRequest {
+                    net: NetId::ConflictAlert,
+                    vertices: &[(1, 1), (1, 9), (9, 9)],
+                    alt_low_ft: 0,
+                    alt_high_ft: 1,
+                    start_ns: S,
+                    end_ns: 5 * S,
+                    reason: "R",
+                    author: "P1",
+                },
+                S,
+            )
+            .unwrap();
+        }
+        assert_eq!(oa_safety::inhibit::events_len(&table), 20);
+        housekeeping(&mut table, S);
+        assert_eq!(oa_safety::inhibit::events_len(&table), 0);
+        assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 20);
+    }
+
+    // Derivation: the in-force counts are those of the conflict-alert net: a pair control, a group
+    // control and an area inhibit give (2, 1); a Msaw inhibit is not counted; after every window
+    // ends the counts are zero. The cleaning each cycle removes the ended inhibit and its events.
+    // REQ: OA-CA-060, OA-SAF-023
+    #[test]
+    fn counts_cover_the_conflict_alert_controls_in_force_and_cleaning_drops_ended_inhibits() {
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(10 * S);
+        policy.allow_military_group_suppression = true;
+        policy.max_duration_ns = [Some(10 * S); oa_safety::net::NET_COUNT];
+        policy.max_start_ahead_ns = Some(0);
+        policy.max_extent_e7 = Some(100);
+        let text = AlertControlText {
+            reason: "R",
+            author: "P1",
+        };
+        oa_safety::inhibit::pair_suppress_create(
+            &mut table,
+            &policy,
+            &PairSuppressRequest {
+                addr_a: 1,
+                addr_b: 2,
+                alert_start_ns: 0,
+                start_ns: S,
+                end_ns: 5 * S,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        oa_safety::inhibit::group_suppress_create(
+            &mut table,
+            &policy,
+            &GroupSuppressRequest {
+                members: &[3, 4],
+                start_ns: S,
+                end_ns: 5 * S,
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        let vertices = [(1, 1), (1, 9), (9, 9)];
+        for (net, end) in [(NetId::ConflictAlert, 4 * S), (NetId::Msaw, 8 * S)] {
+            inhibit_create(
+                &mut table,
+                &policy,
+                &InhibitRequest {
+                    net,
+                    vertices: &vertices,
+                    alt_low_ft: 0,
+                    alt_high_ft: 1,
+                    start_ns: S,
+                    end_ns: end,
+                    reason: "R",
+                    author: "P1",
+                },
+                S,
+            )
+            .unwrap();
+        }
+        assert_eq!(alert_control_counts(&table, 0), (0, 0));
+        assert_eq!(alert_control_counts(&table, S), (2, 1));
+        assert_eq!(alert_control_counts(&table, 4 * S), (2, 0));
+        assert_eq!(alert_control_counts(&table, 5 * S), (0, 0));
+        assert_eq!(oa_safety::inhibit::events_len(&table), 2);
+        housekeeping(&mut table, 4 * S);
+        assert_eq!(oa_safety::inhibit::events_len(&table), 0);
+        assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 1);
+        housekeeping(&mut table, 9 * S);
+        assert!(oa_safety::inhibit::inhibits_slice(&table).is_empty());
+    }
+}

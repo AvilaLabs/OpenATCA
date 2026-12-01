@@ -8,6 +8,7 @@
 //! let _unchecked = oa_regional_session::surveillance::surveillance_enable_msaw;
 //! ```
 
+pub mod alert_control;
 mod checkpoint;
 pub mod cli;
 pub mod commands;

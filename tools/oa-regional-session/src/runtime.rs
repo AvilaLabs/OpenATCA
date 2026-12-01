@@ -1359,6 +1359,24 @@ pub fn regional_acknowledge_quarantine_before_commit(
     })
 }
 
+/// Takes one operator conflict-alert control command on the session: a pair or group suppression,
+/// an area inhibit, or the removal of one. The command names its principal, is appended to the
+/// audit log before it takes effect, and a command the facility policy refuses is refused with its
+/// reason and recorded as refused. See [`crate::alert_control`].
+pub fn regional_alert_control(
+    runtime: &mut RegionalRuntime,
+    audit: &mut crate::alert_control::AlertControlAudit,
+    command: &crate::alert_control::AlertControlCommand,
+) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    if runtime.failed {
+        return Err(crate::alert_control::AlertControlRefusal {
+            reason: "session failed; reconstruct before alert control".into(),
+            audited: false,
+        });
+    }
+    surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
+}
+
 /// Returns the immutable validated capacities selected at construction.
 pub fn regional_profile_limits(runtime: &RegionalRuntime) -> RegionalRunProfile {
     runtime.profile
@@ -1380,6 +1398,26 @@ pub(crate) fn regional_new_with_ca_preset_for_test(
     cfg: SurveillanceConfig,
     preset_bytes: &[u8],
 ) -> Result<RegionalRuntime, String> {
+    regional_new_with_ca_preset_and_profile_for_test(
+        model,
+        snapshot_sha256,
+        centre,
+        cfg,
+        DEFAULT_REGIONAL_RUN_PROFILE,
+        preset_bytes,
+    )
+}
+
+/// As [`regional_new_with_ca_preset_for_test`], on the given profile.
+#[cfg(test)]
+pub(crate) fn regional_new_with_ca_preset_and_profile_for_test(
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    preset_bytes: &[u8],
+) -> Result<RegionalRuntime, String> {
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model,
@@ -1389,7 +1427,7 @@ pub(crate) fn regional_new_with_ca_preset_for_test(
         },
         centre,
         cfg,
-        DEFAULT_REGIONAL_RUN_PROFILE,
+        profile,
         DEFAULT_SESSION_NAMESPACE,
         oa_audit_core::genesis(),
     )
@@ -2540,6 +2578,7 @@ pub fn regional_attach_msaw(
 mod transaction_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+    mod alert_control_tests;
     mod block_overflow_tests;
     mod flight_doubt_tests;
     mod overflow_pixels;

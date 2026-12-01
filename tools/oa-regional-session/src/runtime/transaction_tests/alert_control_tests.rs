@@ -1,0 +1,840 @@
+//! Operator conflict-alert controls through the regional runtime: pair and group suppression and
+//! area inhibits, created, expired and removed on the session's own table, with the audit records,
+//! the facility preset policy and the strip text.
+#![allow(clippy::indexing_slicing)]
+
+use super::*;
+use crate::alert_control::{
+    alert_controls_text, AlertControlAudit, AlertControlCommand, AlertControlKind,
+    AlertControlRequest, NOTICE_MAX_CHARS,
+};
+use oa_safety::inhibit::GroupSuppressPurpose;
+
+const S: i64 = 1_000_000_000;
+/// Six tracks in three co-located pairs, so three conflicts: (0,1), (2,3) and (4,5).
+const TRACKS: [u32; 6] = [0, 1, 2, 3, 4, 5];
+
+/// A preset with the whole globe as its default volume (3 NM, 1000 ft), a 60 s suppression limit,
+/// military group suppression allowed, and area inhibits up to 120 s, starting now, 5 degrees
+/// across. Test values, not facility minima.
+const PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+
+const REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n53\tconfigure\n";
+
+static NEXT_CONTROL_TEST: AtomicU64 = AtomicU64::new(0);
+
+/// A square 1 degree by 0.8 degree around aircraft 0 and 1, which stand at 41 N, 87 W. The next
+/// pair stands 0.5 degree east, outside it.
+const AREA_AROUND_PAIR_01: [(i32, i32); 4] = [
+    (405_000_000, -875_000_000),
+    (415_000_000, -875_000_000),
+    (415_000_000, -867_000_000),
+    (405_000_000, -867_000_000),
+];
+
+struct Fixture {
+    runtime: RegionalRuntime,
+    audit: AlertControlAudit,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn runtime_on(preset: Option<&str>, width: u32, height: u32) -> RegionalRuntime {
+    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.max_tracks = 6;
+    profile.surveillance.max_candidate_pairs = 15;
+    profile.surveillance.max_open_alerts = 8;
+    profile.surveillance.frame_width = width;
+    profile.surveillance.frame_height = height;
+    profile.max_flights = 6;
+    let model = synthetic_model().expect("public synthetic adaptation");
+    let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode synthetic model");
+    let cfg = SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 90.0,
+    };
+    match preset {
+        Some(bytes) => regional_new_with_ca_preset_and_profile_for_test(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            cfg,
+            profile,
+            bytes.as_bytes(),
+        ),
+        None => {
+            regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", cfg, profile)
+        }
+    }
+    .expect("six-track runtime")
+}
+
+fn fixture_with(preset: Option<&str>, width: u32, height: u32) -> Fixture {
+    let serial = NEXT_CONTROL_TEST.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "oa-regional-alert-control-{}-{serial}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).expect("create synthetic output directory");
+    Fixture {
+        runtime: runtime_on(preset, width, height),
+        audit: AlertControlAudit {
+            audit_log: dir.join("alert-control.audit"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(REGISTRY)
+                .expect("synthetic principal registry"),
+        },
+        dir,
+    }
+}
+
+fn fixture() -> Fixture {
+    fixture_with(Some(PRESET), 800, 600)
+}
+
+/// A stationary report of aircraft `k` at 20,000 ft. Aircraft 2p and 2p+1 stand together, and
+/// each pair is 0.5 degree east of the previous one.
+fn report(runtime: &RegionalRuntime, time_ns: i64, k: u32, sequence: u64) -> NormalizedEvent {
+    NormalizedEvent {
+        receipt_ns: time_ns,
+        input_receipt_ns: time_ns,
+        source_ns: time_ns,
+        sequence,
+        source_message_id: None,
+        source: SourceKind::Surveillance,
+        identity: Identity {
+            flight_gufi: 0,
+            aircraft_address: 0x00ac_0000 + k,
+        },
+        centre: runtime.centre,
+        kind: EventKind::Position {
+            latitude_e7: 410_000_000,
+            longitude_e7: -870_000_000 + 5_000_000 * i32::try_from(k / 2).unwrap(),
+            altitude_ft: Some(20_000),
+            east_mmps: 0,
+            north_mmps: 0,
+            vertical_rate_fpm: Some(0),
+            track_callsign: None,
+            accuracy: crate::input::PositionAccuracy::FIXED_10M,
+            squawk: None,
+        },
+    }
+}
+
+fn step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
+    let events = TRACKS
+        .iter()
+        .map(|k| {
+            report(
+                runtime,
+                second * S,
+                *k,
+                u64::try_from(second).unwrap() * 100 + u64::from(*k),
+            )
+        })
+        .collect();
+    regional_step(
+        runtime,
+        &ReceiptBatch {
+            receipt_ns: second * S,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+    .expect("frame")
+}
+
+/// Frames at 1 s to 5 s: the three conflicts are open and presented at 5 s.
+fn warm(runtime: &mut RegionalRuntime) -> RegionalFrame {
+    let mut frame = step(runtime, 1);
+    for second in 2..=5 {
+        frame = step(runtime, second);
+    }
+    assert_eq!(frame.surveillance.ca_open.len(), 3, "three open conflicts");
+    frame
+}
+
+const fn pair(k: u32) -> (u32, u32) {
+    (0x00ac_0000 + 2 * k, 0x00ac_0000 + 2 * k + 1)
+}
+
+fn command(principal: u64, second: i64, request: AlertControlRequest) -> AlertControlCommand {
+    AlertControlCommand {
+        principal,
+        time_ns: u64::try_from(second * S).unwrap(),
+        reason: "SECTOR COORDINATION".to_owned(),
+        request,
+    }
+}
+
+fn pair_request(k: u32, duration_s: i64) -> AlertControlRequest {
+    let (addr_a, addr_b) = pair(k);
+    AlertControlRequest::PairSuppress {
+        addr_a,
+        addr_b,
+        duration_ns: duration_s * S,
+    }
+}
+
+fn group_request(duration_s: i64) -> AlertControlRequest {
+    AlertControlRequest::GroupSuppress {
+        members: vec![0x00ac_0002, 0x00ac_0003, 0x00ac_0004],
+        purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+        duration_ns: duration_s * S,
+    }
+}
+
+fn area_request(duration_s: i64) -> AlertControlRequest {
+    AlertControlRequest::AreaInhibit {
+        vertices: AREA_AROUND_PAIR_01.to_vec(),
+        alt_low_ft: 10_000,
+        alt_high_ft: 30_000,
+        duration_ns: duration_s * S,
+    }
+}
+
+fn has_pair(frame: &RegionalFrame, k: u32) -> bool {
+    let (a, b) = pair(k);
+    frame
+        .surveillance
+        .ca_open
+        .iter()
+        .any(|alert| (alert.addr_a, alert.addr_b) == (a, b))
+}
+
+fn records(fixture: &Fixture) -> Vec<oa_audit_core::Record> {
+    let mut out = Vec::new();
+    let end = oa_audit_log::shell::read_records(
+        &fixture.audit.audit_log,
+        fixture.audit.checkpoint,
+        &mut |record| out.push(record),
+    )
+    .expect("the audit log verifies up to the session checkpoint");
+    assert_eq!(end, fixture.audit.checkpoint);
+    out
+}
+
+fn details(record: &oa_audit_core::Record) -> String {
+    String::from_utf8(
+        record
+            .event
+            .details
+            .get(..usize::from(record.event.details_len))
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn target(record: &oa_audit_core::Record) -> String {
+    String::from_utf8(
+        record
+            .event
+            .target
+            .get(..usize::from(record.event.target_len))
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn control(f: &mut Fixture, c: &AlertControlCommand) -> crate::alert_control::AlertControlReceipt {
+    regional_alert_control(&mut f.runtime, &mut f.audit, c).expect("command is accepted")
+}
+
+fn strip_texts(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .filter(|text| text.starts_with("CA SUPPRESSIONS"))
+        .collect()
+}
+
+fn list_marks_suppressed(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .filter(|row| row.text.ends_with(" SUPPRESSED"))
+        .count()
+}
+
+// Derivation: aircraft 0 and 1 stand together at 20,000 ft inside the 3 NM and 1000 ft default
+// volume, so the three pairs are in conflict from the second frame. The pair command is given at
+// 5 s for 3 s: its window is [5 s, 8 s). Before it takes effect its audit record is the first on
+// the chain, by principal 51 in the operate role, for the acknowledge action, with an accepted
+// result. At 6 s and 7 s the pair is still detected (three pairs in conflict, one suppressed, one
+// receipt of source "pair"), is not presented, is marked SUPPRESSED in the alert list, and the strip
+// says one suppression. At 8 s the window is over (end exclusive): the same instance is presented
+// again, the flag is clear and the strip text is gone.
+// REQ: OA-CA-035, OA-CA-060, OA-SAF-021, OA-SAF-023, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn a_pair_suppression_is_audited_first_stays_detected_and_is_counted_then_expires() {
+    let mut f = fixture();
+    let before = warm(&mut f.runtime);
+    let start = before
+        .surveillance
+        .ca_open
+        .iter()
+        .find(|a| (a.addr_a, a.addr_b) == pair(0))
+        .unwrap()
+        .start_ns;
+    let receipt = control(&mut f, &command(51, 5, pair_request(0, 3)));
+    assert_eq!(receipt.kind, AlertControlKind::Pair);
+    assert!(!receipt.removed);
+    assert_eq!((receipt.start_ns, receipt.end_ns), (5 * S, 8 * S));
+    assert_eq!(receipt.audit_sequence, 1);
+    let log = records(&f);
+    assert_eq!(log.len(), 1);
+    let record = &log[0];
+    assert_eq!(record.event.principal, 51);
+    assert_eq!(record.event.role, oa_audit_core::Role::Operate);
+    assert_eq!(record.event.action, oa_audit_core::Action::AlertAcknowledge);
+    assert_eq!(record.event.time_ns, u64::try_from(5 * S).unwrap());
+    assert_eq!(target(record), "CA-PAIR AC0000/AC0001");
+    let text = details(record);
+    assert!(text.starts_with("ALERT-CONTROL-V1\nop\tcreate\nkind\tpair\nprincipal\t51\n"));
+    assert!(
+        text.contains(&format!("alert_start_ns\t{start}\n")),
+        "{text}"
+    );
+    assert!(text.contains("duration_ns\t3000000000\n"));
+    assert!(text.ends_with(&format!("result\taccepted\nid\t{}\n", receipt.id)));
+
+    for second in [6, 7] {
+        let frame = step(&mut f.runtime, second);
+        assert!(!has_pair(&frame, 0), "suppressed at {second} s");
+        assert!(has_pair(&frame, 1) && has_pair(&frame, 2));
+        assert_eq!(frame.surveillance.ca_stats.in_conflict, 3, "still detected");
+        assert_eq!(frame.surveillance.ca_stats.suppressed, 1, "and counted");
+        assert!(frame
+            .surveillance
+            .ca_suppressed
+            .iter()
+            .any(|r| r.source == 1 && r.inhibition_id == receipt.id && r.alert_start_ns == start));
+        assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 0"]);
+        assert_eq!(list_marks_suppressed(&f.runtime), 1);
+    }
+    let back = step(&mut f.runtime, 8);
+    let alert = back
+        .surveillance
+        .ca_open
+        .iter()
+        .find(|a| (a.addr_a, a.addr_b) == pair(0))
+        .expect("the pair is presented again at the end instant");
+    assert_eq!(alert.start_ns, start, "the same alert instance");
+    assert_eq!(alert.flags & oa_ca::AF_SUPPRESSED, 0);
+    assert_eq!(back.surveillance.ca_stats.suppressed, 0);
+    assert!(strip_texts(&f.runtime).is_empty());
+    assert_eq!(list_marks_suppressed(&f.runtime), 0);
+}
+
+// Derivation: members 2, 3 and 4 are named; only pair (2,3) has both ends in the set, (4,5) has one
+// outsider and (0,1) none. The group runs [5 s, 7 s). At 6 s only (2,3) is hidden, by a "group"
+// receipt; at 7 s the window is over and it returns.
+// REQ: OA-CA-035, OA-CA-060, OA-SAF-022, OA-SAF-023
+#[test]
+fn a_group_suppression_hides_only_pairs_inside_the_set_and_expires() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let receipt = control(&mut f, &command(53, 5, group_request(2)));
+    assert_eq!(receipt.kind, AlertControlKind::Group);
+    assert_eq!((receipt.start_ns, receipt.end_ns), (5 * S, 7 * S));
+    let log = records(&f);
+    assert_eq!(log[0].event.role, oa_audit_core::Role::Configure);
+    assert_eq!(target(&log[0]), "CA-GROUP n=3 first=AC0002");
+    assert!(details(&log[0]).contains("members\tAC0002,AC0003,AC0004\n"));
+    let frame = step(&mut f.runtime, 6);
+    assert!(has_pair(&frame, 0) && has_pair(&frame, 2));
+    assert!(!has_pair(&frame, 1), "pair (2,3) is inside the group");
+    assert_eq!(frame.surveillance.ca_stats.in_conflict, 3);
+    assert_eq!(frame.surveillance.ca_stats.suppressed, 1);
+    assert!(frame
+        .surveillance
+        .ca_suppressed
+        .iter()
+        .any(|r| r.source == 2 && r.inhibition_id == receipt.id));
+    assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 0"]);
+    let back = step(&mut f.runtime, 7);
+    assert!(has_pair(&back, 1));
+    assert!(strip_texts(&f.runtime).is_empty());
+}
+
+// Derivation: the area covers aircraft 0 and 1 (41 N, 87 W) between 10,000 and 30,000 ft; the
+// others are 0.5 degree and more east, outside it. It runs [5 s, 9 s). While it is in force pair
+// (0,1) is hidden by an area receipt (source 0), still detected, the strip says one inhibit and no
+// suppression, and the conflict-alert net reads inhibited; at 9 s it expires, the table is
+// cleaned (no review event is left behind) and the pair returns.
+// REQ: OA-CA-035, OA-CA-060, OA-SAF-023
+#[test]
+fn an_area_inhibit_hides_the_alerts_inside_it_and_expires() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let receipt = control(&mut f, &command(51, 5, area_request(4)));
+    assert_eq!(receipt.kind, AlertControlKind::Area);
+    assert_eq!((receipt.start_ns, receipt.end_ns), (5 * S, 9 * S));
+    assert_eq!(target(&records(&f)[0]), "CA-AREA vertices=4");
+    let text = details(&records(&f)[0]);
+    assert!(
+        text.contains("vertices\t405000000:-875000000,415000000:-875000000,415000000:-867000000,405000000:-867000000\n"),
+        "{text}"
+    );
+    assert!(text.contains("alt_ft\t10000..30000\n") && text.contains("duration_ns\t4000000000\n"));
+    for second in [6, 8] {
+        let frame = step(&mut f.runtime, second);
+        assert!(!has_pair(&frame, 0), "inhibited at {second} s");
+        assert!(has_pair(&frame, 1) && has_pair(&frame, 2));
+        assert_eq!(frame.surveillance.ca_stats.in_conflict, 3);
+        assert_eq!(frame.surveillance.ca_stats.suppressed, 1);
+        assert!(frame
+            .surveillance
+            .ca_suppressed
+            .iter()
+            .any(|r| r.source == 0 && r.inhibition_id == receipt.id));
+        assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 0 INHIBITS 1"]);
+        assert_eq!(list_marks_suppressed(&f.runtime), 1);
+    }
+    let back = step(&mut f.runtime, 9);
+    assert!(has_pair(&back, 0));
+    assert_eq!(back.surveillance.ca_stats.suppressed, 0);
+    assert!(strip_texts(&f.runtime).is_empty());
+    assert!(!back
+        .surveillance
+        .ca_suppressed
+        .iter()
+        .any(|r| r.inhibition_id == receipt.id));
+}
+
+// Derivation: each kind is created at 5 s for the longest window the preset allows and removed at
+// 6 s by a different principal (52 is a monitor and is refused, 53 may). The removal is audited as
+// its own record before it takes effect, names the principal and the kind; at the 7 s frame the
+// alert is presented again, the strip text is gone, and a second removal of the same id is
+// refused, audited, with the reason "no such control in force".
+// REQ: OA-CA-060, OA-SAF-021, OA-SAF-022, OA-AUDIT-002, OA-AUDIT-005
+#[test]
+fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
+    let cases = [
+        (AlertControlKind::Pair, pair_request(0, 60), 0u32),
+        (AlertControlKind::Group, group_request(60), 1),
+        (AlertControlKind::Area, area_request(60), 0),
+    ];
+    for (kind, request, hidden_pair) in cases {
+        let mut f = fixture();
+        warm(&mut f.runtime);
+        let made = control(&mut f, &command(51, 5, request));
+        let hidden = step(&mut f.runtime, 6);
+        assert!(
+            !has_pair(&hidden, hidden_pair),
+            "{kind:?} hides pair {hidden_pair}"
+        );
+        assert_eq!(strip_texts(&f.runtime).len(), 1);
+
+        let checkpoint_before = f.audit.checkpoint;
+        let monitor = regional_alert_control(
+            &mut f.runtime,
+            &mut f.audit,
+            &command(52, 6, AlertControlRequest::Remove { kind, id: made.id }),
+        )
+        .expect_err("a monitor may not remove");
+        assert!(!monitor.audited);
+        assert_eq!(f.audit.checkpoint, checkpoint_before);
+
+        let removed = control(
+            &mut f,
+            &command(53, 6, AlertControlRequest::Remove { kind, id: made.id }),
+        );
+        assert!(removed.removed);
+        assert_eq!((removed.kind, removed.id), (kind, made.id));
+        assert_eq!(removed.audit_sequence, 2);
+        let log = records(&f);
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].event.principal, 53);
+        assert_eq!(
+            target(&log[1]),
+            format!(
+                "CA-REMOVE {} id={}",
+                match kind {
+                    AlertControlKind::Pair => "pair",
+                    AlertControlKind::Group => "group",
+                    AlertControlKind::Area => "area",
+                },
+                made.id
+            )
+        );
+        let text = details(&log[1]);
+        assert!(
+            text.contains("op\tremove\n") && text.contains("principal\t53\n"),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!("result\taccepted\nid\t{}\n", made.id)));
+
+        let frame = step(&mut f.runtime, 7);
+        assert!(
+            has_pair(&frame, hidden_pair),
+            "{kind:?} removed, alert is back"
+        );
+        assert_eq!(frame.surveillance.ca_stats.suppressed, 0);
+        assert!(strip_texts(&f.runtime).is_empty());
+
+        let again = regional_alert_control(
+            &mut f.runtime,
+            &mut f.audit,
+            &command(53, 7, AlertControlRequest::Remove { kind, id: made.id }),
+        )
+        .expect_err("a removed control cannot be removed again");
+        assert!(again.audited);
+        assert_eq!(again.reason, "no such control in force");
+        let log = records(&f);
+        assert_eq!(log.len(), 3);
+        assert!(details(&log[2]).ends_with("result\trefused\nrefusal\tno such control in force\n"));
+    }
+}
+
+// Derivation: each refusal comes from the facility policy or the request and is returned with its
+// reason, appended to the chain as a refused record that names the principal, and changes nothing:
+// the next frame still presents the alert. The preset allows 60 s of suppression, military groups,
+// and areas of 120 s and 5 degrees.
+// REQ: OA-CA-060, OA-SAF-021, OA-SAF-022, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_as_refused() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let wide: Vec<(i32, i32)> = vec![
+        (300_000_000, -900_000_000),
+        (400_000_000, -900_000_000),
+        (400_000_000, -800_000_000),
+    ];
+    let cases: Vec<(AlertControlRequest, &str)> = vec![
+        (
+            pair_request(0, 61),
+            "the duration exceeds the facility maximum suppression",
+        ),
+        (pair_request(0, 0), "the duration must be positive"),
+        (
+            AlertControlRequest::PairSuppress {
+                addr_a: 0x00ac_0000,
+                addr_b: 0x00ac_0002,
+                duration_ns: S,
+            },
+            "no open conflict alert between those tracks",
+        ),
+        (
+            AlertControlRequest::GroupSuppress {
+                members: vec![0x00ac_0002, 0x00ac_0003],
+                purpose: GroupSuppressPurpose::Other,
+                duration_ns: S,
+            },
+            "group suppression is permitted only for a military special operation",
+        ),
+        (
+            AlertControlRequest::GroupSuppress {
+                members: vec![0x00ac_0002],
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: S,
+            },
+            "a group needs two to 64 tracks",
+        ),
+        (
+            AlertControlRequest::GroupSuppress {
+                members: vec![0x00ac_0002, 0x00ac_0002],
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: S,
+            },
+            "the group has a zero or repeated track, or the same group is already suppressed",
+        ),
+        (
+            area_request(121),
+            "the duration exceeds the facility maximum",
+        ),
+        (
+            AlertControlRequest::AreaInhibit {
+                vertices: wide,
+                alt_low_ft: 0,
+                alt_high_ft: 40_000,
+                duration_ns: S,
+            },
+            "the area exceeds the facility extent limit",
+        ),
+        (
+            AlertControlRequest::AreaInhibit {
+                vertices: AREA_AROUND_PAIR_01.to_vec(),
+                alt_low_ft: 30_000,
+                alt_high_ft: 10_000,
+                duration_ns: S,
+            },
+            "the altitude band is inverted",
+        ),
+    ];
+    for (n, (request, why)) in cases.into_iter().enumerate() {
+        let refusal =
+            regional_alert_control(&mut f.runtime, &mut f.audit, &command(51, 5, request))
+                .expect_err(why);
+        assert_eq!(refusal.reason, why);
+        assert!(refusal.audited, "{why}");
+        let log = records(&f);
+        assert_eq!(log.len(), n + 1);
+        let record = log.last().unwrap();
+        assert_eq!(record.event.principal, 51);
+        assert!(
+            details(record).ends_with(&format!("result\trefused\nrefusal\t{why}\n")),
+            "{why}"
+        );
+    }
+    let log = records(&f);
+    let no_open = details(&log[2]);
+    assert!(no_open.contains("alert_start_ns\tnone\n"), "{no_open}");
+    let first = details(&log[0]);
+    assert!(first.contains("addrs\tAC0000,AC0001\n"));
+    assert!(first.contains("alert_start_ns\t") && !first.contains("alert_start_ns\tnone"));
+    let frame = step(&mut f.runtime, 6);
+    assert_eq!(
+        frame.surveillance.ca_open.len(),
+        3,
+        "nothing was suppressed"
+    );
+    assert_eq!(frame.surveillance.ca_stats.suppressed, 0);
+    assert!(strip_texts(&f.runtime).is_empty());
+}
+
+// Derivation: a preset with no group permission, no inhibit limits and a 5 s suppression limit
+// refuses group suppression, area inhibit (no duration limit configured) and a 6 s pair
+// suppression, each with the reason read from the policy; a session with no issued preset (the
+// development settings) holds no policy and refuses a pair suppression for want of one. The same
+// 5 s pair suppression is accepted on the preset session.
+// REQ: OA-CA-036, OA-CA-060, OA-SAF-021, OA-SAF-022
+#[test]
+fn the_preset_policy_decides_what_the_session_accepts() {
+    let narrow = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=5000000000\nallow_military_group_suppression=false\n";
+    let mut f = fixture_with(Some(narrow), 800, 600);
+    warm(&mut f.runtime);
+    let refused = |f: &mut Fixture, request| {
+        regional_alert_control(&mut f.runtime, &mut f.audit, &command(51, 5, request))
+            .expect_err("refused")
+            .reason
+    };
+    assert_eq!(
+        refused(&mut f, group_request(2)),
+        "facility policy does not permit group suppression"
+    );
+    assert_eq!(
+        refused(&mut f, area_request(2)),
+        "facility policy sets no area inhibit duration limit"
+    );
+    assert_eq!(
+        refused(&mut f, pair_request(0, 6)),
+        "the duration exceeds the facility maximum suppression"
+    );
+    let ok = control(&mut f, &command(51, 5, pair_request(0, 5)));
+    assert_eq!(ok.end_ns, 10 * S);
+
+    let mut dev = fixture_with(None, 800, 600);
+    warm(&mut dev.runtime);
+    let refusal = regional_alert_control(
+        &mut dev.runtime,
+        &mut dev.audit,
+        &command(51, 5, pair_request(0, 1)),
+    )
+    .expect_err("no policy without an issued preset");
+    assert_eq!(
+        refusal.reason,
+        "facility policy permits no alert suppression"
+    );
+    assert!(refusal.audited);
+}
+
+// Derivation: an unknown principal, a disabled-role (monitor) principal, principal 0 and time 0 are
+// refused before any record can be made (the registry yields no valid role), so the log is not
+// created; operate (51) and configure (53) are accepted.
+// REQ: OA-CA-060, OA-AUDIT-002
+#[test]
+fn only_a_registered_principal_with_an_acknowledge_role_may_command() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let positive = "audit principal and timestamp must be positive";
+    for (principal, second, why) in [
+        (99, 5, "alert control principal refused: UnknownPrincipal"),
+        (52, 5, "alert control principal refused: RoleDenied"),
+        (0, 5, positive),
+        (51, 0, positive),
+    ] {
+        let refusal = regional_alert_control(
+            &mut f.runtime,
+            &mut f.audit,
+            &command(principal, second, pair_request(0, 3)),
+        )
+        .expect_err("refused");
+        assert!(
+            !refusal.audited,
+            "principal {principal}: {}",
+            refusal.reason
+        );
+        assert_eq!(refusal.reason, why);
+    }
+    assert!(
+        !f.audit.audit_log.exists(),
+        "no record without a valid role"
+    );
+    assert_eq!(f.audit.checkpoint, oa_audit_core::genesis());
+    assert!(has_pair(&step(&mut f.runtime, 6), 0));
+    control(&mut f, &command(51, 6, pair_request(0, 3)));
+    control(&mut f, &command(53, 6, pair_request(1, 3)));
+    assert_eq!(records(&f).len(), 2);
+}
+
+// Derivation: a command is audited before it takes effect, so when the audit append fails the
+// control does not exist. The log path sits in a protected location the sealed guard refuses, so
+// the append fails; the alert is still presented and no suppression is counted.
+// REQ: OA-CA-060, OA-AUDIT-005, OA-AUDIT-006
+#[test]
+fn a_command_whose_audit_record_cannot_be_written_does_not_take_effect() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    f.audit.audit_log = f
+        .dir
+        .join("scds")
+        .join("rec-20261119")
+        .join("day2-synthetic")
+        .join("audit.log");
+    let refusal = regional_alert_control(
+        &mut f.runtime,
+        &mut f.audit,
+        &command(51, 5, pair_request(0, 3)),
+    )
+    .expect_err("the audit append fails");
+    assert!(!refusal.audited);
+    assert!(
+        refusal.reason.starts_with("alert control audit append"),
+        "{}",
+        refusal.reason
+    );
+    assert!(!f.audit.audit_log.exists());
+    assert_eq!(f.audit.checkpoint, oa_audit_core::genesis());
+    let frame = step(&mut f.runtime, 6);
+    assert!(has_pair(&frame, 0));
+    assert_eq!(frame.surveillance.ca_stats.suppressed, 0);
+    assert!(strip_texts(&f.runtime).is_empty());
+}
+
+// Derivation: a command dated before the session clock (the last frame, 5 s) is refused and
+// audited; dated at the clock it is accepted.
+// REQ: OA-CA-060, OA-AUDIT-005
+#[test]
+fn a_command_dated_before_the_session_clock_is_refused() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let refusal = regional_alert_control(
+        &mut f.runtime,
+        &mut f.audit,
+        &command(51, 4, pair_request(0, 3)),
+    )
+    .expect_err("dated before the clock");
+    assert_eq!(
+        refusal.reason,
+        "the command is dated before the session clock"
+    );
+    assert!(refusal.audited);
+    control(&mut f, &command(51, 5, pair_request(0, 3)));
+}
+
+// Derivation: pair suppression records spent at their end stay in the 128-slot table unless they
+// are dropped, and area inhibits stay in the 64-slot table unless they are cleaned each cycle. 140
+// back-to-back one-second pair suppressions and 70 one-second area inhibits all succeed, so
+// neither table fills; the conflict-alert net's event log is drained, so an area inhibit is never
+// refused for a full log.
+// REQ: OA-CA-060, OA-SAF-021
+#[test]
+fn spent_controls_do_not_fill_the_tables_in_a_long_session() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    for second in 5..145 {
+        control(&mut f, &command(51, second, pair_request(0, 1)));
+        let frame = step(&mut f.runtime, second + 1);
+        assert!(has_pair(&frame, 0), "the control ended at {} s", second + 1);
+    }
+    for second in 145..215 {
+        control(&mut f, &command(51, second, area_request(1)));
+        let frame = step(&mut f.runtime, second + 1);
+        assert!(has_pair(&frame, 0));
+        assert!(strip_texts(&f.runtime).is_empty());
+    }
+}
+
+// Derivation: the strip text appears on the mode row, right-aligned, only while a control is in
+// force, and is at most `NOTICE_MAX_CHARS` characters. The longest it can be, 144 suppressions
+// (128 pair and 16 group) and 64 inhibits, is 31 characters; on the 778 px minimum width the mode
+// row's longest possible text (its 64-character reservation) ends at 6 + 64 * 7 + 4 = 458 px, and
+// the notice starts at 778 - 8 - 31 * 7 - 2 = 551 px, so the two never meet. The strict helper
+// then finds no overlap among every row actually drawn on a 778 px frame holding a suppression and
+// an inhibit at once.
+// REQ: OA-CA-060, OA-DSP-097
+#[test]
+fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
+    let longest = alert_controls_text(144, 64).expect("controls in force");
+    assert_eq!(longest, "CA SUPPRESSIONS 144 INHIBITS 64");
+    assert_eq!(longest.len(), 31);
+    assert!(longest.len() <= NOTICE_MAX_CHARS);
+    assert_eq!(alert_controls_text(0, 0), None);
+    assert_eq!(
+        alert_controls_text(1, 0).as_deref(),
+        Some("CA SUPPRESSIONS 1 INHIBITS 0")
+    );
+    assert_eq!(
+        alert_controls_text(0, 1).as_deref(),
+        Some("CA SUPPRESSIONS 0 INHIBITS 1")
+    );
+
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let mode_row = plan
+        .row(oa_display::status_strip::StatusStripRow::Mode)
+        .unwrap();
+    assert_eq!(mode_row.size(), 7);
+    let mode_right = mode_row.bounds_for(&"W".repeat(64)).unwrap().x1;
+    assert_eq!(mode_right, 8 + 64 * 7 + 2);
+    let notice_left = oa_display::core::font::text_block_bounds_px(
+        ((778 - 8) * 16, mode_row.y_px() * 16),
+        mode_row.size(),
+        oa_display::core::list::ALIGN_RIGHT,
+        longest.len(),
+        1,
+        mode_row.pitch_px(),
+    )
+    .x0;
+    assert!(mode_right < notice_left, "{mode_right} {notice_left}");
+
+    let mut f = fixture_with(Some(PRESET), 778, 600);
+    warm(&mut f.runtime);
+    control(&mut f, &command(51, 5, pair_request(1, 30)));
+    control(&mut f, &command(51, 5, area_request(30)));
+    step(&mut f.runtime, 6);
+    assert_eq!(strip_texts(&f.runtime), ["CA SUPPRESSIONS 1 INHIBITS 1"]);
+    let rows = surveillance::surveillance_text_rows(&f.runtime.surveillance).unwrap();
+    let notice = rows
+        .iter()
+        .find(|row| row.text == "CA SUPPRESSIONS 1 INHIBITS 1")
+        .unwrap();
+    let mode = rows
+        .iter()
+        .find(|row| row.text.starts_with("MODE "))
+        .expect("mode row is drawn");
+    assert!(
+        mode.bounds.x1 <= notice.bounds.x0,
+        "{:?} {:?}",
+        mode.bounds,
+        notice.bounds
+    );
+    // Anchored 8 px in from the edge (770), the padded bounds end 4 px past the anchor.
+    assert_eq!(notice.bounds.x1, 778 - 8 + 4);
+    assert_eq!(notice.bounds.y0, mode.bounds.y0);
+    assert_eq!(
+        surveillance::surveillance_text_colour(&f.runtime.surveillance, &notice.text),
+        Some(oa_display::palette::ALERT)
+    );
+    super::overflow_pixels::assert_all_text_disjoint(&f.runtime);
+}
