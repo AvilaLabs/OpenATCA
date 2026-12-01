@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-//! oa-tiff: a TIFF 6.0 / GeoTIFF 1.1 elevation reader and the terrain queries the minimum safe
-//! altitude warning needs. Core (pure): every function takes bytes or a [`Grid`] and returns
+//! oa-tiff: a TIFF 6.0 / GeoTIFF 1.1 elevation reader. Core (pure): every function takes bytes and returns
 //! data; [`read_file`] is the one shell function and only reads a file into memory.
 //!
 //! Scope, read from the specifications (Adobe TIFF 6.0; OGC GeoTIFF 1.1; the Cloud Optimized
@@ -26,7 +25,7 @@
 //! `PixelIsArea` the raster point (0, 0) is the outer corner of the first pixel, so sample
 //! `(col, row)` lies at raster `(col + 0.5, row + 0.5)`; for `PixelIsPoint` raster `(0, 0)` is the
 //! sample itself. [`Grid`] always stores the position of the sample *centres*, so the two
-//! registrations meet in one representation and queries never think about it again.
+//! registrations meet in one representation.
 //!
 //! Elevations are metres, as stored; 3DEP elevations are NAVD88 orthometric heights, which is
 //! the reference the FAA's AMSL values use to within the geoid model. NAD83 and WGS 84 differ by
@@ -34,7 +33,6 @@
 //!
 //! Every input is bounded by the constants below and refused with a typed error beyond them.
 
-mod conservative;
 mod geotiff;
 mod grid;
 mod lzw;
@@ -46,20 +44,9 @@ mod tiff;
 mod tests;
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-mod tests_conservative;
-#[cfg(test)]
-#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
 mod testutil;
 
-pub use conservative::{
-    grid_max_in_polygon_conservative, grid_max_in_radius_conservative,
-    max_elevation_in_polygon_conservative, max_elevation_in_radius_conservative, TerrainMax,
-};
-pub use grid::{
-    elevation_at, grid_elevation_at, grid_max_in_polygon, grid_max_in_radius, grid_sample,
-    max_elevation_in_polygon, max_elevation_in_radius, tileset_covers, Elevation, Grid, MaxQuery,
-    Peak, QueryError, TileSet,
-};
+pub use grid::{Grid, TileSet};
 pub use tiff::{read_geotiff, read_geotiff_bounded, ReadLimits};
 
 use std::fmt;
@@ -88,19 +75,6 @@ const _: () = assert!(MAX_SEGMENT_BYTES == 64 * 1024 * 1024);
 pub const MAX_GEO_KEYS: usize = 1024;
 /// Limit: longest ASCII tag value (`GDAL_NODATA`, `GeoAsciiParams`), 64 KiB.
 pub const MAX_ASCII_BYTES: u64 = 64 * 1024;
-/// Limit: most tiles in a [`TileSet`]. The upper Midwest study area is about 90.
-pub const MAX_TILES: usize = 1024;
-/// Limit: most vertices in a query polygon.
-pub const MAX_POLYGON_VERTICES: usize = 10_000;
-/// Limit: largest query radius, nautical miles.
-pub const MAX_RADIUS_NM: f64 = 500.0;
-/// Limit: most samples one query may visit (a 500 nm radius at 1 arc-second is about 2.4e9, so
-/// the radius limit is the practical one; this guards a polygon the size of a continent).
-pub const MAX_QUERY_SAMPLES: u64 = 1 << 31;
-/// Limit: most work one conservative query may do, counted as lattice cells times the larger of 1
-/// and the polygon vertices, plus those cells times the tiles that reach the box, plus the tiles. The largest
-/// query the tests and the real-data runs make is about 4e6 (a 5 nm radius on a 1/3 arc-second lattice); this allows over 500 times that.
-pub const MAX_QUERY_WORK: u64 = 1 << 31;
 
 /// Limit: lowest elevation, metres, a file with no declared nodata may hold: -1,500 ft. The lowest
 /// land is the Dead Sea shore at about -430 m; a sentinel (-9999, -32768) is far below.
@@ -111,8 +85,6 @@ pub const MAX_PLAUSIBLE_M: f32 = 8_991.6;
 
 /// Metres per foot, exact.
 pub const METRES_PER_FOOT: f64 = 0.3048;
-/// Metres per nautical mile, exact.
-pub const METRES_PER_NM: f64 = 1852.0;
 
 /// Reading a TIFF failed. Plain data; every variant names what was wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]

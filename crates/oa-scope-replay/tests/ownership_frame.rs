@@ -17,8 +17,7 @@ use oa_safety::inhibit::inhibits_new;
 use oa_safety::net::{state_report, state_table_new, Area, NetId, NetReport, Reason, NETS};
 use oa_scope_replay::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
-    replay_build_with_overlays, replay_build_with_safety, replay_new, replay_raster, ReplayConfig,
-    ReplaySafety,
+    replay_build_with_overlays, replay_new, replay_raster, ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
@@ -227,13 +226,14 @@ fn ownership_after_timeout_stays_actionable_beside_frozen_and_degraded_warnings(
         traffic_block_policies: None,
     };
     let store = store_of(&output());
-    let baseline = replay_build_with_safety(
+    let baseline = replay_build_with_overlays(
         &mut replay,
         &store,
         &callsigns(),
         T0 + 2 * S,
         "T+2S",
-        &safety,
+        Some(&safety),
+        None,
     )
     .unwrap();
     assert_eq!(baseline.traffic.drawn, 1);
@@ -406,13 +406,13 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     ];
     let empty = RowStore::default();
 
-    let cold = replay_build_with_safety(
+    let cold = replay_build_with_overlays(
         &mut replay,
         &empty,
         &Callsigns::default(),
         T0,
         "START",
-        &ReplaySafety {
+        Some(&ReplaySafety {
             states: &states,
             inhibits: &inhibits,
             feeds: &feeds,
@@ -420,7 +420,8 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
-        },
+        }),
+        None,
     )
     .unwrap();
     assert_eq!(cold.traffic.drawn, 0);
@@ -436,13 +437,13 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     feeds[0].state = FeedState::Live;
     feeds[1].state = FeedState::Lost { age_ms: 6_000 };
     let store = store_of(&output());
-    let first_track = replay_build_with_safety(
+    let first_track = replay_build_with_overlays(
         &mut replay,
         &store,
         &callsigns(),
         T0,
         "TRACK RETURNED",
-        &ReplaySafety {
+        Some(&ReplaySafety {
             states: &states,
             inhibits: &inhibits,
             feeds: &feeds,
@@ -450,7 +451,8 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
-        },
+        }),
+        None,
     )
     .unwrap();
     assert_eq!(first_track.traffic.drawn, 1);
@@ -469,13 +471,13 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     // three nets remain unavailable because this startup supplied no reports for them.
     state_report(&mut states, NetId::Msaw, NetReport::Running, T0 + S, T0 + S).unwrap();
     feeds[1].state = FeedState::Live;
-    let recovered = replay_build_with_safety(
+    let recovered = replay_build_with_overlays(
         &mut replay,
         &store,
         &callsigns(),
         T0 + S,
         "HEALTH RETURNED",
-        &ReplaySafety {
+        Some(&ReplaySafety {
             states: &states,
             inhibits: &inhibits,
             feeds: &feeds,
@@ -483,7 +485,8 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
-        },
+        }),
+        None,
     )
     .unwrap();
     assert_eq!(recovered.traffic.drawn, 1);

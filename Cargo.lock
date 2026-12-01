@@ -498,8 +498,6 @@ name = "oa-tiff"
 version = "0.0.1"
 dependencies = [
  "oa-deflate",
- "oa-dof",
- "oa-nasr",
  "oa-sealed",
  "oa-zip",
 ]

@@ -55,7 +55,7 @@
     "oa-tbfm": {"too_many_lines":0,"too_many_arguments":0},
     "oa-techops": {"too_many_lines":5,"too_many_arguments":0},
     "oa-tfms": {"too_many_lines":2,"too_many_arguments":0},
-    "oa-tiff": {"too_many_lines":2,"too_many_arguments":0},
+    "oa-tiff": {"too_many_lines":1,"too_many_arguments":0},
     "oa-time-window": {"too_many_lines":0,"too_many_arguments":0},
     "oa-trace": {"too_many_lines":7,"too_many_arguments":0},
     "oa-track": {"too_many_lines":6,"too_many_arguments":6},
@@ -67,6 +67,6 @@
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},
     "openatca-core-ffi": {"too_many_lines":7,"too_many_arguments":1}
   },
-  "totals": {"too_many_lines":123,"too_many_arguments":34},
+  "totals": {"too_many_lines":122,"too_many_arguments":34},
   "wasm32": {"oa-demo-wasm": {"too_many_lines":0,"too_many_arguments":0}}
 }

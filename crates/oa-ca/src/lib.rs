@@ -62,9 +62,7 @@ mod volume;
 pub use cycle::{
     ca_cycle, ca_cycle_with_inhibits, ca_finish, ca_publish_refused, net_report_of, CycleOut,
 };
-pub use preset::{
-    ca_preset_apply, ca_preset_facility, ca_preset_parse, CaPreset, CA_PRESET_MAX_BYTES,
-};
+pub use preset::{ca_preset_apply, ca_preset_parse, CaPreset, CA_PRESET_MAX_BYTES};
 pub use state::{
     alert_log_clear, alert_log_new, ca_check, ca_checkpoint, ca_new, ca_note_lost_input, ca_open,
     ca_open_len, ca_totals, event_log_clear, event_log_new, CaState,

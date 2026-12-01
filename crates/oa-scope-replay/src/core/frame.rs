@@ -438,23 +438,11 @@ pub(crate) fn replay_build_raw_with_after_gap(
     result
 }
 
-/// Builds the scope frame with independent feed, track-freshness and safety-net telemetry.
-/// If safety rendering returns an error after drawing a fallback banner, the caller can still
-/// render that banner. [`replay_raster`] continues to reject a faulted list.
-pub fn replay_build_with_safety(
-    r: &mut Replay,
-    store: &RowStore,
-    calls: &Callsigns,
-    t_ns: i64,
-    stamp: &str,
-    safety: &ReplaySafety<'_>,
-) -> Result<FrameInfo, ReplayError> {
-    replay_build_with_overlays(r, store, calls, t_ns, stamp, Some(safety), None)
-}
-
 /// Builds a scope frame with optional safety telemetry and caller-supplied ownership evidence.
 /// Ownership is presentation input only; this function does not infer it from NAM acknowledgments.
-/// A valid line that cannot fit is omitted and reported by `FrameInfo`.
+/// A valid line that cannot fit is omitted and reported by `FrameInfo`. If safety rendering returns
+/// an error after drawing a fallback banner, the caller can still render that banner;
+/// [`replay_raster`] continues to reject a faulted list.
 pub fn replay_build_with_overlays(
     r: &mut Replay,
     store: &RowStore,

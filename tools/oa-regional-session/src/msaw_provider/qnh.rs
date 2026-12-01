@@ -20,9 +20,6 @@ use oa_awc::{
     finalize_metar, indicated_altitude_ft, metar_altim_hpa, metar_len, new_metar_table,
     parse_metar, MetarStats,
 };
-use oa_sealed::Sealed;
-
-use crate::msaw_provider::guard::{open_guarded, OpenFail};
 
 const NM_M: f64 = 1852.0;
 /// Metres in a foot.
@@ -230,89 +227,6 @@ impl Qnh {
         q
     }
 
-    /// Reads the METAR files `metar_00z_hours1.json` to `metar_23z_hours1.json` of `dir` that are
-    /// there (each name is opened by name, through the guard), de-duplicates them and builds the
-    /// set. A file that is there and cannot be read or parsed is an error.
-    /// `dir` is a directory of `metar_NNz_hours1.json`, a METAR file, or several of either
-    /// separated by commas; a named file is read whatever its name.
-    pub fn from_dir(dir: &Path, radius_nm: f64, max_age_s: i64) -> Result<Qnh, String> {
-        let g = Sealed::production();
-        let mut table = new_metar_table();
-        let mut ms = MetarStats::default();
-        let mut files = 0u64;
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for part in path_parts(dir) {
-            if part.is_dir() {
-                for hour in 0..24 {
-                    let p = part.join(format!("metar_{hour:02}z_hours1.json"));
-                    if p.is_file() {
-                        paths.push(p);
-                    }
-                }
-            } else {
-                paths.push(part);
-            }
-        }
-        for p in paths {
-            let mut f = open_guarded(g, &p).map_err(|e| match e {
-                OpenFail::Refused(m) | OpenFail::Io(m) => m,
-            })?;
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut bytes)
-                .map_err(|e| format!("{}: {e}", p.display()))?;
-            parse_metar(&bytes, &mut table, &mut ms)
-                .map_err(|e| format!("{}: {e}", p.display()))?;
-            files += 1;
-        }
-        finalize_metar(&mut table);
-        let mut stations: Vec<Station> = Vec::new();
-        let mut prev = None;
-        for i in 0..metar_len(&table) {
-            let (Some(&id), Some(&la), Some(&lo), Some(&obs)) = (
-                table.station.get(i),
-                table.lat_e5.get(i),
-                table.lon_e5.get(i),
-                table.obs_s.get(i),
-            ) else {
-                continue;
-            };
-            if prev != Some(id) {
-                prev = Some(id);
-                let elev = table.elev_m.get(i).copied().unwrap_or(NONE_I16);
-                stations.push(Station {
-                    lat: f64::from(la) / 1e5,
-                    lon: f64::from(lo) / 1e5,
-                    obs: Vec::new(),
-                    elev_ft: if elev == NONE_I16 {
-                        f64::NAN
-                    } else {
-                        f64::from(elev) / FT_M
-                    },
-                    temp_c: Vec::new(),
-                    receipt_ms: Vec::new(),
-                });
-            }
-            if let (Some(hpa), Some(s)) = (metar_altim_hpa(&table, i), stations.last_mut()) {
-                let t = table.temp_dc.get(i).copied().unwrap_or(NONE_I16);
-                s.obs.push((obs, hpa));
-                s.receipt_ms
-                    .push(table.receipt_ms.get(i).copied().unwrap_or(i64::MAX));
-                s.temp_c.push(if t == NONE_I16 {
-                    f64::NAN
-                } else {
-                    f64::from(t) / 10.0
-                });
-            }
-        }
-        let mut q = Qnh::empty(radius_nm, max_age_s);
-        q.stats.files = files;
-        add_metar_stats(&mut q.stats, &ms);
-        q.stats.rows = metar_len(&table) as u64;
-        q.stats.stations = stations.len() as u64;
-        q.stations = stations;
-        Ok(q)
-    }
-
     /// Builds from an explicit set of caller-admitted METAR bytes. `received_at_ms` is the
     /// caller's evidence that the whole named source was available by cutoff; observations whose
     /// report or METAR receipt time is later than its file receipt or `cutoff_ms` is excluded. The regional adapter
@@ -443,13 +357,6 @@ impl Qnh {
         let found = self.nearest_observation(key).map(|(f, _)| f);
         self.cache.insert(key, found);
         found.map(|f| f.0)
-    }
-
-    /// How old, seconds at the end of the time's bucket, the observation behind
-    /// [`Qnh::setting_hpa`] is; `None` where that has no setting. For the diagnosis.
-    pub fn setting_age_s(&self, lat: f64, lon: f64, t_s: i64) -> Option<i64> {
-        let key = (cell_of(lat), cell_of(lon), t_s.div_euclid(BUCKET_S));
-        self.nearest_observation(key).map(|(_, age)| age)
     }
 
     /// The setting of the nearest station within the radius with an observation within the age,

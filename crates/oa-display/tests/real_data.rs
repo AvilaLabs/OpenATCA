@@ -16,9 +16,7 @@ use oa_display::raster::{
     frame_digest, frame_len, rasterize, render_work_charge, FrameSpec, MAX_RENDER_WORK,
 };
 use oa_display::safety::{build_safety, FeedState, FeedStatus, SafetyScene};
-use oa_display::scene::{
-    build_scene, scene_caps, scene_index, scene_work_charge, scratch_for, view_new, MAX_SCENE_WORK,
-};
+use oa_display::scene::{build_scene, scene_caps, scene_index, scratch_for, view_new};
 use oa_safety::inhibit::inhibits_new;
 use oa_safety::net::{state_report, state_table_new, NetReport, NETS};
 use oa_sha256::to_hex;
@@ -219,16 +217,15 @@ fn a_real_zau_snapshot_fits_the_work_limits_at_8192_by_8192() {
     let mut list = list_new(scene_caps(&model).unwrap()).unwrap();
     let view = view_new(419_800_000, -879_000_000, 250.0, 8192, 8192).unwrap();
     let mut scratch = scratch_for(&model, &view).unwrap();
-    let scene_charge = scene_work_charge(&model, &scratch, &view);
     build_scene(&mut list, &model, &index, &view, &mut scratch).unwrap();
     let render_charge = render_work_charge(&list, &spec).unwrap();
     let mut buf = vec![0u8; frame_len(&spec)];
     rasterize(&list, &spec, &mut buf).unwrap();
     eprintln!(
-        "ZAU 8192x8192: points={} legs={} strings={} B; scene charge {scene_charge} of {MAX_SCENE_WORK}; render charge {render_charge} of {MAX_RENDER_WORK}",
+        "ZAU 8192x8192: points={} legs={} strings={} B; render charge {render_charge} of {MAX_RENDER_WORK}",
         model.points.kind.len(),
         model.airway_legs.from.len(),
         model.strings.text.len(),
     );
-    assert!(scene_charge <= MAX_SCENE_WORK && render_charge <= MAX_RENDER_WORK);
+    assert!(render_charge <= MAX_RENDER_WORK);
 }

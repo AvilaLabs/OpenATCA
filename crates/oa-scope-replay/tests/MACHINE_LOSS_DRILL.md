@@ -13,7 +13,7 @@ cargo test -p oa-scope-replay --test outage_drill poison_input_is_quarantined_be
 
 The test launches two child copies of its own Rust integration-test executable. Each child
 consumes the same synthetic track measurements at the same source seconds and runs the real
-`oa-track` tracker, `oa-scope-replay` row adaptation, `replay_build_with_safety` display path,
+`oa-track` tracker, `oa-scope-replay` row adaptation, `replay_build_with_overlays` display path,
 and `oa-ca::ca_cycle` conflict alert core. Both replicas receive the same three-report tracker
 warmup before the fixed 15-step synthetic stream, so the first compared frame contains confirmed
 tracks.

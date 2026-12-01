@@ -1070,19 +1070,6 @@ pub fn build_scene(
     Ok(st)
 }
 
-/// The precharge [`build_scene`] checks against [`MAX_SCENE_WORK`] for `m` seen through `v` with
-/// scratch `sc`, for reporting.
-pub fn scene_work_charge(m: &Model, sc: &Scratch, v: &View) -> u128 {
-    let cells = (v.proj.width as usize).div_ceil(64).max(1) as u128
-        * (v.proj.height as usize).div_ceil(64).max(1) as u128;
-    let visits = m
-        .boundaries
-        .vertices
-        .iter()
-        .fold(0u128, |sum, span| sum.saturating_add(u128::from(span.len)));
-    scene_work_bound(m, sc, cells, visits)
-}
-
 /// Refuses a charge above [`MAX_SCENE_WORK`]; the charge equal to it is accepted.
 fn check_scene_work(work: u128) -> Result<(), DisplayError> {
     if work > MAX_SCENE_WORK {

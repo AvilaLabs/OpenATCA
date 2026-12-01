@@ -33,7 +33,7 @@ use oa_safety::inhibit::inhibits_new;
 use oa_safety::net::state_table_new;
 use oa_scope_replay::adapt::row_flags;
 use oa_scope_replay::frame::{
-    replay_build, replay_build_raw, replay_build_with_safety, replay_new, replay_raster,
+    replay_build, replay_build_raw, replay_build_with_overlays, replay_new, replay_raster,
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::raw::RawObservationColumns;
@@ -622,7 +622,7 @@ pub(super) fn display_window(inject: bool) -> Result<DisplayEvidence, &'static s
         } else {
             "2026-11-15T20:00:25Z"
         };
-        match replay_build_with_safety(&mut replay, &store, &calls, t, stamp, &safety) {
+        match replay_build_with_overlays(&mut replay, &store, &calls, t, stamp, Some(&safety), None) {
             Ok(info) => {
                 stamp_clipped += u64::from(info.stamp_clipped);
                 acc(&mut frame, &info.traffic);

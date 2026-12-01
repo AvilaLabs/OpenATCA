@@ -16,11 +16,8 @@ oa-sealed = { path = "../oa-sealed" }
 oa-zip = { path = "../oa-zip" }
 
 [dev-dependencies]
-# F1: path dependencies inside this workspace. oa-deflate makes Deflate test fixtures; oa-nasr and
-# oa-dof feed the real-data validation (airport and obstacle elevations against the terrain).
+# F1: path dependency inside this workspace. oa-deflate makes Deflate test fixtures.
 oa-deflate = { path = "../oa-deflate" }
-oa-nasr = { path = "../oa-nasr" }
-oa-dof = { path = "../oa-dof" }
 
 [package.metadata.openatca]
 class = "shell"

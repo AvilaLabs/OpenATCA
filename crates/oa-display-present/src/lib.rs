@@ -17,7 +17,6 @@ pub use linux::{open_evdev, open_kms, EvdevInput, InputDeviceError, KmsDisplay, 
 pub const MAX_WIDTH: u32 = 4096;
 pub const MAX_HEIGHT: u32 = 2160;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
-pub const INPUT_BATCH_CAPACITY: usize = 128;
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const SYN_REPORT: u16 = 0;
@@ -296,60 +295,6 @@ pub fn decode_evdev_event(bytes: &[u8]) -> Result<Option<InputEvent>, InputError
     }))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
-pub struct InputBatch {
-    pub seconds: [i64; INPUT_BATCH_CAPACITY],
-    pub microseconds: [i64; INPUT_BATCH_CAPACITY],
-    pub kinds: [u16; INPUT_BATCH_CAPACITY],
-    pub codes: [u16; INPUT_BATCH_CAPACITY],
-    pub values: [i32; INPUT_BATCH_CAPACITY],
-    pub len: u16,
-    pub reserved: [u8; 2],
-    pub refused: u32,
-}
-// Budget: 128 * 24-byte events plus counters and explicit zero padding.
-const _: () = assert!(core::mem::size_of::<InputBatch>() == 3080);
-
-pub const fn input_batch_new() -> InputBatch {
-    InputBatch {
-        seconds: [0; INPUT_BATCH_CAPACITY],
-        microseconds: [0; INPUT_BATCH_CAPACITY],
-        kinds: [0; INPUT_BATCH_CAPACITY],
-        codes: [0; INPUT_BATCH_CAPACITY],
-        values: [0; INPUT_BATCH_CAPACITY],
-        len: 0,
-        reserved: [0; 2],
-        refused: 0,
-    }
-}
-
-/// Append a record to the fixed struct-of-arrays batch; a full batch is counted and refused.
-pub fn input_batch_push(batch: &mut InputBatch, event: InputEvent) -> bool {
-    let i = usize::from(batch.len);
-    if i >= INPUT_BATCH_CAPACITY {
-        batch.refused = batch.refused.saturating_add(1);
-        return false;
-    }
-    let (Some(seconds), Some(microseconds), Some(kinds), Some(codes), Some(values)) = (
-        batch.seconds.get_mut(i),
-        batch.microseconds.get_mut(i),
-        batch.kinds.get_mut(i),
-        batch.codes.get_mut(i),
-        batch.values.get_mut(i),
-    ) else {
-        batch.refused = batch.refused.saturating_add(1);
-        return false;
-    };
-    *seconds = event.seconds;
-    *microseconds = event.microseconds;
-    *kinds = event.kind;
-    *codes = event.code;
-    *values = event.value;
-    batch.len += 1;
-    true
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -404,8 +349,7 @@ mod tests {
         assert_eq!(decode_evdev_event(&b), Ok(None));
     }
     #[test]
-    fn fixed_input_batch_starts_with_zero_reserved_bytes() {
-        assert_eq!(input_batch_new().reserved, [0; 2]);
+    fn fixed_input_snapshot_starts_with_zero_reserved_bytes() {
         assert_eq!(input_snapshot_new().reserved, [0; 3]);
     }
     #[test]

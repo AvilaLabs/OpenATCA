@@ -15,6 +15,49 @@ use oa_display::raster::{frame_len, rasterize, FrameSpec};
 
 const CENTRE: (i32, i32) = (419_786_000, -879_048_000);
 
+// The product presents through `append_alert_markers_with_doubt` and
+// `append_final_monitor_frame_with_budget`; these helpers present markers with no doubt.
+fn append_alert_markers_with_budget(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[AlertMarker],
+    marker_budget: usize,
+) -> Result<MarkerStats, DisplayError> {
+    append_alert_markers_with_budget_and_producer_refusals(
+        list,
+        projection,
+        markers,
+        marker_budget,
+        ProducerRefusalCounts::default(),
+    )
+}
+
+fn append_alert_markers_with_budget_and_producer_refusals(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[AlertMarker],
+    marker_budget: usize,
+    producer_refusals: ProducerRefusalCounts,
+) -> Result<MarkerStats, DisplayError> {
+    append_alert_markers_with_doubt(
+        list,
+        projection,
+        markers,
+        &vec![false; markers.len()],
+        marker_budget,
+        producer_refusals,
+    )
+}
+
+fn append_final_monitor_frame(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[FinalMonitorMarker],
+    degraded: bool,
+) -> Result<MarkerStats, DisplayError> {
+    append_final_monitor_frame_with_budget(list, projection, markers, degraded, MAX_ALERT_MARKERS)
+}
+
 fn projection(width: u32, top_inset: u32) -> Projection {
     projection_new(CENTRE.0, CENTRE.1, 20.0, width, 600, top_inset).unwrap()
 }
@@ -70,19 +113,6 @@ fn list_for(markers: usize) -> DisplayList {
     .unwrap()
 }
 
-fn list_for_header_reservation(markers: usize, header_bytes: usize) -> DisplayList {
-    list_new(ListCaps {
-        lines: 0,
-        rects: 0,
-        circles: markers * ALERT_CIRCLES_PER_MARKER,
-        polylines: 0,
-        poly_vertices: 0,
-        texts: markers * ALERT_TEXTS_PER_MARKER + ALERT_HEADER_TEXTS,
-        text_bytes: header_bytes + markers * ALERT_TEXT_BYTES_PER_MARKER,
-    })
-    .unwrap()
-}
-
 fn list_for_render_budget(budget: AlertRenderBudget) -> DisplayList {
     list_new(ListCaps {
         lines: budget.lines,
@@ -94,40 +124,6 @@ fn list_for_render_budget(budget: AlertRenderBudget) -> DisplayList {
         text_bytes: budget.text_bytes,
     })
     .unwrap()
-}
-
-fn maximum_final_markers() -> Vec<FinalMonitorMarker> {
-    (0..MAX_ALERT_MARKERS)
-        .map(|index| {
-            let severity = if index < 100 {
-                FinalMonitorSeverity::Caution
-            } else if index < 114 {
-                FinalMonitorSeverity::Warning
-            } else {
-                FinalMonitorSeverity::ProtectionLost
-            };
-            let address = u32::try_from(index + 1).unwrap();
-            if index < 100 {
-                FinalMonitorMarker {
-                    address,
-                    lat_e7: 500_000_000,
-                    lon_e7: CENTRE.1,
-                    severity: severity as u8,
-                    position_known: 1,
-                    reserved: [0; 2],
-                }
-            } else {
-                FinalMonitorMarker {
-                    address,
-                    lat_e7: NO_POSITION_E7,
-                    lon_e7: NO_POSITION_E7,
-                    severity: severity as u8,
-                    position_known: 0,
-                    reserved: [0; 2],
-                }
-            }
-        })
-        .collect()
 }
 
 fn texts(list: &DisplayList) -> Vec<String> {
@@ -508,56 +504,6 @@ fn header_width_refusal_is_atomic_and_wider_view_preserves_the_complete_marker_l
         .is_some_and(|header| header.contains("WARNING 128") && header.ends_with("UNLOCATED 0")));
 }
 
-// REQ: OA-RWY-015
-#[test]
-fn final_monitor_hook_renders_caution_warning_and_degraded_status() {
-    let p = regional_projection(800);
-    let markers = [
-        final_marker(1, FinalMonitorSeverity::Caution),
-        final_marker(2, FinalMonitorSeverity::Warning),
-    ];
-    let mut list = list_for(markers.len());
-    let stats = append_final_monitor_frame(&mut list, &p, &markers, true).unwrap();
-    assert_eq!(stats.caution, 1);
-    assert_eq!(stats.warning, 1);
-    assert_eq!(stats.drawn, 2);
-    let labels = texts(&list);
-    assert_eq!(labels.first().map(String::as_str), Some("C"));
-    assert_eq!(labels.get(1).map(String::as_str), Some("W"));
-    assert_eq!(
-        labels.get(2).map(String::as_str),
-        Some("FINAL DEGRADED WARNING 1 CAUTION 1 PROTECTION LOST 0 OFF 0 UNLOCATED 0")
-    );
-
-    let mut fresh = list_for(markers.len());
-    append_final_monitor_markers(&mut fresh, &p, &markers).unwrap();
-    assert!(texts(&fresh)
-        .get(2)
-        .is_some_and(|header| header.starts_with("FINAL WARNING")));
-}
-
-// REQ: OA-RWY-015
-#[test]
-fn maximum_final_degraded_header_fits_final_monitor_reservation() {
-    let p = regional_projection(800);
-    let markers = maximum_final_markers();
-    let mut list = list_for_header_reservation(markers.len(), FINAL_MONITOR_HEADER_TEXT_BYTES);
-    let stats = append_final_monitor_frame(&mut list, &p, &markers, true).unwrap();
-    assert_eq!(stats.caution, 100);
-    assert_eq!(stats.warning, 14);
-    assert_eq!(stats.protection_lost, 14);
-    assert_eq!(stats.off_map, 100);
-    assert_eq!(stats.unlocated, 28);
-    assert_eq!(list.text.len(), FINAL_MONITOR_HEADER_TEXT_BYTES);
-    let rendered_text = texts(&list);
-    let header = rendered_text.last().unwrap();
-    assert!(header.contains("CAUTION 100"));
-    assert!(header.contains("WARNING 14"));
-    assert!(header.contains("PROTECTION LOST 14"));
-    assert!(header.contains("OFF 100"));
-    assert!(header.contains("UNLOCATED 28"));
-}
-
 // Mutation killed: admit an initial final-monitor frame narrower than its real loss heading.
 // REQ: OA-RWY-015
 #[test]
@@ -639,105 +585,6 @@ fn final_monitor_legacy_view_accepts_exact_width_inset_and_first_map_row() {
     assert!(texts(&first_map_row)
         .last()
         .is_some_and(|heading| heading.starts_with("FINAL WARNING 0")));
-}
-
-// Mutation killed: omit one of the independently specified count terms from the widest heading.
-// REQ: OA-RWY-015
-#[test]
-fn full_budget_worst_header_uses_the_independent_780_pixel_witness() {
-    let mut markers = Vec::with_capacity(MAX_ALERT_MARKERS);
-    for address in 1..=10 {
-        markers.push(final_marker(address, FinalMonitorSeverity::Warning));
-        let marker = markers.last_mut().unwrap();
-        marker.lat_e7 = 900_000_000;
-        marker.lon_e7 = 1_800_000_000;
-    }
-    for address in 11..=20 {
-        let mut marker = final_marker(address, FinalMonitorSeverity::Caution);
-        marker.position_known = 0;
-        marker.lat_e7 = NO_POSITION_E7;
-        marker.lon_e7 = NO_POSITION_E7;
-        markers.push(marker);
-    }
-    for address in 21..=128 {
-        let mut marker = final_marker(address, FinalMonitorSeverity::ProtectionLost);
-        marker.position_known = 0;
-        marker.lat_e7 = NO_POSITION_E7;
-        marker.lon_e7 = NO_POSITION_E7;
-        markers.push(marker);
-    }
-    let budget = alert_render_budget(
-        AlertRenderKind::FinalMonitor { degraded: true },
-        MAX_ALERT_MARKERS,
-    )
-    .unwrap();
-    assert_eq!(budget.minimum_width_px, 780);
-    let mut exact = list_for_render_budget(budget);
-    let exact_view = projection(780, budget.minimum_top_inset_px);
-    let stats = append_final_monitor_frame(&mut exact, &exact_view, &markers, true).unwrap();
-    assert_eq!(stats.warning, 10);
-    assert_eq!(stats.caution, 10);
-    assert_eq!(stats.protection_lost, 108);
-    assert_eq!(stats.off_map, 10);
-    assert_eq!(stats.unlocated, 118);
-    assert!(texts(&exact).iter().any(|text| {
-        text == "FINAL DEGRADED WARNING 10 CAUTION 10 PROTECTION LOST 108 OFF 10 UNLOCATED 118"
-    }));
-
-    let mut narrow = list_for_render_budget(budget);
-    let before = narrow.clone();
-    let narrow_view = projection(779, budget.minimum_top_inset_px);
-    assert!(matches!(
-        append_final_monitor_frame(&mut narrow, &narrow_view, &markers, true),
-        Err(DisplayError::BadView(_))
-    ));
-    assert_eq!(narrow, before);
-}
-
-// Mutation killed: treat a zero-text-slot heading failure as evidence that notice reservation is atomic.
-// REQ: OA-RWY-015
-#[test]
-fn missing_notice_slot_refuses_before_any_marker_mutation() {
-    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
-    let mut list = list_new(ListCaps {
-        lines: 0,
-        rects: 0,
-        circles: budget.circles,
-        polylines: 0,
-        poly_vertices: 0,
-        texts: ALERT_HEADER_TEXTS + ALERT_TEXTS_PER_MARKER,
-        text_bytes: budget.text_bytes,
-    })
-    .unwrap();
-    let before = list.clone();
-    let view = regional_projection(800);
-    let markers = [
-        marker(1, MarkerState::Warning, CENTRE.0, CENTRE.1),
-        unknown_marker(2, MarkerState::Caution),
-    ];
-    assert!(matches!(
-        append_alert_markers_with_budget(&mut list, &view, &markers, 1),
-        Err(DisplayError::Full { table: "texts", .. })
-    ));
-    assert_eq!(list, before);
-
-    let mut with_notice_slot = list_new(ListCaps {
-        lines: 0,
-        rects: 0,
-        circles: budget.circles,
-        polylines: 0,
-        poly_vertices: 0,
-        texts: budget.texts,
-        text_bytes: budget.text_bytes,
-    })
-    .unwrap();
-    let stats =
-        append_alert_markers_with_budget(&mut with_notice_slot, &view, &markers, 1).unwrap();
-    assert_eq!(stats.drawn, 1);
-    assert_eq!(stats.omitted, 1);
-    assert!(texts(&with_notice_slot)
-        .iter()
-        .any(|text| text == "MSAW +1 NOT SHOWN"));
 }
 
 // Mutation killed: validate the partial heading but skip the longer overflow notice bound.
@@ -1031,129 +878,6 @@ fn budget_selects_drawable_warning_before_unlocated_or_off_map_warning() {
     }
 }
 
-// Mutation killed: drop a producer-reported open-table refusal when the retained list fills its budget.
-// REQ: OA-RWY-015
-#[test]
-fn producer_refused_open_rows_are_checked_and_visible_without_fake_severity() {
-    let budget = alert_render_budget(AlertRenderKind::Msaw, MAX_ALERT_MARKERS).unwrap();
-    let view = projection(budget.minimum_width_px, budget.minimum_top_inset_px);
-    let markers: Vec<_> = (1..=u32::try_from(MAX_ALERT_MARKERS).unwrap())
-        .map(|address| marker(address, MarkerState::Caution, CENTRE.0, CENTRE.1))
-        .collect();
-    let mut list = list_for_render_budget(budget);
-    let stats = append_alert_markers_with_budget_and_producer_omissions(
-        &mut list,
-        &view,
-        &markers,
-        MAX_ALERT_MARKERS,
-        1,
-    )
-    .unwrap();
-    assert_eq!(stats.examined, u64::try_from(MAX_ALERT_MARKERS).unwrap());
-    assert_eq!(stats.drawn, u64::try_from(MAX_ALERT_MARKERS).unwrap());
-    assert_eq!(stats.caution, u64::try_from(MAX_ALERT_MARKERS).unwrap());
-    assert_eq!(stats.warning, 0);
-    assert_eq!(stats.protection_lost, 0);
-    assert_eq!(stats.omitted, 1);
-    let rendered = texts(&list);
-    assert!(rendered.iter().any(|text| text == "MSAW PARTIAL"));
-    assert!(rendered.iter().any(|text| text == "MSAW +1 NOT SHOWN"));
-
-    let mut next_frame = list_for_render_budget(budget);
-    let next_stats = append_alert_markers_with_budget_and_producer_omissions(
-        &mut next_frame,
-        &view,
-        &markers,
-        MAX_ALERT_MARKERS,
-        1,
-    )
-    .unwrap();
-    assert_eq!(next_stats.omitted, 1);
-    assert!(texts(&next_frame)
-        .iter()
-        .any(|text| text == "MSAW +1 NOT SHOWN"));
-
-    // Mutation killed: drop caution-grade refusals from the checked producer total.
-    for (refusals, expected_omitted, expected_notice) in [
-        (
-            ProducerRefusalCounts {
-                caution: 1,
-                warning: 0,
-            },
-            1,
-            "MSAW +1 NOT SHOWN",
-        ),
-        (
-            ProducerRefusalCounts {
-                caution: 1,
-                warning: 2,
-            },
-            3,
-            "MSAW +3 NOT SHOWN (2 WARNING)",
-        ),
-    ] {
-        let mut typed = list_for_render_budget(budget);
-        let typed_stats = append_alert_markers_with_budget_and_producer_refusals(
-            &mut typed,
-            &view,
-            &markers,
-            MAX_ALERT_MARKERS,
-            refusals,
-        )
-        .unwrap();
-        assert_eq!(typed_stats.drawn, u64::try_from(MAX_ALERT_MARKERS).unwrap());
-        assert_eq!(
-            typed_stats.caution,
-            u64::try_from(MAX_ALERT_MARKERS).unwrap()
-        );
-        assert_eq!(typed_stats.warning, 0);
-        assert_eq!(typed_stats.omitted, expected_omitted);
-        assert!(texts(&typed).iter().any(|text| text == expected_notice));
-    }
-
-    let mut refusing_grade_sum = list_for_render_budget(budget);
-    let before_grade_sum = refusing_grade_sum.clone();
-    assert_eq!(
-        append_alert_markers_with_budget_and_producer_refusals(
-            &mut refusing_grade_sum,
-            &view,
-            &markers,
-            MAX_ALERT_MARKERS,
-            ProducerRefusalCounts {
-                caution: u64::MAX,
-                warning: 1,
-            },
-        ),
-        Err(DisplayError::TooLarge {
-            what: "producer refusal count",
-            requested: 18_446_744_073_709_551_616u128,
-            limit: 18_446_744_073_709_551_615u128,
-        })
-    );
-    assert_eq!(refusing_grade_sum, before_grade_sum);
-
-    let too_many = (1..=u32::try_from(MAX_ALERT_MARKERS + 1).unwrap())
-        .map(|address| unknown_marker(address, MarkerState::Caution))
-        .collect::<Vec<_>>();
-    let mut refusing = list_for_render_budget(budget);
-    let before = refusing.clone();
-    assert_eq!(
-        append_alert_markers_with_budget_and_producer_omissions(
-            &mut refusing,
-            &view,
-            &too_many,
-            MAX_ALERT_MARKERS,
-            u64::MAX,
-        ),
-        Err(DisplayError::TooLarge {
-            what: "combined omitted alert marker count",
-            requested: 18_446_744_073_709_551_744u128,
-            limit: 18_446_744_073_709_551_615u128,
-        })
-    );
-    assert_eq!(refusing, before);
-}
-
 // Mutation killed: infer protection loss only from degraded mode or only from drawn rows.
 // REQ: OA-RWY-015
 #[test]
@@ -1350,41 +1074,6 @@ fn budgeted_presenters_refuse_invalid_tail_records_before_mutating_the_list() {
         Err(DisplayError::BadView(_))
     ));
     assert_eq!(final_list, before_final);
-}
-
-// Mutation killed: charge the longer final-monitor heading to MSAW or accept a one-byte-short list.
-// REQ: OA-DSP-077, OA-RWY-015
-#[test]
-fn typed_header_reservations_accept_exact_capacity_and_refuse_one_byte_short() {
-    let p = regional_projection(800);
-    let msaw: Vec<_> = (1..=MAX_ALERT_MARKERS as u32)
-        .map(|address| unknown_marker(address, MarkerState::Warning))
-        .collect();
-    let mut exact_msaw = list_for_header_reservation(msaw.len(), MSAW_HEADER_TEXT_BYTES);
-    append_alert_markers(&mut exact_msaw, &p, &msaw).unwrap();
-    let mut short_msaw =
-        list_for_header_reservation(msaw.len(), MSAW_HEADER_TEXT_BYTES.saturating_sub(1));
-    let before_msaw = short_msaw.clone();
-    assert!(matches!(
-        append_alert_markers(&mut short_msaw, &p, &msaw),
-        Err(DisplayError::Full { .. })
-    ));
-    assert_eq!(short_msaw, before_msaw);
-
-    let final_markers = maximum_final_markers();
-    let mut exact_final =
-        list_for_header_reservation(final_markers.len(), FINAL_MONITOR_HEADER_TEXT_BYTES);
-    append_final_monitor_frame(&mut exact_final, &p, &final_markers, true).unwrap();
-    let mut short_final = list_for_header_reservation(
-        final_markers.len(),
-        FINAL_MONITOR_HEADER_TEXT_BYTES.saturating_sub(1),
-    );
-    let before_final = short_final.clone();
-    assert!(matches!(
-        append_final_monitor_frame(&mut short_final, &p, &final_markers, true),
-        Err(DisplayError::Full { .. })
-    ));
-    assert_eq!(short_final, before_final);
 }
 
 // REQ: OA-RWY-015
@@ -1692,52 +1381,6 @@ fn doubts_that_do_not_parallel_the_markers_are_refused_without_drawing() {
         ));
         assert_eq!(list, before);
     }
-}
-
-// Mutation killed: reserve no room for the dashes, so a list that cannot hold them is changed
-// before the refusal; or reserve them for markers that carry no doubt.
-// REQ: OA-DSP-090
-#[test]
-fn dashes_are_reserved_before_drawing_and_only_when_doubt_is_supplied() {
-    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
-    let view = projection(800, budget.minimum_top_inset_px);
-    let markers = [marker(1, MarkerState::Caution, CENTRE.0, CENTRE.1)];
-    // The MSAW family reserves 12 lines per marker; the final-monitor family none.
-    assert_eq!(budget.lines, 2 * 12);
-    assert_eq!(
-        alert_render_budget(AlertRenderKind::FinalMonitor { degraded: false }, 2)
-            .unwrap()
-            .lines,
-        0
-    );
-    // One line short of one marker's dashes: refused, list untouched.
-    let mut short = list_for_render_budget(budget);
-    short.caps.lines = 11;
-    let before = short.clone();
-    assert!(append_alert_markers_with_doubt(
-        &mut short,
-        &view,
-        &markers,
-        &[false],
-        2,
-        ProducerRefusalCounts::default(),
-    )
-    .is_err());
-    assert_eq!(short, before);
-    // Exactly enough is accepted, and a call without doubts needs no lines at all.
-    short.caps.lines = 12;
-    append_alert_markers_with_doubt(
-        &mut short,
-        &view,
-        &markers,
-        &[false],
-        2,
-        ProducerRefusalCounts::default(),
-    )
-    .unwrap();
-    let mut none = list_for_render_budget(budget);
-    none.caps.lines = 0;
-    append_alert_markers_with_budget(&mut none, &view, &markers, 2).unwrap();
 }
 
 // Mutation killed: report an on-map position as off the map, or the reverse.

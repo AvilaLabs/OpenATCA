@@ -319,11 +319,6 @@ pub fn horizontal_accuracy_m(code: u8) -> Option<f64> {
     }
 }
 
-/// Horizontal position accuracy in feet; see [`horizontal_accuracy_m`].
-pub fn horizontal_accuracy_ft(code: u8) -> Option<f64> {
-    horizontal_accuracy_m(code).map(|m| m / METRES_PER_FOOT)
-}
-
 /// Vertical accuracy in feet for a code (README table); `None` for unknown (`I`) and for a blank
 /// or invalid code.
 pub fn vertical_accuracy_ft(code: u8) -> Option<f64> {
@@ -338,11 +333,6 @@ pub fn vertical_accuracy_ft(code: u8) -> Option<f64> {
         b'H' => Some(1000.0),
         _ => None,
     }
-}
-
-/// Vertical accuracy in metres; see [`vertical_accuracy_ft`].
-pub fn vertical_accuracy_m(code: u8) -> Option<f64> {
-    vertical_accuracy_ft(code).map(|f| f * METRES_PER_FOOT)
 }
 
 /// Largest horizontal accuracy in the README table, metres: code `8`, one nautical mile.

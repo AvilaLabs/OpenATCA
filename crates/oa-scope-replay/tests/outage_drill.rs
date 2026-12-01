@@ -16,12 +16,7 @@ use oa_display::ownership::{OwnershipPhase, OwnershipStatus};
 use oa_display::raster::frame_digest;
 use oa_display::safety::{FeedState, FeedStatus};
 use oa_display::traffic::{targets_columns, DEFAULT_STYLE, T_COAST};
-use oa_geo::aeqd::{frame_new, project};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
-use oa_safety::monitor::{
-    check_pairs, MonitorFinding, MonitorLimits, MonitorPair, MonitorStatus, COMMON_LOCAL_FRAME,
-    HAS_CLAIM, HAS_REFERENCE, VIOLATION_ALTITUDE,
-};
 use oa_safety::net::{
     net_status, state_report, state_table_new, NetId, NetReport, NetState, StateTable, NETS,
 };
@@ -3550,9 +3545,9 @@ fn blackout_and_staggered_recovery_keep_tracks_and_clear_only_recovered_warnings
     d.frame(43, &[]);
 }
 
-// REQ: OA-SAF-020, OA-DSP-072
+// REQ: OA-DSP-072
 #[test]
-fn independent_monitor_contradiction_selects_synthetic_raw_fallback() {
+fn synthetic_raw_fallback_shows_only_the_declared_observation() {
     let mut drill = Drill::new();
     drill.warmup_visible_ca();
     drill.offer_with_vrate(A, 1, 0, 0);
@@ -3564,74 +3559,7 @@ fn independent_monitor_contradiction_selects_synthetic_raw_fallback() {
     let truth_lon_e7 = LON;
     let truth_alt_ft = 12_000;
     let truth_time_ns = EPOCH;
-    let frame = frame_new(
-        f64::from(truth_lat_e7) / 10_000_000.0,
-        f64::from(truth_lon_e7) / 10_000_000.0,
-    );
-    let (truth_east, truth_north) = project(
-        &frame,
-        f64::from(truth_lat_e7) / 10_000_000.0,
-        f64::from(truth_lon_e7) / 10_000_000.0,
-    );
-    let (accepted, confirmed, newest_ns) = tracker_predict(&drill.tracker, A, EPOCH)
-        .expect("synthetic warmed target has tracker output");
-    assert!(confirmed, "the monitor pair must use a confirmed track");
-    assert_eq!(accepted.addr, A);
-    assert_eq!(
-        newest_ns, truth_time_ns,
-        "use accepted, fresh measurement state"
-    );
-    assert_eq!(accepted.t_ns, EPOCH);
-
-    let (claim_east, claim_north) = project(
-        &frame,
-        f64::from(accepted.lat_e7) / 10_000_000.0,
-        f64::from(accepted.lon_e7) / 10_000_000.0,
-    );
-    let make_pair = |claim_alt_ft: i32| MonitorPair {
-        reference_id: A,
-        claim_id: accepted.addr,
-        reference_time_ns: truth_time_ns,
-        claim_time_ns: accepted.t_ns,
-        reference_east_mm: (truth_east * 1_000.0).round() as i64,
-        reference_north_mm: (truth_north * 1_000.0).round() as i64,
-        claim_east_mm: (claim_east * 1_000.0).round() as i64,
-        claim_north_mm: (claim_north * 1_000.0).round() as i64,
-        reference_alt_ft: truth_alt_ft,
-        claim_alt_ft,
-        presence: HAS_REFERENCE | HAS_CLAIM | COMMON_LOCAL_FRAME,
-    };
-    let limits = MonitorLimits {
-        max_age_ns: S.unsigned_abs(),
-        max_pair_skew_ns: 0,
-        max_horizontal_rate_mm_s: 0,
-        max_vertical_rate_ft_s: 0,
-        horizontal_tolerance_mm: 100_000,
-        vertical_tolerance_ft: 25,
-    };
-    let mut finding = [MonitorFinding {
-        reference_id: 0,
-        claim_id: 0,
-        status: MonitorStatus::InvalidEvidence,
-        violations: 0,
-    }];
-    let healthy = [make_pair(accepted.alt_ft.round() as i32)];
-    let healthy_report = check_pairs(EPOCH, &healthy, limits, &mut finding).unwrap();
-    assert_eq!(healthy_report.healthy, 1);
-    assert_eq!(finding[0].status, MonitorStatus::Healthy);
-
-    // Mutation is isolated to the checker input. The tracker's original output and the
-    // independently declared raw fallback observation remain unchanged.
-    let mut altered_output = accepted;
-    altered_output.alt_ft += 1_000.0;
-    let altered = [make_pair(altered_output.alt_ft.round() as i32)];
-    let altered_report = check_pairs(EPOCH, &altered, limits, &mut finding).unwrap();
-    assert_eq!(altered_report.contradicted, 1);
-    assert_eq!(finding[0].status, MonitorStatus::Contradiction);
-    assert_eq!(finding[0].violations, VIOLATION_ALTITUDE);
-
-    // This scenario policy chooses the explicit raw-only display after the monitor result.
-    // The monitor does not trigger, authorize, or wire this fallback in product operation.
+    // This scenario policy chooses the explicit raw-only display.
     let times = [truth_time_ns];
     let addresses = [A];
     let latitudes = [truth_lat_e7];

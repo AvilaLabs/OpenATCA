@@ -126,12 +126,6 @@ pub fn with_airport_area(s: &FloorSample, low_ft: i32) -> FloorSample {
     }
 }
 
-/// True if a track's altitude is too old to be taken as it is: older than `max_age_s`. An age that
-/// is not known (NaN) is taken as fresh (and counted by the cycle); infinity is stale.
-pub fn altitude_stale(age_s: f32, max_age_s: f64) -> bool {
-    f64::from(age_s) > max_age_s
-}
-
 /// How a track's altitude is used, from its age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AltUse {

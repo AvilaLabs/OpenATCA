@@ -1114,24 +1114,6 @@ pub fn regional_new_from_issued_package(
     )
 }
 
-/// Construct from the independently verified adaptation model plus a separate runtime-supplied
-/// final-monitor configuration. The monitor config is caller-provided and is not part of the
-/// issued package manifest or its authentication boundary.
-pub fn regional_new_from_issued_package_with_runtime_final_monitor(
-    package: VerifiedPackage,
-    centre: [u8; 4],
-    cfg: SurveillanceConfig,
-    profile: RegionalRunProfile,
-    monitor: RuntimeFinalMonitorConfig,
-) -> Result<RegionalRuntime, String> {
-    let configured = configure_final_monitor(monitor, profile)?;
-    let marker_budget = configured.assignments.len();
-    let mut runtime = regional_new_from_issued_package(package, centre, cfg, profile)?;
-    runtime.final_monitor = Some(configured);
-    runtime.final_monitor_marker_budget = marker_budget;
-    Ok(runtime)
-}
-
 /// Construct an analysis runtime with caller-supplied final-monitor geometry and explicit
 /// full-key runway assignments. The config is not claimed to be issued or facility-authenticated.
 pub fn regional_new_with_runtime_final_monitor(
@@ -1779,24 +1761,6 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
         profile,
         DEFAULT_SESSION_NAMESPACE,
         audit_checkpoint,
-    )
-}
-
-/// Construct a runtime with an explicit nonzero namespace for normalized-item quarantine IDs.
-pub fn regional_new_with_namespace(
-    model: Model,
-    snapshot_sha256: [u8; 32],
-    centre: [u8; 4],
-    cfg: SurveillanceConfig,
-    session_namespace: u16,
-) -> Result<RegionalRuntime, String> {
-    regional_new_with_profile_and_namespace(
-        model,
-        snapshot_sha256,
-        centre,
-        cfg,
-        DEFAULT_REGIONAL_RUN_PROFILE,
-        session_namespace,
     )
 }
 

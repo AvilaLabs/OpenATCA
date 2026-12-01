@@ -531,76 +531,6 @@ pub fn append_alert_markers(
     )
 }
 
-/// Validate every MSAW marker, draw the allocated prefix, and report any omitted rows visibly.
-/// The borrowed producer slice may exceed [`MAX_ALERT_MARKERS`]; only rendered scratch is capped.
-pub fn append_alert_markers_with_budget(
-    list: &mut DisplayList,
-    projection: &Projection,
-    markers: &[AlertMarker],
-    marker_budget: usize,
-) -> Result<MarkerStats, DisplayError> {
-    append_alert_markers_with_budget_and_producer_omissions(
-        list,
-        projection,
-        markers,
-        marker_budget,
-        0,
-    )
-}
-
-/// Like [`append_alert_markers_with_budget`], adding the provider's count of new violations that
-/// its retained open table refused. This count affects only `omitted`; it does not fabricate
-/// examined rows, severity, or positions. Callers must exclude ordinary closed episodes and log
-/// loss to avoid double-counting. The sum is checked before any display-list mutation.
-pub fn append_alert_markers_with_budget_and_producer_omissions(
-    list: &mut DisplayList,
-    projection: &Projection,
-    markers: &[AlertMarker],
-    marker_budget: usize,
-    producer_omitted: u64,
-) -> Result<MarkerStats, DisplayError> {
-    append_alert_markers_titled(
-        list,
-        projection,
-        markers,
-        TitledOptions {
-            header_source: AlertHeaderSource::Msaw,
-            marker_budget,
-            overflow_reserved: true,
-            producer_omitted: ProducerRefusalInput {
-                ungraded: producer_omitted,
-                ..ProducerRefusalInput::default()
-            },
-            doubts: None,
-        },
-    )
-}
-
-/// Append MSAW markers and preserve per-grade producer refusal counts in the omission notice.
-pub fn append_alert_markers_with_budget_and_producer_refusals(
-    list: &mut DisplayList,
-    projection: &Projection,
-    markers: &[AlertMarker],
-    marker_budget: usize,
-    producer_refusals: ProducerRefusalCounts,
-) -> Result<MarkerStats, DisplayError> {
-    append_alert_markers_titled(
-        list,
-        projection,
-        markers,
-        TitledOptions {
-            header_source: AlertHeaderSource::Msaw,
-            marker_budget,
-            overflow_reserved: true,
-            producer_omitted: ProducerRefusalInput {
-                graded: producer_refusals,
-                ..ProducerRefusalInput::default()
-            },
-            doubts: None,
-        },
-    )
-}
-
 /// As [`append_alert_markers_with_budget_and_producer_refusals`], drawing the outermost ring of
 /// each marker whose aircraft is in doubt dashed instead of solid. `doubts` must have one entry
 /// per marker, in the same order; a different length is refused before anything is drawn.
@@ -626,41 +556,6 @@ pub fn append_alert_markers_with_doubt(
             },
             doubts: Some(doubts),
         },
-    )
-}
-
-/// Append final-monitor packets using the existing alert marker palette, symbols, and bounded
-/// layout. The packet remains a plain shared value and its closed severity type is mapped before
-/// drawing.
-pub fn append_final_monitor_markers(
-    list: &mut DisplayList,
-    projection: &Projection,
-    markers: &[FinalMonitorMarker],
-) -> Result<MarkerStats, DisplayError> {
-    append_final_monitor_frame(list, projection, markers, false)
-}
-
-/// Append the final-monitor alert packets and expose a stale-feed degraded state in its header.
-pub fn append_final_monitor_frame(
-    list: &mut DisplayList,
-    projection: &Projection,
-    markers: &[FinalMonitorMarker],
-    degraded: bool,
-) -> Result<MarkerStats, DisplayError> {
-    if markers.len() > MAX_ALERT_MARKERS {
-        return Err(DisplayError::TooLarge {
-            what: "final monitor marker records",
-            requested: markers.len() as u128,
-            limit: MAX_ALERT_MARKERS as u128,
-        });
-    }
-    append_final_monitor_frame_impl(
-        list,
-        projection,
-        markers,
-        degraded,
-        MAX_ALERT_MARKERS,
-        false,
     )
 }
 

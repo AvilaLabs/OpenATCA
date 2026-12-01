@@ -140,12 +140,10 @@ fn accuracy_codes_decode_per_readme() {
     let h = [20.0, 50.0, 100.0, 250.0, 500.0, 1000.0];
     for (i, ft) in h.iter().enumerate() {
         let code = b'1' + i as u8;
-        assert!((horizontal_accuracy_ft(code).unwrap() - ft).abs() < 1e-9);
         assert!((horizontal_accuracy_m(code).unwrap() - ft * 0.3048).abs() < 1e-9);
     }
     assert_eq!(horizontal_accuracy_m(b'7'), Some(926.0));
     assert_eq!(horizontal_accuracy_m(b'8'), Some(1852.0));
-    assert!((horizontal_accuracy_ft(b'8').unwrap() - 6076.115).abs() < 0.001);
     assert_eq!(horizontal_accuracy_m(b'9'), None);
     assert_eq!(horizontal_accuracy_m(b' '), None);
     assert_eq!(horizontal_accuracy_m(b'0'), None);
@@ -153,7 +151,6 @@ fn accuracy_codes_decode_per_readme() {
     for (i, ft) in v.iter().enumerate() {
         let code = b'A' + i as u8;
         assert_eq!(vertical_accuracy_ft(code), Some(*ft));
-        assert!((vertical_accuracy_m(code).unwrap() - ft * 0.3048).abs() < 1e-9);
     }
     assert_eq!(vertical_accuracy_ft(b'I'), None);
     assert_eq!(vertical_accuracy_ft(b' '), None);

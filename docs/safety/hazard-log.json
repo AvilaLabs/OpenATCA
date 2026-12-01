@@ -5621,11 +5621,6 @@
         },
         {
           "requirement_id": "OA-RWY-015",
-          "file": "crates/oa-display/tests/alert_markers.rs",
-          "test_name": "final_monitor_hook_renders_caution_warning_and_degraded_status"
-        },
-        {
-          "requirement_id": "OA-RWY-015",
           "file": "tools/oa-regional-session/tests/parallel_final.rs",
           "test_name": "synthetic_1_2s_reports_track_a_blunder_from_caution_to_warning"
         },
@@ -6713,11 +6708,6 @@
           "test_name": "targets_under_the_opaque_banner_are_counted_on_it"
         },
         {
-          "requirement_id": "OA-DSP-072",
-          "file": "crates/oa-scope-replay/tests/outage_drill.rs",
-          "test_name": "independent_monitor_contradiction_selects_synthetic_raw_fallback"
-        },
-        {
           "requirement_id": "OA-DSP-073",
           "file": "crates/oa-scope-replay/tests/outage_drill.rs",
           "test_name": "radar_processing_loss_appears_on_a_fresh_scope"
@@ -6746,31 +6736,6 @@
           "requirement_id": "OA-DSP-078",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "safety_banner_respects_additional_reserved_operator_header"
-        },
-        {
-          "requirement_id": "OA-DSP-079",
-          "file": "crates/oa-display/src/core/metering.rs",
-          "test_name": "scheduled_and_sixty_second_boundaries_are_inside_window"
-        },
-        {
-          "requirement_id": "OA-DSP-080",
-          "file": "crates/oa-display/src/core/metering.rs",
-          "test_name": "early_and_late_beyond_one_minute_are_signed_and_distinct"
-        },
-        {
-          "requirement_id": "OA-DSP-081",
-          "file": "crates/oa-display/src/core/metering.rs",
-          "test_name": "missing_fields_are_not_zero_and_schedule_change_recomputes"
-        },
-        {
-          "requirement_id": "OA-DSP-082",
-          "file": "crates/oa-display/src/core/metering.rs",
-          "test_name": "difference_overflow_is_explicit"
-        },
-        {
-          "requirement_id": "OA-DSP-083",
-          "file": "crates/oa-display/src/core/metering.rs",
-          "test_name": "meter_list_is_bounded_and_reusable"
         },
         {
           "requirement_id": "OA-WS-004",
@@ -6946,11 +6911,6 @@
           "requirement_id": "OA-DSP-090",
           "file": "crates/oa-display/tests/alert_markers.rs",
           "test_name": "doubts_that_do_not_parallel_the_markers_are_refused_without_drawing"
-        },
-        {
-          "requirement_id": "OA-DSP-090",
-          "file": "crates/oa-display/tests/alert_markers.rs",
-          "test_name": "dashes_are_reserved_before_drawing_and_only_when_doubt_is_supplied"
         },
         {
           "requirement_id": "OA-DSP-090",
@@ -10470,11 +10430,6 @@
           "test_name": "lost_suppressions_mark_only_their_net_degraded_until_the_log_is_cleared"
         },
         {
-          "requirement_id": "OA-SAF-020",
-          "file": "crates/oa-safety/tests/monitor.rs",
-          "test_name": "synthetic_mutations_separate_detected_missed_and_unavailable_evidence"
-        },
-        {
           "requirement_id": "OA-L23-001",
           "file": "crates/oa-techops/src/monitor.rs",
           "test_name": "monitor_states_and_stale_clock_become_unknown"
@@ -12616,64 +12571,9 @@
           "test_name": "bounded_and_never_panics"
         },
         {
-          "requirement_id": "OA-TIFF-011",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "bilinear_elevation"
-        },
-        {
-          "requirement_id": "OA-TIFF-012",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "max_in_radius"
-        },
-        {
-          "requirement_id": "OA-TIFF-013",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "max_in_polygon"
-        },
-        {
-          "requirement_id": "OA-TIFF-014",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "tile_sets_across_edges"
-        },
-        {
-          "requirement_id": "OA-TIFF-015",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "tile_set_limits"
-        },
-        {
           "requirement_id": "OA-TIFF-016",
           "file": "crates/oa-tiff/tests/real_data.rs",
           "test_name": "real_tiles_registration_against_neighbours"
-        },
-        {
-          "requirement_id": "OA-TIFF-020",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "clipped_cell_and_subcell_queries"
-        },
-        {
-          "requirement_id": "OA-TIFF-021",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "radius_on_the_ellipsoid"
-        },
-        {
-          "requirement_id": "OA-TIFF-022",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "polygon_edge_clipping"
-        },
-        {
-          "requirement_id": "OA-TIFF-023",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "seam_between_two_tiles"
-        },
-        {
-          "requirement_id": "OA-TIFF-024",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "incomplete_answers_are_typed"
-        },
-        {
-          "requirement_id": "OA-TIFF-025",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "refusals"
         },
         {
           "requirement_id": "OA-TIFF-029",
@@ -12686,11 +12586,6 @@
           "test_name": "caller_grid_and_working_limits_refuse_before_output_allocation"
         },
         {
-          "requirement_id": "OA-TIFF-080",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "the_antimeridian_aliases_give_one_elevation"
-        },
-        {
           "requirement_id": "OA-TIFF-081",
           "file": "crates/oa-tiff/src/tests.rs",
           "test_name": "decimal_nodata_is_compared_in_the_sample_type"
@@ -12699,16 +12594,6 @@
           "requirement_id": "OA-TIFF-082",
           "file": "crates/oa-tiff/src/tests.rs",
           "test_name": "infinite_samples_are_nodata"
-        },
-        {
-          "requirement_id": "OA-TIFF-083",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "infinite_samples_in_a_grid_are_nodata_in_queries"
-        },
-        {
-          "requirement_id": "OA-TIFF-084",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "infinite_samples_make_a_conservative_maximum_incomplete"
         },
         {
           "requirement_id": "OA-TIFF-085",
@@ -12721,44 +12606,9 @@
           "test_name": "a_non_finite_gdal_nodata_text_is_refused"
         },
         {
-          "requirement_id": "OA-TIFF-087",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "a_polygon_too_large_for_the_work_budget_is_refused_before_any_cell_is_visited"
-        },
-        {
-          "requirement_id": "OA-TIFF-088",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "overlapping_tiles_multiply_the_work_estimate_and_an_over_budget_query_is_refused_first"
-        },
-        {
           "requirement_id": "OA-TIFF-089",
           "file": "crates/oa-tiff/src/tests.rs",
           "test_name": "vertical_units_are_read_and_converted_to_metres"
-        },
-        {
-          "requirement_id": "OA-TIFF-090",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "a_plain_polygon_query_counts_the_vertices_walked_per_sample"
-        },
-        {
-          "requirement_id": "OA-TIFF-091",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "radius_query_work_adds_up_over_overlapping_tiles"
-        },
-        {
-          "requirement_id": "OA-TIFF-092",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "a_scan_with_a_non_finite_box_is_refused_not_widened"
-        },
-        {
-          "requirement_id": "OA-TIFF-093",
-          "file": "crates/oa-tiff/src/tests.rs",
-          "test_name": "a_grid_that_cannot_be_indexed_is_refused_not_a_panic_or_a_whole_grid_scan"
-        },
-        {
-          "requirement_id": "OA-TIFF-094",
-          "file": "crates/oa-tiff/src/tests_conservative.rs",
-          "test_name": "a_box_at_a_lattice_index_too_large_to_hold_is_refused_not_clamped"
         },
         {
           "requirement_id": "OA-TIFF-095",

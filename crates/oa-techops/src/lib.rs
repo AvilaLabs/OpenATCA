@@ -39,8 +39,6 @@ pub const MAX_SEQUENCE_SLOTS: u64 = 4_096;
 pub const SEQUENCE_WORDS: usize = (MAX_SEQUENCE_SLOTS as usize) / 64;
 /// Bound for performance samples in one metric window (C2/C7).
 pub const MAX_PERFORMANCE_SAMPLES: usize = 65_536;
-/// Fixed maximum number of target-map rows in one PVER report.
-pub const MAX_PVER_TARGET_ROWS: usize = 6;
 
 mod certification;
 pub use certification::{

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use oa_dof::{parse_dof, Dof};
 use oa_sealed::Sealed;
-use oa_sha256::{sha256, to_hex};
+use oa_sha256::sha256;
 use oa_zip::{Archive, Limits as ZipLimits};
 
 use crate::msaw_provider::config::{parse_config, GtmShape, Settings};
@@ -702,8 +702,4 @@ fn load_qnh(
         settings.metar_radius_nm,
         settings.metar_max_age_s,
     )
-}
-
-pub fn source_digest_hex(source: &RegionalSourceEvidence) -> String {
-    to_hex(&source.sha256)
 }

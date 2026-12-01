@@ -13,7 +13,7 @@ use oa_safety::inhibit::inhibits_new;
 use oa_safety::net::state_table_new;
 use oa_scope_replay::adapt::{feed_status_from_health, FeedFreshnessLimits};
 use oa_scope_replay::frame::{
-    replay_build_with_safety, replay_new, replay_new_with_top_inset, replay_raster, ReplayConfig,
+    replay_build_with_overlays, replay_new, replay_new_with_top_inset, replay_raster, ReplayConfig,
     ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
@@ -91,13 +91,13 @@ fn render_feed_status(
     let states = state_table_new(10 * S, 0).expect("synthetic state table initializes");
     let inhibits = inhibits_new();
     let feeds = [status];
-    replay_build_with_safety(
+    replay_build_with_overlays(
         &mut replay,
         &RowStore::default(),
         &Callsigns::default(),
         now_ns,
         "FEED FRESHNESS FIXTURE",
-        &ReplaySafety {
+        Some(&ReplaySafety {
             states: &states,
             inhibits: &inhibits,
             feeds: &feeds,
@@ -105,7 +105,8 @@ fn render_feed_status(
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
-        },
+        }),
+        None,
     )
     .expect("synthetic scope frame builds");
     replay_raster(&mut replay).expect("synthetic scope frame rasterizes");
@@ -240,13 +241,13 @@ fn reserved_status_header_uses_compact_band_only_when_explicitly_enabled() {
         name: FEED_NAME,
         state: FeedState::Lost { age_ms: 20_000 },
     }];
-    replay_build_with_safety(
+    replay_build_with_overlays(
         &mut replay,
         &RowStore::default(),
         &Callsigns::default(),
         120 * S,
         "RESERVED STATUS HEADER FIXTURE",
-        &ReplaySafety {
+        Some(&ReplaySafety {
             states: &states,
             inhibits: &inhibits,
             feeds: &feeds,
@@ -254,7 +255,8 @@ fn reserved_status_header_uses_compact_band_only_when_explicitly_enabled() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: true,
             traffic_block_policies: None,
-        },
+        }),
+        None,
     )
     .expect("explicit regional-style header builds");
 

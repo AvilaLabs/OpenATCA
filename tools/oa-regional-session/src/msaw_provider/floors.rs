@@ -309,40 +309,6 @@ impl ObstacleIndex {
         })
     }
 
-    /// An index of the obstacles (latitude, longitude 1e-7 degree, top feet) of one file, with the
-    /// coverage the file's own obstacles give, as a file read from disk gives it. For a test.
-    pub fn from_file_points(points: Vec<(i32, i32, i32)>) -> ObstacleIndex {
-        let cover = cover_cells(points.iter().map(|&(a, b, _)| (a, b)));
-        let lat = points.iter().map(|p| p.0);
-        let lon = points.iter().map(|p| p.1);
-        let extent = lat
-            .clone()
-            .min()
-            .zip(lat.max())
-            .zip(lon.clone().min().zip(lon.max()))
-            .map(|((s, n), (w, e))| (s, n, w, e));
-        let mut ix = ObstacleIndex::from_points(points.into_iter());
-        ix.extent = extent;
-        ix.coverage = Some(cover);
-        ix.files = 1;
-        ix
-    }
-
-    /// Gives the set the extent of one file as the box (south, north, west, east, 1e-7 degree): the
-    /// cells it holds, as a file read from disk gives its own. For a test.
-    pub fn set_extent_box(&mut self, s: i32, n: i32, w: i32, e: i32) {
-        self.extent = Some((s, n, w, e));
-        let cell = |x: i32| cell_of(f64::from(x) / 1e7, COVER_CELL_DEG);
-        let mut cells = std::collections::HashSet::new();
-        for a in cell(s)..=cell(n) {
-            for b in cell(w)..=cell(e) {
-                cells.insert((a, b));
-            }
-        }
-        self.coverage = Some(cells);
-        self.files = self.files.max(1);
-    }
-
     /// Adds the obstacles and the coverage of `o`: the set of several files. The coverage is the
     /// union of each file's own, the extent the box around both.
     pub fn merge(&mut self, o: ObstacleIndex) {
@@ -668,12 +634,6 @@ pub fn tile_name(lat: i32, lon: i32) -> Option<String> {
     Some(format!("USGS_1_n{:02}w{:03}.tif", lat + 1, -lon))
 }
 
-pub fn read_tile(path: &Path) -> Result<Grid, String> {
-    oa_sealed::refuse(path)?;
-    let bytes = oa_tiff::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    oa_tiff::read_geotiff(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// What reading one terrain source gave.
 enum TileRead {
     Grid(Grid, [u8; 32]),
@@ -860,13 +820,6 @@ impl Floors {
         self.areas = areas;
     }
 
-    /// The airport terminal areas. Where several hold a whole cell the lowest clearance applies, with
-    /// the lowest ceiling.
-    pub fn set_airports(&mut self, mut a: Vec<AirportArea>) {
-        a.sort_by(|x, y| oa_math::cmp_canon_f64(x.lat, y.lat));
-        self.airports = a;
-    }
-
     /// The airport area clearance and ceiling over a lookup circle (the cell's centre and the
     /// radius that covers the point's query circle): the areas that hold the whole circle, so that
     /// a point near an edge errs toward the general clearance; [`FLOOR_NONE`] twice if none.
@@ -904,83 +857,8 @@ impl Floors {
         best
     }
 
-    /// How far from a point the cell that sets its floor is: the smallest radius, up to `radius_m`,
-    /// at which the terrain (kind `Terrain`) or the obstacle top (`Obstacle`) reaches the value
-    /// found over the whole radius, metres, to a metre. `None` for any other kind or no data.
-    pub fn setter_distance_m(
-        &mut self,
-        lat_e7: i32,
-        lon_e7: i32,
-        radius_m: f64,
-        kind: oa_msaw::FloorKind,
-        track_deg: i16,
-    ) -> Option<f64> {
-        let (lat, lon) = (f64::from(lat_e7) / 1e7, f64::from(lon_e7) / 1e7);
-        let at = |me: &mut Self, r: f64| -> i32 {
-            match kind {
-                oa_msaw::FloorKind::Terrain if me.tile_dir.is_some() => {
-                    me.terrain_ft(lat, lon, r).unwrap_or(FLOOR_NONE)
-                }
-                oa_msaw::FloorKind::Obstacle => me.obstacle_top(lat, lon, r, track_deg),
-                _ => FLOOR_NONE,
-            }
-        };
-        let top = at(self, radius_m);
-        if top == FLOOR_NONE {
-            return None;
-        }
-        let (mut lo, mut hi) = (0.0, radius_m);
-        while hi - lo > 1.0 {
-            let mid = (lo + hi) / 2.0;
-            if at(self, mid) >= top {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        Some(hi)
-    }
-
-    /// The radius a lookup really uses for a point of radius `radius_m`: the radius itself, metres.
-    pub fn effective_radius_m(radius_m: f64) -> f64 {
-        radius_m
-    }
-
-    /// The highest terrain within `radius_m` of a point, feet; for the diagnosis.
-    pub fn terrain_within_ft(&mut self, lat: f64, lon: f64, radius_m: f64) -> i32 {
-        if self.tile_dir.is_none() {
-            return FLOOR_NONE;
-        }
-        self.terrain_ft(lat, lon, radius_m).unwrap_or(FLOOR_NONE)
-    }
-
-    /// The highest obstacle record within `radius_m` of a point; for the diagnosis.
-    pub fn obstacle_record_within(
-        &self,
-        lat: f64,
-        lon: f64,
-        radius_m: f64,
-    ) -> Option<(i32, u32, f64)> {
-        self.obstacles
-            .as_ref()?
-            .highest_record_within(lat, lon, radius_m)
-    }
-
-    pub fn has_terrain(&self) -> bool {
-        self.tile_dir.is_some()
-    }
-
-    pub fn has_obstacles(&self) -> bool {
-        self.obstacles.is_some()
-    }
-
     pub fn has_chart(&self) -> bool {
         self.chart.is_some()
-    }
-
-    /// Bytes the reduced terrain holds.
-    pub fn terrain_bytes(&self) -> usize {
-        self.coarse.bytes()
     }
 
     /// Refuses the tile of a cell whole, counted: its cells have no coverage, never a floor.
@@ -1096,32 +974,6 @@ impl Floors {
             }
         }
         Ok(())
-    }
-
-    /// The extent of the obstacle file (south, north, west, east, 1e-7 degree) and how many states
-    /// and countries it names; `None` if there is none or no extent was given.
-    /// Whether the obstacle data covers the point itself; `None` where there is no obstacle file.
-    pub fn obstacle_covers_point(&self, lat: f64, lon: f64) -> Option<bool> {
-        self.obstacles.as_ref().map(|o| o.covers(lat, lon, 0.0))
-    }
-
-    /// The covered cells of the obstacle data.
-    pub fn obstacle_cells(&self) -> Option<usize> {
-        self.obstacles.as_ref().and_then(|o| o.covered_cells())
-    }
-
-    pub fn obstacle_extent(&self) -> Option<((i32, i32, i32, i32), usize)> {
-        self.obstacles
-            .as_ref()
-            .and_then(|o| o.extent.map(|e| (e, o.regions)))
-    }
-
-    /// The names of the tiles that a query needed and the directory did not hold.
-    pub fn absent_tiles(&self) -> Vec<String> {
-        self.absent
-            .iter()
-            .filter_map(|&(la, lo)| tile_name(la, lo))
-            .collect()
     }
 
     fn terrain_ft(&mut self, lat: f64, lon: f64, radius_m: f64) -> Result<i32, String> {

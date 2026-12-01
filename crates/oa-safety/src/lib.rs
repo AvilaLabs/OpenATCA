@@ -9,13 +9,11 @@
 //!   later than the configured maximum, a reason and an author; it is logged, it expires, and
 //!   every alert it suppresses is recorded (rule 2).
 //! * [`geom`]: the fixed-size polygon an inhibition covers.
-//! * [`monitor`]: a bounded offline checker for independently paired observations and track
-//!   claims (no live wiring or matching).
 //!
 //! No function allocates: every table is a fixed array whose capacity is a named constant with
 //! its reasoning beside it (C1, C2), and no function panics on any input. Times are signed
 //! nanoseconds (the unit of `oa-replay`'s clock) and altitudes are in feet. Inhibitions use
-//! positions in 1e-7 degrees. The monitor takes local-plane positions in millimetres.
+//! positions in 1e-7 degrees.
 
 // B10: 64-bit native targets and the audited wasm32-unknown-unknown target are supported.
 #[cfg(not(any(
@@ -33,5 +31,4 @@ compile_error!(
 
 pub mod geom;
 pub mod inhibit;
-pub mod monitor;
 pub mod net;

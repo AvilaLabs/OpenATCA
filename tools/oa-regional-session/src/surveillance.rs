@@ -4203,15 +4203,6 @@ pub fn surveillance_frame_spec(s: &Surveillance) -> Result<oa_display::raster::F
     Ok(spec)
 }
 
-/// Appends controller selection/outcome to one completed frame, then re-rasterizes that exact
-/// list. A failure invalidates publication; the returned digest replaces the pre-overlay one.
-pub fn surveillance_present_interaction(
-    s: &mut Surveillance,
-    interaction: &oa_display::interaction::InteractionState,
-) -> Result<[u8; 32], String> {
-    surveillance_present_controls(s, interaction, "")
-}
-
 /// Replace control primitives while retaining the exact observed/safety/map base. Input editing
 /// cannot accumulate old labels or consume another surveillance epoch (offline shell, C6/C7).
 pub fn surveillance_present_controls(

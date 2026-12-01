@@ -19,7 +19,7 @@ use oa_display::traffic::{
 use oa_scope_replay::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use oa_scope_replay::cli;
 use oa_scope_replay::frame::{
-    replay_build, replay_build_raw, replay_build_with_safety, replay_new,
+    replay_build, replay_build_raw, replay_build_with_overlays, replay_new,
     replay_new_with_top_inset, replay_raster, ReplayConfig, ReplayError, ReplaySafety,
 };
 use oa_scope_replay::publication::Publisher;
@@ -999,13 +999,14 @@ fn safety_overlay_keeps_each_feed_outage_independent_of_track_freshness() {
         use_reserved_status_header: false,
         traffic_block_policies: None,
     };
-    replay_build_with_safety(
+    replay_build_with_overlays(
         &mut replay,
         &RowStore::default(),
         &Callsigns::default(),
         T0 + 6 * S,
         "SYNTH",
-        &safety,
+        Some(&safety),
+        None,
     )
     .unwrap();
     let texts: Vec<&str> = (0..replay.list.texts.x.len())

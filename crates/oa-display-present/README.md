@@ -52,8 +52,7 @@ cannot be queried. Call resynchronization on initial VT entry and after reacquir
 snapshot are state only and never command edges. Allow actions only after success, with pointer
 actions held until a fresh position is established. `input_event_is_action_press` accepts EV_KEY value 1 and
 excludes repeat value 2, so repeated keys cannot create another command edge.
-Disconnects, partial records, and malformed timestamps are explicit errors. `InputBatch` has
-128 struct-of-arrays records and counts refused pushes. Public fixed records include explicit
+Disconnects, partial records, and malformed timestamps are explicit errors. Public fixed records include explicit
 zero-valued reserved bytes so their C layouts have no implicit padding.
 
 ## ABI provenance

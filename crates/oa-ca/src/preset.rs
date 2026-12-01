@@ -190,13 +190,6 @@ pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
     cfg.n_volumes = preset.n_volumes;
 }
 
-/// Facility named by a typed preset.
-pub fn ca_preset_facility(preset: &CaPreset) -> &str {
-    let len = usize::from(preset.facility_len);
-    let bytes = preset.facility.get(..len).unwrap_or(&[]);
-    core::str::from_utf8(bytes).unwrap_or("")
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
