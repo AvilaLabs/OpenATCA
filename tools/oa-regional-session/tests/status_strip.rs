@@ -194,9 +194,10 @@ fn regional_reserved_status_strip_reports_faults_without_covering_edge_targets()
         .expect("rendered regional frame retains typed safety accounting");
     assert_eq!(
         usize::try_from(stats.nets_shown).unwrap_or(0),
-        4,
-        "CA has just run on development settings (degraded, DevelopmentParameters); the other three unconfigured nets need a banner too"
+        2,
+        "CA has just run on development settings (degraded, DevelopmentParameters) and MSAW is unconfigured (unavailable): two banner rows; AREA PROXIMITY and APPROACH PATH are unimplemented and named once on the NOT PROVIDED line"
     );
+    assert_eq!(stats.not_provided, 2);
     assert_eq!(usize::try_from(stats.feeds_shown).unwrap_or(0), 5);
     assert!(
         stats.banner_hidden > 0,

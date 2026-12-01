@@ -237,6 +237,14 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
         profile,
     )
     .expect("the first complete regional width is admitted");
+    // MSAW runs. Without it MSAW is unavailable (never reported), which is a real condition and
+    // outranks the degraded conflict alert this test measures in the two-row header.
+    regional_attach_msaw(
+        &mut runtime,
+        crate::msaw_bridge::regional_msaw_synthetic_for_profile(2, profile.surveillance.max_frames)
+            .expect("synthetic MSAW service"),
+    )
+    .expect("MSAW fits the first complete regional width");
     let mut latest = None;
     for scan in 1_i64..=4 {
         latest = Some(
@@ -640,13 +648,15 @@ fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
         .surveillance
         .safety_stats
         .expect("actual safety presenter accounting");
-    // Banner states: MSAW degraded, area proximity and approach path never reported, and conflict
-    // alert degraded for development settings (this runtime has no issued preset) = 4 nets, plus
-    // 4 feeds = 8 lines. The box fits 2 lines, so 1 state line is kept and 8 - 1 = 7 are hidden.
-    assert_eq!(safety.nets_shown, 4);
+    // Banner states: MSAW degraded and conflict alert degraded for development settings (this
+    // runtime has no issued preset) = 2 nets, plus 4 feeds = 6 lines. Area proximity and approach
+    // path, never reported, take no row and are named on the `NOT PROVIDED` line. The box fits 2
+    // lines, so 1 state line is kept and 6 - 1 = 5 are hidden.
+    assert_eq!(safety.nets_shown, 2);
+    assert_eq!(safety.not_provided, 2);
     assert_eq!(safety.feeds_shown, 4);
     assert_eq!(safety.banner_lines, 2);
-    assert_eq!(safety.banner_hidden, 7);
+    assert_eq!(safety.banner_hidden, 5);
     // The first and only FLIGHT operation occurs at 1s; the tested frame is 11s. All later
     // receipts in the fixture contain surveillance positions, so the lost-feed age is 10s.
     let independent_flight_age_ns = 11 * surveillance::SECOND_NS - surveillance::SECOND_NS;
@@ -678,9 +688,10 @@ fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
     assert_eq!(overflow_count(&rows, "FINAL +1 NOT SHOWN"), 1);
     assert!(rows.iter().any(|row| row.text == "MSAW PARTIAL"));
     assert_safety_row_text(&rows, "FEED FLIGHT LOST 10.0S", 0);
-    // The lost feed outranks the net states and keeps the banner row; the 7 hidden states are
-    // the other 7 of the 8 lines (see the net and feed counts above).
-    assert_safety_row_text(&rows, "+7 MORE STATES NOT SHOWN", 1);
+    // The lost feed outranks the net states and keeps the banner row; the 5 hidden states are
+    // the other 5 of the 6 lines (see the net and feed counts above; area proximity and approach
+    // path take no row).
+    assert_safety_row_text(&rows, "+5 MORE STATES NOT SHOWN", 1);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
         "MSAW +1 NOT SHOWN (1 WARNING)",

@@ -523,10 +523,11 @@ fn every_net_state_that_is_not_running_is_a_banner_line_in_the_alert_colour() {
     let t = texts(&l);
     assert_eq!(
         t,
+        // Unavailable nets first (net order), then the degraded one.
         [
-            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, AREA 7, COUNT 12, AGE 3S",
             "MSAW UNAVAILABLE: ALTIMETER REFUSED, AGE 3S",
             "AREA PROXIMITY UNAVAILABLE: STATE STALE, AGE 11S",
+            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, AREA 7, COUNT 12, AGE 3S",
         ]
     );
     assert!(l.texts.colour.iter().all(|&c| c == pal::ALERT));
@@ -574,8 +575,8 @@ fn capped_uncertainty_is_a_distinct_degraded_banner_from_unavailable() {
     assert_eq!(
         texts(&list),
         [
-            "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, WHOLE, COUNT 2, AGE 0S",
             "MSAW UNAVAILABLE: INPUT MISSING, AGE 0S",
+            "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, WHOLE, COUNT 2, AGE 0S",
         ]
     );
 }
@@ -1267,7 +1268,8 @@ fn the_banner_has_room_for_a_second_line_for_every_net() {
     // Picture 1, record 1, the four nets 4 and their "also" lines 4, eight feeds 8, the unplaced
     // areas 1 and the "more states" line 1: 20.
     assert_eq!(MAX_BANNER_LINES, 20);
-    assert_eq!(safety_caps().texts, INHIBIT_CAP + 20);
+    // One more text than the labels and lines: the `NOT PROVIDED` status line (this is 84 plus 1).
+    assert_eq!(safety_caps().texts, INHIBIT_CAP + 20 + 1);
     // The work bound covers every one of those lines at 128 bytes each, with 64 inhibitions of 32
     // vertices (33 with the closing one): 64 * 33 + (64 + 20) * 128 = 2112 + 10752.
     assert_eq!(MAX_SAFETY_WORK, 12_864);
@@ -1302,4 +1304,481 @@ fn the_banner_has_room_for_a_second_line_for_every_net() {
     let stats = build_safety(&mut l, &proj(), &sc).unwrap();
     assert_eq!(stats.nets_shown, 4);
     assert!(texts(&l).iter().filter(|t| t.contains(" ALSO: ")).count() >= 1);
+}
+/// CONFLICT ALERT and MSAW report running; area proximity and approach path never report.
+fn two_provided() -> (StateTable, Box<InhibitTable>, Vec<FeedStatus>) {
+    let (_, inh, feeds) = well();
+    let mut st = state_table_new(10 * S, 5 * S).unwrap();
+    for n in [NetId::ConflictAlert, NetId::Msaw] {
+        state_report(&mut st, n, NetReport::Running, NOW, NOW).unwrap();
+    }
+    (st, inh, feeds)
+}
+
+fn report(st: &mut StateTable, net: NetId, rep: NetReport) {
+    state_report(st, net, rep, NOW, NOW).unwrap();
+}
+
+fn degraded_msaw() -> NetReport {
+    NetReport::Degraded {
+        reason: Reason::AltitudeMissing,
+        area: Area::Whole,
+        count: 4,
+    }
+}
+
+fn unavailable_ca() -> NetReport {
+    NetReport::Unavailable {
+        reason: Reason::InputMissing,
+    }
+}
+
+const NOT_PROVIDED_BOTH: &str = "NOT PROVIDED: AREA PROXIMITY, APPROACH PATH";
+
+fn rows_on_layer(l: &DisplayList, layer: u8) -> Vec<String> {
+    texts(l)
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, _)| l.texts.layer[i] == layer)
+        .map(|(_, text)| text)
+        .collect()
+}
+
+// Mutation killed: let the two unimplemented functions take banner rows, or name them twice.
+// REQ: OA-DSP-089
+#[test]
+fn functions_never_reported_by_this_build_take_no_row_and_are_named_once() {
+    let (st, inh, feeds) = two_provided();
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    // Expected: no banner at all (CA and MSAW run, the picture is fresh) and one status line.
+    assert_eq!((stats.banner_lines, stats.nets_shown), (0, 0));
+    assert_eq!(stats.not_provided, 2);
+    assert!(rows_on_layer(&l, LAYER_BANNER).is_empty());
+    assert!(l.rects.x0.is_empty(), "no banner box");
+    assert_eq!(texts(&l), [NOT_PROVIDED_BOTH]);
+    // Bottom left, two notice rows above the first notice row: x = 8 px, y = 600 - (22 + 2 * 14)
+    // = 550 px, in sixteenths; the normal text colour, not the alert colour (nothing is faulty).
+    assert_eq!((l.texts.x[0], l.texts.y[0]), (8 * 16, 550 * 16));
+    assert_eq!(l.texts.colour[0], pal::TEXT);
+    assert_eq!(l.texts.layer[0], LAYER_STATUS_NOTE);
+    assert_eq!(l.texts.align[0], ALIGN_LEFT);
+
+    // One of the two reporting: only the other is named.
+    let (mut st, inh, feeds) = two_provided();
+    report(&mut st, NetId::AreaProximity, NetReport::Running);
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    assert_eq!(texts(&l), ["NOT PROVIDED: APPROACH PATH"]);
+    assert_eq!(stats.not_provided, 1);
+    report(&mut st, NetId::ApproachPath, NetReport::Running);
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    assert!(empty(&l), "every function reports and runs: nothing drawn");
+    assert_eq!(stats.not_provided, 0);
+}
+
+// Mutation killed: hide a real condition of an unimplemented function behind the status line.
+// REQ: OA-DSP-089
+#[test]
+fn an_unimplemented_function_that_reports_or_is_inhibited_keeps_its_banner_row() {
+    // Area proximity reports degraded: a real condition, so it takes a row and is not listed.
+    let (mut st, inh, feeds) = two_provided();
+    report(
+        &mut st,
+        NetId::AreaProximity,
+        NetReport::Degraded {
+            reason: Reason::InputMissing,
+            area: Area::Whole,
+            count: 1,
+        },
+    );
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    assert_eq!(stats.nets_shown, 1);
+    assert_eq!(stats.not_provided, 1);
+    assert_eq!(
+        rows_on_layer(&l, LAYER_BANNER),
+        ["AREA PROXIMITY DEGRADED: INPUT MISSING, WHOLE, COUNT 1, AGE 0S"]
+    );
+    assert_eq!(
+        rows_on_layer(&l, LAYER_STATUS_NOTE),
+        ["NOT PROVIDED: APPROACH PATH"]
+    );
+
+    // Approach path never reported but has an inhibition in force: the inhibition is real.
+    let (st, mut inh, feeds) = two_provided();
+    let mut cfg = inhibit_config_none();
+    cfg.max_duration_ns[net_index(NetId::ApproachPath)] = Some(3600 * S);
+    cfg.max_start_ahead_ns = Some(3600 * S);
+    cfg.max_extent_e7 = Some(100_000_000);
+    let r = InhibitRequest {
+        net: NetId::ApproachPath,
+        vertices: &SQUARE,
+        alt_low_ft: 0,
+        alt_high_ft: 3000,
+        start_ns: NOW - 60 * S,
+        end_ns: NOW + 1800 * S,
+        reason: "TEST",
+        author: "SUP",
+    };
+    inhibit_create(&mut inh, &cfg, &r, NOW - 60 * S).unwrap();
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    assert_eq!(stats.nets_shown, 1);
+    assert_eq!(stats.not_provided, 1);
+    assert_eq!(
+        rows_on_layer(&l, LAYER_BANNER),
+        ["APPROACH PATH UNAVAILABLE: NEVER REPORTED, AGE --, INH 1"]
+    );
+    assert_eq!(
+        rows_on_layer(&l, LAYER_STATUS_NOTE),
+        ["NOT PROVIDED: AREA PROXIMITY"]
+    );
+}
+
+// Mutation killed: a real condition hidden behind the two unimplemented functions, an order that
+// puts a degraded net before an unavailable one, or a missing overflow line.
+// REQ: OA-DSP-089
+#[test]
+fn one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counted() {
+    let regional_inset = oa_display::status_strip::regional_status_plan()
+        .unwrap()
+        .top_inset_px();
+    let reserved = projection_new(ORD.0, ORD.1, 20.0, 800, 600, regional_inset).unwrap();
+    let banner = |st: &StateTable, feeds: &[FeedStatus]| {
+        let (_, inh, _) = well();
+        let mut l = list_new(safety_caps()).unwrap();
+        let stats =
+            build_safety_in_reserved_header(&mut l, &reserved, &scene(st, &inh, feeds)).unwrap();
+        (
+            rows_on_layer(&l, LAYER_BANNER),
+            rows_on_layer(&l, LAYER_STATUS_NOTE),
+            stats,
+        )
+    };
+    let msaw = "MSAW DEGRADED: ALTITUDE MISSING, WHOLE, COUNT 4, AGE 0S";
+    let ca = "CONFLICT ALERT UNAVAILABLE: INPUT MISSING, AGE 0S";
+    let slow = [FeedStatus {
+        name: *b"RADAR1\0\0",
+        state: FeedState::Slow { age_ms: 6_000 },
+    }];
+
+    // One real condition: one row, no overflow line, both functions named.
+    let (mut st, _, feeds) = two_provided();
+    report(&mut st, NetId::Msaw, degraded_msaw());
+    let (rows, notes, stats) = banner(&st, &feeds);
+    assert_eq!(rows, [msaw]);
+    assert_eq!(notes, [NOT_PROVIDED_BOTH]);
+    assert_eq!((stats.banner_lines, stats.banner_hidden), (1, 0));
+
+    // Two: both fit the two-row header; the unavailable net is first although it comes first in
+    // net order too, so the order is pinned by the next case; the degraded one is second.
+    report(&mut st, NetId::ConflictAlert, unavailable_ca());
+    let (rows, notes, stats) = banner(&st, &feeds);
+    assert_eq!(rows, [ca, msaw]);
+    assert_eq!(notes, [NOT_PROVIDED_BOTH]);
+    assert_eq!((stats.banner_lines, stats.banner_hidden), (2, 0));
+
+    // Severity beats net order: MSAW unavailable and conflict alert degraded reads MSAW first.
+    let (mut swapped, _, _) = two_provided();
+    report(
+        &mut swapped,
+        NetId::ConflictAlert,
+        NetReport::Degraded {
+            reason: Reason::BudgetExceeded,
+            area: Area::Whole,
+            count: 1,
+        },
+    );
+    report(
+        &mut swapped,
+        NetId::Msaw,
+        NetReport::Unavailable {
+            reason: Reason::InputMissing,
+        },
+    );
+    let (rows, ..) = banner(&swapped, &feeds);
+    assert_eq!(
+        rows,
+        [
+            "MSAW UNAVAILABLE: INPUT MISSING, AGE 0S",
+            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 1, AGE 0S",
+        ]
+    );
+
+    // Three (the slow feed is the third): two rows would hide one, so the second row says how
+    // many are not shown; the most severe is the first row.
+    let (rows, notes, stats) = banner(&st, &slow);
+    assert_eq!(rows, [ca, "+2 MORE STATES NOT SHOWN"]);
+    assert_eq!(notes, [NOT_PROVIDED_BOTH]);
+    assert_eq!((stats.banner_lines, stats.banner_hidden), (2, 2));
+    // The same three in the roomy legacy banner all show, unavailable, degraded, then the feed.
+    let (_, inh, _) = well();
+    let (l, stats) = draw(&scene(&st, &inh, &slow));
+    assert_eq!(
+        rows_on_layer(&l, LAYER_BANNER),
+        [ca, msaw, "FEED RADAR1 SLOW 6.0S"]
+    );
+    assert_eq!(stats.banner_hidden, 0);
+}
+
+// Mutation killed: the data age keeps the last receipt time but never ages it, a limit that is
+// hard coded, or a boundary one step off.
+// REQ: OA-DSP-092
+#[test]
+fn data_time_and_age_turn_alert_at_the_frozen_limit_and_not_before() {
+    let mut l = list_new(safety_caps()).unwrap();
+    let limit = 5 * S;
+    // NOW is 14:00:00 UTC. At the limit the data is 5.000000000 s old: whole seconds read 5 and the
+    // age is in the alert colour; one nanosecond under it reads 4 and is the normal colour; one
+    // over reads 5 and is alert.
+    for (data, text, alert) in [
+        (NOW - limit, "DATA 13:59:55 AGE 5 S", true),
+        (NOW - limit + 1, "DATA 13:59:55 AGE 4 S", false),
+        (NOW - limit - 1, "DATA 13:59:54 AGE 5 S", true),
+        (NOW, "DATA 14:00:00 AGE 0 S", false),
+    ] {
+        let drawn = build_data_age(&mut l, &proj(), Some(data), NOW, limit, false).unwrap();
+        let i = l.texts.x.len() - 1;
+        assert_eq!(texts(&l)[i], text);
+        assert_eq!(drawn, alert);
+        assert_eq!(
+            l.texts.colour[i],
+            if alert { pal::ALERT } else { pal::TEXT }
+        );
+    }
+    // 3 h 1 min 1 s old (10 861 s) is far over the limit: the clock and the whole seconds are exact.
+    assert!(build_data_age(
+        &mut l,
+        &proj(),
+        Some(NOW - (3 * 3600 + 61) * S),
+        NOW,
+        limit,
+        false
+    )
+    .unwrap());
+    assert_eq!(texts(&l)[l.texts.x.len() - 1], "DATA 10:58:59 AGE 10861 S");
+    // Whole seconds round down: 4.999999999 s reads 4 (checked above) and 5.9 s reads 5.
+    build_data_age(
+        &mut l,
+        &proj(),
+        Some(NOW - 5_900_000_000),
+        NOW,
+        limit,
+        false,
+    )
+    .unwrap();
+    assert_eq!(texts(&l)[l.texts.x.len() - 1], "DATA 13:59:54 AGE 5 S");
+    // Right aligned at the bottom right, one row above the stamp line: x = 800 - 8 = 792 px,
+    // y = 600 - (22 + 14) = 564 px, in sixteenths.
+    let i = l.texts.x.len() - 1;
+    assert_eq!((l.texts.x[i], l.texts.y[i]), (792 * 16, 564 * 16));
+    assert_eq!(l.texts.align[i], ALIGN_RIGHT);
+    assert_eq!(l.texts.layer[i], LAYER_STATUS_NOTE);
+}
+
+// Mutation killed: read a future or missing update as fresh, or a limit that is not honoured.
+// REQ: OA-DSP-092
+#[test]
+fn data_age_with_no_update_or_a_future_update_is_never_fresh_and_a_bad_limit_is_refused() {
+    let mut l = list_new(safety_caps()).unwrap();
+    // Dated one nanosecond after now: the age is not a number, shown as `--`, in the alert colour.
+    assert!(build_data_age(&mut l, &proj(), Some(NOW + 1), NOW, 5 * S, false).unwrap());
+    assert_eq!(texts(&l)[0], "DATA 14:00:00 AGE --");
+    assert_eq!(l.texts.colour[0], pal::ALERT);
+    // No update at all.
+    assert!(build_data_age(&mut l, &proj(), None, NOW, 5 * S, false).unwrap());
+    assert_eq!(texts(&l)[1], "DATA NONE");
+    assert_eq!(l.texts.colour[1], pal::ALERT);
+    // The limit comes from the caller: a longer one keeps 5 s old data normal.
+    assert!(!build_data_age(&mut l, &proj(), Some(NOW - 5 * S), NOW, 30 * S, false).unwrap());
+    assert_eq!(l.texts.colour[2], pal::TEXT);
+    assert!(build_data_age(&mut l, &proj(), Some(NOW - 30 * S), NOW, 30 * S, false).unwrap());
+    // A zero or negative limit is refused before anything is drawn.
+    for bad in [0, -S] {
+        let before = l.clone();
+        assert!(matches!(
+            build_data_age(&mut l, &proj(), Some(NOW), NOW, bad, false),
+            Err(DisplayError::BadView(_))
+        ));
+        assert_eq!(l, before);
+    }
+}
+
+// Mutation killed: the data age and the banner disagree about when the picture is frozen.
+// REQ: OA-DSP-092
+#[test]
+fn the_data_age_colour_and_the_frozen_banner_change_at_the_same_instant() {
+    let (st, inh, feeds) = two_provided();
+    for (age, frozen) in [(5 * S - 1, false), (5 * S, true), (5 * S + 1, true)] {
+        let mut sc = scene(&st, &inh, &feeds);
+        sc.newest_track_ns = Some(NOW - age);
+        let (_, stats) = draw(&sc);
+        assert_eq!(stats.frozen, frozen);
+        assert_eq!(data_age_alert(sc.newest_track_ns, NOW, 5 * S), frozen);
+    }
+    // Never updated and dated in the future both read as not fresh, as the banner does.
+    assert!(data_age_alert(None, NOW, 5 * S));
+    assert!(data_age_alert(Some(NOW + 1), NOW, 5 * S));
+    assert!(!data_age_alert(Some(NOW), NOW, 5 * S));
+}
+
+// Mutation killed: draw the lost-surveillance state small, off centre or not at all.
+// REQ: OA-DSP-094
+#[test]
+fn surveillance_lost_is_drawn_large_and_centred_in_the_scope_area() {
+    let mut l = list_new(safety_caps()).unwrap();
+    let p = proj();
+    build_surveillance_lost(&mut l, &p).unwrap();
+    assert_eq!(texts(&l), ["SURVEILLANCE LOST"]);
+    // At least three times the 7 px mode-row text (and 8 px safety rows).
+    assert!(l.texts.size[0] >= 3 * 8);
+    assert_eq!(l.texts.size[0], SURVEILLANCE_LOST_SIZE);
+    assert_eq!(l.texts.colour[0], pal::ALERT);
+    assert_eq!(l.texts.align[0], ALIGN_CENTRE);
+    // Centred across 800 px (x = 400) and in the scope area between the 104 px legend strip and
+    // the 600 px bottom: the middle is 352 px; the baseline row sits half the 24 px text above.
+    assert_eq!(l.texts.x[0], 400 * 16);
+    assert_eq!(l.texts.y[0], (352 - 12) * 16);
+    // It reaches the pixels in the alert colour inside the scope area, and none above it.
+    let spec = FrameSpec {
+        width: 800,
+        height: 600,
+        stride: 3200,
+    };
+    let mut pixels = vec![0u8; frame_len(&spec)];
+    rasterize(&l, &spec, &mut pixels).unwrap();
+    let alert = oa_display::palette::bytes_of(pal::ALERT).unwrap();
+    let ink: Vec<(usize, usize)> = (0..600usize)
+        .flat_map(|y| (0..800usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixels[y * 3200 + x * 4..y * 3200 + x * 4 + 4] == alert)
+        .collect();
+    assert!(ink.len() > 500, "large strokes, not a few pixels");
+    assert!(ink.iter().all(|&(_, y)| (104..600).contains(&y)));
+    let (left, right) = (
+        ink.iter().map(|&(x, _)| x).min().unwrap(),
+        ink.iter().map(|&(x, _)| x).max().unwrap(),
+    );
+    assert!(left > 100 && right < 700, "wide but inside the frame");
+    assert!(
+        (left + right).abs_diff(800) <= 16,
+        "ink is centred on x = 400"
+    );
+}
+
+// Mutation killed: refuse a text that fits, or draw one wider than the frame.
+// REQ: OA-DSP-094
+#[test]
+fn surveillance_lost_text_is_refused_when_it_does_not_fit_the_frame() {
+    let units = oa_display::font::text_width_units(SURVEILLANCE_LOST_TEXT.len());
+    // Width of the text in pixels at its size: grid units scaled by size / cap height (6).
+    let needed = u32::try_from(units).unwrap() * u32::from(SURVEILLANCE_LOST_SIZE) / 6;
+    for (width, fits) in [(needed, true), (needed - 1, false)] {
+        let p = projection_new(ORD.0, ORD.1, 20.0, width, 600, LEGEND_STRIP_PX).unwrap();
+        let mut l = list_new(safety_caps()).unwrap();
+        let before = l.clone();
+        let result = build_surveillance_lost(&mut l, &p);
+        assert_eq!(result.is_ok(), fits, "width {width}");
+        if !fits {
+            assert_eq!(l, before);
+        }
+    }
+}
+
+// Mutation killed: put the status notes on the map where data blocks sit, or let the two notes
+// run into each other at the narrowest rendered width.
+// REQ: OA-DSP-089, OA-DSP-092
+#[test]
+fn reserved_header_notes_share_the_strip_notice_row_and_never_overlap() {
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let row = plan
+        .row(oa_display::status_strip::StatusStripRow::DataBlockOmitted)
+        .unwrap();
+    // The narrowest width the regional strip is admitted at.
+    let width = 780u32;
+    let p = projection_new(ORD.0, ORD.1, 20.0, width, 600, plan.top_inset_px()).unwrap();
+    let (_, inh, feeds) = two_provided();
+    let (st, ..) = two_provided();
+    let mut l = list_new(safety_caps()).unwrap();
+    let stats = build_safety_in_reserved_header(&mut l, &p, &scene(&st, &inh, &feeds)).unwrap();
+    assert_eq!(stats.not_provided, 2);
+    assert!(build_data_age(&mut l, &p, Some(NOW - 2 * S), NOW, 5 * S, true).is_ok());
+    let notes = texts(&l);
+    assert_eq!(notes, [NOT_PROVIDED_BOTH, "DATA 13:59:58 AGE 2 S"]);
+    // Both sit on the notice row, at the size of the mode row. The longest data-block notice the
+    // display can count, `DATA BLOCK +1048576 NOT PLACED` (30 characters), ends at
+    // 6 + 30 * 8 + 4 = 250 px, so the line starts 6 px beyond it at 256 px; the data age is right
+    // aligned 8 px from the right edge.
+    assert_eq!(l.texts.size, [7, 7]);
+    assert_eq!(l.texts.y, [row.y_px() * 16, row.y_px() * 16]);
+    assert_eq!(
+        l.texts.x,
+        [256 * 16, i32::try_from(width - 8).unwrap() * 16]
+    );
+    assert_eq!(
+        (l.texts.align[0], l.texts.align[1]),
+        (ALIGN_LEFT, ALIGN_RIGHT)
+    );
+    // Disjoint boxes: 43 characters from 256 px and 21 characters ending at 772 px.
+    let first = oa_display::font::text_block_bounds_px((256 * 16, row.y_px() * 16), 7, 0, 43, 1, 0);
+    let second = oa_display::font::text_block_bounds_px(
+        (i32::try_from(width - 8).unwrap() * 16, row.y_px() * 16),
+        7,
+        ALIGN_RIGHT,
+        21,
+        1,
+        0,
+    );
+    assert!(first.x1 < second.x0, "{first:?} then {second:?}");
+    assert!(i64::from(second.x1) <= i64::from(width));
+    // The data-age line is at its widest (26 characters: a six-digit age) and still clear.
+    let widest = oa_display::font::text_block_bounds_px(
+        (i32::try_from(width - 8).unwrap() * 16, row.y_px() * 16),
+        7,
+        ALIGN_RIGHT,
+        26,
+        1,
+        0,
+    );
+    assert!(first.x1 < widest.x0);
+}
+
+// Mutation killed: rank a degraded net with the inhibited ones, so the net order decides instead
+// of severity; or miscount the text capacity the safety build reserves.
+// REQ: OA-DSP-089
+#[test]
+fn a_degraded_net_is_listed_before_an_inhibited_one_whatever_the_net_order() {
+    let (mut st, mut inh, feeds) = two_provided();
+    // Conflict alert (net 0) is inhibited; MSAW (net 1) is degraded. Severity class puts the
+    // degraded row first although the conflict alert comes first in net order.
+    report(&mut st, NetId::Msaw, degraded_msaw());
+    let mut cfg = inhibit_config_none();
+    cfg.max_duration_ns[net_index(NetId::ConflictAlert)] = Some(3600 * S);
+    cfg.max_start_ahead_ns = Some(3600 * S);
+    cfg.max_extent_e7 = Some(100_000_000);
+    let r = InhibitRequest {
+        net: NetId::ConflictAlert,
+        vertices: &SQUARE,
+        alt_low_ft: 0,
+        alt_high_ft: 3000,
+        start_ns: NOW - 60 * S,
+        end_ns: NOW + 1800 * S,
+        reason: "TEST",
+        author: "SUP",
+    };
+    inhibit_create(&mut inh, &cfg, &r, NOW - 60 * S).unwrap();
+    let (l, stats) = draw(&scene(&st, &inh, &feeds));
+    assert_eq!(stats.nets_shown, 2);
+    let rows = rows_on_layer(&l, LAYER_BANNER);
+    assert!(rows[0].starts_with("MSAW DEGRADED"), "{rows:?}");
+    assert!(rows[1].starts_with("CONFLICT ALERT INHIBITED"), "{rows:?}");
+}
+
+// Mutation killed: change the reserved text rows (inhibition labels, banner lines and one status
+// line).
+// REQ: OA-DSP-089
+#[test]
+fn the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_status_line() {
+    // 64 inhibition labels, 20 banner lines (the picture, the record, two lines for each of the
+    // four nets, eight feeds, the unplaced areas and the "more states" line) and the NOT PROVIDED
+    // line. The unimplemented functions take no banner row, so the 20 are unchanged.
+    assert_eq!(MAX_BANNER_LINES, 1 + 1 + 2 * NET_COUNT + MAX_FEEDS + 1 + 1);
+    assert_eq!(MAX_BANNER_LINES, 20);
+    assert_eq!(safety_caps().texts, 64 + 20 + 1);
 }

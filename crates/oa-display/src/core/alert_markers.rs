@@ -8,14 +8,14 @@
 //! same typed headings and font metrics as presentation, including a dedicated overflow row.
 
 use crate::core::list::{
-    push_circle, push_text, DisplayError, DisplayList, ALIGN_CENTRE, ALIGN_LEFT,
+    push_circle, push_line, push_text, DisplayError, DisplayList, ALIGN_CENTRE, ALIGN_LEFT,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
 use crate::core::status_strip::{
     regional_status_plan, RegionalStatusPlan, StatusStripPlacement, StatusStripRow,
 };
-use crate::core::text::{text_new, text_push_dec, text_push_str, text_str};
+use crate::core::text::{text_new, text_push_char, text_push_dec, text_push_str, text_str};
 
 /// Fixed records read by one presentation call. The regional bridge uses a smaller limit of 32.
 pub const MAX_ALERT_MARKERS: usize = 128;
@@ -31,7 +31,14 @@ pub const MSAW_HEADER_TEXT_BYTES: usize = 64;
 pub const FINAL_MONITOR_HEADER_TEXT_BYTES: usize = 77;
 /// Largest typed alert header reservation, retained for callers reserving either mode.
 pub const ALERT_HEADER_TEXT_BYTES: usize = FINAL_MONITOR_HEADER_TEXT_BYTES;
+/// Bytes of an identity label: a callsign (eight characters) or an address in hex (at most eight
+/// digits).
+pub const IDENTITY_TEXT_BYTES: usize = 8;
 pub const ALERT_TEXT_BYTES_PER_MARKER: usize = 1;
+/// A marker whose aircraft is in doubt draws its outermost ring as this many dashes (lines).
+pub const ALERT_DASHES_PER_RING: usize = 12;
+/// Worst case line table reservation for one marker: one dashed ring.
+pub const ALERT_LINES_PER_MARKER: usize = ALERT_DASHES_PER_RING;
 /// Sentinel used when `position_known` is zero.
 pub const NO_POSITION_E7: i32 = i32::MIN;
 const ALERT_LAYER: u8 = 13;
@@ -84,6 +91,7 @@ impl From<AlertRenderKind> for AlertHeaderSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlertRenderBudget {
     pub circles: usize,
+    pub lines: usize,
     pub texts: usize,
     pub text_bytes: usize,
     pub minimum_width_px: u32,
@@ -118,6 +126,51 @@ pub struct AlertMarker {
 }
 const _: () = assert!(core::mem::size_of::<AlertMarker>() == 16);
 
+/// Whether a marker's aircraft is in doubt, parallel to the marker slice (the marker record
+/// itself stays 16 bytes). Set when any doubt flag of the alert is set (the MSAW
+/// `AF_RATE_UNKNOWN`, `AF_COAST`, `AF_UNCERTAIN`, `AF_IDENTITY_UNCONFIRMED`,
+/// `AF_STALE_EXTRAPOLATED` bits); the marker's outermost ring is then dashed instead of solid.
+/// The footprint is the same either way, so a dense field packs as before.
+pub type MarkerDoubt = bool;
+
+fn push_hex(text: &mut crate::core::text::TextBuf, value: u32) {
+    let mut started = false;
+    for shift in (0..8).rev() {
+        let digit = (value >> (shift * 4)) & 0xf;
+        // At least six digits: an ICAO address is 24 bits.
+        if digit != 0 || started || shift < 6 {
+            started = true;
+            text_push_char(
+                text,
+                if digit < 10 {
+                    b'0' + digit as u8
+                } else {
+                    b'A' + (digit - 10) as u8
+                },
+            );
+        }
+    }
+}
+
+/// The identity text of an aircraft: its callsign, or its address in hex when it has none (or
+/// one that is not plain letters and digits).
+pub fn identity_label(callsign: &[u8; 8], address: u32) -> crate::core::text::TextBuf {
+    let mut text = text_new();
+    let end = callsign
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(callsign.len());
+    let name = callsign.get(..end).unwrap_or_default();
+    if !name.is_empty() && name.iter().all(u8::is_ascii_alphanumeric) {
+        for &byte in name {
+            text_push_char(&mut text, byte);
+        }
+    } else {
+        push_hex(&mut text, address);
+    }
+    text
+}
+
 /// Counts for one presentation call. `examined` counts supplied retained rows; aggregate severity
 /// counts include all validated supplied rows; `omitted` also includes checked producer-reported
 /// rows that could not be retained. `drawn` counts selected visible points within the budget.
@@ -140,14 +193,17 @@ struct ValidatedMarkerSet {
     stats: MarkerStats,
     states: [MarkerState; MAX_ALERT_MARKERS],
     projected: [Option<(i32, i32)>; MAX_ALERT_MARKERS],
+    doubts: [MarkerDoubt; MAX_ALERT_MARKERS],
     visible_count: usize,
     visible_high_severity: usize,
     refused_warning: u64,
 }
 
 #[derive(Clone, Copy)]
-struct AlertPresentationMode {
+struct AlertPresentationMode<'a> {
     header_source: AlertHeaderSource,
+    /// Doubt of the visible markers, parallel to them; `None` draws every ring solid.
+    doubts: Option<&'a [MarkerDoubt]>,
 }
 
 fn bad_alert(what: &'static str) -> DisplayError {
@@ -321,6 +377,15 @@ fn maximum_header_stats(source: AlertHeaderSource, total: usize) -> MarkerStats 
     best
 }
 
+/// Lines one marker of this family can need: MSAW markers draw a dashed ring for doubt, final
+/// monitor markers carry no doubt.
+fn dash_lines_per_marker(source: AlertHeaderSource) -> usize {
+    match source {
+        AlertHeaderSource::Msaw => ALERT_LINES_PER_MARKER,
+        AlertHeaderSource::FinalMonitor { .. } => 0,
+    }
+}
+
 /// Derive the family's display-list needs and minimum view geometry from its real headings.
 ///
 /// `marker_budget` bounds drawn rows. The visible overflow row is always reserved, including for
@@ -371,6 +436,14 @@ pub fn alert_render_budget(
             requested: u128::MAX,
             limit: u128::from(u32::MAX),
         })?;
+    // Only MSAW markers carry doubt, so only they reserve dashes.
+    let lines = draws
+        .checked_mul(dash_lines_per_marker(source))
+        .ok_or(DisplayError::TooLarge {
+            what: "alert line budget",
+            requested: u128::MAX,
+            limit: u128::from(u32::MAX),
+        })?;
     let texts = draws
         .checked_mul(ALERT_TEXTS_PER_MARKER)
         .and_then(|count| count.checked_add(ALERT_HEADER_TEXTS))
@@ -395,6 +468,7 @@ pub fn alert_render_budget(
         })?;
     Ok(AlertRenderBudget {
         circles,
+        lines,
         texts,
         text_bytes,
         minimum_width_px,
@@ -447,10 +521,13 @@ pub fn append_alert_markers(
         list,
         projection,
         markers,
-        AlertHeaderSource::Msaw,
-        MAX_ALERT_MARKERS,
-        false,
-        ProducerRefusalInput::default(),
+        TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
+            marker_budget: MAX_ALERT_MARKERS,
+            overflow_reserved: false,
+            producer_omitted: ProducerRefusalInput::default(),
+            doubts: None,
+        },
     )
 }
 
@@ -486,12 +563,15 @@ pub fn append_alert_markers_with_budget_and_producer_omissions(
         list,
         projection,
         markers,
-        AlertHeaderSource::Msaw,
-        marker_budget,
-        true,
-        ProducerRefusalInput {
-            ungraded: producer_omitted,
-            ..ProducerRefusalInput::default()
+        TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
+            marker_budget,
+            overflow_reserved: true,
+            producer_omitted: ProducerRefusalInput {
+                ungraded: producer_omitted,
+                ..ProducerRefusalInput::default()
+            },
+            doubts: None,
         },
     )
 }
@@ -508,12 +588,43 @@ pub fn append_alert_markers_with_budget_and_producer_refusals(
         list,
         projection,
         markers,
-        AlertHeaderSource::Msaw,
-        marker_budget,
-        true,
-        ProducerRefusalInput {
-            graded: producer_refusals,
-            ..ProducerRefusalInput::default()
+        TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
+            marker_budget,
+            overflow_reserved: true,
+            producer_omitted: ProducerRefusalInput {
+                graded: producer_refusals,
+                ..ProducerRefusalInput::default()
+            },
+            doubts: None,
+        },
+    )
+}
+
+/// As [`append_alert_markers_with_budget_and_producer_refusals`], drawing the outermost ring of
+/// each marker whose aircraft is in doubt dashed instead of solid. `doubts` must have one entry
+/// per marker, in the same order; a different length is refused before anything is drawn.
+pub fn append_alert_markers_with_doubt(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[AlertMarker],
+    doubts: &[MarkerDoubt],
+    marker_budget: usize,
+    producer_refusals: ProducerRefusalCounts,
+) -> Result<MarkerStats, DisplayError> {
+    append_alert_markers_titled(
+        list,
+        projection,
+        markers,
+        TitledOptions {
+            header_source: AlertHeaderSource::Msaw,
+            marker_budget,
+            overflow_reserved: true,
+            producer_omitted: ProducerRefusalInput {
+                graded: producer_refusals,
+                ..ProducerRefusalInput::default()
+            },
+            doubts: Some(doubts),
         },
     )
 }
@@ -594,6 +705,7 @@ fn append_final_monitor_frame_impl(
         marker_budget,
         ProducerRefusalInput::default(),
         overflow_reserved,
+        None,
     )?;
     let visible = validated
         .states
@@ -608,6 +720,7 @@ fn append_final_monitor_frame_impl(
         validated.refused_warning,
         AlertPresentationMode {
             header_source: source,
+            doubts: None,
         },
     )
 }
@@ -661,10 +774,15 @@ fn validate_marker_position(
     }
 }
 
+/// True when a known position projects onto the map area, where a marker there would be drawn
+/// (the test `append_alert_markers` applies before counting an alert off the map).
+pub fn marker_on_map(projection: &Projection, lat_e7: i32, lon_e7: i32) -> bool {
+    project(projection, lat_e7, lon_e7).is_some_and(|point| position_on_map(projection, point))
+}
+
 fn select_visible_marker(
     selected: &mut ValidatedMarkerSet,
-    state: MarkerState,
-    point: Option<(i32, i32)>,
+    (state, point, doubt): (MarkerState, Option<(i32, i32)>, MarkerDoubt),
     marker_budget: usize,
     prioritize: bool,
 ) -> Result<(), DisplayError> {
@@ -710,6 +828,14 @@ fn select_visible_marker(
                     .get_mut(destination)
                     .ok_or_else(|| bad_alert("selected destination projection index"))? =
                     prior_point;
+                let prior_doubt = *selected
+                    .doubts
+                    .get(source)
+                    .ok_or_else(|| bad_alert("selected source doubt index"))?;
+                *selected
+                    .doubts
+                    .get_mut(destination)
+                    .ok_or_else(|| bad_alert("selected destination doubt index"))? = prior_doubt;
             }
             selected.visible_count = next_count;
             selected.visible_high_severity += 1;
@@ -731,6 +857,10 @@ fn select_visible_marker(
             .projected
             .get_mut(index)
             .ok_or_else(|| bad_alert("alert projection index"))? = point;
+        *selected
+            .doubts
+            .get_mut(index)
+            .ok_or_else(|| bad_alert("alert doubt index"))? = doubt;
         if point.is_some() {
             increment(&mut selected.stats.drawn)?;
         }
@@ -745,6 +875,7 @@ fn validate_and_project_markers<I>(
     marker_budget: usize,
     producer_omitted: ProducerRefusalInput,
     overflow_reserved: bool,
+    doubts: Option<&[MarkerDoubt]>,
 ) -> Result<ValidatedMarkerSet, DisplayError>
 where
     I: IntoIterator<Item = Result<AlertMarker, DisplayError>>,
@@ -768,6 +899,7 @@ where
         stats,
         states,
         projected,
+        doubts: [false; MAX_ALERT_MARKERS],
         visible_count: 0,
         visible_high_severity: 0,
         refused_warning: producer_omitted.graded.warning,
@@ -800,10 +932,13 @@ where
         }
         let point = validate_marker_position(projection, marker, &mut selected.stats)?;
         if point.is_some() || !overflow_reserved {
+            let doubt = doubts
+                .and_then(|list| list.get(index))
+                .copied()
+                .unwrap_or_default();
             select_visible_marker(
                 &mut selected,
-                marker.state,
-                point,
+                (marker.state, point, doubt),
                 marker_budget,
                 prioritize,
             )?;
@@ -840,7 +975,9 @@ fn checked_header(
     source: AlertHeaderSource,
     plan: &RegionalStatusPlan,
 ) -> Result<(crate::core::text::TextBuf, StatusStripPlacement), DisplayError> {
-    let text = if stats.omitted > 0 {
+    // An alert that is off the map is counted in the heading ("OFF n") and the counts stay; only
+    // a row lost for another reason (budget, producer refusal, no position) makes it partial.
+    let text = if stats.omitted > stats.off_map {
         partial_header(source, stats.protection_lost > 0)
     } else {
         header(stats, source)
@@ -894,6 +1031,7 @@ fn reserve_marker_output(
     source: AlertHeaderSource,
     header_bytes: usize,
     overflow_bytes: usize,
+    dashes: bool,
 ) -> Result<(), DisplayError> {
     let reserved_header_bytes = match source {
         AlertHeaderSource::Msaw => MSAW_HEADER_TEXT_BYTES,
@@ -908,6 +1046,13 @@ fn reserve_marker_output(
                 requested: u128::MAX,
                 limit: list.caps.circles as u128,
             })?;
+    let needed_lines = marker_count
+        .checked_mul(if dashes { ALERT_LINES_PER_MARKER } else { 0 })
+        .ok_or(DisplayError::TooLarge {
+            what: "MSAW line reservation",
+            requested: u128::MAX,
+            limit: list.caps.lines as u128,
+        })?;
     let needed_texts = marker_count
         .checked_mul(ALERT_TEXTS_PER_MARKER)
         .and_then(|count| count.checked_add(ALERT_HEADER_TEXTS))
@@ -931,6 +1076,7 @@ fn reserve_marker_output(
         needed_circles,
         list.caps.circles,
     )?;
+    ensure_room("lines", list.lines.x0.len(), needed_lines, list.caps.lines)?;
     let needed_texts = needed_texts
         .checked_add(if overflow_bytes > 0 { 1 } else { 0 })
         .ok_or(DisplayError::TooLarge {
@@ -947,45 +1093,66 @@ fn reserve_marker_output(
     )
 }
 
+/// Cosine of `15 * k` degrees times 1024, for the 24 points of a dashed ring; the sine is the
+/// cosine 18 entries on (a quarter turn back).
+const RING_COS_1024: [i32; 24] = [
+    1024, 989, 887, 724, 512, 265, 0, -265, -512, -724, -887, -989, -1024, -989, -887, -724, -512,
+    -265, 0, 265, 512, 724, 887, 989,
+];
+
+/// A ring of `radius` drawn as dashes: every other 15 degree arc, as a chord. The dashes start on
+/// the horizontal and vertical axes, so the ring spans the same extent as the solid circle.
+fn push_dashed_ring(
+    list: &mut DisplayList,
+    centre: (i32, i32),
+    radius: i32,
+) -> Result<(), DisplayError> {
+    let at = |k: usize| {
+        let table = |k: usize| RING_COS_1024.get(k % 24).copied().unwrap_or(0);
+        let (cos, sin) = (table(k), table(k + 18));
+        (
+            centre.0.saturating_add(radius.saturating_mul(cos) / 1024),
+            centre.1.saturating_add(radius.saturating_mul(sin) / 1024),
+        )
+    };
+    for dash in 0..ALERT_DASHES_PER_RING {
+        push_line(
+            list,
+            at(dash * 2),
+            at(dash * 2 + 1),
+            palette::ALERT,
+            ALERT_LAYER,
+        )?;
+    }
+    Ok(())
+}
+
 fn append_marker_geometry(
     list: &mut DisplayList,
     states: &[MarkerState],
     projected: &[Option<(i32, i32)>; MAX_ALERT_MARKERS],
+    doubts: Option<&[MarkerDoubt]>,
 ) -> Result<(), DisplayError> {
     for (index, state) in states.iter().enumerate() {
         let Some(point) = projected.get(index).copied().flatten() else {
             continue;
         };
+        // Doubt about the aircraft: the outermost ring is dashed, never solid.
+        let doubt = doubts.and_then(|doubts| doubts.get(index)).copied() == Some(true);
+        let ring = |list: &mut DisplayList, radius: i32, dashed: bool| {
+            if dashed {
+                push_dashed_ring(list, point, radius)
+            } else {
+                push_circle(list, point, radius, palette::ALERT, ALERT_LAYER)
+            }
+        };
         match state {
-            MarkerState::Caution => push_circle(
-                list,
-                point,
-                px(ALERT_INNER_RADIUS_PX),
-                palette::ALERT,
-                ALERT_LAYER,
-            )?,
+            MarkerState::Caution => ring(list, px(ALERT_INNER_RADIUS_PX), doubt)?,
             MarkerState::Warning | MarkerState::ProtectionLost => {
-                push_circle(
-                    list,
-                    point,
-                    px(ALERT_OUTER_RADIUS_PX),
-                    palette::ALERT,
-                    ALERT_LAYER,
-                )?;
-                push_circle(
-                    list,
-                    point,
-                    px(ALERT_INNER_RADIUS_PX),
-                    palette::ALERT,
-                    ALERT_LAYER,
-                )?;
+                ring(list, px(ALERT_OUTER_RADIUS_PX), doubt)?;
+                ring(list, px(ALERT_INNER_RADIUS_PX), false)?;
             }
         }
-        let label = match state {
-            MarkerState::Caution => "C",
-            MarkerState::Warning => "W",
-            MarkerState::ProtectionLost => "L",
-        };
         push_text(
             list,
             (point.0, point.1 - px(i32::from(ALERT_TEXT_SIZE) / 2)),
@@ -993,21 +1160,43 @@ fn append_marker_geometry(
             ALIGN_CENTRE,
             palette::ALERT,
             ALERT_LAYER,
-            label,
+            match state {
+                MarkerState::Caution => "C",
+                MarkerState::Warning => "W",
+                MarkerState::ProtectionLost => "L",
+            },
         )?;
     }
     Ok(())
+}
+
+/// How one MSAW-style presentation call is configured.
+// A7.2: cold struct, size guard waived (one per call).
+#[derive(Clone, Copy)]
+struct TitledOptions<'a> {
+    header_source: AlertHeaderSource,
+    marker_budget: usize,
+    overflow_reserved: bool,
+    producer_omitted: ProducerRefusalInput,
+    doubts: Option<&'a [MarkerDoubt]>,
 }
 
 fn append_alert_markers_titled(
     list: &mut DisplayList,
     projection: &Projection,
     markers: &[AlertMarker],
-    header_source: AlertHeaderSource,
-    marker_budget: usize,
-    overflow_reserved: bool,
-    producer_omitted: ProducerRefusalInput,
+    options: TitledOptions<'_>,
 ) -> Result<MarkerStats, DisplayError> {
+    let TitledOptions {
+        header_source,
+        marker_budget,
+        overflow_reserved,
+        producer_omitted,
+        doubts,
+    } = options;
+    if doubts.is_some_and(|list| list.len() != markers.len()) {
+        return Err(bad_alert("alert doubts must parallel the markers"));
+    }
     let plan = regional_status_plan()?;
     if (!overflow_reserved && projection.width < MIN_ALERT_VIEW_WIDTH)
         || projection.top_inset < plan.top_inset_px()
@@ -1036,6 +1225,7 @@ fn append_alert_markers_titled(
         marker_budget,
         producer_omitted,
         overflow_reserved,
+        doubts,
     )?;
     let drawn_states = validated
         .states
@@ -1048,7 +1238,10 @@ fn append_alert_markers_titled(
         validated.stats,
         &validated.projected,
         validated.refused_warning,
-        AlertPresentationMode { header_source },
+        AlertPresentationMode {
+            header_source,
+            doubts: doubts.and(validated.doubts.get(..validated.visible_count)),
+        },
     )
 }
 
@@ -1059,7 +1252,7 @@ fn append_validated_markers(
     stats: MarkerStats,
     projected: &[Option<(i32, i32)>; MAX_ALERT_MARKERS],
     refused_warning: u64,
-    mode: AlertPresentationMode,
+    mode: AlertPresentationMode<'_>,
 ) -> Result<MarkerStats, DisplayError> {
     if list.faulted {
         return Err(bad_alert("alert markers cannot append to a faulted list"));
@@ -1085,10 +1278,11 @@ fn append_validated_markers(
         mode.header_source,
         text_str(&header_text).len(),
         overflow_bytes,
+        mode.doubts.is_some(),
     )?;
 
     // All input, header and list budgets are checked before the first display-list write.
-    append_marker_geometry(list, drawn_states, projected)?;
+    append_marker_geometry(list, drawn_states, projected, mode.doubts)?;
     append_status_text(list, heading_row, text_str(&header_text))?;
     if let Some(text) = overflow.as_ref() {
         append_status_text(list, overflow_row, text_str(text))?;

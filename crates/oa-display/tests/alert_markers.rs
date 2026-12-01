@@ -85,7 +85,7 @@ fn list_for_header_reservation(markers: usize, header_bytes: usize) -> DisplayLi
 
 fn list_for_render_budget(budget: AlertRenderBudget) -> DisplayList {
     list_new(ListCaps {
-        lines: 0,
+        lines: budget.lines,
         rects: 0,
         circles: budget.circles,
         polylines: 0,
@@ -1492,4 +1492,383 @@ fn final_monitor_invalid_packets_and_capacity_refuse_atomically() {
         })
     ));
     assert_eq!(short, before);
+}
+
+fn callsign(name: &str) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[..name.len()].copy_from_slice(name.as_bytes());
+    out
+}
+
+/// Pixels of a list on an 800x600 frame.
+fn pixels(list: &DisplayList) -> Vec<u8> {
+    let spec = FrameSpec {
+        width: 800,
+        height: 600,
+        stride: 800 * 4,
+    };
+    let mut out = vec![0; frame_len(&spec)];
+    rasterize(list, &spec, &mut out).unwrap();
+    out
+}
+
+/// The bounding box (x0, y0, x1, y1, inclusive) of the pixels in the map area below the status
+/// strip that differ from `blank`, and how many differ.
+fn changed_box(inked: &[u8], blank: &[u8], inset: u32) -> ((u32, u32, u32, u32), usize) {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    let mut count = 0;
+    for y in inset..600 {
+        for x in 0..800u32 {
+            let at = (y as usize * 800 + x as usize) * 4;
+            if inked[at..at + 4] != blank[at..at + 4] {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                count += 1;
+            }
+        }
+    }
+    ((x0, y0, x1, y1), count)
+}
+
+// Mutation killed: change the footprint of a doubted marker, draw doubt on the wrong ring, leave
+// a doubted marker looking like a plain one, or let the doubt reach another marker.
+// REQ: OA-DSP-090
+#[test]
+fn a_doubted_marker_has_a_dashed_outer_ring_and_the_same_pixel_bounds() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
+    // One marker per state at the view centre: caution (ring 12 px), warning and protection loss
+    // (rings 16 and 12 px), plain and with doubt.
+    let view = projection(800, budget.minimum_top_inset_px);
+    let blank = {
+        let mut list = list_for_render_budget(budget);
+        append_alert_markers_with_doubt(
+            &mut list,
+            &view,
+            &[],
+            &[],
+            1,
+            ProducerRefusalCounts::default(),
+        )
+        .unwrap();
+        pixels(&list)
+    };
+    for (state, outer_radius, circles_plain) in [
+        (MarkerState::Caution, 12, 1),
+        (MarkerState::Warning, 16, 2),
+        (MarkerState::ProtectionLost, 16, 2),
+    ] {
+        let draw = |doubt: bool| {
+            let mut list = list_for_render_budget(budget);
+            let markers = [marker(0xAB12, state, CENTRE.0, CENTRE.1)];
+            let stats = append_alert_markers_with_doubt(
+                &mut list,
+                &view,
+                &markers,
+                &[doubt],
+                1,
+                ProducerRefusalCounts::default(),
+            )
+            .unwrap();
+            assert_eq!(stats.drawn, 1);
+            list
+        };
+        let (plain, doubted) = (draw(false), draw(true));
+        // Plain: circles only. Doubted: the outer ring is 12 dashes (lines) and only the outer
+        // ring, so one circle fewer; the heading and the letter are the same text.
+        assert_eq!(plain.circles.x.len(), circles_plain);
+        assert!(plain.lines.x0.is_empty());
+        assert_eq!(doubted.circles.x.len(), circles_plain - 1);
+        assert_eq!(doubted.lines.x0.len(), 12);
+        assert_eq!(texts(&plain), texts(&doubted));
+        // Dash `i` runs from the point at angle 30 i degrees to the point 15 degrees on, measured
+        // from the horizontal on the ring of the outer radius (in sixteenths of a pixel): each end
+        // is the centre plus radius times (cos, sin) of its angle, to within 2 sixteenths (the
+        // 1/1024 table and the integer division).
+        let centre = project(&view, CENTRE.0, CENTRE.1).unwrap();
+        let radius = f64::from(outer_radius * 16);
+        for index in 0..12 {
+            for (end, (x, y)) in [
+                (doubted.lines.x0[index], doubted.lines.y0[index]),
+                (doubted.lines.x1[index], doubted.lines.y1[index]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let angle = (30.0 * index as f64 + 15.0 * end as f64).to_radians();
+                let (want_x, want_y) = (
+                    f64::from(centre.0) + radius * angle.cos(),
+                    f64::from(centre.1) + radius * angle.sin(),
+                );
+                assert!(
+                    (f64::from(x) - want_x).abs() <= 2.0 && (f64::from(y) - want_y).abs() <= 2.0,
+                    "dash {index} end {end} is at {x},{y}, want {want_x},{want_y}"
+                );
+            }
+        }
+        // The pixels differ (a dash is not a solid ring) and have the same bounding box.
+        let (plain_pixels, doubted_pixels) = (pixels(&plain), pixels(&doubted));
+        let (plain_box, plain_count) =
+            changed_box(&plain_pixels, &blank, budget.minimum_top_inset_px);
+        let (doubted_box, doubted_count) =
+            changed_box(&doubted_pixels, &blank, budget.minimum_top_inset_px);
+        assert_eq!(plain_box, doubted_box, "{state:?} footprint");
+        assert_ne!(plain_pixels, doubted_pixels, "{state:?} looks different");
+        assert!(
+            doubted_count < plain_count,
+            "{state:?}: gaps leave fewer pixels"
+        );
+        // The box is the outer ring: centre +/- radius (the letter lies inside it).
+        let (cx, cy) = (centre.0 / 16, centre.1 / 16);
+        assert_eq!(plain_box.0 as i32, cx - outer_radius);
+        assert_eq!(plain_box.2 as i32, cx + outer_radius);
+        assert_eq!(plain_box.1 as i32, cy - outer_radius);
+        assert_eq!(plain_box.3 as i32, cy + outer_radius);
+    }
+}
+
+// Mutation killed: let the doubt of one marker move to another when severity selection reorders
+// them, or draw a dashed ring for a marker without doubt.
+// REQ: OA-DSP-090
+#[test]
+fn doubt_travels_with_its_marker_when_severity_selection_reorders() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    // Three markers, room for two. The warning (doubted) moves to the front, the first caution
+    // (plain) moves back one place, and the second caution (doubted) is the one not shown. The
+    // dashes belong to the warning alone: 12 lines and 1 circle for its inner ring, plus 1
+    // circle for the caution.
+    let markers = [
+        marker(1, MarkerState::Caution, CENTRE.0, CENTRE.1),
+        marker(2, MarkerState::Caution, CENTRE.0, CENTRE.1),
+        marker(3, MarkerState::Warning, CENTRE.0, CENTRE.1),
+    ];
+    let mut list = list_for_render_budget(budget);
+    let stats = append_alert_markers_with_doubt(
+        &mut list,
+        &view,
+        &markers,
+        &[false, true, true],
+        2,
+        ProducerRefusalCounts::default(),
+    )
+    .unwrap();
+    assert_eq!((stats.drawn, stats.omitted), (2, 1));
+    assert_eq!(list.lines.x0.len(), 12);
+    assert_eq!(list.circles.x.len(), 2);
+    // The inner ring of the warning (12 px) and the plain caution (12 px).
+    assert!(list.circles.r.iter().all(|radius| *radius == 12 * 16));
+    assert_eq!(
+        texts(&list)
+            .into_iter()
+            .filter(|text| !text.starts_with("MSAW"))
+            .collect::<Vec<_>>(),
+        ["W", "C"]
+    );
+}
+
+// Mutation killed: accept doubts that do not line up with the markers.
+// REQ: OA-DSP-090
+#[test]
+fn doubts_that_do_not_parallel_the_markers_are_refused_without_drawing() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let markers = [
+        marker(1, MarkerState::Caution, CENTRE.0, CENTRE.1),
+        marker(2, MarkerState::Caution, CENTRE.0, CENTRE.1),
+    ];
+    for count in [0, 1, 3] {
+        let doubts = vec![true; count];
+        let mut list = list_for_render_budget(budget);
+        let before = list.clone();
+        assert!(matches!(
+            append_alert_markers_with_doubt(
+                &mut list,
+                &view,
+                &markers,
+                &doubts,
+                2,
+                ProducerRefusalCounts::default(),
+            ),
+            Err(DisplayError::BadView(_))
+        ));
+        assert_eq!(list, before);
+    }
+}
+
+// Mutation killed: reserve no room for the dashes, so a list that cannot hold them is changed
+// before the refusal; or reserve them for markers that carry no doubt.
+// REQ: OA-DSP-090
+#[test]
+fn dashes_are_reserved_before_drawing_and_only_when_doubt_is_supplied() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let markers = [marker(1, MarkerState::Caution, CENTRE.0, CENTRE.1)];
+    // The MSAW family reserves 12 lines per marker; the final-monitor family none.
+    assert_eq!(budget.lines, 2 * 12);
+    assert_eq!(
+        alert_render_budget(AlertRenderKind::FinalMonitor { degraded: false }, 2)
+            .unwrap()
+            .lines,
+        0
+    );
+    // One line short of one marker's dashes: refused, list untouched.
+    let mut short = list_for_render_budget(budget);
+    short.caps.lines = 11;
+    let before = short.clone();
+    assert!(append_alert_markers_with_doubt(
+        &mut short,
+        &view,
+        &markers,
+        &[false],
+        2,
+        ProducerRefusalCounts::default(),
+    )
+    .is_err());
+    assert_eq!(short, before);
+    // Exactly enough is accepted, and a call without doubts needs no lines at all.
+    short.caps.lines = 12;
+    append_alert_markers_with_doubt(
+        &mut short,
+        &view,
+        &markers,
+        &[false],
+        2,
+        ProducerRefusalCounts::default(),
+    )
+    .unwrap();
+    let mut none = list_for_render_budget(budget);
+    none.caps.lines = 0;
+    append_alert_markers_with_budget(&mut none, &view, &markers, 2).unwrap();
+}
+
+// Mutation killed: report an on-map position as off the map, or the reverse.
+// REQ: OA-DSP-095
+#[test]
+fn marker_on_map_agrees_with_the_off_map_count() {
+    let view = regional_projection(800);
+    assert!(marker_on_map(&view, CENTRE.0, CENTRE.1));
+    // Far south of the 20 NM view: projects, but off the map area.
+    assert!(!marker_on_map(&view, -899_000_000, CENTRE.1));
+    // A position beyond the coordinate range does not project.
+    assert!(!marker_on_map(&view, i32::MAX, i32::MAX));
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    for (lat, lon) in [(CENTRE.0, CENTRE.1), (-899_000_000, CENTRE.1)] {
+        let mut list = list_for_render_budget(budget);
+        let stats = append_alert_markers_with_budget(
+            &mut list,
+            &view,
+            &[marker(1, MarkerState::Warning, lat, lon)],
+            2,
+        )
+        .unwrap();
+        assert_eq!(stats.off_map == 0, marker_on_map(&view, lat, lon));
+    }
+}
+
+// Mutation killed: take the callsign when it holds anything but letters and digits.
+// REQ: OA-DSP-090
+#[test]
+fn a_callsign_that_is_not_plain_text_falls_back_to_the_address() {
+    // Expected: letters and digits are kept, anything else is not shown as a name.
+    let name = |bytes: [u8; 8], address| {
+        let label = identity_label(&bytes, address);
+        oa_display::text::text_str(&label).to_owned()
+    };
+    assert_eq!(name(callsign("N123AB"), 0x1234), "N123AB");
+    assert_eq!(name(callsign("ABCDEFGH"), 0x1234), "ABCDEFGH");
+    assert_eq!(name([0; 8], 0x1234), "001234");
+    assert_eq!(name(callsign("AB CD"), 0x1234), "001234");
+    assert_eq!(name([0, b'A', 0, 0, 0, 0, 0, 0], 0xFF_FFFF), "FFFFFF");
+    assert_eq!(name(callsign("-"), 0), "000000");
+    // Digits above 9 are letters (10 is A, and 9 stays a digit), and a seventh or eighth digit is
+    // kept, but only when it is not a leading zero.
+    assert_eq!(name([0; 8], 0x9A), "00009A");
+    assert_eq!(name([0; 8], 0x01AB_CDEF), "1ABCDEF");
+    assert_eq!(name([0; 8], 0x1000_0000), "10000000");
+    assert_eq!(name([0; 8], 0x0100_0000), "1000000");
+    assert_eq!(name([0; 8], 0x00FF_FFFF), "FFFFFF");
+}
+
+// Mutation killed: drop the producer's refused alerts when markers are drawn with doubts.
+// REQ: OA-DSP-090
+#[test]
+fn producer_refusals_reach_the_heading_when_markers_carry_doubt() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let mut list = list_for_render_budget(budget);
+    let stats = append_alert_markers_with_doubt(
+        &mut list,
+        &view,
+        &[marker(1, MarkerState::Caution, CENTRE.0, CENTRE.1)],
+        &[true],
+        1,
+        ProducerRefusalCounts {
+            caution: 2,
+            warning: 1,
+        },
+    )
+    .unwrap();
+    // Three alerts the producer could not retain are omitted, one of them a warning.
+    assert_eq!(stats.omitted, 3);
+    assert!(texts(&list)
+        .iter()
+        .any(|text| text == "MSAW +3 NOT SHOWN (1 WARNING)"));
+}
+
+// Mutation killed: treat an off-map alert as a partial heading that replaces the counts.
+// REQ: OA-DSP-093
+#[test]
+fn an_off_map_alert_keeps_the_warning_and_caution_counts_in_the_heading() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 2).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    // One warning is far south of the view (off the map) and one caution is at the centre.
+    // Counts: both rows are counted whether or not they are drawn: WARNING 1, CAUTION 1.
+    let markers = [
+        marker(1, MarkerState::Warning, -899_000_000, CENTRE.1),
+        marker(2, MarkerState::Caution, CENTRE.0, CENTRE.1),
+    ];
+    let mut list = list_for_render_budget(budget);
+    let stats = append_alert_markers_with_budget(&mut list, &view, &markers, 2).unwrap();
+    assert_eq!((stats.warning, stats.caution, stats.off_map), (1, 1, 1));
+    assert_eq!(stats.omitted, 1, "the off-map row is not drawn");
+    let rows = texts(&list);
+    assert!(rows
+        .iter()
+        .any(|text| text == "MSAW WARNING 1 CAUTION 1 LOST 0 OFF 1 UNLOCATED 0"));
+    assert!(rows.iter().all(|text| !text.contains("PARTIAL")));
+    // The off-map row is still said not to be shown.
+    assert!(rows.iter().any(|text| text == "MSAW +1 NOT SHOWN"));
+}
+
+// Mutation killed: stop an unlocated or budget-omitted row from making the heading partial.
+// REQ: OA-DSP-093
+#[test]
+fn a_row_lost_for_another_reason_still_makes_the_heading_partial() {
+    let budget = alert_render_budget(AlertRenderKind::Msaw, 1).unwrap();
+    let view = projection(800, budget.minimum_top_inset_px);
+    let heading = |markers: &[AlertMarker]| {
+        let mut list = list_for_render_budget(budget);
+        let stats = append_alert_markers_with_budget(&mut list, &view, markers, 1).unwrap();
+        let heading = texts(&list)
+            .into_iter()
+            .find(|text| text.starts_with("MSAW") && !text.contains("NOT SHOWN"))
+            .unwrap();
+        (heading, stats)
+    };
+    // No position at all: the row cannot be placed, so the heading is partial (no off-map row).
+    let (unlocated, stats) = heading(&[
+        unknown_marker(1, MarkerState::Warning),
+        marker(2, MarkerState::Warning, CENTRE.0, CENTRE.1),
+    ]);
+    assert_eq!((stats.omitted, stats.off_map, stats.unlocated), (1, 0, 1));
+    assert_eq!(unlocated, "MSAW PARTIAL");
+    // One off-map row (1 omitted) plus one more warning the single slot cannot take: 2 omitted
+    // exceeds the 1 off-map row, so the heading is partial.
+    let (both, stats) = heading(&[
+        marker(1, MarkerState::Warning, -899_000_000, CENTRE.1),
+        marker(2, MarkerState::Warning, CENTRE.0, CENTRE.1),
+        marker(3, MarkerState::Warning, CENTRE.0, CENTRE.1),
+    ]);
+    assert_eq!((stats.omitted, stats.off_map), (2, 1));
+    assert_eq!(both, "MSAW PARTIAL");
 }

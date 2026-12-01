@@ -501,10 +501,10 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     assert!(recovered_labels
         .iter()
         .any(|line| line.starts_with("CONFLICT ALERT UNAVAILABLE: NEVER REPORTED")));
+    // The two functions this build does not implement are named once on the NOT PROVIDED line and
+    // take no banner row of their own.
+    assert!(recovered_labels.contains(&"NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
     assert!(recovered_labels
         .iter()
-        .any(|line| line.starts_with("AREA PROXIMITY UNAVAILABLE: NEVER REPORTED")));
-    assert!(recovered_labels
-        .iter()
-        .any(|line| line.starts_with("APPROACH PATH UNAVAILABLE: NEVER REPORTED")));
+        .all(|line| !line.starts_with("AREA PROXIMITY ") && !line.starts_with("APPROACH PATH ")));
 }

@@ -8,7 +8,8 @@
 //! The banner is drawn whenever something is not well, and **nothing at all is drawn when every
 //! net is running, no inhibition is in force, every feed is live and the picture is fresh**: no
 //! primitive, no empty box. A frame with all well is the frame the map and traffic alone make,
-//! byte for byte.
+//! byte for byte. The one standing exception is the `NOT PROVIDED` status line, drawn for as long
+//! as a function this build does not implement has never reported.
 //!
 //! # The banner
 //!
@@ -26,11 +27,16 @@
 //! * `SAFETY RECORD INCOMPLETE: ...` when the record has lost something: event log overflow,
 //!   suppressions lost to a full log, expired inhibitions waiting for their review event,
 //!   refused state reports or clipped texts (counts of each that is not zero).
-//! * One line per net that is not plainly running: name, state, reason, area, count, age of the
+//! * One line per net that is not plainly running, most severe first (unavailable, then degraded,
+//!   then inhibited; net order within a class): name, state, reason, area, count, age of the
 //!   state, and the number of inhibitions in force. A net whose suppressions were lost to a full
 //!   log reads degraded (`SUPPRESSION LOG FULL`). A net with other degradations in force besides
 //!   the one its line names has a second line right after it, `<NET> ALSO: <REASON> <count>, ...`
-//!   (see [`net_also_line`]), so no reason hides behind another.
+//!   (see [`net_also_line`]), so no reason hides behind another. A function this build does not
+//!   implement (area proximity, approach path) that has never reported takes no row: it is named
+//!   once in the fixed status line `NOT PROVIDED: ...` (bottom left of the frame), so two
+//!   always-true lines never fill the banner and hide a real condition. One that reports anything
+//!   else, or has an inhibition in force, is a real condition and takes a row.
 //! * One line per feed that is not live: `SLOW`/`LOST` with message age, `NO MESSAGE SEEN`,
 //!   `REJECTED <count>` when only source frames were rejected, `CLOCK MISMATCH`, `DISCONNECTED`,
 //!   or a visible `>49D` lower bound if the age field is too small. A STATUS heartbeat does not
@@ -60,7 +66,7 @@
 use crate::core::font::{text_width_units, CAP_HEIGHT};
 use crate::core::list::{
     begin_polyline_w, push_line, push_rect, push_text, push_vertex, DisplayError, DisplayList,
-    ListCaps, ALIGN_LEFT,
+    ListCaps, ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -77,8 +83,8 @@ use oa_safety::inhibit::{
     text_of, InhibitTable, Inhibition, INHIBIT_CAP,
 };
 use oa_safety::net::{
-    net_name, net_statuses, reason_text, state_rejected, status_needs_banner, AlsoReasons, Area,
-    NetState, NetStatus, Reason, StateTable, NETS, REASONS,
+    net_index, net_name, net_statuses, reason_text, state_rejected, status_needs_banner,
+    AlsoReasons, Area, NetId, NetState, NetStatus, Reason, StateTable, NETS, REASONS,
 };
 
 /// Inhibition outlines use the map text layer, above the map and below traffic.
@@ -89,6 +95,10 @@ pub const LAYER_INHIBITION_CAPTION: u8 = 7;
 /// The banner's box and its text, above every other layer.
 pub const LAYER_BANNER_BG: u8 = 14;
 pub const LAYER_BANNER: u8 = 15;
+/// The status notes (`NOT PROVIDED`, the data age). The same layer as the banner box: a layer draws
+/// rectangles before text, so the notes are never under the strip's opaque backdrop, and they stay
+/// off the banner's own text layer so a banner row is never mistaken for a note.
+pub const LAYER_STATUS_NOTE: u8 = LAYER_BANNER_BG;
 
 /// Most surveillance feeds the display lists. A7.1: ND-04 names the surveillance feeds of a
 /// facility (primary and secondary radar, ADS-B, a second site); eight is more than a facility
@@ -200,12 +210,15 @@ pub struct SafetyStats {
     pub banner_hidden: u32,
     /// Targets whose symbol is under the opaque banner box.
     pub targets_under_banner: u32,
+    /// Functions named on the `NOT PROVIDED` status line instead of taking a banner row.
+    pub not_provided: u32,
 }
 
 /// List capacities for every safety primitive the build can add, to be added to the map's and the
 /// traffic's (`traffic::caps_add`).
 pub fn safety_caps() -> ListCaps {
-    let texts = INHIBIT_CAP + MAX_BANNER_LINES;
+    // Every inhibition label, every banner line and the `NOT PROVIDED` status line.
+    let texts = INHIBIT_CAP + MAX_BANNER_LINES + 1;
     ListCaps {
         // The outline of the banner box.
         lines: 4,
@@ -477,18 +490,260 @@ fn banner_insert(b: &mut Banner, at: usize, tb: &TextBuf, st: &mut SafetyStats) 
     }
 }
 
-/// The net lines, in net order, for every net that is not plainly running.
-fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut SafetyStats) {
-    for ns in net_statuses(s.states, s.inhibits, s.now_ns) {
-        if status_needs_banner(&ns) {
-            net_line(tb, &ns);
+/// True for a function this build does not implement and that has never reported: its normal
+/// state, which belongs on the `NOT PROVIDED` line and not in a banner row. A net with an
+/// inhibition in force is a real condition and keeps its row.
+fn is_not_provided(s: &NetStatus) -> bool {
+    matches!(s.net, NetId::AreaProximity | NetId::ApproachPath)
+        && matches!(
+            s.state,
+            NetState::Unavailable {
+                reason: Reason::NeverReported
+            }
+        )
+        && s.inhibitions == 0
+}
+
+/// Severity class of a net row: 0 unavailable, 1 degraded, 2 anything else.
+fn net_rank(s: &NetStatus) -> u8 {
+    match s.state {
+        NetState::Unavailable { .. } => 0,
+        NetState::Degraded { .. } => 1,
+        _ => 2,
+    }
+}
+
+/// The net lines for every net that is not plainly running, most severe class first and in net
+/// order within a class. Returns the bit set (by [`net_index`]) of the functions not provided,
+/// which take no row.
+fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut SafetyStats) -> u8 {
+    let statuses = net_statuses(s.states, s.inhibits, s.now_ns);
+    let mut missing = 0u8;
+    for ns in statuses.iter().filter(|ns| is_not_provided(ns)) {
+        missing |= 1 << net_index(ns.net);
+    }
+    for rank in 0..=2u8 {
+        for ns in statuses
+            .iter()
+            .filter(|ns| status_needs_banner(ns) && !is_not_provided(ns) && net_rank(ns) == rank)
+        {
+            net_line(tb, ns);
             banner_add(b, tb, st);
             st.nets_shown += 1;
-            if net_also_line(tb, &ns) {
+            if net_also_line(tb, ns) {
                 banner_add(b, tb, st);
             }
         }
     }
+    missing
+}
+
+/// The fixed status line naming the functions this build does not provide.
+fn not_provided_line(tb: &mut TextBuf, missing: u8) {
+    text_clear(tb);
+    text_push_str(tb, "NOT PROVIDED: ");
+    let mut any = false;
+    for net in NETS {
+        if missing & (1 << net_index(net)) != 0 {
+            if any {
+                text_push_str(tb, ", ");
+            }
+            text_push_str(tb, net_name(net));
+            any = true;
+        }
+    }
+}
+
+/// Where a status note sits. With the reserved status header it shares the strip's data-block
+/// notice row (size 7, right of the longest notice text, so nothing in the strip is covered and no
+/// map symbol or data block is under it). Otherwise it sits at the bottom of the frame at size 12:
+/// the same left margin and distance from the bottom as the traffic notices, two notice rows above
+/// them so that a `TARGETS NOT DRAWN` notice never lands on it.
+const NOTE_SIZE: u8 = 12;
+const STRIP_NOTE_SIZE: u8 = 7;
+/// Gap between the longest data-block notice and the `NOT PROVIDED` line in the strip.
+const STRIP_NOTE_GAP_PX: i32 = 6;
+const NOTE_X: i32 = 8;
+const NOTE_FROM_BOTTOM: i32 = 22;
+const NOTE_PITCH: i32 = 14;
+const NOT_PROVIDED_ROW: i32 = 2;
+/// The data-age line sits one row above the stamp line at the bottom right.
+const DATA_AGE_ROW: i32 = 1;
+
+fn note_y(proj: &Projection, row: i32) -> i32 {
+    px(i32::try_from(proj.height).unwrap_or(i32::MAX))
+        .saturating_sub(px(NOTE_FROM_BOTTOM + row * NOTE_PITCH))
+}
+
+/// The y of the strip's data-block notice row, in 1/16 pixel.
+fn strip_note_y() -> Result<i32, DisplayError> {
+    let row = regional_status_plan()?
+        .row(StatusStripRow::DataBlockOmitted)
+        .ok_or(DisplayError::BadView(
+            "data-block notice row is unavailable",
+        ))?;
+    Ok(px(row.y_px()))
+}
+
+/// The x, 1/16 pixel, where the `NOT PROVIDED` line starts in the strip: clear of the longest
+/// data-block notice the strip can carry.
+fn strip_not_provided_x() -> Result<i32, DisplayError> {
+    let plan = regional_status_plan()?;
+    let row = plan
+        .row(StatusStripRow::DataBlockOmitted)
+        .ok_or(DisplayError::BadView(
+            "data-block notice row is unavailable",
+        ))?;
+    let longest = crate::core::status_strip::data_block_notice_text(MAX_TARGETS)?;
+    let clear = row.bounds_for(text_str(&longest))?.x1;
+    Ok(px(clear.saturating_add(STRIP_NOTE_GAP_PX)))
+}
+
+/// Draws the `NOT PROVIDED` line for the functions in `missing` (nothing when there are none).
+fn draw_not_provided(
+    l: &mut DisplayList,
+    proj: &Projection,
+    tb: &mut TextBuf,
+    missing: u8,
+    st: &mut SafetyStats,
+    reserved_header: bool,
+) -> Result<(), DisplayError> {
+    if missing == 0 {
+        return Ok(());
+    }
+    // The line is at most 42 bytes and a text holds 128, so it is never clipped.
+    not_provided_line(tb, missing);
+    st.not_provided = missing.count_ones();
+    let (at, size) = if reserved_header {
+        ((strip_not_provided_x()?, strip_note_y()?), STRIP_NOTE_SIZE)
+    } else {
+        ((px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW)), NOTE_SIZE)
+    };
+    push_text(
+        l,
+        at,
+        size,
+        ALIGN_LEFT,
+        palette::TEXT,
+        LAYER_STATUS_NOTE,
+        text_str(tb),
+    )
+}
+
+/// Bytes the data-age line can take.
+pub const DATA_AGE_TEXT_BYTES: usize = 40;
+
+/// Appends `hh:mm:ss` (UTC) of a time in nanoseconds since the epoch.
+fn push_clock(b: &mut TextBuf, ns: i64) {
+    let secs = i64::rem_euclid(i64::div_euclid(ns, 1_000_000_000), 86_400);
+    push_dec2(b, u8::try_from(secs / 3600).unwrap_or(0));
+    text_push_char(b, b':');
+    push_dec2(b, u8::try_from(secs % 3600 / 60).unwrap_or(0));
+    text_push_char(b, b':');
+    push_dec2(b, u8::try_from(secs % 60).unwrap_or(0));
+}
+
+/// The data-age line: `DATA hh:mm:ss AGE n S` (whole seconds, rounded down), `AGE --` when the
+/// data is dated after now, `DATA NONE` when there has been no update.
+pub fn data_age_line(b: &mut TextBuf, data_ns: Option<i64>, now_ns: i64) {
+    text_clear(b);
+    text_push_str(b, "DATA ");
+    let Some(t) = data_ns else {
+        text_push_str(b, "NONE");
+        return;
+    };
+    push_clock(b, t);
+    text_push_str(b, " AGE ");
+    if t > now_ns {
+        text_push_str(b, "--");
+    } else {
+        push_capped(
+            b,
+            (now_ns.saturating_sub(t) / 1_000_000_000) as u64,
+            SHOW_MAX,
+        );
+        text_push_str(b, " S");
+    }
+}
+
+/// True when the data age is in the alert colour: no update at all, an update dated after now,
+/// or an age at or over the frozen limit (one nanosecond under it is not).
+pub fn data_age_alert(data_ns: Option<i64>, now_ns: i64, frozen_limit_ns: i64) -> bool {
+    data_ns.is_none_or(|t| t > now_ns || now_ns.saturating_sub(t) >= frozen_limit_ns)
+}
+
+/// Draws the data time and its age against the session clock: at the right of the strip's
+/// data-block notice row when `reserved_header` is set, else at the bottom right of the frame,
+/// above the stamp line. The age is in the alert colour when it is at or over `frozen_limit_ns`
+/// (the same test as the `PICTURE FROZEN` banner line, which then also applies). Returns whether
+/// it was drawn in the alert colour. The limit must be positive.
+pub fn build_data_age(
+    l: &mut DisplayList,
+    proj: &Projection,
+    data_ns: Option<i64>,
+    now_ns: i64,
+    frozen_limit_ns: i64,
+    reserved_header: bool,
+) -> Result<bool, DisplayError> {
+    if frozen_limit_ns <= 0 {
+        return Err(DisplayError::BadView("frozen limit must be positive"));
+    }
+    let mut tb = text_new();
+    data_age_line(&mut tb, data_ns, now_ns);
+    if text_clipped(&tb) {
+        return Err(DisplayError::BadView("data age text is clipped"));
+    }
+    let alert = data_age_alert(data_ns, now_ns, frozen_limit_ns);
+    let right = px(i32::try_from(proj.width).unwrap_or(i32::MAX)).saturating_sub(px(NOTE_X));
+    let (at, size) = if reserved_header {
+        ((right, strip_note_y()?), STRIP_NOTE_SIZE)
+    } else {
+        ((right, note_y(proj, DATA_AGE_ROW)), NOTE_SIZE)
+    };
+    push_text(
+        l,
+        at,
+        size,
+        ALIGN_RIGHT,
+        if alert { palette::ALERT } else { palette::TEXT },
+        LAYER_STATUS_NOTE,
+        text_str(&tb),
+    )?;
+    Ok(alert)
+}
+
+/// The text shown over the scope when surveillance is lost.
+pub const SURVEILLANCE_LOST_TEXT: &str = "SURVEILLANCE LOST";
+/// Its size: three times the 8 px safety-row text, more than three times the 7 px mode row.
+pub const SURVEILLANCE_LOST_SIZE: u8 = 24;
+
+/// Draws [`SURVEILLANCE_LOST_TEXT`] at [`SURVEILLANCE_LOST_SIZE`] in the alert colour, centred in
+/// the scope area (below the reserved top band). Refused, drawing nothing, when it is wider than
+/// the frame.
+pub fn build_surveillance_lost(l: &mut DisplayList, proj: &Projection) -> Result<(), DisplayError> {
+    let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len()))
+        * i64::from(SURVEILLANCE_LOST_SIZE)
+        / i64::from(CAP_HEIGHT);
+    if width_px > i64::from(proj.width) || proj.height <= proj.top_inset {
+        return Err(DisplayError::BadView(
+            "surveillance lost text does not fit the scope",
+        ));
+    }
+    let centre_x = i32::try_from(proj.width / 2).unwrap_or(i32::MAX);
+    let centre_y =
+        i32::try_from((u64::from(proj.top_inset) + u64::from(proj.height)) / 2).unwrap_or(i32::MAX);
+    push_text(
+        l,
+        (
+            px(centre_x),
+            px(centre_y).saturating_sub(px(i32::from(SURVEILLANCE_LOST_SIZE) / 2)),
+        ),
+        SURVEILLANCE_LOST_SIZE,
+        ALIGN_CENTRE,
+        palette::ALERT,
+        LAYER_BANNER,
+        SURVEILLANCE_LOST_TEXT,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1017,7 +1272,7 @@ fn build_inner(
         }
     }
     let picture_lines = b.n;
-    collect_nets(&mut b, &mut tb, s, stats);
+    let not_provided = collect_nets(&mut b, &mut tb, s, stats);
     let mut promoted_lost_feed = false;
     for f in s.feeds {
         if f.state != FeedState::Live {
@@ -1042,6 +1297,7 @@ fn build_inner(
         banner_insert(&mut b, picture_lines, &tb, stats);
         stats.record_incomplete = true;
     }
+    draw_not_provided(l, proj, &mut tb, not_provided, stats, reserved_header)?;
     banner_draw(l, proj, &mut b, &mut tb, s.targets, stats, reserved_header)
 }
 
@@ -1096,7 +1352,9 @@ fn build_safety_with_header_placement(
                     lines: [text_new(); MAX_BANNER_LINES],
                     n: 0,
                 };
-                collect_nets(&mut b, &mut tb, s, &mut st);
+                let not_provided = collect_nets(&mut b, &mut tb, s, &mut st);
+                // Best effort, like the banner: the functions not provided stay named.
+                let _ = draw_not_provided(l, proj, &mut tb, not_provided, &mut st, reserved_header);
                 safety_display_error_line(&mut tb, &e);
                 banner_insert(&mut b, 0, &tb, &mut st);
                 // Best effort: a failure here leaves the list faulted, which the caller sees.
@@ -1373,7 +1631,10 @@ mod banner_tests {
         )
         .expect("status faults render");
 
-        assert_eq!(stats.nets_shown as usize, oa_safety::net::NET_COUNT);
+        // A fresh state table: no net has reported. Area proximity and approach path are not
+        // provided and take no row, so two nets are shown and two are named on the status line.
+        assert_eq!(stats.nets_shown, 2);
+        assert_eq!(stats.not_provided, 2);
         assert_eq!(stats.feeds_shown as usize, feeds.len());
         assert!(
             stats.banner_hidden > 0,

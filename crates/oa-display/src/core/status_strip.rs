@@ -599,11 +599,14 @@ mod tests {
             .msaw_budget()
             .expect("MSAW allocation is present");
         assert_eq!(msaw.circles, 6);
+        // One dashed ring of 12 dashes per marker for doubt, MSAW only.
+        assert_eq!(msaw.lines, 3 * 12);
         assert_eq!(msaw.texts, 5);
         let final_monitor = requirements
             .final_monitor_budget()
             .expect("final allocation is present");
         assert_eq!(final_monitor.circles, 10);
+        assert_eq!(final_monitor.lines, 0);
         assert_eq!(final_monitor.texts, 7);
 
         let invalid_final = RegionalStripProfile {

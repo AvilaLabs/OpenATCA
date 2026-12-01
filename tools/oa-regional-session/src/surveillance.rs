@@ -71,6 +71,64 @@ const MAX_PAIRS: usize = MAX_TRACKS * (MAX_TRACKS - 1) / 2;
 const CA_CONNECTOR_LAYER: u8 = 12;
 const CA_LABEL_LAYER: u8 = 15;
 const CA_LABEL_SIZE: u8 = 10;
+/// Bytes of a CA label: `CA`. Who the pair is, and doubt about it, are in the CA list and the
+/// connector (dashed for doubt), because a label with two identities cannot be kept clear of the
+/// other text of a dense scope.
+const CA_LABEL_BYTES: usize = 2;
+/// A doubted pair's connector is drawn as this many dashes (lines, 2 px wide) from one aircraft
+/// to the other; an undoubted pair's is one line.
+const CA_DASHES_PER_CONNECTOR: usize = 16;
+/// At most this many connectors of one frame are dashed, so the line reservation stays bounded
+/// whatever the open-alert limit; a doubted pair past it is drawn solid and its list row still
+/// ends in `?`.
+const CA_DASHED_CONNECTORS: usize = 64;
+/// Rows of the CA list below its heading. More active pairs than this are counted in the heading
+/// (`CA n (+k NOT LISTED)`), problem pairs first so a pair that cannot be drawn is never the one
+/// left off.
+const CA_LIST_ROWS: usize = 8;
+const CA_LIST_SIZE: u8 = 10;
+/// Row pitch: the height of a size 10 text row, so rows never overlap.
+const CA_LIST_PITCH_PX: i32 = 16;
+const CA_LIST_MARGIN_PX: i32 = 8;
+/// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row
+/// (two eight-character identities, `/`, `?` and ` NO POSITION`).
+const CA_LIST_HEADING_BYTES: usize = 40;
+const CA_LIST_ROW_BYTES: usize = 33;
+/// Bytes of the note `CA DOUBT NOT DASHED 4294967295` under the CA heading.
+const CA_DOUBT_NOTE_BYTES: usize = 32;
+/// Rows of the MSAW list below its heading `LA <n>`, with the same overflow rule as the CA list.
+const MSAW_LIST_ROWS: usize = 8;
+/// Bytes of the MSAW heading and of one row: an identity of at most eight characters, ` WARNING`
+/// (or ` CAUTION`, ` LOST`), `?` and ` NO POSITION`.
+const MSAW_LIST_HEADING_BYTES: usize = 40;
+const MSAW_LIST_ROW_BYTES: usize = 32;
+/// Bytes of the `SURVEILLANCE LOST` notice drawn over the scope.
+const SURVEILLANCE_LOST_BYTES: usize = 24;
+/// Text rows the data-age line, the lost-surveillance notice and the CA list add to the status
+/// reservation, and their bytes.
+const NOTE_TEXT_ROWS: usize = 1 + 1 + 1 + 1 + CA_LIST_ROWS + 1 + MSAW_LIST_ROWS;
+const NOTE_TEXT_BYTES: usize = oa_display::core::safety::DATA_AGE_TEXT_BYTES
+    + SURVEILLANCE_LOST_BYTES
+    + CA_LIST_HEADING_BYTES
+    + CA_DOUBT_NOTE_BYTES
+    + CA_LIST_ROWS * CA_LIST_ROW_BYTES
+    + MSAW_LIST_HEADING_BYTES
+    + MSAW_LIST_ROWS * MSAW_LIST_ROW_BYTES;
+/// Doubt flags of a conflict-alert pair, as `oa_ca::Alert::flags` publishes them: an altitude or
+/// vertical rate unknown, a coasting or uncertain track, an unconfirmed identity (either aircraft,
+/// at some cycle of the alert). A set bit puts a `?` on the label.
+const CA_DOUBT_FLAGS: u16 = oa_ca::AF_ALT_UNKNOWN
+    | oa_ca::AF_RATE_UNKNOWN
+    | oa_ca::AF_COAST
+    | oa_ca::AF_UNCERTAIN
+    | oa_ca::AF_IDENTITY_UNCONFIRMED;
+/// The same for an MSAW alert (`oa_msaw::Alert::flags`): rate unknown, coast, uncertain,
+/// unconfirmed identity, and an altitude judged at an extrapolated (stale) value.
+const MSAW_DOUBT_FLAGS: u16 = oa_msaw::AF_RATE_UNKNOWN
+    | oa_msaw::AF_COAST
+    | oa_msaw::AF_UNCERTAIN
+    | oa_msaw::AF_IDENTITY_UNCONFIRMED
+    | oa_msaw::AF_STALE_EXTRAPOLATED;
 // C2/C7: at most max_open=MAX_PAIRS episodes can close in one cycle, and each retained
 // track can lose altitude once. Both logs are captured in frame evidence and drained every
 // cycle; storage therefore depends on simultaneous traffic, never the session's frame count.
@@ -101,6 +159,9 @@ pub struct SurveillanceProfile {
     pub ifr_airports_only: bool,
     /// Let the explicitly detailed review use fixes up to its current view range.
     pub fixes_to_view_range: bool,
+    /// The picture is frozen, and the data age is in the alert colour, when the newest track
+    /// update is at least this old. Positive.
+    pub frozen_limit_ns: i64,
 }
 
 /// Explicit timing configuration for report confirmation and track retention.
@@ -111,6 +172,9 @@ pub enum TrackerTimingProfile {
     /// Fixed 10/30/120-second engineering profile for sparse archived reports.
     ArchivedFixed10_30_120V1,
 }
+
+/// The frozen-picture limit of the default profiles: the newest track update at least this old.
+pub const DEFAULT_FROZEN_LIMIT_NS: i64 = 5 * SECOND_NS;
 
 pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfile {
     max_tracks: MAX_TRACKS,
@@ -128,6 +192,7 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     map_layers: oa_display::core::scene::layers_all(),
     ifr_airports_only: false,
     fixes_to_view_range: false,
+    frozen_limit_ns: DEFAULT_FROZEN_LIMIT_NS,
 };
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
@@ -576,6 +641,8 @@ struct ProductCycleOutput {
     traffic_block_policies: Option<Vec<oa_display::core::traffic::TrafficBlockPolicy>>,
     msaw: Option<crate::msaw_bridge::RegionalMsawFrame>,
     ca_presented: Vec<oa_ca::Alert>,
+    /// Open pairs hidden by an explicit suppression: active, so listed, but never drawn.
+    ca_suppressed_open: Vec<oa_ca::Alert>,
     ca_closed: Vec<oa_ca::Alert>,
     ca_altitude_lost: Vec<oa_ca::AltLost>,
     ca_suppressed: Vec<oa_safety::inhibit::Suppressed>,
@@ -597,6 +664,7 @@ struct ScopeRenderContext<'a> {
     snapshot: &'a TrackOutput,
     tracks: &'a [ObservedTrack],
     ca_presented: &'a [oa_ca::Alert],
+    ca_suppressed_open: &'a [oa_ca::Alert],
     feeds: &'a [FeedStatus],
     traffic_block_policies: Option<&'a [oa_display::core::traffic::TrafficBlockPolicy]>,
     msaw: Option<&'a crate::msaw_bridge::RegionalMsawFrame>,
@@ -796,6 +864,7 @@ pub(crate) fn status_aux_text_rows() -> Result<usize, String> {
         .checked_add(operator.console_count)
         .and_then(|rows| rows.checked_add(safety_rows))
         .and_then(|rows| rows.checked_add(1))
+        .and_then(|rows| rows.checked_add(NOTE_TEXT_ROWS))
         .ok_or_else(|| "operator status rows overflow".into())
 }
 
@@ -806,6 +875,7 @@ pub(crate) fn status_aux_text_bytes() -> Result<usize, String> {
         .ok_or("data-block notice row is unavailable")?;
     STATUS_AUX_TEXT_BYTES
         .checked_add(notice.max_chars())
+        .and_then(|bytes| bytes.checked_add(NOTE_TEXT_BYTES))
         .ok_or_else(|| "operator status text reservation overflow".into())
 }
 
@@ -946,6 +1016,7 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
         || profile.max_ca_work_per_frame > MAX_OFFLINE_CA_WORK_PER_FRAME
         || profile.max_presentation_updates > MAX_PRESENTATION_UPDATES
         || (profile.render_scope && profile.max_presentation_updates == 0)
+        || profile.frozen_limit_ns <= 0
     {
         return Err("offline surveillance profile is outside its bounded capacity contract".into());
     }
@@ -1029,8 +1100,13 @@ fn new_regional_scope(
     }
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
     let interaction_caps = oa_display::list::ListCaps {
-        // One current conflict connector and one label per retained active alert.
-        lines: 1 + profile.max_open_alerts,
+        // One current conflict connector and one label per retained active alert, and the dashes
+        // of the doubted connectors that are dashed; MSAW markers add one dashed ring each (shared marker reservation).
+        lines: 1
+            + profile.max_open_alerts
+            + CA_DASHED_CONNECTORS * CA_DASHES_PER_CONNECTOR
+            + oa_display::core::alert_markers::MAX_ALERT_MARKERS
+                * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER,
         rects: 1,
         // The marker reservation is shared by MSAW and final-monitor. Runtime admission checks
         // their combined maximum against this existing per-profile row and header allowance.
@@ -1044,7 +1120,7 @@ fn new_regional_scope(
         text_bytes: status_aux_text_bytes()?
             + profile.max_tracks * oa_display::core::alert_markers::ALERT_TEXT_BYTES_PER_MARKER
             + family_text_bytes
-            + profile.max_open_alerts * 2,
+            + profile.max_open_alerts * CA_LABEL_BYTES,
     };
     let caps = oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
     scope.list = oa_display::list::list_new(caps).map_err(err)?;
@@ -1733,11 +1809,82 @@ fn increment_ca_overlay(count: &mut u32) -> Result<(), String> {
     Ok(())
 }
 
+/// What became of one active CA pair on the scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaPairState {
+    /// Connector and label drawn.
+    Drawn,
+    /// Both aircraft are located but the connector misses the scope.
+    OffMap,
+    /// An aircraft has no current position on the scope.
+    NoPosition,
+    /// Hidden by an explicit suppression or inhibition.
+    Suppressed,
+}
+
+/// True when any doubt flag of a conflict-alert pair is set (see [`CA_DOUBT_FLAGS`]).
+fn ca_doubt(flags: u16) -> bool {
+    flags & CA_DOUBT_FLAGS != 0
+}
+
+/// True when any doubt flag of an MSAW alert is set (see [`MSAW_DOUBT_FLAGS`]).
+fn msaw_doubt(flags: u16) -> bool {
+    flags & MSAW_DOUBT_FLAGS != 0
+}
+
+/// Callsigns of the tracks by address, as far as they are current evidence.
+type CaNames = BTreeMap<u32, [u8; 8]>;
+
+/// The identity of an aircraft in a CA label or list row: its callsign, else its address in hex.
+fn ca_identity(names: &CaNames, address: u32) -> String {
+    let callsign = names.get(&address).copied().unwrap_or([0; 8]);
+    let label = oa_display::core::alert_markers::identity_label(&callsign, address);
+    oa_display::core::text::text_str(&label).to_owned()
+}
+
+/// One conflict connector from `a` to `b`: a solid line, or when `doubt` is set 16 dashes that
+/// start on `a` and end on `b`, so both look alike from end to end.
+fn push_ca_connector(
+    list: &mut oa_display::core::list::DisplayList,
+    a: (i32, i32),
+    b: (i32, i32),
+    doubt: bool,
+) -> Result<(), String> {
+    let push = |list: &mut oa_display::core::list::DisplayList, from, to| {
+        oa_display::core::list::push_line_w(
+            list,
+            from,
+            to,
+            oa_display::core::palette::ALERT,
+            CA_CONNECTOR_LAYER,
+            2,
+        )
+        .map_err(err)
+    };
+    if !doubt {
+        return push(list, a, b);
+    }
+    // 31 equal parts, the even ones drawn: dash `i` runs from part `2i` to part `2i + 1`.
+    let parts = i64::try_from(2 * CA_DASHES_PER_CONNECTOR - 1).map_err(|_| "dash count")?;
+    let along = |part: i64| {
+        let at = |from: i32, to: i32| {
+            (i64::from(from) + (i64::from(to) - i64::from(from)) * part / parts) as i32
+        };
+        (at(a.0, b.0), at(a.1, b.1))
+    };
+    for dash in 0..CA_DASHES_PER_CONNECTOR {
+        let part = i64::try_from(dash * 2).map_err(|_| "dash index")?;
+        push(list, along(part), along(part + 1))?;
+    }
+    Ok(())
+}
+
 fn render_ca_overlay(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     alerts: &[oa_ca::Alert],
     tracks: &[ObservedTrack],
+    states: &mut Vec<CaPairState>,
 ) -> Result<CaOverlayStats, String> {
     let mut stats = CaOverlayStats {
         pairs_examined: u32::try_from(alerts.len()).map_err(|_| "CA alert count overflow")?,
@@ -1747,6 +1894,7 @@ fn render_ca_overlay(
         return Ok(stats);
     }
     let rect = scope_rect(projection).ok_or("invalid scope bounds for CA overlay")?;
+    let mut dashed_connectors = 0usize;
     let mut positions = Vec::with_capacity(tracks.len());
     for track in tracks {
         positions.push((
@@ -1765,21 +1913,19 @@ fn render_ca_overlay(
         };
         let (Some(point_a), Some(point_b)) = (locate(alert.addr_a), locate(alert.addr_b)) else {
             increment_ca_overlay(&mut stats.pairs_unlocated)?;
+            states.push(CaPairState::NoPosition);
             continue;
         };
         if !segment_intersects_rect(point_a, point_b, rect) {
             increment_ca_overlay(&mut stats.pairs_offscreen)?;
+            states.push(CaPairState::OffMap);
             continue;
         }
-        oa_display::core::list::push_line_w(
-            list,
-            point_a,
-            point_b,
-            oa_display::core::palette::ALERT,
-            CA_CONNECTOR_LAYER,
-            2,
-        )
-        .map_err(err)?;
+        let dashed = ca_doubt(alert.flags) && dashed_connectors < CA_DASHED_CONNECTORS;
+        if dashed {
+            dashed_connectors += 1;
+        }
+        push_ca_connector(list, point_a, point_b, dashed)?;
         let mid_x = ((i64::from(point_a.0) + i64::from(point_b.0)) / 2) as i32;
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
@@ -1797,6 +1943,7 @@ fn render_ca_overlay(
         )
         .map_err(err)?;
         increment_ca_overlay(&mut stats.pairs_drawn)?;
+        states.push(CaPairState::Drawn);
     }
     let classified = stats
         .pairs_drawn
@@ -1807,6 +1954,84 @@ fn render_ca_overlay(
         return Err("CA overlay classification is incomplete".into());
     }
     Ok(stats)
+}
+
+/// What the CA list drew: every active pair is counted in `total`; `not_listed` of them did not
+/// fit the rows and are said so in the heading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CaListStats {
+    total: u32,
+    not_listed: u32,
+}
+
+/// One row of the CA list: `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
+/// pair cannot be seen on the scope, if it cannot.
+fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
+    let tag = match state {
+        CaPairState::Drawn => "",
+        CaPairState::OffMap => " OFF MAP",
+        CaPairState::NoPosition => " NO POSITION",
+        CaPairState::Suppressed => " SUPPRESSED",
+    };
+    format!(
+        "{}/{}{}{tag}",
+        ca_identity(names, alert.addr_a),
+        ca_identity(names, alert.addr_b),
+        if ca_doubt(alert.flags) { "?" } else { "" }
+    )
+}
+
+/// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
+/// pair, at the top right of the scope below the status band. Pairs that cannot be seen (not
+/// drawn, off the map, without a position, suppressed) are listed before the drawn ones, so when
+/// the rows run out the heading says `CA <n> (+<k> NOT LISTED)` and the drawn pairs, which show
+/// on the scope, are the ones left off. When `doubt_solid` doubted connectors were drawn solid
+/// because of the dash cap, the row under the heading says `CA DOUBT NOT DASHED <n>`. Nothing is
+/// drawn for no pairs.
+fn render_ca_list(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    pairs: &[(oa_ca::Alert, CaPairState)],
+    names: &CaNames,
+    doubt_solid: u32,
+) -> Result<CaListStats, String> {
+    let total = u32::try_from(pairs.len()).map_err(|_| "CA list pair count overflow")?;
+    if pairs.is_empty() {
+        return Ok(CaListStats::default());
+    }
+    let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
+    // Stable: pairs that cannot be drawn first, each group in alert order.
+    order.sort_by_key(|(_, state)| matches!(state, CaPairState::Drawn));
+    let listed = order.len().min(CA_LIST_ROWS);
+    let not_listed = u32::try_from(order.len() - listed).map_err(|_| "CA list overflow")?;
+    let heading = if not_listed == 0 {
+        format!("CA {total}")
+    } else {
+        format!("CA {total} (+{not_listed} NOT LISTED)")
+    };
+    let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
+    let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
+    let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
+    let texts = std::iter::once(heading).chain(note).chain(
+        order
+            .iter()
+            .take(listed)
+            .map(|(alert, state)| ca_list_row(alert, *state, names)),
+    );
+    for (row, text) in texts.enumerate() {
+        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * CA_LIST_PITCH_PX;
+        oa_display::core::list::push_text(
+            list,
+            (x, y * 16),
+            CA_LIST_SIZE,
+            oa_display::core::list::ALIGN_RIGHT,
+            oa_display::core::palette::ALERT,
+            CA_LABEL_LAYER,
+            &text,
+        )
+        .map_err(err)?;
+    }
+    Ok(CaListStats { total, not_listed })
 }
 
 pub fn surveillance_finish(
@@ -2152,6 +2377,11 @@ fn run_frame_products(
         .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED == 0)
         .copied()
         .collect();
+    let ca_suppressed_open: Vec<_> = ca_open(&s.ca)
+        .iter()
+        .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED != 0)
+        .copied()
+        .collect();
     let (ca_closed, ca_altitude_lost) = capture_ca_logs(s);
     let ca_suppressed = oa_safety::inhibit::suppressed_log(&s.inhibits).to_vec();
     let ca_suppressed_overflow = oa_safety::inhibit::suppressed_overflow(&s.inhibits);
@@ -2195,6 +2425,7 @@ fn run_frame_products(
         traffic_block_policies,
         msaw,
         ca_presented,
+        ca_suppressed_open,
         ca_closed,
         ca_altitude_lost,
         ca_suppressed,
@@ -2208,6 +2439,53 @@ fn run_frame_products(
         ca_work_short: ca.work_short,
         ca_input_short: ca.input_short,
     })
+}
+
+/// Doubted connectors drawn solid: the first `CA_DASHED_CONNECTORS` doubted connectors drawn are
+/// dashed, the rest are solid, and the CA list says how many.
+fn ca_doubt_solid(pairs: &[(oa_ca::Alert, CaPairState)]) -> Result<u32, String> {
+    let drawn = pairs
+        .iter()
+        .filter(|(alert, state)| *state == CaPairState::Drawn && ca_doubt(alert.flags))
+        .count();
+    u32::try_from(drawn.saturating_sub(CA_DASHED_CONNECTORS))
+        .map_err(|_| "CA doubt count overflow".to_owned())
+}
+
+/// The conflict connectors and labels, then the CA list of every active pair: those drawn or
+/// not, and those hidden by a suppression. Nothing is drawn when surveillance is withheld.
+fn render_ca_overlay_and_list(
+    s: &mut Surveillance,
+    context: &ScopeRenderContext<'_>,
+    names: &CaNames,
+) -> Result<Option<CaOverlayStats>, String> {
+    if !context.include_surveillance {
+        return Ok(None);
+    }
+    let mut states = Vec::with_capacity(context.ca_presented.len());
+    let stats = render_ca_overlay(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        context.ca_presented,
+        context.tracks,
+        &mut states,
+    )?;
+    let mut pairs: Vec<_> = context.ca_presented.iter().copied().zip(states).collect();
+    pairs.extend(
+        context
+            .ca_suppressed_open
+            .iter()
+            .map(|alert| (*alert, CaPairState::Suppressed)),
+    );
+    let doubt_solid = ca_doubt_solid(&pairs)?;
+    render_ca_list(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        &pairs,
+        names,
+        doubt_solid,
+    )?;
+    Ok(Some(stats))
 }
 
 fn render_scope_frame(
@@ -2238,7 +2516,7 @@ fn render_scope_frame(
             inhibits: &s.inhibits,
             feeds: context.feeds,
             newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
-            frozen_limit_ns: 5 * SECOND_NS,
+            frozen_limit_ns: s.profile.frozen_limit_ns,
             use_reserved_status_header: true,
             traffic_block_policies: context.traffic_block_policies,
         }),
@@ -2297,16 +2575,18 @@ fn render_scope_frame(
         &mut data_blocks_not_placed,
     )?;
     let appended_text_start = s.scope.list.texts.x.len();
-    let ca_overlay = if context.include_surveillance {
-        Some(render_ca_overlay(
-            &mut s.scope.list,
-            &s.scope.view.proj,
-            context.ca_presented,
-            context.tracks,
-        )?)
-    } else {
-        None
-    };
+    let names = current_callsigns(s, context.tracks);
+    let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
+    // The data time and its age against the session clock, whether or not surveillance is shown.
+    oa_display::core::safety::build_data_age(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        (newest_track != i64::MIN).then_some(newest_track),
+        context.time_ns,
+        s.profile.frozen_limit_ns,
+        true,
+    )
+    .map_err(err)?;
     // The bounded post-placement window covers CA labels, status lines, and alert markers.
     s.priority_text_start = Some(appended_text_start);
     push_status_band(s)?;
@@ -2315,6 +2595,7 @@ fn render_scope_frame(
         context.include_surveillance,
         context.msaw,
         context.tracks,
+        &names,
     )?;
     map_labels_yielded = map_labels_yielded
         .checked_add(declutter_scope_blocks(
@@ -2350,6 +2631,20 @@ fn render_scope_frame(
         off_map: info.convert.off_map,
         warnings,
     })
+}
+
+/// The callsign of each track whose callsign evidence is from the track's newest report: older
+/// evidence names no aircraft, and the label falls back to the address.
+fn current_callsigns(s: &Surveillance, tracks: &[ObservedTrack]) -> CaNames {
+    tracks
+        .iter()
+        .filter_map(|track| {
+            s.track_callsigns
+                .get(&track.address)
+                .filter(|evidence| evidence.source_ns == track.newest_source_ns)
+                .map(|evidence| (track.address, evidence.callsign))
+        })
+        .collect()
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
@@ -2411,11 +2706,113 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     .map_err(err)
 }
 
+/// What one active MSAW alert shows on the scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MsawPlace {
+    /// Marker drawn (budget permitting).
+    OnMap,
+    /// Located but outside the map area.
+    OffMap,
+    /// No current position.
+    NoPosition,
+}
+
+/// One active MSAW alert as the list shows it.
+// A7.2: cold struct, size guard waived (one per open alert, built once per frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MsawListEntry {
+    address: u32,
+    state: oa_display::core::alert_markers::MarkerState,
+    doubt: bool,
+    place: MsawPlace,
+}
+
+fn msaw_state_word(state: oa_display::core::alert_markers::MarkerState) -> &'static str {
+    use oa_display::core::alert_markers::MarkerState;
+    match state {
+        MarkerState::Caution => "CAUTION",
+        MarkerState::Warning => "WARNING",
+        MarkerState::ProtectionLost => "LOST",
+    }
+}
+
+/// One row of the MSAW list: identity, state, a `?` when any doubt flag is set, and why the
+/// marker cannot be drawn, if it cannot.
+fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
+    format!(
+        "{} {}{}{}",
+        ca_identity(names, entry.address),
+        msaw_state_word(entry.state),
+        if entry.doubt { "?" } else { "" },
+        match entry.place {
+            MsawPlace::OnMap => "",
+            MsawPlace::OffMap => " OFF MAP",
+            MsawPlace::NoPosition => " NO POSITION",
+        }
+    )
+}
+
+/// The MSAW list, at the top left of the scope below the status band: a heading `LA <n>` (n the
+/// active alerts, marker or not) and one row per alert, laid out as the CA list is. Alerts whose
+/// marker cannot be drawn come first, then by severity, so the rows left off when they run out
+/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope. Nothing is
+/// drawn for no alerts.
+fn render_msaw_list(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    entries: &[MsawListEntry],
+    names: &CaNames,
+) -> Result<CaListStats, String> {
+    use oa_display::core::alert_markers::MarkerState;
+    let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
+    if entries.is_empty() {
+        return Ok(CaListStats::default());
+    }
+    let mut order: Vec<&MsawListEntry> = entries.iter().collect();
+    // Stable: no marker first, then warnings and protection losses before cautions.
+    order.sort_by_key(|entry| {
+        (
+            entry.place == MsawPlace::OnMap,
+            entry.state == MarkerState::Caution,
+        )
+    });
+    let listed = order.len().min(MSAW_LIST_ROWS);
+    let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
+    let heading = if not_listed == 0 {
+        format!("LA {total}")
+    } else {
+        format!("LA {total} (+{not_listed} NOT LISTED)")
+    };
+    let x = CA_LIST_MARGIN_PX * 16;
+    let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
+    let texts = std::iter::once(heading).chain(
+        order
+            .iter()
+            .take(listed)
+            .map(|entry| msaw_list_row(entry, names)),
+    );
+    for (row, text) in texts.enumerate() {
+        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * CA_LIST_PITCH_PX;
+        oa_display::core::list::push_text(
+            list,
+            (x, y * 16),
+            CA_LIST_SIZE,
+            oa_display::core::list::ALIGN_LEFT,
+            oa_display::core::palette::ALERT,
+            CA_LABEL_LAYER,
+            &text,
+        )
+        .map_err(err)?;
+    }
+    Ok(CaListStats { total, not_listed })
+}
+
 fn append_msaw_markers(
     s: &mut Surveillance,
     include_surveillance: bool,
     msaw: Option<&crate::msaw_bridge::RegionalMsawFrame>,
     tracks: &[ObservedTrack],
+    names: &CaNames,
 ) -> Result<Option<oa_display::core::alert_markers::MarkerStats>, String> {
     if !include_surveillance {
         return Ok(None);
@@ -2425,6 +2822,7 @@ fn append_msaw_markers(
     };
     use oa_display::core::alert_markers::{AlertMarker, MarkerState, NO_POSITION_E7};
     let mut markers = Vec::with_capacity(frame.open.len());
+    let mut entries = Vec::with_capacity(frame.open.len());
     for alert in &frame.open {
         let position = tracks.iter().find(|track| track.address == alert.addr);
         let state = if frame.stats.is_none() || alert.end_reason != oa_msaw::END_CLEAR {
@@ -2435,28 +2833,54 @@ fn append_msaw_markers(
                 oa_msaw::Grade::Warning => MarkerState::Warning,
             }
         };
-        markers.push(AlertMarker {
+        let doubt = msaw_doubt(alert.flags);
+        markers.push((
+            AlertMarker {
+                address: alert.addr,
+                lat_e7: position.map_or(NO_POSITION_E7, |track| track.lat_e7),
+                lon_e7: position.map_or(NO_POSITION_E7, |track| track.lon_e7),
+                state,
+                position_known: u8::from(position.is_some()),
+                reserved: [0; 2],
+            },
+            doubt,
+        ));
+        entries.push(MsawListEntry {
             address: alert.addr,
-            lat_e7: position.map_or(NO_POSITION_E7, |track| track.lat_e7),
-            lon_e7: position.map_or(NO_POSITION_E7, |track| track.lon_e7),
             state,
-            position_known: u8::from(position.is_some()),
-            reserved: [0; 2],
+            doubt,
+            place: match position {
+                None => MsawPlace::NoPosition,
+                Some(track)
+                    if oa_display::core::alert_markers::marker_on_map(
+                        &s.scope.view.proj,
+                        track.lat_e7,
+                        track.lon_e7,
+                    ) =>
+                {
+                    MsawPlace::OnMap
+                }
+                Some(_) => MsawPlace::OffMap,
+            },
         });
     }
-    markers.sort_by_key(|marker| marker.address);
-    oa_display::core::alert_markers::append_alert_markers_with_budget_and_producer_refusals(
+    markers.sort_by_key(|(marker, _)| marker.address);
+    entries.sort_by_key(|entry| entry.address);
+    let (markers, doubts): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
+    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt(
         &mut s.scope.list,
         &s.scope.view.proj,
         &markers,
+        &doubts,
         s.msaw_marker_budget,
         oa_display::core::alert_markers::ProducerRefusalCounts {
             caution: frame.open_table_refused_caution,
             warning: frame.open_table_refused_warning,
         },
     )
-    .map(Some)
-    .map_err(err)
+    .map_err(err)?;
+    render_msaw_list(&mut s.scope.list, &s.scope.view.proj, &entries, names)?;
+    Ok(Some(stats))
 }
 
 fn scope_warnings(list: &DisplayList) -> Result<Vec<String>, String> {
@@ -2558,6 +2982,7 @@ fn surveillance_finish_with_policy(
         traffic_block_policies,
         msaw,
         ca_presented,
+        ca_suppressed_open,
         ca_closed,
         ca_altitude_lost,
         ca_suppressed,
@@ -2598,6 +3023,7 @@ fn surveillance_finish_with_policy(
                 snapshot: &snapshot,
                 tracks: &tracks,
                 ca_presented: &ca_presented,
+                ca_suppressed_open: &ca_suppressed_open,
                 feeds: &feeds,
                 traffic_block_policies: traffic_block_policies.as_deref(),
                 msaw: msaw.as_ref(),
@@ -3658,6 +4084,15 @@ fn surveillance_present_controls_inner(
         console,
     )
     .map_err(err)?;
+    // Losing the track feed withholds the scope; say so at a size the controller cannot miss.
+    if mode
+        == oa_display::core::status_strip::regional_operator_mode_label(
+            oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
+        )
+    {
+        oa_display::core::safety::build_surveillance_lost(&mut s.scope.list, &s.scope.view.proj)
+            .map_err(err)?;
+    }
     let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
         Some(
             oa_display::core::alert_markers::append_final_monitor_frame_with_budget(
@@ -3831,6 +4266,7 @@ mod tests {
     use super::*;
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
+    use oa_display::core::alert_markers::MarkerState;
 
     const SPARSE_TEST_ADDRESS: u32 = 0x00ab_cdef;
 
@@ -6609,24 +7045,26 @@ mod tests {
         );
     }
 
+    /// The centred `CA <A>/<B>` labels on the connectors (the list rows are right aligned).
     fn ca_overlay_labels(s: &Surveillance) -> usize {
-        s.scope
-            .list
-            .texts
-            .start
-            .iter()
-            .zip(&s.scope.list.texts.len)
-            .filter(|(start, len)| {
-                let Ok(start) = usize::try_from(**start) else {
+        let list = &s.scope.list;
+        (0..list.texts.x.len())
+            .filter(|&index| {
+                let (Some(start), Some(len), Some(align)) = (
+                    list.texts.start.get(index),
+                    list.texts.len.get(index),
+                    list.texts.align.get(index),
+                ) else {
                     return false;
                 };
-                let Ok(len) = usize::try_from(**len) else {
+                let (Ok(start), Ok(len)) = (usize::try_from(*start), usize::try_from(*len)) else {
                     return false;
                 };
-                start
-                    .checked_add(len)
-                    .and_then(|end| s.scope.list.text.get(start..end))
-                    == Some("CA")
+                *align == oa_display::core::list::ALIGN_CENTRE
+                    && list
+                        .text
+                        .get(start..start + len)
+                        .is_some_and(|text| text == "CA")
             })
             .count()
     }
@@ -6855,6 +7293,7 @@ mod tests {
             &s.scope.view.proj,
             std::slice::from_ref(&alert),
             &[],
+            &mut Vec::new(),
         )
         .expect("a missing current track is counted");
         assert_eq!(unlocated.pairs_unlocated, 1);
@@ -6875,6 +7314,7 @@ mod tests {
             &s.scope.view.proj,
             std::slice::from_ref(&alert),
             &endpoints,
+            &mut Vec::new(),
         )
         .expect("two projected endpoints outside the view are counted");
         assert_eq!(offscreen.pairs_offscreen, 1);
@@ -6887,6 +7327,7 @@ mod tests {
             &s.scope.view.proj,
             std::slice::from_ref(&alert),
             &endpoints,
+            &mut Vec::new(),
         )
         .expect("a connector crossing the frame remains drawable");
         assert_eq!(clipped.pairs_drawn, 1);
@@ -7690,6 +8131,737 @@ mod tests {
                 "cycle {k}"
             );
             let _ = frame;
+        }
+    }
+
+    /// A two-aircraft conflict-alert pair after two frames, and its current tracks.
+    fn pair_session() -> (Surveillance, oa_ca::Alert, Vec<ObservedTrack>) {
+        let mut s = new_surveillance();
+        let mut current_tracks = Vec::new();
+        for time in [SECOND_NS, 2 * SECOND_NS] {
+            surveillance_begin(&mut s, time).expect("begin pair scan");
+            for address in [0x123456, 0x123457] {
+                let mut event = position(time, time, address, u64::try_from(time).unwrap());
+                event.identity.flight_gufi = u128::from(address);
+                surveillance_event(&mut s, &event).expect("position is admitted");
+            }
+            let frame = surveillance_finish(&mut s, None).expect("pair frame is rendered");
+            current_tracks = frame.tracks;
+        }
+        let alert = ca_open(&s.ca)
+            .first()
+            .copied()
+            .expect("the current tracker pair raises CA");
+        (s, alert, current_tracks)
+    }
+
+    /// The text of every row of the scope list, in order.
+    fn list_texts(list: &DisplayList) -> Vec<String> {
+        (0..list.texts.x.len())
+            .map(|row| text_at(list, row).to_owned())
+            .collect()
+    }
+
+    fn callsign(name: &str) -> [u8; 8] {
+        let mut out = [0u8; 8];
+        out[..name.len()].copy_from_slice(name.as_bytes());
+        out
+    }
+
+    /// The connector lines of a rendered overlay, as (x0, y0, x1, y1) in sixteenths.
+    fn connector_lines(s: &Surveillance) -> Vec<(i32, i32, i32, i32)> {
+        let lines = &s.scope.list.lines;
+        (0..lines.x0.len())
+            .filter(|&i| lines.layer[i] == CA_CONNECTOR_LAYER)
+            .map(|i| (lines.x0[i], lines.y0[i], lines.x1[i], lines.y1[i]))
+            .collect()
+    }
+
+    // Mutation killed: a long label that cannot stay clear of other text, a doubt flag that does
+    // not dash the connector, or a dashed connector that does not span the same two aircraft.
+    // REQ: OA-DSP-090
+    #[test]
+    fn ca_label_is_short_and_a_doubted_pair_has_a_dashed_connector_over_the_same_span() {
+        let (mut s, mut alert, tracks) = pair_session();
+        let draw = |s: &mut Surveillance, alert: &oa_ca::Alert| {
+            oa_display::list::list_clear(&mut s.scope.list);
+            render_ca_overlay(
+                &mut s.scope.list,
+                &s.scope.view.proj,
+                std::slice::from_ref(alert),
+                &tracks,
+                &mut Vec::new(),
+            )
+            .expect("the pair is drawn");
+            (list_texts(&s.scope.list), connector_lines(s))
+        };
+        alert.flags = 0;
+        let (texts, plain) = draw(&mut s, &alert);
+        // One label, `CA`: neither identity nor `?`, whatever the callsigns are.
+        assert_eq!(texts, ["CA"]);
+        assert_eq!(plain.len(), 1);
+        let (x0, y0, x1, y1) = plain[0];
+        // Doubt flags of the alert, each on its own: 16 dashes, the first starting on the first
+        // aircraft and the last ending on the second, each dash 1/31 of the span (rounded toward
+        // zero in sixteenths) and the dashes in order along it.
+        for flag in [
+            oa_ca::AF_ALT_UNKNOWN,
+            oa_ca::AF_RATE_UNKNOWN,
+            oa_ca::AF_COAST,
+            oa_ca::AF_UNCERTAIN,
+            oa_ca::AF_IDENTITY_UNCONFIRMED,
+        ] {
+            let doubtful = oa_ca::Alert {
+                flags: flag,
+                ..alert
+            };
+            let (texts, dashes) = draw(&mut s, &doubtful);
+            assert_eq!(texts, ["CA"], "flag {flag}");
+            assert_eq!(dashes.len(), 16, "flag {flag}");
+            assert_eq!((dashes[0].0, dashes[0].1), (x0, y0));
+            assert_eq!((dashes[15].2, dashes[15].3), (x1, y1));
+            for (index, dash) in dashes.iter().enumerate() {
+                let at = |from: i32, to: i32, part: i64| {
+                    (i64::from(from) + (i64::from(to) - i64::from(from)) * part / 31) as i32
+                };
+                let part = i64::try_from(index).unwrap() * 2;
+                assert_eq!(
+                    *dash,
+                    (
+                        at(x0, x1, part),
+                        at(y0, y1, part),
+                        at(x0, x1, part + 1),
+                        at(y0, y1, part + 1)
+                    ),
+                    "dash {index}"
+                );
+            }
+        }
+        // Flags that are not doubt about the aircraft leave the connector solid.
+        for flag in [
+            oa_ca::AF_RADAR_ONLY,
+            oa_ca::AF_ONE_GROUND,
+            oa_ca::AF_SUPPRESSED,
+            oa_ca::AF_GROUND_CLOSED,
+        ] {
+            let plain_flag = oa_ca::Alert {
+                flags: flag,
+                ..alert
+            };
+            assert_eq!(draw(&mut s, &plain_flag).1, plain, "flag {flag}");
+        }
+    }
+
+    // Mutation killed: dash every doubted connector without a bound, or stop dashing early.
+    // REQ: OA-DSP-090
+    #[test]
+    fn only_the_first_64_doubted_connectors_of_a_frame_are_dashed() {
+        let (s, alert, tracks) = pair_session();
+        let doubted = oa_ca::Alert {
+            flags: oa_ca::AF_COAST,
+            ..alert
+        };
+        // 66 identical doubted pairs: 64 dashed (16 lines each), then 2 solid, and 66 labels.
+        let alerts = vec![doubted; 66];
+        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+            lines: 64 * 16 + 2,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 66,
+            text_bytes: 66 * 2,
+        })
+        .expect("list for the connectors");
+        let stats = render_ca_overlay(
+            &mut list,
+            &s.scope.view.proj,
+            &alerts,
+            &tracks,
+            &mut Vec::new(),
+        )
+        .expect("every pair is drawn");
+        assert_eq!(stats.pairs_drawn, 66);
+        assert_eq!(list.lines.x0.len(), 64 * 16 + 2);
+        assert_eq!(list.texts.x.len(), 66);
+    }
+
+    // Mutation killed: show the callsign when it is not plain text, drop the doubt mark from a
+    // row, or put the reason before the pair.
+    // REQ: OA-DSP-090
+    #[test]
+    fn ca_list_rows_carry_the_identities_the_doubt_and_the_reason() {
+        let (_, alert, _) = pair_session();
+        let mut names = CaNames::new();
+        let row = |flags: u16, state, names: &CaNames| {
+            ca_list_row(&oa_ca::Alert { flags, ..alert }, state, names)
+        };
+        // Addresses 0x123456 and 0x123457 read as six hex digits when there is no callsign.
+        assert_eq!(row(0, CaPairState::Drawn, &names), "123456/123457");
+        names.insert(0x123456, callsign("UAL123"));
+        assert_eq!(row(0, CaPairState::Drawn, &names), "UAL123/123457");
+        names.insert(0x123457, callsign("DAL9"));
+        assert_eq!(row(0, CaPairState::Drawn, &names), "UAL123/DAL9");
+        // The pair is read in the alert's order, not sorted by name.
+        let swapped = oa_ca::Alert {
+            addr_a: alert.addr_b,
+            addr_b: alert.addr_a,
+            flags: 0,
+            ..alert
+        };
+        assert_eq!(
+            ca_list_row(&swapped, CaPairState::Drawn, &names),
+            "DAL9/UAL123"
+        );
+        // Doubt is a `?` after the pair, and the reason follows it.
+        assert_eq!(
+            row(oa_ca::AF_COAST, CaPairState::OffMap, &names),
+            "UAL123/DAL9? OFF MAP"
+        );
+        assert_eq!(
+            row(0, CaPairState::NoPosition, &names),
+            "UAL123/DAL9 NO POSITION"
+        );
+        assert_eq!(
+            row(oa_ca::AF_RADAR_ONLY, CaPairState::Suppressed, &names),
+            "UAL123/DAL9 SUPPRESSED"
+        );
+        // A callsign that is not plain letters and digits is never shown; the address is.
+        names.insert(0x123456, callsign("A B"));
+        assert_eq!(row(0, CaPairState::Drawn, &names), "123456/DAL9");
+    }
+
+    // Mutation killed: the doubt masks omit one flag or take one that is not doubt.
+    // REQ: OA-DSP-090
+    #[test]
+    fn doubt_masks_match_the_published_alert_flags_exactly() {
+        // CA: altitude unknown, rate unknown, coast, uncertain, identity unconfirmed.
+        for flag in [1u16, 64, 2, 4, 16] {
+            assert!(ca_doubt(flag), "CA flag {flag}");
+        }
+        // Radar only (8), one on the ground (32), suppressed (128), ground closed (256): not doubt.
+        for flag in [0u16, 8, 32, 128, 256] {
+            assert!(!ca_doubt(flag), "CA flag {flag}");
+        }
+        // MSAW: rate unknown (1), coast (2), uncertain (4), identity unconfirmed (16), stale
+        // altitude extrapolated (256).
+        for flag in [1u16, 2, 4, 16, 256] {
+            assert!(msaw_doubt(flag), "MSAW flag {flag}");
+        }
+        // Radar only (8), partial coverage (32), ground unknown (64), QNH missing (128), cold
+        // flags (512, 1024, 4096), wide uncertainty (2048): carried by the alert, not marker doubt.
+        for flag in [0u16, 8, 32, 64, 128, 512, 1024, 2048, 4096] {
+            assert!(!msaw_doubt(flag), "MSAW flag {flag}");
+        }
+        // The named constants are the ones tested above.
+        assert_eq!(CA_DOUBT_FLAGS, 1 | 64 | 2 | 4 | 16);
+        assert_eq!(MSAW_DOUBT_FLAGS, 1 | 2 | 4 | 16 | 256);
+    }
+
+    // Mutation killed: drop a pair that cannot be drawn from the list, mis-sort the problem pairs
+    // behind the drawn ones, or mis-count the heading at the row limit.
+    // REQ: OA-DSP-091
+    #[test]
+    fn ca_list_has_every_active_pair_with_the_reason_it_cannot_be_drawn() {
+        let (s, alert, _) = pair_session();
+        let pair = |a: u32, b: u32, state| {
+            (
+                oa_ca::Alert {
+                    addr_a: a,
+                    addr_b: b,
+                    ..alert
+                },
+                state,
+            )
+        };
+        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 16,
+            text_bytes: 1024,
+        })
+        .expect("list for the CA list");
+        let proj = &s.scope.view.proj;
+        let mut names = CaNames::new();
+        names.insert(0x10, callsign("AAL1"));
+
+        // Four pairs, one of each state, drawn first in the input: the three that cannot be seen
+        // come first and the drawn one last, in input order within each group.
+        let pairs = [
+            pair(0x10, 0x11, CaPairState::Drawn),
+            pair(0x20, 0x21, CaPairState::OffMap),
+            pair(0x30, 0x31, CaPairState::NoPosition),
+            pair(0x40, 0x41, CaPairState::Suppressed),
+        ];
+        let stats = render_ca_list(&mut list, proj, &pairs, &names, 0).expect("four pairs fit");
+        assert_eq!(
+            stats,
+            CaListStats {
+                total: 4,
+                not_listed: 0
+            }
+        );
+        assert_eq!(
+            list_texts(&list),
+            [
+                "CA 4",
+                "000020/000021 OFF MAP",
+                "000030/000031 NO POSITION",
+                "000040/000041 SUPPRESSED",
+                "AAL1/000011",
+            ]
+        );
+        // Right aligned 8 px from the right edge, first row 8 px below the status band and 16 px
+        // between rows, in sixteenths, in the alert colour at size 10.
+        let top = i32::try_from(proj.top_inset).unwrap() + 8;
+        let right = (i32::try_from(proj.width).unwrap() - 8) * 16;
+        for row in 0..5usize {
+            assert_eq!(list.texts.x[row], right);
+            assert_eq!(
+                list.texts.y[row],
+                (top + 16 * i32::try_from(row).unwrap()) * 16
+            );
+            assert_eq!(list.texts.align[row], oa_display::list::ALIGN_RIGHT);
+            assert_eq!(list.texts.colour[row], oa_display::palette::ALERT);
+            assert_eq!(list.texts.size[row], 10);
+        }
+
+        // Exactly eight pairs fit: no `NOT LISTED`. Nine do not: the heading counts the one left
+        // off, and it is a drawn pair (the suppressed one, which cannot be seen, is listed).
+        for (count, expected_heading) in [(8usize, "CA 8"), (9, "CA 9 (+1 NOT LISTED)")] {
+            oa_display::list::list_clear(&mut list);
+            let mut many: Vec<_> = (0..count - 1)
+                .map(|i| pair(0x100 + i as u32, 0x200 + i as u32, CaPairState::Drawn))
+                .collect();
+            many.push(pair(0x900, 0x901, CaPairState::Suppressed));
+            let stats = render_ca_list(&mut list, proj, &many, &names, 0).expect("rows fit");
+            assert_eq!(stats.total as usize, count);
+            assert_eq!(stats.not_listed as usize, count - 8);
+            let shown = list_texts(&list);
+            assert_eq!(shown[0], expected_heading);
+            assert_eq!(shown.len(), 1 + 8);
+            assert_eq!(shown[1], "000900/000901 SUPPRESSED");
+            if count == 9 {
+                // Pairs 0..7 are drawn and listed in order; the last one is not listed.
+                assert_eq!(shown[8], "000106/000206");
+                assert!(!shown.iter().any(|row| row.contains("000107")));
+            }
+        }
+
+        // Eleven pairs, eight of which cannot be seen: every row is one of those eight, and the
+        // heading counts the three drawn pairs left off.
+        oa_display::list::list_clear(&mut list);
+        let mut eleven: Vec<_> = (0..3)
+            .map(|i| pair(0x100 + i, 0x200 + i, CaPairState::Drawn))
+            .collect();
+        eleven.extend((0..8).map(|i| pair(0x300 + i, 0x400 + i, CaPairState::OffMap)));
+        let stats = render_ca_list(&mut list, proj, &eleven, &names, 0).expect("rows fit");
+        assert_eq!(
+            stats,
+            CaListStats {
+                total: 11,
+                not_listed: 3
+            }
+        );
+        let shown = list_texts(&list);
+        assert_eq!(shown[0], "CA 11 (+3 NOT LISTED)");
+        assert!(shown[1..].iter().all(|row| row.ends_with(" OFF MAP")));
+        assert_eq!(shown.len(), 9);
+
+        // No active pair: nothing at all is drawn.
+        oa_display::list::list_clear(&mut list);
+        assert_eq!(
+            render_ca_list(&mut list, proj, &[], &names, 0).expect("empty list"),
+            CaListStats::default()
+        );
+        assert!(list.texts.x.is_empty());
+    }
+
+    // Mutation killed: a rendered frame that lists only the pairs it presents, leaving a suppressed
+    // pair off the screen, or one that names no callsign.
+    // REQ: OA-DSP-090, OA-DSP-091
+    #[test]
+    fn a_frame_lists_every_active_pair_including_the_suppressed_one_and_names_callsigns() {
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin first scan");
+        for address in [0x123456, 0x123457, 0x123458, 0x123459] {
+            let mut event = position(SECOND_NS, SECOND_NS, address, 1);
+            event.identity.flight_gufi = u128::from(address);
+            surveillance_event(&mut s, &event).expect("first scan input is admitted");
+        }
+        surveillance_finish(&mut s, None).expect("first frame");
+        surveillance_begin(&mut s, 2 * SECOND_NS).expect("begin second scan");
+        let mut policy = oa_safety::inhibit::inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(5 * SECOND_NS);
+        oa_safety::inhibit::pair_suppress_create(
+            &mut s.inhibits,
+            &policy,
+            &oa_safety::inhibit::PairSuppressRequest {
+                addr_a: 0x123456,
+                addr_b: 0x123457,
+                alert_start_ns: 2 * SECOND_NS,
+                start_ns: 2 * SECOND_NS,
+                end_ns: 5 * SECOND_NS,
+                text: oa_safety::inhibit::AlertControlText {
+                    reason: "SECTOR COORDINATION",
+                    author: "SUP A",
+                },
+            },
+            2 * SECOND_NS,
+        )
+        .expect("pair control is admitted before the scan");
+        for address in [0x123456, 0x123457, 0x123458, 0x123459] {
+            let mut event = position(2 * SECOND_NS, 2 * SECOND_NS, address, 2);
+            event.identity.flight_gufi = u128::from(address);
+            if address == 0x123458 {
+                if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+                    *track_callsign = Some(callsign("UAL123"));
+                }
+            }
+            surveillance_event(&mut s, &event).expect("second scan input is admitted");
+        }
+        let frame = surveillance_finish(&mut s, None).expect("frame with a suppressed pair");
+        let texts = list_texts(&s.scope.list);
+        // Every active pair: the presented ones plus the one suppressed.
+        let active = frame.ca_open.len() + 1;
+        assert_eq!(ca_open(&s.ca).len(), active);
+        assert!(texts.contains(&format!("CA {active}")), "{texts:?}");
+        assert!(texts.contains(&"123456/123457 SUPPRESSED".to_owned()));
+        // The suppressed pair has no connector label; every presented pair has exactly one.
+        assert_eq!(ca_overlay_labels(&s), frame.ca_open.len());
+        let named = frame
+            .ca_open
+            .iter()
+            .find(|alert| (alert.addr_a, alert.addr_b) == (0x123458, 0x123459))
+            .expect("the unsuppressed pair is presented");
+        // The pairs the frame did not hide are listed without a reason (and with `?` for doubt).
+        let doubt = if ca_doubt(named.flags) { "?" } else { "" };
+        assert!(
+            texts.contains(&format!("UAL123/123459{doubt}")),
+            "{texts:?}"
+        );
+        // The data time and its age at the session clock: the newest update is the 2 s scan.
+        assert!(
+            texts.contains(&"DATA 00:00:02 AGE 0 S".to_owned()),
+            "{texts:?}"
+        );
+    }
+
+    /// A rendered session, the default profile but for the frozen limit.
+    fn session_with_frozen_limit(limit_ns: i64) -> Result<Surveillance, String> {
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.frozen_limit_ns = limit_ns;
+        surveillance_new_with_profile(test_model(), test_config(100.0), profile)
+    }
+
+    // Mutation killed: a frozen limit that is not the profile's, and a data age that does not turn
+    // alert with the picture-frozen state at that limit.
+    // REQ: OA-DSP-092
+    #[test]
+    fn the_frozen_limit_comes_from_the_profile_and_drives_the_banner_and_the_data_age() {
+        // The last track update is at 1 s; the frame is at 12 s: the data is 11 s old.
+        let run = |limit_ns: i64| {
+            let mut s = session_with_frozen_limit(limit_ns).expect("profile is valid");
+            surveillance_begin(&mut s, SECOND_NS).expect("begin first scan");
+            let mut event = position(SECOND_NS, SECOND_NS, 0x123456, 1);
+            event.identity.flight_gufi = 0x123456;
+            surveillance_event(&mut s, &event).expect("position is admitted");
+            surveillance_finish(&mut s, None).expect("first frame");
+            surveillance_begin(&mut s, 12 * SECOND_NS).expect("begin late scan");
+            let frame = surveillance_finish(&mut s, None).expect("late frame");
+            let texts = list_texts(&s.scope.list);
+            let colour = (0..s.scope.list.texts.x.len())
+                .find(|&row| text_at(&s.scope.list, row).starts_with("DATA "))
+                .map(|row| s.scope.list.texts.colour[row]);
+            (
+                frame.safety_stats.expect("safety accounting").frozen,
+                texts,
+                colour,
+            )
+        };
+        // 5 s: 11 s is over it, the banner says frozen and the age is in the alert colour.
+        let (frozen, texts, colour) = run(5 * SECOND_NS);
+        assert!(frozen);
+        assert!(
+            texts.contains(&"DATA 00:00:01 AGE 11 S".to_owned()),
+            "{texts:?}"
+        );
+        assert_eq!(colour, Some(oa_display::palette::ALERT));
+        // 30 s: the same data is not frozen, and the age is in the normal colour.
+        let (frozen, texts, colour) = run(30 * SECOND_NS);
+        assert!(!frozen);
+        assert!(
+            texts.contains(&"DATA 00:00:01 AGE 11 S".to_owned()),
+            "{texts:?}"
+        );
+        assert_eq!(colour, Some(oa_display::palette::TEXT));
+        // At exactly the limit the age is alert; one nanosecond over the limit it is too.
+        assert!(run(11 * SECOND_NS).0);
+        assert!(!run(11 * SECOND_NS + 1).0);
+        // A limit that is not positive is refused when the session starts.
+        for bad in [0, -SECOND_NS] {
+            assert!(session_with_frozen_limit(bad)
+                .err()
+                .is_some_and(|error| error.contains("outside its bounded capacity contract")));
+        }
+    }
+
+    // Mutation killed: leave the lost-surveillance notice at the 7 px mode-row size, draw it for
+    // other modes, or draw it off centre.
+    // REQ: OA-DSP-094
+    #[test]
+    fn lost_surveillance_is_drawn_large_and_centred_only_in_that_mode() {
+        use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin scan");
+        surveillance_finish(&mut s, None).expect("frame");
+        let lost = regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost);
+        let interaction = oa_display::interaction::interaction_new();
+        surveillance_present_controls_with_mode(&mut s, &interaction, lost, "")
+            .expect("lost-surveillance controls");
+        let row = (0..s.scope.list.texts.x.len())
+            .find(|&row| text_at(&s.scope.list, row) == "SURVEILLANCE LOST")
+            .expect("the large notice is drawn");
+        // At least three times the 7 px mode row; centred across the 800 px frame (x = 400 px) and
+        // in the scope area between the strip inset and the bottom edge.
+        assert!(s.scope.list.texts.size[row] >= 21);
+        assert_eq!(s.scope.list.texts.x[row], 400 * 16);
+        let proj = &s.scope.view.proj;
+        let middle = i32::try_from((proj.top_inset + proj.height) / 2).unwrap();
+        let half = i32::from(s.scope.list.texts.size[row]) / 2;
+        assert_eq!(s.scope.list.texts.y[row], (middle - half) * 16);
+        assert_eq!(s.scope.list.texts.colour[row], oa_display::palette::ALERT);
+        // The mode row in the strip still says it, in its own small text.
+        assert!(list_texts(&s.scope.list).iter().any(|text| text == lost));
+        // Another mode, or a repeat in the same mode, draws no second notice.
+        let normal = regional_operator_mode_label(RegionalOperatorMode::Surveillance);
+        surveillance_present_controls_with_mode(&mut s, &interaction, normal, "")
+            .expect("normal controls");
+        assert!(!list_texts(&s.scope.list)
+            .iter()
+            .any(|text| text == "SURVEILLANCE LOST"));
+        surveillance_present_controls_with_mode(&mut s, &interaction, lost, "")
+            .expect("lost-surveillance controls again");
+        assert_eq!(
+            list_texts(&s.scope.list)
+                .iter()
+                .filter(|text| *text == "SURVEILLANCE LOST")
+                .count(),
+            1
+        );
+    }
+
+    fn entry(address: u32, state: MarkerState, doubt: bool, place: MsawPlace) -> MsawListEntry {
+        MsawListEntry {
+            address,
+            state,
+            doubt,
+            place,
+        }
+    }
+
+    // Mutation killed: drop the doubt mark or the reason from a row, or name a state wrongly.
+    // REQ: OA-DSP-095
+    #[test]
+    fn msaw_list_rows_carry_identity_state_doubt_and_reason() {
+        let mut names = CaNames::new();
+        names.insert(0xAB12, callsign("UAL123"));
+        let row = |address, state, doubt, place| {
+            msaw_list_row(&entry(address, state, doubt, place), &names)
+        };
+        assert_eq!(
+            row(0xAB12, MarkerState::Warning, false, MsawPlace::OnMap),
+            "UAL123 WARNING"
+        );
+        assert_eq!(
+            row(0xAB12, MarkerState::Caution, true, MsawPlace::OnMap),
+            "UAL123 CAUTION?"
+        );
+        // No callsign: the address in hex, at least six digits.
+        assert_eq!(
+            row(
+                0xAB13,
+                MarkerState::ProtectionLost,
+                false,
+                MsawPlace::OffMap
+            ),
+            "00AB13 LOST OFF MAP"
+        );
+        assert_eq!(
+            row(0xAB13, MarkerState::Warning, true, MsawPlace::NoPosition),
+            "00AB13 WARNING? NO POSITION"
+        );
+    }
+
+    // Mutation killed: leave an active alert out of the list, count the heading wrongly at the
+    // row limit, list drawn cautions ahead of alerts that cannot be seen, or draw for no alerts.
+    // REQ: OA-DSP-095
+    #[test]
+    fn msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit() {
+        let s = new_surveillance();
+        let proj = &s.scope.view.proj;
+        let new_list = || {
+            oa_display::list::list_new(oa_display::list::ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 16,
+                text_bytes: 1024,
+            })
+            .expect("list for the MSAW list")
+        };
+        let mut names = CaNames::new();
+        names.insert(1, callsign("AAL1"));
+        let mut list = new_list();
+        // One alert of each kind, caution drawn first in the input: no marker first (off the map,
+        // then no position, each in input order), then the warning, then the drawn caution.
+        let entries = [
+            entry(1, MarkerState::Caution, false, MsawPlace::OnMap),
+            entry(2, MarkerState::Warning, true, MsawPlace::OffMap),
+            entry(3, MarkerState::Caution, false, MsawPlace::NoPosition),
+            entry(4, MarkerState::Warning, false, MsawPlace::OnMap),
+        ];
+        let stats = render_msaw_list(&mut list, proj, &entries, &names).expect("four alerts fit");
+        assert_eq!(
+            stats,
+            CaListStats {
+                total: 4,
+                not_listed: 0
+            }
+        );
+        assert_eq!(
+            list_texts(&list),
+            [
+                "LA 4",
+                "000002 WARNING? OFF MAP",
+                "000003 CAUTION NO POSITION",
+                "000004 WARNING",
+                "AAL1 CAUTION",
+            ]
+        );
+        // Left aligned 8 px from the left edge, first row 8 px below the status band and 16 px
+        // between rows, in sixteenths, in the alert colour at size 10.
+        let top = i32::try_from(proj.top_inset).unwrap() + 8;
+        for row in 0..5usize {
+            assert_eq!(list.texts.x[row], 8 * 16);
+            assert_eq!(
+                list.texts.y[row],
+                (top + 16 * i32::try_from(row).unwrap()) * 16
+            );
+            assert_eq!(list.texts.align[row], oa_display::list::ALIGN_LEFT);
+            assert_eq!(list.texts.colour[row], oa_display::palette::ALERT);
+            assert_eq!(list.texts.size[row], 10);
+        }
+        // Exactly eight fit; nine do not, and the heading counts the one left off, the drawn
+        // caution that sorts last.
+        for (count, expected_heading) in [(8usize, "LA 8"), (9, "LA 9 (+1 NOT LISTED)")] {
+            let mut list = new_list();
+            let mut many: Vec<_> = (0..count - 1)
+                .map(|i| {
+                    entry(
+                        0x100 + i as u32,
+                        MarkerState::Caution,
+                        false,
+                        MsawPlace::OnMap,
+                    )
+                })
+                .collect();
+            many.push(entry(
+                0x900,
+                MarkerState::Caution,
+                false,
+                MsawPlace::NoPosition,
+            ));
+            let stats = render_msaw_list(&mut list, proj, &many, &names).expect("rows fit");
+            assert_eq!(stats.total as usize, count);
+            assert_eq!(stats.not_listed as usize, count - 8);
+            let shown = list_texts(&list);
+            assert_eq!(shown[0], expected_heading);
+            assert_eq!(shown.len(), 1 + 8);
+            assert_eq!(shown[1], "000900 CAUTION NO POSITION");
+            if count == 9 {
+                assert_eq!(shown[8], "000106 CAUTION");
+                assert!(!shown.iter().any(|row| row.contains("000107")));
+            }
+        }
+        // No active alert: nothing at all is drawn.
+        let mut list = new_list();
+        assert_eq!(
+            render_msaw_list(&mut list, proj, &[], &names).expect("empty list"),
+            CaListStats::default()
+        );
+        assert!(list.texts.x.is_empty());
+    }
+
+    // Mutation killed: leave doubted connectors past the dash cap solid with no sign on the scope,
+    // or count the cap off by one.
+    // REQ: OA-DSP-091
+    #[test]
+    fn doubted_pairs_drawn_solid_past_the_dash_cap_are_counted_in_the_ca_list() {
+        let (s, alert, tracks) = pair_session();
+        let alert_plain = |a: &oa_ca::Alert| oa_ca::Alert { flags: 0, ..*a };
+        let doubted = oa_ca::Alert {
+            flags: oa_ca::AF_COAST,
+            ..alert
+        };
+        // Expected: the first 64 doubted connectors are dashed and the rest are solid, so with 64
+        // pairs there is no note, with 65 the note says 1, and with 66 it says 2.
+        for (count, note) in [
+            (64usize, None),
+            (65, Some("CA DOUBT NOT DASHED 1")),
+            (66, Some("CA DOUBT NOT DASHED 2")),
+        ] {
+            let alerts = vec![doubted; count];
+            let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+                lines: 64 * 16 + 80,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 100,
+                text_bytes: 4096,
+            })
+            .expect("list for the doubt note");
+            let mut states = Vec::new();
+            render_ca_overlay(&mut list, &s.scope.view.proj, &alerts, &tracks, &mut states)
+                .expect("pairs are drawn");
+            let pairs: Vec<_> = alerts.iter().copied().zip(states).collect();
+            // Only doubted pairs that are drawn count; an undoubted pair never does.
+            let mut mixed = pairs.clone();
+            mixed.push((alert_plain(&alert), CaPairState::Drawn));
+            mixed.push((doubted, CaPairState::OffMap));
+            assert_eq!(
+                ca_doubt_solid(&mixed).unwrap(),
+                ca_doubt_solid(&pairs).unwrap()
+            );
+            let solid = ca_doubt_solid(&pairs).unwrap();
+            assert_eq!(solid as usize, count - 64.min(count));
+            render_ca_list(
+                &mut list,
+                &s.scope.view.proj,
+                &pairs,
+                &CaNames::new(),
+                solid,
+            )
+            .expect("list is drawn");
+            let texts = list_texts(&list);
+            // The first row after the connector labels is the heading, then the note if any.
+            let heading = texts
+                .iter()
+                .position(|text| text.starts_with(&format!("CA {count}")))
+                .expect("heading");
+            if let Some(note) = note {
+                assert_eq!(texts.get(heading + 1).map(String::as_str), Some(note));
+            }
+            assert_eq!(
+                texts.iter().any(|text| text.starts_with("CA DOUBT")),
+                note.is_some()
+            );
         }
     }
 }

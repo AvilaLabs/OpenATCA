@@ -475,6 +475,7 @@ impl RegionalRunProfile {
                 map_layers: oa_display::core::scene::layers_all(),
                 ifr_airports_only: false,
                 fixes_to_view_range: false,
+                frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -1214,6 +1215,18 @@ fn validate_alert_composition(
         .ok_or("profile alert circle reservation overflow")?;
     if circles_needed > circles_reserved {
         return Err("composed alert circles exceed the shared display reservation".into());
+    }
+    let lines_needed = budgets
+        .iter()
+        .flatten()
+        .try_fold(0_usize, |sum, budget| sum.checked_add(budget.lines))
+        .ok_or("composed alert line requirement overflow")?;
+    // Dashes are reserved for the marker draw bound, not for every track.
+    let lines_reserved = oa_display::core::alert_markers::MAX_ALERT_MARKERS
+        .checked_mul(oa_display::core::alert_markers::ALERT_LINES_PER_MARKER)
+        .ok_or("profile alert line reservation overflow")?;
+    if lines_needed > lines_reserved {
+        return Err("composed alert lines exceed the shared display reservation".into());
     }
     let status_rows = surveillance::status_aux_text_rows()?;
     let texts_needed = budgets
@@ -5969,11 +5982,17 @@ mod transaction_tests {
                         .expect("small status inset")
             })
             .collect();
+        // The `NOT PROVIDED` line and the data age share the strip's notice row below the safety
+        // rows and are included here, which also checks that they overlap nothing.
         assert_eq!(
             safety_rows.len(),
-            expected_safety_rows,
+            expected_safety_rows + 2,
             "all compact safety rows reported by the runtime remain visible"
         );
+        assert!(safety_rows
+            .iter()
+            .any(|row| row.text == "NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
+        assert!(safety_rows.iter().any(|row| row.text.starts_with("DATA ")));
         let mut checked_bounds = mode_bounds;
         checked_bounds.push(msaw_rows.first().expect("one MSAW summary").bounds);
         checked_bounds.push(final_bounds);
