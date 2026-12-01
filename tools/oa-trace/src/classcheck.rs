@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::hazard_trace::{parse_document, JsonValue};
+
 const FFI_PACKAGE: &str = "openatca-core-ffi";
 const FFI_PACKAGE_DIR: &str = "crates/openatca-core-ffi";
 const FFI_EXPORTS: &[&str] = &[
@@ -139,20 +141,10 @@ pub use harden::{
 /// be a subset of [`UNSPLIT_ALLOWED`] and only shrinks.
 pub const ALLOWLIST: &str = "tools/oa-trace/unsplit-allowlist.txt";
 
-/// Initial 12-crate baseline on 2026-11-19 (RULESET B9). The present list is a subset; crates may
-/// leave by being split, moved, or reclassified, and no crate may join it.
-pub const UNSPLIT_ALLOWED: [&str; 10] = [
-    "oa-airspace",
-    "oa-display",
-    "oa-feed",
-    "oa-nam",
-    "oa-replay",
-    "oa-scope-replay",
-    "oa-sha256",
-    "oa-track",
-    "oa-truth",
-    "oa-wind",
-];
+/// The crates declared `unsplit` now (RULESET B9). A crate leaves by being split, moved, or
+/// reclassified, and its name is removed here the same change; no crate may join it, and a name
+/// here that is no longer unsplit fails the check.
+pub const UNSPLIT_ALLOWED: [&str; 1] = ["oa-track"];
 
 /// Exact runtime/compilation packages whose wasm32-unknown-unknown source and width assumptions
 /// are reviewed for the F2 demo. Includes named split packages whose unused shell modules compile
@@ -2487,11 +2479,58 @@ fn resolve_dep(
     }
 }
 
-/// Returns true only for the adjacent machine-readable approval convention used by the F1a
-/// metadata check. The Python checker validates the reference against the dependency's exact
-/// path/source; this lets the older class checker avoid rejecting an already-approved shell
-/// external edge merely because it cannot resolve that package as a workspace member.
-fn has_f1_approval(root: &Path, member_dir: &str, dep: &Dep) -> bool {
+/// The checked-in register of approved external dependencies, relative to the workspace root.
+pub const EXTERNAL_DEPENDENCIES: &str = "docs/assurance/external-dependencies.json";
+
+/// One `approvals` row of [`EXTERNAL_DEPENDENCIES`].
+#[derive(Debug, PartialEq, Eq)]
+struct Approval {
+    id: String,
+    package: String,
+    dependency: String,
+}
+
+/// Reads the register: `{"schema": 1, "approvals": [{"id", "package", "dependency", "reason"}]}`.
+fn read_approvals(root: &Path) -> Result<Vec<Approval>, String> {
+    let bytes = fs::read(root.join(EXTERNAL_DEPENDENCIES)).map_err(|e| e.to_string())?;
+    let doc = parse_document(&bytes)?;
+    let JsonValue::Object(top) = doc else {
+        return Err("not a JSON object".to_string());
+    };
+    if !matches!(top.get("schema"), Some(JsonValue::Number(n)) if n == "1") {
+        return Err("schema must be 1".to_string());
+    }
+    let Some(JsonValue::Array(rows)) = top.get("approvals") else {
+        return Err("approvals must be an array".to_string());
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let JsonValue::Object(o) = row else {
+            return Err("an approval is not an object".to_string());
+        };
+        let field = |k: &str| match o.get(k) {
+            Some(JsonValue::String(v)) if !v.trim().is_empty() => Ok(v.clone()),
+            _ => Err(format!("an approval needs a nonempty {k:?}")),
+        };
+        field("reason")?;
+        out.push(Approval {
+            id: field("id")?,
+            package: field("package")?,
+            dependency: field("dependency")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Returns true only when the adjacent `F1-APPROVAL: <id>` comment names an id that
+/// [`EXTERNAL_DEPENDENCIES`] holds for this package and this dependency. The Python checker
+/// applies the same rule and validates the dependency's exact path/source; this lets the older
+/// class checker avoid rejecting an already-approved shell external edge merely because it
+/// cannot resolve that package as a workspace member.
+fn has_f1_approval(root: &Path, member_dir: &str, package: &str, dep: &Dep) -> bool {
+    let Ok(approvals) = read_approvals(root) else {
+        return false;
+    };
     let key = &dep.key;
     let package_file = root.join(member_dir).join("Cargo.toml");
     let workspace_file = root.join("Cargo.toml");
@@ -2530,18 +2569,12 @@ fn has_f1_approval(root: &Path, member_dir: &str, dep: &Dep) -> bool {
                 continue;
             };
             let reference = reference.trim();
-            if !reference.is_empty()
-                && ![
-                    "approved",
-                    "approval",
-                    "justification",
-                    "yes",
-                    "true",
-                    "external",
-                ]
-                .iter()
-                .any(|generic| reference.eq_ignore_ascii_case(generic))
-            {
+            let real_name = dep.package.as_deref().unwrap_or(key);
+            if approvals.iter().any(|a| {
+                a.id == reference
+                    && a.package == package
+                    && (a.dependency == real_name || a.dependency == *key)
+            }) {
                 return true;
             }
         }
@@ -2753,6 +2786,19 @@ fn check_inner(
             rep.failures.push(format!(
                 "{name}: B9: new unsplit crate; the fixed list in classcheck.rs does not hold it. Split it or classify it"
             ));
+        }
+    }
+    if enforce_product_exceptions {
+        if let Err(e) = read_approvals(root) {
+            rep.failures
+                .push(format!("{EXTERNAL_DEPENDENCIES}: F1: {e}"));
+        }
+        for name in unsplit_allowed {
+            if !rep.unsplit.iter().any(|u| u == name) {
+                rep.failures.push(format!(
+                    "{name}: B9: named in UNSPLIT_ALLOWED in classcheck.rs but not declared unsplit (stale entry); remove it"
+                ));
+            }
         }
     }
     match fs::read_to_string(root.join(ALLOWLIST)) {
@@ -3842,7 +3888,7 @@ fn check_member(
         w.libs.iter().map(|(n, l)| (l.clone(), n.clone())).collect();
     for d in &m.man.deps {
         match resolve_dep(d, &m.rel_dir, w.ws_deps, w.by_dir, w.classes) {
-            Err(_) if m.class != Class::Core && has_f1_approval(root, &m.rel_dir, d) => {}
+            Err(_) if m.class != Class::Core && has_f1_approval(root, &m.rel_dir, name, d) => {}
             Err(e) => fails.push(format!("{name}: {}: B8: {e}", d.key)),
             Ok(target) => {
                 if m.class == Class::Core {

@@ -254,22 +254,54 @@ fn core_code_may_name_only_core_crates_and_the_core_module_of_split_crates() {
 
 // REQ: OA-TRC-205, OA-TRC-266
 #[test]
-fn specifically_approved_shell_external_dependency_is_not_rejected_as_unresolved_workspace_crate() {
+fn only_a_registered_approval_for_that_package_and_dependency_is_not_rejected() {
+    let manifest = |id: &str| {
+        format!("[package]\nname = \"fx-a\"\n\n[package.metadata.openatca]\nclass = \"split\"\n\n[dependencies]\nexternal = {{ path = \"../../external\" }} # F1-APPROVAL: {id}\n")
+    };
+    let register = |package: &str, dependency: &str| {
+        format!("{{\"schema\": 1, \"approvals\": [{{\"id\": \"F1-DEC-TEST-001\", \"package\": \"{package}\", \"dependency\": \"{dependency}\", \"reason\": \"test\"}}]}}")
+    };
+    let rejected = |ws: &Ws| {
+        let failures = ws.failures();
+        has(&failures, "external: B8: dependency") || has(&failures, "path dependency")
+    };
     let ws = Ws::named(
         "f1a-approved-shell",
         "fx-a",
-        "shell",
+        "split",
         &[("src/lib.rs", "pub fn shell() {}\n")],
     );
+    ws.put("crates/fx-a/Cargo.toml", &manifest("F1-DEC-TEST-001"));
     ws.put(
-        "crates/fx-a/Cargo.toml",
-        "[package]\nname = \"fx-a\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n\n[dependencies]\nexternal = { path = \"../../external\" } # F1-APPROVAL: F1-DEC-TEST-001\n",
+        "docs/assurance/external-dependencies.json",
+        &register("fx-a", "external"),
     );
-    let failures = ws.failures();
+    assert!(!rejected(&ws), "registered approval was rejected");
+    // an id the register does not hold
+    ws.put("crates/fx-a/Cargo.toml", &manifest("F1-DEC-TEST-002"));
     assert!(
-        !has(&failures, "external: B8: dependency") && !has(&failures, "path dependency"),
-        "approved shell external edge was rejected: {failures:#?}"
+        rejected(&ws),
+        "unknown reference was accepted: {:#?}",
+        ws.failures()
     );
+    // a registered id for another package, then for another dependency
+    ws.put("crates/fx-a/Cargo.toml", &manifest("F1-DEC-TEST-001"));
+    ws.put(
+        "docs/assurance/external-dependencies.json",
+        &register("fx-other", "external"),
+    );
+    assert!(rejected(&ws), "approval for another package was accepted");
+    ws.put(
+        "docs/assurance/external-dependencies.json",
+        &register("fx-a", "other"),
+    );
+    assert!(
+        rejected(&ws),
+        "approval for another dependency was accepted"
+    );
+    // no register at all
+    fs::remove_file(ws.root.join("docs/assurance/external-dependencies.json")).unwrap();
+    assert!(rejected(&ws), "approval without a register was accepted");
 }
 
 // REQ: OA-TRC-206
@@ -418,8 +450,8 @@ fn the_unsplit_list_is_fixed_and_the_allowlist_file_may_only_shrink() {
         &check_with(&fixture("good"), &[]).failures,
         "fx-old: B9: new unsplit crate"
     ));
-    // the real list: ten retained names, sorted, none a duplicate
-    assert_eq!(UNSPLIT_ALLOWED.len(), 10);
+    // the real list: only the crate still unsplit, sorted, none a duplicate
+    assert_eq!(UNSPLIT_ALLOWED, ["oa-track"]);
     let mut sorted = UNSPLIT_ALLOWED;
     sorted.sort();
     assert_eq!(sorted, UNSPLIT_ALLOWED);

@@ -185,6 +185,13 @@ def _documented_command_errors(root, documents, tracked=None):
     return errors
 
 class VddFixture(unittest.TestCase):
+    # The closing sections oa-trace prints after the requirement sections of a passing run.
+    TRACE_TAIL = (
+        "\nClass check failures (0):\n\nCore/shell class check (B7 to B9): PASS\n"
+        "\nAccreditation source references:\n  OK\n"
+        "\nHazard trace: declared hazard/requirement/test links pass.\n"
+    )
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="openatca-vdd-test-")
         self.base = Path(self.temp.name)
@@ -231,7 +238,8 @@ class VddFixture(unittest.TestCase):
         self.trace.write_text(
             "Requirements with tests (1):\n  OA-GEN-001\n\n"
             "Requirements WITHOUT tests (0):\n\n"
-            "Traceability (every requirement linked, ids unique; no test or proof run): PASS\n",
+            "Traceability (every requirement linked, ids unique; no test or proof run): PASS\n"
+            + self.TRACE_TAIL,
             encoding="utf-8",
         )
         self.build = self.base / "release-bins"
@@ -348,15 +356,37 @@ class VddFixture(unittest.TestCase):
         self.assertIn("Traceability (every requirement linked", text)
         self.assertIn(hashlib.sha256(self.trace.read_bytes()).hexdigest(), text)
 
-    def test_uncovered_trace_rows_are_named_as_open_requirements(self):
+    def test_a_trace_report_that_records_a_failure_is_refused(self):
+        passing = self.trace.read_text(encoding="utf-8")
+        failing = {
+            "uncovered requirement": passing.replace(
+                "Requirements WITHOUT tests (0):", "Requirements WITHOUT tests (1):\n  OA-GEN-001"),
+            "unknown id": passing + "\nTags naming unknown IDs (1):\n  OA-X-001\n",
+            "duplicate": passing + "\nDuplicate requirement IDs (2):\n",
+            "malformed": passing + "\nMalformed tags (1):\n",
+            "io": passing + "\nI/O errors (1):\n",
+            "summary FAIL": passing.replace("run): PASS", "run): FAIL"),
+            "class check": passing.replace("Class check failures (0)", "Class check failures (2)"),
+            "class FAIL": passing.replace("(B7 to B9): PASS", "(B7 to B9): FAIL"),
+            "hazard": passing.replace(
+                "Hazard trace: declared hazard/requirement/test links pass.", "Hazard trace: 2 issue(s)"),
+            "accreditation": passing.replace("  OK\n", "  ERROR: bad reference\n"),
+        }
+        for name, text in failing.items():
+            self.trace.write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(generate_vdd.VddError, "trace report", msg=name):
+                generate_vdd._trace_summary(self.trace)
+        self.trace.write_text(passing, encoding="utf-8")
+        generate_vdd._trace_summary(self.trace)
+
+    def test_a_trace_report_without_its_closing_sections_is_refused(self):
         self.trace.write_text(
-            "Requirements with tests (0):\n\nRequirements WITHOUT tests (1):\n  OA-GEN-001\n\n"
-            "Traceability (every requirement linked, ids unique; no test or proof run): FAIL\n",
+            "Requirements with tests (1):\n  OA-GEN-001\n\nRequirements WITHOUT tests (0):\n\n"
+            "Traceability (every requirement linked, ids unique; no test or proof run): PASS\n",
             encoding="utf-8",
         )
-        text = self.render()
-        self.assertIn("Uncovered requirement IDs: OA-GEN-001", text)
-        self.assertIn("Uncovered requirements: OA-GEN-001", text)
+        with self.assertRaisesRegex(generate_vdd.VddError, "lacks the passing line"):
+            generate_vdd._trace_summary(self.trace)
 
     def test_section_5_hazard_commit_and_generated_table_digests(self):
         text = self.render()

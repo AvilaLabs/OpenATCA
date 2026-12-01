@@ -433,11 +433,41 @@ fn read_bounded_utf8(guard: &Sealed, path: &Path, max_bytes: usize) -> Result<St
     String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
+/// A step counts as evidence only when it always runs and its failure fails the job: no
+/// step-level `if:` and no `continue-on-error` other than `false`. `rest` starts on the line after
+/// the step's `- name:` line; the step ends at the next line indented 6 or less.
+fn step_is_unconditional(rest: &[&str]) -> bool {
+    for line in rest {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+        if indent <= 6 {
+            break;
+        }
+        if indent != 8 {
+            continue;
+        }
+        let key = line.trim();
+        if key.starts_with("if:") {
+            return false;
+        }
+        if let Some(value) = key.strip_prefix("continue-on-error:") {
+            let value = value.split('#').next().unwrap_or("").trim();
+            if value != "false" {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn contains_ci_step(source: &str, job: &str, step: &str) -> bool {
     let mut in_job = false;
     let mut in_steps = false;
     let mut block_scalar_indent = None;
-    for line in source.lines() {
+    let lines: Vec<&str> = source.lines().collect();
+    for (at, line) in lines.iter().copied().enumerate() {
         let indent = line.bytes().take_while(|byte| *byte == b' ').count();
         if let Some(block_indent) = block_scalar_indent {
             if line.trim().is_empty() || indent > block_indent {
@@ -457,7 +487,11 @@ fn contains_ci_step(source: &str, job: &str, step: &str) -> bool {
         if in_job && indent == 4 && line.trim_end().ends_with(':') && line.trim() != "steps:" {
             in_steps = false;
         }
-        if in_job && in_steps && line == format!("      - name: {step}") {
+        if in_job
+            && in_steps
+            && line == format!("      - name: {step}")
+            && step_is_unconditional(lines.get(at + 1..).unwrap_or_default())
+        {
             return true;
         }
         if let Some(value) = yaml_mapping_value(line) {
@@ -953,5 +987,36 @@ mod tests {
         let literal_block = "jobs:\n  check:\n    steps:\n      - run: |\n          - name: Fake\n      - name: Test\n";
         assert!(contains_ci_step(literal_block, "check", "Test"));
         assert!(!contains_ci_step(literal_block, "check", "Fake"));
+        let wrap = |step: &str| {
+            format!("jobs:\n  check:\n    if: ${{{{ !startsWith(github.ref, 'refs/heads/wip/') }}}}\n    steps:\n      - name: Test\n{step}      - name: Next\n")
+        };
+        assert!(contains_ci_step(
+            &wrap("        run: cargo test\n"),
+            "check",
+            "Test"
+        ));
+        assert!(contains_ci_step(
+            &wrap("        continue-on-error: false\n"),
+            "check",
+            "Test"
+        ));
+        assert!(!contains_ci_step(
+            &wrap("        if: always()\n        run: x\n"),
+            "check",
+            "Test"
+        ));
+        assert!(!contains_ci_step(
+            &wrap("        continue-on-error: true\n"),
+            "check",
+            "Test"
+        ));
+        assert!(!contains_ci_step(
+            &wrap("        run: x\n        continue-on-error: ${{ matrix.x }}\n"),
+            "check",
+            "Test"
+        ));
+        // a condition on the next step does not leak back
+        let next = "jobs:\n  check:\n    steps:\n      - name: Test\n        run: x\n      - name: Next\n        if: always()\n";
+        assert!(contains_ci_step(next, "check", "Test"));
     }
 }

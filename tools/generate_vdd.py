@@ -386,12 +386,46 @@ def _versions(root: Path) -> str:
             + f"- Adaptation manifest data format versions: {manifests_text}.\n"
             + "- Facility-issued adaptation identity: unavailable; no facility-specific package was supplied.\n")
 
+# Count headings of oa-trace's text report that must read (0), and the lines that must be present.
+# `Tags on tests that never run` is information, not a failure: oa-trace's own pass rule omits it.
+_TRACE_ZERO_COUNTS = (
+    "Requirements WITHOUT tests", "Tags naming unknown IDs", "Malformed tags",
+    "Duplicate requirement IDs", "I/O errors", "Class check failures",
+)
+_TRACE_PASS_LINES = (
+    "Core/shell class check (B7 to B9): PASS",
+    "Hazard trace: declared hazard/requirement/test links pass.",
+)
+
+
+def _refuse_failing_trace(lines: list[str]) -> None:
+    """Refuse a trace report that records a failure or lacks a section that would show one."""
+    for line in lines:
+        if line.endswith(": FAIL") or line == "FAIL":
+            raise VddError(f"trace report records a failure: {line!r}")
+        for heading in _TRACE_ZERO_COUNTS:
+            found = re.fullmatch(re.escape(heading) + r" \(([0-9]+)\):", line)
+            if found and int(found.group(1)) != 0:
+                raise VddError(f"trace report records a failure: {line!r}")
+        if re.match(r"Hazard trace: [0-9]+ issue\(s\)", line) or line.startswith("ERROR:"):
+            raise VddError(f"trace report records a failure: {line!r}")
+    if not any(line.endswith("): PASS") and line.startswith("Traceability (") for line in lines):
+        raise VddError("trace report does not record a passing traceability summary")
+    for needed in _TRACE_PASS_LINES:
+        if needed not in lines:
+            raise VddError(f"trace report lacks the passing line {needed!r}")
+    at = lines.index("Accreditation source references:") if "Accreditation source references:" in lines else -1
+    if at < 0 or lines[at + 1 : at + 2] != ["OK"]:
+        raise VddError("trace report does not record clean accreditation source references")
+
+
 def _trace_summary(path: Path) -> tuple[str, str, list[str]]:
     raw = _read(path, MAX_TRACE_BYTES)
     text = raw.decode("utf-8", "strict")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         raise VddError("trace report is empty")
+    _refuse_failing_trace(lines)
     summary = next((line for line in lines if line.startswith("Traceability (every requirement linked")), None)
     if summary is None:
         raise VddError("trace report lacks the oa-trace summary line")

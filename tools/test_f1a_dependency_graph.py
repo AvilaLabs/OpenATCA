@@ -18,11 +18,19 @@ class F1aGraphTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.external_dirs: list[Path] = []
         (self.root / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+        self.register()
 
     def tearDown(self) -> None:
         for directory in self.external_dirs:
             shutil.rmtree(directory, ignore_errors=True)
         self.temp.cleanup()
+
+    def register(self, *approvals: tuple[str, str, str]) -> None:
+        """Write the approval register with (id, package, dependency) rows."""
+        path = self.root / "docs" / "assurance" / "external-dependencies.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"id": i, "package": p, "dependency": d, "reason": "test"} for i, p, d in approvals]
+        path.write_text(json.dumps({"schema": 1, "approvals": rows}), encoding="utf-8")
 
     def pkg(self, name: str, cls: str = "shell") -> dict:
         directory = self.root / "crates" / name
@@ -68,6 +76,8 @@ class F1aGraphTests(unittest.TestCase):
             '[package]\nname="owner"\n[dependencies]\nvendor = { path = "../../outside-package" } # F1-APPROVAL: F1-DEC-204\n',
             encoding="utf-8",
         )
+        self.assertTrue(any("outside path lacks adjacent F1-APPROVAL" in e for e in f1a.inspect_metadata(self.metadata(owner), self.root)))
+        self.register(("F1-DEC-204", "owner", "vendor"))
         self.assertEqual([], f1a.inspect_metadata(self.metadata(owner), self.root))
 
     # REQ: OA-TRC-266
@@ -92,7 +102,35 @@ class F1aGraphTests(unittest.TestCase):
             '[package]\nname="shell"\n[dependencies]\nvendor = "1" # F1-APPROVAL: F1-DEC-206\n',
             encoding="utf-8",
         )
+        self.assertTrue(any("lacks adjacent F1-APPROVAL" in e for e in f1a.inspect_metadata(self.metadata(shell), self.root)))
+        self.register(("F1-DEC-206", "shell", "vendor"))
         self.assertEqual([], f1a.inspect_metadata(self.metadata(shell), self.root))
+
+    # REQ: OA-TRC-266
+    def test_registered_id_for_another_package_or_dependency_is_not_approval(self) -> None:
+        shell = self.pkg("shell")
+        Path(shell["manifest_path"]).write_text(
+            '[package]\nname="shell"\n[dependencies]\nvendor = "1" # F1-APPROVAL: F1-DEC-300\n',
+            encoding="utf-8",
+        )
+        shell["dependencies"] = [self.edge("vendor", None, source="registry+https://example.invalid/index")]
+        for row in (("F1-DEC-301", "shell", "vendor"), ("F1-DEC-300", "other", "vendor"), ("F1-DEC-300", "shell", "other")):
+            self.register(row)
+            self.assertTrue(
+                any("lacks adjacent F1-APPROVAL" in e for e in f1a.inspect_metadata(self.metadata(shell), self.root)),
+                row,
+            )
+        self.register(("F1-DEC-300", "shell", "vendor"))
+        self.assertEqual([], f1a.inspect_metadata(self.metadata(shell), self.root))
+
+    # REQ: OA-TRC-266
+    def test_missing_or_malformed_register_fails(self) -> None:
+        shell = self.pkg("shell")
+        register = self.root / "docs" / "assurance" / "external-dependencies.json"
+        register.write_text('{"schema": 1}', encoding="utf-8")
+        self.assertTrue(any("external-dependencies.json" in e for e in f1a.inspect_metadata(self.metadata(shell), self.root)))
+        register.unlink()
+        self.assertTrue(any("cannot read" in e for e in f1a.inspect_metadata(self.metadata(shell), self.root)))
 
     # REQ: OA-TRC-266
     def test_generic_comment_is_not_an_approval(self) -> None:
@@ -178,6 +216,7 @@ class F1aGraphTests(unittest.TestCase):
             encoding="utf-8",
         )
         shell["dependencies"] = [self.edge("vendor", str(outside))]
+        self.register(("F1-DEC-210", "shell", "vendor"))
         self.assertEqual([], f1a.inspect_metadata(self.metadata(shell), self.root))
 
     # REQ: OA-TRC-266

@@ -3,8 +3,9 @@
 
 Run `cargo metadata --offline --no-deps --format-version 1` first. For an
 external dependency, its exact Cargo.toml declaration must carry the adjacent
-comment `# F1-APPROVAL: <specific approval reference>`. A generic justification
-is not approval. Core crates may never depend on external packages, even with
+comment `# F1-APPROVAL: <id>`, and docs/assurance/external-dependencies.json must
+hold that id for that package and dependency. An unknown or mismatched id is
+not approval. Core crates may never depend on external packages, even with
 that marker. Internal edges of every kind (normal, dev, build, target-specific)
 participate in cycle and core/shell/tool checks.
 """
@@ -22,6 +23,7 @@ from typing import Any
 
 APPROVAL = re.compile(r"#\s*F1-APPROVAL:\s*([A-Za-z0-9][A-Za-z0-9._:/-]*)\s*$")
 GENERIC_APPROVALS = {"approved", "approval", "justification", "yes", "true", "external"}
+REGISTER = "docs/assurance/external-dependencies.json"
 SECTION = re.compile(r"^\s*\[(.+)]\s*(?:#.*)?$")
 ENTRY = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
 VALID_CLASSES = {"core", "shell", "split", "unsplit"}
@@ -118,32 +120,63 @@ def _dependency_declarations(manifest: Path) -> list[dict[str, str | bool | None
     return found
 
 
-def _approved(root: Path, manifest: Path, dep: dict[str, Any]) -> bool:
-    """Require an approval adjacent to the exact direct or inherited declaration."""
+def load_register(root: Path) -> tuple[list[dict[str, str]], str | None]:
+    """Return the register's approvals, or an error naming what is wrong with it."""
+    try:
+        document = json.loads((root / REGISTER).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return [], f"{REGISTER}: cannot read: {error}"
+    rows = document.get("approvals") if isinstance(document, dict) else None
+    if not isinstance(document, dict) or document.get("schema") != 1 or not isinstance(rows, list):
+        return [], f"{REGISTER}: needs schema 1 and an approvals list"
+    for row in rows:
+        if not isinstance(row, dict) or any(
+            not isinstance(row.get(key), str) or not row[key].strip()
+            for key in ("id", "package", "dependency", "reason")
+        ):
+            return [], f"{REGISTER}: every approval needs a nonempty id, package, dependency and reason"
+    return rows, None
+
+
+def _approved(root: Path, manifest: Path, dep: dict[str, Any], package: str) -> bool:
+    """Require a registered approval adjacent to the exact direct or inherited declaration."""
+    reference = _reference(root, manifest, dep)
+    if not reference:
+        return False
+    rows, error = load_register(root)
+    names = {dep.get("rename"), dep.get("name")}
+    return error is None and any(
+        row["id"] == reference and row["package"] == package and row["dependency"] in names
+        for row in rows
+    )
+
+
+def _reference(root: Path, manifest: Path, dep: dict[str, Any]) -> str | None:
+    """The `F1-APPROVAL:` id adjacent to the exact direct or inherited declaration, if any."""
     alias = dep.get("rename") or dep.get("name")
     kind = dep.get("kind") or "normal"
     target = dep.get("target")
     if not isinstance(alias, str):
-        return False
+        return None
     local = [
         row for row in _dependency_declarations(manifest)
         if row["key"] == alias and row["workspace"] is False
         and row["kind"] == kind and row["target"] == target and row["inherited"] is False
     ]
     if len(local) == 1:
-        return bool(local[0]["reference"])
+        return local[0]["reference"] or None
     inherited = [
         row for row in _dependency_declarations(manifest)
         if row["key"] == alias and row["workspace"] is False
         and row["kind"] == kind and row["target"] == target and row["inherited"] is True
     ]
     if len(inherited) != 1:
-        return False
+        return None
     root_rows = [
         row for row in _dependency_declarations(root / "Cargo.toml")
         if row["key"] == alias and row["workspace"] is True
     ]
-    return len(root_rows) == 1 and bool(root_rows[0]["reference"])
+    return (root_rows[0]["reference"] or None) if len(root_rows) == 1 else None
 
 
 def _relative(path: Path, root: Path) -> str | None:
@@ -159,6 +192,9 @@ def inspect_metadata(metadata: dict[str, Any], root: Path) -> list[str]:
     if not isinstance(packages, list) or not packages:
         return ["cargo metadata returned no package list"]
     root = root.resolve(strict=True)
+    _, register_error = load_register(root)
+    if register_error:
+        errors.append(register_error)
     by_dir: dict[str, dict[str, Any]] = {}
     for package in packages:
         manifest = Path(package.get("manifest_path", ""))
@@ -198,7 +234,7 @@ def inspect_metadata(metadata: dict[str, Any], root: Path) -> list[str]:
                 if dep_dir is None:
                     if source_class == "core":
                         errors.append(f"{name} -> {depname} ({kind}, {target}): core-to-outside dependency forbidden (F6)")
-                    elif not _approved(root, manifest, dep):
+                    elif not _approved(root, manifest, dep, name):
                         errors.append(f"{name} -> {depname} ({kind}, {target}): outside path lacks adjacent F1-APPROVAL reference")
                     continue
                 target_package = by_dir[dep_dir]
@@ -222,7 +258,7 @@ def inspect_metadata(metadata: dict[str, Any], root: Path) -> list[str]:
                 is_external = bool(dep.get("source") or dep.get("registry"))
                 if is_external and source_class == "core":
                     errors.append(f"{name} -> {depname} ({kind}, {target}): core-to-outside dependency forbidden (F6)")
-                elif is_external and not _approved(root, manifest, dep):
+                elif is_external and not _approved(root, manifest, dep, name):
                     errors.append(f"{name} -> {depname} ({kind}, {target}): external dependency lacks adjacent F1-APPROVAL reference")
                 elif not is_external and dep.get("name") not in {p.get("name") for p in packages}:
                     errors.append(f"{name} -> {depname} ({kind}, {target}): dependency is neither a workspace package nor an identified external source")

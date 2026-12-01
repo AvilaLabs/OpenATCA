@@ -19,7 +19,7 @@ jobs:
       matrix:
         shard: ["0/4", "1/4", "2/4", "3/4"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install pinned product Rust compiler
@@ -75,7 +75,7 @@ jobs:
             --target-dir "$RUNNER_TEMP/kani-proof-target"
       - name: Upload proof JSON and invocation evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kani-proof-evidence-${{ strategy.job-index }}
           path: ${{ runner.temp }}/kani-proof-evidence/
@@ -87,7 +87,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install pinned interpreter toolchain
         run: rustup toolchain install nightly-2026-08-21 --profile minimal --component miri,rust-src
       - name: Configure isolated build cache
@@ -125,7 +125,7 @@ jobs:
           PYTHON
       - name: Upload interpreter logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: miri-evidence
           path: ${{ runner.temp }}/miri-evidence/
