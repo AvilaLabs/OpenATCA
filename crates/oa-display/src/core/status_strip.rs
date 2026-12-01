@@ -35,10 +35,7 @@ const OVERFLOW_ROW_MAX_CHARS: usize = "MSAW +".len()
     + " (".len()
     + MAX_DECIMAL_U64_DIGITS
     + " WARNING)".len();
-/// The notice row carries the data-block notice and, joined to it, the tracks-not-shown and the
-/// lost-alert-track notices of the regional session; its width stays within the safety rows' 96
-/// characters, so the profile's minimum width is unchanged.
-const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 96;
+const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
 
 /// One stable row in the composed regional status band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +47,9 @@ pub enum StatusStripRow {
     MsawOverflow,
     FinalOverflow,
     DataBlockOmitted,
+    /// The tracks the nets or the scope did not see and the alerting tracks lost: its own row, as
+    /// the data-block row also carries the `NOT PROVIDED` line and the data age.
+    TrackLoss,
     Console(usize),
 }
 
@@ -184,6 +184,7 @@ pub struct RegionalStatusPlan {
     msaw_overflow: StatusStripPlacement,
     final_overflow: StatusStripPlacement,
     data_block_omitted: StatusStripPlacement,
+    track_loss: StatusStripPlacement,
     console: [StatusStripPlacement; 2],
     top_inset_px: u32,
 }
@@ -199,6 +200,7 @@ impl RegionalStatusPlan {
             StatusStripRow::MsawOverflow => Some(self.msaw_overflow),
             StatusStripRow::FinalOverflow => Some(self.final_overflow),
             StatusStripRow::DataBlockOmitted => Some(self.data_block_omitted),
+            StatusStripRow::TrackLoss => Some(self.track_loss),
             StatusStripRow::Console(index) => self.console.get(index).copied(),
         }
     }
@@ -345,6 +347,8 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     y = next_anchor(final_overflow)?;
     let data_block_omitted = placement_at(y, notice_style)?;
     y = next_anchor(data_block_omitted)?;
+    let track_loss = placement_at(y, notice_style)?;
+    y = next_anchor(track_loss)?;
     let console_first = placement_at(y, console_style)?;
     y = next_anchor(console_first)?;
     let console_second = placement_at(y, console_style)?;
@@ -358,6 +362,7 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
         msaw_overflow,
         final_overflow,
         data_block_omitted,
+        track_loss,
         console: [console_first, console_second],
         top_inset_px,
     })
@@ -645,25 +650,29 @@ mod tests {
         assert_eq!(bounds.x1, 6 + 27 * 8 + 4);
     }
 
-    // Derivation: the notice row carries the data-block notice and the regional session's tracks-not-
-    // shown and lost-alert-track notices joined by " | ". The longest the session writes is
-    // "DATA BLOCK +4096 NOT PLACED" (27) + 3 + "TRACKS NOT SHOWN 4294967295" (27) + 3 +
-    // "ALERT TRACK LOST ABCDEF12 +7" (28) = 88 characters; the row holds 96, whose padded right
-    // edge 6 + 96 * 8 + 4 = 778 is the profile's existing minimum width, so nothing widens. A 97th
-    // character is refused.
+    // Derivation: the regional session's tracks-not-shown and lost-alert-track notices share the
+    // track-loss row, below the data-block row (which also carries the `NOT PROVIDED` line and the
+    // data age, so nothing else may be written there). The longest the session writes is
+    // "TRACKS NOT SHOWN 4294967295" (27) + " | " (3) + "ALERT TRACK LOST ABCDEF12 +7" (28) = 58
+    // characters; the row holds 64, so its padded right edge is at most 6 + 64 * 8 + 4 = 522, inside
+    // the profile's 778-pixel minimum width and the width of the one-notice row. A 65th character
+    // is refused. The row is 14 pixels below the data-block row (anchors 228 and 242): that row's
+    // padded bottom and this row's padded top are both 240, so the two do not overlap.
     // REQ: OA-DSP-096
     #[test]
-    fn the_notice_row_holds_the_joined_session_notices_within_the_profile_width() {
+    fn the_track_loss_row_holds_the_longest_session_notices_below_the_data_block_row() {
         let plan = regional_status_plan().unwrap();
-        let row = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
-        let longest = "DATA BLOCK +4096 NOT PLACED | TRACKS NOT SHOWN 4294967295 | ALERT TRACK LOST ABCDEF12 +7";
-        assert_eq!(longest.len(), 88);
-        assert_eq!(row.bounds_for(longest).unwrap().x1, 6 + 88 * 8 + 4);
-        assert!(row.bounds_for(&"W".repeat(96)).unwrap().x1 <= 778);
-        assert_eq!(row.bounds_for(&"W".repeat(96)).unwrap().x1, 778);
-        assert!(row.bounds_for(&"W".repeat(97)).is_err());
-        assert_eq!(row.max_chars(), 96);
+        let row = plan.row(StatusStripRow::TrackLoss).unwrap();
+        let longest = "TRACKS NOT SHOWN 4294967295 | ALERT TRACK LOST ABCDEF12 +7";
+        assert_eq!(longest.len(), 58);
+        assert_eq!(row.bounds_for(longest).unwrap().x1, 6 + 58 * 8 + 4);
+        assert_eq!(row.bounds_for(&"W".repeat(64)).unwrap().x1, 522);
+        assert!(row.bounds_for(&"W".repeat(65)).is_err());
+        assert_eq!(row.max_chars(), 64);
         assert_eq!(row.colour(), palette::ALERT);
+        let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
+        assert_eq!(above.reserved_bounds().y1, 240);
+        assert_eq!(row.reserved_bounds().y0, 240);
     }
 
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
@@ -671,7 +680,7 @@ mod tests {
     #[test]
     fn reserved_rows_have_independent_numeric_bounds_and_derived_inset() {
         let plan = regional_status_plan().expect("status plan is valid");
-        let rows: [(StatusStripRow, i32, u8, u32, usize, u8); 10] = [
+        let rows: [(StatusStripRow, i32, u8, u32, usize, u8); 11] = [
             (StatusStripRow::Mode, 106, 7, 14, 64, palette::TEXT),
             (
                 StatusStripRow::MsawHeading,
@@ -712,11 +721,12 @@ mod tests {
                 228,
                 8,
                 10,
-                96,
+                64,
                 palette::ALERT,
             ),
-            (StatusStripRow::Console(0), 242, 7, 9, 64, palette::TEXT),
-            (StatusStripRow::Console(1), 255, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::TrackLoss, 242, 8, 10, 64, palette::ALERT),
+            (StatusStripRow::Console(0), 256, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::Console(1), 269, 7, 9, 64, palette::TEXT),
         ];
         let mut bottoms = 0i32;
         for (index, (row_kind, anchor, size, pitch, chars, colour)) in rows.iter().enumerate() {
@@ -849,7 +859,7 @@ mod tests {
             let mut list = list_new(caps).unwrap();
             append_regional_operator_rows(&mut list, &plan, mode, &console).unwrap();
             assert_eq!(list.texts.x, [128, 128, 128]);
-            assert_eq!(list.texts.y, [1696, 3872, 4080]);
+            assert_eq!(list.texts.y, [1696, 4096, 4304]);
             assert_eq!(list.texts.size, [7, 7, 7]);
             assert_eq!(list.texts.align, [0, 0, 0]);
             for (row, expected) in [expected_mode, first.as_str(), second.as_str()]

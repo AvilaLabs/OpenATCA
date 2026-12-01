@@ -5437,25 +5437,25 @@ mod transaction_tests {
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn rendered_profile_uses_shared_selection_height_and_first_fit_is_interactive() {
-        for height in [300, 341] {
+        for height in [300, 355] {
             let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
             profile.surveillance.frame_height = height;
             let error = configured_runtime_with_profile(profile, final_monitor_config(100.0))
                 .err()
                 .expect("short rendered profile must refuse before accepting input");
             assert!(
-                error.contains("rendered selection requires frame height 342 px"),
+                error.contains("rendered selection requires frame height 356 px"),
                 "height {height} must refuse for the selection-height limit; got: {error}"
             );
         }
 
-        // Independent geometry oracle: 266 px plan inset + 34 px padded two-line block
+        // Independent geometry oracle: 280 px plan inset + 34 px padded two-line block
         // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve. This does
         // not derive the expected edge from the admission helper.
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_height = 342;
+        profile.surveillance.frame_height = 356;
         let mut runtime = configured_runtime_with_profile(profile, final_monitor_config(100.0))
-            .expect("first independently calculated 342 px fit is admitted");
+            .expect("first independently calculated 356 px fit is admitted");
         let frame = seed_confirmed_final_monitor_track(&mut runtime, 410_009_000, -10_000);
         assert!(frame.surveillance.raster_rendered);
         let target = frame

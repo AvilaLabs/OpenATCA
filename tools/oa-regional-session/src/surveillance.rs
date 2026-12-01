@@ -282,6 +282,9 @@ pub struct Surveillance {
     /// lost a row would leave them.
     #[cfg(test)]
     test_hidden_rows: Vec<u32>,
+    /// Test fault injection: the least number of data blocks the frame reports not placed.
+    #[cfg(test)]
+    test_force_data_blocks: usize,
 }
 
 /// Where a session's conflict-alert settings came from.
@@ -371,6 +374,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
+        #[cfg(test)]
+        test_force_data_blocks: source.test_force_data_blocks,
     })
 }
 
@@ -913,6 +918,8 @@ pub(crate) fn status_aux_text_rows() -> Result<usize, String> {
         .checked_add(operator.console_count)
         .and_then(|rows| rows.checked_add(safety_rows))
         .and_then(|rows| rows.checked_add(1))
+        // The track-loss notice row.
+        .and_then(|rows| rows.checked_add(1))
         .and_then(|rows| rows.checked_add(NOTE_TEXT_ROWS))
         .ok_or_else(|| "operator status rows overflow".into())
 }
@@ -922,8 +929,12 @@ pub(crate) fn status_aux_text_bytes() -> Result<usize, String> {
     let notice = plan
         .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
         .ok_or("data-block notice row is unavailable")?;
+    let loss = plan
+        .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+        .ok_or("track-loss notice row is unavailable")?;
     STATUS_AUX_TEXT_BYTES
         .checked_add(notice.max_chars())
+        .and_then(|bytes| bytes.checked_add(loss.max_chars()))
         .and_then(|bytes| bytes.checked_add(NOTE_TEXT_BYTES))
         .ok_or_else(|| "operator status text reservation overflow".into())
 }
@@ -1019,6 +1030,8 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_lost_tracks: Vec::new(),
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
+        #[cfg(test)]
+        test_force_data_blocks: 0,
         previous_ns: None,
         frames: 0,
         completed: true,
@@ -2697,6 +2710,8 @@ fn render_scope_frame(
         .ok_or("map label yield count overflow")?;
     s.map_labels_yielded = map_labels_yielded;
     s.data_blocks_not_placed = data_blocks_not_placed;
+    #[cfg(test)]
+    force_data_blocks(s);
     s.overlay_base = Some(capture_overlay_base(&s.scope.list)?);
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
@@ -2758,41 +2773,42 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
     .map_err(err)
 }
 
-/// The parts of the status strip's notice row for the current frame, in drawing order: the data
-/// blocks not placed, the tracks not shown, the alerting tracks lost. The parts are joined into the
-/// one row, which holds a text at most as long as its reservation.
-fn strip_notice_parts(s: &Surveillance) -> Result<Vec<String>, String> {
-    let mut parts = Vec::with_capacity(3);
-    if s.data_blocks_not_placed > 0 {
+/// The data-block notice and the track-loss notices the current frame's strip carries, each as it
+/// is drawn (the track-loss parts are joined into their own row).
+fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>), String> {
+    let data_block = if s.data_blocks_not_placed > 0 {
         let notice =
             oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
                 .map_err(err)?;
-        parts.push(oa_display::core::text::text_str(&notice).to_owned());
-    }
+        Some(oa_display::core::text::text_str(&notice).to_owned())
+    } else {
+        None
+    };
+    let mut loss = Vec::with_capacity(2);
     if s.notice_tracks_not_shown > 0 {
-        parts.push(tracks_not_shown_text(s.notice_tracks_not_shown));
+        loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
     }
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
-        parts.push(text);
+        loss.push(text);
     }
-    Ok(parts)
+    Ok((data_block, loss))
 }
 
-fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
-    let parts = strip_notice_parts(s)?;
-    if parts.is_empty() {
-        return Ok(());
-    }
+/// Draws `text` on the strip row `row`, within the rendered frame.
+fn push_strip_notice(
+    s: &mut Surveillance,
+    row: oa_display::core::status_strip::StatusStripRow,
+    text: &str,
+) -> Result<(), String> {
     let placement = regional_status_plan()?
-        .row(oa_display::core::status_strip::StatusStripRow::DataBlockOmitted)
-        .ok_or("data-block notice row is unavailable")?;
-    let text = parts.join(" | ");
-    let bounds = placement.bounds_for(&text).map_err(err)?;
-    let right = u32::try_from(bounds.x1).map_err(|_| "data-block notice right edge")?;
-    let bottom = u32::try_from(bounds.y1).map_err(|_| "data-block notice bottom edge")?;
+        .row(row)
+        .ok_or("status notice row is unavailable")?;
+    let bounds = placement.bounds_for(text).map_err(err)?;
+    let right = u32::try_from(bounds.x1).map_err(|_| "status notice right edge")?;
+    let bottom = u32::try_from(bounds.y1).map_err(|_| "status notice bottom edge")?;
     if bounds.x0 < 0 || bounds.y0 < 0 || right > s.scope.spec.width || bottom > s.scope.spec.height
     {
-        return Err("data-block notice exceeds the rendered frame bounds".into());
+        return Err("status notice exceeds the rendered frame bounds".into());
     }
     oa_display::core::list::push_text(
         &mut s.scope.list,
@@ -2801,9 +2817,21 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         oa_display::core::list::ALIGN_LEFT,
         placement.colour(),
         placement.layer(),
-        &text,
+        text,
     )
     .map_err(err)
+}
+
+fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::status_strip::StatusStripRow;
+    let (data_block, loss) = strip_notice_parts(s)?;
+    if let Some(text) = data_block {
+        push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
+    }
+    if !loss.is_empty() {
+        push_strip_notice(s, StatusStripRow::TrackLoss, &loss.join(" | "))?;
+    }
+    Ok(())
 }
 
 /// What one active MSAW alert shows on the scope.
@@ -3019,7 +3047,9 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     if s.map_labels_yielded > 0 {
         warnings.push(format!("MAP LABELS YIELDED: {}", s.map_labels_yielded));
     }
-    warnings.extend(strip_notice_parts(s)?);
+    let (data_block, loss) = strip_notice_parts(s)?;
+    warnings.extend(data_block);
+    warnings.extend(loss);
     Ok(warnings)
 }
 
@@ -4327,6 +4357,8 @@ fn surveillance_present_controls_inner(
         .checked_add(traffic_yielded)
         .and_then(|count| count.checked_add(newly_yielded))
         .ok_or("map label yield count overflow")?;
+    #[cfg(test)]
+    force_data_blocks(s);
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
@@ -4459,6 +4491,17 @@ pub(crate) fn surveillance_text_rows(s: &Surveillance) -> Result<Vec<Surveillanc
         });
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+fn force_data_blocks(s: &mut Surveillance) {
+    s.data_blocks_not_placed = s.data_blocks_not_placed.max(s.test_force_data_blocks);
+}
+
+/// Makes every later frame report at least `blocks` data blocks not placed.
+#[cfg(test)]
+pub(crate) fn surveillance_force_data_blocks_for_test(s: &mut Surveillance, blocks: usize) {
+    s.test_force_data_blocks = blocks;
 }
 
 /// The colour the scope drew the text row `text` in, or `None` when no row has that text.
@@ -9077,6 +9120,9 @@ mod tests {
                 texts.iter().any(|text| text.starts_with("CA DOUBT")),
                 note.is_some()
             );
+        }
+    }
+
     /// A surveillance on a CA preset (so conflict alert reads running when nothing is wrong) with
     /// the terrain warning attached, and room for `max_tracks` tracks.
     fn loss_session(max_tracks: usize) -> Surveillance {
@@ -9429,12 +9475,12 @@ mod tests {
     }
 
     // Derivation: with 2 data blocks not placed, 3 tracks not shown and one lost alerting track
-    // "UAL1", the strip's notice row is one text: the three parts in that order joined by " | ",
-    // 24 + 3 + 18 + 3 + 21 = 69 characters, drawn once, in the alert colour, within the reserved
-    // row; each part is also in the frame's warnings.
+    // "UAL1", the strip draws the data-block notice (24 characters) on its row and the other two
+    // joined by " | " (18 + 3 + 21 = 42 characters) once, on the track-loss row below it, in the
+    // alert colour, 14 pixels lower (anchors 228 and 242); each part is also in the warnings.
     // REQ: OA-DSP-096, OA-DSP-097
     #[test]
-    fn the_strip_notices_join_into_the_one_notice_row() {
+    fn the_strip_notices_go_to_their_own_rows() {
         let mut s = loss_session(4);
         loss_frame(&mut s, 1, &[(0, 1)]);
         s.data_blocks_not_placed = 2;
@@ -9444,18 +9490,20 @@ mod tests {
             label: "UAL1".to_owned(),
             lost_ns: SECOND_NS,
         }];
-        append_data_block_notice(&mut s).expect("the joined notice fits its row");
-        let joined = "DATA BLOCK +2 NOT PLACED | TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1";
-        assert_eq!(joined.len(), 69);
-        assert_eq!(
-            rendered_texts(&s)
-                .iter()
-                .filter(|text| *text == joined)
-                .count(),
-            1
-        );
+        append_data_block_notice(&mut s).expect("the notices fit their rows");
+        let joined = "TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1";
+        assert_eq!(joined.len(), 42);
+        let rows = surveillance_text_rows(&s).unwrap();
+        let top_of = |text: &str| {
+            let hits: Vec<_> = rows.iter().filter(|row| row.text == text).collect();
+            assert_eq!(hits.len(), 1, "{text} drawn once");
+            hits[0].bounds.y0
+        };
+        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 226);
+        assert_eq!(top_of(joined), 240);
         assert_eq!(drawn_colour(&s, joined), Some(oa_display::palette::ALERT));
         let warnings = surveillance_current_warnings(&s).unwrap();
+        assert!(warnings.iter().any(|w| w == "DATA BLOCK +2 NOT PLACED"));
         for part in joined.split(" | ") {
             assert!(warnings.iter().any(|warning| warning == part), "{part}");
         }

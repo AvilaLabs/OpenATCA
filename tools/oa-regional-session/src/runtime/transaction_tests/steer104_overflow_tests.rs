@@ -101,7 +101,7 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
     assert_eq!(max_safety_bounds.x1, WHOLE_PROFILE_WIDTH as i32);
     let mut profile = overflow_profile(2).surveillance;
     profile.frame_width = WHOLE_PROFILE_WIDTH;
-    profile.frame_height = 342;
+    profile.frame_height = 356;
     profile.max_presentation_updates = 1;
     let required = oa_display::core::status_strip::regional_strip_minimum_width(
         oa_display::core::status_strip::RegionalStripProfile {
@@ -192,7 +192,7 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
     let mut profile = overflow_profile(2);
     profile.surveillance.max_ca_work_per_frame = 1;
     profile.surveillance.frame_width = WHOLE_PROFILE_WIDTH;
-    profile.surveillance.frame_height = 342;
+    profile.surveillance.frame_height = 356;
     let required = oa_display::core::status_strip::regional_strip_minimum_width(
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.surveillance.max_tracks,
@@ -727,7 +727,7 @@ fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: 
         final_monitor_config(100.0),
         *b"ZAU\0",
         800,
-        342,
+        356,
     );
     let assigned = seed_confirmed_final_monitor_track(&mut runtime, 410_000_000, 0);
     assert_eq!(assigned.final_monitor.status, FinalMonitorStatus::Available);
@@ -760,7 +760,7 @@ fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: 
         -870_000_000,
         90.0,
         800,
-        342,
+        356,
         oa_display::status_strip::regional_status_plan()
             .unwrap()
             .top_inset_px(),
@@ -812,7 +812,7 @@ fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: 
         .expect("actual regional presenter composes bounded compact warnings");
 
     let spec = regional_frame_spec(&runtime).expect("compact frame geometry is available");
-    assert_eq!((spec.width, spec.height), (800, 342));
+    assert_eq!((spec.width, spec.height), (800, 356));
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
@@ -864,7 +864,7 @@ fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
         final_monitor_config(100.0),
         *b"ZAU\0",
         800,
-        342,
+        356,
     );
     let assigned = seed_confirmed_final_monitor_track(&mut runtime, 410_000_000, 0);
     assert_eq!(assigned.final_monitor.status, FinalMonitorStatus::Available);
@@ -912,7 +912,7 @@ fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
         -870_000_000,
         90.0,
         800,
-        342,
+        356,
         oa_display::status_strip::regional_status_plan()
             .unwrap()
             .top_inset_px(),

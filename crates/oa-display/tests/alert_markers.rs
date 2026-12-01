@@ -980,7 +980,7 @@ fn budget_selects_drawable_warning_before_unlocated_or_off_map_warning() {
             assert_eq!(stats.off_map, u64::from(low.position_known == 1));
             let label = texts(&list).iter().position(|text| text == "W").unwrap();
             assert_eq!(list.texts.x.get(label).copied(), Some(6_400));
-            assert_eq!(list.texts.y.get(label).copied(), Some(6_848));
+            assert_eq!(list.texts.y.get(label).copied(), Some(6_960));
             assert_eq!(list.circles.x.len(), ALERT_CIRCLES_PER_MARKER);
             assert!(texts(&list).iter().any(|text| text == "MSAW +1 NOT SHOWN"));
         }
@@ -1024,7 +1024,7 @@ fn budget_selects_drawable_warning_before_unlocated_or_off_map_warning() {
             assert_eq!(stats.off_map, expected_off_map);
             let label = texts(&list).iter().position(|text| text == "W").unwrap();
             assert_eq!(list.texts.x.get(label).copied(), Some(6_400));
-            assert_eq!(list.texts.y.get(label).copied(), Some(6_848));
+            assert_eq!(list.texts.y.get(label).copied(), Some(6_960));
             assert_eq!(list.circles.x.len(), ALERT_CIRCLES_PER_MARKER);
             assert!(texts(&list).iter().any(|text| text == "FINAL +1 NOT SHOWN"));
         }

@@ -618,8 +618,8 @@ fn planned_minimum_height_fits_padded_selection_at_the_strip_boundary() {
     let plan = regional_status_plan().unwrap();
     let inset = plan.top_inset_px();
     let minimum = plan.minimum_frame_height_with_selection().unwrap();
-    assert_eq!(inset, 266);
-    assert_eq!(minimum, 342);
+    assert_eq!(inset, 280);
+    assert_eq!(minimum, 356);
     let state = selected_interaction();
     let mut too_short = list_new(display_caps(2, 128)).unwrap();
     let before = too_short.clone();
