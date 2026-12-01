@@ -154,7 +154,10 @@ verification credit for a proof would need a DO-333 mapping and a soundness argu
 
 ### 7.3 Software from outside the project
 
-- **No third-party code.** The shipped software contains none.
+- **No third-party code.** The shipped software contains none. The approved cryptography policy
+  ([CRYPTOGRAPHY_POLICY_DRAFT](../security/CRYPTOGRAPHY_POLICY_DRAFT.md)) admits one exception,
+  not yet built: a FIPS 140-3 validated module (AWS-LC) for node-to-node links. Under RULESET F6 it
+  will run only in a separate gateway process, outside the safety functions.
 - **The operating system, firmware and the Rust standard library** are treated as commercial
   off-the-shelf software. The safety functions must detect and contain their faults. That
   analysis belongs to the subsystem hazard analysis.

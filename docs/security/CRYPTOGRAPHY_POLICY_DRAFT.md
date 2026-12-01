@@ -1,4 +1,4 @@
-**Status:** Proposal, under review.
+**Status:** Approved by the project owner on 2026-12-01 under RULESET F1 and F6. Where cryptography is a security function, it uses the validated modules named below. The project's own SHA-256 is used only to identify content. AWS-LC is the only outside code this policy admits. It runs only in the gateway adapter process, never in tracking, alerting or display, and it enters the repository only when that gateway is built.
 
 # Cryptography and transport policy
 
