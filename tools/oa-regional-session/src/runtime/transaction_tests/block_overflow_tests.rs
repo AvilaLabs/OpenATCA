@@ -1,12 +1,12 @@
 use super::*;
 
-// Open-alert table room above the MSAW limit, so the conflict-alert table is not the binding one.
-const OPEN_ALERT_HEADROOM: usize = oa_display::core::alert_markers::MAX_ALERT_MARKERS;
-
 fn overflow_profile(track_capacity: usize) -> RegionalRunProfile {
     let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
     profile.surveillance.max_tracks = track_capacity;
     profile.surveillance.max_candidate_pairs = track_capacity * (track_capacity - 1) / 2;
+    // Derived from the MSAW bound, not inherited: the conflict-alert open table holds one row per
+    // track, and the scenes use at least 129 tracks, so it is never smaller than the 128-entry MSAW
+    // open table whose refusal the scenes exercise and is not the binding limit.
     profile.surveillance.max_open_alerts = track_capacity;
     profile.max_flights = track_capacity;
     profile
@@ -246,8 +246,7 @@ fn valid_open_table_limit_discloses_one_refused_warning_and_keeps_notice_next_fr
     const TRACKS: usize = 129;
     const OPEN_LIMIT: usize = 128;
 
-    let mut profile = overflow_profile(TRACKS);
-    profile.surveillance.max_open_alerts = OPEN_LIMIT + OPEN_ALERT_HEADROOM;
+    let profile = overflow_profile(TRACKS);
     let mut runtime = overflow_runtime(profile);
     let service = crate::msaw_bridge::regional_msaw_synthetic_with_reported_open_limit_for_test(
         TRACKS,
@@ -382,8 +381,7 @@ fn valid_open_table_limit_discloses_one_refused_warning_and_keeps_notice_next_fr
 fn mixed_grade_open_table_refusal_is_disclosed_by_runtime_notice() {
     const TRACKS: usize = 129;
     const OPEN_LIMIT: usize = 128;
-    let mut profile = overflow_profile(TRACKS);
-    profile.surveillance.max_open_alerts = OPEN_LIMIT + OPEN_ALERT_HEADROOM;
+    let profile = overflow_profile(TRACKS);
     let mut runtime = overflow_runtime(profile);
     let service = crate::msaw_bridge::regional_msaw_synthetic_with_reported_open_limit_for_test(
         TRACKS,
@@ -452,5 +450,632 @@ fn mixed_grade_open_table_refusal_is_disclosed_by_runtime_notice() {
     assert_eq!(
         overflow_count(&next_rows, "MSAW +1 NOT SHOWN (1 WARNING)"),
         1
+    );
+}
+
+// The smallest rendered canvas: the 244 px strip plus the 76 px selection reserve.
+const COMPACT_WIDTH: u32 = 800;
+const COMPACT_HEIGHT: u32 = 320;
+// The shortened block's lowest row would meet the bottom caption at 320 px, so the declutter
+// scene uses the 356 px canvas of the previous minimum.
+const DECLUTTER_HEIGHT: u32 = 356;
+
+fn dimensioned_runtime(
+    mut profile: RegionalRunProfile,
+    centre: [u8; 4],
+    frame_width: u32,
+    frame_height: u32,
+) -> RegionalRuntime {
+    profile.surveillance.frame_width = frame_width;
+    profile.surveillance.frame_height = frame_height;
+    let model = synthetic_model().expect("public synthetic adaptation");
+    let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode synthetic model");
+    regional_new_with_profile(
+        model,
+        oa_sha256::sha256(&snapshot),
+        centre,
+        SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 90.0,
+        },
+        profile,
+    )
+    .expect("bounded dimensioned runtime")
+}
+
+/// Four scans of one confirmed track `N123AB` at the view centre with its flight plan. A tagged
+/// track has the unknown position accuracy, which the data block shows as the `LQ` tag.
+fn seed_single_track(
+    runtime: &mut RegionalRuntime,
+    tagged: bool,
+    squawk_code: Option<u16>,
+) -> RegionalFrame {
+    let mut latest = None;
+    for scan in 0_i64..4 {
+        let time_ns = (scan + 1) * surveillance::SECOND_NS;
+        let mut batch = single_track_batch(time_ns, time_ns, 410_000_000, 0, scan == 0);
+        for event in &mut batch.events {
+            event.centre = runtime.centre;
+            if let crate::EventKind::Position {
+                accuracy, squawk, ..
+            } = &mut event.kind
+            {
+                if tagged {
+                    *accuracy = crate::input::PositionAccuracy::UNKNOWN;
+                }
+                *squawk = squawk_code;
+            }
+        }
+        latest = Some(regional_step(runtime, &batch).expect("single track frame"));
+    }
+    latest.expect("four scans produce a frame")
+}
+
+fn warning_marker(
+    address: u32,
+    lat_e7: i32,
+    lon_e7: i32,
+) -> oa_display::core::alert_markers::AlertMarker {
+    oa_display::core::alert_markers::AlertMarker {
+        address,
+        lat_e7,
+        lon_e7,
+        state: oa_display::core::alert_markers::MarkerState::Warning,
+        position_known: 1,
+        reserved: [0; 2],
+    }
+}
+
+fn compact_projection(width: u32, height: u32) -> oa_display::core::project::Projection {
+    oa_display::core::project::projection_new(
+        410_000_000,
+        -870_000_000,
+        90.0,
+        width,
+        height,
+        oa_display::status_strip::regional_status_plan()
+            .unwrap()
+            .top_inset_px(),
+    )
+    .expect("known compact runtime input view is valid")
+}
+
+fn block_rows_at(
+    rows: &[surveillance::SurveillanceTextRow],
+    callsign: &surveillance::SurveillanceTextRow,
+) -> Vec<surveillance::SurveillanceTextRow> {
+    rows.iter()
+        .filter(|row| {
+            row.bounds.x0 == callsign.bounds.x0
+                && row.bounds.y0 >= callsign.bounds.y0
+                && row.bounds.y0 <= callsign.bounds.y0 + 3 * 14
+        })
+        .cloned()
+        .collect()
+}
+
+/// Everything one covered-block scene measures before the obstacles go in.
+struct BlockScene {
+    runtime: RegionalRuntime,
+    projection: oa_display::core::project::Projection,
+    target: (i32, i32),
+    centre: (i32, i32),
+    block_width: i32,
+    block_height: i32,
+    callsign_width: i32,
+    callsign_height: i32,
+    lower_block_texts: Vec<String>,
+    lines_before: usize,
+}
+
+fn block_scene(tagged: bool, squawk: Option<u16>, frame_height: u32) -> BlockScene {
+    let mut runtime =
+        dimensioned_runtime(overflow_profile(8), *b"ZAU\0", COMPACT_WIDTH, frame_height);
+    let frame = seed_single_track(&mut runtime, tagged, squawk);
+    let track = frame
+        .surveillance
+        .tracks
+        .iter()
+        .find(|track| track.address == 0x000abc)
+        .expect("the confirmed track is published");
+    let target = (track.lat_e7, track.lon_e7);
+    let initial_rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    let callsign = initial_rows
+        .iter()
+        .find(|row| row.text == "N123AB")
+        .expect("the actual tracker output has its full callsign block");
+    let block_rows = block_rows_at(&initial_rows, callsign);
+    let block_right = block_rows.iter().map(|row| row.bounds.x1).max().unwrap();
+    let block_bottom = block_rows.iter().map(|row| row.bounds.y1).max().unwrap();
+    let block_width = block_right - callsign.bounds.x0;
+    let block_height = block_bottom - callsign.bounds.y0;
+    let lower_block_texts: Vec<_> = block_rows
+        .iter()
+        .filter(|row| row.bounds.y0 > callsign.bounds.y0)
+        .map(|row| row.text.clone())
+        .collect();
+    assert!(!lower_block_texts.is_empty());
+    assert!(block_height > callsign.bounds.y1 - callsign.bounds.y0);
+    if tagged {
+        assert!(
+            lower_block_texts.iter().any(|text| text == "UNC LQ"),
+            "the unknown-accuracy track's block carries its `UNC LQ` tag: {lower_block_texts:?}"
+        );
+    }
+    let projection = compact_projection(COMPACT_WIDTH, frame_height);
+    let centre = oa_display::core::project::project(&projection, target.0, target.1)
+        .expect("the target projects into the compact frame");
+    let lines_before =
+        surveillance::surveillance_overlay_primitive_counts(&runtime.surveillance).lines;
+    BlockScene {
+        runtime,
+        projection,
+        target,
+        centre: (centre.0 / 16, centre.1 / 16),
+        block_width,
+        block_height,
+        callsign_width: callsign.bounds.x1 - callsign.bounds.x0,
+        callsign_height: callsign.bounds.y1 - callsign.bounds.y0,
+        lower_block_texts,
+        lines_before,
+    }
+}
+
+impl BlockScene {
+    /// Six MSAW warning markers in the band just above the callsign row, at the three bounded
+    /// horizontal distances on both sides: layout obstacles, not detector evidence. Together they
+    /// cover every candidate the placer tries for the whole block.
+    fn upper_band_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
+        let callsign_candidate_top = self.centre.1 - self.callsign_height / 2;
+        let full_candidate_top = self.centre.1 - self.block_height / 2;
+        let warning_y = callsign_candidate_top - 10;
+        assert!(warning_y + 9 <= callsign_candidate_top);
+        assert!(warning_y + 9 > full_candidate_top);
+        let mut markers = Vec::new();
+        for distance in [60_i32, 160, 320] {
+            for direction in [-1_i32, 1] {
+                let candidate_x0 = if direction > 0 {
+                    self.centre.0 + distance
+                } else {
+                    self.centre.0 - distance - self.block_width
+                };
+                let warning_x = candidate_x0 + self.block_width / 2;
+                let (lat, lon) = oa_display::core::project::unproject(
+                    &self.projection,
+                    warning_x * 16,
+                    warning_y * 16,
+                )
+                .expect("bounded upper-band point converts to geographic coordinates");
+                markers.push(warning_marker(
+                    0x00ad_0200 + u32::try_from(markers.len()).unwrap(),
+                    lat,
+                    lon,
+                ));
+            }
+        }
+        markers
+    }
+
+    /// The target's own warning marker, then six obstacles that each cover the callsign-row
+    /// candidate at one of the three bounded distances on either side. The glyph uses a 10 px
+    /// font and a five-pixel label offset, so aligning the point 7 px below the candidate's top
+    /// puts its padded bounds in the callsign's vertical band.
+    fn callsign_band_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
+        let mut markers = vec![warning_marker(0x000abc, self.target.0, self.target.1)];
+        let candidate_top_y = self.centre.1 - self.callsign_height / 2;
+        for (distance_index, distance) in [60_i32, 160, 320].into_iter().enumerate() {
+            for direction in [-1_i32, 1] {
+                let candidate_center_x = if direction > 0 {
+                    self.centre.0 + distance + self.callsign_width / 2
+                } else {
+                    self.centre.0 - distance - self.callsign_width / 2
+                };
+                let (lat, lon) = oa_display::core::project::unproject(
+                    &self.projection,
+                    candidate_center_x * 16,
+                    (candidate_top_y + 7) * 16,
+                )
+                .expect("bounded compact warning candidate maps to geographic coordinates");
+                markers.push(warning_marker(
+                    0x00ad_0100
+                        + u32::try_from(distance_index * 2 + usize::from(direction > 0))
+                            .expect("six bounded warning addresses"),
+                    lat,
+                    lon,
+                ));
+            }
+        }
+        markers.sort_unstable_by_key(|marker| marker.address);
+        markers
+    }
+
+    /// Six obstacles in the part of each candidate that only the whole block covers (its
+    /// `MODE A` row is wider than the callsign, tag and altitude rows kept by the shortened form).
+    fn beyond_short_block_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
+        let mut markers = Vec::new();
+        let reach = (self.block_width + self.callsign_width) / 2;
+        for distance in [60_i32, 160, 320] {
+            for direction in [-1_i32, 1] {
+                let x = if direction > 0 {
+                    self.centre.0 + distance + reach
+                } else {
+                    self.centre.0 - distance - reach
+                };
+                let (lat, lon) = oa_display::core::project::unproject(
+                    &self.projection,
+                    x * 16,
+                    (self.centre.1 + 5) * 16,
+                )
+                .expect("bounded point converts to geographic coordinates");
+                markers.push(warning_marker(
+                    0x00ad_0300 + u32::try_from(markers.len()).unwrap(),
+                    lat,
+                    lon,
+                ));
+            }
+        }
+        markers
+    }
+
+    /// Put the markers into the completed frame and redraw the controls, which re-places blocks.
+    fn obstruct(&mut self, markers: &[oa_display::core::alert_markers::AlertMarker]) {
+        surveillance::inject_msaw_markers_for_test(&mut self.runtime.surveillance, markers)
+            .expect("markers fit the reserved MSAW rows");
+        regional_console_overlay(&mut self.runtime, "")
+            .expect("actual presenter lays out the obstacles and the fallback");
+    }
+
+    fn dashes_added(&self) -> usize {
+        surveillance::surveillance_overlay_primitive_counts(&self.runtime.surveillance)
+            .lines
+            .checked_sub(self.lines_before)
+            .expect("redraw never removes the base lines")
+    }
+}
+
+// Mutation killed: draw part of a block that cannot be placed, leave it out of the NOT PLACED
+// count, mark the symbol of a block that held no tag, or let a row move onto a warning.
+// The fixture's block is `N123AB` and `100 00` (no tag: the track has accuracy, no ground report
+// and no doubt): the shortened form (no speed) is as wide and as high as the whole block, so the
+// same six warnings obstruct both and the block is not placed. No row of it is drawn, it is
+// counted once, and, having held no tag, it leaves no dashes on the symbol.
+// REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
+#[test]
+fn a_block_that_cannot_be_placed_is_counted_and_drawn_nowhere() {
+    let mut scene = block_scene(false, None, COMPACT_HEIGHT);
+    let markers = scene.upper_band_markers();
+    scene.obstruct(&markers);
+    let runtime = &scene.runtime;
+
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 6);
+    assert!(
+        !rows.iter().any(|row| row.text == "N123AB"),
+        "the callsign row of a block that is not placed is not drawn"
+    );
+    assert!(rows
+        .iter()
+        .all(|row| !scene.lower_block_texts.contains(&row.text)));
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +1 NOT PLACED"), 1);
+    assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
+    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
+    assert!(warnings.iter().any(|w| w == "DATA BLOCK +1 NOT PLACED"));
+    assert_eq!(
+        scene.dashes_added(),
+        0,
+        "a block with no tag leaves no mark"
+    );
+    super::overflow_pixels::assert_all_text_disjoint(runtime);
+    super::overflow_pixels::assert_notice_isolated(
+        runtime,
+        "DATA BLOCK +1 NOT PLACED",
+        oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
+    );
+    assert!(!regional_pixels(runtime).unwrap().is_empty());
+}
+
+// Mutation killed: forget the dashed outline of an unplaced block that held a tag, or draw it
+// outside the symbol footprint.
+// The same scene with the unknown-accuracy track, whose block shows the tag `UNC LQ`: the block is
+// unplaced the same way and the symbol gets UNPLACED_MARK_LINES dashes (3 on each of 4 sides).
+// REQ: OA-REG-019, OA-DSP-085
+#[test]
+fn an_unplaced_block_that_held_a_tag_leaves_the_dashed_outline_on_its_symbol() {
+    let mut scene = block_scene(true, None, COMPACT_HEIGHT);
+    let markers = scene.upper_band_markers();
+    scene.obstruct(&markers);
+    let runtime = &scene.runtime;
+
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    assert!(!rows.iter().any(|row| row.text == "N123AB"));
+    assert!(rows.iter().all(|row| row.text != "UNC LQ"));
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +1 NOT PLACED"), 1);
+    assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
+    assert_eq!(
+        scene.dashes_added(),
+        oa_display::core::traffic::UNPLACED_MARK_LINES
+    );
+    super::overflow_pixels::assert_all_text_disjoint(runtime);
+}
+
+// Mutation killed: count a block that fits only shortened as unplaced, or draw the dropped row.
+// The block has four rows (`N123AB`, `100 00`, `UNC LQ`, `MODE A 1200 AGE 0s`); its `MODE A` row
+// is 184 px wide against the 64 px of the others. Six warnings sit in the part of each candidate
+// that only the whole block covers, so the whole block is refused and the shortened block (the
+// callsign, the altitude without its speed and the tag) is placed: counted DECLUTTERED, never
+// NOT PLACED, with no dashes on the symbol and the dropped rows drawn nowhere.
+// REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
+#[test]
+fn a_block_that_fits_only_shortened_is_counted_decluttered_and_drops_the_extra_rows() {
+    let mut scene = block_scene(true, Some(0o1200), DECLUTTER_HEIGHT);
+    assert!(scene.block_width > scene.callsign_width);
+    let markers = scene.beyond_short_block_markers();
+    scene.obstruct(&markers);
+    let runtime = &scene.runtime;
+
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    // The two 320 px candidates lie outside the 800 px frame, so their markers are off the map and
+    // counted as such; the other four are drawn.
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 4);
+    assert!(rows.iter().any(|row| row.text.contains(" OFF 2 ")));
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +1 DECLUTTERED"), 1);
+    assert!(rows.iter().all(|row| !row.text.contains("NOT PLACED")));
+    assert!(rows.iter().any(|row| row.text == "N123AB"));
+    assert!(rows.iter().any(|row| row.text == "UNC LQ"));
+    assert!(rows.iter().all(|row| !row.text.starts_with("MODE A 1200")));
+    assert!(rows.iter().all(|row| row.text != "100 00"));
+    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
+    assert!(warnings.iter().any(|w| w == "DATA BLOCK +1 DECLUTTERED"));
+    assert_eq!(scene.dashes_added(), 0, "a placed block leaves no mark");
+    super::overflow_pixels::assert_all_text_disjoint(runtime);
+    super::overflow_pixels::assert_notice_isolated(
+        runtime,
+        "DATA BLOCK +1 DECLUTTERED",
+        oa_display::core::status_strip::StatusStripRow::TrackLoss,
+    );
+}
+
+// Both cases use the same actual compact compositor, with independently pinned notice literals.
+fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: &str) {
+    let mut scene = block_scene(false, None, COMPACT_HEIGHT);
+    if include_second_target {
+        // A second actual tracker address at the same view point, from normalized reports; the
+        // later layout must account for both independently omitted blocks.
+        for scan in 5_i64..=8 {
+            regional_step(
+                &mut scene.runtime,
+                &low_altitude_population_batch_with_address_range(
+                    scan * surveillance::SECOND_NS,
+                    0x00ab_c200,
+                    1,
+                ),
+            )
+            .expect("second normalized tracker target is admitted");
+        }
+    }
+    let markers = scene.callsign_band_markers();
+    scene.obstruct(&markers);
+    let runtime = &scene.runtime;
+
+    let spec = regional_frame_spec(runtime).expect("compact frame geometry is available");
+    assert_eq!((spec.width, spec.height), (COMPACT_WIDTH, COMPACT_HEIGHT));
+    super::overflow_pixels::assert_all_text_disjoint(runtime);
+
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("compact runtime exposes actual rendered text rows");
+    let notice = rows
+        .iter()
+        .find(|row| row.text == expected_notice)
+        .expect("exhausted candidate layout reports omitted full blocks");
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 7);
+    assert!(!rows.iter().any(|row| row.text == "N123AB"));
+    assert!(
+        rows.iter()
+            .all(|row| !scene.lower_block_texts.contains(&row.text)),
+        "no row of an unplaced block is drawn"
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row.text == notice.text).count(),
+        1,
+        "only one shared-plan omission line is rendered"
+    );
+    assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
+    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)
+        .expect("current runtime warnings include rendered omissions");
+    assert!(
+        warnings.iter().any(|warning| warning == &notice.text),
+        "the exact omission count reaches the existing warning channel"
+    );
+    super::overflow_pixels::assert_notice_isolated(
+        runtime,
+        &notice.text,
+        oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
+    );
+}
+
+// Mutation killed: silently omit an exhausted block, or always format a count of two.
+// REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
+#[test]
+fn exhausted_compact_scene_keeps_warnings_clear_and_reports_unplaced_blocks() {
+    assert_exhausted_compact_scene(false, "DATA BLOCK +1 NOT PLACED");
+}
+
+// Mutation killed: always format one omission instead of the actual two normalized tracks.
+// REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
+#[test]
+fn exhausted_compact_scene_reports_two_real_unplaced_blocks() {
+    assert_exhausted_compact_scene(true, "DATA BLOCK +2 NOT PLACED");
+}
+
+fn spatial_low_altitude_batch(receipt_ns: i64, first_address: u32, count: usize) -> ReceiptBatch {
+    const LOW_ADDRESS_ORIGIN: u32 = 0x00ab_c200;
+    let mut events = Vec::with_capacity(count);
+    for index in 0..count {
+        let address = first_address + u32::try_from(index).expect("bounded address count");
+        let ordinal = usize::try_from(address - LOW_ADDRESS_ORIGIN).expect("fixture address base");
+        let latitude_e7 = 410_000_000
+            + i32::try_from(ordinal / 8).expect("bounded fixture latitude") * 700_000
+            - 5_600_000;
+        let longitude_e7 =
+            -869_000_000 + i32::try_from(ordinal % 8).expect("bounded fixture longitude") * 900_000;
+        let callsign = format!("N{ordinal:05}");
+        let line = format!(
+            "v1\t{receipt_ns}\t{receipt_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{address:06x}\tZAU1\tPOS\t{latitude_e7}\t{longitude_e7}\t100\t0\t0\t0\tCALLSIGN\t{callsign}",
+            index + 1
+        );
+        events.push(parse_event_line(&line).expect("valid spatial synthetic position"));
+    }
+    ReceiptBatch {
+        receipt_ns,
+        source_clock_regressions: 0,
+        events,
+    }
+}
+
+fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
+    const TRACKS: usize = 130;
+    const OPEN_LIMIT: usize = 128;
+    const FIRST_LOW_ADDRESS: u32 = 0x00ab_c200;
+
+    // The attached provider still uses its real 128-entry open table and receives 129 live
+    // violating reports; the profile reserves 130 rows, one more than the table holds.
+    let profile = overflow_profile(TRACKS);
+    let mut runtime = dimensioned_runtime(profile, *b"ZAU1", 2_400, frame_height);
+    let service = crate::msaw_bridge::regional_msaw_synthetic_with_reported_open_limit_for_test(
+        TRACKS,
+        TRACKS,
+        OPEN_LIMIT,
+        OPEN_LIMIT,
+        profile.surveillance.max_frames,
+    )
+    .expect("synthetic service has a real 128-entry open table");
+    assert_eq!(
+        crate::msaw_bridge::regional_msaw_row_limit(&service),
+        TRACKS
+    );
+    assert_eq!(
+        crate::msaw_bridge::regional_msaw_alert_limit(&service),
+        OPEN_LIMIT
+    );
+    regional_attach_msaw(&mut runtime, service).expect("valid open-table limit is admitted");
+
+    // One flight-plan track at 1 s: the only FLIGHT operation of the run.
+    seed_single_track(&mut runtime, false, None);
+    for scan in 5_i64..=8 {
+        let batch =
+            spatial_low_altitude_batch(scan * surveillance::SECOND_NS, FIRST_LOW_ADDRESS + 1, 128);
+        regional_step(&mut runtime, &batch)
+            .expect("128 synthetic positions complete the normal provider cycle");
+    }
+    let mut overflow = None;
+    for scan in 9_i64..=11 {
+        let batch = spatial_low_altitude_batch(
+            scan * surveillance::SECOND_NS,
+            FIRST_LOW_ADDRESS,
+            TRACKS - 1,
+        );
+        overflow = Some(
+            regional_step(&mut runtime, &batch)
+                .expect("129 synthetic positions complete the normal provider cycle"),
+        );
+    }
+    let overflow = overflow.expect("overflow scans produce a complete runtime frame");
+    let msaw = overflow
+        .surveillance
+        .msaw
+        .as_ref()
+        .expect("actual attached MSAW provider output");
+    assert!(msaw.synthetic);
+    assert!(msaw.evaluation_attempted);
+    assert_eq!(msaw.open.len(), OPEN_LIMIT);
+    assert_eq!(msaw.open_table_refused, 1);
+    assert_eq!(msaw.open_table_refused_caution, 0);
+    assert_eq!(msaw.open_table_refused_warning, 1);
+    let safety = overflow
+        .surveillance
+        .safety_stats
+        .expect("actual safety presenter accounting");
+    // Banner states: MSAW degraded and conflict alert degraded for development settings (this
+    // runtime has no issued preset) = 2 nets, plus 4 feeds = 6 lines. Area proximity and approach
+    // path, never reported, take no row and are named on the `NOT PROVIDED` line. The box fits 2
+    // lines, so 1 state line is kept and 6 - 1 = 5 are hidden.
+    assert_eq!(safety.nets_shown, 2);
+    assert_eq!(safety.not_provided, 2);
+    assert_eq!(safety.feeds_shown, 4);
+    assert_eq!(safety.banner_lines, 2);
+    assert_eq!(safety.banner_hidden, 5);
+    let console = "C".repeat(MAX_OPERATOR_CONSOLE_BYTES);
+    regional_console_overlay(&mut runtime, &console)
+        .expect("the overflow notice and the full console compose into a valid frame");
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("whole composed display list text evidence");
+    let console_line = "C".repeat(MAX_OPERATOR_CONSOLE_BYTES / 2);
+    assert_eq!(overflow_count(&rows, &console_line), 2);
+    assert_eq!(overflow_count(&rows, "MSAW +1 NOT SHOWN (1 WARNING)"), 1);
+    assert!(rows.iter().any(|row| row.text == "MSAW PARTIAL"));
+    assert_eq!(overflow_count(&rows, "FEED FLIGHT LOST 10.0S"), 1);
+    // The lost feed outranks the net states and keeps the banner row; the 5 hidden states are
+    // the other 5 of the 6 lines (see the net and feed counts above).
+    assert_eq!(overflow_count(&rows, "+5 MORE STATES NOT SHOWN"), 1);
+    assert_eq!(overflow.surveillance.displayed, 130);
+    super::overflow_pixels::assert_notice_isolated(
+        &runtime,
+        "MSAW +1 NOT SHOWN (1 WARNING)",
+        oa_display::core::status_strip::StatusStripRow::MsawOverflow,
+    );
+    runtime
+}
+
+/// The drawn blocks of the composed scene: each of its 129 spatial tracks has the two-row block
+/// `001` / `UNC LQ` (altitude in hundreds of feet, and the tag of an unknown accuracy).
+fn composed_blocks_drawn(runtime: &RegionalRuntime) -> (usize, usize) {
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("composed display list text rows");
+    (
+        overflow_count(&rows, "001"),
+        overflow_count(&rows, "UNC LQ"),
+    )
+}
+
+// Mutation killed: drop an overflow row or allow it to collide with other status/map text.
+// The review canvas has room for every block: no omission notice, all 129 two-row blocks drawn.
+// REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
+#[test]
+fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
+    let runtime = composed_overflow_runtime(1_600);
+    super::overflow_pixels::assert_all_text_disjoint(&runtime);
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    assert!(rows.iter().all(|row| !row.text.starts_with("DATA BLOCK")));
+    assert_eq!(composed_blocks_drawn(&runtime), (129, 129));
+    // 128 retained MSAW alerts are drawn; the 129th was refused by the open table.
+    assert_eq!(overflow_count(&rows, "W"), 128);
+}
+
+// The compact canvas cannot place every block. Of the 129 blocks, 6 are not placed: the notice
+// counts exactly those (129 - 6 = 123 blocks drawn, no row of the other six drawn), and each of
+// the six held the `UNC LQ` tag, so each leaves UNPLACED_MARK_LINES dashes on its symbol (the
+// review canvas, where nothing is unplaced, has that many fewer target lines on the symbol layer).
+// REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
+#[test]
+fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
+    let review = composed_overflow_runtime(1_600);
+    let runtime = composed_overflow_runtime(1_000);
+    super::overflow_pixels::assert_all_text_disjoint(&runtime);
+    let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +6 NOT PLACED"), 1);
+    assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
+    assert_eq!(composed_blocks_drawn(&runtime), (123, 123));
+    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
+    assert!(warnings.iter().any(|w| w == "DATA BLOCK +6 NOT PLACED"));
+    assert_eq!(
+        surveillance::surveillance_symbol_layer_target_lines(&runtime.surveillance)
+            - surveillance::surveillance_symbol_layer_target_lines(&review.surveillance),
+        6 * oa_display::core::traffic::UNPLACED_MARK_LINES
+    );
+    super::overflow_pixels::assert_notice_isolated(
+        &runtime,
+        "DATA BLOCK +6 NOT PLACED",
+        oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
     );
 }

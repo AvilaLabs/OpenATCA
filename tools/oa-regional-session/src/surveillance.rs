@@ -4375,41 +4375,7 @@ fn surveillance_present_controls_inner(
     }
     s.failed = true;
     s.presentation_updates += 1;
-    list.lines.x0.truncate(base.lines);
-    list.lines.y0.truncate(base.lines);
-    list.lines.x1.truncate(base.lines);
-    list.lines.y1.truncate(base.lines);
-    list.lines.colour.truncate(base.lines);
-    list.lines.layer.truncate(base.lines);
-    list.lines.width.truncate(base.lines);
-    list.rects.x0.truncate(base.rects);
-    list.rects.y0.truncate(base.rects);
-    list.rects.x1.truncate(base.rects);
-    list.rects.y1.truncate(base.rects);
-    list.rects.colour.truncate(base.rects);
-    list.rects.layer.truncate(base.rects);
-    list.circles.x.truncate(base.circles);
-    list.circles.y.truncate(base.circles);
-    list.circles.r.truncate(base.circles);
-    list.circles.colour.truncate(base.circles);
-    list.circles.layer.truncate(base.circles);
-    list.polylines.start.truncate(base.polylines);
-    list.polylines.len.truncate(base.polylines);
-    list.polylines.colour.truncate(base.polylines);
-    list.polylines.layer.truncate(base.polylines);
-    list.polylines.width.truncate(base.polylines);
-    list.poly_x.truncate(base.poly_vertices);
-    list.poly_y.truncate(base.poly_vertices);
-    list.texts.x.truncate(base.texts);
-    list.texts.y.truncate(base.texts);
-    list.texts.size.truncate(base.texts);
-    list.texts.align.truncate(base.texts);
-    list.texts.colour.truncate(base.texts);
-    list.texts.layer.truncate(base.texts);
-    list.texts.start.truncate(base.texts);
-    list.texts.len.truncate(base.texts);
-    list.text.truncate(base.bytes);
-    list.layers_used = base.layers;
+    truncate_to_overlay_base(list, base);
     s.overlay_base = Some(base);
     oa_display::interaction::present_interaction(
         interaction,
@@ -4463,6 +4429,68 @@ fn surveillance_present_controls_inner(
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
     Ok(digest)
+}
+
+fn truncate_to_overlay_base(list: &mut DisplayList, base: OverlayBase) {
+    list.lines.x0.truncate(base.lines);
+    list.lines.y0.truncate(base.lines);
+    list.lines.x1.truncate(base.lines);
+    list.lines.y1.truncate(base.lines);
+    list.lines.colour.truncate(base.lines);
+    list.lines.layer.truncate(base.lines);
+    list.lines.width.truncate(base.lines);
+    list.rects.x0.truncate(base.rects);
+    list.rects.y0.truncate(base.rects);
+    list.rects.x1.truncate(base.rects);
+    list.rects.y1.truncate(base.rects);
+    list.rects.colour.truncate(base.rects);
+    list.rects.layer.truncate(base.rects);
+    list.circles.x.truncate(base.circles);
+    list.circles.y.truncate(base.circles);
+    list.circles.r.truncate(base.circles);
+    list.circles.colour.truncate(base.circles);
+    list.circles.layer.truncate(base.circles);
+    list.polylines.start.truncate(base.polylines);
+    list.polylines.len.truncate(base.polylines);
+    list.polylines.colour.truncate(base.polylines);
+    list.polylines.layer.truncate(base.polylines);
+    list.polylines.width.truncate(base.polylines);
+    list.poly_x.truncate(base.poly_vertices);
+    list.poly_y.truncate(base.poly_vertices);
+    list.texts.x.truncate(base.texts);
+    list.texts.y.truncate(base.texts);
+    list.texts.size.truncate(base.texts);
+    list.texts.align.truncate(base.texts);
+    list.texts.colour.truncate(base.texts);
+    list.texts.layer.truncate(base.texts);
+    list.texts.start.truncate(base.texts);
+    list.texts.len.truncate(base.texts);
+    list.text.truncate(base.bytes);
+    list.layers_used = base.layers;
+}
+
+/// Test-only: append MSAW alert markers to the completed overlay base, as the provider's own
+/// markers are (after the priority-text start), so later control redraws keep them as obstacles.
+#[cfg(test)]
+pub(crate) fn inject_msaw_markers_for_test(
+    s: &mut Surveillance,
+    markers: &[oa_display::core::alert_markers::AlertMarker],
+) -> Result<oa_display::core::alert_markers::MarkerStats, String> {
+    let base = s
+        .overlay_base
+        .ok_or("no completed overlay base to extend")?;
+    truncate_to_overlay_base(&mut s.scope.list, base);
+    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        markers,
+        &vec![false; markers.len()],
+        markers.len(),
+        oa_display::core::alert_markers::ProducerRefusalCounts::default(),
+    )
+    .map_err(err)?;
+    s.overlay_base = Some(capture_overlay_base(&s.scope.list)?);
+    Ok(stats)
 }
 
 fn capture_overlay_base(list: &DisplayList) -> Result<OverlayBase, String> {
@@ -4551,6 +4579,22 @@ pub(crate) fn surveillance_overlay_primitive_counts(s: &Surveillance) -> Overlay
         text_bytes: s.scope.list.text.len(),
         layers_used: s.scope.list.layers_used,
     }
+}
+
+/// Test-only: target-coloured lines on the symbol layer, which include the dashed outlines of
+/// unplaced blocks.
+#[cfg(test)]
+pub(crate) fn surveillance_symbol_layer_target_lines(s: &Surveillance) -> usize {
+    let lines = &s.scope.list.lines;
+    lines
+        .colour
+        .iter()
+        .zip(&lines.layer)
+        .filter(|&(&colour, &layer)| {
+            colour == oa_display::palette::TARGET
+                && layer == oa_display::core::traffic::LAYER_SYMBOL
+        })
+        .count()
 }
 
 #[cfg(test)]
