@@ -855,10 +855,15 @@ fn exhausted_compact_scene_reports_two_real_unplaced_blocks() {
     assert_exhausted_compact_scene(true, "DATA BLOCK +2 NOT PLACED");
 }
 
-// Mutation killed: skip the validated callsign-only fallback after the full block is obstructed.
-// REQ: OA-REG-019, OA-DSP-078
+// Mutation killed: draw part of a block that cannot be placed, or leave it out of the NOT PLACED
+// count.
+// The fixture's block is `N123AB` and `100 00` (no tag: the track has no ground report and no
+// doubt): the shortened form (no speed) is as wide and as high as the whole block, so the same
+// six warnings obstruct both and the block is not placed. No row of it is drawn, it is counted
+// once, and, having held no tag, it leaves no mark on the symbol.
+// REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
 #[test]
-fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
+fn a_block_that_cannot_be_placed_is_counted_and_drawn_nowhere() {
     let mut runtime = overflow_runtime_with_dimensions(
         overflow_profile(8),
         final_monitor_config(100.0),
@@ -959,28 +964,22 @@ fn callsign_fallback_keeps_name_when_full_block_is_obstructed() {
         .expect("actual presenter lays out the upper warning band and fallback");
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    let visible_callsign = rows
-        .iter()
-        .find(|row| row.text == "N123AB")
-        .expect("validated callsign-only fallback remains visible");
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 6);
+    assert!(
+        !rows.iter().any(|row| row.text == "N123AB"),
+        "the callsign row of a block that is not placed is not drawn"
+    );
     assert!(rows
         .iter()
         .all(|row| !lower_block_texts.contains(&row.text)));
-    assert!(!rows
+    let notice = rows
         .iter()
-        .any(|row| { row.text.starts_with("DATA BLOCK +") && row.text.ends_with(" NOT PLACED") }));
+        .find(|row| row.text == "DATA BLOCK +1 NOT PLACED")
+        .expect("the block that is not placed is counted");
+    assert_eq!(rows.iter().filter(|row| row.text == notice.text).count(), 1);
     let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
-    assert!(!warnings.iter().any(|warning| {
-        warning.starts_with("DATA BLOCK +") && warning.ends_with(" NOT PLACED")
-    }));
+    assert!(warnings.iter().any(|warning| warning == &notice.text));
     let warning_rows: Vec<_> = rows.iter().filter(|row| row.text == "W").collect();
-    assert!(warning_rows.iter().all(|row| {
-        row.bounds.x1 <= visible_callsign.bounds.x0
-            || visible_callsign.bounds.x1 <= row.bounds.x0
-            || row.bounds.y1 <= visible_callsign.bounds.y0
-            || visible_callsign.bounds.y1 <= row.bounds.y0
-    }));
     for distance in [60_i32, 160, 320] {
         for direction in [-1_i32, 1] {
             let x0 = if direction > 0 {

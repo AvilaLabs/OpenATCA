@@ -21,14 +21,25 @@
 //! | callsign conflict      | the hex address in place of the callsign and the tag `CS?` ([`T_CS_CONFLICT`]) |
 //! | emergency code        | the observed Mode 3/A 7500, 7600 or 7700: the word `HIJK`, `RDOF` or `EMRG` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?` |
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
+//! | move unconfirmed      | the track is retained, with the data block tag `MOV?` ([`T_MOVE_UNCONFIRMED`]) |
+//! | identity unconfirmed  | the track is retained, with the data block tag `ID?` ([`T_IDENTITY_UNCONFIRMED`]) |
+//! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
+//! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
 //!
 //! Every target also has a velocity leader (a line from the symbol along the ground track, as long
 //! as the target flies in [`TrafficStyle::leader_min`] minutes, absent without a velocity), a
 //! history trail of small [`palette::DIM_TEXT`] dots at the last [`TrafficStyle::trail_n`] positions,
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
-//! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet
-//! and the ground speed in knots over ten (`---` or `--` when absent), line 3 the state tags
-//! above when there are any, in the order `CST UNC CS? RADAR? R95? REACQ`.
+//! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
+//! rounded down (never above the measured altitude), the vertical trend and the ground speed in
+//! knots over ten (`---` or `--` when absent), line 3 the state tags above when there are any, in
+//! the order `CST UNC CS? RADAR? MOV? ID? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
+//! one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500 ft/min,
+//! nothing between, and `?` when the rate is unknown.
+//!
+//! An altitude-only block is the altitude and trend and, when any is active, a tag line of the
+//! doubt tags ([`DOUBT_FLAGS`]: everything but `CS?` and `REACQ`). A symbol-only block is that tag
+//! line alone, or nothing when no doubt is active. No block level drops a doubt tag.
 //!
 //! Data blocks are placed at one fixed offset from the symbol.
 // TODO(LS-401): automatic data block placement without overlap in holding and on final (M8);
@@ -56,8 +67,8 @@ use crate::core::list::{
 use crate::core::palette;
 use crate::core::project::{project, Projection};
 use crate::core::text::{
-    text_clear, text_clipped, text_is_empty, text_new, text_push_char, text_push_dec,
-    text_push_hex, text_push_str, text_str, TextBuf,
+    text_clear, text_clipped, text_is_empty, text_new, text_push_arrow, text_push_char,
+    text_push_dec, text_push_hex, text_push_str, text_str, TextBuf,
 };
 use oa_geo::{Ellipsoid, LatLon};
 use std::fmt;
@@ -107,17 +118,39 @@ pub const IDENT_CONFLICT: u8 = 2;
 /// Largest real reacquisition age, seconds (one below the sentinel).
 pub const MAX_REACQ_AGE_S: u16 = NO_REACQ - 1;
 
+/// Absent vertical rate. A real rate is always above this: the shell clamps real values to
+/// `-i16::MAX ..= i16::MAX`, so the sentinel cannot be reached from data.
+pub const NO_VRATE: i16 = i16::MIN;
+/// A climb or descent is shown from this rate, feet per minute (an arrow at or beyond it).
+pub const TREND_FPM: i16 = 500;
+
 /// [`Target::flags`]: the track is coasting.
-pub const T_COAST: u8 = 1;
+pub const T_COAST: u16 = 1;
 /// The position is uncertain (its 95% radius is over the tracker's limit).
-pub const T_UNCERTAIN: u8 = 2;
+pub const T_UNCERTAIN: u16 = 2;
 /// Two different callsigns were heard for this address at the same instant: the callsign is not
 /// shown (it would be a choice by sort order, E6) and the data block says so.
-pub const T_CS_CONFLICT: u8 = 4;
+pub const T_CS_CONFLICT: u16 = 4;
 /// A radar plot contradicted the address's track; the display preserves the track and marks the disagreement.
-pub const T_RADAR_DISAGREES: u8 = 8;
+pub const T_RADAR_DISAGREES: u16 = 8;
+/// The track's last position moved further than its prediction allows and no second report has
+/// confirmed it yet; tag `MOV?`.
+pub const T_MOVE_UNCONFIRMED: u16 = 16;
+/// The track's key is a radar handle without a confirmed aircraft address; tag `ID?`.
+pub const T_IDENTITY_UNCONFIRMED: u16 = 32;
+/// The latest report applied to the track fails the 14 CFR 91.227 bar; tag `LQ`.
+pub const T_LOW_QUALITY: u16 = 64;
+/// The aircraft is reported on the ground; tag `GND`.
+pub const T_ON_GROUND: u16 = 128;
+/// Whether the aircraft is on the ground is not known; tag `GND?`.
+pub const T_GROUND_UNKNOWN: u16 = 256;
 /// Every flag bit this module knows; a target with another bit is refused.
-const FLAGS_KNOWN: u8 = T_COAST | T_UNCERTAIN | T_CS_CONFLICT | T_RADAR_DISAGREES;
+/// The nine flags are the bits 1 to 256 with none missing, so the known set is every bit below
+/// the one after the highest.
+const FLAGS_KNOWN: u16 = (T_GROUND_UNKNOWN << 1) - 1;
+/// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
+/// short tag line of an altitude-only or symbol-only block carries.
+pub const DOUBT_FLAGS: u16 = FLAGS_KNOWN & !T_CS_CONFLICT;
 
 /// Largest leader, minutes.
 pub const MAX_LEADER_MIN: f64 = 30.0;
@@ -153,8 +186,9 @@ const NOTICE_PITCH: i32 = 14;
 const NOTICES: usize = 2;
 const MAX_BLOCK_LINES: usize = 4;
 /// Text bytes one target can need: line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
-/// most 8 (`999+ 655`), line 3 at most 22 (`CST UNC CS? R95? REACQ`); 37 in all, 64 allowed.
-const BYTES_PER_TARGET: usize = 96;
+/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 46 (`CST UNC CS? RADAR? MOV? ID?
+/// LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 92 in all, 128 allowed.
+const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;
 
 const fn px(n: i32) -> i32 {
@@ -194,9 +228,11 @@ impl std::error::Error for TrafficError {}
 /// that a later frame reads back, so the machine-to-machine reproducibility A9 protects is not at
 /// risk. Every other column is fixed point.
 // Budget: built once per target per frame to be pushed into the set (the set holds the columns, so
-// this record is not itself held in quantity). 172 bytes: the 16-entry trail is 128 bytes; the
+// this record is not itself held in quantity). 176 bytes: the 16-entry trail is 128 bytes; the
 // added code/state/age carry observed Mode 3/A without claiming an old observation is current.
 // A7.1: +8 bytes expose source-observed beacon identity and its age/conflict state; no code is inferred.
+// A7.1: +4 bytes widen the flags to 16 bits (every tracker doubt has its own bit) and carry the
+// vertical rate, so the block can show a trend or say the rate is unknown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Target {
@@ -223,13 +259,18 @@ pub struct Target {
     /// Last source-observed Mode 3/A code, or [`NO_IDENT`]. In [`IDENT_CONFLICT`] it is the
     /// emergency code (7500, 7600 or 7700) among the conflicting ones, or [`NO_IDENT`].
     pub ident: u16,
-    /// [`T_COAST`], [`T_UNCERTAIN`], [`T_CS_CONFLICT`] and [`T_RADAR_DISAGREES`].
-    pub flags: u8,
+    /// The `T_*` bits: [`T_COAST`], [`T_UNCERTAIN`], [`T_CS_CONFLICT`], [`T_RADAR_DISAGREES`],
+    /// [`T_MOVE_UNCONFIRMED`], [`T_IDENTITY_UNCONFIRMED`], [`T_LOW_QUALITY`], [`T_ON_GROUND`] and
+    /// [`T_GROUND_UNKNOWN`].
+    pub flags: u16,
+    /// Vertical rate, feet per minute, or [`NO_VRATE`] when unknown (no altitude, or a rate the
+    /// tracker does not stand behind).
+    pub vrate_fpm: i16,
     pub trail_len: u8,
     /// [`IDENT_UNKNOWN`], [`IDENT_OBSERVED`] or [`IDENT_CONFLICT`].
     pub ident_state: u8,
 }
-const _: () = assert!(core::mem::size_of::<Target>() == 172);
+const _: () = assert!(core::mem::size_of::<Target>() == 176);
 
 /// The targets of one frame, struct-of-arrays (A3), of fixed capacity (C1, C2). Trail positions
 /// are `MAX_TRAIL` rows per target in the flat `trail_*` columns. The columns are private: the
@@ -250,7 +291,8 @@ pub struct TargetSet {
     ident_age_s: Vec<u32>,
     ident_state: Vec<u8>,
     callsign: Vec<[u8; 8]>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
+    vrate_fpm: Vec<i16>,
     reacq_age_s: Vec<u16>,
     r95_m: Vec<f32>,
     trail_len: Vec<u8>,
@@ -276,6 +318,7 @@ pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
         ident_state: crate::core::checkpoint_vec(&source.ident_state, source.capacity)?,
         callsign: crate::core::checkpoint_vec(&source.callsign, source.capacity)?,
         flags: crate::core::checkpoint_vec(&source.flags, source.capacity)?,
+        vrate_fpm: crate::core::checkpoint_vec(&source.vrate_fpm, source.capacity)?,
         reacq_age_s: crate::core::checkpoint_vec(&source.reacq_age_s, source.capacity)?,
         r95_m: crate::core::checkpoint_vec(&source.r95_m, source.capacity)?,
         trail_len: crate::core::checkpoint_vec(&source.trail_len, source.capacity)?,
@@ -298,7 +341,8 @@ pub struct TargetColumns<'a> {
     pub ident_age_s: &'a [u32],
     pub ident_state: &'a [u8],
     pub callsign: &'a [[u8; 8]],
-    pub flags: &'a [u8],
+    pub flags: &'a [u16],
+    pub vrate_fpm: &'a [i16],
     pub reacq_age_s: &'a [u16],
     pub r95_m: &'a [f32],
     pub trail_len: &'a [u8],
@@ -326,6 +370,7 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
         ident_state: Vec::with_capacity(capacity),
         callsign: Vec::with_capacity(capacity),
         flags: Vec::with_capacity(capacity),
+        vrate_fpm: Vec::with_capacity(capacity),
         reacq_age_s: Vec::with_capacity(capacity),
         r95_m: Vec::with_capacity(capacity),
         trail_len: Vec::with_capacity(capacity),
@@ -368,6 +413,7 @@ pub fn targets_columns(s: &TargetSet) -> TargetColumns<'_> {
         ident_state: &s.ident_state,
         callsign: &s.callsign,
         flags: &s.flags,
+        vrate_fpm: &s.vrate_fpm,
         reacq_age_s: &s.reacq_age_s,
         r95_m: &s.r95_m,
         trail_len: &s.trail_len,
@@ -391,6 +437,7 @@ pub fn targets_clear(s: &mut TargetSet) {
     s.ident_state.clear();
     s.callsign.clear();
     s.flags.clear();
+    s.vrate_fpm.clear();
     s.reacq_age_s.clear();
     s.r95_m.clear();
     s.trail_len.clear();
@@ -454,6 +501,7 @@ pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
     s.ident_state.push(t.ident_state);
     s.callsign.push(t.callsign);
     s.flags.push(t.flags);
+    s.vrate_fpm.push(t.vrate_fpm);
     s.reacq_age_s.push(t.reacq_age_s);
     s.r95_m.push(t.r95_m);
     // Checked above: at most MAX_TRAIL (16).
@@ -511,6 +559,20 @@ pub enum TrafficBlockDetail {
     SymbolOnly,
 }
 
+/// What the caller knows of an address's ground state at the frame's time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrafficGround {
+    /// The caller carries no ground state: the target's own [`T_ON_GROUND`] and
+    /// [`T_GROUND_UNKNOWN`] bits stand.
+    NotReported,
+    /// Known airborne: no ground tag.
+    Airborne,
+    /// Reported on the ground (a current report): tag `GND`.
+    OnGround,
+    /// Not known to be on the ground or airborne: tag `GND?`.
+    Unknown,
+}
+
 /// Bounded per-address presentation policy. Entries are strictly increasing by `address`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrafficBlockPolicy {
@@ -518,6 +580,27 @@ pub struct TrafficBlockPolicy {
     pub detail: TrafficBlockDetail,
     /// Exact current FlightView callsign for Full mode; None for fallback modes.
     pub flight_callsign: Option<[u8; 8]>,
+    /// The ground state the block shows; see [`TrafficGround`].
+    pub ground: TrafficGround,
+}
+
+/// Both ground bits (128 and 256); a test checks it against the two flags.
+const GROUND_FLAGS: u16 = 0b1_1000_0000;
+
+/// The flags a block shows: the target's own, with its ground bits replaced by the caller's
+/// ground state unless that is [`TrafficGround::NotReported`].
+pub fn effective_flags(flags: u16, ground: TrafficGround) -> u16 {
+    match ground {
+        TrafficGround::NotReported => flags,
+        TrafficGround::Airborne => flags & !GROUND_FLAGS,
+        TrafficGround::OnGround => (flags | T_ON_GROUND) & !T_GROUND_UNKNOWN,
+        TrafficGround::Unknown => (flags | T_GROUND_UNKNOWN) & !T_ON_GROUND,
+    }
+}
+
+/// True when the short tag line of an altitude-only or symbol-only block has anything to say.
+pub fn doubt_tags_present(flags: u16) -> bool {
+    flags & DOUBT_FLAGS != 0
 }
 
 /// One minute of leader, five history dots, a reacquired mark for ten seconds.
@@ -628,8 +711,8 @@ pub fn traffic_caps(max_targets: usize, st: &TrafficStyle) -> Result<ListCaps, D
         check_limit(what, n * per + extra, MAX_LIST_ROWS)
     };
     Ok(ListCaps {
-        // Leader, diamond (4) and X (2).
-        lines: rows("traffic lines", 8, 0)?,
+        // Leader, diamond (4) and X (2), and the dashes of an unplaced block's mark.
+        lines: rows("traffic lines", 8 + UNPLACED_MARK_LINES as u128, 0)?,
         // Centre dot and the trail.
         rects: rows("traffic rects", 1 + MAX_TRAIL as u128, 0)?,
         // The 95% circle and the reacquired mark.
@@ -669,22 +752,19 @@ pub fn caps_add(a: &ListCaps, b: &ListCaps) -> Result<ListCaps, DisplayError> {
     })
 }
 
-/// Writes the altitude as the data block shows it into `b`: hundreds of feet, rounded to the
-/// nearest (halves away from zero), at least two digits, three for flight levels; `---` when
-/// absent. An altitude beyond what three digits (`999`, 99 950 ft) or `-99` (-9 950 ft) can show
-/// is written with a marker, `999+` or `-99-`, and the call returns true so that it is counted:
-/// a garbage altitude is never a plausible flight level (E6).
+/// Writes the altitude as the data block shows it into `b`: hundreds of feet, rounded down to
+/// the lower hundred (toward lower altitude, so the block never shows an altitude above the
+/// measured one: 4 949 and 4 950 ft show `049`, 5 000 ft shows `050`, -1 ft shows `-01`), at least
+/// two digits, three for flight levels; `---` when absent. An altitude beyond what three digits
+/// (`999`, 99 900 ft) or `-99` (-9 900 ft) can show is written with a marker, `999+` (100 000 ft
+/// and over) or `-99-` (under -9 900 ft), and the call returns true so that it is counted: a
+/// garbage altitude is never a plausible flight level (E6).
 pub fn alt_text(b: &mut TextBuf, alt_ft: i32) -> bool {
     if alt_ft == NO_ALT {
         text_push_str(b, "---");
         return false;
     }
-    let a = i64::from(alt_ft);
-    let h = if a >= 0 {
-        (a + 50) / 100
-    } else {
-        -((-a + 50) / 100)
-    };
+    let h = i64::div_euclid(i64::from(alt_ft), 100);
     if h < 0 {
         text_push_char(b, b'-');
         text_push_dec(b, (-h).min(99) as u64, 2);
@@ -700,6 +780,19 @@ pub fn alt_text(b: &mut TextBuf, alt_ft: i32) -> bool {
         }
     }
     false
+}
+
+/// Writes the vertical trend that follows the altitude into `b`: an up arrow at or above
+/// [`TREND_FPM`] feet per minute, a down arrow at or below minus that, nothing in between, and `?`
+/// when the rate is [`NO_VRATE`] (unknown is never shown as level).
+pub fn trend_text(b: &mut TextBuf, vrate_fpm: i16) {
+    if vrate_fpm == NO_VRATE {
+        text_push_char(b, b'?');
+    } else if vrate_fpm >= TREND_FPM {
+        text_push_arrow(b, true);
+    } else if vrate_fpm <= -TREND_FPM {
+        text_push_arrow(b, false);
+    }
 }
 
 /// Writes the ground speed as the data block shows it into `b`: knots over ten, rounded to the
@@ -734,13 +827,18 @@ pub fn ident_text(b: &mut TextBuf, callsign: &[u8; 8], addr: u32, conflict: bool
 
 /// Writes the state tags of line 3 into `b`, space separated; nothing for a plain tracking
 /// target. `r95_unknown` is the uncertain target whose circle could not be drawn.
-pub fn tags_text(b: &mut TextBuf, flags: u8, reacquired: bool, r95_unknown: bool) {
+pub fn tags_text(b: &mut TextBuf, flags: u16, reacquired: bool, r95_unknown: bool) {
     let mut first = true;
     for (on, tag) in [
         (flags & T_COAST != 0, "CST"),
         (flags & T_UNCERTAIN != 0, "UNC"),
         (flags & T_CS_CONFLICT != 0, "CS?"),
         (flags & T_RADAR_DISAGREES != 0, "RADAR?"),
+        (flags & T_MOVE_UNCONFIRMED != 0, "MOV?"),
+        (flags & T_IDENTITY_UNCONFIRMED != 0, "ID?"),
+        (flags & T_LOW_QUALITY != 0, "LQ"),
+        (flags & T_ON_GROUND != 0, "GND"),
+        (flags & T_GROUND_UNKNOWN != 0, "GND?"),
         (r95_unknown, "R95?"),
         (reacquired, "REACQ"),
     ] {
@@ -752,6 +850,26 @@ pub fn tags_text(b: &mut TextBuf, flags: u8, reacquired: bool, r95_unknown: bool
             first = false;
         }
     }
+}
+
+/// Writes the short tag line of an altitude-only or symbol-only block into `b`: the tags of
+/// [`DOUBT_FLAGS`] only, in the order of [`tags_text`]. The callsign conflict and the reacquired
+/// mark are not here: the first is about a callsign these blocks do not show, the second is drawn
+/// as a ring at the symbol. `r95_unknown` is only ever true for an uncertain target, so the line
+/// is empty exactly when [`doubt_tags_present`] is false.
+pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, r95_unknown: bool) {
+    tags_text(b, flags & DOUBT_FLAGS, false, r95_unknown);
+}
+
+/// The tags [`tags_text`] can write, in its order.
+const TAG_WORDS: [&str; 11] = [
+    "CST", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "LQ", "GND", "GND?", "R95?", "REACQ",
+];
+
+/// True when `line` is a tag line: one or more tags of [`tags_text`] and nothing else. A placer
+/// that sees only drawn text uses this to find the tag row of a block.
+pub fn is_tag_line(line: &str) -> bool {
+    !line.is_empty() && line.split(' ').all(|word| TAG_WORDS.contains(&word))
 }
 
 fn add(p: (i32, i32), dx: i32, dy: i32) -> (i32, i32) {
@@ -892,6 +1010,28 @@ fn diamond(l: &mut DisplayList, c: (i32, i32), h: i32) -> Result<(), DisplayErro
     Ok(())
 }
 
+/// Radius, in pixels, of the dashed outline of a target whose data block could not be placed. It
+/// is the half-size of the symbol's own footprint (nine pixels up and left of the centre), so the
+/// mark stays inside the box the placer already treats as the symbol.
+pub const UNPLACED_MARK_HALF: i32 = 9;
+/// Dashes of the outline: the dashes of an alert ring.
+pub const UNPLACED_MARK_LINES: usize = crate::core::alert_markers::ALERT_DASHES_PER_RING;
+
+/// Draws the dashed outline of the target at `center` (1/16 pixel): the way a target whose data
+/// block could not be placed shows that the block held a doubt. It is the dashed ring of the alert
+/// markers (`alert_markers::push_dashed_ring`: every other 15 degree arc, as a chord) of radius
+/// [`UNPLACED_MARK_HALF`], in the target colour on the symbol layer. It adds [`UNPLACED_MARK_LINES`]
+/// lines, which [`traffic_caps`] reserves per target.
+pub fn push_unplaced_mark(l: &mut DisplayList, center: (i32, i32)) -> Result<(), DisplayError> {
+    crate::core::alert_markers::push_dashed_ring(
+        l,
+        center,
+        px(UNPLACED_MARK_HALF),
+        palette::TARGET,
+        LAYER_SYMBOL,
+    )
+}
+
 /// The scalar columns of target `i`; `None` when a column is shorter than the others (which the
 /// private columns make impossible, and which is counted if it ever happens).
 // A7.2: cold struct, size guard waived (one per target on the stack, not held in quantity).
@@ -909,7 +1049,8 @@ struct Scalars {
     track: u16,
     gs: u16,
     reacq_age: u16,
-    flags: u8,
+    flags: u16,
+    vrate: i16,
     trail_len: u8,
 }
 
@@ -928,6 +1069,7 @@ fn scalars_at(s: &TargetSet, i: usize) -> Option<Scalars> {
         gs: *s.gs_dkt.get(i)?,
         reacq_age: *s.reacq_age_s.get(i)?,
         flags: *s.flags.get(i)?,
+        vrate: *s.vrate_fpm.get(i)?,
         trail_len: *s.trail_len.get(i)?,
     })
 }
@@ -1080,11 +1222,13 @@ fn draw_data_block(
     no_circle: bool,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
-    if detail == TrafficBlockDetail::SymbolOnly {
-        return Ok(());
-    }
     let mut at = add(center, px(BLOCK_DX), px(BLOCK_DY));
     let mut text = text_new();
+    if detail == TrafficBlockDetail::SymbolOnly {
+        // No altitude and no flight view: only the doubt tags, when there are any.
+        doubt_tags_text(&mut text, target.flags, no_circle);
+        return block_line(list, &mut at, &text, stats);
+    }
     if detail == TrafficBlockDetail::Full {
         ident_text(
             &mut text,
@@ -1098,9 +1242,19 @@ fn draw_data_block(
     if alt_text(&mut text, target.alt) {
         stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(1);
     }
+    trend_text(&mut text, target.vrate);
     if detail == TrafficBlockDetail::Full {
         text_push_char(&mut text, b' ');
         speed_text(&mut text, target.gs);
+    }
+    block_line(list, &mut at, &text, stats)?;
+    text_clear(&mut text);
+    // The tags come before the Mode A line so that a placer that has to shorten the block can
+    // drop the Mode A line without moving a tag.
+    if detail == TrafficBlockDetail::Full {
+        tags_text(&mut text, target.flags, reacquired, no_circle);
+    } else {
+        doubt_tags_text(&mut text, target.flags, no_circle);
     }
     block_line(list, &mut at, &text, stats)?;
     if detail == TrafficBlockDetail::Full {
@@ -1111,9 +1265,6 @@ fn draw_data_block(
             target.ident_age_s,
             target.ident_state,
         );
-        block_line(list, &mut at, &text, stats)?;
-        text_clear(&mut text);
-        tags_text(&mut text, target.flags, reacquired, no_circle);
         block_line(list, &mut at, &text, stats)?;
     }
     Ok(())
@@ -1286,27 +1437,22 @@ pub fn build_traffic_with_policy(
             Leader::Absent => {}
         }
 
-        // The symbol and all safety-relevant markers remain independent of plan correlation.
+        // The symbol and its markers (diamond, X, circle, reacquired ring) are drawn at every block
+        // level. The doubt tags are drawn at every level too (`draw_data_block`).
         let no_circle = draw_target_markers(l, proj, ell, c, t, st, &mut stats)?;
 
-        let detail = policy
-            .and_then(|entries| {
-                entries
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| entries.get(index))
-            })
-            .map_or(TrafficBlockDetail::Full, |entry| entry.detail);
-        if let Some(callsign) = policy
-            .and_then(|entries| {
-                entries
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| entries.get(index))
-            })
-            .and_then(|entry| entry.flight_callsign)
-        {
-            t.callsign = callsign;
+        let entry = policy.and_then(|entries| {
+            entries
+                .binary_search_by_key(&t.addr, |entry| entry.address)
+                .ok()
+                .and_then(|index| entries.get(index))
+        });
+        let detail = entry.map_or(TrafficBlockDetail::Full, |entry| entry.detail);
+        if let Some(entry) = entry {
+            t.flags = effective_flags(t.flags, entry.ground);
+            if let Some(callsign) = entry.flight_callsign {
+                t.callsign = callsign;
+            }
         }
         draw_data_block(l, c, t, detail, reacq, no_circle, &mut stats)?;
         draw_emergency_word(l, c, &t)?;

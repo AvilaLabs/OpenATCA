@@ -1573,6 +1573,7 @@ mod banner_tests {
                     reacq_age_s: NO_REACQ,
                     ident: NO_IDENT,
                     flags: 0,
+                    vrate_fpm: 0,
                     trail_len: 0,
                     ident_state: IDENT_UNKNOWN,
                 },

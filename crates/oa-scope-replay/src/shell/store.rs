@@ -69,6 +69,7 @@ pub fn store_add_with(
     check_len("vel_north_mps", cols.vel_north_mps.len(), n)?;
     check_len("r95_m", cols.r95_m.len(), n)?;
     check_len("alt_ft", cols.alt_ft.len(), n)?;
+    check_len("vrate_fpm", cols.vrate_fpm.len(), n)?;
     check_len("flags", cols.flags.len(), n)?;
     // Room, from the sizes the input declares, before the work (C7).
     let wanted = cols.t_ns.iter().filter(|&&t| t >= keep_from_ns).count();
@@ -96,6 +97,7 @@ pub fn store_add_with(
             Some(&vn),
             Some(&r95),
             Some(&alt),
+            Some(&vrate_fpm),
             Some(&flags),
         ) = (
             cols.t_ns.get(i),
@@ -109,6 +111,7 @@ pub fn store_add_with(
             cols.vel_north_mps.get(i),
             cols.r95_m.get(i),
             cols.alt_ft.get(i),
+            cols.vrate_fpm.get(i),
             cols.flags.get(i),
         )
         else {
@@ -169,6 +172,7 @@ pub fn store_add_with(
             r95_m,
             gs_dkt,
             track_ddeg,
+            vrate_fpm,
             flags,
         };
         let known = store.by_addr.contains_key(&addr);
@@ -191,6 +195,7 @@ pub fn store_add_with(
         v.r95_m.push(row.r95_m);
         v.gs_dkt.push(row.gs_dkt);
         v.track_ddeg.push(row.track_ddeg);
+        v.vrate_fpm.push(row.vrate_fpm);
         v.flags.push(row.flags);
         if row.flags & RF_REACQUIRED != 0 {
             v.reacq_t.push(row.t_ns);
@@ -236,6 +241,7 @@ pub fn store_finish(store: &mut RowStore) -> u64 {
             && gather(&mut v.r95_m, &order)
             && gather(&mut v.gs_dkt, &order)
             && gather(&mut v.track_ddeg, &order)
+            && gather(&mut v.vrate_fpm, &order)
             && gather(&mut v.flags, &order);
         v.reacq_t.sort_unstable();
         failed += u64::from(!ok);

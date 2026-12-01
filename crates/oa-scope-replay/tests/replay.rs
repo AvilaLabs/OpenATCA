@@ -14,9 +14,11 @@ use oa_display::project::projection_new;
 use oa_display::raster::frame_digest;
 use oa_display::traffic::{
     targets_clear, targets_columns, targets_len, targets_new, targets_refused, NO_ALT, NO_REACQ,
-    NO_U16, T_COAST, T_CS_CONFLICT, T_RADAR_DISAGREES, T_UNCERTAIN,
+    NO_U16, NO_VRATE, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
+    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
 };
 use oa_scope_replay::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
+use oa_scope_replay::adapt::{row_flags, row_vrate_fpm};
 use oa_scope_replay::cli;
 use oa_scope_replay::frame::{
     replay_build, replay_build_raw, replay_build_with_overlays, replay_new,
@@ -28,8 +30,8 @@ use oa_scope_replay::rows::*;
 use oa_scope_replay::store::*;
 use oa_sha256::to_hex;
 use oa_track::{
-    output_new, TrackOutput, O_COAST, O_HAS_ALT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK,
-    O_UNCERTAIN,
+    output_new, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
 };
 
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
@@ -738,7 +740,10 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 }
 
 // Compact HIDDEN legend text, its 9px font, and the renderer-derived pitch bind these pixels.
-const GOLDEN: &str = "784b0657c8a5b71f763afd2c02d2fd1274a304b0bc32b4c09a9ee3936b332601";
+// The hash changed when the block gained the vertical trend: target 2 (no altitude, so no known
+// rate) now draws "---? 12" where it drew "--- 12"; targets 1 and 3 have a known level rate and
+// draw "110 23" and "020 06" as before.
+const GOLDEN: &str = "40903c4873294644be97735053a594f91879f3da0beba654499e1f9478fa1bd1";
 
 // REQ: OA-DSP-072
 #[test]
@@ -1288,6 +1293,7 @@ struct Cols {
     v: Vec<f32>,
     r95: Vec<f64>,
     alt: Vec<f32>,
+    vrate: Vec<i16>,
     flags: Vec<u8>,
 }
 
@@ -1303,6 +1309,7 @@ fn cols(n: usize) -> Cols {
         v: vec![0.0; n],
         r95: vec![oa_track::r95_m_of(&COV); n],
         alt: vec![0.0; n],
+        vrate: vec![NO_VRATE; n],
         flags: vec![0; n],
     }
 }
@@ -1320,6 +1327,7 @@ fn view(c: &Cols) -> RowColumns<'_> {
         vel_north_mps: &c.v,
         r95_m: &c.r95,
         alt_ft: &c.alt,
+        vrate_fpm: &c.vrate,
         flags: &c.flags,
     }
 }
@@ -3211,4 +3219,165 @@ fn a_conflict_that_includes_an_emergency_code_reaches_the_target_as_that_code() 
     let mut s = RowStore::default();
     let st = store_add(&mut s, &view(&c), i64::MIN).unwrap();
     assert_eq!((st.kept, st.invalid_identity), (0, 1));
+}
+
+// Every doubt the tracker flags reaches the display target as its own flag, none dropped and none
+// turned into another: coast 1, radar disagreement 8, identity unconfirmed 16, uncertain 32,
+// move unconfirmed 128 and low quality 256 (the one that does not fit a byte).
+// REQ: OA-DSP-085
+#[test]
+fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
+    let pairs = [
+        (O_COAST, RF_COAST, T_COAST),
+        (O_RADAR_DISAGREES, RF_RADAR_DISAGREES, T_RADAR_DISAGREES),
+        (
+            O_IDENTITY_UNCONFIRMED,
+            RF_IDENTITY_UNCONFIRMED,
+            T_IDENTITY_UNCONFIRMED,
+        ),
+        (O_UNCERTAIN, RF_UNCERTAIN, T_UNCERTAIN),
+        (O_MOVE_UNCONFIRMED, RF_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
+        (O_LOW_QUALITY, RF_LOW_QUALITY, T_LOW_QUALITY),
+    ];
+    assert_eq!(O_LOW_QUALITY, 256, "the flag that needs more than a byte");
+    let mut o = output_new(8);
+    for (k, (tracker, row, _)) in pairs.iter().enumerate() {
+        assert_eq!(row_flags(*tracker), *row, "{tracker}");
+        push(
+            &mut o,
+            T0,
+            k as u32 + 1,
+            ORD,
+            (0.0, 0.0),
+            f32::NAN,
+            COV,
+            O_TICK | tracker,
+        );
+    }
+    // Together they are the six row bits, and the tick and altitude bits are not doubts.
+    let every = pairs
+        .iter()
+        .fold(0u16, |bits, (tracker, _, _)| bits | tracker);
+    assert_eq!(
+        row_flags(every | O_TICK | O_HAS_ALT),
+        RF_COAST
+            | RF_RADAR_DISAGREES
+            | RF_IDENTITY_UNCONFIRMED
+            | RF_UNCERTAIN
+            | RF_MOVE_UNCONFIRMED
+            | RF_LOW_QUALITY
+            | RF_HAS_ALT
+    );
+    assert_eq!(row_flags(O_TICK), 0);
+    // The row bits are six different bits of a byte.
+    let bits = pairs.iter().fold(0u8, |bits, (_, row, _)| bits | row);
+    assert_eq!(bits.count_ones(), 6);
+
+    let store = store_of(&o);
+    let mut set = targets_new(8).unwrap();
+    let st = targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    assert_eq!(st.added, 6);
+    // Address order is the order pushed: one target for each doubt, with that flag alone.
+    let shown = targets_columns(&set);
+    let expected: Vec<u16> = pairs.iter().map(|(_, _, target)| *target).collect();
+    assert_eq!(shown.flags, expected.as_slice());
+}
+
+// A tracker rate is shown only when the tracker stands behind it: the row has an altitude and the
+// rate's standard deviation, the square root of its variance in (ft/s)^2, is at most 5 ft/s
+// (RATE_KNOWN_MAX_STD_FPS). Variance 25.0 is exactly 5.0 ft/s: known; 25.5 is 5.05: unknown.
+// The rate is rounded to a whole foot per minute (499.5 -> 500, -499.5 -> -500, halves away from
+// zero) and held to the 16-bit range with -32768 kept for unknown.
+// REQ: OA-DSP-086
+#[test]
+fn the_adapter_passes_a_known_rate_and_marks_every_other_one_unknown() {
+    let has_alt = O_HAS_ALT | O_TICK;
+    assert_eq!(row_vrate_fpm(has_alt, 1_500.0, 1.0), 1_500);
+    assert_eq!(row_vrate_fpm(has_alt, -1_500.0, 1.0), -1_500);
+    assert_eq!(row_vrate_fpm(has_alt, 0.0, 0.0), 0);
+    assert_eq!(row_vrate_fpm(has_alt, 499.5, 25.0), 500);
+    assert_eq!(row_vrate_fpm(has_alt, -499.5, 25.0), -500);
+    assert_eq!(row_vrate_fpm(has_alt, 499.4, 25.0), 499);
+    assert_eq!(row_vrate_fpm(has_alt, 1_000.0, 25.5), NO_VRATE);
+    assert_eq!(row_vrate_fpm(has_alt, 1_000.0, f32::NAN), NO_VRATE);
+    assert_eq!(row_vrate_fpm(has_alt, f32::NAN, 1.0), NO_VRATE);
+    assert_eq!(row_vrate_fpm(has_alt, f32::INFINITY, 1.0), NO_VRATE);
+    assert_eq!(row_vrate_fpm(O_TICK, 1_000.0, 1.0), NO_VRATE, "no altitude");
+    assert_eq!(row_vrate_fpm(has_alt, 40_000.0, 1.0), i16::MAX);
+    assert_eq!(row_vrate_fpm(has_alt, -40_000.0, 1.0), -i16::MAX);
+    assert_ne!(row_vrate_fpm(has_alt, -40_000.0, 1.0), NO_VRATE);
+}
+
+// The known rate reaches the target through the store, row by row, and an unknown one stays
+// unknown: three rows of one frame with a climb, a descent and a rate the tracker does not trust.
+// REQ: OA-DSP-086
+#[test]
+fn the_rate_reaches_the_target_and_an_untrusted_rate_stays_unknown() {
+    let mut o = output_new(4);
+    for (addr, rate, var) in [(1, 1_800.0, 1.0), (2, -2_400.0, 4.0), (3, 900.0, 100.0)] {
+        push(
+            &mut o,
+            T0,
+            addr,
+            ORD,
+            (0.0, 0.0),
+            10_000.0,
+            COV,
+            O_HAS_ALT | O_TICK,
+        );
+        let last = o.vrate_fpm.len() - 1;
+        o.vrate_fpm[last] = rate;
+        o.vrate_var_fps2[last] = var;
+    }
+    let store = store_of(&o);
+    let mut set = targets_new(4).unwrap();
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    // Variance 100 (ft/s)^2 is a 10 ft/s deviation, above the 5 ft/s bound.
+    assert_eq!(targets_columns(&set).vrate_fpm, &[1_800, -2_400, NO_VRATE]);
+}
+
+// The altitude the store keeps is rounded down to the foot, toward lower altitude, so the 4 999.6
+// ft the tracker measured is 4 999 (rounding to nearest would give 5 000, a hundred above what
+// was measured once the block shows hundreds), and -0.5 ft is -1.
+// REQ: OA-DSP-087
+#[test]
+fn the_stored_altitude_is_rounded_down_not_to_nearest() {
+    let mut o = output_new(4);
+    for (addr, alt) in [(1, 4_999.6), (2, 35_000.4), (3, -0.5), (4, 5_000.0)] {
+        push(
+            &mut o,
+            T0,
+            addr,
+            ORD,
+            (0.0, 0.0),
+            alt,
+            COV,
+            O_HAS_ALT | O_TICK,
+        );
+    }
+    let store = store_of(&o);
+    let mut set = targets_new(4).unwrap();
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    assert_eq!(targets_columns(&set).alt_ft, &[4_999, 35_000, -1, 5_000]);
 }

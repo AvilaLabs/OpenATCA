@@ -2,8 +2,9 @@
 //! here, on the stack, instead of into a fresh `String` per target per frame. No function in this
 //! module allocates.
 //!
-//! A [`TextBuf`] is a validated value type (A1.1): its bytes are always ASCII, so it is always a
-//! valid `&str`, and its fields are private. Text that does not fit, or is not ASCII, is not
+//! A [`TextBuf`] is a validated value type (A1.1): its bytes are always ASCII, except for the two
+//! arrows of the font ([`text_push_arrow`]) which are written whole, so it is always a valid
+//! `&str`, and its fields are private. Text that does not fit, or is not ASCII, is not
 //! written at all and the buffer says so ([`text_clipped`]); it is never silently cut. The callers
 //! size their text so it fits, and count the clip if it ever happens (E6).
 
@@ -80,6 +81,25 @@ pub fn text_push_char(b: &mut TextBuf, c: u8) {
     put(b, &[c]);
 }
 
+/// Appends the font's up arrow (U+2191) or down arrow (U+2193) whole, or nothing and sets the clip
+/// flag when its three bytes do not fit.
+pub fn text_push_arrow(b: &mut TextBuf, up: bool) {
+    let at = usize::from(b.len);
+    let end = at.saturating_add(3);
+    match b.bytes.get_mut(at..end) {
+        Some(dst) => {
+            dst.copy_from_slice(if up {
+                "\u{2191}".as_bytes()
+            } else {
+                "\u{2193}".as_bytes()
+            });
+            // `end` is at most TEXT_BYTES (128), so it fits in a u8.
+            b.len = u8::try_from(end).unwrap_or(u8::MAX);
+        }
+        None => b.clipped = true,
+    }
+}
+
 /// Appends `v` in decimal, left padded with zeros to at least `min_digits` (at most 20).
 pub fn text_push_dec(b: &mut TextBuf, v: u64, min_digits: usize) {
     let mut digits = [b'0'; 20];
@@ -141,6 +161,38 @@ mod tests {
         let mut z = text_new();
         text_push_dec(&mut z, 0, 0);
         assert_eq!(text_str(&z), "0");
+    }
+
+    // The font's two arrows are the only non-ASCII text, written whole: U+2191 and U+2193 are
+    // three bytes each in UTF-8, so 125 bytes of text leave room for one and not for a second.
+    // REQ: OA-DSP-086
+    #[test]
+    fn an_arrow_is_written_whole_or_refused_whole() {
+        let mut b = text_new();
+        text_push_str(&mut b, "35");
+        text_push_arrow(&mut b, true);
+        text_push_arrow(&mut b, false);
+        assert_eq!(text_str(&b), "35\u{2191}\u{2193}");
+        assert_eq!(text_str(&b).len(), 2 + 3 + 3);
+        assert_eq!(text_str(&b).chars().count(), 4);
+        assert!(!text_clipped(&b));
+        let mut full = text_new();
+        text_push_str(&mut full, &"A".repeat(TEXT_BYTES - 5));
+        text_push_arrow(&mut full, true);
+        assert!(!text_clipped(&full));
+        assert_eq!(text_str(&full).len(), TEXT_BYTES - 2);
+        text_push_arrow(&mut full, false);
+        assert!(
+            text_clipped(&full),
+            "three bytes do not fit in the two left"
+        );
+        assert_eq!(
+            text_str(&full).len(),
+            TEXT_BYTES - 2,
+            "nothing half written"
+        );
+        text_push_arrow(&mut full, true);
+        assert!(text_clipped(&full));
     }
 
     #[test]

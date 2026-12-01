@@ -19,7 +19,10 @@ use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
-use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY};
+use oa_display::core::traffic::{
+    doubt_tags_present, effective_flags, is_tag_line, targets_columns, TrafficGround,
+    DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY,
+};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
@@ -255,6 +258,7 @@ pub struct Surveillance {
     presentation_updates: usize,
     map_labels_yielded: usize,
     data_blocks_not_placed: usize,
+    data_blocks_decluttered: usize,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
     /// Addresses (strictly increasing) whose traffic detail is `SymbolOnly` in the current frame:
@@ -347,6 +351,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
         data_blocks_not_placed: source.data_blocks_not_placed,
+        data_blocks_decluttered: source.data_blocks_decluttered,
         priority_text_start: source.priority_text_start,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
@@ -477,6 +482,29 @@ fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_
     ground.get(&address).is_some_and(|evidence| {
         evidence.on_ground && now_ns.saturating_sub(evidence.latest.source_ns) < GROUND_EXPIRY_NS
     })
+}
+
+/// The ground state a block shows, from the session's one ground field, `GroundCausality::on_ground`:
+/// a ground report under [`GROUND_EXPIRY_NS`] old is `OnGround`; one that has expired (`on_ground`
+/// still set, the report old) is `Unknown`, as OA-REG-022 says. Everything else, no entry, or
+/// `on_ground` clear, claims nothing: the same clear flag is written by an airborne position, by a
+/// tie and by a contradicted ground report (all three go through `ground_resolution` with
+/// `on_ground == false`), so the session cannot tell them apart and none is shown as ground.
+fn ground_for_block(
+    ground: &BTreeMap<u32, GroundCausality>,
+    address: u32,
+    now_ns: i64,
+) -> TrafficGround {
+    match ground.get(&address) {
+        Some(evidence) if evidence.on_ground => {
+            if ground_is_current(ground, address, now_ns) {
+                TrafficGround::OnGround
+            } else {
+                TrafficGround::Unknown
+            }
+        }
+        _ => TrafficGround::NotReported,
+    }
 }
 
 fn ground_state_for_track(
@@ -1050,6 +1078,7 @@ pub fn surveillance_new_with_profile_and_ca(
         presentation_updates: 0,
         map_labels_yielded: 0,
         data_blocks_not_placed: 0,
+        data_blocks_decluttered: 0,
         priority_text_start: None,
         traffic_blocks: Vec::new(),
         symbol_only_targets: Vec::new(),
@@ -1412,6 +1441,7 @@ fn surveillance_begin_with_resolution(
     s.data_blocks_not_placed = 0;
     s.notice_tracks_not_shown = 0;
     s.notice_lost_tracks.clear();
+    s.data_blocks_decluttered = 0;
     s.priority_text_start = None;
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
@@ -2465,10 +2495,12 @@ fn run_frame_products(
                         .get(&track.address)
                         .copied()
                         .filter(|evidence| evidence.source_ns == track.newest_source_ns);
-                    let policy = select(track, evidence)?;
+                    let mut policy = select(track, evidence)?;
                     if policy.address != track.address {
                         return Err("traffic policy returned a different track address".into());
                     }
+                    policy.ground =
+                        ground_for_block(&s.ground_transitions, track.address, context.time_ns);
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -2690,17 +2722,11 @@ fn render_scope_frame(
     }
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
-    s.symbol_only_targets.extend(
-        context
-            .traffic_block_policies
-            .unwrap_or_default()
-            .iter()
-            .filter(|policy| {
-                policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
-            })
-            .map(|policy| policy.address),
-    );
-    let mut data_blocks_not_placed = 0usize;
+    s.symbol_only_targets.extend(blockless_targets(
+        &displayed,
+        context.traffic_block_policies,
+    ));
+    let mut counts = BlockCounts::default();
     let mut map_labels_yielded = declutter_scope_blocks(
         &mut s.scope.list,
         &s.scope.view.proj,
@@ -2708,7 +2734,7 @@ fn render_scope_frame(
         &s.symbol_only_targets,
         &mut s.traffic_blocks,
         None,
-        &mut data_blocks_not_placed,
+        &mut counts,
     )?;
     let appended_text_start = s.scope.list.texts.x.len();
     let names = current_callsigns(s, context.tracks);
@@ -2741,7 +2767,7 @@ fn render_scope_frame(
             &s.symbol_only_targets,
             &mut s.traffic_blocks,
             Some(appended_text_start),
-            &mut data_blocks_not_placed,
+            &mut counts,
         )?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
@@ -2751,10 +2777,13 @@ fn render_scope_frame(
         )?)
         .ok_or("map label yield count overflow")?;
     s.map_labels_yielded = map_labels_yielded;
-    s.data_blocks_not_placed = data_blocks_not_placed;
+    s.data_blocks_not_placed = counts.not_placed;
+    s.data_blocks_decluttered = counts.decluttered;
     #[cfg(test)]
     force_data_blocks(s);
     s.overlay_base = Some(capture_overlay_base(&s.scope.list)?);
+    // After the base is taken: the present-controls pass cuts back to it and marks again.
+    append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
     let warnings = surveillance_current_warnings(s)?;
@@ -2818,10 +2847,12 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
 /// The data-block notice and the track-loss notices the current frame's strip carries, each as it
 /// is drawn (the track-loss parts are joined into their own row).
 fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>), String> {
-    let data_block = if s.data_blocks_not_placed > 0 {
-        let notice =
-            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
-                .map_err(err)?;
+    let data_block = if s.data_blocks_not_placed > 0 || s.data_blocks_decluttered > 0 {
+        let notice = oa_display::core::status_strip::data_block_notice_counts(
+            s.data_blocks_not_placed,
+            s.data_blocks_decluttered,
+        )
+        .map_err(err)?;
         Some(oa_display::core::text::text_str(&notice).to_owned())
     } else {
         None
@@ -3425,6 +3456,50 @@ struct BlockGroup {
 // restoration. At the selected-profile maximum of 4,096 groups this is 163,840 bytes per frame.
 const _: () = assert!(core::mem::size_of::<BlockGroup>() == 40);
 
+/// What one declutter pass did to the blocks: blocks left off the scope, blocks placed shortened,
+/// and the symbols (1/16 pixel) of the unplaced blocks that held a tag, which get the dashed mark
+/// of [`append_unplaced_marks`] once the last pass of the frame is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BlockCounts {
+    not_placed: usize,
+    decluttered: usize,
+    unplaced_marks: Vec<(i32, i32)>,
+}
+
+/// Draws the dashed outline of every symbol whose block could not be placed and held a doubt tag
+/// (`oa_display::core::traffic::push_unplaced_mark`). Called after the last placement pass of a
+/// frame, because it adds lines and a later pass would not remove them.
+fn append_unplaced_marks(list: &mut DisplayList, counts: &BlockCounts) -> Result<(), String> {
+    for &center in &counts.unplaced_marks {
+        oa_display::core::traffic::push_unplaced_mark(list, center).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The addresses whose policy is symbol-only and that have no tag to show: the targets drawn with
+/// no block at all. A symbol-only target with a doubt tag has a one-line block like any other.
+fn blockless_targets(
+    displayed: &oa_display::core::traffic::TargetColumns<'_>,
+    policies: Option<&[oa_display::core::traffic::TrafficBlockPolicy]>,
+) -> Vec<u32> {
+    let mut out: Vec<u32> = displayed
+        .addr
+        .iter()
+        .zip(displayed.flags)
+        .filter_map(|(&address, &flags)| {
+            let policy = policies?
+                .binary_search_by_key(&address, |policy| policy.address)
+                .ok()
+                .and_then(|index| policies?.get(index))?;
+            (policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
+                && !doubt_tags_present(effective_flags(flags, policy.ground)))
+            .then_some(address)
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 fn block_group_text_span(group: &BlockGroup) -> Result<(usize, usize), String> {
     Ok((
         usize::try_from(group.start).map_err(|_| "traffic block start is unrepresentable")?,
@@ -3615,33 +3690,72 @@ fn block_bounds_in_view(projection: &Projection, bounds: TextBounds) -> bool {
     bounds.x0 >= left && bounds.y0 >= top && bounds.x1 <= right && bounds.y1 <= bottom
 }
 
-fn address_fallback_line(address: u32, line: &str) -> bool {
-    let mut rendered = oa_display::core::text::text_new();
-    oa_display::core::text::text_push_hex(&mut rendered, address, 6);
-    line == oa_display::core::text::text_str(&rendered)
+/// A block shortened by the placer: the rows kept, and how much of the altitude row.
+#[derive(Clone, Copy)]
+struct Reduced {
+    bounds: TextBounds,
+    /// Rows kept, from the first: the callsign, the altitude and the tag line when there is one.
+    kept: usize,
+    /// Bytes kept of the altitude row: the altitude and its trend, not the speed after them.
+    altitude_len: u32,
 }
 
-fn rendered_callsign_fallback(
-    list: &DisplayList,
-    group: &BlockGroup,
-) -> Result<Option<TextBounds>, String> {
+/// The offset of the tag row of a drawn block, if it has one. A one-row block is a tag row or an
+/// altitude; in a longer block the first row is a callsign or an altitude, never a tag row.
+fn tag_row(list: &DisplayList, group: &BlockGroup) -> Result<Option<usize>, String> {
+    let (start, end) = block_group_text_span(group)?;
+    let skip = usize::from(end.saturating_sub(start) > 1);
+    Ok((start.saturating_add(skip)..end)
+        .find(|&row| is_tag_line(text_at(list, row)))
+        .map(|row| row - start))
+}
+
+/// The block without its speed and Mode A line, when it is a full one (a callsign row, then an
+/// altitude row with a speed after it). The altitude and every doubt tag stay. An altitude-only
+/// or symbol-only block has nothing but those, so it cannot be shortened.
+fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
     let (start, end) = block_group_text_span(group)?;
     if end.saturating_sub(start) < 2 {
         return Ok(None);
     }
-    let line = text_at(list, start);
-    if line.is_empty() || line.len() > 8 || address_fallback_line(group.address, line) {
+    let altitude_row = text_at(list, start + 1);
+    let Some(altitude_len) = altitude_row
+        .find(' ')
+        .filter(|_| !is_tag_line(altitude_row))
+    else {
         return Ok(None);
+    };
+    let kept = if end.saturating_sub(start) > 2 && is_tag_line(text_at(list, start + 2)) {
+        3
+    } else {
+        2
+    };
+    let first = text_row_bounds(list, start)?;
+    let altitude = text_row_bounds_for(
+        list,
+        start + 1,
+        altitude_row.get(..altitude_len).unwrap_or(""),
+    )?;
+    let mut bounds = TextBounds {
+        x0: first.x0.min(altitude.x0),
+        y0: first.y0.min(altitude.y0),
+        x1: first.x1.max(altitude.x1),
+        y1: first.y1.max(altitude.y1),
+    };
+    if kept == 3 {
+        let tags = text_row_bounds(list, start + 2)?;
+        bounds = TextBounds {
+            x0: bounds.x0.min(tags.x0),
+            y0: bounds.y0.min(tags.y0),
+            x1: bounds.x1.max(tags.x1),
+            y1: bounds.y1.max(tags.y1),
+        };
     }
-    let mut padded = [0u8; 8];
-    padded
-        .get_mut(..line.len())
-        .ok_or("rendered callsign exceeds its fixed width")?
-        .copy_from_slice(line.as_bytes());
-    if !valid_track_callsign(padded) {
-        return Ok(None);
-    }
-    text_row_bounds(list, start).map(Some)
+    Ok(Some(Reduced {
+        bounds,
+        kept,
+        altitude_len: u32::try_from(altitude_len).map_err(|_| "altitude row is too long")?,
+    }))
 }
 
 /// Places data blocks in a clear in-view candidate, then tries the renderer's validated first
@@ -3741,8 +3855,6 @@ fn refresh_block_groups(
             .get(start)
             .ok_or("missing block y coordinate")?;
         for row in start..end {
-            let row_x = *list.texts.x.get(row).ok_or("missing block row x")?;
-            let row_y = *list.texts.y.get(row).ok_or("missing block row y")?;
             let offset = i32::try_from(row - start).map_err(|_| "block row offset")?;
             let expected_y = y
                 .checked_add(
@@ -3751,6 +3863,8 @@ fn refresh_block_groups(
                         .ok_or("block row pitch overflow")?,
                 )
                 .ok_or("block row y overflow")?;
+            let row_x = *list.texts.x.get(row).ok_or("missing block row x")?;
+            let row_y = *list.texts.y.get(row).ok_or("missing block row y")?;
             if list.texts.layer.get(row) != Some(&LAYER_BLOCK) || row_x != x || row_y != expected_y
             {
                 return Err("cached traffic block rows are inconsistent".into());
@@ -3792,7 +3906,11 @@ fn map_text_layer(layer: u8) -> bool {
 }
 
 fn text_row_bounds(list: &DisplayList, row: usize) -> Result<TextBounds, String> {
-    let text = text_at(list, row);
+    text_row_bounds_for(list, row, text_at(list, row))
+}
+
+/// The bounds `row` would have if it showed `text` (a shortened form of its own).
+fn text_row_bounds_for(list: &DisplayList, row: usize, text: &str) -> Result<TextBounds, String> {
     let x = *list.texts.x.get(row).ok_or("missing text x")?;
     let y = *list.texts.y.get(row).ok_or("missing text y")?;
     let size = *list.texts.size.get(row).ok_or("missing text size")?;
@@ -3870,6 +3988,17 @@ fn block_candidate_is_safe(
             .all(|&center| overlap_area(bounds, symbol_bounds(center)) == 0)
 }
 
+/// Where one block goes.
+#[derive(Clone, Copy)]
+enum BlockChoice {
+    /// The whole block, at these bounds.
+    Whole(TextBounds),
+    /// The block without its speed and Mode A line.
+    Shortened(Reduced),
+    /// Nowhere: no row is drawn, and a block that held a tag leaves a dashed outline on its symbol.
+    NotPlaced,
+}
+
 fn choose_renderable_block(
     group: &BlockGroup,
     list: &DisplayList,
@@ -3877,7 +4006,7 @@ fn choose_renderable_block(
     obstacles: BlockPlacementObstacles<'_>,
     symbols: &[(i32, i32)],
     labels: &[(usize, TextBounds)],
-) -> Result<(Option<TextBounds>, bool), String> {
+) -> Result<BlockChoice, String> {
     let width = group.original.x1 - group.original.x0;
     let height = group.original.y1 - group.original.y0;
     let with_map = choose_block_bounds(
@@ -3907,25 +4036,28 @@ fn choose_renderable_block(
         with_map
     };
     if block_candidate_is_safe(projection, full, obstacles, symbols) {
-        return Ok((Some(full), false));
+        return Ok(BlockChoice::Whole(full));
     }
 
-    let Some(first) = rendered_callsign_fallback(list, group)? else {
-        return Ok((None, false));
+    let Some(reduced) = reduced_block(list, group)? else {
+        return Ok(BlockChoice::NotPlaced);
     };
-    let call = choose_block_bounds(
+    let short = choose_block_bounds(
         group.center,
-        first.x1 - first.x0,
-        first.y1 - first.y0,
+        reduced.bounds.x1 - reduced.bounds.x0,
+        reduced.bounds.y1 - reduced.bounds.y0,
         obstacles,
         symbols,
         labels,
         projection,
     );
-    if block_candidate_is_safe(projection, call, obstacles, symbols) {
-        Ok((Some(call), true))
+    if block_candidate_is_safe(projection, short, obstacles, symbols) {
+        Ok(BlockChoice::Shortened(Reduced {
+            bounds: short,
+            ..reduced
+        }))
     } else {
-        Ok((None, false))
+        Ok(BlockChoice::NotPlaced)
     }
 }
 
@@ -3952,16 +4084,15 @@ fn move_block_rows(
     Ok(())
 }
 
-fn hide_block_rows(
+/// Hides every row of the block from `from` on (at the row's own length: a zero-length row is
+/// not drawn).
+fn hide_block_rows_from(
     list: &mut DisplayList,
     group: &BlockGroup,
-    keep_first: bool,
+    from: usize,
 ) -> Result<(), String> {
     let (start, end) = block_group_text_span(group)?;
-    for row in start..end {
-        if keep_first && row == start {
-            continue;
-        }
+    for row in start.saturating_add(from)..end {
         *list
             .texts
             .len
@@ -3969,6 +4100,22 @@ fn hide_block_rows(
             .ok_or("missing block text length")? = 0;
     }
     Ok(())
+}
+
+/// Cuts the altitude row of a shortened block to the altitude and its trend, and hides the rows
+/// after the kept ones.
+fn apply_reduced(
+    list: &mut DisplayList,
+    group: &BlockGroup,
+    reduced: Reduced,
+) -> Result<(), String> {
+    let (start, _) = block_group_text_span(group)?;
+    *list
+        .texts
+        .len
+        .get_mut(start + 1)
+        .ok_or("missing block text length")? = reduced.altitude_len;
+    hide_block_rows_from(list, group, reduced.kept)
 }
 
 fn map_rows_near_block(
@@ -4065,7 +4212,7 @@ fn declutter_scope_blocks(
     symbol_only: &[u32],
     cached_groups: &mut Vec<BlockGroup>,
     obstacle_start: Option<usize>,
-    not_placed: &mut usize,
+    counts: &mut BlockCounts,
 ) -> Result<usize, String> {
     let groups = if cached_groups.is_empty() {
         collect_block_groups(list, projection, targets, symbol_only)?
@@ -4078,7 +4225,7 @@ fn declutter_scope_blocks(
     let mut placed = Vec::with_capacity(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    *not_placed = 0;
+    *counts = BlockCounts::default();
     for group in groups {
         let labels = map_rows_near_block(
             &map_rows,
@@ -4090,30 +4237,45 @@ fn declutter_scope_blocks(
             placed: &placed,
             priority: &priority_obstacles,
         };
-        let (chosen, callsign_only) =
+        let choice =
             choose_renderable_block(&group, list, projection, obstacles, &symbols, &labels)?;
-        let updated = if let Some(chosen) = chosen {
-            move_block_rows(list, &group, chosen)?;
-            if callsign_only {
-                hide_block_rows(list, &group, true)?;
+        let updated = match choice {
+            BlockChoice::Whole(chosen) | BlockChoice::Shortened(Reduced { bounds: chosen, .. }) => {
+                move_block_rows(list, &group, chosen)?;
+                let (start, end) = block_group_text_span(&group)?;
+                let mut shown_end = end;
+                if let BlockChoice::Shortened(reduced) = choice {
+                    apply_reduced(list, &group, reduced)?;
+                    shown_end = start + reduced.kept;
+                    counts.decluttered = counts
+                        .decluttered
+                        .checked_add(1)
+                        .ok_or("shortened data block count overflow")?;
+                }
+                let bounds = block_bounds(list, start, shown_end)?;
+                yielded = yielded
+                    .checked_add(yield_map_labels_in_bounds(
+                        list,
+                        &mut map_rows,
+                        std::slice::from_ref(&bounds),
+                    )?)
+                    .ok_or("map label yield count overflow")?;
+                placed.push(bounds);
+                bounds
             }
-            let (start, end) = block_group_text_span(&group)?;
-            let bounds = block_bounds(list, start, end)?;
-            yielded = yielded
-                .checked_add(yield_map_labels_in_bounds(
-                    list,
-                    &mut map_rows,
-                    std::slice::from_ref(&bounds),
-                )?)
-                .ok_or("map label yield count overflow")?;
-            placed.push(bounds);
-            bounds
-        } else {
-            hide_block_rows(list, &group, false)?;
-            *not_placed = not_placed
-                .checked_add(1)
-                .ok_or("unplaced data block count overflow")?;
-            group.original
+            BlockChoice::NotPlaced => {
+                // Nothing of the block is drawn; a block that held a tag leaves its doubt on the
+                // symbol as a dashed outline, which takes no more room than the symbol.
+                if tag_row(list, &group)?.is_some() {
+                    counts.unplaced_marks.push(group.center);
+                }
+                hide_block_rows_from(list, &group, 0)?;
+                counts.not_placed = counts
+                    .not_placed
+                    .checked_add(1)
+                    .ok_or("unplaced data block count overflow")?;
+                group.original
+            }
         };
         updated_groups.push(BlockGroup {
             original: updated,
@@ -4375,6 +4537,7 @@ fn surveillance_present_controls_inner(
     let priority_text_start = s
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
+    let mut counts = BlockCounts::default();
     let traffic_yielded = declutter_scope_blocks(
         &mut s.scope.list,
         &s.scope.view.proj,
@@ -4382,8 +4545,11 @@ fn surveillance_present_controls_inner(
         &s.symbol_only_targets,
         &mut s.traffic_blocks,
         Some(priority_text_start),
-        &mut s.data_blocks_not_placed,
+        &mut counts,
     )?;
+    s.data_blocks_not_placed = counts.not_placed;
+    s.data_blocks_decluttered = counts.decluttered;
+    append_unplaced_marks(&mut s.scope.list, &counts)?;
     let newly_yielded =
         yield_map_labels_against_appended_text(&mut s.scope.list, priority_text_start)?;
     s.map_labels_yielded = s
@@ -5460,6 +5626,7 @@ mod tests {
                     TrafficBlockDetail::AltitudeOnly
                 },
                 flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
             })
         };
         let mut sequence = 0u64;
@@ -5491,11 +5658,13 @@ mod tests {
             .ok_or("no-altitude track missing")?;
         assert_eq!(frame.tracks[no_alt].altitude_ft, NONE_I32);
         assert_eq!(frame.flags[no_alt] & O_HAS_ALT, 0);
-        // 1 symbol-only target (no block) and 1 altitude-only block: exactly 1 block drawn.
+        // 1 symbol-only target and 1 altitude-only block.
         let traffic = frame.traffic_stats.ok_or("scope not rendered")?;
         assert_eq!(traffic.symbol_only_targets, 1);
         assert_eq!(traffic.altitude_only_blocks, 1);
         assert_eq!(traffic.full_blocks, 0);
+        // No ground report and no other doubt: the symbol-only target has no tag to show, so no
+        // block at all.
         assert_eq!(s.symbol_only_targets, vec![0x123456]);
         // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", and the
         // status line that shares the layer. The symbol-only target contributes no row.
@@ -5540,6 +5709,7 @@ mod tests {
                 reacq_age_s: NO_REACQ,
                 ident: NO_IDENT,
                 flags: 0,
+                vrate_fpm: 0,
                 trail_len: 0,
                 ident_state: IDENT_UNKNOWN,
             },
@@ -6064,6 +6234,7 @@ mod tests {
                 address: track.address,
                 detail: oa_display::core::traffic::TrafficBlockDetail::AltitudeOnly,
                 flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
             })
         };
         surveillance_finish_with_traffic_policy_and_track_period(
@@ -7018,7 +7189,7 @@ mod tests {
             "MSAW W",
         )
         .expect("synthetic higher-priority warning");
-        let mut not_placed = 0usize;
+        let mut counts = BlockCounts::default();
         assert_eq!(
             declutter_scope_blocks(
                 list,
@@ -7027,13 +7198,13 @@ mod tests {
                 &[],
                 groups,
                 Some(obstacle_start),
-                &mut not_placed,
+                &mut counts,
             )
             .expect("reposition retained traffic groups around warning"),
             0,
             "previously yielded map labels are not counted again"
         );
-        assert_eq!(not_placed, 0);
+        assert_eq!(counts, BlockCounts::default());
         let first_final = block_bounds(list, 0, 2).expect("first group survives second pass");
         let second_final = block_bounds(list, 2, 4).expect("second group survives second pass");
         let warning = text_row_bounds(list, obstacle_start).expect("measured warning obstacle");
@@ -7096,17 +7267,6 @@ mod tests {
             .expect("fallback-ring label remains a yield candidate");
         assert!(overlap_area(retained, fallback_box) > 0);
         assert!(!candidates.iter().any(|(row, _)| *row == farther_row));
-    }
-
-    // Mutation killed: assume every rendered address fallback has exactly six hex digits.
-    // REQ: OA-REG-019
-    #[test]
-    fn callsign_fallback_rejects_the_renderers_full_width_non_icao_address() {
-        let mut rendered = oa_display::core::text::text_new();
-        oa_display::core::traffic::ident_text(&mut rendered, &[0; 8], u32::MAX, false);
-        let actual_first_row = oa_display::core::text::text_str(&rendered);
-        assert_eq!(actual_first_row, "FFFFFFFF");
-        assert!(address_fallback_line(u32::MAX, actual_first_row));
     }
 
     // Mutation killed: add warning overlap into normal area cost, allowing ordinary clutter to beat it.
@@ -7227,6 +7387,7 @@ mod tests {
                     reacq_age_s: NO_REACQ,
                     ident: NO_IDENT,
                     flags: 0,
+                    vrate_fpm: 0,
                     trail_len: 0,
                     ident_state: IDENT_UNKNOWN,
                 },
@@ -7283,7 +7444,7 @@ mod tests {
         rasterize(&list, &spec, &mut before).expect("baseline synthetic raster");
 
         let mut groups = Vec::new();
-        let mut not_placed = 0usize;
+        let mut counts = BlockCounts::default();
         let first_yielded = declutter_scope_blocks(
             &mut list,
             &projection,
@@ -7291,11 +7452,11 @@ mod tests {
             &[],
             &mut groups,
             None,
-            &mut not_placed,
+            &mut counts,
         )
         .expect("layout all visible traffic blocks");
         assert_eq!(first_yielded, 1);
-        assert_eq!(not_placed, 0);
+        assert_eq!(counts, BlockCounts::default());
         for group in &groups {
             let (start, end) = block_group_text_span(group).expect("cached full-block span");
             assert!(end - start >= 2, "full data block has its rendered rows");
@@ -8018,6 +8179,7 @@ mod tests {
                 detail,
                 flight_callsign: matches!(detail, TrafficBlockDetail::Full)
                     .then_some(*b"UAL1\0\0\0\0"),
+                ground: TrafficGround::NotReported,
             })
         };
         let altitude = (detail != TrafficBlockDetail::SymbolOnly).then_some(20_000);
@@ -8173,6 +8335,7 @@ mod tests {
                 reacq_age_s: NO_REACQ,
                 ident: 0o7700,
                 flags: 0,
+                vrate_fpm: 0,
                 trail_len: 0,
                 ident_state: IDENT_OBSERVED,
             },
@@ -8208,7 +8371,7 @@ mod tests {
             .expect("covering obstacle");
         }
         let columns = targets_columns(&targets);
-        let mut not_placed = 0usize;
+        let mut counts = BlockCounts::default();
         declutter_scope_blocks(
             &mut list,
             &projection,
@@ -8216,10 +8379,10 @@ mod tests {
             &[],
             &mut Vec::new(),
             Some(obstacle_start),
-            &mut not_placed,
+            &mut counts,
         )
         .expect("declutter");
-        assert_eq!(not_placed, 1, "the block is counted as not placed");
+        assert_eq!(counts.not_placed, 1, "the block is counted as not placed");
         assert_eq!(text_at(&list, emergency_row), "EMRG", "the word stays");
         assert!((0..obstacle_start)
             .filter(|&row| list.texts.layer.get(row) == Some(&LAYER_BLOCK))
@@ -9540,5 +9703,789 @@ mod tests {
         for part in joined.split(" | ") {
             assert!(warnings.iter().any(|warning| warning == part), "{part}");
         }
+    }
+    // ---- Data block levels: what the placer keeps, shortens and leaves at the symbol. ----
+
+    use oa_display::core::list::{list_new, push_text, ListCaps};
+    use oa_display::core::project::projection_new;
+    use oa_display::core::traffic::{
+        build_traffic_with_policy, caps_add, targets_new, targets_push, traffic_caps, Target,
+        TargetSet, TrafficBlockDetail, TrafficBlockPolicy, IDENT_OBSERVED, NO_ALT, NO_IDENT,
+        NO_REACQ, NO_U16, NO_VRATE, T_LOW_QUALITY,
+    };
+
+    /// The target of the block tests: UAL1 at 27 000 ft, 42 kt over ten, a known level rate and
+    /// radius, Mode A 1200 seen 3 s ago.
+    fn block_target(flags: u16) -> Target {
+        Target {
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            alt_ft: 27_000,
+            addr: 0x123456,
+            ident: 0o1200,
+            ident_age_s: 3,
+            ident_state: IDENT_OBSERVED,
+            r95_m: 500.0,
+            trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+            callsign: *b"UAL1\0\0\0\0",
+            track_ddeg: NO_U16,
+            gs_dkt: 4_200,
+            reacq_age_s: NO_REACQ,
+            flags,
+            vrate_fpm: 0,
+            trail_len: 0,
+        }
+    }
+
+    fn block_projection() -> Projection {
+        projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view")
+    }
+
+    /// `target` drawn by the real renderer at `detail`; the list, its target set and the block
+    /// groups found in the list.
+    fn drawn_block(
+        target: Target,
+        detail: TrafficBlockDetail,
+    ) -> (DisplayList, TargetSet, Vec<BlockGroup>) {
+        let mut set = targets_new(1).expect("one target slot");
+        targets_push(&mut set, &target).expect("well-formed target");
+        let policy = [TrafficBlockPolicy {
+            address: target.addr,
+            detail,
+            flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
+            ground: TrafficGround::Airborne,
+        }];
+        let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
+            .expect("bounded list");
+        build_traffic_with_policy(
+            &mut list,
+            &block_projection(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            Some(&policy),
+        )
+        .expect("traffic render");
+        let groups = collect_block_groups(
+            &list,
+            &block_projection(),
+            &targets_columns(&set),
+            &if detail == TrafficBlockDetail::SymbolOnly && !doubt_tags_present(target.flags) {
+                vec![target.addr]
+            } else {
+                vec![]
+            },
+        )
+        .expect("block groups");
+        (list, set, groups)
+    }
+
+    fn block_rows(list: &DisplayList) -> Vec<&str> {
+        (0..list.texts.x.len())
+            .map(|row| text_at(list, row))
+            .collect()
+    }
+
+    // Mutation killed: keep the speed or the Mode A line when shortening, drop the tag line or
+    // the altitude, or size the shortened box from the whole block.
+    // The rows are `UAL1`, `270 42`, `LQ`, `MODE A 1200 AGE 3s`. At text size 10 a character
+    // advances 10 px and a row's bounds add 2 px of clearance on each side: the widest kept row,
+    // `UAL1`, is 4 * 10 + 4 = 44 px; the Mode A row is 18 * 10 + 4 = 184. Rows are 14 px apart
+    // and 16 px high with clearance: three rows are 2 * 14 + 16 = 44 px high, four are 58.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn a_full_block_shortens_to_callsign_altitude_and_tags() {
+        let (mut list, _, groups) =
+            drawn_block(block_target(T_LOW_QUALITY), TrafficBlockDetail::Full);
+        let group = groups[0];
+        assert_eq!(
+            block_rows(&list),
+            ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]
+        );
+        let whole = group.original;
+        assert_eq!((whole.x1 - whole.x0, whole.y1 - whole.y0), (184, 58));
+        let reduced = reduced_block(&list, &group)
+            .expect("measurable block")
+            .expect("a full block can be shortened");
+        assert_eq!((reduced.kept, reduced.altitude_len), (3, 3));
+        assert_eq!(
+            (
+                reduced.bounds.x1 - reduced.bounds.x0,
+                reduced.bounds.y1 - reduced.bounds.y0
+            ),
+            (44, 44)
+        );
+        assert_eq!((reduced.bounds.x0, reduced.bounds.y0), (whole.x0, whole.y0));
+        apply_reduced(&mut list, &group, reduced).expect("shorten");
+        assert_eq!(block_rows(&list), ["UAL1", "270", "LQ", ""]);
+        let (start, _) = block_group_text_span(&group).expect("span");
+        assert_eq!(block_bounds(&list, start, start + 3), Ok(reduced.bounds));
+    }
+
+    // Mutation killed: shorten a block that has no speed or Mode A line to drop, which would lose
+    // the altitude or a tag.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn a_block_with_nothing_to_drop_is_not_shortened() {
+        let cases = [
+            (
+                block_target(T_LOW_QUALITY),
+                TrafficBlockDetail::AltitudeOnly,
+            ),
+            (block_target(0), TrafficBlockDetail::AltitudeOnly),
+            (
+                Target {
+                    alt_ft: NO_ALT,
+                    vrate_fpm: NO_VRATE,
+                    ..block_target(T_LOW_QUALITY)
+                },
+                TrafficBlockDetail::SymbolOnly,
+            ),
+        ];
+        for (target, detail) in cases {
+            let (list, _, groups) = drawn_block(target, detail);
+            assert_eq!(
+                reduced_block(&list, &groups[0]).map(|reduced| reduced.is_some()),
+                Ok(false),
+                "{:?}",
+                block_rows(&list)
+            );
+        }
+    }
+
+    // Mutation killed: take the callsign for a tag, or miss a tag row because of the Mode A line
+    // after it.
+    // REQ: OA-DSP-085
+    #[test]
+    fn the_tag_row_is_found_by_its_content() {
+        let found = |target: Target, detail| {
+            let (list, _, groups) = drawn_block(target, detail);
+            tag_row(&list, &groups[0])
+        };
+        // callsign, altitude and speed, Mode A: no tag row.
+        assert_eq!(found(block_target(0), TrafficBlockDetail::Full), Ok(None));
+        // callsign, altitude and speed, tags, Mode A: the tag row is the third.
+        assert_eq!(
+            found(block_target(T_LOW_QUALITY), TrafficBlockDetail::Full),
+            Ok(Some(2))
+        );
+        // A callsign that is also a tag word (`LQ`) is not the tag row of a longer block.
+        let mut named = block_target(0);
+        named.callsign = *b"LQ\0\0\0\0\0\0";
+        assert_eq!(found(named, TrafficBlockDetail::Full), Ok(None));
+        named.flags = T_LOW_QUALITY;
+        assert_eq!(found(named, TrafficBlockDetail::Full), Ok(Some(2)));
+        // altitude, tags.
+        assert_eq!(
+            found(
+                block_target(T_LOW_QUALITY),
+                TrafficBlockDetail::AltitudeOnly
+            ),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            found(block_target(0), TrafficBlockDetail::AltitudeOnly),
+            Ok(None)
+        );
+        // The only row of a symbol-only block.
+        let symbol = Target {
+            alt_ft: NO_ALT,
+            vrate_fpm: NO_VRATE,
+            ..block_target(T_LOW_QUALITY)
+        };
+        assert_eq!(found(symbol, TrafficBlockDetail::SymbolOnly), Ok(Some(0)));
+    }
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> TextBounds {
+        TextBounds { x0, y0, x1, y1 }
+    }
+
+    // Mutation killed: place the shortened block when the whole one fits, fail to try it when the
+    // whole one does not, or report it placed when neither fits.
+    // The view is 800 by 600. Four bands of priority text cover all of it except a hole the size
+    // of the shortened block (44 by 44 px) at the first place the chooser tries for such a block:
+    // the whole block (184 by 58) overlaps a band wherever it goes, the shortened one fits the hole.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn the_placer_tries_the_whole_block_then_the_shortened_one_then_gives_up() {
+        let (list, _, groups) = drawn_block(block_target(T_LOW_QUALITY), TrafficBlockDetail::Full);
+        let group = groups[0];
+        let projection = block_projection();
+        let symbols = [group.center];
+        let choose = |priority: &[TextBounds]| {
+            choose_renderable_block(
+                &group,
+                &list,
+                &projection,
+                BlockPlacementObstacles {
+                    placed: &[],
+                    priority,
+                },
+                &symbols,
+                &[],
+            )
+            .expect("placement")
+        };
+        assert!(
+            matches!(
+                choose(&[]),
+                BlockChoice::Whole(bounds) if (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) == (184, 58)
+            ),
+            "nothing obstructs the whole block"
+        );
+        let hole = choose_block_bounds(
+            group.center,
+            44,
+            44,
+            BlockPlacementObstacles {
+                placed: &[],
+                priority: &[],
+            },
+            &symbols,
+            &[],
+            &projection,
+        );
+        let bands = [
+            rect(0, 0, 800, hole.y0),
+            rect(0, hole.y1, 800, 600),
+            rect(0, hole.y0, hole.x0, hole.y1),
+            rect(hole.x1, hole.y0, 800, hole.y1),
+        ];
+        assert!(
+            matches!(
+                choose(&bands),
+                BlockChoice::Shortened(reduced)
+                    if reduced.bounds == hole && (reduced.kept, reduced.altitude_len) == (3, 3)
+            ),
+            "the shortened block fits the hole"
+        );
+        assert!(matches!(
+            choose(&[rect(0, 0, 800, 600)]),
+            BlockChoice::NotPlaced
+        ));
+        // A block with nothing to drop is not placed when the whole of it does not fit.
+        let (alt_list, _, alt_groups) = drawn_block(
+            block_target(T_LOW_QUALITY),
+            TrafficBlockDetail::AltitudeOnly,
+        );
+        assert!(matches!(
+            choose_renderable_block(
+                &alt_groups[0],
+                &alt_list,
+                &projection,
+                BlockPlacementObstacles {
+                    placed: &[],
+                    priority: &[rect(0, 0, 800, 600)],
+                },
+                &symbols,
+                &[],
+            ),
+            Ok(BlockChoice::NotPlaced)
+        ));
+    }
+
+    /// Priority text over the whole scope: rows of `W` that no block can be placed beside.
+    fn cover_scope_with_text(list: &mut DisplayList) -> usize {
+        let first = list.texts.x.len();
+        for y in (0..600).step_by(12) {
+            push_text(
+                list,
+                (0, y * 16),
+                10,
+                0,
+                oa_display::core::palette::ALERT,
+                oa_display::core::interaction::LAYER_INTERACTION,
+                &"W".repeat(85),
+            )
+            .expect("cover row");
+        }
+        first
+    }
+
+    fn covered_block_scene(flags: u16) -> (DisplayList, TargetSet) {
+        let mut set = targets_new(1).expect("one target slot");
+        targets_push(&mut set, &block_target(flags)).expect("well-formed target");
+        let extra = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 110,
+            text_bytes: 110 * 85,
+        };
+        let caps = caps_add(
+            &traffic_caps(1, &DEFAULT_STYLE).expect("traffic caps"),
+            &extra,
+        )
+        .expect("capacity");
+        let mut list = list_new(caps).expect("bounded list");
+        oa_display::core::traffic::build_traffic(
+            &mut list,
+            &block_projection(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+        )
+        .expect("traffic render");
+        (list, set)
+    }
+
+    // Mutation killed: count an unplaced block as placed, leave a row of it drawn, forget the mark
+    // of a block that held a tag, or fail to put the block back when the obstruction goes.
+    // The whole scope is covered by warning text, so the block, which `build_traffic` drew with
+    // the rows `UAL1`, `270 42`, `LQ` and `MODE A 1200 AGE 3s`, cannot be placed whole or
+    // shortened. It is counted NOT PLACED (and not DECLUTTERED), no row is drawn, and its symbol
+    // is recorded for the dashed mark (it held the tag `LQ`). The second pass reuses the cached
+    // groups and does the same; once the text is gone (a pass whose priority text starts after
+    // the end of the list) the block is whole again and there is no mark.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn an_unplaceable_block_hides_every_row_and_marks_its_symbol_and_returns_when_it_can() {
+        let projection = block_projection();
+        let (mut list, set) = covered_block_scene(T_LOW_QUALITY);
+        let block_end = list.texts.x.len();
+        let first_cover = cover_scope_with_text(&mut list);
+        let mut groups = Vec::new();
+        let mut counts = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&set),
+            &[],
+            &mut groups,
+            Some(first_cover),
+            &mut counts,
+        )
+        .expect("first pass");
+        assert_eq!(
+            counts,
+            BlockCounts {
+                not_placed: 1,
+                decluttered: 0,
+                unplaced_marks: vec![groups[0].center],
+            }
+        );
+        let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
+        assert_eq!(shown, ["", "", "", ""]);
+        let moved: Vec<_> = (0..block_end)
+            .map(|row| (list.texts.x[row], list.texts.y[row]))
+            .collect();
+
+        // The same pass again, from the cached groups, changes nothing.
+        let mut again = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&set),
+            &[],
+            &mut groups,
+            Some(first_cover),
+            &mut again,
+        )
+        .expect("second pass");
+        assert_eq!(again, counts);
+        let moved_again: Vec<_> = (0..block_end)
+            .map(|row| (list.texts.x[row], list.texts.y[row]))
+            .collect();
+        assert_eq!(moved_again, moved);
+
+        // With the warning text out of the way the whole block is back in one piece.
+        let cleared_from = list.texts.x.len();
+        let mut clear = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&set),
+            &[],
+            &mut groups,
+            Some(cleared_from),
+            &mut clear,
+        )
+        .expect("third pass");
+        assert_eq!(clear, BlockCounts::default());
+        let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
+        assert_eq!(shown, ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]);
+        let x = list.texts.x[0];
+        for row in 0..block_end {
+            assert_eq!(list.texts.x[row], x);
+            assert_eq!(list.texts.y[row], list.texts.y[0] + row as i32 * 14 * 16);
+        }
+    }
+
+    // Mutation killed: mark a block that held no tag, skip the mark of one that did, or draw the
+    // mark outside the symbol's own footprint.
+    // The same unplaced block with and without a tag (flags 0 gives the rows `UAL1`, `270 42`,
+    // `MODE A ...`, no tag row): only the doubted one adds the dashes. They are
+    // UNPLACED_MARK_LINES lines (3 dashes on each of 4 sides), every end inside `symbol_bounds`
+    // (the footprint the placer reserves: 9 px up and left of the centre, 10 down and right).
+    // REQ: OA-DSP-085
+    #[test]
+    fn a_doubted_unplaced_block_differs_from_an_undoubted_one_in_the_symbol_only() {
+        use oa_display::core::traffic::UNPLACED_MARK_LINES;
+        let projection = block_projection();
+        let run = |flags: u16| {
+            let (mut list, set) = covered_block_scene(flags);
+            let lines_before = list.lines.x0.len();
+            let cover = cover_scope_with_text(&mut list);
+            let mut groups = Vec::new();
+            let mut counts = BlockCounts::default();
+            declutter_scope_blocks(
+                &mut list,
+                &projection,
+                &targets_columns(&set),
+                &[],
+                &mut groups,
+                Some(cover),
+                &mut counts,
+            )
+            .expect("pass");
+            assert_eq!(counts.not_placed, 1, "flags {flags}");
+            append_unplaced_marks(&mut list, &counts).expect("marks");
+            (list, lines_before, groups[0].center)
+        };
+        let (plain, plain_before, _) = run(0);
+        assert_eq!(plain.lines.x0.len(), plain_before);
+        let (doubted, doubted_before, center) = run(T_LOW_QUALITY);
+        assert_eq!(doubted_before, plain_before);
+        assert_eq!(doubted.lines.x0.len(), doubted_before + UNPLACED_MARK_LINES);
+        let symbol = symbol_bounds(center);
+        for line in doubted_before..doubted.lines.x0.len() {
+            for (x, y) in [
+                (doubted.lines.x0[line], doubted.lines.y0[line]),
+                (doubted.lines.x1[line], doubted.lines.y1[line]),
+            ] {
+                let (x, y) = (x / 16, y / 16);
+                assert!(
+                    (symbol.x0..=symbol.x1).contains(&x) && (symbol.y0..=symbol.y1).contains(&y),
+                    "{x},{y} outside {symbol:?}"
+                );
+            }
+        }
+        // Every row of both blocks is hidden: the picture differs only by the dashes.
+        for (list, rows) in [(&plain, 3), (&doubted, 4)] {
+            assert!(block_rows(list)[..rows].iter().all(|row| row.is_empty()));
+        }
+    }
+
+    // Mutation killed: leave the shortened block's rows cut when the obstruction is gone, or fail
+    // to count it.
+    // Four bands of warning text leave a hole the size of the shortened block, as in the chooser
+    // test; the block is placed there with its speed and Mode A line dropped and counted
+    // DECLUTTERED; the pass after, with the bands gone, restores every row.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn a_shortened_block_is_counted_and_restored_when_the_obstruction_goes() {
+        let projection = block_projection();
+        let (mut list, set) = covered_block_scene(T_LOW_QUALITY);
+        let block_end = list.texts.x.len();
+        let center = {
+            let (cx, cy) = (list.texts.x[0] - 14 * 16, list.texts.y[0] + 30 * 16);
+            (cx, cy)
+        };
+        let symbols = [center];
+        let hole = choose_block_bounds(
+            center,
+            44,
+            44,
+            BlockPlacementObstacles {
+                placed: &[],
+                priority: &[],
+            },
+            &symbols,
+            &[],
+            &projection,
+        );
+        // Text rows that cover the four bands: rows of W 10 px high, 12 px apart, whose bounds
+        // (2 px of clearance each side) stay out of the hole.
+        let first_cover = list.texts.x.len();
+        let w = |chars: i32| "W".repeat(usize::try_from(chars).unwrap());
+        for y in (0..600).step_by(12) {
+            let (y0, y1) = (y - 2, y + 14);
+            let overlaps_hole = y1 > hole.y0 && y0 < hole.y1;
+            let spans: Vec<(i32, i32)> = if overlaps_hole {
+                vec![(0, hole.x0 - 3), (hole.x1 + 3, 800)]
+            } else {
+                vec![(0, 800)]
+            };
+            for (x0, x1) in spans {
+                if x1 - x0 < 10 {
+                    continue;
+                }
+                push_text(
+                    &mut list,
+                    ((x0 + 2) * 16, (y + 2) * 16),
+                    10,
+                    0,
+                    oa_display::core::palette::ALERT,
+                    oa_display::core::interaction::LAYER_INTERACTION,
+                    &w((x1 - x0 - 4) / 10),
+                )
+                .expect("band row");
+            }
+        }
+        let mut groups = Vec::new();
+        let mut counts = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&set),
+            &[],
+            &mut groups,
+            Some(first_cover),
+            &mut counts,
+        )
+        .expect("first pass");
+        assert_eq!(
+            counts,
+            BlockCounts {
+                not_placed: 0,
+                decluttered: 1,
+                unplaced_marks: vec![],
+            }
+        );
+        let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
+        assert_eq!(shown, ["UAL1", "270", "LQ", ""]);
+
+        let cleared_from = list.texts.x.len();
+        let mut clear = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&set),
+            &[],
+            &mut groups,
+            Some(cleared_from),
+            &mut clear,
+        )
+        .expect("second pass");
+        assert_eq!(clear, BlockCounts::default());
+        let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
+        assert_eq!(shown, ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]);
+    }
+
+    // Mutation killed: treat every symbol-only target as blockless, ignore the policy's ground
+    // state, or return the addresses unsorted.
+    // A symbol-only target is blockless when no doubt tag is active once the policy's ground state
+    // replaces its own ground bits. 0x30: no flags. 0x20: low quality. 0x10: no flags but ground
+    // unknown by policy. 0x40: its own `GND` bit, replaced by airborne. 0x50: altitude-only. 0x60: no policy at
+    // all in the frame (`None`).
+    // REQ: OA-DSP-085
+    #[test]
+    fn only_a_symbol_only_target_with_no_tag_to_show_is_blockless() {
+        use oa_display::core::traffic::T_ON_GROUND;
+        let rows = [
+            (
+                0x30,
+                0,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::Airborne,
+            ),
+            (
+                0x20,
+                T_LOW_QUALITY,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::Airborne,
+            ),
+            (
+                0x10,
+                0,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::Unknown,
+            ),
+            (
+                0x40,
+                T_ON_GROUND,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::Airborne,
+            ),
+            (
+                0x50,
+                0,
+                TrafficBlockDetail::AltitudeOnly,
+                TrafficGround::Airborne,
+            ),
+            (
+                0x08,
+                0,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::NotReported,
+            ),
+            (
+                0x09,
+                T_ON_GROUND,
+                TrafficBlockDetail::SymbolOnly,
+                TrafficGround::NotReported,
+            ),
+        ];
+        let mut set = targets_new(8).expect("slots");
+        for (address, flags, _, _) in rows {
+            let mut target = block_target(flags);
+            target.addr = address;
+            targets_push(&mut set, &target).expect("target");
+        }
+        let mut policies: Vec<_> = rows
+            .iter()
+            .map(|&(address, _, detail, ground)| TrafficBlockPolicy {
+                address,
+                detail,
+                flight_callsign: None,
+                ground,
+            })
+            .collect();
+        policies.sort_unstable_by_key(|policy| policy.address);
+        assert_eq!(
+            blockless_targets(&targets_columns(&set), Some(&policies)),
+            vec![0x08, 0x30, 0x40]
+        );
+        assert!(blockless_targets(&targets_columns(&set), None).is_empty());
+    }
+
+    // Mutation killed: print only one of the two counts, or none when only the declutter count is
+    // above zero.
+    // REQ: OA-REG-020, OA-DSP-085
+    #[test]
+    fn the_notice_and_the_warning_name_both_counts() {
+        let mut s = new_surveillance();
+        assert!(!surveillance_current_warnings(&s)
+            .expect("warnings")
+            .iter()
+            .any(|warning| warning.starts_with("DATA BLOCK")));
+        for (not_placed, decluttered, text) in [
+            (2, 0, "DATA BLOCK +2 NOT PLACED"),
+            (0, 3, "DATA BLOCK +3 DECLUTTERED"),
+            (2, 3, "DATA BLOCK +2 NOT PLACED +3 DECLUTTERED"),
+        ] {
+            s.data_blocks_not_placed = not_placed;
+            s.data_blocks_decluttered = decluttered;
+            assert!(
+                surveillance_current_warnings(&s)
+                    .expect("warnings")
+                    .iter()
+                    .any(|warning| warning == text),
+                "{text}"
+            );
+        }
+    }
+
+    // Mutation killed: show ground for a track that was never reported on the ground, keep it after
+    // an airborne position, or show an expired report as current.
+    // `ground_for_block` reads the one field `GroundCausality::on_ground`. No entry: nothing
+    // reported, no tag. `on_ground` clear (an airborne position, a tie, a contradicted report all
+    // leave it so): no tag. `on_ground` set and the report under GROUND_EXPIRY_NS (15 s) old:
+    // on the ground. Set and 15 s old or older: unknown (OA-REG-022). A report stamped ahead of
+    // `now` has a negative age and holds.
+    // REQ: OA-DSP-088
+    #[test]
+    fn the_ground_state_of_a_block_follows_the_sessions_ground_field() {
+        let order = |source_ns| CausalOrder {
+            source_ns,
+            sequence: 1,
+        };
+        let mut ground = BTreeMap::new();
+        ground.insert(
+            1,
+            GroundCausality {
+                latest: order(100 * SECOND_NS),
+                on_ground: true,
+            },
+        );
+        ground.insert(
+            2,
+            GroundCausality {
+                latest: order(100 * SECOND_NS),
+                on_ground: false,
+            },
+        );
+        let at = |address, seconds_after: i64| {
+            ground_for_block(
+                &ground,
+                address,
+                100 * SECOND_NS + seconds_after * SECOND_NS,
+            )
+        };
+        assert_eq!(at(3, 0), TrafficGround::NotReported, "no entry");
+        assert_eq!(at(2, 0), TrafficGround::NotReported, "cleared");
+        assert_eq!(
+            at(2, 20),
+            TrafficGround::NotReported,
+            "cleared stays cleared"
+        );
+        assert_eq!(at(1, -2), TrafficGround::OnGround, "stamped ahead");
+        assert_eq!(at(1, 0), TrafficGround::OnGround);
+        assert_eq!(at(1, 14), TrafficGround::OnGround);
+        assert_eq!(
+            ground_for_block(&ground, 1, 100 * SECOND_NS + GROUND_EXPIRY_NS - 1),
+            TrafficGround::OnGround
+        );
+        assert_eq!(
+            ground_for_block(&ground, 1, 100 * SECOND_NS + GROUND_EXPIRY_NS),
+            TrafficGround::Unknown
+        );
+        assert_eq!(at(1, 20), TrafficGround::Unknown);
+    }
+
+    // Mutation killed: tag a track that has no ground history, miss a ground report, or keep `GND`
+    // after the track's next position.
+    // Two tracks hold 20 000 ft (drawn `200`). Frames at 1 s and 2 s carry positions only: no
+    // block carries a ground tag. At 3 s a ground report for 0x123456 arrives: one block shows
+    // `GND` below its altitude, the other nothing. At 4 s both report positions again (source
+    // time 4 s, later than the report): the ground state is cleared and no block has a tag.
+    // REQ: OA-DSP-088
+    #[test]
+    fn a_ground_report_shows_gnd_until_the_next_position_clears_it() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: TrafficGround::NotReported,
+            })
+        };
+        let mut sequence = 0u64;
+        let mut frame = |s: &mut Surveillance,
+                         seconds: i64,
+                         with_ground: bool|
+         -> Result<Vec<String>, String> {
+            let time = seconds * SECOND_NS;
+            surveillance_begin(s, time)?;
+            for (address, longitude) in [(0x123456, -870_000_000), (0x123457, -869_000_000)] {
+                if with_ground && address == 0x123456 {
+                    sequence += 1;
+                    surveillance_event(s, &ground(time, time - 100_000_000, address, sequence))?;
+                } else {
+                    sequence += 1;
+                    let event =
+                        position_with(time, address, sequence, longitude, 10_000, Some(20_000));
+                    surveillance_event(s, &event)?;
+                }
+            }
+            surveillance_finish_with_traffic_policy_and_track_period(
+                s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            Ok((0..s.scope.list.texts.layer.len())
+                .filter(|&row| s.scope.list.texts.layer.get(row) == Some(&LAYER_BLOCK))
+                .map(|row| text_at(&s.scope.list, row).to_owned())
+                .collect())
+        };
+        let count = |texts: &[String], what: &str| texts.iter().filter(|t| *t == what).count();
+        for seconds in [1, 2] {
+            let texts = frame(&mut s, seconds, false)?;
+            assert_eq!(count(&texts, "GND") + count(&texts, "GND?"), 0, "{texts:?}");
+        }
+        let texts = frame(&mut s, 3, true)?;
+        assert_eq!(count(&texts, "GND"), 1, "{texts:?}");
+        assert_eq!(count(&texts, "GND?"), 0, "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| t.starts_with("200")).count(), 2);
+        let texts = frame(&mut s, 4, false)?;
+        assert_eq!(count(&texts, "GND") + count(&texts, "GND?"), 0, "{texts:?}");
+        Ok(())
     }
 }

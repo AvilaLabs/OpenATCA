@@ -35,6 +35,7 @@ fn plain(lat: i32, lon: i32) -> Target {
         ident_state: IDENT_UNKNOWN,
         callsign: [0; 8],
         flags: 0,
+        vrate_fpm: 0,
         reacq_age_s: NO_REACQ,
         r95_m: f32::NAN,
         trail: [(0, 0); MAX_TRAIL],
@@ -111,16 +112,19 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             address: 1,
             detail: TrafficBlockDetail::Full,
             flight_callsign: Some(callsign("UAL4321")),
+            ground: TrafficGround::NotReported,
         },
         TrafficBlockPolicy {
             address: 2,
             detail: TrafficBlockDetail::AltitudeOnly,
             flight_callsign: None,
+            ground: TrafficGround::NotReported,
         },
         TrafficBlockPolicy {
             address: 3,
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
+            ground: TrafficGround::NotReported,
         },
     ];
     let mut list = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
@@ -203,6 +207,7 @@ fn regional_policy_rejects_over_capacity_sorted_complete_input_atomically() {
             address: address as u32,
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
+            ground: TrafficGround::NotReported,
         })
         .collect();
     assert_bad_policy_is_atomic(&target, &policy);
@@ -218,6 +223,7 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
             address: address as u32,
             detail: TrafficBlockDetail::SymbolOnly,
             flight_callsign: None,
+            ground: TrafficGround::NotReported,
         })
         .collect();
     let mut set = targets_new(1).unwrap();
@@ -245,6 +251,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         address: target.addr,
         detail: TrafficBlockDetail::Full,
         flight_callsign: None,
+        ground: TrafficGround::NotReported,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_full);
 
@@ -252,6 +259,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         address: target.addr,
         detail: TrafficBlockDetail::AltitudeOnly,
         flight_callsign: None,
+        ground: TrafficGround::NotReported,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_altitude_only);
 
@@ -260,6 +268,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         address: target.addr,
         detail: TrafficBlockDetail::SymbolOnly,
         flight_callsign: None,
+        ground: TrafficGround::NotReported,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_symbol_only);
 }
@@ -310,7 +319,7 @@ fn ident(c: &[u8; 8], addr: u32) -> String {
     text_str(&b).to_string()
 }
 
-fn tags(flags: u8, reacq: bool, r95: bool) -> String {
+fn tags(flags: u16, reacq: bool, r95: bool) -> String {
     let mut b = text_new();
     tags_text(&mut b, flags, reacq, r95);
     text_str(&b).to_string()
@@ -559,25 +568,31 @@ fn the_trail_is_the_last_n_positions_as_dim_dots_newest_first() {
 // REQ: OA-DSP-040
 #[test]
 fn data_block_text_rounds_and_shows_what_is_missing() {
+    // The block shows hundreds of feet rounded down (toward lower altitude), so each expected
+    // value is floor(feet / 100): 34 950 / 100 = 349.5 shows 349, 50 / 100 = 0.5 shows 000,
+    // -49 / 100 = -0.49 shows -01 (the lower hundred), -200 / 100 = -2 shows -02.
     assert_eq!(alt(35_000), "350");
     assert_eq!(alt(34_949), "349");
-    assert_eq!(alt(34_950), "350");
+    assert_eq!(alt(34_950), "349");
     assert_eq!(alt(800), "008");
     assert_eq!(alt(0), "000");
     assert_eq!(alt(49), "000");
-    assert_eq!(alt(50), "001");
+    assert_eq!(alt(50), "000");
+    assert_eq!(alt(99), "000");
+    assert_eq!(alt(100), "001");
     assert_eq!(alt(-200), "-02");
-    assert_eq!(alt(-49), "000");
+    assert_eq!(alt(-49), "-01");
     assert_eq!(alt(NO_ALT), "---");
     assert_eq!(alt(99_949), "999");
+    assert_eq!(alt(99_999), "999");
     assert_eq!(
-        alt(99_950),
+        alt(100_000),
         "999+",
         "beyond three digits is marked, not shown as a flight level"
     );
     assert_eq!(alt(i32::MAX), "999+");
-    assert_eq!(alt(-9_949), "-99");
-    assert_eq!(alt(-9_950), "-99-");
+    assert_eq!(alt(-9_900), "-99");
+    assert_eq!(alt(-9_901), "-99-");
     assert_eq!(speed(4_200), "42");
     assert_eq!(speed(4_249), "42");
     assert_eq!(speed(4_250), "43");
@@ -844,7 +859,8 @@ fn an_invalid_target_is_refused_counted_and_said_on_the_frame_never_defaulted() 
     bad_history.trail_len = 1;
     bad_history.trail[0] = (0, 1_800_000_001);
     let mut bad_flags = plain(ORD.0, ORD.1);
-    bad_flags.flags = 16;
+    // Bit 9 is no flag this module knows (the nine known bits are 1 to 256).
+    bad_flags.flags = 512;
     for t in [off_globe, long_trail, bad_history, bad_flags] {
         assert!(matches!(
             targets_push(&mut set, &t),
@@ -1099,6 +1115,7 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         address: t.addr,
         detail,
         flight_callsign: matches!(detail, TrafficBlockDetail::Full).then(|| callsign("UAL1")),
+        ground: TrafficGround::NotReported,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -1326,4 +1343,445 @@ fn a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_questi
         bad.ident_state = IDENT_CONFLICT;
         assert!(targets_push(&mut set, &bad).is_err(), "{code:o}");
     }
+}
+
+/// Draws `target` alone with a block policy of `detail` and `ground`.
+fn draw_with_policy(
+    target: Target,
+    detail: TrafficBlockDetail,
+    ground: TrafficGround,
+) -> (DisplayList, TrafficStats) {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &target).unwrap();
+    let policy = [TrafficBlockPolicy {
+        address: target.addr,
+        detail,
+        flight_callsign: (detail == TrafficBlockDetail::Full).then(|| callsign("UAL1")),
+        ground,
+    }];
+    let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let stats = build_traffic_with_policy(
+        &mut list,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        Some(&policy),
+    )
+    .unwrap();
+    (list, stats)
+}
+
+/// The block texts of a drawn target, top to bottom.
+fn block_lines(l: &DisplayList) -> Vec<String> {
+    texts_of(l).into_iter().map(|(text, _, _)| text).collect()
+}
+
+fn trend(vrate: i16) -> String {
+    let mut b = text_new();
+    trend_text(&mut b, vrate);
+    text_str(&b).to_string()
+}
+
+/// A target with an altitude and a known level rate, for the block level tests: a known 95%
+/// radius so that `R95?` never joins the tags.
+fn measured(addr: u32) -> Target {
+    let mut t = plain(ORD.0, ORD.1);
+    t.addr = addr;
+    t.alt_ft = 27_000;
+    t.r95_m = 500.0;
+    t
+}
+
+// An altitude is shown in hundreds of feet (`alt_text`), rounded toward lower altitude, so the
+// shown value is never above the measured one.
+// 4 949 ft = 49.49 hundred -> 049; 4 950 ft = 49.5 hundred -> 049 (half-up would give 050);
+// 5 000 ft = 50 hundred exactly -> 050.
+// REQ: OA-DSP-087
+#[test]
+fn altitude_is_never_rounded_up() {
+    assert_eq!(alt(4_949), "049");
+    assert_eq!(alt(4_950), "049");
+    assert_eq!(alt(5_000), "050");
+    // The shown hundreds, read back as feet, never exceed the measured feet: from -9 900 ft
+    // (shown -99) to 99 999 ft (shown 999), every foot.
+    for ft in -9_900..=99_999 {
+        let shown = alt(ft);
+        let hundreds: i32 = shown.parse().unwrap();
+        assert!(hundreds * 100 <= ft, "{ft} ft is shown as {shown}");
+        assert!(ft - hundreds * 100 < 100, "{ft} ft is shown as {shown}");
+    }
+}
+
+// The trend is an up arrow from +500 ft/min, a down arrow from -500, nothing between them, and
+// `?` for an unknown rate; `NO_VRATE` is never read as level.
+// -501 and -500 are at or below -500: down. -499, 499: between: nothing. 500 and 501 are at or
+// above +500: up. The arrows are the font's U+2191 and U+2193.
+// REQ: OA-DSP-086
+#[test]
+fn the_vertical_trend_changes_exactly_at_five_hundred_feet_a_minute() {
+    let (up, down) = ("\u{2191}", "\u{2193}");
+    assert_eq!(trend(-501), down);
+    assert_eq!(trend(-500), down);
+    assert_eq!(trend(-499), "");
+    assert_eq!(trend(0), "");
+    assert_eq!(trend(499), "");
+    assert_eq!(trend(500), up);
+    assert_eq!(trend(501), up);
+    assert_eq!(trend(i16::MAX), up);
+    assert_eq!(trend(-i16::MAX), down);
+    assert_eq!(trend(NO_VRATE), "?");
+}
+
+// The trend follows the altitude on the altitude row of a full block and of an altitude-only
+// block: 35 000 ft is 350 hundred, 4 200 (0.1 kt) is 42 kt over ten.
+// REQ: OA-DSP-086
+#[test]
+fn the_trend_follows_the_altitude_on_the_block() {
+    let mut t = measured(1);
+    t.alt_ft = 35_000;
+    t.gs_dkt = 4_200;
+    for (vrate, shown) in [
+        (1_500, "350\u{2191} 42"),
+        (-1_500, "350\u{2193} 42"),
+        (0, "350 42"),
+        (NO_VRATE, "350? 42"),
+    ] {
+        t.vrate_fpm = vrate;
+        let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::Airborne);
+        assert_eq!(block_lines(&l), ["UAL1", shown], "{vrate}");
+    }
+    t.vrate_fpm = -700;
+    let (l, _) = draw_with_policy(t, TrafficBlockDetail::AltitudeOnly, TrafficGround::Airborne);
+    assert_eq!(block_lines(&l), ["350\u{2193}"]);
+    // No altitude and no rate: the symbol-only block has no altitude row to carry a trend.
+    t.alt_ft = NO_ALT;
+    t.vrate_fpm = NO_VRATE;
+    let (l, _) = draw_with_policy(t, TrafficBlockDetail::SymbolOnly, TrafficGround::Airborne);
+    assert!(block_lines(&l).is_empty());
+}
+
+// The eight tags a controller reads as doubt about the track, each with the flag that raises it.
+// The expected tag lines are the tags themselves: with a known radius and no reacquisition,
+// `tags_text` writes exactly one word for one flag.
+const DOUBT_TAGS: [(u16, &str); 8] = [
+    (T_COAST, "CST"),
+    (T_UNCERTAIN, "UNC"),
+    (T_RADAR_DISAGREES, "RADAR?"),
+    (T_MOVE_UNCONFIRMED, "MOV?"),
+    (T_IDENTITY_UNCONFIRMED, "ID?"),
+    (T_LOW_QUALITY, "LQ"),
+    (T_ON_GROUND, "GND"),
+    (T_GROUND_UNKNOWN, "GND?"),
+];
+
+// Every doubt flag is on the block at every level: its own word on the tag line of a full block,
+// an altitude-only block, and the one-line block of a symbol-only target (which has no altitude
+// row at all). The callsign conflict is about a callsign only the full block shows.
+// REQ: OA-DSP-085
+#[test]
+fn every_doubt_flag_is_shown_at_every_block_level() {
+    for (flag, tag) in DOUBT_TAGS {
+        let mut t = measured(1);
+        t.flags = flag;
+        let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
+        // The speed is unknown (`--`) on this target.
+        assert_eq!(block_lines(&l), ["UAL1", "270 --", tag], "full {tag}");
+        let (l, _) = draw_with_policy(
+            t,
+            TrafficBlockDetail::AltitudeOnly,
+            TrafficGround::NotReported,
+        );
+        assert_eq!(block_lines(&l), ["270", tag], "altitude-only {tag}");
+        t.alt_ft = NO_ALT;
+        t.vrate_fpm = NO_VRATE;
+        let (l, _) = draw_with_policy(
+            t,
+            TrafficBlockDetail::SymbolOnly,
+            TrafficGround::NotReported,
+        );
+        assert_eq!(block_lines(&l), [tag], "symbol-only {tag}");
+    }
+    // All eight at once, in the order of `tags_text`.
+    let all = DOUBT_TAGS.iter().fold(0, |flags, (flag, _)| flags | flag);
+    let line = "CST UNC RADAR? MOV? ID? LQ GND GND?";
+    let mut t = measured(1);
+    t.flags = all;
+    let (l, _) = draw_with_policy(
+        t,
+        TrafficBlockDetail::AltitudeOnly,
+        TrafficGround::NotReported,
+    );
+    assert_eq!(block_lines(&l), ["270", line]);
+    t.alt_ft = NO_ALT;
+    let (l, _) = draw_with_policy(
+        t,
+        TrafficBlockDetail::SymbolOnly,
+        TrafficGround::NotReported,
+    );
+    assert_eq!(block_lines(&l), [line]);
+    // The callsign conflict is a full-block tag only: it names a callsign the short blocks do
+    // not show, so it is not on their line and does not make a symbol-only block.
+    let mut t = measured(1);
+    t.flags = T_CS_CONFLICT;
+    let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
+    assert_eq!(
+        block_lines(&l), // No callsign is shown, so the address (1) is: six hex digits.
+        ["000001", "270 --", "CS?"]
+    );
+    let (l, _) = draw_with_policy(
+        t,
+        TrafficBlockDetail::AltitudeOnly,
+        TrafficGround::NotReported,
+    );
+    assert_eq!(block_lines(&l), ["270"]);
+}
+
+// A symbol-only target with no doubt has no block (as before); a reacquired one has none either,
+// because the reacquired mark is a ring drawn at the symbol.
+// REQ: OA-DSP-085
+#[test]
+fn a_symbol_only_target_without_a_doubt_has_no_block() {
+    let mut t = measured(1);
+    t.alt_ft = NO_ALT;
+    t.vrate_fpm = NO_VRATE;
+    t.reacq_age_s = 0;
+    let (l, st) = draw_with_policy(t, TrafficBlockDetail::SymbolOnly, TrafficGround::Airborne);
+    assert!(block_lines(&l).is_empty());
+    assert_eq!((st.drawn, st.symbol_only_targets, st.reacquired), (1, 1, 1));
+}
+
+// An uncertain target whose radius is unknown also says `R95?` on the short line (it draws no
+// circle), after `UNC`.
+// REQ: OA-DSP-085
+#[test]
+fn the_short_line_carries_r95_unknown_for_an_uncertain_target() {
+    let mut t = measured(1);
+    t.flags = T_UNCERTAIN;
+    t.r95_m = f32::NAN;
+    let (l, st) = draw_with_policy(
+        t,
+        TrafficBlockDetail::AltitudeOnly,
+        TrafficGround::NotReported,
+    );
+    assert_eq!(block_lines(&l), ["270", "UNC R95?"]);
+    assert_eq!(st.r95_unknown, 1);
+}
+
+// The ground tags come from the policy's ground state when it has one: on the ground `GND`,
+// unknown `GND?`, airborne none, and a policy that carries no ground state leaves the target's own
+// bits alone. A policy state replaces the target's own ground bits, never adds to them.
+// REQ: OA-DSP-088
+#[test]
+fn the_ground_state_is_shown_as_gnd_or_gnd_unknown() {
+    let t = measured(1);
+    for (ground, own, shown) in [
+        (TrafficGround::OnGround, 0, "GND"),
+        (TrafficGround::Unknown, 0, "GND?"),
+        (TrafficGround::OnGround, T_GROUND_UNKNOWN, "GND"),
+        (TrafficGround::Unknown, T_ON_GROUND, "GND?"),
+        (TrafficGround::NotReported, T_ON_GROUND, "GND"),
+        (TrafficGround::NotReported, T_GROUND_UNKNOWN, "GND?"),
+    ] {
+        let mut t = t;
+        t.flags = own;
+        for detail in [TrafficBlockDetail::Full, TrafficBlockDetail::AltitudeOnly] {
+            let (l, _) = draw_with_policy(t, detail, ground);
+            assert_eq!(block_lines(&l).last().map(String::as_str), Some(shown));
+        }
+    }
+    for (ground, own) in [
+        (TrafficGround::Airborne, 0),
+        (TrafficGround::Airborne, T_ON_GROUND | T_GROUND_UNKNOWN),
+        (TrafficGround::NotReported, 0),
+    ] {
+        let mut t = t;
+        t.flags = own;
+        let (l, _) = draw_with_policy(t, TrafficBlockDetail::AltitudeOnly, ground);
+        assert_eq!(block_lines(&l), ["270"], "{ground:?} {own}");
+    }
+    // Without a policy the target's own bits are all there is.
+    let mut t = t;
+    t.flags = T_ON_GROUND;
+    let texts = texts_of(&draw(&[t], &DEFAULT_STYLE).0);
+    assert!(texts.iter().any(|(text, _, _)| text == "GND"));
+}
+
+// `effective_flags` is the one place the policy's ground replaces the target's: every other
+// bit passes through untouched.
+// REQ: OA-DSP-088
+#[test]
+fn effective_flags_replace_only_the_ground_bits() {
+    let others = T_COAST | T_UNCERTAIN | T_CS_CONFLICT | T_RADAR_DISAGREES | T_LOW_QUALITY;
+    let own = others | T_ON_GROUND | T_GROUND_UNKNOWN;
+    assert_eq!(effective_flags(own, TrafficGround::NotReported), own);
+    assert_eq!(effective_flags(own, TrafficGround::Airborne), others);
+    assert_eq!(
+        effective_flags(own, TrafficGround::OnGround),
+        others | T_ON_GROUND
+    );
+    assert_eq!(
+        effective_flags(own, TrafficGround::Unknown),
+        others | T_GROUND_UNKNOWN
+    );
+    // From no ground bit at all, and from only the other ground bit.
+    assert_eq!(
+        effective_flags(others, TrafficGround::OnGround),
+        others | T_ON_GROUND
+    );
+    assert_eq!(
+        effective_flags(others, TrafficGround::Unknown),
+        others | T_GROUND_UNKNOWN
+    );
+    assert_eq!(
+        effective_flags(others | T_GROUND_UNKNOWN, TrafficGround::OnGround),
+        others | T_ON_GROUND
+    );
+    assert_eq!(
+        effective_flags(others | T_ON_GROUND, TrafficGround::Unknown),
+        others | T_GROUND_UNKNOWN
+    );
+    assert_eq!(effective_flags(others, TrafficGround::Airborne), others);
+    // Airborne clears exactly the two ground bits: the bits 128 and 256.
+    assert_eq!(T_ON_GROUND | T_GROUND_UNKNOWN, 0b1_1000_0000);
+    assert_eq!(effective_flags(0b1_1000_0000, TrafficGround::Airborne), 0);
+    assert_eq!(
+        effective_flags(0xFFFF, TrafficGround::Airborne),
+        0b1111_1110_0111_1111
+    );
+}
+
+// A full block keeps its tag line before the Mode A line, so a placer that shortens the block can
+// drop the last row without moving a tag: callsign, altitude and speed, tags, Mode A.
+// REQ: OA-DSP-085
+#[test]
+fn a_full_block_puts_the_tags_before_the_mode_a_line() {
+    let mut t = measured(1);
+    t.flags = T_LOW_QUALITY;
+    t.ident = 0o1200;
+    t.ident_age_s = 3;
+    t.ident_state = IDENT_OBSERVED;
+    let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::Airborne);
+    assert_eq!(
+        block_lines(&l),
+        ["UAL1", "270 --", "LQ", "MODE A 1200 AGE 3s"]
+    );
+}
+
+// The tag words are the words of `tags_text` and nothing else makes a tag line: the placer finds
+// the tag row of a drawn block by this test.
+// REQ: OA-DSP-085
+#[test]
+fn a_tag_line_is_only_tags() {
+    assert!(is_tag_line("CST"));
+    assert!(is_tag_line("CST UNC CS? RADAR? MOV? ID? LQ GND R95? REACQ"));
+    assert!(is_tag_line("GND?"));
+    assert!(!is_tag_line(""));
+    assert!(!is_tag_line("CST  UNC"));
+    assert!(!is_tag_line("CST UNCX"));
+    assert!(!is_tag_line("270"));
+    assert!(!is_tag_line("MODE A 1200 AGE 3s"));
+    assert!(!is_tag_line("UAL1"));
+    // Every tag `tags_text` can write is one the test accepts.
+    let all = T_COAST
+        | T_UNCERTAIN
+        | T_CS_CONFLICT
+        | T_RADAR_DISAGREES
+        | T_MOVE_UNCONFIRMED
+        | T_IDENTITY_UNCONFIRMED
+        | T_LOW_QUALITY
+        | T_ON_GROUND
+        | T_GROUND_UNKNOWN;
+    assert!(is_tag_line(&tags(all, true, true)));
+    assert_eq!(
+        tags(all, true, true),
+        "CST UNC CS? RADAR? MOV? ID? LQ GND GND? R95? REACQ"
+    );
+}
+
+// `doubt_tags_present` is true for exactly the flags of the short line: every bit but the
+// callsign conflict.
+// REQ: OA-DSP-085
+#[test]
+fn the_short_line_is_empty_exactly_when_no_doubt_is_active() {
+    assert!(!doubt_tags_present(0));
+    assert!(!doubt_tags_present(T_CS_CONFLICT));
+    for (flag, _) in DOUBT_TAGS {
+        assert!(doubt_tags_present(flag));
+        assert!(doubt_tags_present(flag | T_CS_CONFLICT));
+        let mut b = text_new();
+        doubt_tags_text(&mut b, flag, false);
+        assert!(!text_str(&b).is_empty());
+    }
+    let mut b = text_new();
+    doubt_tags_text(&mut b, T_CS_CONFLICT, false);
+    assert_eq!(text_str(&b), "");
+}
+
+// The flags a target may carry are the nine of this module (bits 1 to 256); the bits above them
+// are refused.
+// REQ: OA-DSP-085
+#[test]
+fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
+    let mut set = targets_new(16).unwrap();
+    for (flag, _) in DOUBT_TAGS {
+        let mut t = plain(ORD.0, ORD.1);
+        t.flags = flag;
+        assert!(targets_push(&mut set, &t).is_ok(), "{flag}");
+    }
+    let mut t = plain(ORD.0, ORD.1);
+    t.flags = T_CS_CONFLICT;
+    assert!(targets_push(&mut set, &t).is_ok());
+    for bit in 9..16 {
+        t.flags = 1 << bit;
+        assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
+    }
+}
+
+// The dashed outline of a target whose block could not be placed: the dashed ring of the alert
+// markers, radius 9 px (the symbol's own footprint, UNPLACED_MARK_HALF), in the target colour.
+// Expected, for the centre (cx, cy) in 1/16 px and r = 144: chord k runs from the point at angle
+// 30 k degrees to the point at 30 k + 15 degrees (every other 15 degree arc, 12 chords), each point
+// (cx + r cos / 1024, cy + r sin / 1024) with cos and sin scaled to 1024 and rounded, the division
+// truncating toward zero.
+// REQ: OA-DSP-085
+#[test]
+fn an_unplaced_mark_is_a_dashed_ring_the_size_of_the_symbol_footprint() {
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let centre = (100 * 16, 200 * 16);
+    push_unplaced_mark(&mut l, centre).unwrap();
+    assert_eq!(UNPLACED_MARK_HALF, 9);
+    assert_eq!(UNPLACED_MARK_LINES, 12);
+    assert_eq!(l.lines.x0.len(), 12);
+    let at = |arcs: usize| {
+        let a = (arcs as f64 * 15.0).to_radians();
+        let scaled = |v: f64| (1024.0 * v).round() as i32;
+        (
+            centre.0 + 144 * scaled(a.cos()) / 1024,
+            centre.1 + 144 * scaled(a.sin()) / 1024,
+        )
+    };
+    for k in 0..12 {
+        let (p, q) = (at(2 * k), at(2 * k + 1));
+        assert_eq!(
+            (l.lines.x0[k], l.lines.y0[k], l.lines.x1[k], l.lines.y1[k]),
+            (p.0, p.1, q.0, q.1),
+            "dash {k}"
+        );
+    }
+    // Every dash is drawn in the target colour, inside the symbol footprint (9 up/left, 10 down/right).
+    assert!(l.lines.colour.iter().all(|&c| c == pal::TARGET));
+    for i in 0..12 {
+        for (x, y) in [
+            (l.lines.x0[i], l.lines.y0[i]),
+            (l.lines.x1[i], l.lines.y1[i]),
+        ] {
+            assert!((centre.0 - 144..=centre.0 + 160).contains(&x));
+            assert!((centre.1 - 144..=centre.1 + 160).contains(&y));
+        }
+    }
+    // Line room per target: the leader (1), the diamond (4) and the X (2) are 8 with the spare
+    // the original sizing kept, and the 12 dashes of the mark: 20 a target.
+    assert_eq!(traffic_caps(1, &DEFAULT_STYLE).unwrap().lines, 20);
+    assert_eq!(traffic_caps(3, &DEFAULT_STYLE).unwrap().lines, 60);
 }

@@ -996,11 +996,15 @@ const RING_COS_1024: [i32; 24] = [
 ];
 
 /// A ring of `radius` drawn as dashes: every other 15 degree arc, as a chord. The dashes start on
-/// the horizontal and vertical axes, so the ring spans the same extent as the solid circle.
-fn push_dashed_ring(
+/// the horizontal and vertical axes, so the ring spans the same extent as the solid circle. Alert
+/// markers draw it in the alert colour and layer; the unplaced-block mark of a target
+/// (`traffic::push_unplaced_mark`) draws it in the target colour on the symbol layer.
+pub(crate) fn push_dashed_ring(
     list: &mut DisplayList,
     centre: (i32, i32),
     radius: i32,
+    colour: u8,
+    layer: u8,
 ) -> Result<(), DisplayError> {
     let at = |k: usize| {
         let table = |k: usize| RING_COS_1024.get(k % 24).copied().unwrap_or(0);
@@ -1011,13 +1015,7 @@ fn push_dashed_ring(
         )
     };
     for dash in 0..ALERT_DASHES_PER_RING {
-        push_line(
-            list,
-            at(dash * 2),
-            at(dash * 2 + 1),
-            palette::ALERT,
-            ALERT_LAYER,
-        )?;
+        push_line(list, at(dash * 2), at(dash * 2 + 1), colour, layer)?;
     }
     Ok(())
 }
@@ -1036,7 +1034,7 @@ fn append_marker_geometry(
         let doubt = doubts.and_then(|doubts| doubts.get(index)).copied() == Some(true);
         let ring = |list: &mut DisplayList, radius: i32, dashed: bool| {
             if dashed {
-                push_dashed_ring(list, point, radius)
+                push_dashed_ring(list, point, radius, palette::ALERT, ALERT_LAYER)
             } else {
                 push_circle(list, point, radius, palette::ALERT, ALERT_LAYER)
             }

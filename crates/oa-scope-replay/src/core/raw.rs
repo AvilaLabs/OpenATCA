@@ -11,7 +11,7 @@
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
     map_position, targets_clear, targets_malformed, targets_push, targets_refused, MapPos, Target,
-    TargetSet, IDENT_UNKNOWN, MAX_TRAIL, NO_IDENT, NO_REACQ, T_UNCERTAIN,
+    TargetSet, IDENT_UNKNOWN, MAX_TRAIL, NO_IDENT, NO_REACQ, NO_VRATE, T_UNCERTAIN,
 };
 use std::fmt;
 
@@ -294,6 +294,7 @@ pub(crate) fn raw_targets_at_with_after_gap(
                     gs_dkt,
                     reacq_age_s: NO_REACQ,
                     flags: T_UNCERTAIN,
+                    vrate_fpm: NO_VRATE,
                     trail_len: 0,
                 };
                 if targets_push(set, &target).is_ok() {

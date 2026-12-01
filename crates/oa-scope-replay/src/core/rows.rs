@@ -29,7 +29,8 @@ use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
     map_position, position_valid, targets_push, MapPos, Target, TargetSet, IDENT_CONFLICT,
     IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, NO_ALT, NO_IDENT, NO_IDENT_NS,
-    NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_RADAR_DISAGREES, T_UNCERTAIN,
+    NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
+    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -49,6 +50,12 @@ pub const RF_REACQUIRED: u8 = 4;
 pub const RF_UNCERTAIN: u8 = 8;
 /// A radar plot contradicted the track's address association; the track position was not changed.
 pub const RF_RADAR_DISAGREES: u8 = 16;
+/// The track's last move is not yet confirmed by a second report.
+pub const RF_MOVE_UNCONFIRMED: u8 = 32;
+/// The track's key is a radar handle without a confirmed aircraft address.
+pub const RF_IDENTITY_UNCONFIRMED: u8 = 64;
+/// The latest report applied to the track fails the 14 CFR 91.227 quality bar.
+pub const RF_LOW_QUALITY: u8 = 128;
 
 /// Most distinct addresses the store holds. Analysis: the tracker holds at most 4096 tracks at a
 /// time (`DEFAULT_CONFIG.max_tracks`); a clip window of up to a day can see every address in the
@@ -131,6 +138,8 @@ pub struct RowColumns<'a> {
     /// 95% horizontal radius, metres (the shell reduces the covariance); NaN when not computed.
     pub r95_m: &'a [f64],
     pub alt_ft: &'a [f32],
+    /// Vertical rate, feet per minute, or `NO_VRATE` (see `oa_display::core::traffic`) when the tracker does not stand behind one.
+    pub vrate_fpm: &'a [i16],
     /// `RF_*` bits.
     pub flags: &'a [u8],
 }
@@ -144,6 +153,8 @@ pub struct RowColumns<'a> {
 // (the store itself is struct-of-arrays, A3). 40 bytes packed with no padding after field
 // reordering. A7.1: +8 bytes over the former 32-byte record carries the code, source time, and
 // conflict state so the display shows the observation age without claiming it is current.
+// A7.1: +8 bytes (two for the vertical rate, six of alignment padding) so the display can show a
+// trend or say the rate is unknown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Row {
@@ -160,11 +171,13 @@ pub struct Row {
     pub gs_dkt: u16,
     /// Track 0.1 degree, or [`NO_U16`].
     pub track_ddeg: u16,
+    /// Vertical rate, feet per minute, or `NO_VRATE`.
+    pub vrate_fpm: i16,
     /// `RF_*` bits.
     pub flags: u8,
     pub ident_conflict: u8,
 }
-const _: () = assert!(core::mem::size_of::<Row>() == 40);
+const _: () = assert!(core::mem::size_of::<Row>() == 48);
 
 /// The rows of one address in columns (A3), sharing an index; in time order once `store_finish`
 /// (shell) has run. Visible to this crate only, for the shell's builder (A4, A5).
@@ -181,6 +194,7 @@ pub(crate) struct AddrRows {
     pub(crate) r95_m: Vec<f32>,
     pub(crate) gs_dkt: Vec<u16>,
     pub(crate) track_ddeg: Vec<u16>,
+    pub(crate) vrate_fpm: Vec<i16>,
     pub(crate) flags: Vec<u8>,
     /// The times of the rows flagged `RF_REACQUIRED`, in time order once finished: the newest one
     /// at or before a time is found by binary search (C7).
@@ -262,9 +276,10 @@ pub fn store_loss(s: &StoreStats) -> u64 {
         .saturating_add(s.address_rows_full)
 }
 
-/// An altitude as whole feet, clamped to `NO_ALT + 1 ..= i32::MAX`; the flag says it was clamped.
+/// An altitude as whole feet, rounded down (toward lower altitude, so that the block never shows
+/// more than was measured), clamped to `NO_ALT + 1 ..= i32::MAX`; the flag says it was clamped.
 pub(crate) fn alt_to_ft(alt: f32) -> (i32, bool) {
-    let r = oa_ieee::round(f64::from(alt));
+    let r = oa_ieee::floor(f64::from(alt));
     let lo = f64::from(NO_ALT) + 1.0;
     if r < lo {
         (NO_ALT + 1, true)
@@ -445,6 +460,7 @@ fn row_at(v: &AddrRows, i: usize) -> Option<Row> {
         r95_m: *v.r95_m.get(i)?,
         gs_dkt: *v.gs_dkt.get(i)?,
         track_ddeg: *v.track_ddeg.get(i)?,
+        vrate_fpm: *v.vrate_fpm.get(i)?,
         flags: *v.flags.get(i)?,
     })
 }
@@ -466,8 +482,15 @@ fn target_of(
     if row.flags & RF_UNCERTAIN != 0 {
         flags |= T_UNCERTAIN;
     }
-    if row.flags & RF_RADAR_DISAGREES != 0 {
-        flags |= T_RADAR_DISAGREES;
+    for (from, to) in [
+        (RF_RADAR_DISAGREES, T_RADAR_DISAGREES),
+        (RF_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
+        (RF_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
+        (RF_LOW_QUALITY, T_LOW_QUALITY),
+    ] {
+        if row.flags & from != 0 {
+            flags |= to;
+        }
     }
     let call = callsign_at(calls, addr, t_ns);
     if call.conflict {
@@ -544,6 +567,7 @@ fn target_of(
         gs_dkt: row.gs_dkt,
         reacq_age_s,
         flags,
+        vrate_fpm: row.vrate_fpm,
         trail_len,
     }
 }

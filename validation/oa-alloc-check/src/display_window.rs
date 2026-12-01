@@ -27,7 +27,7 @@ use oa_display::scene::{build_scene, scene_caps, scene_index, scratch_for, view_
 use oa_display::traffic::{
     build_traffic, caps_add, targets_clear, targets_columns, targets_new, targets_push,
     traffic_caps, Target, TrafficError, TrafficStats, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL,
-    NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_UNCERTAIN,
+    NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, NO_VRATE, T_COAST, T_CS_CONFLICT, T_UNCERTAIN,
 };
 use oa_safety::inhibit::inhibits_new;
 use oa_safety::net::state_table_new;
@@ -280,6 +280,7 @@ struct Cols {
     r95: Vec<f64>,
     alt: Vec<f32>,
     flags: Vec<u8>,
+    vrate: Vec<i16>,
 }
 
 fn fixture_columns() -> Cols {
@@ -352,6 +353,15 @@ fn fixture_columns() -> Cols {
             c.flags.push(RF_HAS_ALT);
         }
     }
+    // Every trend the block draws: climbing (+600), level (0), descending (-600) and unknown.
+    c.vrate = (0..c.t.len())
+        .map(|i| match i % 4 {
+            0 => 600,
+            1 => 0,
+            2 => -600,
+            _ => NO_VRATE,
+        })
+        .collect();
     c
 }
 
@@ -391,6 +401,7 @@ fn busy_target(n: i32) -> Target {
         ident_age_s: u32::MAX,
         ident_state: IDENT_UNKNOWN,
         flags: 0,
+        vrate_fpm: 0,
         trail_len: 5,
     };
     for (k, slot) in t.trail.iter_mut().enumerate() {
@@ -508,6 +519,7 @@ pub(super) fn display_window(inject: bool) -> Result<DisplayEvidence, &'static s
         r95_m: &c.r95,
         alt_ft: &c.alt,
         flags: &c.flags,
+        vrate_fpm: &c.vrate,
     };
     store_add(&mut store, &cols, i64::MIN).map_err(|_| "store_add")?;
     if store_finish(&mut store) != 0 {

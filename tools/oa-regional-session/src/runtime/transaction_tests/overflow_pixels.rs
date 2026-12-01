@@ -8,7 +8,13 @@ pub(super) fn assert_all_text_disjoint(runtime: &RegionalRuntime) {
         .expect("actual runtime text rows are valid");
     for (left_index, left) in rows.iter().enumerate() {
         for right in rows.iter().skip(left_index + 1) {
-            let disjoint = left.bounds.x1 <= right.bounds.x0
+            // Consecutive rows of one block are `BLOCK_PITCH` (14 px) apart, one text line (12 px,
+            // the size plus 2) plus a 2 px gap; their bounds add 2 px of clearance on every side,
+            // so they meet in that margin by 2 px. No glyph pixel is shared.
+            let stacked =
+                left.bounds.x0 == right.bounds.x0 && (left.bounds.y0 - right.bounds.y0).abs() == 14;
+            let disjoint = stacked
+                || left.bounds.x1 <= right.bounds.x0
                 || right.bounds.x1 <= left.bounds.x0
                 || left.bounds.y1 <= right.bounds.y0
                 || right.bounds.y1 <= left.bounds.y0;

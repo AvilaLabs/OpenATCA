@@ -2584,6 +2584,8 @@ fn execute(
                         == oa_display::core::traffic::TrafficBlockDetail::Full)
                         .then(|| view.map(|row| row.callsign))
                         .flatten(),
+                    // The session sets the ground state when it takes the policy.
+                    ground: oa_display::core::traffic::TrafficGround::NotReported,
                 })
             };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(

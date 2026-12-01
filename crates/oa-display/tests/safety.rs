@@ -427,6 +427,7 @@ fn target() -> Target {
         ident_state: IDENT_UNKNOWN,
         callsign: *b"UAL123\0\0",
         flags: 0,
+        vrate_fpm: 0,
         reacq_age_s: NO_REACQ,
         r95_m: f32::NAN,
         trail: [(0, 0); MAX_TRAIL],

@@ -370,15 +370,36 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
 
 /// Render the exact data-block omission text used both by profile admission and presentation.
 pub fn data_block_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
-    let count = u64::try_from(count).map_err(|_| DisplayError::TooLarge {
-        what: "data-block notice count",
-        requested: u128::MAX,
-        limit: u64::MAX as u128,
-    })?;
+    data_block_notice_counts(count, 0)
+}
+
+/// The data-block notice for `not_placed` blocks left off (their doubt tags drawn at the symbol)
+/// and `decluttered` blocks placed shortened. `+N NOT PLACED` when only the first is above zero,
+/// `+M DECLUTTERED` when only the second is, both when both are.
+pub fn data_block_notice_counts(
+    not_placed: usize,
+    decluttered: usize,
+) -> Result<TextBuf, DisplayError> {
+    let count = |n: usize| {
+        u64::try_from(n).map_err(|_| DisplayError::TooLarge {
+            what: "data-block notice count",
+            requested: u128::MAX,
+            limit: u64::MAX as u128,
+        })
+    };
+    let (not_placed, decluttered) = (count(not_placed)?, count(decluttered)?);
     let mut text = text_new();
-    text_push_str(&mut text, "DATA BLOCK +");
-    text_push_dec(&mut text, count, 0);
-    text_push_str(&mut text, " NOT PLACED");
+    text_push_str(&mut text, "DATA BLOCK");
+    if not_placed > 0 || decluttered == 0 {
+        text_push_str(&mut text, " +");
+        text_push_dec(&mut text, not_placed, 0);
+        text_push_str(&mut text, " NOT PLACED");
+    }
+    if decluttered > 0 {
+        text_push_str(&mut text, " +");
+        text_push_dec(&mut text, decluttered, 0);
+        text_push_str(&mut text, " DECLUTTERED");
+    }
     if text_clipped(&text) {
         return Err(DisplayError::BadView(
             "data-block notice exceeds its renderer reservation",
@@ -401,7 +422,7 @@ pub fn regional_strip_requirements(
         .ok_or(DisplayError::BadView(
             "data-block notice row is unavailable",
         ))?;
-    let notice_text = data_block_notice_text(profile.max_data_blocks)?;
+    let notice_text = data_block_notice_counts(profile.max_data_blocks, profile.max_data_blocks)?;
     let notice_bounds = notice.bounds_for(text_str(&notice_text))?;
     let mut maximum = u32::try_from(notice_bounds.x1)
         .map_err(|_| DisplayError::BadView("status row right edge is invalid"))?;
@@ -673,6 +694,32 @@ mod tests {
         let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
         assert_eq!(above.reserved_bounds().y1, 240);
         assert_eq!(row.reserved_bounds().y0, 240);
+    }
+
+    // Mutation: dropping either count, or printing a zero NOT PLACED beside a declutter count,
+    // changes what the controller reads about blocks that were left off or shortened.
+    // `+N NOT PLACED` alone is the long-standing text; `+M DECLUTTERED` alone has no NOT PLACED;
+    // both counts join in that order. 4096 each is the longest: 45 characters.
+    // REQ: OA-REG-020
+    #[test]
+    fn data_block_notice_names_each_count_that_is_above_zero() {
+        let text = |not_placed, decluttered| {
+            text_str(&data_block_notice_counts(not_placed, decluttered).unwrap()).to_string()
+        };
+        assert_eq!(text(0, 0), "DATA BLOCK +0 NOT PLACED");
+        assert_eq!(text(3, 0), "DATA BLOCK +3 NOT PLACED");
+        assert_eq!(text(0, 5), "DATA BLOCK +5 DECLUTTERED");
+        assert_eq!(text(3, 5), "DATA BLOCK +3 NOT PLACED +5 DECLUTTERED");
+        assert_eq!(
+            text(4096, 4096),
+            "DATA BLOCK +4096 NOT PLACED +4096 DECLUTTERED"
+        );
+        assert_eq!(text(4096, 4096).chars().count(), 45);
+        assert_eq!(
+            text_str(&data_block_notice_text(7).unwrap()),
+            text(7, 0),
+            "the one-count form is the not-placed form"
+        );
     }
 
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.

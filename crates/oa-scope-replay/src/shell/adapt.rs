@@ -4,16 +4,19 @@
 //! `O_*` bits to the core's `RF_*` bits), with no decision in it.
 
 use crate::core::rows::{
-    CallsignStats, Callsigns, RowColumns, RowsError, RF_COAST, RF_HAS_ALT, RF_RADAR_DISAGREES,
-    RF_REACQUIRED, RF_UNCERTAIN,
+    CallsignStats, Callsigns, RowColumns, RowsError, RF_COAST, RF_HAS_ALT, RF_IDENTITY_UNCONFIRMED,
+    RF_LOW_QUALITY, RF_MOVE_UNCONFIRMED, RF_RADAR_DISAGREES, RF_REACQUIRED, RF_UNCERTAIN,
 };
 use crate::store::callsigns_build;
 use oa_adsb::Reports;
+use oa_display::core::traffic::NO_VRATE;
 use oa_display::safety::{FeedState, FeedStatus};
 use oa_feed::health::{FeedHealth, STATE_CONNECTED, STATE_DISCONNECTED, STATE_UNKNOWN};
 use oa_track::fusion::FusionStats;
+use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_RADAR_DISAGREES, O_REACQUIRED, O_UNCERTAIN,
+    r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_UNCERTAIN,
 };
 
 /// Caller-supplied feed freshness limits. The slow threshold is inclusive for `Slow`; the lost
@@ -144,6 +147,7 @@ pub fn radar_work_notice(previous: &FusionStats, current: &FusionStats) -> Optio
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColumnBuf {
     r95_m: Vec<f64>,
+    vrate_fpm: Vec<i16>,
     flags: Vec<u8>,
 }
 
@@ -156,6 +160,9 @@ pub fn row_flags(o: u16) -> u8 {
         (O_REACQUIRED, RF_REACQUIRED),
         (O_UNCERTAIN, RF_UNCERTAIN),
         (O_RADAR_DISAGREES, RF_RADAR_DISAGREES),
+        (O_MOVE_UNCONFIRMED, RF_MOVE_UNCONFIRMED),
+        (O_IDENTITY_UNCONFIRMED, RF_IDENTITY_UNCONFIRMED),
+        (O_LOW_QUALITY, RF_LOW_QUALITY),
     ] {
         if o & from != 0 {
             f |= to;
@@ -164,11 +171,37 @@ pub fn row_flags(o: u16) -> u8 {
     f
 }
 
+/// The vertical rate the display may show, feet per minute: the tracker's rate rounded to a whole
+/// number and held to `-i16::MAX ..= i16::MAX`, or [`NO_VRATE`] when the row has no altitude, the
+/// rate is not a number, or its standard deviation (from `var_fps2`, (ft/s)^2) is above
+/// [`RATE_KNOWN_MAX_STD_FPS`]. An unknown rate is never read as level.
+pub fn row_vrate_fpm(o: u16, vrate_fpm: f32, var_fps2: f32) -> i16 {
+    let std_fps = f64::from(var_fps2).sqrt();
+    // A NaN variance is unknown too.
+    if o & O_HAS_ALT == 0
+        || !vrate_fpm.is_finite()
+        || std_fps.is_nan()
+        || std_fps > RATE_KNOWN_MAX_STD_FPS
+    {
+        return NO_VRATE;
+    }
+    let r = oa_ieee::round(f64::from(vrate_fpm));
+    r.clamp(-f64::from(i16::MAX), f64::from(i16::MAX)) as i16
+}
+
 /// The columns of a tracker output the display needs, as slices; the radius and flag columns are
 /// filled into `buf`.
 pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColumns<'a> {
     buf.r95_m.clear();
     buf.r95_m.extend(out.pos_cov_m2.iter().map(r95_m_of));
+    buf.vrate_fpm.clear();
+    buf.vrate_fpm.extend(
+        out.flags
+            .iter()
+            .zip(&out.vrate_fpm)
+            .zip(&out.vrate_var_fps2)
+            .map(|((&o, &rate), &var)| row_vrate_fpm(o, rate, var)),
+    );
     buf.flags.clear();
     buf.flags.extend(out.flags.iter().map(|&o| row_flags(o)));
     RowColumns {
@@ -183,6 +216,7 @@ pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColum
         vel_north_mps: &out.vel_north_mps,
         r95_m: &buf.r95_m,
         alt_ft: &out.alt_ft,
+        vrate_fpm: &buf.vrate_fpm,
         flags: &buf.flags,
     }
 }
