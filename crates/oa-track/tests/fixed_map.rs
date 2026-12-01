@@ -42,7 +42,7 @@ fn insert_lookup_overwrite_and_remove() {
 #[test]
 fn a_full_table_refuses_a_new_key_counts_it_and_keeps_its_storage() {
     let mut m: FixedMap<u32, u8> = FixedMap::new(8);
-    let at = m.buffer();
+    let at = oa_track::footprint::fixed_map_buffer(&m);
     for k in 0..8u32 {
         assert!(m.insert(k, 1));
     }
@@ -59,8 +59,8 @@ fn a_full_table_refuses_a_new_key_counts_it_and_keeps_its_storage() {
     // Room made by a removal is usable again.
     assert_eq!(m.remove(&0), Some(1));
     assert!(m.insert(1000, 2));
-    assert_eq!(m.buffer(), at);
-    assert_eq!(m.capacity(), 8);
+    assert_eq!(oa_track::footprint::fixed_map_buffer(&m), at);
+    assert_eq!(m.slot_count(), 8);
 }
 
 // REQ: OA-TRK-292

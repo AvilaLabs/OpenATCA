@@ -151,59 +151,59 @@ impl std::error::Error for GnnError {}
 
 /// The buffers of the Hungarian method for one component (at most [`MAX_COMPONENT`] square).
 // A7.2: cold struct, size guard waived
-struct HungBufs {
-    cost: Vec<f64>,
-    u: Vec<f64>,
-    v: Vec<f64>,
-    minv: Vec<f64>,
-    p: Vec<usize>,
-    way: Vec<usize>,
-    used: Vec<bool>,
-    row_to_col: Vec<usize>,
+pub(crate) struct HungBufs {
+    pub(crate) cost: Vec<f64>,
+    pub(crate) u: Vec<f64>,
+    pub(crate) v: Vec<f64>,
+    pub(crate) minv: Vec<f64>,
+    pub(crate) p: Vec<usize>,
+    pub(crate) way: Vec<usize>,
+    pub(crate) used: Vec<bool>,
+    pub(crate) row_to_col: Vec<usize>,
 }
 
 /// Everything a solve and the passes after it need, allocated once. A subsystem's memory (C4):
 /// fields private, the interface the free functions of this module.
 // A7.2: cold struct, size guard waived
 pub struct AssocScratch {
-    max_tracks: usize,
-    max_plots: usize,
-    max_pairs: usize,
-    collect_metadata: bool,
-    metadata_writes: u64,
+    pub(crate) max_tracks: usize,
+    pub(crate) max_plots: usize,
+    pub(crate) max_pairs: usize,
+    pub(crate) collect_metadata: bool,
+    pub(crate) metadata_writes: u64,
     /// Result: the track of each plot, or [`NONE`]; the first `n_plots` entries are valid.
-    plot_track: Vec<u32>,
-    n_plots: usize,
+    pub(crate) plot_track: Vec<u32>,
+    pub(crate) n_plots: usize,
     /// Result of [`assigned_pairs`]: the index of the pair each plot took, or [`NONE`].
-    pair_of: Vec<u32>,
+    pub(crate) pair_of: Vec<u32>,
     /// Result of [`ambiguous_pairs`].
-    amb: Vec<bool>,
+    pub(crate) amb: Vec<bool>,
     /// Index of the least-cost alternate pair for each assigned plot, or [`NONE`].
-    alternate_pair: Vec<u32>,
+    pub(crate) alternate_pair: Vec<u32>,
     /// Number of tracks plus plots in the plot's connected component, or 0 when unavailable.
-    component_size: Vec<u32>,
+    pub(crate) component_size: Vec<u32>,
     /// [`PATH_SINGLE`], [`PATH_EXACT`], [`PATH_GREEDY`] or [`PATH_NONE`].
-    component_path: Vec<u8>,
+    pub(crate) component_path: Vec<u8>,
     /// Edge-exclusion objective increase for each selected plot; consult `regret_status` first.
-    regret: Vec<f64>,
+    pub(crate) regret: Vec<f64>,
     /// One of the `REGRET_*` states for each selected plot.
-    regret_status: Vec<u8>,
+    pub(crate) regret_status: Vec<u8>,
     /// Worst-case work units precharged for the most recent forensic solve.
-    regret_work: usize,
+    pub(crate) regret_work: usize,
     /// Fixed `MAX_COMPONENT` square scratch used only by forensic solves.
-    regret_dist: Vec<f64>,
-    own: Vec<f64>,
-    other: Vec<f64>,
-    parent: Vec<u32>,
+    pub(crate) regret_dist: Vec<f64>,
+    pub(crate) own: Vec<f64>,
+    pub(crate) other: Vec<f64>,
+    pub(crate) parent: Vec<u32>,
     /// `(component root, pair index)`, sorted.
-    by_root: Vec<(u32, u32)>,
-    comp_tracks: Vec<u32>,
-    comp_plots: Vec<u32>,
-    t_mark: Vec<bool>,
-    p_mark: Vec<bool>,
-    order: Vec<u32>,
-    track_used: Vec<bool>,
-    hung: HungBufs,
+    pub(crate) by_root: Vec<(u32, u32)>,
+    pub(crate) comp_tracks: Vec<u32>,
+    pub(crate) comp_plots: Vec<u32>,
+    pub(crate) t_mark: Vec<bool>,
+    pub(crate) p_mark: Vec<bool>,
+    pub(crate) order: Vec<u32>,
+    pub(crate) track_used: Vec<bool>,
+    pub(crate) hung: HungBufs,
 }
 
 /// A scratch for up to `max_tracks` tracks, `max_plots` plots and `max_pairs` pairs per solve,
@@ -295,80 +295,6 @@ fn assoc_scratch_new_inner(
             row_to_col: vec![0; MAX_COMPONENT],
         },
     }
-}
-
-/// Exact heap bytes reserved by this scratch's fixed-capacity vectors. Used by capacity
-/// accounting; it does not include the inline `AssocScratch` value or allocator metadata.
-pub fn assoc_scratch_storage_bytes(sc: &AssocScratch) -> u64 {
-    fn bytes<T>(capacity: usize) -> u128 {
-        (capacity as u128) * (core::mem::size_of::<T>() as u128)
-    }
-    let total = bytes::<u32>(sc.plot_track.capacity())
-        + bytes::<u32>(sc.pair_of.capacity())
-        + bytes::<bool>(sc.amb.capacity())
-        + bytes::<u32>(sc.alternate_pair.capacity())
-        + bytes::<u32>(sc.component_size.capacity())
-        + bytes::<u8>(sc.component_path.capacity())
-        + bytes::<f64>(sc.regret.capacity())
-        + bytes::<u8>(sc.regret_status.capacity())
-        + bytes::<f64>(sc.regret_dist.capacity())
-        + bytes::<f64>(sc.own.capacity())
-        + bytes::<f64>(sc.other.capacity())
-        + bytes::<u32>(sc.parent.capacity())
-        + bytes::<(u32, u32)>(sc.by_root.capacity())
-        + bytes::<u32>(sc.comp_tracks.capacity())
-        + bytes::<u32>(sc.comp_plots.capacity())
-        + bytes::<bool>(sc.t_mark.capacity())
-        + bytes::<bool>(sc.p_mark.capacity())
-        + bytes::<u32>(sc.order.capacity())
-        + bytes::<bool>(sc.track_used.capacity())
-        + bytes::<f64>(sc.hung.cost.capacity())
-        + bytes::<f64>(sc.hung.u.capacity())
-        + bytes::<f64>(sc.hung.v.capacity())
-        + bytes::<f64>(sc.hung.minv.capacity())
-        + bytes::<usize>(sc.hung.p.capacity())
-        + bytes::<usize>(sc.hung.way.capacity())
-        + bytes::<bool>(sc.hung.used.capacity())
-        + bytes::<usize>(sc.hung.row_to_col.capacity());
-    u64::try_from(total).unwrap_or(u64::MAX)
-}
-
-/// The address and capacity of every buffer the scratch owns. A test compares it before and
-/// after a run: equal means nothing was reallocated (RULESET C5, checked on the buffers because
-/// a counting allocator needs `unsafe`, which A0 forbids here).
-pub fn assoc_scratch_buffers(sc: &AssocScratch) -> Vec<(usize, usize)> {
-    fn of<T>(v: &Vec<T>) -> (usize, usize) {
-        (v.as_ptr() as usize, v.capacity())
-    }
-    vec![
-        of(&sc.plot_track),
-        of(&sc.pair_of),
-        of(&sc.amb),
-        of(&sc.alternate_pair),
-        of(&sc.component_size),
-        of(&sc.component_path),
-        of(&sc.regret),
-        of(&sc.regret_status),
-        of(&sc.regret_dist),
-        of(&sc.own),
-        of(&sc.other),
-        of(&sc.parent),
-        of(&sc.by_root),
-        of(&sc.comp_tracks),
-        of(&sc.comp_plots),
-        of(&sc.t_mark),
-        of(&sc.p_mark),
-        of(&sc.order),
-        of(&sc.track_used),
-        of(&sc.hung.cost),
-        of(&sc.hung.u),
-        of(&sc.hung.v),
-        of(&sc.hung.minv),
-        of(&sc.hung.p),
-        of(&sc.hung.way),
-        of(&sc.hung.used),
-        of(&sc.hung.row_to_col),
-    ]
 }
 
 /// The track of each plot (or [`NONE`]) after the last solve; empty for a refused one too large.
@@ -1083,10 +1009,10 @@ pub fn ambiguous_pairs(sc: &mut AssocScratch, pairs: &[Pair], margin: f64) {
                 continue;
             }
             if p.track == sc.plot_track[j] {
-                sc.own[j] = sc.own[j].min(p.cost);
+                sc.own[j] = oa_math::min_f64(sc.own[j], p.cost);
             } else {
                 let prior = sc.other[j];
-                sc.other[j] = sc.other[j].min(p.cost);
+                sc.other[j] = oa_math::min_f64(sc.other[j], p.cost);
                 let current = sc.alternate_pair[j];
                 // Match the existing `f64::min` NaN behavior: NaNs and +infinity do not become
                 // alternate evidence. Equal costs use the lowest track, then first pair.
@@ -1107,9 +1033,9 @@ pub fn ambiguous_pairs(sc: &mut AssocScratch, pairs: &[Pair], margin: f64) {
                 continue;
             }
             if p.track == sc.plot_track[j] {
-                sc.own[j] = sc.own[j].min(p.cost);
+                sc.own[j] = oa_math::min_f64(sc.own[j], p.cost);
             } else {
-                sc.other[j] = sc.other[j].min(p.cost);
+                sc.other[j] = oa_math::min_f64(sc.other[j], p.cost);
             }
         }
     }
@@ -1127,6 +1053,7 @@ pub fn ambiguous_pairs(sc: &mut AssocScratch, pairs: &[Pair], margin: f64) {
 )]
 mod tests {
     use super::*;
+    use crate::shell::footprint::assoc_scratch_buffers;
 
     /// Deterministic LCG for test matrices.
     fn next(s: &mut u64) -> f64 {

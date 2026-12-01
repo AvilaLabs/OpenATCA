@@ -1,10 +1,10 @@
 //! Pure interval based scoring configuration shared with offline consumers.
 
-use crate::params::NS_PER_S;
-use crate::{Measurement, TrackerConfig};
+use crate::core::params::NS_PER_S;
+use crate::core::types::{Measurement, TrackerConfig};
 
 /// The scoring run drops a track after the same gap that starts a new truth leg.
-pub const SCORE_DROP_AFTER_NS: i64 = oa_truth::LEG_GAP_MS * 1_000_000;
+pub const SCORE_DROP_AFTER_NS: i64 = oa_truth::core::types::LEG_GAP_MS * 1_000_000;
 /// Output rows reserved by an offline scoring run.
 pub const SCORE_OUT_CAPACITY: usize = 1 << 20;
 const MAX_INTERVAL_NS: i64 = 120 * NS_PER_S;
@@ -49,9 +49,10 @@ pub fn interval_stats(meas: &[Measurement]) -> Option<IntervalStats> {
 /// Sets expected/initiation intervals from a measured distribution and keeps scoring limits.
 pub fn scoring_config(base: &TrackerConfig, iv: &IntervalStats) -> TrackerConfig {
     TrackerConfig {
-        expected_interval_ns: iv.p50_ns.max(NS_PER_S),
-        init_interval_ns: iv.p90_ns.max(NS_PER_S),
-        init_confirm_window_ns: i64::from(base.init_n).saturating_mul(iv.p90_ns.max(NS_PER_S)),
+        expected_interval_ns: i64::max(iv.p50_ns, NS_PER_S),
+        init_interval_ns: i64::max(iv.p90_ns, NS_PER_S),
+        init_confirm_window_ns: i64::from(base.init_n)
+            .saturating_mul(i64::max(iv.p90_ns, NS_PER_S)),
         drop_after_ns: SCORE_DROP_AFTER_NS,
         out_capacity: SCORE_OUT_CAPACITY,
         ..*base

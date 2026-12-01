@@ -742,7 +742,7 @@ class AllocatorLayoutTests(unittest.TestCase):
             self.assertTrue(any("every Tracker Vec field" in error for error in inventory_errors))
             tracker = root / "crates/oa-track-core/src/tracker.rs"
             tracker.write_text("fn tracker_predict() {}", encoding="utf-8")
-            fusion = root / "crates/oa-track/src/fusion.rs"
+            fusion = root / "crates/oa-track/src/shell/fusion.rs"
             fusion.write_text(fusion.read_text(encoding="utf-8") + " fn tracker_update() {}", encoding="utf-8")
             errors = gate.allocation_route_ledger_errors(root)
             self.assertTrue(any("tracker_update" in error for error in errors))

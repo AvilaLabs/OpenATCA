@@ -59,21 +59,24 @@ use oa_geo::aeqd::{frame_new, project, unproject, Frame};
 use crate::assoc::{
     ambiguous_pairs, assigned_pairs, assoc_alternate_pair, assoc_ambiguous, assoc_component_path,
     assoc_component_size, assoc_metadata_writes, assoc_pair_of, assoc_plot_track, assoc_regret,
-    assoc_regret_status, assoc_regret_work, assoc_scratch_buffers, assoc_scratch_new,
-    assoc_scratch_new_forensics, assoc_scratch_storage_bytes, gnn, gnn_forensics, nearest,
-    AssocScratch, GnnStats, Pair, NONE as NO_TRACK, PATH_NONE, REGRET_EXACT, REGRET_NONE,
-    REGRET_OUT_OF_SCOPE, REGRET_SINGLE,
+    assoc_regret_status, assoc_regret_work, assoc_scratch_new, assoc_scratch_new_forensics, gnn,
+    gnn_forensics, nearest, AssocScratch, GnnStats, Pair, NONE as NO_TRACK, PATH_NONE,
+    REGRET_EXACT, REGRET_NONE, REGRET_OUT_OF_SCOPE, REGRET_SINGLE,
 };
 use crate::coarse::{
-    coarse_distance, coarse_passes, point_grid_buffer, point_grid_build_budgeted, point_grid_new,
-    point_grid_query_budgeted, point_grid_radix_buffer, sort_unique_indices_budgeted,
-    sort_values_budgeted, PointGrid, PointGridBuildResult, PointGridQueryResult, SortUniqueResult,
+    coarse_distance, coarse_passes, point_grid_build_budgeted, point_grid_new,
+    point_grid_query_budgeted, sort_unique_indices_budgeted, sort_values_budgeted, PointGrid,
+    PointGridBuildResult, PointGridQueryResult, SortUniqueResult,
 };
-use crate::coarse_polar::{
-    polar_buffers, polar_build, polar_new, polar_query, PolarBuildResult, PolarIndex,
-    PolarQueryResult, PolarQuerySpec,
+use crate::core::coarse_polar::{
+    polar_build, polar_new, polar_query, PolarBuildResult, PolarIndex, PolarQueryResult,
+    PolarQuerySpec,
 };
 use crate::fixed_map::FixedMap;
+use crate::footprint::{
+    assoc_scratch_buffers, assoc_scratch_storage_bytes, fixed_map_buffer, point_grid_buffer,
+    point_grid_radix_buffer, polar_buffers,
+};
 use crate::fusion_params::{
     AMBIGUITY_MARGIN, ASSIGN_LOG_MAX, ASSOC_FORENSICS_MAX, BUCKET_NS, CAND_ALT_SLACK_FT,
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
@@ -99,8 +102,8 @@ use crate::registration::{
     Residual,
 };
 #[cfg(test)]
-use crate::tracker::tracker_predict_if_altitude;
-use crate::tracker::{
+use crate::shell::tracker::tracker_predict_if_altitude;
+use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
     tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
     tracker_predict_for_association, tracker_predict_for_association_if_altitude,
@@ -1111,11 +1114,14 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<u64>(&mut total, init_radix_capacity);
     add::<u32>(&mut total, f.init_wide.capacity());
     add::<u32>(&mut total, f.init_near.capacity());
-    let (hold_addr, hold_slots) = f.hold_run.buffer();
+    let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
     add::<Option<((u32, u8), HoldRun)>>(&mut total, hold_slots);
     add::<FixedMap<(u32, u8), i64>>(&mut total, f.plot_scan.capacity());
-    add::<Option<((u32, u8), i64)>>(&mut total, f.plot_scan.iter().map(FixedMap::capacity).sum());
+    add::<Option<((u32, u8), i64)>>(
+        &mut total,
+        f.plot_scan.iter().map(FixedMap::slot_count).sum(),
+    );
     total = total.saturating_add(u128::from(assoc_scratch_storage_bytes(&f.assoc)));
     add::<Pair>(&mut total, f.pairs_buf.capacity());
     add::<Measurement>(&mut total, f.ms_buf.capacity());
@@ -1131,7 +1137,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     }
     add::<u32>(&mut total, f.cand_buf.capacity());
     add::<u128>(&mut total, f.cand_rank_buf.capacity());
-    let (keyinfo_addr, keyinfo_slots) = f.keyinfo.buffer();
+    let (keyinfo_addr, keyinfo_slots) = fixed_map_buffer(&f.keyinfo);
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
     add::<Cand>(&mut total, f.cands.capacity());
@@ -1268,13 +1274,13 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
         of(&f.ms_buf),
         of(&f.cands),
         of(&f.tracks),
-        f.hold_run.buffer(),
+        fixed_map_buffer(&f.hold_run),
         point_grid_buffer(&f.init_grid),
         point_grid_radix_buffer(&f.init_grid),
-        f.keyinfo.buffer(),
+        fixed_map_buffer(&f.keyinfo),
     ]);
     v.push((f.plot_scan.as_ptr() as usize, f.plot_scan.capacity()));
-    v.extend(f.plot_scan.iter().map(FixedMap::buffer));
+    v.extend(f.plot_scan.iter().map(fixed_map_buffer));
     v.extend(f.pairs_bufs.iter().map(of));
     v.extend(f.infos_bufs.iter().map(of));
     v.extend(f.reg_hist.iter().map(of));
@@ -2424,6 +2430,7 @@ fn assoc_plot(
         ra.polar_index_queries = ra.polar_index_queries.saturating_add(1);
         let tracks = &ra.tracks;
         let query_work_before = ra.polar_index_query_work;
+        let cand_limit = cand.capacity();
         let result = polar_query(
             &mut ra.grid,
             &mut cand,
@@ -2431,6 +2438,7 @@ fn assoc_plot(
                 plot: (prho, paz),
                 search_width: COARSE_STD_M,
                 exact_window: COARSE_M,
+                out_limit: cand_limit,
             },
             |i| {
                 tracks
@@ -3527,7 +3535,7 @@ fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
 fn prune_plot_scan(f: &mut Fusion, t_ns: i64) {
     let sites = &f.sites;
     for map in &mut f.plot_scan {
-        if map.len() < map.capacity() / 2 {
+        if map.len() < map.slot_count() / 2 {
             continue;
         }
         map.retain(|k, s| {
@@ -4060,14 +4068,15 @@ fn initiate_candidates(
         let pair_start = pairs.len();
         let ms_start = ms.len();
         near.clear();
+        let near_limit = near.capacity();
         let mut query_spent = 0usize;
         let query_result = if !all {
             window.map_or(PointGridQueryResult::Complete(false), |(q, noise)| {
                 point_grid_query_budgeted(
                     &grid,
                     &mut near,
-                    q.0,
-                    q.1,
+                    near_limit,
+                    q,
                     INIT_STD_M + noise,
                     &mut f.init_work_left,
                     &mut query_spent,
@@ -4541,7 +4550,7 @@ mod tests {
     use super::*;
     use crate::assoc::PATH_SINGLE;
     use crate::radar::NONE_CODE;
-    use crate::tracker::{tracker_config, tracker_live, tracker_log, tracker_predict};
+    use crate::shell::tracker::{tracker_config, tracker_live, tracker_log, tracker_predict};
     use crate::types::{output_len, DEFAULT_CONFIG, O_RADAR_DISAGREES, O_TICK};
     use oa_sensorsim::prng::Rng;
     use std::collections::{BTreeMap, BTreeSet};
@@ -5157,7 +5166,7 @@ mod tests {
             .any(|(&addr, &flags)| addr == 0xA00001 && flags & O_TICK != 0));
         assert!(!out.addr.iter().any(|&addr| addr >= KEY_RADAR_BASE));
 
-        let drop_ns = crate::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns;
+        let drop_ns = crate::shell::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns;
         let recovered_at = 2 * NS_PER_S + drop_ns + 3 * NS_PER_S;
         fusion_advance(&mut f, recovered_at, &mut out);
         assert!(!tracker_has_key(&f.tracker, 0xA00001));
@@ -6787,7 +6796,8 @@ mod tests {
         assert_eq!(tracker_live(fusion_tracker(&f)).len(), 1);
         crate::types::output_clear(&mut out);
         // Nothing offered from here: one call a second for well past the drop time.
-        let drop_s = crate::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns / NS_PER_S;
+        let drop_s =
+            crate::shell::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns / NS_PER_S;
         for s in 22..(22 + drop_s + 10) {
             fusion_advance(&mut f, s * NS_PER_S, &mut out);
         }
@@ -6868,7 +6878,8 @@ mod tests {
     fn bookkeeping_stays_within_the_trackers_capacity_over_many_turnovers() {
         let mut f = make_fusion_capacity(2);
         let mut out = output_new(1 << 18);
-        let drop_s = crate::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns / NS_PER_S;
+        let drop_s =
+            crate::shell::tracker::tracker_config(fusion_tracker(&f)).drop_after_ns / NS_PER_S;
         let mut t = 0i64;
         let mut worst = 0usize;
         for i in 0..150u32 {
@@ -7984,10 +7995,11 @@ mod tests {
         feed_forged_move(&mut f, &mut out);
         assert_eq!(fusion_tracker_stats(&f).moves_unconfirmed, 1);
         let (row, _, _, wide) =
-            crate::tracker::tracker_forecast(fusion_tracker(&f), 0xA00001, 32 * NS_PER_S).unwrap();
+            crate::shell::tracker::tracker_forecast(fusion_tracker(&f), 0xA00001, 32 * NS_PER_S)
+                .unwrap();
         assert!(row.flags & crate::types::O_MOVE_UNCONFIRMED != 0);
-        let own = crate::tracker::r95_m_of(&row.pos_cov_m2);
-        let shown = crate::tracker::r95_m_of(&wide.unwrap());
+        let own = crate::shell::tracker::r95_m_of(&row.pos_cov_m2);
+        let shown = crate::shell::tracker::r95_m_of(&wide.unwrap());
         assert!(own < 500.0 && shown > 2_000.0, "{own} {shown}");
         fusion_plots(&mut f, 0, &[mode_s_plot_at(0xA00001, 32 * NS_PER_S, 0)]);
         fusion_advance(&mut f, 36 * NS_PER_S, &mut out);

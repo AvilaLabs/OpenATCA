@@ -6,7 +6,7 @@
 //! posting. The posting ranges only narrow the work; `coarse_passes` remains the deciding
 //! predicate while each posting is visited.
 
-use crate::coarse::{sort_budgeted, sort_values_budgeted};
+use crate::core::coarse::{sort_budgeted, sort_values_budgeted};
 
 const RANGE_CELL_M: f64 = 500.0;
 const RANGE_MAX_M: f64 = 16_000_000.0;
@@ -18,18 +18,20 @@ const ALWAYS_BAND: u8 = u8::MAX;
 const RADIAL_CELLS_MAX: u32 = 32_000;
 const RADIX_BUCKETS: usize = 256;
 const RADIX_PASSES: usize = 2;
+/// Radix work too large to count: always costs more than the heap bound.
+const WORK_OVERFLOW: usize = 1 << 62;
 
 /// Fixed-capacity polar candidate index, one per radar. Capacity is the configured track limit.
 // A7.2: cold subsystem.
 #[derive(Debug, Default)]
 pub(crate) struct PolarIndex {
     /// Packed `(band: 8, range cell: 24, track index: 32)` keys, sorted at build.
-    keys: Vec<u64>,
+    pub(crate) keys: Vec<u64>,
     /// Fixed scratch for allocation-free ordering of candidate track indexes.
-    sort_scratch: Vec<u32>,
+    pub(crate) sort_scratch: Vec<u32>,
     /// Half-open offsets of each regular width band in `keys`; the last is the ALWAYS start.
-    band_starts: [usize; WIDTH_BANDS as usize + 1],
-    max_tracks: usize,
+    pub(crate) band_starts: [usize; WIDTH_BANDS as usize + 1],
+    pub(crate) max_tracks: usize,
 }
 
 /// Allocates all posting storage once for at most `capacity` tracks.
@@ -40,17 +42,6 @@ pub(crate) fn polar_new(capacity: usize) -> PolarIndex {
         band_starts: [0; WIDTH_BANDS as usize + 1],
         max_tracks: capacity,
     }
-}
-
-/// Addresses and capacities of the posting and ordering buffers, for the allocation check.
-pub(crate) fn polar_buffers(ix: &PolarIndex) -> [(usize, usize); 2] {
-    [
-        (ix.keys.as_ptr() as usize, ix.keys.capacity()),
-        (
-            ix.sort_scratch.as_ptr() as usize,
-            ix.sort_scratch.capacity(),
-        ),
-    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +63,7 @@ pub(crate) fn polar_build(
 ) -> PolarBuildResult {
     ix.keys.clear();
     ix.band_starts.fill(0);
-    if n > ix.max_tracks || n > ix.keys.capacity() || n > ix.sort_scratch.len() {
+    if n > ix.max_tracks || n > ix.sort_scratch.len() {
         return PolarBuildResult::Capped {
             work: 0,
             track_visits: 0,
@@ -153,6 +144,8 @@ pub(crate) struct PolarQuerySpec {
     pub plot: (f64, f64),
     pub search_width: f64,
     pub exact_window: f64,
+    /// The room `out` was given (its capacity): a query that would pass it is capped.
+    pub out_limit: usize,
 }
 
 /// Returns the sorted tracks accepted by `coarse_passes` for a plot, after a conservative posting
@@ -169,6 +162,7 @@ pub(crate) fn polar_query(
 ) -> PolarQueryResult {
     let (plot_rho, plot_az) = spec.plot;
     let (search_width, exact_window) = (spec.search_width, spec.exact_window);
+    let out_limit = spec.out_limit;
     out.clear();
     if !(plot_rho.is_finite()
         && plot_az.is_finite()
@@ -178,15 +172,7 @@ pub(crate) fn polar_query(
         && exact_window.is_finite()
         && exact_window >= 0.0)
     {
-        return all(
-            ix,
-            out,
-            (plot_rho, plot_az),
-            exact_window,
-            &mut terms,
-            remaining,
-            spent,
-        );
+        return all(ix, out, spec, &mut terms, remaining, spent);
     }
 
     for band in 0..WIDTH_BANDS {
@@ -194,8 +180,8 @@ pub(crate) fn polar_query(
         if f64::from(band) * WIDTH_CELL_M > search_width {
             continue;
         }
-        let lo = (plot_rho - width_hi).max(0.0);
-        let hi = (plot_rho + width_hi).min(RANGE_MAX_M);
+        let lo = oa_math::max_f64(plot_rho - width_hi, 0.0);
+        let hi = oa_math::min_f64(plot_rho + width_hi, RANGE_MAX_M);
         if hi < 0.0 || lo > RANGE_MAX_M {
             continue;
         }
@@ -243,8 +229,8 @@ pub(crate) fn polar_query(
             let Some(track_terms) = terms(track) else {
                 return capped(out, *spent);
             };
-            if crate::coarse::coarse_passes(exact_window, (plot_rho, plot_az), track_terms)
-                && !push_within_capacity(out, track)
+            if crate::core::coarse::coarse_passes(exact_window, (plot_rho, plot_az), track_terms)
+                && !push_within_limit(out, out_limit, track)
             {
                 return capped(out, *spent);
             }
@@ -262,8 +248,8 @@ pub(crate) fn polar_query(
         let Some(track_terms) = terms(track) else {
             return capped(out, *spent);
         };
-        if crate::coarse::coarse_passes(exact_window, (plot_rho, plot_az), track_terms)
-            && !push_within_capacity(out, track)
+        if crate::core::coarse::coarse_passes(exact_window, (plot_rho, plot_az), track_terms)
+            && !push_within_limit(out, out_limit, track)
         {
             return capped(out, *spent);
         }
@@ -329,12 +315,12 @@ fn lower_bound(
 fn all(
     ix: &mut PolarIndex,
     out: &mut Vec<u32>,
-    plot: (f64, f64),
-    exact_window: f64,
+    spec: PolarQuerySpec,
     terms: &mut impl FnMut(u32) -> Option<(f64, f64, f64, f64)>,
     remaining: &mut usize,
     spent: &mut usize,
 ) -> PolarQueryResult {
+    let (plot, exact_window) = (spec.plot, spec.exact_window);
     for &packed in &ix.keys {
         if !charge(remaining, spent) {
             return capped(out, *spent);
@@ -343,8 +329,8 @@ fn all(
         let Some(track_terms) = terms(track) else {
             return capped(out, *spent);
         };
-        if crate::coarse::coarse_passes(exact_window, plot, track_terms)
-            && !push_within_capacity(out, track)
+        if crate::core::coarse::coarse_passes(exact_window, plot, track_terms)
+            && !push_within_limit(out, spec.out_limit, track)
         {
             return capped(out, *spent);
         }
@@ -367,7 +353,7 @@ fn order(
     let radix_work = len
         .checked_mul(2 * RADIX_PASSES)
         .and_then(|n| n.checked_add(2 * RADIX_BUCKETS * RADIX_PASSES))
-        .unwrap_or(usize::MAX);
+        .unwrap_or(WORK_OVERFLOW);
     let ordered = if radix_work < heap_bound {
         radix_order_budgeted(ix, out, radix_work, remaining, spent)
     } else {
@@ -436,8 +422,8 @@ fn capped(out: &mut Vec<u32>, work: usize) -> PolarQueryResult {
     PolarQueryResult::Capped { work }
 }
 
-fn push_within_capacity(out: &mut Vec<u32>, value: u32) -> bool {
-    if out.len() >= out.capacity() {
+fn push_within_limit(out: &mut Vec<u32>, limit: usize, value: u32) -> bool {
+    if out.len() >= limit {
         return false;
     }
     out.push(value);
@@ -474,7 +460,8 @@ fn charge_many(remaining: &mut usize, spent: &mut usize, amount: usize) -> bool 
 )]
 mod tests {
     use super::*;
-    use crate::coarse::coarse_passes;
+    use crate::core::coarse::coarse_passes;
+    use crate::shell::footprint::polar_buffers;
 
     const BUILD_WORK: usize = 4_000_000;
     const QUERY_WORK: usize = 300_000;
@@ -514,6 +501,7 @@ mod tests {
                 plot,
                 search_width: 4_500.0,
                 exact_window: 3_000.0,
+                out_limit: rows.len(),
             },
             |i| rows.get(i as usize).copied(),
             &mut remaining,
@@ -587,10 +575,10 @@ mod tests {
     // REQ: OA-TRK-220, OA-TRK-221, OA-TRK-306
     #[test]
     fn real_radar_geometry_at_poles_seam_and_nadir_matches_every_coarse_edge() {
-        use crate::radar::{
+        use crate::core::radar::{
             plot_convert, polar_of, radar_geom, RadarPlot, RadarSite, NONE_ALT, NONE_CODE, NO_BIAS,
         };
-        use crate::types::NO_ADDR;
+        use crate::core::types::NO_ADDR;
         for (lat, lon) in [(0.0, 179.999), (85.0, 179.999), (90.0, 0.0), (-90.0, 30.0)] {
             let site = RadarSite {
                 lat_deg: lat,
@@ -679,6 +667,7 @@ mod tests {
                     plot: (20_000.0, 0.0),
                     search_width: 4_500.0,
                     exact_window: 3_000.0,
+                    out_limit: rows.len(),
                 },
                 |i| rows.get(i as usize).copied(),
                 &mut remaining,
@@ -699,6 +688,7 @@ mod tests {
                     plot: (f64::NAN, 0.0),
                     search_width: 4_500.0,
                     exact_window: 3_000.0,
+                    out_limit: rows.len() - 1,
                 },
                 |i| rows.get(i as usize).copied(),
                 &mut remaining,

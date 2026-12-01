@@ -12,3 +12,20 @@ oa-replay core/index.rs::index_find OPEN: `eq` is called with a slot number duri
 oa-replay core/index.rs::index_remove OPEN: `home` is called with a slot number to re-hash it while the probe chain is repaired; callers read: core/table.rs, core/slots.rs, shell/adsb.rs; each hashes a key column
 oa-replay core/slots.rs::slots_find OPEN: forwards `eq` to index_find; callers read: shell/tfms.rs, shell/fns.rs; each compares a key column
 oa-airspace core/model.rs::at bound `T: Copy`; the body only indexes a slice and returns the element by implicit copy (no Clone call); reviewed 2026-11-19
+oa-track core/coarse.rs::coarse_build OPEN: `place` and `skip` are called once per track index while the keys are built; the only caller is shell/fusion.rs, which passes closures that read the radar's track table by index; reviewed 2026-12-01
+oa-track core/coarse.rs::point_grid_build OPEN: `place` is called once per point index while the keys are built; callers read: shell/fusion.rs and the tests of core/coarse.rs; each reads a slice by index; reviewed 2026-12-01
+oa-track core/coarse.rs::point_grid_build_budgeted OPEN: `place` is called once per point index, after the work charge; the only caller is shell/fusion.rs, which reads its pending-plot table by index; reviewed 2026-12-01
+oa-track core/fixed_map.rs::TableKey OPEN: `bits` is the key's hash input; it is implemented in this file for `u32` and `(u32, u8)` only, and no shell code implements it; reviewed 2026-12-01
+oa-track core/fixed_map.rs::FixedMap bound `K: TableKey`, `V: Copy`; the table stores and copies plain values, no `Clone` call; the keys used are `u32` and `(u32, u8)`; reviewed 2026-12-01
+oa-track core/fixed_map.rs::new bound `K: TableKey`, `V: Copy`; allocates the slot vector once; reviewed 2026-12-01
+oa-track core/fixed_map.rs::len bound `K: TableKey`, `V: Copy`; returns a stored count; reviewed 2026-12-01
+oa-track core/fixed_map.rs::is_empty bound `K: TableKey`, `V: Copy`; compares a stored count with zero; reviewed 2026-12-01
+oa-track core/fixed_map.rs::slot_count bound `K: TableKey`, `V: Copy`; returns the slot vector's length; reviewed 2026-12-01
+oa-track core/fixed_map.rs::refused bound `K: TableKey`, `V: Copy`; returns a stored count; reviewed 2026-12-01
+oa-track core/fixed_map.rs::get bound `K: TableKey`, `V: Copy`; probes the slots by the key's fixed mixer and returns the value by copy; reviewed 2026-12-01
+oa-track core/fixed_map.rs::get_mut bound `K: TableKey`, `V: Copy`; the same probe, returning a reference into the slot; reviewed 2026-12-01
+oa-track core/fixed_map.rs::contains_key bound `K: TableKey`, `V: Copy`; the same probe, returning whether a slot holds the key; reviewed 2026-12-01
+oa-track core/fixed_map.rs::insert bound `K: TableKey`, `V: Copy`; the same probe, writing a slot or counting a refusal; reviewed 2026-12-01
+oa-track core/fixed_map.rs::remove bound `K: TableKey`, `V: Copy`; the same probe with backward-shift deletion; reviewed 2026-12-01
+oa-track core/fixed_map.rs::retain OPEN: `keep` is called once per held entry; the only caller is shell/fusion.rs, which passes a pure membership test against the tracker's key table; reviewed 2026-12-01
+oa-track core/fixed_map.rs::iter bound `K: TableKey`, `V: Copy`; walks the slots in storage order, which is fixed by the key mixer; reviewed 2026-12-01

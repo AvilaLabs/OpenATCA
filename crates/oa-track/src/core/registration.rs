@@ -4,14 +4,14 @@
 //! # Estimator
 //!
 //! The two biases are independent scalars, each a constant (a random walk of small density,
-//! [`crate::fusion_params::REG_Q_RANGE_M2_PER_S`]) observed directly: a Kalman filter per bias
+//! [`crate::core::fusion_params::REG_Q_RANGE_M2_PER_S`]) observed directly: a Kalman filter per bias
 //! with state `b`, variance `P`, prediction `P += q dt`, and measurement `z = plot - predicted`
 //! where the prediction is the reference track's position seen from the radar by the exact
 //! forward model (`radar::polar_of`). The measurement variance is the plot's random error
 //! (range or azimuth sigma, range quantum) plus the reference track's own position variance
 //! projected on the radial or tangential direction, plus the height term, so an imprecise
 //! reference counts less. The starting variance is the assumed prior
-//! ([`crate::fusion_params::REG_PRIOR_SIGMA_RANGE_M`]); no sourced bias exists, so the prior is a
+//! ([`crate::core::fusion_params::REG_PRIOR_SIGMA_RANGE_M`]); no sourced bias exists, so the prior is a
 //! stated assumption and the report sweeps the true bias instead.
 //!
 //! A residual more than [`REG_GATE_SIGMAS`] standard deviations from the estimate is rejected
@@ -61,19 +61,19 @@
 //! slot on demand instead would, with more aircraft than slots, give each a fresh slot before
 //! it had made the residuals it needs, and registration would never start in busy airspace.
 
-use crate::fusion_params::{
+use crate::core::fusion_params::{
     REG_AGREE_SIGMAS, REG_CUSUM_CLIP, REG_CUSUM_H, REG_CUSUM_K, REG_DEFAULT_SCAN_NS,
     REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MIN_REFS, REG_PRIOR_SIGMA_AZ_DEG,
     REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_REF_MEMORY,
     REG_REF_MIN_SAMPLES, REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS,
 };
-use crate::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
+use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
 
 /// What one reference aircraft's residuals have averaged to. Plain data (A1); A7.2: cold struct
 /// (a slot of a radar's estimator).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RegRef {
-    /// The reference's key; [`crate::types::NO_ADDR`] for an empty slot.
+    /// The reference's key; [`crate::core::types::NO_ADDR`] for an empty slot.
     pub key: u32,
     /// Residuals seen.
     pub n: u32,
@@ -90,7 +90,7 @@ pub struct RegRef {
 }
 
 const EMPTY_REF: RegRef = RegRef {
-    key: crate::types::NO_ADDR,
+    key: crate::core::types::NO_ADDR,
     n: 0,
     t_ns: i64::MIN,
     range_m: 0.0,
@@ -221,9 +221,9 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
     RegSample {
         t_ns,
         range_m: r.range_m,
-        range_sigma_m: r.var_range_m2.max(0.0).sqrt(),
+        range_sigma_m: oa_ieee::sqrt(oa_math::max_f64(r.var_range_m2, 0.0)),
         az_deg: r.az_deg,
-        az_sigma_deg: r.var_az_deg2.max(0.0).sqrt(),
+        az_sigma_deg: oa_ieee::sqrt(oa_math::max_f64(r.var_az_deg2, 0.0)),
         used: r.used,
         resets: r.resets,
         inconsistent: r.inconsistent,
@@ -232,7 +232,7 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
 
 /// Wraps a difference of azimuths in degrees to `[-180, 180)`.
 fn wrap180(d: f64) -> f64 {
-    (d + 180.0).rem_euclid(360.0) - 180.0
+    oa_math::rem_euclid(d + 180.0, 360.0) - 180.0
 }
 
 /// The residual of `plot` against a reference at geodetic `(lat, lon, h_m)` whose position
@@ -251,8 +251,8 @@ pub fn reg_residual(
 ) -> Residual {
     let (rho, az) = polar_of(g, lat_deg, lon_deg, h_m);
     let dh = h_m - g.height_m;
-    let ground = (rho * rho - dh * dh).max(1.0).sqrt();
-    let cos_e = (ground / rho).clamp(0.05, 1.0);
+    let ground = oa_ieee::sqrt(oa_math::max_f64(rho * rho - dh * dh, 1.0));
+    let cos_e = oa_math::clamp_f64(ground / rho, 0.05, 1.0);
     let sin_e = dh / rho;
     let (st, ct) = oa_math::sin_cos(az.to_radians());
     // Radial (u) and tangential (v) horizontal unit vectors.
@@ -289,8 +289,8 @@ pub fn reg_predict(r: &mut RegState, t_ns: i64) {
 pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
     reg_predict(r, t_ns);
     let (sr, sa) = (
-        (r.var_range_m2 + z.var_range_m2).sqrt(),
-        (r.var_az_deg2 + z.var_az_deg2).sqrt(),
+        oa_ieee::sqrt(r.var_range_m2 + z.var_range_m2),
+        oa_ieee::sqrt(r.var_az_deg2 + z.var_az_deg2),
     );
     let (dr, da) = (z.range_m - r.range_m, z.az_deg - r.az_deg);
     if !(dr.is_finite() && da.is_finite())
@@ -307,8 +307,8 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
     r.az_deg += ka * da;
     r.var_az_deg2 *= 1.0 - ka;
     let (cr, ca) = (
-        r.range_m.clamp(-REG_LIMIT_RANGE_M, REG_LIMIT_RANGE_M),
-        r.az_deg.clamp(-REG_LIMIT_AZ_DEG, REG_LIMIT_AZ_DEG),
+        oa_math::clamp_f64(r.range_m, -REG_LIMIT_RANGE_M, REG_LIMIT_RANGE_M),
+        oa_math::clamp_f64(r.az_deg, -REG_LIMIT_AZ_DEG, REG_LIMIT_AZ_DEG),
     );
     if cr != r.range_m || ca != r.az_deg {
         r.clamped += 1;
@@ -352,7 +352,7 @@ fn median(v: &mut [f64], n: usize) -> f64 {
 
 /// The variance of a reference's mean residual: one residual's over the count it holds.
 fn mean_var(s: &RegRef) -> (f64, f64) {
-    let m = f64::from(s.n.clamp(1, REG_REF_MEMORY));
+    let m = f64::from(Ord::clamp(s.n, 1, REG_REF_MEMORY));
     (s.var_range_m2 / m, s.var_az_deg2 / m)
 }
 
@@ -365,7 +365,11 @@ fn note_reference(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> Option
         .refs
         .iter()
         .position(|s| s.key == key)
-        .or_else(|| r.refs.iter().position(|s| s.key == crate::types::NO_ADDR))
+        .or_else(|| {
+            r.refs
+                .iter()
+                .position(|s| s.key == crate::core::types::NO_ADDR)
+        })
         .or_else(|| {
             r.refs
                 .iter()
@@ -379,7 +383,7 @@ fn note_reference(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> Option
             *s = RegRef { key, ..EMPTY_REF };
         }
         s.n = s.n.saturating_add(1);
-        let m = f64::from(s.n.min(REG_REF_MEMORY));
+        let m = f64::from(Ord::min(s.n, REG_REF_MEMORY));
         // A running mean over the last `m` residuals (an exponential one once the memory is
         // full), and the variance of that mean.
         if s.n == 1 {
@@ -418,7 +422,7 @@ fn agrees_in(r: &RegState, scratch: &mut [f64], t_ns: i64, at: usize) -> Option<
     let mut n = 0usize;
     for (i, s) in r.refs.iter().enumerate() {
         if i == at
-            || s.key == crate::types::NO_ADDR
+            || s.key == crate::core::types::NO_ADDR
             || s.n < REG_REF_MIN_SAMPLES
             || t_ns - s.t_ns > REG_REF_WINDOW_NS
         {
@@ -446,8 +450,8 @@ fn agrees_in(r: &RegState, scratch: &mut [f64], t_ns: i64, at: usize) -> Option<
     let k = core::f64::consts::FRAC_PI_2 / n as f64;
     let (vmr, vma) = (median(vr, n) * k, median(va, n) * k);
     let (mvr, mva) = mean_var(me);
-    let tr = REG_AGREE_SIGMAS * (mvr + vmr).sqrt();
-    let ta = REG_AGREE_SIGMAS * (mva + vma).sqrt();
+    let tr = REG_AGREE_SIGMAS * oa_ieee::sqrt(mvr + vmr);
+    let ta = REG_AGREE_SIGMAS * oa_ieee::sqrt(mva + vma);
     Some((me.range_m - mr).abs() <= tr && wrap180(me.az_deg - ma).abs() <= ta)
 }
 
@@ -508,13 +512,19 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
 /// One step of the shift detector on an agreed residual; on detection the estimate restarts at
 /// the mean since the sums left zero. Returns whether it did.
 fn cusum_step(r: &mut RegState, z: &Residual) -> bool {
-    let nr = ((z.range_m - r.range_m) / (r.var_range_m2 + z.var_range_m2).sqrt())
-        .clamp(-REG_CUSUM_CLIP, REG_CUSUM_CLIP);
-    let na = (wrap180(z.az_deg - r.az_deg) / (r.var_az_deg2 + z.var_az_deg2).sqrt())
-        .clamp(-REG_CUSUM_CLIP, REG_CUSUM_CLIP);
+    let nr = oa_math::clamp_f64(
+        (z.range_m - r.range_m) / oa_ieee::sqrt(r.var_range_m2 + z.var_range_m2),
+        -REG_CUSUM_CLIP,
+        REG_CUSUM_CLIP,
+    );
+    let na = oa_math::clamp_f64(
+        wrap180(z.az_deg - r.az_deg) / oa_ieee::sqrt(r.var_az_deg2 + z.var_az_deg2),
+        -REG_CUSUM_CLIP,
+        REG_CUSUM_CLIP,
+    );
     let step = |c: &mut Cusum, x: f64| {
-        c.pos = (c.pos + x - REG_CUSUM_K).max(0.0);
-        c.neg = (c.neg - x - REG_CUSUM_K).max(0.0);
+        c.pos = oa_math::max_f64(c.pos + x - REG_CUSUM_K, 0.0);
+        c.neg = oa_math::max_f64(c.neg - x - REG_CUSUM_K, 0.0);
     };
     step(&mut r.cs_r, nr);
     step(&mut r.cs_a, na);
@@ -540,11 +550,11 @@ fn cusum_step(r: &mut RegState, z: &Residual) -> bool {
     // Restart: the shifted axis at the mean since onset; an axis that did not shift keeps its
     // estimate (its variance is only widened to the prior's, so it can follow too).
     if hit(&r.cs_r) {
-        r.range_m = (r.cs_sum_r / n).clamp(-REG_LIMIT_RANGE_M, REG_LIMIT_RANGE_M);
+        r.range_m = oa_math::clamp_f64(r.cs_sum_r / n, -REG_LIMIT_RANGE_M, REG_LIMIT_RANGE_M);
         r.var_range_m2 = r.cs_var_r / (n * n);
     }
     if hit(&r.cs_a) {
-        r.az_deg = (r.cs_sum_a / n).clamp(-REG_LIMIT_AZ_DEG, REG_LIMIT_AZ_DEG);
+        r.az_deg = oa_math::clamp_f64(r.cs_sum_a / n, -REG_LIMIT_AZ_DEG, REG_LIMIT_AZ_DEG);
         r.var_az_deg2 = r.cs_var_a / (n * n);
     }
     r.resets += 1;
@@ -573,7 +583,7 @@ pub fn height_of_ft(alt_ft: f64) -> f64 {
 )]
 mod tests {
     use super::*;
-    use crate::radar::{polar_to_geodetic, radar_geom, NONE_CODE};
+    use crate::core::radar::{polar_to_geodetic, radar_geom, NONE_CODE};
     use oa_sensorsim::prng::Rng;
 
     const SITE: RadarSite = RadarSite {

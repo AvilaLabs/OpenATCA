@@ -52,23 +52,32 @@ fn hits(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Every `.rs` file under `dir`, depth first (the sources are split into `core` and `shell`).
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
 // REQ: OA-TRK-293
 #[test]
 fn production_sources_call_no_platform_maths() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut bad = Vec::new();
-    let mut files = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            files += 1;
-            let text = std::fs::read_to_string(&path).unwrap();
-            for (line, name) in hits(&text) {
-                bad.push(format!("{}:{line}: {name}", path.display()));
-            }
+    let mut paths = Vec::new();
+    rust_files(&dir, &mut paths);
+    for path in &paths {
+        let text = std::fs::read_to_string(path).unwrap();
+        for (line, name) in hits(&text) {
+            bad.push(format!("{}:{line}: {name}", path.display()));
         }
     }
-    assert!(files > 3, "no sources found in {}", dir.display());
+    assert!(paths.len() > 3, "no sources found in {}", dir.display());
     assert!(
         bad.is_empty(),
         "platform maths in production code:\n{}",

@@ -53,7 +53,7 @@
 //! before the conversion and the estimate's variance is added to the plot's, so a radar with an
 //! unknown bias is weighted as the uncertainty says.
 
-use crate::types::{to_e7, Measurement, NONE_I32, NO_ADDR, NO_IDENT, TIME_LIMIT_NS};
+use crate::core::types::{to_e7, Measurement, NONE_I32, NO_ADDR, NO_IDENT, TIME_LIMIT_NS};
 
 const WGS84_A: f64 = 6_378_137.0;
 const WGS84_E2: f64 = 0.006_694_379_990_141_316;
@@ -216,7 +216,7 @@ fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 pub fn ecef(lat_deg: f64, lon_deg: f64, h_m: f64) -> [f64; 3] {
     let (lat, lon) = (lat_deg.to_radians(), lon_deg.to_radians());
     let (sl, cl) = (oa_math::sin(lat), oa_math::cos(lat));
-    let n = WGS84_A / (1.0 - WGS84_E2 * sl * sl).sqrt();
+    let n = WGS84_A / oa_ieee::sqrt(1.0 - WGS84_E2 * sl * sl);
     [
         (n + h_m) * cl * oa_math::cos(lon),
         (n + h_m) * cl * oa_math::sin(lon),
@@ -233,7 +233,7 @@ pub fn geodetic_of_ecef(p: &[f64; 3]) -> (f64, f64, f64) {
     let mut lat = oa_math::atan2(z, r * (1.0 - WGS84_E2));
     let height = |lat: f64| -> (f64, f64) {
         let s = oa_math::sin(lat);
-        let n = WGS84_A / (1.0 - WGS84_E2 * s * s).sqrt();
+        let n = WGS84_A / oa_ieee::sqrt(1.0 - WGS84_E2 * s * s);
         let h = if oa_math::cos(lat).abs() > 0.1 {
             r / oa_math::cos(lat) - n
         } else {
@@ -306,7 +306,7 @@ pub fn radar_geom(s: &RadarSite) -> RadarGeom {
         east: [-so, co, 0.0],
         north: [-sl * co, -sl * so, cl],
         up: [cl * co, cl * so, sl],
-        r_mean_m: WGS84_A * (1.0 - WGS84_E2).sqrt() / w2,
+        r_mean_m: WGS84_A * oa_ieee::sqrt(1.0 - WGS84_E2) / w2,
         height_m: s.height_m,
     }
 }
@@ -317,7 +317,7 @@ pub fn polar_of(g: &RadarGeom, lat_deg: f64, lon_deg: f64, h_m: f64) -> (f64, f6
     let p = ecef(lat_deg, lon_deg, h_m);
     let d = [p[0] - g.origin[0], p[1] - g.origin[1], p[2] - g.origin[2]];
     let az = oa_math::atan2(dot(&d, &g.east), dot(&d, &g.north)).to_degrees();
-    (dot(&d, &d).sqrt(), az.rem_euclid(360.0))
+    (oa_ieee::sqrt(dot(&d, &d)), oa_math::rem_euclid(az, 360.0))
 }
 
 /// A converted plot position. Plain data (A1); A7.2: transient value.
@@ -358,7 +358,7 @@ fn polar_to_geodetic_prepared(
     let (r, a) = (g.r_mean_m, g.r_mean_m + g.height_m);
     let b = r + h_m;
     let sin_e_raw = (b * b - a * a - rho_m * rho_m) / (2.0 * a * rho_m);
-    let mut e = oa_math::asin(sin_e_raw.clamp(-1.0, 1.0));
+    let mut e = oa_math::asin(oa_math::clamp_f64(sin_e_raw, -1.0, 1.0));
     let at = |e: f64| -> (f64, f64, f64) {
         let (se, ce) = oa_math::sin_cos(e);
         let mut p = g.origin;
@@ -501,7 +501,7 @@ pub fn polar_cov_local(
 
 /// Checks a plot (E5).
 pub fn plot_check(p: &RadarPlot) -> Result<(), RadarError> {
-    if p.addr != NO_ADDR && p.addr > crate::types::MAX_AIRCRAFT_ADDRESS {
+    if p.addr != NO_ADDR && p.addr > crate::core::types::MAX_AIRCRAFT_ADDRESS {
         return Err(RadarError::BadPlot("address"));
     }
     // The tracker's own limit on a time of applicability, so every time difference taken of a
@@ -548,7 +548,7 @@ pub(crate) fn plot_prepare(
 ) -> Result<PreparedPlot, RadarError> {
     plot_check(p)?;
     let rho_m = p.range_m - bias.range_m;
-    let az_deg = (p.az_deg - bias.az_deg).rem_euclid(360.0);
+    let az_deg = oa_math::rem_euclid(p.az_deg - bias.az_deg, 360.0);
     let var_rho_m2 = s.sigma_range_m * s.sigma_range_m
         + s.range_quantum_m * s.range_quantum_m / 12.0
         + bias.var_range_m2;
@@ -591,7 +591,7 @@ pub(crate) fn plot_convert_prepared(
     let (h, sigma_h) = if p.alt_ft != NONE_ALT {
         (
             f64::from(p.alt_ft) * FT_M,
-            f64::from(s.alt_quantum_ft) * FT_M / 12.0_f64.sqrt(),
+            f64::from(s.alt_quantum_ft) * FT_M / oa_ieee::sqrt(12.0),
         )
     } else {
         height_m.ok_or(RadarError::NoHeight)?
@@ -728,7 +728,7 @@ mod tests {
             };
             let c = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
             assert_eq!(
-                crate::tracker::measurement_check(&c.m),
+                crate::shell::tracker::measurement_check(&c.m),
                 Ok(()),
                 "rho {rho} alt {alt}: {:?}",
                 c.m.pos_cov_m2
@@ -1055,10 +1055,13 @@ mod tests {
         let along = d2(axis, 1_500.0);
         let across = d2(cross, 1_500.0);
         assert!(
-            along < crate::params::GATE_CHI2,
+            along < crate::core::params::GATE_CHI2,
             "along the range axis {along}"
         );
-        assert!(across > crate::params::GATE_CHI2, "across it {across}");
+        assert!(
+            across > crate::core::params::GATE_CHI2,
+            "across it {across}"
+        );
     }
 
     // REQ: OA-TRK-032

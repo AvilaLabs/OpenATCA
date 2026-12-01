@@ -2809,7 +2809,7 @@
       "id": "fixed-map-two-slots",
       "requirement": "OA-TRK-307: a two-slot FixedMap agrees with a reference list through any sequence of insert, get, remove and retain.",
       "package": "oa-track",
-      "harness": "fixed_map::proofs::fixed_map_agrees_with_a_reference_model_2_slots",
+      "harness": "core::fixed_map::proofs::fixed_map_agrees_with_a_reference_model_2_slots",
       "enabled": true,
       "experimental": false,
       "required_covers": [

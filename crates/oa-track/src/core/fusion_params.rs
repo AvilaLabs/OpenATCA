@@ -4,7 +4,7 @@
 //! sourced radar bias exists (docs/BENCHMARKS.md 3.1, "Gaps"): the sweep in the report is the
 //! evidence, not these.
 
-use crate::params::NS_PER_S;
+use crate::core::params::NS_PER_S;
 
 // ---- Batching -------------------------------------------------------------------------
 
@@ -177,7 +177,7 @@ pub const MAX_RADAR_NETWORK_UNITS: usize = 8;
 /// Maximum physical radar sources in the opt-in network profile.
 pub const MAX_NETWORK_RADARS: usize = MAX_RADARS * MAX_RADAR_NETWORK_UNITS;
 /// Radar-only tracks are keyed above every 24-bit address (and the non-ICAO bit 24).
-pub const KEY_RADAR_BASE: u32 = crate::types::RADAR_KEY_BASE;
+pub const KEY_RADAR_BASE: u32 = crate::core::types::RADAR_KEY_BASE;
 /// Limit: plots of one radar associated in one bucket; later ones are counted and dropped (a
 /// flooded bucket must cost a bounded amount). Far above any real scan: a radar delivers a few
 /// hundred plots a scan, a bucket is one second of it.

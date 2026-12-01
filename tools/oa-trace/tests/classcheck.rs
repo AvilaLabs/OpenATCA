@@ -7,8 +7,9 @@
 )]
 
 use oa_trace::classcheck::{
-    check, check_with, ieee_api_problems, lib_rs_problems, mask, parse_manifest, parse_members,
-    render_text, scan_source, Class, Ctx, FloatFacts, UNSPLIT_ALLOWED, WASM32_PACKAGE_ALLOWLIST,
+    check, check_listed, check_with, ieee_api_problems, lib_rs_problems, mask, parse_manifest,
+    parse_members, render_text, scan_source, Class, Ctx, FloatFacts, UNSPLIT_ALLOWED,
+    WASM32_PACKAGE_ALLOWLIST,
 };
 use oa_trace::classcheck::{float_method_advice, FFI_UNSAFE_BLOCKS, FLOAT_METHODS};
 use std::collections::{BTreeMap, BTreeSet};
@@ -450,22 +451,19 @@ fn the_unsplit_list_is_fixed_and_the_allowlist_file_may_only_shrink() {
         &check_with(&fixture("good"), &[]).failures,
         "fx-old: B9: new unsplit crate"
     ));
-    // the real list: only the crate still unsplit, sorted, none a duplicate
-    assert_eq!(UNSPLIT_ALLOWED, ["oa-track"]);
-    let mut sorted = UNSPLIT_ALLOWED;
-    sorted.sort();
-    assert_eq!(sorted, UNSPLIT_ALLOWED);
+    // the real list is empty: every crate is split, core or shell
+    assert!(UNSPLIT_ALLOWED.is_empty());
 }
 
 // REQ: OA-TRC-267
 #[test]
 fn a_name_in_the_fixed_list_that_is_not_unsplit_is_a_stale_entry() {
-    // the real list names oa-track; the clean fixture has no such crate
-    let rep = check(&fixture("good"));
+    // a list that names a crate the clean fixture does not have
+    let rep = check_listed(&fixture("good"), &["oa-ghost"]);
     assert!(
         has(
             &rep.failures,
-            "oa-track: B9: named in UNSPLIT_ALLOWED in classcheck.rs but not declared unsplit"
+            "oa-ghost: B9: named in UNSPLIT_ALLOWED in classcheck.rs but not declared unsplit"
         ),
         "{:#?}",
         rep.failures
@@ -1185,7 +1183,7 @@ fn the_real_workspace_passes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let rep = check(&root);
     assert!(rep.ok(), "{:#?}", rep.failures);
-    assert_eq!(rep.unsplit, ["oa-track"]);
+    assert!(rep.unsplit.is_empty(), "{:?}", rep.unsplit);
 }
 
 // REQ: OA-TRC-217
@@ -2650,7 +2648,7 @@ fn an_unsplit_crates_float_method_count_may_not_rise() {
             "{n}: {count} {budget:?}"
         );
     }
-    assert!(rep.float_counts.contains_key("oa-track"));
+    assert!(rep.float_counts.is_empty(), "{:?}", rep.float_counts);
 }
 
 // REQ: OA-TRC-238

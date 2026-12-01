@@ -516,6 +516,7 @@ dependencies = [
  "oa-adsb",
  "oa-adsb-model",
  "oa-geo",
+ "oa-ieee",
  "oa-math",
  "oa-sensorsim",
  "oa-sha256",

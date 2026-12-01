@@ -16,6 +16,7 @@ oa-adsb = { path = "../oa-adsb" }
 oa-adsb-model = { path = "../oa-adsb-model" }
 oa-track-core = { path = "../oa-track-core" }
 oa-geo = { path = "../oa-geo" }
+oa-ieee = { path = "../oa-ieee" }
 oa-math = { path = "../oa-math" }
 oa-sha256 = { path = "../oa-sha256" }
 oa-truth = { path = "../oa-truth" }
@@ -26,4 +27,4 @@ oa-truth = { path = "../oa-truth" }
 oa-sensorsim = { path = "../oa-sensorsim" }
 
 [package.metadata.openatca]
-class = "unsplit"
+class = "split"

@@ -144,7 +144,7 @@ pub const ALLOWLIST: &str = "tools/oa-trace/unsplit-allowlist.txt";
 /// The crates declared `unsplit` now (RULESET B9). A crate leaves by being split, moved, or
 /// reclassified, and its name is removed here the same change; no crate may join it, and a name
 /// here that is no longer unsplit fails the check.
-pub const UNSPLIT_ALLOWED: [&str; 1] = ["oa-track"];
+pub const UNSPLIT_ALLOWED: [&str; 0] = [];
 
 /// Exact runtime/compilation packages whose wasm32-unknown-unknown source and width assumptions
 /// are reviewed for the F2 demo. Includes named split packages whose unused shell modules compile
@@ -2585,6 +2585,12 @@ fn has_f1_approval(root: &Path, member_dir: &str, package: &str, dep: &Dep) -> b
 /// Checks every workspace member under `root` (B7 to B9) against [`UNSPLIT_ALLOWED`].
 pub fn check(root: &Path) -> ClassReport {
     check_inner(root, &UNSPLIT_ALLOWED, true)
+}
+
+/// [`check`] with another fixed unsplit list that is held to the stale-entry rule (for the
+/// fixtures).
+pub fn check_listed(root: &Path, unsplit_allowed: &[&str]) -> ClassReport {
+    check_inner(root, unsplit_allowed, true)
 }
 
 /// [`check`] with another fixed unsplit list (for the fixtures).

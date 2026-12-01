@@ -68,11 +68,13 @@ const M_PER_DEG: f64 = 111_200.0;
 #[derive(Debug, Default)]
 pub struct CoarseIndex {
     /// `cell << 32 | track`, ascending after a build.
-    keys: Vec<u64>,
-    frame: Option<Frame>,
+    pub(crate) keys: Vec<u64>,
+    /// The most tracks the index will hold: the capacity it was built with.
+    pub(crate) max_keys: usize,
+    pub(crate) frame: Option<Frame>,
     /// Per band of latitude: the cells of longitude in it, and the number of the first cell.
-    lon_cells: Vec<u32>,
-    first_cell: Vec<u32>,
+    pub(crate) lon_cells: Vec<u32>,
+    pub(crate) first_cell: Vec<u32>,
 }
 
 /// An index with room for `capacity` tracks, which is all it will ever hold.
@@ -82,27 +84,23 @@ pub fn coarse_new(capacity: usize) -> CoarseIndex {
     let mut next = 0u32;
     for la in 0..N_LAT {
         let lo = -90.0 + CELL_DEG * la as f64;
-        let edge = lo.abs().max((lo + CELL_DEG).abs()).min(90.0);
-        let n = ((360.0 * oa_math::cos(edge.to_radians()) / CELL_DEG).floor() as u32).max(1);
+        let edge = oa_math::min_f64(oa_math::max_f64(lo.abs(), (lo + CELL_DEG).abs()), 90.0);
+        let n = (oa_ieee::floor(360.0 * oa_math::cos(edge.to_radians()) / CELL_DEG) as u32).max(1);
         lon_cells.push(n);
         first_cell.push(next);
         next += n;
     }
     CoarseIndex {
         keys: Vec::with_capacity(capacity),
+        max_keys: capacity,
         frame: None,
         lon_cells,
         first_cell,
     }
 }
 
-/// The address and capacity of the buffer, to check that nothing is reallocated.
-pub fn coarse_buffer(ix: &CoarseIndex) -> (usize, usize) {
-    (ix.keys.as_ptr() as usize, ix.keys.capacity())
-}
-
 fn lat_cell(lat: f64) -> i64 {
-    (((lat + 90.0) / CELL_DEG).floor() as i64).clamp(0, N_LAT - 1)
+    (oa_ieee::floor((lat + 90.0) / CELL_DEG) as i64).clamp(0, N_LAT - 1)
 }
 
 /// The cells of longitude of band `la`.
@@ -114,7 +112,7 @@ fn band_cells(ix: &CoarseIndex, la: i64) -> i64 {
 fn cell_of(ix: &CoarseIndex, lat: f64, lon: f64) -> u32 {
     let la = lat_cell(lat);
     let n = band_cells(ix, la);
-    let lo = (((lon + 180.0) / 360.0 * n as f64).floor() as i64).rem_euclid(n);
+    let lo = i64::rem_euclid(oa_ieee::floor((lon + 180.0) / 360.0 * n as f64) as i64, n);
     match ix.first_cell.get(la as usize) {
         Some(&f) => f + lo as u32,
         None => ALWAYS,
@@ -134,7 +132,7 @@ pub fn coarse_build(
 ) {
     ix.frame = Some(frame_new(site.0, site.1));
     ix.keys.clear();
-    for i in 0..n.min(ix.keys.capacity()) {
+    for i in 0..n.min(ix.max_keys) {
         if skip(i) {
             continue;
         }
@@ -149,7 +147,7 @@ pub fn coarse_build(
 
 /// Difference of two azimuths in degrees, in `[-180, 180)`.
 pub fn az_diff(a: f64, b: f64) -> f64 {
-    (a - b + 180.0).rem_euclid(360.0) - 180.0
+    oa_math::rem_euclid(a - b + 180.0, 360.0) - 180.0
 }
 
 /// Whether a track at slant range `rho`, azimuth `az` and ground range `ground` from the radar,
@@ -231,13 +229,16 @@ pub fn coarse_query(
     if !(rho.is_finite() && az_deg.is_finite() && dh_max.is_finite() && width.is_finite()) {
         return push_all(ix, out);
     }
-    let width = width.max(0.0);
-    let rho = rho.max(0.0);
+    let width = oa_math::max_f64(width, 0.0);
+    let rho = oa_math::max_f64(rho, 0.0);
     let extra = EXTRA_FIXED_M + EXTRA_PER_RANGE * rho;
     let w = width + extra;
     let g_hi = rho + w;
-    let slant_lo = (rho - width).max(0.0);
-    let g_lo = ((slant_lo * slant_lo - dh_max * dh_max).max(0.0).sqrt() - extra).max(0.0);
+    let slant_lo = oa_math::max_f64(rho - width, 0.0);
+    let g_lo = oa_math::max_f64(
+        oa_ieee::sqrt(oa_math::max_f64(slant_lo * slant_lo - dh_max * dh_max, 0.0)) - extra,
+        0.0,
+    );
     // Close to the radar the window reaches back past it by no more than the width; far from it,
     // by no more than the width less than the smallest ground range.
     let a_lo = if g_lo > w { g_lo - w } else { -w };
@@ -249,7 +250,7 @@ pub fn coarse_query(
     // pieces is taken with the first, so no track is appended twice and `out` never holds more
     // than the tracks.
     let length = g_hi - a_lo;
-    let pieces = ((length / SEGMENT_M).ceil() as usize).clamp(1, SEGMENTS_MAX);
+    let pieces = (oa_ieee::ceil(length / SEGMENT_M) as usize).clamp(1, SEGMENTS_MAX);
     let step = length / pieces as f64;
     let mut boxes = [PieceBox::default(); SEGMENTS_MAX];
     for k in 0..pieces {
@@ -284,7 +285,7 @@ struct PieceBox {
 /// number of cells of the band.
 fn box_span(ix: &CoarseIndex, b: &PieceBox, la: i64) -> (i64, i64, i64) {
     let n = band_cells(ix, la);
-    let at = |lon: f64| ((lon + 180.0) / 360.0 * n as f64).floor() as i64;
+    let at = |lon: f64| oa_ieee::floor((lon + 180.0) / 360.0 * n as f64) as i64;
     let (l_lo, l_hi) = (at(b.lon_from), at(b.lon_to));
     if b.reaches_pole || l_hi - l_lo + 1 >= n {
         (0, n - 1, n)
@@ -299,7 +300,7 @@ fn box_takes(ix: &CoarseIndex, b: &PieceBox, la: i64, lo: i64) -> bool {
         return false;
     }
     let (l_lo, l_hi, n) = box_span(ix, b, la);
-    (lo - l_lo).rem_euclid(n) <= l_hi - l_lo
+    i64::rem_euclid(lo - l_lo, n) <= l_hi - l_lo
 }
 
 /// The box of the piece of the rectangle from `a_lo` to `a_hi` along the plot's azimuth line
@@ -327,8 +328,16 @@ fn piece_box(
     if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
         return None;
     }
-    let mut lat_lo = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min) - PAD_DEG;
-    let mut lat_hi = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) + PAD_DEG;
+    let mut lat_lo = pts
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::INFINITY, oa_math::min_f64)
+        - PAD_DEG;
+    let mut lat_hi = pts
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, oa_math::max_f64)
+        + PAD_DEG;
     // A pole inside the piece (in its plane, with a margin), whatever the nine points show.
     let pole_in = |pole: f64| {
         let (x, y) = project(frame, pole, 0.0);
@@ -345,16 +354,16 @@ fn piece_box(
         lat_lo = -90.0;
     }
     let lon_c = pts.get(4).map_or(0.0, |p| p.1);
-    let wrap = |d: f64| (d + 180.0).rem_euclid(360.0) - 180.0;
+    let wrap = |d: f64| oa_math::rem_euclid(d + 180.0, 360.0) - 180.0;
     let (mut d_lo, mut d_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in &pts {
         let d = wrap(p.1 - lon_c);
-        d_lo = d_lo.min(d);
-        d_hi = d_hi.max(d);
+        d_lo = oa_math::min_f64(d_lo, d);
+        d_hi = oa_math::max_f64(d_hi, d);
     }
     let reaches_pole = north || south;
-    let lat_edge = lat_lo.abs().max(lat_hi.abs()).min(89.0);
-    let pad_lon = PAD_DEG / oa_math::cos(lat_edge.to_radians()).max(1.0e-3);
+    let lat_edge = oa_math::min_f64(oa_math::max_f64(lat_lo.abs(), lat_hi.abs()), 89.0);
+    let pad_lon = PAD_DEG / oa_math::max_f64(oa_math::cos(lat_edge.to_radians()), 1.0e-3);
     let (lon_from, lon_to) = (lon_c + d_lo - pad_lon, lon_c + d_hi + pad_lon);
     let (c_lo, c_hi) = (lat_cell(lat_lo), lat_cell(lat_hi));
     Some(PieceBox {
@@ -387,7 +396,7 @@ fn piece_cells(ix: &CoarseIndex, out: &mut Vec<u32>, boxes: &[PieceBox], k: usiz
         let (l_lo, l_hi, n) = box_span(ix, b, la);
         let first = ix.first_cell.get(la as usize).copied().unwrap_or(0);
         for lo in l_lo..=l_hi {
-            let lo = lo.rem_euclid(n);
+            let lo = i64::rem_euclid(lo, n);
             if earlier.iter().any(|e| box_takes(ix, e, la, lo)) {
                 continue;
             }
@@ -416,37 +425,27 @@ const POINT_RADIX_PASSES: usize = 4;
 // A7.2: cold struct (one per fusion layer)
 #[derive(Debug, Default)]
 pub struct PointGrid {
-    keys: Vec<u64>,
-    radix_scratch: Vec<u64>,
-    cell_m: f64,
+    pub(crate) keys: Vec<u64>,
+    pub(crate) radix_scratch: Vec<u64>,
+    /// The most points the grid will hold: the capacity it was built with.
+    pub(crate) max_keys: usize,
+    pub(crate) cell_m: f64,
 }
 
 /// A grid of cells `cell_m` wide with room for `capacity` points, which is all it will ever hold.
 pub fn point_grid_new(capacity: usize, cell_m: f64) -> PointGrid {
     let keys = Vec::with_capacity(capacity);
-    let radix_scratch = vec![0; keys.capacity()];
+    let radix_scratch = vec![0; capacity];
     PointGrid {
         keys,
         radix_scratch,
-        cell_m: cell_m.max(1.0),
+        max_keys: capacity,
+        cell_m: oa_math::max_f64(cell_m, 1.0),
     }
 }
 
-/// The address and capacity of the buffer, to check that nothing is reallocated.
-pub fn point_grid_buffer(g: &PointGrid) -> (usize, usize) {
-    (g.keys.as_ptr() as usize, g.keys.capacity())
-}
-
-/// The address and capacity of the preallocated large-grid radix scratch.
-pub fn point_grid_radix_buffer(g: &PointGrid) -> (usize, usize) {
-    (
-        g.radix_scratch.as_ptr() as usize,
-        g.radix_scratch.capacity(),
-    )
-}
-
 fn point_cell(g: &PointGrid, x: f64, y: f64) -> (i64, i64) {
-    let c = |v: f64| ((v / g.cell_m).floor() as i64).clamp(-POINT_CELLS, POINT_CELLS - 1);
+    let c = |v: f64| (oa_ieee::floor(v / g.cell_m) as i64).clamp(-POINT_CELLS, POINT_CELLS - 1);
     (c(x), c(y))
 }
 
@@ -458,7 +457,7 @@ fn point_key(cx: i64, cy: i64) -> u32 {
 /// (the caller keeps such points in a list of its own). At most the capacity is indexed.
 pub fn point_grid_build(g: &mut PointGrid, n: usize, place: impl Fn(usize) -> Option<(f64, f64)>) {
     g.keys.clear();
-    for i in 0..n.min(g.keys.capacity()) {
+    for i in 0..n.min(g.max_keys) {
         let Some((x, y)) = place(i).filter(|p| p.0.is_finite() && p.1.is_finite()) else {
             continue;
         };
@@ -491,7 +490,7 @@ pub fn point_grid_build_budgeted(
     spent: &mut usize,
 ) -> PointGridBuildResult {
     g.keys.clear();
-    if n > g.keys.capacity() {
+    if n > g.max_keys {
         return PointGridBuildResult::CapacityFull;
     }
     for i in 0..n {
@@ -791,7 +790,7 @@ pub fn point_grid_query(g: &PointGrid, out: &mut Vec<u32>, x: f64, y: f64, r: f6
     if !(r.is_finite() && x.is_finite() && y.is_finite()) {
         return false;
     }
-    let rings = (r.max(0.0) / g.cell_m).ceil() as i64;
+    let rings = oa_ieee::ceil(oa_math::max_f64(r, 0.0) / g.cell_m) as i64;
     if rings > POINT_RINGS_MAX {
         return false;
     }
@@ -806,25 +805,27 @@ pub fn point_grid_query(g: &PointGrid, out: &mut Vec<u32>, x: f64, y: f64, r: f6
 
 /// Point-grid query that charges before every column, binary-search comparison, and key visit.
 /// `remaining` is decreased only for completed/attempted work, and `spent` reports the same
-/// units for the owner's counter. `out` needs room for every indexed point to avoid growing.
+/// units for the owner's counter. `out_limit` is the room `out` was given (its capacity); it
+/// must hold every indexed point, so that `out` never grows.
 /// On `Capped`, callers must discard `out` and refuse the query.
 pub fn point_grid_query_budgeted(
     g: &PointGrid,
     out: &mut Vec<u32>,
-    x: f64,
-    y: f64,
+    out_limit: usize,
+    at: (f64, f64),
     r: f64,
     remaining: &mut usize,
     spent: &mut usize,
 ) -> PointGridQueryResult {
-    if out.capacity() < g.keys.len() {
+    let (x, y) = at;
+    if out_limit < g.keys.len() {
         return PointGridQueryResult::OutputFull;
     }
     out.clear();
     if !(r.is_finite() && x.is_finite() && y.is_finite()) {
         return PointGridQueryResult::Complete(false);
     }
-    let rings = (r.max(0.0) / g.cell_m).ceil() as i64;
+    let rings = oa_ieee::ceil(oa_math::max_f64(r, 0.0) / g.cell_m) as i64;
     if rings > POINT_RINGS_MAX {
         return PointGridQueryResult::Complete(false);
     }
@@ -882,8 +883,9 @@ fn charge_point_grid(remaining: &mut usize, spent: &mut usize) -> bool {
 )]
 mod tests {
     use super::*;
-    use crate::fusion_params::COARSE_M;
-    use crate::radar::{polar_of, polar_to_geodetic, radar_geom, RadarSite};
+    use crate::core::fusion_params::COARSE_M;
+    use crate::core::radar::{polar_of, polar_to_geodetic, radar_geom, RadarSite};
+    use crate::shell::footprint::{coarse_buffer, point_grid_buffer, point_grid_radix_buffer};
     use oa_sensorsim::prng::Rng;
 
     fn site(lat_deg: f64, lon_deg: f64) -> RadarSite {
@@ -1431,7 +1433,15 @@ mod tests {
             let mut out = Vec::with_capacity(points.len());
             let (mut remaining, mut spent) = (49, 0);
             assert_eq!(
-                point_grid_query_budgeted(&grid, &mut out, x, y, 3.0, &mut remaining, &mut spent),
+                point_grid_query_budgeted(
+                    &grid,
+                    &mut out,
+                    points.len(),
+                    (x, y),
+                    3.0,
+                    &mut remaining,
+                    &mut spent,
+                ),
                 PointGridQueryResult::Complete(true)
             );
             assert_eq!(out, expected);
@@ -1449,7 +1459,15 @@ mod tests {
         let mut out = Vec::with_capacity(points.len());
         let (mut remaining, mut spent) = (1usize, 0usize);
         assert_eq!(
-            point_grid_query_budgeted(&grid, &mut out, 0.0, 0.0, 1.0, &mut remaining, &mut spent,),
+            point_grid_query_budgeted(
+                &grid,
+                &mut out,
+                points.len(),
+                (0.0, 0.0),
+                1.0,
+                &mut remaining,
+                &mut spent,
+            ),
             PointGridQueryResult::Capped
         );
         assert_eq!(remaining, 0);
@@ -1467,7 +1485,15 @@ mod tests {
         let before = (out.as_ptr(), out.capacity());
         let (mut remaining, mut spent) = (10usize, 0usize);
         assert_eq!(
-            point_grid_query_budgeted(&grid, &mut out, 0.0, 0.0, 0.0, &mut remaining, &mut spent,),
+            point_grid_query_budgeted(
+                &grid,
+                &mut out,
+                0,
+                (0.0, 0.0),
+                0.0,
+                &mut remaining,
+                &mut spent,
+            ),
             PointGridQueryResult::OutputFull
         );
         assert_eq!((out.as_ptr(), out.capacity()), before);

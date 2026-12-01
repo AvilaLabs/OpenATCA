@@ -35,10 +35,10 @@ fn mix(mut x: u64) -> u64 {
 
 /// The table. A7.2: cold, per-key.
 pub struct FixedMap<K: TableKey, V: Copy> {
-    slots: Vec<Option<(K, V)>>,
-    mask: usize,
-    len: usize,
-    refused: u64,
+    pub(crate) slots: Vec<Option<(K, V)>>,
+    pub(crate) mask: usize,
+    pub(crate) len: usize,
+    pub(crate) refused: u64,
 }
 
 impl<K: TableKey, V: Copy> FixedMap<K, V> {
@@ -65,18 +65,13 @@ impl<K: TableKey, V: Copy> FixedMap<K, V> {
     }
 
     /// Slots (a power of two; never changes).
-    pub fn capacity(&self) -> usize {
+    pub fn slot_count(&self) -> usize {
         self.slots.len()
     }
 
     /// Inserts of a new key refused because every slot was taken.
     pub fn refused(&self) -> u64 {
         self.refused
-    }
-
-    /// The address and slot count of the storage, for a test that the table was never moved.
-    pub fn buffer(&self) -> (usize, usize) {
-        (self.slots.as_ptr() as usize, self.slots.capacity())
     }
 
     fn home(&self, k: K) -> usize {
@@ -311,7 +306,7 @@ mod proofs {
             assert_eq!(m.len(), r.count());
             assert_eq!(m.is_empty(), r.count() == 0);
             assert_eq!(m.refused(), r.refused);
-            assert_eq!(m.capacity(), CAP);
+            assert_eq!(m.slot_count(), CAP);
             // No key lost: every held pair is found with its value.
             for i in 0..OPS {
                 if let Some((key, val)) = r.e[i] {
