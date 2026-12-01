@@ -557,6 +557,8 @@ mod tests {
             (*b"37L", None),
             (*b"27X", None),
             (*b"2A\0", None),
+            // `:` is the byte after `9`: a non-digit that would read as the number 10.
+            (*b"0:\0", None),
             (*b"N\0\0", None),
         ] {
             assert_eq!(reciprocal_end(name), other, "{name:?}");
@@ -735,5 +737,62 @@ mod tests {
                 assert_ne!(a.reason(), b.reason());
             }
         }
+    }
+
+    // Mutation killed: move the byte limit by one in either direction, or let an oversize body
+    // through to the checks after it.
+    // REQ: OA-RWY-014
+    #[test]
+    fn the_byte_limit_is_exact() {
+        let body = |len: usize| {
+            let mut bytes = vec![b'x'; len - 1];
+            bytes.push(b'\n');
+            bytes
+        };
+        let limit = "final adaptation byte limit or encoding";
+        assert_eq!(
+            final_adaptation_parse(&body(FINAL_ADAPTATION_MAX_BYTES), "ZAU"),
+            Err("final adaptation header")
+        );
+        assert_eq!(
+            final_adaptation_parse(&body(FINAL_ADAPTATION_MAX_BYTES + 1), "ZAU"),
+            Err(limit)
+        );
+        assert_eq!(final_adaptation_parse(&[], "ZAU"), Err(limit));
+        assert_eq!(
+            final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU"),
+            Err(limit)
+        );
+        assert_eq!(
+            final_adaptation_parse(b"OAFM-1\n\tfacility=ZAU\n", "ZAU"),
+            Err(limit)
+        );
+    }
+
+    // Mutation killed: take the outer fix on the wrong side along the north axis (the KORD
+    // runways are east-west, so only a north-south pair sees it), or lose the corridor width.
+    // REQ: OA-RWY-014, OA-RWY-018
+    #[test]
+    fn a_north_south_pair_is_inbound_from_the_north() {
+        // 18L and 18R land southward: thresholds at 42.00 N, their reciprocal ends 3.3 km south.
+        let ends = (
+            end(1, "18L", geo(42.0, -87.9), geo(41.97, -87.9)),
+            end(2, "18R", geo(42.0, -87.8745), geo(41.97, -87.8745)),
+        );
+        let pair = prepare_threshold_pair(ends.0, ends.1, 5_000.0, config()).unwrap();
+        assert!(pair.axis_north < -0.999, "{}", pair.axis_north);
+        assert!(pair.axis_east.abs() < 0.01);
+        let plane = plane_new(pair.projection_origin.unwrap().lat_deg, -87.887).unwrap();
+        let at = |lat_deg: f64| {
+            let local = to_local(&plane, geo(lat_deg, -87.887)).unwrap();
+            crate::final_monitor::in_final_corridor(&pair, local.east_m, local.north_m)
+        };
+        // 4 km north of the thresholds is on the final, 4 km south (on the runways) is not.
+        assert!(at(42.0 + 4_000.0 / 111_195.0));
+        assert!(!at(42.0 - 4_000.0 / 111_195.0));
+        // The 5 km extension reaches 5 km north and no further.
+        assert!(at(42.0 + 4_900.0 / 111_195.0));
+        assert!(!at(42.0 + 5_100.0 / 111_195.0));
+        assert!((pair.corridor_half_width_m - 2_100.0).abs() < 60.0);
     }
 }

@@ -13,6 +13,8 @@ exclude_re = [
   '^crates/oa-runway/src/plane\.rs:171:(34|55): replace && with \|\| in true_velocity_to_local$',
   '^crates/oa-runway/src/plane\.rs:171:(49|71): replace > with >= in true_velocity_to_local$',
   '^crates/oa-runway/src/final_monitor\.rs:286:44: replace < with <= in prepare_pair$',
+  # A threshold span of exactly 1,000 m is not reachable from geodetic coordinates in f64.
+  '^crates/oa-runway/src/adaptation\.rs:315:38: replace < with <= in prepare_threshold_pair$',
   '^crates/oa-display/src/core/alert_markers\.rs:357:30: replace > with >= in maximum_header_stats$',
   '^crates/oa-display/src/core/alert_markers\.rs:371:30: replace > with >= in maximum_header_stats$',
   # At an age of exactly zero, extrapolation is the identity: min(alt, alt + rate * 0) = alt.

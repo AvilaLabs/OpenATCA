@@ -1442,6 +1442,13 @@ mod tests {
         assert!(!on_axis(-half - 0.5, 0.0));
         assert!(!on_axis(0.0, lateral + 0.5));
         assert!(!on_axis(0.0, -lateral - 0.5));
+        // The along limit does not depend on the cross offset, on either side.
+        for cross in [-0.9 * lateral, -0.5 * lateral, 0.5 * lateral, 0.9 * lateral] {
+            assert!(on_axis(half - 0.5, cross));
+            assert!(on_axis(-half + 0.5, cross));
+            assert!(!on_axis(half + 0.5, cross));
+            assert!(!on_axis(-half - 0.5, cross));
+        }
     }
 
     // REQ: OA-RWY-015
