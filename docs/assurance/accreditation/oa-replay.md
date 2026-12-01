@@ -42,9 +42,9 @@ failed or refused run as evidence; do not relabel it as a pass.
 
 - Test: `crates/oa-replay/tests/table.rs::canonical_serialisation_has_a_pinned_golden_hash`
   (OA-RPL-026) pins the canonical table-state serialization digest to
-  `5ba94b361871858c42cfc9c6bb86b2c63db90dd192c7d834517fd44ba0eff530`. The test was introduced
-  by `4c5653354519fb1d4941c873e799ebfe5b5ae320`; the golden was most recently re-pinned by
-  `e6b4e659fce99a581b64a8d900adcc8ce8d018b8`.
+  `766548f96d0a986aaafabeb894939b9545e0602f113784cd1b853de9e9c5bccc`. The test was introduced
+  by `4c5653354519fb1d4941c873e799ebfe5b5ae320`; the golden was most recently re-pinned when
+  metering became per fix (OA-TBFM-026).
 - Test: `crates/oa-replay/tests/cli.rs::verify_prefix_gates_stdout_on_both_digests_and_complete_suffix`
   checks the CLI's two-digest and complete-suffix gate (OA-RPL-277).
 

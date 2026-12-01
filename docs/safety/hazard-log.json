@@ -790,6 +790,9 @@
     "OA-TBFM-014",
     "OA-TBFM-015",
     "OA-TBFM-019",
+    "OA-TBFM-026",
+    "OA-TBFM-027",
+    "OA-TBFM-028",
     "OA-TBFM-023",
     "OA-TBFM-024",
     "OA-TBFM-025",
@@ -808,6 +811,10 @@
     "OA-TFMS-012",
     "OA-TFMS-013",
     "OA-TFMS-014",
+    "OA-TFMS-031",
+    "OA-TFMS-032",
+    "OA-TFMS-033",
+    "OA-TFMS-034",
     "OA-TFMS-015",
     "OA-TFMS-016",
     "OA-TFMS-022",
@@ -7895,6 +7902,9 @@
         "OA-TBFM-014",
         "OA-TBFM-015",
         "OA-TBFM-019",
+        "OA-TBFM-026",
+        "OA-TBFM-027",
+        "OA-TBFM-028",
         "OA-TBFM-023",
         "OA-TBFM-024",
         "OA-TBFM-025",
@@ -7912,6 +7922,10 @@
         "OA-TFMS-012",
         "OA-TFMS-013",
         "OA-TFMS-014",
+        "OA-TFMS-031",
+        "OA-TFMS-032",
+        "OA-TFMS-033",
+        "OA-TFMS-034",
         "OA-TFMS-015",
         "OA-TFMS-016",
         "OA-TFMS-022",
@@ -13784,6 +13798,24 @@
       "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A flight is decoded all or nothing, not the message: an `air` with a refused field is rolled back (rows and counters) and counted with its field and reason (`rejected`, `first_reject`, per field and per reason), its sibling flights are kept, and a `tma` with bad attributes goes the same way; a bad envelope, a wrong root, an XML error and a capacity overrun still refuse the whole message. Statistics and the replay pipeline count the refused flights."
     },
     {
+      "id": "OA-TBFM-026",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "One scalar per flight let a second meter fix overwrite the first, so a held schedule could belong to the wrong fix."
+    },
+    {
+      "id": "OA-TBFM-027",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A contradicting row's metering applied to the held flight would attach another aircraft's schedule."
+    },
+    {
+      "id": "OA-TBFM-028",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "An unknown freeze state shown as not frozen, or a cleared time kept, would present stale metering as current."
+    },
+    {
       "id": "OA-TBFM-023",
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
@@ -13884,6 +13916,30 @@
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
       "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Capacity of flight rows, flow rows and text bytes is stated and never exceeded; reaching it is a reject reason, never a growth; after construction no column or table grows."
+    },
+    {
+      "id": "OA-TFMS-031",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A text link never re-checked could keep another flight's TFMS data attached after the identifier disagrees."
+    },
+    {
+      "id": "OA-TFMS-032",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A replaced time keeping the old type would show an estimate as actual."
+    },
+    {
+      "id": "OA-TFMS-033",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A source time far in the future would raise held maxima and refuse every later true row as out of order."
+    },
+    {
+      "id": "OA-TFMS-034",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "Unknown words, units and paths dropped from the counts would hide input the decoder did not understand (RULESET S2, S8)."
     },
     {
       "id": "OA-TFMS-015",

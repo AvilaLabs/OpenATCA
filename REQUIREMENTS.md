@@ -1385,7 +1385,8 @@ Built on the survey in `docs/TBFM_SURVEY.md` (12,760 real messages, 20 centres).
   is rolled back (rows and counters) and counted with its field and reason (`rejected`,
   `first_reject`, per field and per reason), its sibling flights are kept, and a `tma` with bad
   attributes goes the same way; a bad envelope, a wrong root, an XML error and a capacity overrun
-  still refuse the whole message. Statistics and the replay pipeline count the refused flights.
+  still refuse the whole message. An `air` with no section is refused as a missing `airType`.
+  Statistics and the replay pipeline count the refused flights.
 - **OA-TBFM-020** `spd` carries its unit with the value (`spd_unit`: none, knots, Mach, unknown), read
   from the value's form because the feed has no marker: `ddd.d` is knots, `d.dd` is Mach (all
   jets in the recorded sample), any other form is stored with the unknown unit and counted
@@ -1402,6 +1403,15 @@ Built on the survey in `docs/TBFM_SURVEY.md` (12,760 real messages, 20 centres).
   not refused as foreign.
 - **OA-TBFM-025** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
   month; hour 24 is refused.
+- **OA-TBFM-026** Metering state is held per meter fix, up to four fixes per flight: fix, ETA, STA,
+  the message time of each, runway and the frozen flag. A section without a fix name applies to no
+  fix and is counted as `metering_fix_unknown`; a fifth fix is counted as `metering_overflow` and
+  overwrites nothing. The replay hash writes the fixes in name order.
+- **OA-TBFM-027** A TBFM row whose callsign contradicts the held flight's applies none of its metering
+  and is counted as a conflict and in `conflict_refused`; a row carrying identity only applies as before.
+- **OA-TBFM-028** An unknown frozen word sets the fix's frozen-unknown bit and clears its frozen bit
+  until a later `YES` or `NO`. An empty ETA or STA element clears that fix's value and its message
+  time, counted as `metering_cleared`.
 
 ### TFMS data service (oa-tfms)
 
@@ -1495,6 +1505,17 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   not refused as foreign.
 - **OA-TFMS-030** The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the
   month; hour 24 is refused.
+- **OA-TFMS-031** A link made by acid, departure and arrival is re-checked on every row once the TFMS
+  flight holds a GUFI: a GUFI naming the linked flight makes it an identifier link; one naming another
+  flight, or a linked flight holding a different plan identifier, drops it, counted as
+  `link_text_disagree`. The report prints links by identifier and by text.
+- **OA-TFMS-032** A row that replaces an estimated or actual time sets that time's type and estimate
+  flag from the row, or clears them when the row carries none.
+- **OA-TFMS-033** A TFMS or TBFM row whose source time is more than 300 s after the replay frame is
+  refused before any flight is touched and counted as `source_time_future`; 300 s is accepted.
+- **OA-TFMS-034** Unknown words, units and paths from the TFMS and TBFM decoders are counted with the
+  replay errors and printed on the errors line. Ignored paths are printed there too but do not make a
+  run partial.
 
 ## M1 — Controller display
 
@@ -1778,7 +1799,8 @@ deterministic flight state comes out.
   and leaves the position time as it was (OA-RPL-200).
 - **OA-RPL-004** Identity fields fill when empty and confirm when equal; a different non-empty
   callsign, departure, arrival or aircraft type is a counted field conflict and the held value
-  is kept. The computer id is not identity (each centre assigns its own) and takes the latest.
+  is kept. A TBFM or TFMS row carrying metering or time content for a flight whose identity it
+  contradicts applies nothing (OA-TBFM-027). The computer id is not identity (each centre assigns its own) and takes the latest.
 - **OA-RPL-005** A TBFM row links to the flight whose flight-plan identifier equals the row's
   `gufi` attribute (the TBFM `gufi` is the SFDPS `flightPlan@identifier`, not the SFDPS GUFI). A
   `gufi` matching no flight creates a TBFM-first flight, which takes its real GUFI when SFDPS
@@ -1786,14 +1808,15 @@ deterministic flight state comes out.
 - **OA-RPL-006** A TBFM row with no `gufi` links through the `(centre, tmaId)` pair, held in a
   second fixed-size index; a row that matches nothing is counted as unlinked and applies
   nothing. The same `tmaId` from another centre is another key.
-- **OA-RPL-007** TBFM rows set the metering columns from their named source points: meter fix,
+- **OA-RPL-007** TBFM rows set the metering state of each meter fix (OA-TBFM-026) from their named source points:
   ETA at the meter fix, an STA only when an STA at that same meter fix is present, runway and the
   frozen flag (`sfz`). An STA at the scheduling fix is not substituted for a missing meter-fix
   STA. A TBFM row older than the flight's last TBFM message time is refused whole and counted as
   out of order.
-- **OA-RPL-008** A TBFM `DEL` change type, on the `air` or on the `mrp` section, clears the
-  metering columns and the frozen flag. It does not delete the flight, and metering can start
-  again.
+- **OA-RPL-008** A TBFM `DEL` change type, on the `air` or on the `mrp` section, clears the metering
+  state: on the `mrp` section only that fix's, on the `air` every fix's. It does not delete the flight,
+  and metering can start again. A `DEL` for a flight not held creates nothing and is counted as
+  `delete_unknown`.
 - **OA-RPL-009** A flight is evicted only when its last update is more than its age limit
   (default 30 minutes, configurable, for a flight with no status seen; see OA-RPL-067 for the others)
   older than the replay time, at a sweep that runs on a fixed
@@ -2051,7 +2074,8 @@ frame of their feed has been fed (as the ADS-B table is).
 
 - **OA-RPL-041** The TFMS flight table keeps, per flight reference, the latest value of each estimate and
   time the messages carried (estimated and actual departure and arrival, original, runway, gate, fix and
-  coordination times, estimate flags and types, status), leaving a value alone when a later row lacks it;
+  coordination times, estimate flags and types, status), leaving a value alone when a later row lacks it; a replaced time takes its type and
+  estimate flag from the replacing row, or none (OA-TFMS-032);
   identity (acid, departure, arrival, identifier) fills an empty column and a disagreement is counted.
 - **OA-RPL-042** A TFMS flight row older (by `sourceTimeStamp`) than the flight's latest is refused whole
   and counted; an equal time applies.
@@ -2059,6 +2083,7 @@ frame of their feed has been fed (as the ADS-B table is).
   identifier, or, with no identifier, to the single SFDPS flight with its acid, departure and arrival;
   an ambiguous key and an identifier that matches nothing leave it unlinked; the link is the SFDPS GUFI,
   retried while unlinked (the identifier every row, the acid key on the 1st, 2nd, 4th, 8th ... row) and counted by method.
+  A text link is re-checked under OA-TFMS-031.
 - **OA-RPL-044** TFMS programme rows (restrictions, advisories, FCA/FEA, airport configurations) keep one
   row per programme key with the latest row, count rows by program type, refuse an older row, and leave
   the table at the first sweep after the programme's end time.
@@ -2068,7 +2093,8 @@ frame of their feed has been fed (as the ADS-B table is).
   counted, a held flight still updates, a flight silent for six hours of replay time is evicted at a
   sweep and its slot is reused.
 - **OA-RPL-047** A TFMS payload that is not well-formed XML, not a TFMS document, has a refused field or
-  is counted under its own typed error and applies nothing; the next good payload applies. A payload
+  is counted under its own typed error and applies nothing; the next good payload applies. A
+  document refused whole for a full text table counts every message it holds. A payload
   with more rows than the row tables hold applies the rows that fit (OA-RPL-073).
 - **OA-RPL-048** A TFMS flight row with no flight reference is not applied and is counted.
 - **OA-RPL-049** FNS new, replacement and cancellation NOTAMs are keyed by series, number and year (a

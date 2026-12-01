@@ -386,7 +386,8 @@ Reading the table:
   226, `ina` 296 of 403, `bcn` 192 of 406, `tds` 191 of 453, `etm` 224 of 224) and rare for
   others (`spd` 5 of 233, `sta_rwy` 8 of 536). That a field is empty rather than absent
   is information the decoder keeps (`Row::cleared`): in a change feed an empty element appears
-  to say "this value is now cleared" (unconfirmed).
+  to say "this value is now cleared" (unconfirmed). The replay acts on it for ETA and STA
+  (OA-TBFM-028).
 
 ## What each field appears to mean
 
