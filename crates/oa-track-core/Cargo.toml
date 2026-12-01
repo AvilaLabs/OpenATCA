@@ -14,7 +14,7 @@ workspace = true
 oa-adsb-model = { path = "../oa-adsb-model" }
 oa-geo = { path = "../oa-geo" }
 oa-math = { path = "../oa-math" }
-# F1 (Connor approval 2026-11-26): deterministic sqrt/round primitives are absent from core and not re-exported by oa-math.
+# F1: deterministic sqrt/round primitives are absent from core and not re-exported by oa-math.
 oa-ieee = { path = "../oa-ieee" }
 
 [package.metadata.openatca]

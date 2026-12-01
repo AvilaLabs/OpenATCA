@@ -13,7 +13,7 @@
 //! No point-out observation is emitted by the current source parser or candidate session model;
 //! use `OPENATCA_POINT_OUT_COVERAGE = Coverage::Unsupported` rather than complete-empty.
 //!
-//! RULESET F1: Connor approved `tools/oa-regional-session -> oa-migration-shadow` on 2026-11-26.
+//! RULESET F1: `tools/oa-regional-session -> oa-migration-shadow` is a shell-only projection edge.
 //! This shell is the existing boundary that has the actual `oa-flight`, CA and MSAW values; no
 //! real-time core gains a migration dependency.
 

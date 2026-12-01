@@ -11,22 +11,21 @@ publish = false
 workspace = true
 
 [dependencies]
-# F1 / steer33L12: run the requested synthetic check through the production tracker API.
+# F1: run the synthetic check through the production tracker API.
 oa-track = { path = "../../crates/oa-track" }
-# F1 / steer33L12: verify G2 processor adaptation packages and retain their content identity.
+# F1: verify processor adaptation packages and retain their content identity.
 oa-adapt = { path = "../oa-adapt" }
-# F1 / steer33L12: SHA-256 identities for the external synthetic catalog and artifact comparisons.
+# F1: SHA-256 identities for the external synthetic catalog and artifact comparisons.
 oa-sha256 = { path = "../../crates/oa-sha256" }
-# F1 / steer39L12: use only the dependency-free audit event and receipt value contract here.
+# F1: use only the dependency-free audit event and receipt value contract here.
 oa-audit-core = { path = "../../crates/oa-audit-core" }
-# F1 / steer33L13: durable append-only certification audit record and report verification.
+# F1: durable append-only certification audit record and report verification.
 oa-audit-log = { path = "../../crates/oa-audit-log" }
-# F1 / steer33L12: bounded local artifact digest observation from each processor artifact path.
+# F1: bounded local artifact digest observation from each processor artifact path.
 oa-build-info = { path = "../oa-build-info" }
 # F1 / OA-SEAL-006: guard certification audit paths through the production sealed-data policy.
 oa-sealed = { path = "../../crates/oa-sealed" }
-# F1 / steer43I1: reuse the existing bounded Tech Ops target-map display row model.
-# F1a: technician-shell status consumes the shared audit watcher and the existing pure alarm model.
+# F1: reuse the existing bounded Tech Ops target-map display row model; technician-shell status consumes the shared audit watcher and the existing pure alarm model.
 oa-techops = { path = "../../crates/oa-techops" }
 
 [dev-dependencies]

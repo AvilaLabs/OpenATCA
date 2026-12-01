@@ -11,8 +11,7 @@ autobins = false
 [lints]
 workspace = true
 
-# F1: Connor explicitly approved the existing workspace runtime links below on 2026-11-24;
-# they add no external packages. Each import site states the reason for its direct link.
+# F1: the workspace runtime links below add no external packages. Each import site states the reason for its direct link.
 [dependencies]
 # Authoritative flight operations, stamped clearances and ownership transitions.
 oa-flight = { path = "../../crates/oa-flight" }
@@ -49,10 +48,10 @@ oa-dof = { path = "../../crates/oa-dof" }
 oa-math = { path = "../../crates/oa-math" }
 oa-mva = { path = "../../crates/oa-mva" }
 oa-tiff = { path = "../../crates/oa-tiff" }
-# F1: approved ninth internal runtime link (2026-11-24); the isolated A0 Linux
+# F1: the isolated Linux
 # presentation shell owns direct KMS/VT and evdev access for operated recorded replay.
 oa-display-present = { path = "../../crates/oa-display-present" }
-# F1 approval: Connor approved these existing workspace recording/decoder links on 2026-11-24.
+# F1: workspace recording and decoder links.
 # OAF bounded frame parsing and gzip inflation; import site: recordings_reader.rs.
 oa-feed = { path = "../../crates/oa-feed" }
 oa-zip = { path = "../../crates/oa-zip" }
@@ -62,7 +61,7 @@ oa-fixm = { path = "../../crates/oa-fixm" }
 oa-xml = { path = "../../crates/oa-xml" }
 # Source-faithful SFDPS event→operation adapter; import site: recordings.rs.
 oa-flight-sfdps = { path = "../../crates/oa-flight-sfdps" }
-# F1: Connor approved this caller link on 2026-11-26; recorded source rows are classified before
+# F1: recorded source rows are classified before
 # normalized events are committed, with bounded per-source manual-handling accounting.
 oa-quarantine = { path = "../../crates/oa-quarantine" }
 # F1a: `oa-nam` admits messages; this shell applies them using verified full-key source context.
@@ -71,7 +70,7 @@ oa-nam = { path = "../../crates/oa-nam" }
 oa-audit-log = { path = "../../crates/oa-audit-log" }
 # F1a: the regional shell constructs the core audit intent and checkpoint values.
 oa-audit-core = { path = "../../crates/oa-audit-core" }
-# F1: Connor approved this shell-only M4 projection edge on 2026-11-26. The regional shell is the
+# F1: shell-only projection edge. The regional shell is the
 # existing boundary that receives flight and alert outputs; import site: migration_shadow.rs.
 oa-migration-shadow = { path = "../../crates/oa-migration-shadow" }
 

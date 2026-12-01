@@ -3152,8 +3152,8 @@ pub fn regional_attach_msaw(
 mod transaction_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+    mod block_overflow_tests;
     mod overflow_pixels;
-    mod steer104_overflow_tests;
     mod track_loss_tests;
 
     use super::*;
