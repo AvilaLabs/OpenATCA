@@ -277,8 +277,6 @@ pub struct RecordedAdapterCounts {
     pub output_capacity_refusals: u64,
     /// Candidate normalized events before the receipt-gap filter refuses any group.
     pub candidate_events_before_receipt_filter: u64,
-    pub receipt_gap_groups_refused: u64,
-    pub receipt_gap_events_refused: u64,
     /// Surveillance-feed outages (no group for longer than the frame-gap limit) the importer marked
     /// with a `FEED DOWN` and `FEED UP` pair, by [`crate::feed_gap`].
     pub adsb_feed_outages: u64,
@@ -354,8 +352,6 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         invalid_position_rows: 0,
         output_capacity_refusals: 0,
         candidate_events_before_receipt_filter: 0,
-        receipt_gap_groups_refused: 0,
-        receipt_gap_events_refused: 0,
         adsb_feed_outages: 0,
         sfdps_feed_outages: 0,
         unprocessed_frames: 0,
@@ -2434,7 +2430,6 @@ fn sort_and_validate_receipt_groups_with_quarantine(
     quarantine_queue: &mut QuarantineQueue,
     clock_origin: Instant,
 ) -> Result<(), AdapterError> {
-    use crate::surveillance::MAX_FRAME_GAP_NS;
     if out.events.len() != out.provenance.len() {
         return Err(AdapterError::UnsupportedEvent);
     }
@@ -2516,7 +2511,6 @@ fn sort_and_validate_receipt_groups_with_quarantine(
     }
     let mut start = 0usize;
     let mut write = 0usize;
-    let mut previous_receipt = None;
     while start < event_len {
         let receipt = out
             .events
@@ -2533,32 +2527,8 @@ fn sort_and_validate_receipt_groups_with_quarantine(
             end += 1;
         }
         let group_len = end - start;
-        // Each gap is measured from the last group seen, accepted or not, so one outage refuses
-        // the one group that follows it and is counted once; it does not refuse the rest.
-        let previous_seen = previous_receipt.replace(receipt);
-        if let Some(previous) = previous_seen {
-            let gap = receipt
-                .checked_sub(previous)
-                .ok_or(AdapterError::CountOverflow)?;
-            if gap <= 0 || gap > MAX_FRAME_GAP_NS {
-                out.counts.receipt_gap_groups_refused =
-                    out.counts.receipt_gap_groups_refused.saturating_add(1);
-                out.counts.receipt_gap_events_refused =
-                    out.counts.receipt_gap_events_refused.saturating_add(
-                        u64::try_from(group_len).map_err(|_| AdapterError::CountOverflow)?,
-                    );
-                account_provenance_range(
-                    quarantine_queue,
-                    &mut out.quarantine,
-                    &out.provenance,
-                    start..end,
-                    REASON_INPUT_INVALID,
-                    clock_origin,
-                )?;
-                start = end;
-                continue;
-            }
-        }
+        // A gap over the runtime's frame-gap limit is not refused here: the feed gate declares it
+        // with a DOWN and an UP row (`mark_feed_outages`) and the runtime accepts a declared gap.
         if end > event_len || write > start {
             return Err(AdapterError::UnsupportedEvent);
         }
@@ -4454,9 +4424,6 @@ mod tests {
 
         assert_eq!(got.counts.sfdps_rows_decoded, 4_097);
         assert_eq!(got.counts.sfdps_rows_not_decoded_capacity, 1);
-        // The two frames are one second apart: no receipt group is lost to the gap rule.
-        assert_eq!(got.counts.receipt_gap_groups_refused, 0);
-        assert_eq!(got.counts.receipt_gap_events_refused, 0);
         assert_eq!(got.events.len() as u64, got.counts.sfdps_rows_decoded);
         assert_eq!(got.counts.events_emitted, got.counts.sfdps_rows_decoded);
         assert_eq!(
@@ -6399,14 +6366,12 @@ mod tests {
         sort_and_validate_receipt_groups(&mut output).unwrap();
         let expected_count = crate::session::MAX_EVENTS_PER_RECEIPT + 1;
         assert_eq!(output.events.len(), expected_count);
-        // One receipt group, so the gap rule refuses nothing: the oversized group is transported.
-        assert_eq!(output.counts.receipt_gap_groups_refused, 0);
-        assert_eq!(output.counts.receipt_gap_events_refused, 0);
+        // One receipt group: the oversized group is transported.
         assert_eq!(output.counts.events_emitted, expected_count as u64);
     }
 
     #[test]
-    fn runtime_gap_over_sixty_seconds_refuses_the_later_complete_group() {
+    fn a_gap_over_sixty_seconds_keeps_the_later_complete_group() {
         let mut first = event(SourceKind::Surveillance, 1);
         first.receipt_ns = 1_000_000_000;
         let mut later = event(SourceKind::Surveillance, 2);
@@ -6429,10 +6394,8 @@ mod tests {
                 .iter()
                 .map(|e| (e.receipt_ns, e.sequence))
                 .collect::<Vec<_>>(),
-            vec![(1_000_000_000, 1)]
+            vec![(1_000_000_000, 1), (62_000_000_000, 2)]
         );
-        assert_eq!(output.counts.receipt_gap_groups_refused, 1);
-        assert_eq!(output.counts.receipt_gap_events_refused, 1);
     }
 
     #[test]
@@ -6513,13 +6476,13 @@ mod tests {
         }
     }
 
-    // Derivation: groups at 1 s, 62 s, 63 s, 64 s. The 62 s group is 61 s after the last group
-    // (over the 60 s limit) and is refused once. The 63 s group is 1 s after the 62 s group seen,
-    // and the 64 s group 1 s after that: both are accepted. Measured from the last accepted group
-    // (1 s), every later group would be 62 s or more away and refused to the end of the recording.
+    // Derivation: groups at 1 s, 62 s, 63 s, 64 s. The 62 s group is 61 s after the 1 s group, over
+    // the 60 s limit. The importer no longer refuses it: the feed gate declares the outage with a
+    // DOWN and an UP row and the runtime accepts a declared gap, so all four groups are kept and
+    // the one outage is counted once.
     // REQ: OA-REG-030
     #[test]
-    fn traffic_after_one_outage_over_sixty_seconds_is_accepted_and_the_gap_is_counted_once() {
+    fn the_first_group_after_an_outage_over_sixty_seconds_is_accepted() {
         let s = 1_000_000_000i64;
         let events = [(1, 1), (62, 2), (63, 3), (64, 4)]
             .map(|(second, sequence)| event_at(SourceKind::Surveillance, second * s, sequence))
@@ -6532,23 +6495,21 @@ mod tests {
                 .iter()
                 .map(|e| (e.receipt_ns / s, e.sequence))
                 .collect::<Vec<_>>(),
-            vec![(1, 1), (63, 3), (64, 4)]
+            vec![(1, 1), (62, 2), (63, 3), (64, 4)]
         );
-        assert_eq!(output.counts.receipt_gap_groups_refused, 1);
-        assert_eq!(output.counts.receipt_gap_events_refused, 1);
-        assert_eq!(output.counts.events_emitted, 3);
+        assert_eq!(output.counts.events_emitted, 4);
     }
 
-    // Derivation: gaps of 60 s - 1 ns and 60 s are within the limit (a gap is refused only when it
-    // is more than 60 s); 60 s + 1 ns is refused. Each case is a first group at 1 s and a second
-    // group the stated gap later, so the second is kept, kept, refused.
+    // Derivation: gaps of 60 s - 1 ns and 60 s are within the limit; 60 s + 1 ns is over it. Each
+    // case is a first group at 1 s and a second group the stated gap later; the second is kept in
+    // every case, and the outage is counted (once) only for the gap over the limit.
     // REQ: OA-REG-030
     #[test]
-    fn the_receipt_gap_limit_is_inclusive_with_one_step_either_side() {
+    fn the_outage_limit_is_inclusive_with_one_step_either_side() {
         let first = 1_000_000_000i64;
-        for (gap, kept) in [
-            (crate::surveillance::MAX_FRAME_GAP_NS - 1, 2usize),
-            (crate::surveillance::MAX_FRAME_GAP_NS, 2),
+        for (gap, outages) in [
+            (crate::surveillance::MAX_FRAME_GAP_NS - 1, 0u64),
+            (crate::surveillance::MAX_FRAME_GAP_NS, 0),
             (crate::surveillance::MAX_FRAME_GAP_NS + 1, 1),
         ] {
             let events = vec![
@@ -6557,12 +6518,9 @@ mod tests {
             ];
             let mut output = adaptation_of(events, RecordingSource::Adsb);
             sort_and_validate_receipt_groups(&mut output).unwrap();
-            assert_eq!(output.events.len(), kept, "gap {gap}");
-            assert_eq!(
-                output.counts.receipt_gap_groups_refused,
-                u64::from(kept == 1),
-                "gap {gap}"
-            );
+            assert_eq!(output.events.len(), 2, "gap {gap}");
+            mark_feed_outages(&mut output, *b"ZAU1").unwrap();
+            assert_eq!(output.counts.adsb_feed_outages, outages, "gap {gap}");
         }
     }
 
@@ -6633,7 +6591,7 @@ mod tests {
     // Derivation: the four receipt-group counters named an oversized or over-frame-capacity group
     // refused by the importer. The importer refuses neither (OA-RPL-037: an oversized cutoff is
     // transported for the runtime to classify; the runtime owns frame capacity), so they could
-    // never be above 0 and are deleted; the gap counters are the receipt-group losses that exist.
+    // never be above 0 and are deleted. The gap counters are deleted too: the importer refuses no group for a gap, and the feed-outage counts say how many gaps over 60 s there were.
     // The counts print by field name, so a deleted name is absent and the live ones are driven.
     // REQ: OA-REG-032
     #[test]
@@ -6647,16 +6605,10 @@ mod tests {
         ] {
             assert!(!text.contains(deleted), "{deleted} still exists");
         }
-        let s = 1_000_000_000i64;
-        let events = vec![
-            event_at(SourceKind::Surveillance, s, 1),
-            event_at(SourceKind::Surveillance, 70 * s, 2),
-            event_at(SourceKind::Surveillance, 70 * s, 3),
-        ];
-        let mut output = adaptation_of(events, RecordingSource::Adsb);
-        sort_and_validate_receipt_groups(&mut output).unwrap();
-        assert_eq!(output.counts.receipt_gap_groups_refused, 1);
-        assert_eq!(output.counts.receipt_gap_events_refused, 2);
+        for deleted in ["receipt_gap_groups_refused", "receipt_gap_events_refused"] {
+            assert!(!text.contains(deleted), "{deleted} still exists");
+        }
+        assert!(text.contains("adsb_feed_outages"));
     }
 
     // Derivation: a cache of capacity 1 holds aircraft A after its first frame (its row carries
@@ -6793,12 +6745,12 @@ mod tests {
     }
 
     // Derivation: events of the surveillance feed at 1 s and 2 s, then at 70 s and 71 s. The 70 s
-    // group is 68 s after the 2 s group seen (over 60 s), so it is refused and counted once; the
-    // 71 s group is 1 s after it and is kept. The feed has no kept group from 2 s to 71 s: DOWN at
-    // 2 s (its last data) and UP at 71 s (where data resumes), reason 2, then the 71 s position.
-    // Surveillance sequences were 0, 1, (2 refused), 3; the DOWN and UP take 2 and 3 and the
-    // later position moves up by the two inserted rows, to 5. The serialized rows parse back and
-    // are accepted by the session in order. A 60 s gap (1 s then 61 s) has no outage.
+    // group is 68 s after the 2 s group (over 60 s) and is accepted. The feed has no group from
+    // 2 s to 70 s: DOWN at 2 s (its last data) and UP at 70 s (where data resumes, the first
+    // resumed group), reason 2, then the 70 s and 71 s positions. Surveillance sequences were
+    // 0, 1, 2, 3; the DOWN and UP take 2 and 3 after the 2 s position and the later positions
+    // move up by the two inserted rows, to 4 and 5. The serialized rows parse back and are
+    // accepted by the session in order. A 60 s gap (1 s then 61 s) has no outage.
     // REQ: OA-REG-035
     #[test]
     fn the_batch_importer_writes_feed_down_and_up_at_the_exact_times() {
@@ -6834,7 +6786,6 @@ mod tests {
             adapt_recorded_frames(&frames, counts, 16, *b"ZAU1").unwrap()
         };
         let got = rows_at(&[1, 2, 70, 71]);
-        assert_eq!(got.counts.receipt_gap_groups_refused, 1);
         assert_eq!(got.counts.adsb_feed_outages, 1);
         assert_eq!(got.counts.sfdps_feed_outages, 0);
         let shape: Vec<(i64, u64, &str)> = got
@@ -6863,12 +6814,13 @@ mod tests {
                 (1, 0, "POS"),
                 (2, 1, "POS"),
                 (2, 2, "DOWN"),
-                (71, 3, "UP"),
+                (70, 3, "UP"),
+                (70, 4, "POS"),
                 (71, 5, "POS"),
             ]
         );
         assert_eq!(got.provenance.len(), got.events.len());
-        assert_eq!(got.counts.events_emitted, 5);
+        assert_eq!(got.counts.events_emitted, 6);
         let text = serialize_recorded_events(&got.events).unwrap();
         assert!(text.contains(
             "\tSURVEILLANCE\t00000000000000000000000000000000\t000000\tZAU1\tFEED\tDOWN\t2\n"
@@ -6884,6 +6836,6 @@ mod tests {
         assert_eq!(at_limit.events.len(), 2);
         let over_limit = rows_at(&[1, 62, 63]);
         assert_eq!(over_limit.counts.adsb_feed_outages, 1);
-        assert_eq!(over_limit.events.len(), 4);
+        assert_eq!(over_limit.events.len(), 5);
     }
 }

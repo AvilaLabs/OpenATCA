@@ -3927,8 +3927,6 @@ mod tests {
             invalid_position_rows: 378,
             output_capacity_refusals: 385,
             candidate_events_before_receipt_filter: 406,
-            receipt_gap_groups_refused: 427,
-            receipt_gap_events_refused: 434,
             adsb_feed_outages: 9_434,
             sfdps_feed_outages: 10_434,
             unprocessed_frames: 441,
@@ -4005,8 +4003,6 @@ mod tests {
             invalid_position_rows: _,
             output_capacity_refusals,
             candidate_events_before_receipt_filter: _,
-            receipt_gap_groups_refused: _,
-            receipt_gap_events_refused: _,
             adsb_feed_outages: _,
             sfdps_feed_outages: _,
             unprocessed_frames: _,
@@ -4405,6 +4401,74 @@ mod tests {
             vec![(1, 0, 'P'), (1, 1, 'D'), (62, 2, 'U'), (62, 3, 'P')]
         );
         assert_eq!(summary.source_counts[0].feed_outages, 1);
+        Ok(())
+    }
+
+    // Derivation: the batch importer (`adapt_recorded_frames`) and the window importer
+    // (`stream_normalized_events`) read the same four ADS-B frames, at 1 s, 2 s, 70 s and 71 s
+    // (an outage of 68 s), and at 1 s and 62 s (an outage of 61 s). Both place DOWN at the last
+    // data and UP at the first resumed group, so the `(second, sequence, kind)` of every row,
+    // FEED rows included, is identical.
+    // REQ: OA-REG-035
+    #[test]
+    fn the_batch_and_window_importers_write_identical_feed_rows() -> Result<(), Box<dyn Error>> {
+        const EPOCH_NS: i64 = 1_893_456_000_000_000_000;
+        for seconds in [&[1i64, 2, 70, 71][..], &[1, 62], &[1, 61]] {
+            let frames = seconds
+                .iter()
+                .enumerate()
+                .map(|(index, second)| {
+                    let receipt_ns = EPOCH_NS + second * 1_000_000_000;
+                    let row = crate::recordings::test_support::valid_adsb_row(
+                        receipt_ns,
+                        0xABCDEF,
+                        419_000_000 + index as i32 * 1_000,
+                        -873_000_000,
+                    );
+                    crate::recordings::test_support::adsb_frame(
+                        1,
+                        0,
+                        index as u64 + 1,
+                        receipt_ns,
+                        None,
+                        index as u64 * 1_000,
+                        &[row],
+                    )
+                    .map_err(std::io::Error::other)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let counts = crate::recordings_reader::RecordingCounts {
+                total_decoded_bytes: frames.iter().map(|f| f.payload.len() as u64).sum(),
+                total_frames: seconds.len() as u64,
+                ..crate::recordings_reader::RecordingCounts::default()
+            };
+            let batch = crate::recordings::adapt_recorded_frames(&frames, counts, 16, *b"ZAU1")
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+            let batch_rows: Vec<(i64, u64, char)> = batch
+                .events
+                .iter()
+                .map(|event| {
+                    let label = match event.kind {
+                        crate::input::EventKind::FeedState {
+                            available: true, ..
+                        } => 'U',
+                        crate::input::EventKind::FeedState { .. } => 'D',
+                        _ => 'P',
+                    };
+                    (
+                        (event.receipt_ns - EPOCH_NS) / 1_000_000_000,
+                        event.sequence,
+                        label,
+                    )
+                })
+                .collect();
+            let (window_rows, summary) = outage_stream_events(seconds)?;
+            assert_eq!(batch_rows, window_rows, "{seconds:?}");
+            assert_eq!(
+                batch.counts.adsb_feed_outages, summary.source_counts[0].feed_outages,
+                "{seconds:?}"
+            );
+        }
         Ok(())
     }
 }
