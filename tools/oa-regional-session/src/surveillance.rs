@@ -3768,6 +3768,15 @@ impl BlockObstacles for GridScene<'_> {
     }
 
     fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64 {
+        let symbols = self
+            .grid
+            .symbol_sum(candidate)
+            .saturating_add(self.grid.overlap_sum(
+                BLOCK_KIND_SYMBOL,
+                candidate,
+                self.symbols,
+                |b| *b,
+            ));
         let labels = if with_map {
             self.grid
                 .overlap_sum(BLOCK_KIND_LABEL, candidate, self.labels, |(_, b)| *b)
@@ -3776,12 +3785,7 @@ impl BlockObstacles for GridScene<'_> {
         };
         self.grid
             .overlap_sum(BLOCK_KIND_PLACED, candidate, self.placed, |b| *b)
-            .saturating_add(self.grid.overlap_sum(
-                BLOCK_KIND_SYMBOL,
-                candidate,
-                self.symbols,
-                |b| *b,
-            ))
+            .saturating_add(symbols)
             .saturating_add(labels)
     }
 
@@ -3796,6 +3800,7 @@ impl BlockObstacles for GridScene<'_> {
             || self
                 .grid
                 .any_overlap(BLOCK_KIND_PLACED, bounds, self.placed, |b| *b)
+            || self.grid.symbol_sum(bounds) > 0
             || self
                 .grid
                 .any_overlap(BLOCK_KIND_SYMBOL, bounds, self.symbols, |b| *b)
@@ -4544,8 +4549,12 @@ fn declutter_blocks(
         grid.insert(BLOCK_KIND_PRIORITY, id, bounds)?;
     }
     for (id, &bounds) in symbol_boxes.iter().enumerate() {
-        grid.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+        // The symbols the table cannot hold (a box reaching past the frame's margins) are listed.
+        if !grid.add_symbol(bounds)? {
+            grid.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+        }
     }
+    grid.finish_symbols()?;
     for (id, &(_, bounds)) in map_rows.iter().enumerate() {
         grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
     }
@@ -11521,6 +11530,15 @@ mod tests {
             (90, (4, 560, 796, 596), 30, 6),
             (30, (300, 250, 500, 450), 200, 40),
             (1, (400, 340, 401, 341), 0, 0),
+            // Symbols straddling every corner and edge of the frame.
+            (12, (0, 104, 3, 108), 10, 2),
+            (12, (797, 104, 800, 108), 10, 2),
+            (12, (0, 597, 3, 600), 10, 2),
+            (12, (797, 597, 800, 600), 10, 2),
+            (12, (0, 300, 3, 304), 10, 2),
+            (12, (797, 300, 800, 304), 10, 2),
+            (12, (400, 104, 404, 108), 10, 2),
+            (12, (400, 597, 404, 600), 10, 2),
         ];
         let (mut directions, mut shortened, mut unplaced, mut yielded_labels, mut far) =
             ([false; 9], 0usize, 0usize, 0usize, 0usize);

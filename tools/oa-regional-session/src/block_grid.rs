@@ -63,6 +63,12 @@ struct Entry {
 /// `entries`; both are allocated at construction and never grow.
 pub(crate) struct BlockGrid {
     heads: Vec<u32>,
+    /// The summed-area table of the symbol boxes (see [`BlockGrid::add_symbol`]); empty when the
+    /// grid was made for no targets.
+    sat: Vec<i32>,
+    /// Width and height of the table in this pass, in entries; zero when the table is off.
+    sat_w: usize,
+    sat_h: usize,
     entries: Vec<Entry>,
     entry_capacity: usize,
     cell_capacity: usize,
@@ -81,6 +87,31 @@ pub(crate) struct BlockGrid {
 fn cells_across(pixels: u32) -> Result<usize, String> {
     usize::try_from(pixels.div_ceil(CELL_PX_U32).max(1))
         .map_err(|_| "data block index width is unrepresentable".to_owned())
+}
+
+/// Pixels of margin the symbol table keeps on every side of the frame, so a symbol centred on the
+/// frame (its box reaches 9 px up and left of the centre, 10 down and right) lies wholly inside.
+const SAT_PAD_PX: i32 = 16;
+/// The 19 px square of a symbol: the most one symbol adds to the table.
+const SYMBOL_AREA: usize = 19 * 19;
+// A cell of the table sums at most every symbol's whole area: 12,288 * 361 = 4,435,968, far inside
+// `i32` (2,147,483,647), so the additions of a pass cannot overflow with a bounded target count.
+const _: () = assert!(crate::surveillance::MAX_OFFLINE_TRACKS * SYMBOL_AREA <= 2_147_483_647);
+
+/// Entries of a table for a `width` by `height` frame, and its width: one more than the frame and
+/// its margins, so the end of a box has a cell.
+fn sat_dims(width: u32, height: u32) -> Result<(usize, usize), String> {
+    let side = |pixels: u32| {
+        usize::try_from(pixels)
+            .ok()
+            .and_then(|p| p.checked_add(2 * 16 + 1))
+            .ok_or("data block index table size overflow")
+    };
+    let (w, h) = (side(width)?, side(height)?);
+    let len = w
+        .checked_mul(h)
+        .ok_or("data block index table size overflow")?;
+    Ok((len, w))
 }
 
 /// The cell holding pixel `v`, clamped to the grid (`cells` is at least one).
@@ -109,8 +140,16 @@ impl BlockGrid {
         let heads = cell_capacity
             .checked_mul(KINDS)
             .ok_or("data block index head count overflow")?;
+        let sat_len = if max_tracks == 0 {
+            0
+        } else {
+            sat_dims(width, height)?.0
+        };
         Ok(Self {
             heads: vec![NIL; heads],
+            sat: vec![0; sat_len],
+            sat_w: 0,
+            sat_h: 0,
             entries: Vec::with_capacity(entry_capacity),
             entry_capacity,
             cell_capacity,
@@ -145,7 +184,130 @@ impl BlockGrid {
             .ok_or("data block index heads are shorter than their grid")?
             .fill(NIL);
         self.entries.clear();
+        let (len, w) = sat_dims(width, height)?;
+        // A table too small for the pass (a grid made for no targets) stays off: every symbol then
+        // goes through the grid, which gives the same sums.
+        self.sat_w = 0;
+        self.sat_h = 0;
+        if len <= self.sat.len() && len > 0 {
+            self.sat_w = w;
+            self.sat_h = len / w;
+            self.sat
+                .get_mut(..len)
+                .ok_or("data block index table is shorter than its frame")?
+                .fill(0);
+        }
         Ok(())
+    }
+
+    /// Adds a symbol box to the pass's table. A box wholly inside the frame and its margins goes in
+    /// (true); any other is left for the caller to list in the grid (false), so every symbol is
+    /// counted exactly once and none is clipped. The table holds a difference array until
+    /// [`BlockGrid::finish_symbols`].
+    pub(crate) fn add_symbol(&mut self, bounds: TextBounds) -> Result<bool, String> {
+        if self.sat_w == 0 {
+            return Ok(false);
+        }
+        let (width, height) = (self.sat_w - 1, self.sat_h - 1);
+        let inside = |lo: i32, hi: i32, limit: usize| {
+            let lo = lo
+                .checked_add(SAT_PAD_PX)
+                .and_then(|v| usize::try_from(v).ok());
+            let hi = hi
+                .checked_add(SAT_PAD_PX)
+                .and_then(|v| usize::try_from(v).ok());
+            lo.zip(hi).filter(|&(_, hi)| hi <= limit)
+        };
+        let (Some((x0, x1)), Some((y0, y1))) = (
+            inside(bounds.x0, bounds.x1, width),
+            inside(bounds.y0, bounds.y1, height),
+        ) else {
+            return Ok(false);
+        };
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(true);
+        }
+        for (x, y, delta) in [(x0, y0, 1), (x1, y0, -1), (x0, y1, -1), (x1, y1, 1)] {
+            let cell = self
+                .sat
+                .get_mut(y * self.sat_w + x)
+                .ok_or("data block index table cell is outside its frame")?;
+            *cell += delta;
+        }
+        Ok(true)
+    }
+
+    /// Turns the difference array into the summed-area table: a 2D running sum gives the number of
+    /// symbols covering each pixel, a second gives the sum of those counts over every rectangle
+    /// from the corner, which [`BlockGrid::symbol_sum`] reads four cells of.
+    pub(crate) fn finish_symbols(&mut self) -> Result<(), String> {
+        let (w, h) = (self.sat_w, self.sat_h);
+        if w == 0 {
+            return Ok(());
+        }
+        for _ in 0..2 {
+            let table = self
+                .sat
+                .get_mut(..w * h)
+                .ok_or("data block index table is shorter than its frame")?;
+            for row in table.chunks_exact_mut(w) {
+                let mut run = 0i32;
+                for cell in row {
+                    run = run
+                        .checked_add(*cell)
+                        .ok_or("data block index table sum overflow")?;
+                    *cell = run;
+                }
+            }
+            for r in 1..h {
+                let (above, rest) = table.split_at_mut(r * w);
+                let previous = above
+                    .get((r - 1) * w..)
+                    .ok_or("data block index table row is missing")?;
+                let current = rest
+                    .get_mut(..w)
+                    .ok_or("data block index table row is missing")?;
+                for (cell, up) in current.iter_mut().zip(previous) {
+                    *cell = cell
+                        .checked_add(*up)
+                        .ok_or("data block index table sum overflow")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The sum of the overlap areas of `query` with the symbols in the table: the sum over the
+    /// pixels of `query` of the number of symbols covering each, from four cells. Pixels outside
+    /// the table are covered by no table symbol.
+    pub(crate) fn symbol_sum(&self, query: TextBounds) -> i64 {
+        if self.sat_w == 0 {
+            return 0;
+        }
+        let clip = |lo: i32, hi: i32, limit: usize| {
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            let lo = (i64::from(lo) + i64::from(SAT_PAD_PX)).clamp(0, limit);
+            let hi = (i64::from(hi) + i64::from(SAT_PAD_PX)).clamp(0, limit);
+            (lo, hi)
+        };
+        let (x0, x1) = clip(query.x0, query.x1, self.sat_w - 1);
+        let (y0, y1) = clip(query.y0, query.y1, self.sat_h - 1);
+        if x1 <= x0 || y1 <= y0 {
+            return 0;
+        }
+        // The running sum through pixel (x, y); nothing before the first pixel.
+        let through = |x: i64, y: i64| -> i64 {
+            if x < 0 || y < 0 {
+                return 0;
+            }
+            let at = usize::try_from(y)
+                .ok()
+                .zip(usize::try_from(x).ok())
+                .and_then(|(y, x)| self.sat.get(y * self.sat_w + x));
+            at.map_or(0, |&v| i64::from(v))
+        };
+        through(x1 - 1, y1 - 1) - through(x0 - 1, y1 - 1) - through(x1 - 1, y0 - 1)
+            + through(x0 - 1, y0 - 1)
     }
 
     /// The cells `bounds` covers, as first and last column and row; none when it covers no pixel
@@ -490,5 +652,87 @@ mod tests {
         assert_eq!(CELL_PX_U32, 32);
         let widest = (504 + BLOCK_GRID_CELL_PX - 1) / BLOCK_GRID_CELL_PX + 1;
         assert_eq!(widest, 17);
+    }
+
+    // Mutation killed: clip a box to the frame instead of its margins, drop a corner of the
+    // four-cell read, or count a listed symbol in the table as well.
+    // Derivation: the table sum of a query over symbols wholly inside the frame and its 16 px
+    // margins, plus the grid's sum over the rest, equals the sum over every symbol of its
+    // overlap, for queries and 19 px boxes that straddle each edge and corner, lie in the margins
+    // and lie wholly outside; blocking is the same as "any overlap".
+    // REQ: OA-REG-019
+    #[test]
+    fn the_symbol_table_and_the_grid_together_sum_every_symbol_exactly() {
+        let mut state = 99u64;
+        for round in 0..30 {
+            let mut grid = BlockGrid::new(500, 800, 600, 100_000).unwrap();
+            grid.begin(800, 600).unwrap();
+            let boxes: Vec<TextBounds> = (0..400)
+                .map(|_| {
+                    let (x, y) = (range(&mut state, -60, 860), range(&mut state, -60, 660));
+                    TextBounds {
+                        x0: x - 9,
+                        y0: y - 9,
+                        x1: x + 10,
+                        y1: y + 10,
+                    }
+                })
+                .collect();
+            let mut tabled = 0;
+            for (id, b) in boxes.iter().enumerate() {
+                if grid.add_symbol(*b).unwrap() {
+                    tabled += 1;
+                } else {
+                    grid.insert(BLOCK_KIND_SYMBOL, id, *b).unwrap();
+                }
+            }
+            grid.finish_symbols().unwrap();
+            assert!(
+                tabled > 150 && tabled < 400,
+                "some in the table, some listed"
+            );
+            for _ in 0..300 {
+                let query = rect(&mut state);
+                let want = boxes
+                    .iter()
+                    .fold(0i64, |sum, &b| sum + overlap_area(query, b));
+                let got = grid.symbol_sum(query)
+                    + grid.overlap_sum(BLOCK_KIND_SYMBOL, query, &boxes, |b| *b);
+                assert_eq!(got, want, "round {round}, query {query:?}");
+                let blocked = grid.symbol_sum(query) > 0
+                    || grid.any_overlap(BLOCK_KIND_SYMBOL, query, &boxes, |b| *b);
+                assert_eq!(blocked, want > 0);
+            }
+        }
+    }
+
+    // Mutation killed: let the table hold a box past its margins, or count an empty box.
+    // Derivation: a box ending at x = 816 (800 + the 16 px margin) is the last that fits; one more
+    // pixel is refused (the caller lists it); a box with no area is accepted and adds nothing; a
+    // grid made for no targets has no table and refuses every box.
+    // REQ: OA-REG-019
+    #[test]
+    fn the_symbol_table_takes_what_fits_its_margins_and_nothing_else() {
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.begin(800, 600).unwrap();
+        let at = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
+        assert_eq!(grid.add_symbol(at(797, 100, 816, 119)), Ok(true));
+        assert_eq!(grid.add_symbol(at(798, 100, 817, 119)), Ok(false));
+        assert_eq!(grid.add_symbol(at(-16, 100, 3, 119)), Ok(true));
+        assert_eq!(grid.add_symbol(at(-17, 100, 2, 119)), Ok(false));
+        assert_eq!(grid.add_symbol(at(100, 584, 119, 616)), Ok(true));
+        assert_eq!(grid.add_symbol(at(100, 584, 119, 617)), Ok(false));
+        assert_eq!(grid.add_symbol(at(100, -16, 119, 3)), Ok(true));
+        assert_eq!(grid.add_symbol(at(100, -17, 119, 2)), Ok(false));
+        assert_eq!(grid.add_symbol(at(50, 50, 50, 70)), Ok(true));
+        grid.finish_symbols().unwrap();
+        assert_eq!(
+            grid.symbol_sum(at(-100, -100, 1000, 1000)),
+            3 * 361 + 19 * 32
+        );
+        let mut none = BlockGrid::new(0, 800, 600, 100).unwrap();
+        none.begin(800, 600).unwrap();
+        assert_eq!(none.add_symbol(at(10, 10, 29, 29)), Ok(false));
+        assert_eq!(none.symbol_sum(at(0, 0, 800, 600)), 0);
     }
 }
