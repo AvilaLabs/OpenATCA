@@ -70,9 +70,6 @@ oa-nam = { path = "../../crates/oa-nam" }
 oa-audit-log = { path = "../../crates/oa-audit-log" }
 # F1a: the regional shell constructs the core audit intent and checkpoint values.
 oa-audit-core = { path = "../../crates/oa-audit-core" }
-# F1: shell-only projection edge. The regional shell is the
-# existing boundary that receives flight and alert outputs; import site: migration_shadow.rs.
-oa-migration-shadow = { path = "../../crates/oa-migration-shadow" }
 
 [package.metadata.openatca]
 class = "shell"

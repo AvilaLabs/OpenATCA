@@ -18,7 +18,6 @@ pub mod input;
 mod map;
 pub mod migration_amendment;
 pub mod migration_g3;
-pub mod migration_shadow;
 pub mod migration_snapshot;
 pub mod msaw_bridge;
 mod msaw_provider;
