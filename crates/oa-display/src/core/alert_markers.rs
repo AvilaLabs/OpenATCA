@@ -1005,3 +1005,69 @@ mod position_boundary_tests {
         assert!(!position_on_map(&projection, (left, bottom)));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod header_budget_tests {
+    use super::*;
+
+    fn digits(n: usize) -> usize {
+        n.to_string().len()
+    }
+
+    // Longest heading over every warning/caution/lost split of `total` combined with every
+    // off-map/unlocated split of `total`, found by plain enumeration of the digit widths.
+    fn brute_force_longest_header(total: usize) -> usize {
+        let fixed = text_str(&header(MarkerStats::default())).len() - 5;
+        let mut longest = 0;
+        for warning in 0..=total {
+            for caution in 0..=total - warning {
+                let lost = total - warning - caution;
+                let category = digits(warning) + digits(caution) + digits(lost);
+                for off_map in 0..=total {
+                    for unlocated in 0..=total - off_map {
+                        let len = fixed + category + digits(off_map) + digits(unlocated);
+                        longest = longest.max(len);
+                    }
+                }
+            }
+        }
+        longest
+    }
+
+    // Mutation killed: replace maximum_header_stats with Default::default(), which no
+    // alert_render_budget output can show because the partial heading and overflow row dominate.
+    // REQ: OA-DSP-077
+    #[test]
+    fn maximum_header_stats_reaches_the_longest_heading_for_every_total() {
+        for total in [0, 1, 9, 10, 128] {
+            let stats = maximum_header_stats(total);
+            assert_eq!(
+                text_str(&header(stats)).len(),
+                brute_force_longest_header(total),
+                "total {total}"
+            );
+        }
+    }
+
+    // Mutation killed: as above; pins the worst case a reader can see.
+    // REQ: OA-DSP-077
+    #[test]
+    fn maximum_header_stats_for_the_full_budget_has_the_pinned_heading() {
+        assert_eq!(
+            text_str(&header(maximum_header_stats(MAX_ALERT_MARKERS))),
+            "MSAW WARNING 10 CAUTION 10 LOST 108 OFF 10 UNLOCATED 100"
+        );
+    }
+
+    // The MSAW budget's text bytes are 128 markers + the 64-byte heading floor + the overflow
+    // row; the overflow row (u64::MAX counts) dominates the width and the heading floor
+    // dominates the heading bytes (the longest heading is 56 bytes), so only the pinned heading
+    // above sees the search.
+    // REQ: OA-DSP-077
+    #[test]
+    fn msaw_budget_for_the_full_marker_count_has_the_pinned_text_bytes() {
+        let budget = alert_render_budget(AlertRenderKind::Msaw, MAX_ALERT_MARKERS).unwrap();
+        assert_eq!(budget.text_bytes, 128 + 64 + 67);
+    }
+}
