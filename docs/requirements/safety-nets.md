@@ -800,6 +800,26 @@ alone.
 - **OA-RWY-019** A track beyond either longitudinal end of the final-monitor segment is not warned for NTZ overlap,
   and a predicted entry that occurs only after passing the threshold end is not cautioned. Tested by
   `warning_is_limited_to_the_final_segment_endpoints` and `predicted_zone_entry_beyond_final_endpoint_is_clear`.
+- **OA-RWY-030** The regional session runs the parallel-final monitor for every pair its adaptation
+  names, and shows its results on the scope.
+  - **Configuration.** Each pair is prepared at session start. A pair that `oa-runway` refuses stops
+    the session start with the refusal reason. An adaptation that names no pair runs no monitor, and
+    every frame and the run settings say "not configured". The run settings list each pair and the
+    SHA-256 of the adaptation.
+  - **Cadence.** The monitor runs at the session's prediction cadence (1.2 s or 4.8 s). A blundering
+    aircraft goes from caution to warning with no clear state in between, and the warning holds while
+    the geometry does.
+  - **Degraded.** An aircraft with no prediction update for more than 4.8 s is degraded on its own,
+    marked `L`, and counted on the `FINAL DEGRADED` strip heading while it stays stale. The mark
+    clears when its reports resume.
+  - **Display.** The strip heading, the per-aircraft `W` marker and the NTZ band agree in every frame.
+    An aircraft that alerts in two pairs is shown once, at the worse severity. Final-monitor text is an
+    obstacle to data blocks, and blocks that cannot be placed are counted.
+  - **Checkpoints.** A checkpoint of the monitor state is an equal, independent copy that keeps every
+    pair, the marker budget and the settings text.
+  - **Recorded traffic.** On the development recorded hour excerpt at KORD 27L/27R there is no
+    caution or warning, and every stale report gap is reported.
+  - **Tests.** The tests tagged with this ID in `oa-regional-session`.
 - **OA-RWY-020** The ARV core evaluates caller-supplied predicted track positions against the assigned runway and
   candidate runway/taxiway centerlines, using a configured lateral tolerance and heading tolerance within 5 NM of
   each candidate threshold. A match to the assigned runway is clear; an aligned match to another parallel runway or
