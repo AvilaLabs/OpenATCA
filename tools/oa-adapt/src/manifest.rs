@@ -609,28 +609,9 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
     check_manifest_shape(manifest)?;
     let is_v5 = manifest.schema_version == FINAL_MONITOR_MANIFEST_VERSION;
     let mut bytes = Vec::new();
-    let issue_text_bytes = manifest.issue.as_ref().map_or(0, |issue| {
-        issue.issuer_principal_id.len() + issue.approver_principal_id.len() + issue.reason.len()
-    });
-    let fixed_bytes = if is_v5 {
-        ISSUED_HEADER_BYTES + 1 + 40 * 3
-    } else if manifest.schema_version == CA_PRESET_MANIFEST_VERSION {
-        ISSUED_HEADER_BYTES + 40
-    } else if manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION {
-        ISSUED_HEADER_BYTES + 40 + if manifest.ca_preset.is_some() { 40 } else { 0 }
-    } else if manifest.issue.is_some() {
-        ISSUED_HEADER_BYTES
-    } else {
-        FIXED_HEADER_BYTES
-    };
+    // No manifest is longer than the bound the reader enforces, so one reservation covers it.
     bytes
-        .try_reserve_exact(
-            fixed_bytes
-                + manifest.release.len()
-                + manifest.facility.len()
-                + manifest.change_ref.len()
-                + issue_text_bytes,
-        )
+        .try_reserve_exact(MAX_MANIFEST_BYTES)
         .map_err(|_| VerifyError::Oversize("manifest allocation"))?;
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&manifest.schema_version.to_le_bytes());
@@ -917,7 +898,7 @@ fn decode_verified(
         let bytes = final_monitor.as_ref().ok_or(VerifyError::InvalidField(
             "final-monitor adaptation component missing",
         ))?;
-        if bytes.is_empty() || bytes.len() as u64 != meta.len {
+        if bytes.len() as u64 != meta.len {
             return Err(VerifyError::ComponentLengthMismatch {
                 expected: meta.len,
                 actual: bytes.len() as u64,
@@ -1719,34 +1700,82 @@ mod tests {
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    // Mutation killed: move the final-monitor length bound by one, or accept an empty companion.
+    // Mutation killed: move any companion's length bound by one, accept an empty companion, or
+    // lose a v5 flag when the manifest is written.
     // REQ: OA-ADAPT-004
     #[test]
-    fn the_final_monitor_companion_length_is_bounded_exactly_in_both_directions() {
-        let max = oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64;
-        let with_len = |len: u64| {
-            let mut manifest = shaped(5, true, false, false, true);
-            manifest.final_monitor = Some(FinalMonitorMeta {
-                len,
-                sha256: [3u8; 32],
+    fn each_companion_length_is_bounded_exactly_and_every_v5_flag_set_round_trips() {
+        let digest = [3u8; 32];
+        let fm_max = oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64;
+        let ca_max = oa_ca::CA_PRESET_MAX_BYTES as u64;
+        let pver_max = MAX_PVER_CATALOG_BYTES as u64;
+        let sized = |version: u16, ca: u64, pver: u64, fm: u64| {
+            let mut manifest = shaped(
+                version,
+                true,
+                ca != u64::MAX,
+                pver != u64::MAX,
+                fm != u64::MAX,
+            );
+            manifest.ca_preset = (ca != u64::MAX).then_some(CaPresetMeta {
+                len: ca,
+                sha256: digest,
+            });
+            manifest.pver_catalog = (pver != u64::MAX).then_some(PverCatalogMeta {
+                len: pver,
+                sha256: digest,
+            });
+            manifest.final_monitor = (fm != u64::MAX).then_some(FinalMonitorMeta {
+                len: fm,
+                sha256: digest,
             });
             manifest
         };
-        let bytes = encode_manifest(&with_len(max)).expect("the largest companion encodes");
-        assert_eq!(parse_manifest(&bytes), Ok(with_len(max)));
-        let refusal = VerifyError::Oversize("final-monitor adaptation");
-        let oversize = Err(refusal.clone());
-        assert_eq!(encode_manifest(&with_len(0)), oversize);
-        assert_eq!(encode_manifest(&with_len(max + 1)), oversize);
-        // A manifest read from bytes holding either bad length is refused the same way.
-        for bad in [0, max + 1] {
-            let mut patched = bytes.clone();
-            let at = patched
-                .windows(8)
-                .position(|window| window == max.to_le_bytes())
-                .expect("the length field is in the manifest");
-            patched[at..at + 8].copy_from_slice(&bad.to_le_bytes());
-            assert_eq!(parse_manifest(&patched), Err(refusal.clone()));
+        let none = u64::MAX;
+        // Every combination of the optional companions, each at its largest length.
+        for (ca, pver) in [
+            (none, none),
+            (ca_max, none),
+            (none, pver_max),
+            (ca_max, pver_max),
+        ] {
+            let manifest = sized(5, ca, pver, fm_max);
+            let bytes = encode_manifest(&manifest).expect("the largest companions encode");
+            assert_eq!(parse_manifest(&bytes), Ok(manifest), "{ca} {pver}");
+        }
+        // Each bound is exact, in both directions and for each companion.
+        for (version, at, make) in [
+            (3, "CA preset", &|len| sized(3, len, none, none) as Manifest),
+            (4, "PVER catalog", &|len| sized(4, none, len, none)),
+            (5, "final-monitor adaptation", &|len| {
+                sized(5, none, none, len)
+            }),
+        ] as [(u16, &str, &dyn Fn(u64) -> Manifest); 3]
+        {
+            let max = match version {
+                3 => ca_max,
+                4 => pver_max,
+                _ => fm_max,
+            };
+            let refusal = VerifyError::Oversize(at);
+            assert!(encode_manifest(&make(max)).is_ok(), "{at}");
+            assert_eq!(encode_manifest(&make(0)), Err(refusal.clone()), "{at}");
+            assert_eq!(
+                encode_manifest(&make(max + 1)),
+                Err(refusal.clone()),
+                "{at}"
+            );
+            // A manifest read from bytes holding either bad length is refused the same way.
+            let bytes = encode_manifest(&make(max)).unwrap();
+            for bad in [0, max + 1] {
+                let mut patched = bytes.clone();
+                let position = patched
+                    .windows(8)
+                    .position(|window| window == max.to_le_bytes())
+                    .expect("the length field is in the manifest");
+                patched[position..position + 8].copy_from_slice(&bad.to_le_bytes());
+                assert_eq!(parse_manifest(&patched), Err(refusal.clone()), "{at} {bad}");
+            }
         }
     }
 
