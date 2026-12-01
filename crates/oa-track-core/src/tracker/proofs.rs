@@ -647,7 +647,8 @@ fn confirmed_applied_or_resynced_attempts_one_current_report_row() {
     let m = proof_measurement();
     update_in_order(&mut t, PROOF_SLOT, &m, &mut out);
 
-    assert_eq!(t.stats.applied, 1);
+    // One outcome: applied, or a restart counted in `resyncs` (OA-TRK-414), not both.
+    assert_eq!(t.stats.applied + t.stats.resyncs, 1);
     assert_eq!(t.stats.rows_computed, 1);
     assert_eq!(out.t_ns.len(), 1);
     assert_output_len(&out, 1);
@@ -671,7 +672,8 @@ fn confirmed_applied_or_resynced_counts_unrepresentable_current_row() {
     let m = fixed_proof_measurement();
     update_in_order(&mut t, PROOF_SLOT, &m, &mut out);
 
-    assert_eq!(t.stats.applied, 1);
+    // One outcome: applied, or a restart counted in `resyncs` (OA-TRK-414), not both.
+    assert_eq!(t.stats.applied + t.stats.resyncs, 1);
     assert_eq!(t.stats.rows_computed, 1);
     assert_eq!(t.stats.rows_unrepresentable, 1);
     assert_output_len(&out, 0);
@@ -739,7 +741,8 @@ fn unconfirmed_applied_or_resynced_update_does_not_attempt_report_output() {
     let m = proof_measurement();
     update_in_order(&mut t, PROOF_SLOT, &m, &mut out);
     assert_eq!(t.stats.rows_computed, 0);
-    assert_eq!(t.stats.applied, 1);
+    // One outcome: applied, or a restart counted in `resyncs` (OA-TRK-414), not both.
+    assert_eq!(t.stats.applied + t.stats.resyncs, 1);
     assert_output_len(&out, 0);
     kani::cover!(
         true,
@@ -817,7 +820,8 @@ fn actual_decide_commits_applied_or_resynced_report_and_emits_current_time() {
     assert_f64_bits(t.cur[PROOF_SLOT].h.m[0].x[0], 321.0);
     assert_f64_bits(t.anchor[PROOF_SLOT].h.m[0].x[0], 321.0);
     assert_measurement_bits(&t.ring_m[ring_ix(&t, PROOF_SLOT, 0)], &m);
-    assert_eq!(t.stats.applied, 1);
+    // One outcome: applied, or a restart counted in `resyncs` (OA-TRK-414), not both.
+    assert_eq!(t.stats.applied + t.stats.resyncs, 1);
     assert!(t.stats.resyncs <= 1);
     assert_eq!(out.t_ns.len(), 1);
     assert_output_len(&out, 1);
@@ -1436,7 +1440,8 @@ fn any_miss(_: &Filter, _: &Measurement) -> f64 {
 /// `RESYNC_AFTER` refusals nor continues a run of consistent ones (`resync_consistent_k` is 2 in
 /// the default configuration, and the filter's run of consistent refusals is empty, so this
 /// report starts one): one more in the run of refusals, and the report remembered as the start
-/// of the consistent run.
+/// of the consistent run. No restart happens, so the vertical channel's carry through a resync
+/// (`filter_resync`, OA-TRK-414) is not reached by these harnesses.
 fn refuse_as_the_real_path(f: &mut Filter, m: &Measurement) {
     f.rej_h = f.rej_h.saturating_add(1);
     f.rej_c = 1;

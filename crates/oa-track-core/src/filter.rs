@@ -369,24 +369,76 @@ fn consistent_run_resync(f: &mut Filter, m: &Measurement, k: u8) -> bool {
     f.rej_c >= k && plausible_move(oa_math::hypot(bx, by), since, m)
 }
 
+/// The filter after a resynchronisation at `m`: the horizontal state restarts at the report, the
+/// vertical channel does so only if it must (OA-TRK-414). The refused reports that trigger a
+/// resync are horizontal, so a vertical channel that still agrees with the report is carried:
+/// predicted to the report's time and updated with its altitude as an ordinary report would be,
+/// with the altitude, rate, covariance and baro history it had. If the report's altitude is outside
+/// the existing vertical gate (`ALT_GATE_SIGMAS`) the channel restarts at it with the rate unknown
+/// (the prior, so the track publishes no valid rate until it reconverges). A report with no
+/// barometric altitude carries the predicted channel as it was: nothing contradicts it.
+fn filter_resync(old: &Filter, m: &Measurement) -> Filter {
+    let mut f = filter_init(m, old.h_mode);
+    f.reacq = 1;
+    if old.has_alt == 0 {
+        return f;
+    }
+    let dt = i64::max(m.toa_ns - old.t_ns, 0) as f64 / NS_PER_S as f64;
+    let v = v_predict(&old.v, dt, dwell_decay(dt));
+    if !has_baro_alt(m) {
+        f.v = v;
+        f.has_alt = 1;
+        f.last_baro_alt_ft = old.last_baro_alt_ft;
+        f.last_baro_t_ns = old.last_baro_t_ns;
+        f.last_baro_quant_ft = old.last_baro_quant_ft;
+        return f;
+    }
+    let var = alt_var(m);
+    let (y, s) = v_alt_innovation(&v, f64::from(m.alt_ft), var);
+    if y.abs() <= ALT_GATE_SIGMAS * oa_ieee::sqrt(s) {
+        let evidence = rate_evidence(old, m);
+        let rate = (m.vrate_fpm != NONE_I32
+            && matches!(
+                evidence,
+                BaroRateEvidence::NotRisky | BaroRateEvidence::Corroborated
+            ))
+        .then(|| {
+            (
+                f64::from(m.vrate_fpm) / 60.0,
+                VRATE_SIGMA_FPS * VRATE_SIGMA_FPS,
+            )
+        });
+        f.v = v_update(&v, Some((f64::from(m.alt_ft), var)), rate);
+        let mut history = *old;
+        advance_baro_history(&mut history, m, evidence);
+        f.last_baro_alt_ft = history.last_baro_alt_ft;
+        f.last_baro_t_ns = history.last_baro_t_ns;
+        f.last_baro_quant_ft = history.last_baro_quant_ft;
+    } else {
+        f.v = v_init(f64::from(m.alt_ft), var, None);
+    }
+    f
+}
+
 /// Counts a measurement too far from the track to apply; after `RESYNC_AFTER` in a row, or
-/// `resync_consistent_k` consistent ones, the filter restarts at it.
+/// `resync_consistent_k` consistent ones, the filter restarts at it. A report is one outcome: a
+/// refusal is counted in `jump_rejected`, a restart in `resyncs` only (not also as refused or as
+/// applied).
 fn reject_jump(
     f: &mut Filter,
     m: &Measurement,
     stats: &mut TrackerStats,
     cfg: &TrackerConfig,
 ) -> Applied {
-    stats.jump_rejected += 1;
     f.rej_h = f.rej_h.saturating_add(1);
     let k = cfg.resync_consistent_k;
     let run = k >= 2 && consistent_run_resync(f, m, k);
     if f.rej_h >= RESYNC_AFTER || run {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
+        *f = filter_resync(f, m);
         stats.resyncs += 1;
         return Applied::Resync;
     }
+    stats.jump_rejected += 1;
     Applied::Rejected
 }
 
@@ -496,29 +548,25 @@ fn apply(
         x.get(1).copied().unwrap_or(0.0),
     );
     if !(px.is_finite() && py.is_finite() && x.iter().all(|v| v.is_finite())) {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
+        *f = filter_resync(f, m);
         stats.resyncs += 1;
         return Applied::Resync;
     }
     let Some(fix) = unproject_fix(&frame, px, py) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
+        *f = filter_resync(f, m);
         stats.resyncs += 1;
         return Applied::Resync;
     };
     let (la, lo) = (fix.lat_deg, fix.lon_deg);
     let (Some(lat_e7), Some(lon_e7)) = (to_e7(la), to_e7(lo)) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
+        *f = filter_resync(f, m);
         stats.resyncs += 1;
         return Applied::Resync;
     };
     let frame2 = frame_at_fix(&fix, deg(lat_e7), deg(lon_e7));
     let (sx, sy) = project(&frame2, la, lo);
     let Some(d) = try_frame_change(&frame, px, py, &frame2, sx, sy) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
+        *f = filter_resync(f, m);
         stats.resyncs += 1;
         return Applied::Resync;
     };
@@ -1300,7 +1348,7 @@ mod tests {
             filter_apply(&mut f, &at(330.0, 21), &mut st, &two),
             Applied::Resync
         );
-        assert_eq!((st.jump_rejected, st.resyncs), (2, 1));
+        assert_eq!((st.jump_rejected, st.resyncs), (1, 1));
         assert_eq!((f.lat_e7, f.rej_c), (at(330.0, 21).lat_e7, 0));
         // With the rule off (k = 0, the default until OA-TRK-414) both are refused and the run is
         // kept.
@@ -1361,5 +1409,182 @@ mod tests {
                 (1, m.toa_ns, m.lat_e7, m.lon_e7)
             );
         }
+    }
+
+    /// A track at rest descending at 1,283 fpm (21.4 ft/s), after 15 reports a second apart whose
+    /// altitude and rate agree: its vertical rate is known (std within `RATE_KNOWN_MAX_STD_FPS`).
+    fn descending_track(lat: f64, lon: f64) -> Filter {
+        let alt = |t: i64| 6_000.0 - 1_283.0 / 60.0 * t as f64;
+        let report = |t: i64| {
+            let mut m = meas(lat, lon, t, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m.alt_ft = (alt(t) / 25.0).round() as i32 * 25;
+            m.alt_quant_ft = 25;
+            m.vrate_fpm = -1_283;
+            m
+        };
+        let mut f = filter_init(&report(0), 0);
+        let mut st = TrackerStats::default();
+        for t in 1..=15 {
+            assert_eq!(
+                filter_apply(&mut f, &report(t), &mut st, &vg(f64::INFINITY)),
+                Applied::Yes
+            );
+        }
+        let (x, p) = v_combine(&f.v);
+        assert!(oa_ieee::sqrt(p[2]) <= crate::params::RATE_KNOWN_MAX_STD_FPS);
+        assert!((x[1] * 60.0 + 1_283.0).abs() < 30.0, "{}", x[1] * 60.0);
+        f
+    }
+
+    /// A report 3 s after the track's newest update, 2 km off (the kind a resync restarts at), at
+    /// altitude `alt_ft`, still reporting the descent.
+    fn resync_report(f: &Filter, alt_ft: i32) -> Measurement {
+        let frame = frame_new(deg(f.lat_e7), deg(f.lon_e7));
+        let (la, lo) = unproject(&frame, 0.0, 2_000.0).unwrap();
+        let mut m = meas(la, lo, f.t_ns / NS_PER_S + 3, [25.0, 0.0, 25.0]);
+        m.flags = M_HAS_VEL;
+        m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        m.alt_ft = alt_ft;
+        m.alt_quant_ft = 25;
+        m.vrate_fpm = -1_283;
+        m
+    }
+
+    /// The altitude the vertical channel predicts at the report's time, and the gate's half width.
+    fn vertical_gate(f: &Filter, m: &Measurement) -> (f64, f64) {
+        let dt = (m.toa_ns - f.t_ns) as f64 / NS_PER_S as f64;
+        let pred = v_predict(&f.v, dt, dwell_decay(dt));
+        let (y, s) = v_alt_innovation(&pred, 0.0, alt_var(m));
+        (-y, ALT_GATE_SIGMAS * oa_ieee::sqrt(s))
+    }
+
+    fn rate_std_fps(f: &Filter) -> f64 {
+        oa_ieee::sqrt(v_combine(&f.v).1[2])
+    }
+
+    // A resync is triggered by horizontal reports. A vertical channel that still agrees with the
+    // report is carried through it: the rate stays known, the altitude follows the report.
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn a_resync_carries_a_vertical_channel_that_agrees_with_the_report() {
+        let (lat, lon) = (41.9, -88.3);
+        let old = descending_track(lat, lon);
+        let (centre, _) = vertical_gate(&old, &resync_report(&old, 0));
+        let m = resync_report(&old, ((centre / 25.0).round() * 25.0) as i32);
+        let new = filter_resync(&old, &m);
+        assert_eq!(
+            (new.t_ns, new.lat_e7, new.lon_e7),
+            (m.toa_ns, m.lat_e7, m.lon_e7)
+        );
+        assert_eq!((new.reacq, new.has_alt, new.rej_h, new.rej_v), (1, 1, 0, 0));
+        let (x, _) = v_combine(&new.v);
+        assert!(rate_std_fps(&new) <= crate::params::RATE_KNOWN_MAX_STD_FPS);
+        assert!((x[1] * 60.0 + 1_283.0).abs() < 30.0, "{}", x[1] * 60.0);
+        assert!((x[0] - f64::from(m.alt_ft)).abs() < 50.0);
+        // The epoch is the carried history's (the report is its newest altitude).
+        assert_eq!(
+            (new.last_baro_alt_ft, new.last_baro_t_ns),
+            (m.alt_ft, m.toa_ns)
+        );
+        // No horizontal state is carried.
+        assert_eq!(new.h, filter_init(&m, 0).h);
+    }
+
+    // An altitude outside the existing vertical gate restarts the channel with the rate unknown,
+    // so the track publishes no rate as known until it reconverges.
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn a_resync_where_the_altitude_also_jumped_restarts_with_the_rate_unknown() {
+        let (lat, lon) = (41.9, -88.3);
+        let old = descending_track(lat, lon);
+        let m = resync_report(&old, 9_000);
+        let new = filter_resync(&old, &m);
+        let (x, _) = v_combine(&new.v);
+        assert_eq!(new.has_alt, 1);
+        assert!((x[0] - 9_000.0).abs() < 1.0);
+        assert!(rate_std_fps(&new) > crate::params::RATE_KNOWN_MAX_STD_FPS);
+        assert_eq!(
+            (new.last_baro_alt_ft, new.last_baro_t_ns),
+            (9_000, m.toa_ns)
+        );
+        // The row it publishes says the same: the rate's variance is above the known limit.
+        let row = filter_output(&new, m.toa_ns).unwrap();
+        assert!(
+            f64::from(row.vrate_var_fps2) > 25.0,
+            "{}",
+            row.vrate_var_fps2
+        );
+        // It reconverges: ten more reports on the new descent make the rate known again.
+        let mut f = new;
+        let mut st = TrackerStats::default();
+        for k in 1..=10_i64 {
+            let mut r = resync_report(&old, 0);
+            r.lat_e7 = m.lat_e7;
+            r.lon_e7 = m.lon_e7;
+            r.toa_ns = m.toa_ns + k * NS_PER_S;
+            r.alt_ft = ((9_000.0 - 1_283.0 / 60.0 * k as f64) / 25.0).round() as i32 * 25;
+            assert_eq!(
+                filter_apply(&mut f, &r, &mut st, &vg(f64::INFINITY)),
+                Applied::Yes
+            );
+        }
+        assert!(rate_std_fps(&f) <= crate::params::RATE_KNOWN_MAX_STD_FPS);
+    }
+
+    // The vertical gate is at `ALT_GATE_SIGMAS` times the standard deviation of the innovation:
+    // the report at the limit is carried, one step (one integer foot) beyond restarts.
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn the_resync_carries_up_to_the_vertical_gate_limit_and_restarts_one_step_beyond() {
+        let (lat, lon) = (41.9, -88.3);
+        let old = descending_track(lat, lon);
+        let probe = resync_report(&old, 0);
+        let (centre, limit) = vertical_gate(&old, &probe);
+        let carried = |alt: i32| {
+            let new = filter_resync(&old, &resync_report(&old, alt));
+            rate_std_fps(&new) <= crate::params::RATE_KNOWN_MAX_STD_FPS
+        };
+        let inside = |alt: i32| (f64::from(alt) - centre).abs() <= limit;
+        for sign in [1.0, -1.0] {
+            let mut edge = (centre + sign * limit).round() as i32;
+            // The last integer foot inside the gate on this side.
+            while !inside(edge) {
+                edge -= sign as i32;
+            }
+            while inside(edge + sign as i32) {
+                edge += sign as i32;
+            }
+            assert!(carried(edge - sign as i32), "one step inside, side {sign}");
+            assert!(carried(edge), "at the limit, side {sign}");
+            assert!(!carried(edge + sign as i32), "one step beyond, side {sign}");
+        }
+    }
+
+    // A report with no barometric altitude does not contradict the channel: it is carried as it
+    // was, predicted to the report's time. With none to carry, the channel starts empty.
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn a_resync_report_without_altitude_carries_the_channel_and_a_track_without_one_has_none() {
+        let (lat, lon) = (41.9, -88.3);
+        let old = descending_track(lat, lon);
+        let mut m = resync_report(&old, 0);
+        m.alt_ft = NONE_I32;
+        m.vrate_fpm = NONE_I32;
+        let new = filter_resync(&old, &m);
+        let (x, _) = v_combine(&new.v);
+        assert_eq!(new.has_alt, 1);
+        // Exactly the old channel predicted over the 3 s: its covariance has grown as it would
+        // have without the report, nothing is made known that was not.
+        assert_eq!(new.v, v_predict(&old.v, 3.0, dwell_decay(3.0)));
+        assert!((x[1] * 60.0 + 1_283.0).abs() < 100.0, "{}", x[1] * 60.0);
+        assert_eq!(new.last_baro_alt_ft, old.last_baro_alt_ft);
+        let mut bare = still_track(lat, lon);
+        bare.t_ns = old.t_ns;
+        let new = filter_resync(&bare, &resync_report(&old, 5_000));
+        let mut fresh = filter_init(&resync_report(&old, 5_000), 0);
+        fresh.reacq = 1;
+        assert_eq!(new, fresh);
     }
 }

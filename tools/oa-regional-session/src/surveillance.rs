@@ -4756,6 +4756,81 @@ mod tests {
         }
     }
 
+    // A horizontal resync where the altitude also jumped restarts the vertical channel: the row
+    // the tracker publishes for it has no known rate, so both safety consumers get it as NaN and
+    // count it as unknown (conflict alert then tests the pair horizontally only, flagged). The
+    // rows before it, and a resync that left the altitude alone, keep a known rate.
+    // REQ: OA-CA-009, OA-TRK-007, OA-TRK-414
+    #[test]
+    fn a_resync_that_restarts_the_vertical_channel_reaches_both_consumers_as_an_unknown_rate() {
+        let s = surveillance_new(test_model(), test_config(100.0)).expect("surveillance");
+        let step = |t: i64, north_m: f64, alt_ft: i32| Measurement {
+            toa_ns: t * 1_000_000_000,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            vel_east_mps: 200.0,
+            vel_north_mps: 0.0,
+            lat_e7: 410_000_000 + (north_m / 0.011_119_49) as i32,
+            lon_e7: -870_000_000 + (200.0 * t as f64 / 0.008_3) as i32,
+            alt_ft,
+            vrate_fpm: -1_283,
+            addr: 7,
+            alt_quant_ft: 25,
+            sensor: 1,
+            ident: oa_track::NO_IDENT,
+            flags: M_HAS_VEL,
+            category: 0,
+            vel_lag_s: 0.0,
+        };
+        for (jump_ft, known_after) in [(0, true), (3_000, false)] {
+            let mut tracker = tracker_new(&DEFAULT_CONFIG).expect("tracker");
+            let mut out = output_new(1 << 12);
+            let descent = |t: i64| 6_000 - (1_283 * t / 60 / 25) as i32 * 25;
+            for t in (0..=20).chain(35..=37) {
+                let (north, jump) = if t >= 35 {
+                    (1_500.0, jump_ft)
+                } else {
+                    (0.0, 0)
+                };
+                tracker_update(&mut tracker, &step(t, north, descent(t) + jump), &mut out);
+            }
+            assert_eq!(tracker_stats(&tracker).resyncs, 1);
+            let (row, _, _) =
+                oa_track::tracker_predict(&tracker, 7, 37_000_000_000).expect("the resync's row");
+            let newest = BTreeMap::from([(7_u32, 37_000_000_000_i64)]);
+            let mut prepared = PreparedFrameRows {
+                snapshot: output_new(1),
+                ca_rows: Vec::new(),
+                tracks: Vec::new(),
+                flags: Vec::new(),
+                msaw_rows: Vec::new(),
+                msaw_altitude_source_unknown: 0,
+                ca_rate_unknown_rows: 0,
+                msaw_rate_unknown_rows: 0,
+                duplicate_rows_replaced: 0,
+                live_without_row: Vec::new(),
+                live_now: BTreeSet::new(),
+            };
+            let mut one = output_new(1);
+            oa_track::output_push(&mut one, &row);
+            append_current_track_row(&s, 37_000_000_000, &one, &newest, 7, 0, &mut prepared)
+                .expect("row");
+            append_msaw_track(&s, 37_000_000_000, 7, row, 100.0, &mut prepared).expect("msaw row");
+            assert_eq!(
+                prepared.ca_rows[0].vrate_fpm.is_finite(),
+                known_after,
+                "{jump_ft}"
+            );
+            assert_eq!(
+                prepared.msaw_rows[0].vrate_fpm.is_finite(),
+                known_after,
+                "{jump_ft}"
+            );
+            assert_eq!(prepared.ca_rate_unknown_rows, u32::from(!known_after));
+            assert_eq!(prepared.msaw_rate_unknown_rows, u32::from(!known_after));
+        }
+    }
+
     fn test_config(range_nm: f64) -> SurveillanceConfig {
         SurveillanceConfig {
             centre_lat_e7: 410_000_000,

@@ -673,7 +673,8 @@ pub struct TrackerStats {
     pub offered: u64,
     /// Same-time source Mode 3/A reports that disagreed for a track; neither code was chosen.
     pub ident_conflicts: u64,
-    /// Measurements applied to a filter (including those by re-filtering).
+    /// Measurements applied to a filter (including those by re-filtering), not those that
+    /// restarted it (`resyncs`).
     pub applied: u64,
     /// Refused by validation, by reason ([`REFUSE_NAMES`]).
     pub refused: [u64; REFUSE_KINDS],
@@ -687,12 +688,14 @@ pub struct TrackerStats {
     pub refiltered: u64,
     /// Stored updates re-applied during re-filtering.
     pub replayed: u64,
-    /// Position innovation too large; not applied.
+    /// Position innovation too large; not applied, and the filter not restarted (a restart is
+    /// counted in `resyncs` only).
     pub jump_rejected: u64,
     /// Measurement or history reconstruction refused because horizontal numerical prediction
     /// failed. The prior per-track state is retained; this is counted loss.
     pub numerical_refused: u64,
-    /// Filters re-initialised after repeated rejections.
+    /// Filters restarted at the measurement, after repeated rejections or a consistent run of
+    /// them or a failed update: that measurement's one outcome (not also applied or rejected).
     pub resyncs: u64,
     /// Altitude innovation too large; altitude not applied.
     pub alt_rejected: u64,

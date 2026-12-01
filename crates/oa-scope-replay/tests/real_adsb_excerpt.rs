@@ -67,8 +67,8 @@ enum Outcome {
     Applied,
     /// Position innovation too large; not applied.
     JumpRejected,
-    /// Position innovation too large, and the filter restarted at the report (counted both as a
-    /// jump rejection and as applied).
+    /// Position innovation too large, and the filter restarted at the report (counted in
+    /// `resyncs` only).
     Resynced,
     /// Same time and sensor as the newest update; dropped.
     Duplicate,
@@ -133,10 +133,6 @@ struct Run {
     confirmed: BTreeSet<u32>,
     /// Addresses whose every track ended unconfirmed, with the end reasons of those tracks.
     never: BTreeMap<u32, Vec<u8>>,
-    /// Reports, on any track, counted both as a jump rejection and as applied (a restart).
-    jump_resyncs: u64,
-    /// Reports that moved none of the applied, duplicate, jump-rejected or refused counts.
-    counted_nowhere: u64,
     /// Digest of every tracker output row, in order.
     hash: String,
     stats: oa_track::TrackerStats,
@@ -165,7 +161,6 @@ fn run(reports: &Reports) -> Run {
     let mut last = 0;
     let mut compared = Vec::new();
     let mut pending = None;
-    let (mut jump_resyncs, mut counted_nowhere) = (0, 0);
     for (idx, m) in &indexed {
         *per.entry(m.addr).or_default() += 1;
         last = m.toa_ns;
@@ -196,20 +191,10 @@ fn run(reports: &Reports) -> Run {
         let before = *tracker_stats(&t);
         tracker_update(&mut t, m, &mut out);
         let after = tracker_stats(&t);
-        if after.applied == before.applied
-            && after.duplicates == before.duplicates
-            && after.jump_rejected == before.jump_rejected
-            && after.refused.iter().sum::<u64>() == before.refused.iter().sum::<u64>()
-        {
-            counted_nowhere += 1;
-        }
-        if after.jump_rejected > before.jump_rejected && after.applied > before.applied {
-            jump_resyncs += 1;
-        }
         if let Some((err_m, addr, toa_ns, age_ns, cls)) = pending.take() {
             let outcome = if after.duplicates > before.duplicates {
                 Outcome::Duplicate
-            } else if after.jump_rejected > before.jump_rejected && after.applied > before.applied {
+            } else if after.resyncs > before.resyncs {
                 Outcome::Resynced
             } else if after.jump_rejected > before.jump_rejected {
                 Outcome::JumpRejected
@@ -262,8 +247,6 @@ fn run(reports: &Reports) -> Run {
         reports: per,
         confirmed,
         never,
-        jump_resyncs,
-        counted_nowhere,
         hash: to_hex(&h.finalize()),
         stats: *tracker_stats(&t),
         log_len: log.addr.len(),
@@ -374,11 +357,12 @@ fn check_aircraft(a: &Run, m: &BTreeMap<String, String>) {
 
 fn check_refusals(a: &Run) {
     let st = &a.stats;
-    // applied (27,085 to 27,118), jump_rejected (73 to 54) and resyncs (1 to 15) changed because
-    // resync_consistent_k is now 2 in DEFAULT_CONFIG: consistent refusals restart the filter.
+    // applied (27,085 to 27,103), jump_rejected (73 to 39) and resyncs (1 to 15) changed because
+    // resync_consistent_k is now 2 in DEFAULT_CONFIG (consistent refusals restart the filter) and
+    // a restart is now counted in `resyncs` only, not also as a jump rejection and as applied.
     // The tracker's refusals and rejections, by reason.
     assert_eq!(st.offered, 27_271, "measurements offered");
-    assert_eq!(st.applied, 27_118, "measurements applied to a filter");
+    assert_eq!(st.applied, 27_103, "measurements applied to a filter");
     let mut refused = BTreeMap::new();
     for (i, n) in st.refused.iter().enumerate() {
         if *n > 0 {
@@ -395,7 +379,7 @@ fn check_refusals(a: &Run) {
         "same time and sensor as the newest update"
     );
     assert_eq!(
-        st.jump_rejected, 54,
+        st.jump_rejected, 39,
         "position innovation too large, not applied"
     );
     assert_eq!(
@@ -412,21 +396,24 @@ fn check_refusals(a: &Run) {
     );
     assert_eq!(st.late_window + st.late_ring, 0, "reports too old to apply");
     assert_eq!(st.capacity_refused + st.numerical_refused, 0);
-    // Nothing was lost beside those counts: every offered measurement is applied, refused, a
-    // duplicate or a rejected jump (alt_rejected is in `applied`: the position was applied). A
-    // rejected jump that restarted the filter is in both `jump_rejected` and `applied`.
+    // Nothing was lost beside those counts: every offered measurement has exactly one outcome
+    // count, with no correction term (alt_rejected is in `applied`: the position was applied; a
+    // restart is in `resyncs` only; a tentative track's restart is in `init_implausible` or
+    // `init_window_expired`).
     assert_eq!(
-        a.jump_resyncs, 15,
-        "rejected jumps that restarted the filter"
+        (st.init_implausible, st.init_window_expired),
+        (1, 0),
+        "tentative tracks restarted by a report: implausible, window expired"
     );
-    // One report (a9b76b, 234 s into the window) moves none of the counts. With the resync off
-    // the one restart's double count balanced it, so the identity held without either; why the
-    // report is counted nowhere is not known (reported as a finding, not fixed here).
-    assert_eq!(a.counted_nowhere, 1, "reports counted in none of them");
     let refused_total: u64 = st.refused.iter().sum();
     assert_eq!(
-        st.applied + refused_total + st.duplicates + st.jump_rejected - a.jump_resyncs
-            + a.counted_nowhere,
+        st.applied
+            + refused_total
+            + st.duplicates
+            + st.jump_rejected
+            + st.resyncs
+            + st.init_implausible
+            + st.init_window_expired,
         st.offered
     );
 }
@@ -602,8 +589,9 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "7c41f0b719e34d714265cad2b561fa3a4ea045b288cc09c07b69e70169c636e2",
-        // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG.
+        a.hash, "dffc770f0552fc86c791f77492331a8a0d22f79d448f490590da112b6d5af090",
+        // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG, and again
+        // (7c41f0b7... to this) because a resync now carries a vertical channel that agrees.
         "digest of every tracker output row"
     );
 }

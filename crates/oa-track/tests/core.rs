@@ -1680,7 +1680,8 @@ fn a_late_report_does_not_erase_the_run_of_rejected_reports() {
     for k in 33..35 {
         tracker_update(&mut t, &wild(k), &mut out);
     }
-    assert_eq!(tracker_stats(&t).jump_rejected, 5);
+    // The fifth restarts the filter and is counted as a restart only (OA-TRK-414).
+    assert_eq!(tracker_stats(&t).jump_rejected, 4);
     assert_eq!(tracker_stats(&t).resyncs, 1);
 }
 

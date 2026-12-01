@@ -1551,10 +1551,12 @@ fn settle(t: &mut Tracker, slot: usize, step: Step, out: &mut TrackOutput) -> bo
     match step {
         Step::NumericalRefused => return false,
         Step::Begun => emit_if_confirmed(t, slot, out),
-        Step::Applied | Step::Resynced => {
+        Step::Applied => {
             t.stats.applied += 1;
             emit_if_confirmed(t, slot, out);
         }
+        // A restart is its own outcome, counted in `resyncs` by the filter, not also as applied.
+        Step::Resynced => emit_if_confirmed(t, slot, out),
         Step::Moved => {
             t.stats.applied += 1;
             t.stats.moves_unconfirmed += 1;
@@ -1904,7 +1906,6 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
             Step::Applied => t.stats.replayed += 1,
             Step::Resynced if k == 0 => {
                 disturbed = true;
-                t.stats.applied += 1;
                 t.stats.refiltered += 1;
             }
             Step::Resynced | Step::Begun | Step::Rejected | Step::Moved => disturbed = true,
@@ -3318,11 +3319,13 @@ mod tests {
         }
 
         let after = tracker_stats(&t);
-        assert_eq!(after.applied, before.applied + 1);
+        // The restart is the report's one outcome (OA-TRK-414): the refusals before it are
+        // counted, the report itself in `resyncs` only.
+        assert_eq!(after.applied, before.applied);
         assert_eq!(after.resyncs, before.resyncs + 1);
         assert_eq!(
             after.jump_rejected,
-            before.jump_rejected + u64::from(crate::params::RESYNC_AFTER)
+            before.jump_rejected + u64::from(crate::params::RESYNC_AFTER) - 1
         );
         assert_eq!(
             out.t_ns.len(),
