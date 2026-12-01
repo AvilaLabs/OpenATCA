@@ -264,6 +264,42 @@ fn issue_cli_binds_the_final_monitor_companion_beside_the_catalog_and_reads_it_b
     assert_eq!(verified.pver_catalog_bytes(), Some(catalog.as_slice()));
 }
 
+// The argument-count window of `issue`: nineteen mandatory pairs and up to three optional ones.
+// Mutation killed: move either limit, drop the even-count rule, or change what a pair counts as.
+// REQ: OA-ADAPT-004
+#[test]
+fn issue_cli_bounds_its_argument_count_at_nineteen_to_twenty_two_pairs() {
+    let scratch = Scratch::new("issue-argument-count");
+    let (full, _) = issue_arguments(&scratch, &[]);
+    let mandatory = full.len() - 1;
+    assert_eq!(mandatory, 38);
+    let refused_for_count = |list: &[String]| {
+        let mut stdout = Vec::new();
+        match run(list, &mut stdout) {
+            Err(e) => e.to_string().contains("issue requires nineteen"),
+            Ok(()) => false,
+        }
+    };
+    let padded = |extra: usize| {
+        let mut list = full.clone();
+        for index in 0..extra {
+            list.push(format!("--pad{index}"));
+        }
+        list
+    };
+    // One flag short of a pair, a whole pair short, odd counts inside and above the window.
+    assert!(refused_for_count(&full[..full.len() - 2]));
+    assert!(refused_for_count(&full[..full.len() - 1]));
+    assert!(refused_for_count(&padded(1)));
+    assert!(refused_for_count(&padded(5)));
+    // Six extra arguments (the three optional pairs) pass the count check, eight do not.
+    assert!(!refused_for_count(&padded(6)));
+    assert!(refused_for_count(&padded(7)));
+    assert!(refused_for_count(&padded(8)));
+    // The mandatory pairs alone pass it.
+    assert!(!refused_for_count(&full));
+}
+
 // REQ: OA-RWY-014, OA-ADAPT-004
 #[test]
 fn issue_cli_refuses_a_final_monitor_body_for_another_facility() {
