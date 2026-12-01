@@ -21,19 +21,25 @@ const LEGACY_MANIFEST_VERSION: u16 = 1;
 const ISSUED_MANIFEST_VERSION: u16 = 2;
 const CA_PRESET_MANIFEST_VERSION: u16 = 3;
 const PVER_CATALOG_MANIFEST_VERSION: u16 = 4;
+const FINAL_MONITOR_MANIFEST_VERSION: u16 = 5;
 const READER_API: u16 = 1;
 const MANIFEST_FILE: &str = "manifest.oag2";
 const SNAPSHOT_FILE: &str = "airspace.snapshot";
 const CA_PRESET_FILE: &str = "ca-preset.oaca";
 const PVER_CATALOG_FILE: &str = "pver-catalog.oapv";
+const FINAL_MONITOR_FILE: &str = "final-monitor.oafm";
 pub const MAX_PVER_CATALOG_BYTES: usize = 16 * 1024;
 const MAX_MANIFEST_BYTES: usize = 1024;
 const MAX_PACKAGE_BYTES: u64 = MAX_SNAPSHOT_BYTES as u64
     + MAX_MANIFEST_BYTES as u64
     + oa_ca::CA_PRESET_MAX_BYTES as u64
-    + MAX_PVER_CATALOG_BYTES as u64;
+    + MAX_PVER_CATALOG_BYTES as u64
+    + oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64;
 const MAX_RELEASE_BYTES: usize = 64;
 const MAX_FACILITY_BYTES: usize = 64;
+const V5_CA_PRESET: u8 = 0b01;
+const V5_PVER_CATALOG: u8 = 0b10;
+const V5_KNOWN_FLAGS: u8 = V5_CA_PRESET | V5_PVER_CATALOG;
 const MAX_CHANGE_REF_BYTES: usize = 128;
 const MAX_PRINCIPAL_ID_BYTES: usize = 64;
 const MAX_ISSUE_REASON_BYTES: usize = 256;
@@ -122,6 +128,9 @@ pub struct PackageIdentity {
     pub ca_preset_sha256: Option<Digest>,
     /// Present only for issued v4 packages; checksum of the exact PVER catalog companion.
     pub pver_catalog_sha256: Option<Digest>,
+    /// Present only for issued v5 packages; checksum of the exact parallel-final adaptation
+    /// companion. A package without it names no final-monitor pair.
+    pub final_monitor_sha256: Option<Digest>,
     /// Present for structured issues; the legacy package command has no issued version.
     pub adaptation_version: Option<u64>,
     /// Structured issue metadata; SHA-256 still does not authenticate these claims.
@@ -156,6 +165,7 @@ pub struct VerifiedPackage {
     identity: PackageIdentity,
     ca_preset: Option<Vec<u8>>,
     pver_catalog: Option<Vec<u8>>,
+    final_monitor: Option<Vec<u8>>,
 }
 
 impl VerifiedPackage {
@@ -178,6 +188,11 @@ impl VerifiedPackage {
     pub fn pver_catalog_bytes(&self) -> Option<&[u8]> {
         self.pver_catalog.as_deref()
     }
+
+    /// Exact parallel-final adaptation (`OAFM-1`) bytes from the manifest-bound v5 companion.
+    pub fn final_monitor_bytes(&self) -> Option<&[u8]> {
+        self.final_monitor.as_deref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +203,12 @@ struct CaPresetMeta {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PverCatalogMeta {
+    len: u64,
+    sha256: Digest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FinalMonitorMeta {
     len: u64,
     sha256: Digest,
 }
@@ -206,6 +227,7 @@ struct Manifest {
     issue: Option<IssueMetadata>,
     ca_preset: Option<CaPresetMeta>,
     pver_catalog: Option<PverCatalogMeta>,
+    final_monitor: Option<FinalMonitorMeta>,
 }
 
 fn field<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8], VerifyError> {
@@ -293,6 +315,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         && version != ISSUED_MANIFEST_VERSION
         && version != CA_PRESET_MANIFEST_VERSION
         && version != PVER_CATALOG_MANIFEST_VERSION
+        && version != FINAL_MONITOR_MANIFEST_VERSION
     {
         return Err(VerifyError::UnsupportedManifestVersion(version));
     }
@@ -306,6 +329,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     let count_valid = match version {
         CA_PRESET_MANIFEST_VERSION => component_count == 2,
         PVER_CATALOG_MANIFEST_VERSION => component_count == 2 || component_count == 3,
+        FINAL_MONITOR_MANIFEST_VERSION => (2..=4).contains(&component_count),
         _ => component_count == 1,
     };
     if !count_valid {
@@ -347,8 +371,20 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     } else {
         None
     };
+    // A v5 header names which optional companions follow: bit 0 the CA preset, bit 1 the PVER
+    // catalog. The final-monitor companion is always present in v5 and always last.
+    let v5_flags = if version == FINAL_MONITOR_MANIFEST_VERSION {
+        let flags = u8_at(bytes, &mut offset)?;
+        if flags & !V5_KNOWN_FLAGS != 0 || component_count != 2 + flags.count_ones() as u8 {
+            return Err(VerifyError::WrongComponentCount(component_count));
+        }
+        flags
+    } else {
+        0
+    };
     let ca_preset = if version == CA_PRESET_MANIFEST_VERSION
         || (version == PVER_CATALOG_MANIFEST_VERSION && component_count == 3)
+        || v5_flags & V5_CA_PRESET != 0
     {
         let len = u64_at(bytes, &mut offset)?;
         let digest = field(bytes, &mut offset, 32)?
@@ -364,15 +400,31 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     } else {
         None
     };
-    let pver_catalog = if version == PVER_CATALOG_MANIFEST_VERSION {
+    let pver_catalog =
+        if version == PVER_CATALOG_MANIFEST_VERSION || v5_flags & V5_PVER_CATALOG != 0 {
+            let len = u64_at(bytes, &mut offset)?;
+            let digest = field(bytes, &mut offset, 32)?
+                .try_into()
+                .map_err(|_| VerifyError::Truncated)?;
+            if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
+                return Err(VerifyError::Oversize("PVER catalog"));
+            }
+            Some(PverCatalogMeta {
+                len,
+                sha256: digest,
+            })
+        } else {
+            None
+        };
+    let final_monitor = if version == FINAL_MONITOR_MANIFEST_VERSION {
         let len = u64_at(bytes, &mut offset)?;
         let digest = field(bytes, &mut offset, 32)?
             .try_into()
             .map_err(|_| VerifyError::Truncated)?;
-        if len == 0 || len > MAX_PVER_CATALOG_BYTES as u64 {
-            return Err(VerifyError::Oversize("PVER catalog"));
+        if len == 0 || len > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64 {
+            return Err(VerifyError::Oversize("final-monitor adaptation"));
         }
-        Some(PverCatalogMeta {
+        Some(FinalMonitorMeta {
             len,
             sha256: digest,
         })
@@ -453,6 +505,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
         issue,
         ca_preset,
         pver_catalog,
+        final_monitor,
     };
     if encode_manifest(&manifest)?.as_slice() != bytes {
         return Err(VerifyError::NonCanonical);
@@ -460,32 +513,35 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, VerifyError> {
     Ok(manifest)
 }
 
-fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
-    valid_token(&manifest.release, MAX_RELEASE_BYTES, "release")?;
-    valid_token(&manifest.facility, MAX_FACILITY_BYTES, "facility")?;
-    valid_token(
-        &manifest.change_ref,
-        MAX_CHANGE_REF_BYTES,
-        "change reference",
-    )?;
+/// The schema, issue block and companion combination a manifest of its version may hold, and the
+/// bounds of its text fields. The parser re-encodes every manifest it reads, so it refuses the same.
+fn check_manifest_shape(manifest: &Manifest) -> Result<(), VerifyError> {
     if manifest.schema_version != LEGACY_MANIFEST_VERSION
         && manifest.schema_version != ISSUED_MANIFEST_VERSION
         && manifest.schema_version != CA_PRESET_MANIFEST_VERSION
         && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+        && manifest.schema_version != FINAL_MONITOR_MANIFEST_VERSION
     {
         return Err(VerifyError::UnsupportedManifestVersion(
             manifest.schema_version,
         ));
     }
+    let is_v5 = manifest.schema_version == FINAL_MONITOR_MANIFEST_VERSION;
     if (manifest.schema_version == LEGACY_MANIFEST_VERSION) != manifest.issue.is_none()
         || (manifest.schema_version == CA_PRESET_MANIFEST_VERSION
             && (manifest.ca_preset.is_none() || manifest.issue.is_none()))
         || (manifest.schema_version != CA_PRESET_MANIFEST_VERSION
             && manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+            && !is_v5
             && manifest.ca_preset.is_some())
-        || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION)
-            != manifest.pver_catalog.is_some()
+        || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION
+            && manifest.pver_catalog.is_none())
+        || (manifest.schema_version != PVER_CATALOG_MANIFEST_VERSION
+            && !is_v5
+            && manifest.pver_catalog.is_some())
         || (manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION && manifest.issue.is_none())
+        || is_v5 != manifest.final_monitor.is_some()
+        || (is_v5 && manifest.issue.is_none())
     {
         return Err(VerifyError::InvalidField("manifest issue schema"));
     }
@@ -511,11 +567,55 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
     {
         return Err(VerifyError::InvalidField("manifest metadata"));
     }
+    Ok(())
+}
+
+/// The length and digest of each companion the manifest binds, in the fixed order: CA preset,
+/// PVER catalog, final-monitor adaptation.
+fn push_companions(bytes: &mut Vec<u8>, manifest: &Manifest) -> Result<(), VerifyError> {
+    if let Some(preset) = manifest.ca_preset {
+        if preset.len == 0 || preset.len > oa_ca::CA_PRESET_MAX_BYTES as u64 {
+            return Err(VerifyError::Oversize("CA preset"));
+        }
+        bytes.extend_from_slice(&preset.len.to_le_bytes());
+        bytes.extend_from_slice(&preset.sha256);
+    }
+    if let Some(catalog) = manifest.pver_catalog {
+        if catalog.len == 0 || catalog.len > MAX_PVER_CATALOG_BYTES as u64 {
+            return Err(VerifyError::Oversize("PVER catalog"));
+        }
+        bytes.extend_from_slice(&catalog.len.to_le_bytes());
+        bytes.extend_from_slice(&catalog.sha256);
+    }
+    if let Some(adaptation) = manifest.final_monitor {
+        if adaptation.len == 0
+            || adaptation.len > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES as u64
+        {
+            return Err(VerifyError::Oversize("final-monitor adaptation"));
+        }
+        bytes.extend_from_slice(&adaptation.len.to_le_bytes());
+        bytes.extend_from_slice(&adaptation.sha256);
+    }
+    Ok(())
+}
+
+fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
+    valid_token(&manifest.release, MAX_RELEASE_BYTES, "release")?;
+    valid_token(&manifest.facility, MAX_FACILITY_BYTES, "facility")?;
+    valid_token(
+        &manifest.change_ref,
+        MAX_CHANGE_REF_BYTES,
+        "change reference",
+    )?;
+    check_manifest_shape(manifest)?;
+    let is_v5 = manifest.schema_version == FINAL_MONITOR_MANIFEST_VERSION;
     let mut bytes = Vec::new();
     let issue_text_bytes = manifest.issue.as_ref().map_or(0, |issue| {
         issue.issuer_principal_id.len() + issue.approver_principal_id.len() + issue.reason.len()
     });
-    let fixed_bytes = if manifest.schema_version == CA_PRESET_MANIFEST_VERSION {
+    let fixed_bytes = if is_v5 {
+        ISSUED_HEADER_BYTES + 1 + 40 * 3
+    } else if manifest.schema_version == CA_PRESET_MANIFEST_VERSION {
         ISSUED_HEADER_BYTES + 40
     } else if manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION {
         ISSUED_HEADER_BYTES + 40 + if manifest.ca_preset.is_some() { 40 } else { 0 }
@@ -549,7 +649,9 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
         u8::try_from(manifest.change_ref.len())
             .map_err(|_| VerifyError::InvalidField("change reference length"))?,
     );
-    let component_count = if manifest.schema_version == CA_PRESET_MANIFEST_VERSION {
+    let component_count = if is_v5 {
+        2 + u8::from(manifest.ca_preset.is_some()) + u8::from(manifest.pver_catalog.is_some())
+    } else if manifest.schema_version == CA_PRESET_MANIFEST_VERSION {
         2
     } else if manifest.schema_version == PVER_CATALOG_MANIFEST_VERSION {
         if manifest.ca_preset.is_some() {
@@ -581,20 +683,13 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
                 .to_le_bytes(),
         );
     }
-    if let Some(preset) = manifest.ca_preset {
-        if preset.len == 0 || preset.len > oa_ca::CA_PRESET_MAX_BYTES as u64 {
-            return Err(VerifyError::Oversize("CA preset"));
-        }
-        bytes.extend_from_slice(&preset.len.to_le_bytes());
-        bytes.extend_from_slice(&preset.sha256);
+    if is_v5 {
+        bytes.push(
+            u8::from(manifest.ca_preset.is_some()) * V5_CA_PRESET
+                + u8::from(manifest.pver_catalog.is_some()) * V5_PVER_CATALOG,
+        );
     }
-    if let Some(catalog) = manifest.pver_catalog {
-        if catalog.len == 0 || catalog.len > MAX_PVER_CATALOG_BYTES as u64 {
-            return Err(VerifyError::Oversize("PVER catalog"));
-        }
-        bytes.extend_from_slice(&catalog.len.to_le_bytes());
-        bytes.extend_from_slice(&catalog.sha256);
-    }
+    push_companions(&mut bytes, manifest)?;
     bytes.extend_from_slice(manifest.release.as_bytes());
     bytes.extend_from_slice(manifest.facility.as_bytes());
     bytes.extend_from_slice(manifest.change_ref.as_bytes());
@@ -750,6 +845,7 @@ fn decode_verified(
     snapshot_bytes: Vec<u8>,
     ca_preset: Option<Vec<u8>>,
     pver_catalog: Option<Vec<u8>>,
+    final_monitor: Option<Vec<u8>>,
 ) -> Result<VerifiedPackage, VerifyError> {
     let actual_len =
         u64::try_from(snapshot_bytes.len()).map_err(|_| VerifyError::Oversize("snapshot"))?;
@@ -818,6 +914,31 @@ fn decode_verified(
             "unexpected PVER catalog component",
         ));
     }
+    if let Some(meta) = manifest.final_monitor {
+        let bytes = final_monitor.as_ref().ok_or(VerifyError::InvalidField(
+            "final-monitor adaptation component missing",
+        ))?;
+        if bytes.is_empty() || bytes.len() as u64 != meta.len {
+            return Err(VerifyError::ComponentLengthMismatch {
+                expected: meta.len,
+                actual: bytes.len() as u64,
+            });
+        }
+        let actual = sha256(bytes);
+        if actual != meta.sha256 {
+            return Err(VerifyError::ComponentDigestMismatch {
+                expected: oa_sha256::to_hex(&meta.sha256),
+                actual: oa_sha256::to_hex(&actual),
+            });
+        }
+        oa_runway::adaptation::final_adaptation_parse(bytes, &manifest.facility).map_err(|_| {
+            VerifyError::InvalidField("final-monitor adaptation schema or facility")
+        })?;
+    } else if final_monitor.is_some() {
+        return Err(VerifyError::InvalidField(
+            "unexpected final-monitor adaptation component",
+        ));
+    }
     Ok(VerifiedPackage {
         model,
         identity: PackageIdentity {
@@ -829,6 +950,7 @@ fn decode_verified(
             snapshot_bytes: actual_len,
             ca_preset_sha256: manifest.ca_preset.map(|preset| preset.sha256),
             pver_catalog_sha256: manifest.pver_catalog.map(|catalog| catalog.sha256),
+            final_monitor_sha256: manifest.final_monitor.map(|meta| meta.sha256),
             adaptation_version: manifest
                 .issue
                 .as_ref()
@@ -837,6 +959,7 @@ fn decode_verified(
         },
         ca_preset,
         pver_catalog,
+        final_monitor,
     })
 }
 
@@ -887,6 +1010,15 @@ pub fn verify_current(
             "component set does not match manifest schema",
         ));
     }
+    let has_final_monitor = before
+        .entries
+        .iter()
+        .any(|(name, _)| name == FINAL_MONITOR_FILE);
+    if has_final_monitor != manifest.final_monitor.is_some() {
+        return Err(VerifyError::InvalidField(
+            "component set does not match manifest schema",
+        ));
+    }
     if manifest.snapshot_len > MAX_SNAPSHOT_BYTES as u64 {
         return Err(VerifyError::Oversize("snapshot declared by manifest"));
     }
@@ -929,6 +1061,20 @@ pub fn verify_current(
     } else {
         None
     };
+    let final_monitor_bytes = if let Some(meta) = manifest.final_monitor {
+        let stamp = inventory_stamp(&before, FINAL_MONITOR_FILE)?;
+        Some(read_guarded(
+            &root.join(FINAL_MONITOR_FILE),
+            oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES,
+            "final-monitor adaptation",
+            Some(meta.len),
+            stamp,
+            root,
+            (before.device, before.inode),
+        )?)
+    } else {
+        None
+    };
     let after = check_package_entries(root)?;
     if after != before {
         return Err(VerifyError::PackageChanged("bounded package inventory"));
@@ -939,6 +1085,7 @@ pub fn verify_current(
         snapshot_bytes,
         ca_preset_bytes,
         pver_catalog_bytes,
+        final_monitor_bytes,
     )
 }
 
@@ -970,6 +1117,7 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
             && name != SNAPSHOT_FILE
             && name != CA_PRESET_FILE
             && name != PVER_CATALOG_FILE
+            && name != FINAL_MONITOR_FILE
         {
             return Err(VerifyError::InvalidField("unreferenced package component"));
         }
@@ -991,26 +1139,16 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
             return Err(VerifyError::InvalidField("duplicate package component"));
         }
         names.push((name, entry_stamp));
-        if names.len() > 4 {
+        if names.len() > 5 {
             return Err(VerifyError::InvalidField("unreferenced package component"));
         }
     }
     names.sort_by(|a, b| a.0.cmp(&b.0));
-    let component_names = names
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>();
-    if component_names != [SNAPSHOT_FILE, MANIFEST_FILE]
-        && component_names != [SNAPSHOT_FILE, CA_PRESET_FILE, MANIFEST_FILE]
-        && component_names != [SNAPSHOT_FILE, MANIFEST_FILE, PVER_CATALOG_FILE]
-        && component_names
-            != [
-                SNAPSHOT_FILE,
-                CA_PRESET_FILE,
-                MANIFEST_FILE,
-                PVER_CATALOG_FILE,
-            ]
-    {
+    // The snapshot and manifest are always present; each companion is optional here and must then
+    // agree with the manifest (`verify_current` checks that), so every subset of the three
+    // companions is an admissible inventory.
+    let has = |wanted: &str| names.iter().any(|(name, _)| name == wanted);
+    if !has(SNAPSHOT_FILE) || !has(MANIFEST_FILE) {
         return Err(VerifyError::InvalidField("package component set"));
     }
     if root_stamp(root)? != (device, inode) {
@@ -1066,6 +1204,7 @@ pub fn manifest_for_snapshot(
         issue: None,
         ca_preset: None,
         pver_catalog: None,
+        final_monitor: None,
     };
     let bytes = encode_manifest(&manifest)?;
     let digest = sha256(&bytes);
@@ -1114,6 +1253,7 @@ fn issued_manifest_for_snapshot(
         issue: Some(issue),
         ca_preset: None,
         pver_catalog: None,
+        final_monitor: None,
     };
     let bytes = encode_manifest(&manifest)?;
     let digest = sha256(&bytes);
@@ -1281,6 +1421,7 @@ pub fn issue_new_package_with_ca_preset(
             sha256: sha256(ca_preset),
         }),
         pver_catalog: None,
+        final_monitor: None,
     };
     let manifest_bytes = encode_manifest(&manifest)?;
     let digest = sha256(&manifest_bytes);
@@ -1378,6 +1519,7 @@ pub fn issue_new_package_with_pver_catalog(
             len: pver_catalog.len() as u64,
             sha256: sha256(pver_catalog),
         }),
+        final_monitor: None,
     };
     let manifest_bytes = encode_manifest(&manifest)?;
     let digest = sha256(&manifest_bytes);
@@ -1392,6 +1534,154 @@ pub fn issue_new_package_with_pver_catalog(
     verify_current(root, digest).map_err(|e| {
         VerifyError::Output(format!(
             "issued v4 package read-back verification failed; directory retained: {e}"
+        ))
+    })?;
+    Ok((adaptation_version, digest))
+}
+
+/// The companion bytes a v5 package binds beside its snapshot.
+// A7.2: cold issue request; size guard waived.
+#[derive(Clone, Copy, Debug)]
+pub struct IssueComponents<'a> {
+    pub snapshot: &'a [u8],
+    /// The parallel-final adaptation (`OAFM-1`). A facility that runs no final monitor issues a
+    /// body with no `pair=` line, or a package of an earlier schema.
+    pub final_monitor: &'a [u8],
+    pub ca_preset: Option<&'a [u8]>,
+    pub pver_catalog: Option<&'a [u8]>,
+}
+
+/// The caller-recorded identity and chain position of one issue.
+// A7.2: cold issue request; size guard waived.
+#[derive(Clone, Copy, Debug)]
+pub struct IssueRequest<'a> {
+    pub release: &'a str,
+    pub facility: &'a str,
+    pub change_ref: &'a str,
+    pub previous_root: &'a Path,
+    pub previous_manifest_sha256: Digest,
+    pub change_class: ChangeClass,
+    pub issuer_principal_id: &'a str,
+    pub approver_principal_id: &'a str,
+    pub reason: &'a str,
+}
+
+fn check_issue_components(
+    components: &IssueComponents<'_>,
+    facility: &str,
+) -> Result<(), VerifyError> {
+    let adaptation = components.final_monitor;
+    if adaptation.is_empty() || adaptation.len() > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES
+    {
+        return Err(VerifyError::Oversize("final-monitor adaptation"));
+    }
+    oa_runway::adaptation::final_adaptation_parse(adaptation, facility)
+        .map_err(|_| VerifyError::InvalidField("final-monitor adaptation schema or facility"))?;
+    if let Some(bytes) = components.ca_preset {
+        if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
+            return Err(VerifyError::Oversize("CA preset"));
+        }
+        oa_ca::ca_preset_parse(bytes, facility)
+            .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+    }
+    if let Some(bytes) = components.pver_catalog {
+        if bytes.is_empty() || bytes.len() > MAX_PVER_CATALOG_BYTES {
+            return Err(VerifyError::Oversize("PVER catalog"));
+        }
+    }
+    Ok(())
+}
+
+/// Issue a v5 package binding a parallel-final adaptation, and optionally a CA preset and a PVER
+/// catalog, to the issued snapshot. The chain, the principal rules and the read-back are those of
+/// every issued package.
+pub fn issue_new_package_with_final_monitor(
+    root: &Path,
+    components: &IssueComponents<'_>,
+    request: &IssueRequest<'_>,
+) -> Result<(u64, Digest), VerifyError> {
+    check_issue_components(components, request.facility)?;
+    let previous = verify_current(request.previous_root, request.previous_manifest_sha256)?;
+    if previous.identity().facility != request.facility {
+        return Err(VerifyError::InvalidField(
+            "previous package facility differs from issued facility",
+        ));
+    }
+    let adaptation_version = previous
+        .identity()
+        .adaptation_version
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(VerifyError::InvalidField("adaptation version overflow"))?;
+    if (adaptation_version == 1) != (request.change_class == ChangeClass::Initial) {
+        return Err(VerifyError::InvalidField(
+            "initial change class/version mismatch",
+        ));
+    }
+    validate_issue_fields(
+        request.issuer_principal_id,
+        request.approver_principal_id,
+        request.reason,
+    )?;
+    let model =
+        decode(components.snapshot).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
+    if encode(&model).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?
+        != components.snapshot
+    {
+        return Err(VerifyError::NonCanonical);
+    }
+    if request.facility != model.meta.artcc {
+        return Err(VerifyError::FacilityMismatch {
+            manifest: request.facility.to_owned(),
+            snapshot: model.meta.artcc,
+        });
+    }
+    let manifest = Manifest {
+        schema_version: FINAL_MONITOR_MANIFEST_VERSION,
+        reader_min: READER_API,
+        reader_max: READER_API,
+        release: request.release.to_owned(),
+        facility: request.facility.to_owned(),
+        change_ref: request.change_ref.to_owned(),
+        snapshot_len: components.snapshot.len() as u64,
+        snapshot_sha256: sha256(components.snapshot),
+        issue: Some(IssueMetadata {
+            adaptation_version,
+            previous_manifest_sha256: request.previous_manifest_sha256,
+            change_class: request.change_class,
+            issuer_principal_id: request.issuer_principal_id.to_owned(),
+            approver_principal_id: request.approver_principal_id.to_owned(),
+            reason: request.reason.to_owned(),
+        }),
+        ca_preset: components.ca_preset.map(|bytes| CaPresetMeta {
+            len: bytes.len() as u64,
+            sha256: sha256(bytes),
+        }),
+        pver_catalog: components.pver_catalog.map(|bytes| PverCatalogMeta {
+            len: bytes.len() as u64,
+            sha256: sha256(bytes),
+        }),
+        final_monitor: Some(FinalMonitorMeta {
+            len: components.final_monitor.len() as u64,
+            sha256: sha256(components.final_monitor),
+        }),
+    };
+    let manifest_bytes = encode_manifest(&manifest)?;
+    let digest = sha256(&manifest_bytes);
+    oa_sealed::refuse(root).map_err(VerifyError::Path)?;
+    fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
+    write_new_file(&root.join(SNAPSHOT_FILE), components.snapshot)?;
+    if let Some(bytes) = components.ca_preset {
+        write_new_file(&root.join(CA_PRESET_FILE), bytes)?;
+    }
+    if let Some(bytes) = components.pver_catalog {
+        write_new_file(&root.join(PVER_CATALOG_FILE), bytes)?;
+    }
+    write_new_file(&root.join(FINAL_MONITOR_FILE), components.final_monitor)?;
+    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
+    verify_current(root, digest).map_err(|e| {
+        VerifyError::Output(format!(
+            "issued v5 package read-back verification failed; directory retained: {e}"
         ))
     })?;
     Ok((adaptation_version, digest))
@@ -1542,6 +1832,201 @@ mod tests {
         assert!(verified.ca_preset_bytes().is_none());
         fs::write(root.join(PVER_CATALOG_FILE), b"tampered").expect("tamper synthetic catalog");
         assert!(verify_current(&root, pin).is_err());
+        let _ = fs::remove_dir_all(previous_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    const FM_BODY: &[u8] = b"OAFM-1\nfacility=ZAU\npair=KORD,27L,27R,ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=10000\n";
+    const CA_BODY: &[u8] = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\nvolume=box,400000000,450000000,-900000000,-850000000,0,60000,5556,1000\n";
+    const PV_BODY: &[u8] = b"schema,synthetic-pver-v1\nsynthetic-pver-v1,full,T1,410000000,-870000000,1.0,2.0,100.0,1.0\n";
+
+    fn issue_v5(
+        label: &str,
+        final_monitor: &[u8],
+        ca_preset: Option<&[u8]>,
+        pver_catalog: Option<&[u8]>,
+    ) -> (PathBuf, Digest, PathBuf, Digest) {
+        let (_, snapshot) = sample();
+        let (previous_root, previous_pin) = make_package();
+        let root = temp_root(label);
+        let (version, pin) = issue_new_package_with_final_monitor(
+            &root,
+            &IssueComponents {
+                snapshot: &snapshot,
+                final_monitor,
+                ca_preset,
+                pver_catalog,
+            },
+            &IssueRequest {
+                release: "release",
+                facility: "ZAU",
+                change_ref: "final-monitor",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "issued parallel-final pairs",
+            },
+        )
+        .expect("v5 package issues and verifies by readback");
+        assert_eq!(version, 1);
+        (root, pin, previous_root, previous_pin)
+    }
+
+    // Mutation killed: drop the companion from the bound identity, accept a changed byte, or
+    // accept a companion the manifest does not name.
+    // REQ: OA-RWY-014, OA-ADAPT-004
+    #[test]
+    fn v5_binds_the_final_monitor_companion_and_every_optional_companion_combination() {
+        for (label, ca, pver) in [
+            ("v5-none", None, None),
+            ("v5-ca", Some(CA_BODY), None),
+            ("v5-pver", None, Some(PV_BODY)),
+            ("v5-both", Some(CA_BODY), Some(PV_BODY)),
+        ] {
+            let (root, pin, previous_root, _) = issue_v5(label, FM_BODY, ca, pver);
+            let verified = verify_current(&root, pin).expect("v5 manifest and companions verify");
+            assert_eq!(verified.final_monitor_bytes(), Some(FM_BODY));
+            assert_eq!(
+                verified.identity().final_monitor_sha256,
+                Some(sha256(FM_BODY))
+            );
+            assert_eq!(verified.ca_preset_bytes(), ca);
+            assert_eq!(verified.pver_catalog_bytes(), pver);
+            assert_eq!(verified.identity().ca_preset_sha256, ca.map(sha256));
+            assert_eq!(verified.identity().pver_catalog_sha256, pver.map(sha256));
+            assert_eq!(verified.identity().adaptation_version, Some(1));
+            fs::write(root.join(FINAL_MONITOR_FILE), b"tampered")
+                .expect("tamper synthetic companion");
+            assert!(verify_current(&root, pin).is_err());
+            let _ = fs::remove_dir_all(previous_root);
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    // Mutation killed: skip the facility or schema check on the companion at issue or at verify.
+    // REQ: OA-RWY-014, OA-ADAPT-004
+    #[test]
+    fn v5_refuses_a_companion_for_another_facility_or_of_another_schema() {
+        let (_, snapshot) = sample();
+        let (previous_root, previous_pin) = make_package();
+        let components = |body: &'static [u8]| IssueComponents {
+            snapshot: &snapshot,
+            final_monitor: body,
+            ca_preset: None,
+            pver_catalog: None,
+        };
+        let request = |facility: &'static str| IssueRequest {
+            release: "release",
+            facility,
+            change_ref: "final-monitor",
+            previous_root: &previous_root,
+            previous_manifest_sha256: previous_pin,
+            change_class: ChangeClass::Initial,
+            issuer_principal_id: "issuer-a",
+            approver_principal_id: "approver-b",
+            reason: "issued parallel-final pairs",
+        };
+        let wrong_facility: &[u8] = b"OAFM-1\nfacility=ZMP\n";
+        let bad_schema: &[u8] = b"OAFM-2\nfacility=ZAU\n";
+        let empty: &[u8] = b"";
+        for (body, expected) in [
+            (
+                wrong_facility,
+                "final-monitor adaptation schema or facility",
+            ),
+            (bad_schema, "final-monitor adaptation schema or facility"),
+        ] {
+            let root = temp_root("v5-refused");
+            assert_eq!(
+                issue_new_package_with_final_monitor(&root, &components(body), &request("ZAU")),
+                Err(VerifyError::InvalidField(expected))
+            );
+            assert!(!root.exists(), "a refused issue writes no directory");
+        }
+        let root = temp_root("v5-empty");
+        assert_eq!(
+            issue_new_package_with_final_monitor(&root, &components(empty), &request("ZAU")),
+            Err(VerifyError::Oversize("final-monitor adaptation"))
+        );
+        let big = vec![b'x'; oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES + 1];
+        let big: &'static [u8] = Box::leak(big.into_boxed_slice());
+        assert_eq!(
+            issue_new_package_with_final_monitor(&root, &components(big), &request("ZAU")),
+            Err(VerifyError::Oversize("final-monitor adaptation"))
+        );
+        assert!(!root.exists());
+        let _ = fs::remove_dir_all(previous_root);
+    }
+
+    // Mutation killed: accept a v5 manifest whose component flags disagree with its count or its
+    // own companion metadata, or a package whose files disagree with the manifest.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn v5_manifest_flags_and_package_files_must_agree() {
+        let (root, pin, previous_root, _) = issue_v5("v5-flags", FM_BODY, Some(CA_BODY), None);
+        let manifest_bytes = fs::read(root.join(MANIFEST_FILE)).expect("read manifest");
+        let parsed = parse_manifest(&manifest_bytes).expect("canonical v5 manifest parses");
+        assert_eq!(parsed.schema_version, FINAL_MONITOR_MANIFEST_VERSION);
+        assert!(parsed.ca_preset.is_some() && parsed.pver_catalog.is_none());
+        assert!(parsed.final_monitor.is_some());
+        let flags_at = ISSUED_HEADER_BYTES;
+        assert_eq!(manifest_bytes.get(flags_at), Some(&V5_CA_PRESET));
+        // Another flag value with the same popcount is another well-formed manifest (the pin
+        // would differ); the three below promise a different number of companions than counted.
+        let mut other = manifest_bytes.clone();
+        other[flags_at] = V5_PVER_CATALOG;
+        let other = parse_manifest(&other).expect("same count, other companion, is canonical");
+        assert!(other.ca_preset.is_none() && other.pver_catalog.is_some());
+        for (flags, count) in [(0, 3u8), (V5_KNOWN_FLAGS, 3), (4, 3)] {
+            let mut damaged = manifest_bytes.clone();
+            damaged[flags_at] = flags;
+            assert_eq!(
+                parse_manifest(&damaged),
+                Err(VerifyError::WrongComponentCount(count)),
+                "flags {flags:#04b}"
+            );
+        }
+        // One component fewer than the flags promise: the count byte is at offset 17.
+        let mut short = manifest_bytes.clone();
+        short[17] = 2;
+        assert_eq!(
+            parse_manifest(&short),
+            Err(VerifyError::WrongComponentCount(2))
+        );
+        // A companion file the manifest does not name is refused, and a named one that is gone.
+        fs::write(root.join(PVER_CATALOG_FILE), PV_BODY).expect("extra component");
+        assert!(verify_current(&root, pin).is_err());
+        fs::remove_file(root.join(PVER_CATALOG_FILE)).expect("remove extra component");
+        verify_current(&root, pin).expect("restored package verifies");
+        fs::remove_file(root.join(FINAL_MONITOR_FILE)).expect("remove named component");
+        assert!(verify_current(&root, pin).is_err());
+        let _ = fs::remove_dir_all(previous_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // Mutation killed: a package of an earlier schema that carries a final-monitor file, or a v5
+    // package with no pair, both must be told apart from "no final monitor".
+    // REQ: OA-RWY-014, OA-ADAPT-004
+    #[test]
+    fn an_earlier_schema_names_no_pair_and_a_v5_body_may_name_none() {
+        let (root, pin) = make_package();
+        let verified = verify_current(&root, pin).expect("legacy package verifies");
+        assert!(verified.final_monitor_bytes().is_none());
+        assert!(verified.identity().final_monitor_sha256.is_none());
+        fs::write(root.join(FINAL_MONITOR_FILE), FM_BODY).expect("unreferenced component");
+        assert!(verify_current(&root, pin).is_err());
+        let _ = fs::remove_dir_all(root);
+        let none: &[u8] = b"OAFM-1\nfacility=ZAU\n";
+        let (root, pin, previous_root, _) = issue_v5("v5-no-pair", none, None, None);
+        let verified = verify_current(&root, pin).expect("a body with no pair is a valid issue");
+        let parsed = oa_runway::adaptation::final_adaptation_parse(
+            verified.final_monitor_bytes().expect("companion present"),
+            "ZAU",
+        )
+        .expect("parses");
+        assert_eq!(parsed.n_pairs, 0);
         let _ = fs::remove_dir_all(previous_root);
         let _ = fs::remove_dir_all(root);
     }
@@ -1727,7 +2212,7 @@ mod tests {
         let (manifest_bytes, pin) = manifest_for_snapshot(&snapshot, "test-1", "ZAU", "CHG-17")
             .expect("manifest is derived from the supplied snapshot");
         let manifest = parse_manifest(&manifest_bytes).expect("canonical manifest");
-        let verified = decode_verified(manifest, pin, snapshot.clone(), None, None)
+        let verified = decode_verified(manifest, pin, snapshot.clone(), None, None, None)
             .expect("verified model is decoded from the exact snapshot bytes");
         assert_eq!(verified.model(), &model);
         assert_ne!(verified.model(), &different_same_facility);

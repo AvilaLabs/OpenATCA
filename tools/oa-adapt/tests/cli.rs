@@ -162,6 +162,123 @@ fn issue_cli_binds_catalog_companion_and_reads_it_back_from_v4() {
     );
 }
 
+/// The mandatory `issue` arguments over a scratch tree: the previous package, the registry and
+/// the audit log. `extra` is appended, so a test adds a companion flag.
+fn issue_arguments(scratch: &Scratch, extra: &[String]) -> (Vec<String>, PathBuf) {
+    let legacy_snapshot =
+        include_bytes!("../../../crates/oa-airspace/tests/fixtures/a3-empty-synthetic.oag2");
+    let model = decode(legacy_snapshot).expect("legacy v3 synthetic snapshot");
+    let snapshot = oa_airspace::snapshot::encode(&model).expect("current canonical snapshot");
+    let snapshot_path = scratch.path("snapshot.oag2");
+    std::fs::write(&snapshot_path, &snapshot).expect("synthetic snapshot");
+    let previous_root = scratch.path("previous");
+    let previous_pin = oa_adapt::manifest::write_new_package(
+        &previous_root,
+        &snapshot,
+        "before",
+        "ZAU",
+        "initial",
+    )
+    .expect("previous package");
+    let registry_path = scratch.path("principals.tsv");
+    let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n11\tconfigure\n";
+    std::fs::write(&registry_path, registry).expect("synthetic principal registry");
+    let audit = scratch.path("adaptation.audit");
+    let output = scratch.path("issued");
+    let mut list = args(&[
+        "issue",
+        "--snapshot",
+        snapshot_path.to_str().unwrap(),
+        "--out-root",
+        output.to_str().unwrap(),
+        "--previous-package-root",
+        previous_root.to_str().unwrap(),
+        "--previous-manifest-sha256",
+        &to_hex(&previous_pin),
+        "--release",
+        "after",
+        "--facility",
+        "ZAU",
+        "--change-ref",
+        "FINAL-MONITOR-1",
+        "--change-class",
+        "initial",
+        "--issuer",
+        "issuer-a",
+        "--approver",
+        "approver-b",
+        "--reason",
+        "issue parallel-final pairs",
+        "--audit-registry",
+        registry_path.to_str().unwrap(),
+        "--audit-registry-sha256",
+        &to_hex(&sha256(registry)),
+        "--audit-log",
+        audit.to_str().unwrap(),
+        "--audit-count",
+        "0",
+        "--audit-tail",
+        &"00".repeat(32),
+        "--audit-principal",
+        "11",
+        "--audit-role",
+        "configure",
+        "--audit-time-ns",
+        "1800000000000000000",
+    ]);
+    list.extend_from_slice(extra);
+    (list, output)
+}
+
+// REQ: OA-RWY-014, OA-ADAPT-004
+#[test]
+fn issue_cli_binds_the_final_monitor_companion_beside_the_catalog_and_reads_it_back_from_v5() {
+    let scratch = Scratch::new("issue-final-monitor-v5");
+    let body = b"OAFM-1\nfacility=ZAU\npair=KORD,27L,27R,ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=10000\n";
+    let body_path = scratch.path("final-monitor.oafm");
+    std::fs::write(&body_path, body).expect("final-monitor body");
+    let catalog_path = scratch.path("pver.csv");
+    let catalog = include_bytes!("../../oa-certification/data/synthetic-pver-v1.csv");
+    std::fs::write(&catalog_path, catalog).expect("synthetic catalog");
+    let (issue_args, output) = issue_arguments(
+        &scratch,
+        &args(&[
+            "--final-monitor",
+            body_path.to_str().unwrap(),
+            "--pver-catalog",
+            catalog_path.to_str().unwrap(),
+        ]),
+    );
+    let mut stdout = Vec::new();
+    run(&issue_args, &mut stdout).expect("CLI issues a v5 package and appends the audit event");
+    let text = String::from_utf8(stdout).expect("CLI output is UTF-8");
+    let pin = text
+        .lines()
+        .find_map(|line| line.strip_prefix("manifest_sha256\t"))
+        .and_then(|text| oa_adapt::manifest::parse_pin(text).ok())
+        .expect("issued manifest pin");
+    let verified = oa_adapt::manifest::verify_current(&output, pin).expect("v5 package verifies");
+    assert_eq!(verified.identity().adaptation_version, Some(1));
+    assert_eq!(verified.final_monitor_bytes(), Some(body.as_slice()));
+    assert_eq!(verified.identity().final_monitor_sha256, Some(sha256(body)));
+    assert_eq!(verified.pver_catalog_bytes(), Some(catalog.as_slice()));
+}
+
+// REQ: OA-RWY-014, OA-ADAPT-004
+#[test]
+fn issue_cli_refuses_a_final_monitor_body_for_another_facility() {
+    let scratch = Scratch::new("issue-final-monitor-refused");
+    let body_path = scratch.path("final-monitor.oafm");
+    std::fs::write(&body_path, b"OAFM-1\nfacility=ZMP\n").expect("final-monitor body");
+    let (issue_args, output) = issue_arguments(
+        &scratch,
+        &args(&["--final-monitor", body_path.to_str().unwrap()]),
+    );
+    let mut stdout = Vec::new();
+    assert!(run(&issue_args, &mut stdout).is_err());
+    assert!(!output.exists(), "a refused issue leaves no package");
+}
+
 // REQ: OA-ASP-001
 #[test]
 fn build_arguments_parse_with_the_default_buffer_of_50_nm() {

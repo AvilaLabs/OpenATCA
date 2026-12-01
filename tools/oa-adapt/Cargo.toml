@@ -21,6 +21,9 @@ oa-airspace = { path = "../../crates/oa-airspace" }
 # F1: issue-time semantic validation of the CA preset uses the core parser that runtime CA uses;
 # this is a shell-to-core link, never a reverse dependency.
 oa-ca = { path = "../../crates/oa-ca" }
+# F1: issue- and verify-time validation of the parallel-final adaptation uses the core parser that
+# the runtime derives its pairs with; this is a shell-to-core link, never a reverse dependency.
+oa-runway = { path = "../../crates/oa-runway" }
 # Private input-path policy stays in this tool process, outside the reusable library.
 oa-sealed = { path = "../../crates/oa-sealed" }
 # Existing command content-identity output, not authentication.

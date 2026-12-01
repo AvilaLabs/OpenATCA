@@ -93,6 +93,10 @@ pub struct FinalPair {
     /// local-plane error guard. Larger values make the monitor unavailable rather than widen the
     /// warning region across an aircraft on its own runway centerline.
     pub max_r95_m: f64,
+    /// Half the width of the corridor the monitor looks at, either side of the middle line: one
+    /// course spacing, which leaves half a spacing outside each course. An aircraft beyond it is
+    /// on no final of this pair (see [`in_final_corridor`]).
+    pub corridor_half_width_m: f64,
     pub lookahead_ns: u64,
     pub update_ns: u64,
 }
@@ -114,6 +118,21 @@ pub enum PrepareError {
     TooClose,
     ZoneConsumesSeparation,
     RunwayEndMissing,
+}
+
+impl PrepareError {
+    /// The refusal as text for an operator-facing startup message.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::BadConfig => "a configured value is out of range",
+            Self::SameRunway => "the two ends name one runway",
+            Self::BadEndpoint => "a runway end cannot be placed or the runway is too short",
+            Self::CourseNotParallel => "the final courses are not parallel within 3 degrees",
+            Self::TooClose => "the final courses are closer than the minimum separation",
+            Self::ZoneConsumesSeparation => "the no-transgression zone fills the course separation",
+            Self::RunwayEndMissing => "a runway end is missing",
+        }
+    }
 }
 
 /// Derive a final-course segment from a built runway's published end and axis.
@@ -299,9 +318,25 @@ pub fn prepare_pair(
         course_length_m,
         ntz_half_width_m,
         max_r95_m,
+        corridor_half_width_m: minimum_separation,
         lookahead_ns: config.lookahead_ns,
         update_ns: config.update_ns,
     })
+}
+
+/// Whether a position in the pair's plane is on the final segment of this pair: between the
+/// outer-fix and threshold limits and within one course spacing of the middle line. A warning or
+/// a caution needs the track on the segment now, so no aircraft outside it can alert; the shell
+/// hands the monitor only the tracks for which this holds, so an aircraft on another approach,
+/// a departure or an overflight neither takes a row of the 256-row capacity nor makes the pair
+/// look degraded. A non-finite position is not on the segment.
+pub fn in_final_corridor(pair: &FinalPair, east_m: f64, north_m: f64) -> bool {
+    let dx = east_m - pair.origin.east_m;
+    let dy = north_m - pair.origin.north_m;
+    let along = dx * pair.axis_east + dy * pair.axis_north;
+    let cross = dx * pair.normal_east + dy * pair.normal_north;
+    let half = pair.course_length_m * 0.5;
+    along >= -half && along <= half && cross.abs() <= pair.corridor_half_width_m
 }
 
 /// Predicted track columns, each with one value per tracker prediction.
@@ -1356,6 +1391,57 @@ mod tests {
         assert!(pair.axis_east < -0.99);
         assert!(pair.axis_north.abs() < 0.01);
         assert!(pair.ntz_half_width_m > 300.0);
+    }
+
+    // Mutation killed: move either end of the segment, ignore the lateral limit, widen it to the
+    // cross axis of the wrong sign, or accept a non-finite position. Every position the monitor
+    // can warn from is in the corridor: a point in the NTZ is a warning exactly where its along
+    // coordinate is on the segment.
+    // REQ: OA-RWY-019
+    #[test]
+    fn in_final_corridor_holds_every_position_the_monitor_can_alert_from() {
+        let pair = pair();
+        // The synthetic pair runs along the east axis from -5,000 m (outer fix) to 5,000 m, its
+        // courses 1,100 m apart, so the corridor is 1,100 m either side of the middle line.
+        assert_eq!(pair.corridor_half_width_m, 1_100.0);
+        assert!(in_final_corridor(&pair, 0.0, 0.0));
+        assert!(in_final_corridor(&pair, -5_000.0, 0.0));
+        assert!(in_final_corridor(&pair, 5_000.0, 0.0));
+        assert!(!in_final_corridor(&pair, -5_000.5, 0.0));
+        assert!(!in_final_corridor(&pair, 5_000.5, 0.0));
+        assert!(in_final_corridor(&pair, 0.0, 1_100.0));
+        assert!(in_final_corridor(&pair, 0.0, -1_100.0));
+        assert!(!in_final_corridor(&pair, 0.0, 1_100.5));
+        assert!(!in_final_corridor(&pair, 0.0, -1_100.5));
+        assert!(!in_final_corridor(&pair, f64::NAN, 0.0));
+        assert!(!in_final_corridor(&pair, 0.0, f64::NAN));
+        for east in [-5_100.0, -4_900.0, 4_900.0, 5_100.0] {
+            let mut state = FinalMonitorState::new();
+            let (result, severity) = evaluate(&mut state, 1_000, 1_000, east, 0.0, 100.0, 0.0);
+            assert_eq!(
+                result.alerts == 1 && severity == Some(FinalSeverity::Warning),
+                in_final_corridor(&pair, east, 0.0),
+                "east {east}"
+            );
+        }
+        // The oblique pair is checked on its own axes, not on east and north.
+        let oblique = oblique_pair();
+        let on_axis = |along: f64, cross: f64| {
+            in_final_corridor(
+                &oblique,
+                oblique.origin.east_m + oblique.axis_east * along + oblique.normal_east * cross,
+                oblique.origin.north_m + oblique.axis_north * along + oblique.normal_north * cross,
+            )
+        };
+        let half = oblique.course_length_m * 0.5;
+        let lateral = oblique.corridor_half_width_m;
+        assert!(on_axis(100.0, 0.0));
+        assert!(on_axis(half - 0.5, lateral - 0.5));
+        assert!(on_axis(-half + 0.5, -lateral + 0.5));
+        assert!(!on_axis(half + 0.5, 0.0));
+        assert!(!on_axis(-half - 0.5, 0.0));
+        assert!(!on_axis(0.0, lateral + 0.5));
+        assert!(!on_axis(0.0, -lateral - 0.5));
     }
 
     // REQ: OA-RWY-015

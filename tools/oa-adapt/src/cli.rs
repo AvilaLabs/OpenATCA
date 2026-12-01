@@ -402,7 +402,7 @@ pub fn run_package(args: &[String], out: &mut dyn Write) -> Result<(), CliError>
     Ok(())
 }
 
-/// `issue`: create a bounded v2, v3, or v4 manifest after verifying the prior pin.
+/// `issue`: create a bounded v2, v3, v4, or v5 manifest after verifying the prior pin.
 pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     const FIELDS: [&str; 19] = [
         "--snapshot",
@@ -425,9 +425,9 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         "--audit-role",
         "--audit-time-ns",
     ];
-    if args.len() < FIELDS.len() * 2 || args.len() > (FIELDS.len() + 2) * 2 || args.len() % 2 != 0 {
+    if args.len() < FIELDS.len() * 2 || args.len() > (FIELDS.len() + 3) * 2 || args.len() % 2 != 0 {
         return Err(CliError::Usage(
-            "issue requires nineteen mandatory flag/value pairs and optional --ca-preset/--pver-catalog pairs".into(),
+            "issue requires nineteen mandatory flag/value pairs and optional --ca-preset/--pver-catalog/--final-monitor pairs".into(),
         ));
     }
     if args
@@ -444,7 +444,11 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         let value = pair
             .get(1)
             .ok_or_else(|| CliError::Usage("missing issue value".into()))?;
-        if !FIELDS.contains(&flag.as_str()) && flag != "--ca-preset" && flag != "--pver-catalog" {
+        if !FIELDS.contains(&flag.as_str())
+            && flag != "--ca-preset"
+            && flag != "--pver-catalog"
+            && flag != "--final-monitor"
+        {
             return Err(CliError::Usage(format!("unknown issue argument {flag:?}")));
         }
         if value.is_empty() || value.starts_with("--") {
@@ -493,6 +497,16 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
                 Path::new(path),
                 crate::manifest::MAX_PVER_CATALOG_BYTES,
                 "PVER catalog",
+            )
+        })
+        .transpose()?;
+    let final_monitor = values
+        .get("--final-monitor")
+        .map(|path| {
+            read_bounded_file(
+                Path::new(path),
+                oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES,
+                "final-monitor adaptation",
             )
         })
         .transpose()?;
@@ -566,7 +580,28 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         .map_err(|refusal| failed("adaptation audit path", refusal))?;
     let (next_audit, (version, digest)) =
         match oa_audit_log::shell::append_before_commit(&log_path, expected, event, || {
-            if let Some(catalog) = &pver_catalog {
+            if let Some(adaptation) = &final_monitor {
+                crate::manifest::issue_new_package_with_final_monitor(
+                    &output_root,
+                    &crate::manifest::IssueComponents {
+                        snapshot: &snapshot_bytes,
+                        final_monitor: adaptation,
+                        ca_preset: ca_preset.as_deref(),
+                        pver_catalog: pver_catalog.as_deref(),
+                    },
+                    &crate::manifest::IssueRequest {
+                        release,
+                        facility,
+                        change_ref,
+                        previous_root: &previous_root,
+                        previous_manifest_sha256: previous_pin,
+                        change_class,
+                        issuer_principal_id: issuer,
+                        approver_principal_id: approver,
+                        reason,
+                    },
+                )
+            } else if let Some(catalog) = &pver_catalog {
                 crate::manifest::issue_new_package_with_pver_catalog(
                     &output_root,
                     &snapshot_bytes,
