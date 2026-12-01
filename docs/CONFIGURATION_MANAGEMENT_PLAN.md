@@ -86,8 +86,10 @@ its releases.
 
 ### 5.1 How a change lands
 
-1. The change is made on its own branch on top of the current `main`. Commits are authored by
-   the maintainer.
+1. The change is made on its own branch on top of the current `main`. A maintainer's commits are
+   authored by the maintainer. An outside contributor's commits keep their author and carry a
+   `Signed-off-by:` line certifying the Developer Certificate of Origin; a commit without one is
+   not landed. A maintainer lands every change, whoever wrote it.
 2. It is checked against `docs/RULESET.md`. Changes to safety-related code get an independent
    review by someone who did not write it.
 3. Work-in-progress branches (`wip/**`) run the CI check job. A change ready to land goes on a
@@ -208,6 +210,7 @@ The VDD, SBOM and safety tables are attached to the GitHub release by the releas
 |---|---|---|
 | Maintainer | Avila Labs | What lands, what is released, outside dependencies, changes to this plan |
 | Independent reviewer | Someone who did not write the change | Whether a safety-related change meets RULESET |
+| Contributor | Anyone who submits a change | Nothing on their own: signs off each commit and follows CONTRIBUTING.md |
 | FAA sponsor | FAA | Whether a release goes forward as an NCP |
 | Configuration control board | FAA | Whether a baseline changes |
 

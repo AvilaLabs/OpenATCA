@@ -79,6 +79,7 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones and exit criteria |
 | [docs/STATUS.md](docs/STATUS.md) | What works, how it is checked, and current limits |
 | [docs/RULESET.md](docs/RULESET.md) | Design and assurance rules |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute a change |
 | [docs/assurance/PSAA.md](docs/assurance/PSAA.md) | DO-278A approval plan, the other plans and standards, and what is missing |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | Requirements register, each requirement linked to a test or proof |
 | [docs/safety/PROGRAM_SAFETY_PLAN.md](docs/safety/PROGRAM_SAFETY_PLAN.md) | Hazards, safety analyses and safety decisions |
