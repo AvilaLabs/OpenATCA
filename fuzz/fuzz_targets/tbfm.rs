@@ -32,7 +32,9 @@ fuzz_target!(|data: &[u8]| {
         oa_tbfm::clear_rows(open);
         let _ = oa_tbfm::decode_bytes(parser, data, open);
         for prefix in [false, true] {
-            let Ok(doc) = parser.parse(data) else { continue };
+            let Ok(doc) = parser.parse(data) else {
+                continue;
+            };
             oa_tbfm::clear_rows(open);
             oa_tbfm::clear_rows(sealed);
             let (a, b) = if prefix {
@@ -50,12 +52,22 @@ fuzz_target!(|data: &[u8]| {
             let w = oa_sealed::sealed_drop_window();
             for i in 0..oa_tbfm::rows_len(sealed) {
                 let r = oa_tbfm::row_at(sealed, i).expect("a row below the length");
-                assert!(!oa_time_window::contains(w, r.msg_ms) && !oa_time_window::contains(w, r.env_ms), "kept row in the window");
-                assert!(!oa_time_window::contains(w, r.ctm_ms), "kept crossing time in the window");
+                assert!(
+                    !oa_time_window::contains(w, r.msg_ms)
+                        && !oa_time_window::contains(w, r.env_ms),
+                    "kept row in the window"
+                );
+                assert!(
+                    !oa_time_window::contains(w, r.ctm_ms),
+                    "kept crossing time in the window"
+                );
             }
             // The outcome's envelope time is a key too, whatever the rows are.
             if let Ok(o) = &b {
-                assert!(o.sealed_dropped > 0 || !oa_time_window::contains(w, o.env_ms), "kept envelope time");
+                assert!(
+                    o.sealed_dropped > 0 || !oa_time_window::contains(w, o.env_ms),
+                    "kept envelope time"
+                );
             }
             // Oracle 2: a document the sealed decoder did not drop decodes as with no window.
             match &b {

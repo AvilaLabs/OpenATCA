@@ -622,7 +622,8 @@ pub(super) fn display_window(inject: bool) -> Result<DisplayEvidence, &'static s
         } else {
             "2026-11-15T20:00:25Z"
         };
-        match replay_build_with_overlays(&mut replay, &store, &calls, t, stamp, Some(&safety), None) {
+        match replay_build_with_overlays(&mut replay, &store, &calls, t, stamp, Some(&safety), None)
+        {
             Ok(info) => {
                 stamp_clipped += u64::from(info.stamp_clipped);
                 acc(&mut frame, &info.traffic);
