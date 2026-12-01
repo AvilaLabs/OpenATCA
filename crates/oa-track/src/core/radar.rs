@@ -346,6 +346,15 @@ pub fn polar_to_geodetic(
     polar_to_geodetic_prepared(g, rho_m, h_m, az_trig)
 }
 
+/// The starting elevation (radians) of the inverse: the spherical law of cosines on the mean
+/// radius `r_mean_m`, antenna height `site_h_m`, target height `h_m` and slant range `rho_m`,
+/// clamped into the arcsine's domain. Only a guess; the iteration that follows fixes the answer.
+fn elevation_guess(r_mean_m: f64, site_h_m: f64, h_m: f64, rho_m: f64) -> f64 {
+    let (a, b) = (r_mean_m + site_h_m, r_mean_m + h_m);
+    let sin_e_raw = (b * b - a * a - rho_m * rho_m) / (2.0 * a * rho_m);
+    oa_math::asin(oa_math::clamp_f64(sin_e_raw, -1.0, 1.0))
+}
+
 fn polar_to_geodetic_prepared(
     g: &RadarGeom,
     rho_m: f64,
@@ -356,9 +365,7 @@ fn polar_to_geodetic_prepared(
         return Err(RadarError::BadPlot("range, azimuth or height"));
     }
     let (r, a) = (g.r_mean_m, g.r_mean_m + g.height_m);
-    let b = r + h_m;
-    let sin_e_raw = (b * b - a * a - rho_m * rho_m) / (2.0 * a * rho_m);
-    let mut e = oa_math::asin(oa_math::clamp_f64(sin_e_raw, -1.0, 1.0));
+    let mut e = elevation_guess(r, g.height_m, h_m, rho_m);
     let at = |e: f64| -> (f64, f64, f64) {
         let (se, ce) = oa_math::sin_cos(e);
         let mut p = g.origin;
@@ -1238,6 +1245,131 @@ mod tests {
                 ),
                 "{bad:?}"
             );
+        }
+    }
+
+    // The starting-elevation guess and the earth-model constants feed only the first iterate, so
+    // the converged-output tests above cannot pin them: these tests pin them on their own.
+
+    /// Elevation by the cosine rule for the angle at the antenna in the triangle (earth centre,
+    /// antenna, target), minus a right angle: a different route to the same number.
+    fn elevation_by_cosine_rule(r: f64, site_h: f64, h: f64, rho: f64) -> f64 {
+        let (a, b) = (r + site_h, r + h);
+        ((a * a + rho * rho - b * b) / (2.0 * a * rho)).acos() - core::f64::consts::FRAC_PI_2
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn elevation_guess_is_the_spherical_cosine_rule_and_near_the_converged_elevation() {
+        let g = radar_geom(&SITE);
+        let r = g.r_mean_m;
+        // Level at 100 km, climbing at 200 km and 10,000 m, below the antenna, near overhead.
+        let cases = [
+            (SITE.height_m, 100_000.0),
+            (10_000.0, 200_000.0),
+            (-300.0, 50_000.0),
+            (10_000.0, 9_900.0),
+        ];
+        for (h, rho) in cases {
+            let guess = elevation_guess(r, SITE.height_m, h, rho);
+            let want = elevation_by_cosine_rule(r, SITE.height_m, h, rho);
+            assert!(
+                (guess - want).abs() < 1.0e-12,
+                "h {h} rho {rho}: {guess} vs {want}"
+            );
+            let geo = polar_to_geodetic(&g, rho, 123.0, h).unwrap();
+            assert!(
+                (guess - geo.elev_rad).abs() < 2.0e-3,
+                "h {h} rho {rho}: guess {guess} converged {}",
+                geo.elev_rad
+            );
+        }
+        // Level target at 100 km: the line of sight dips by about half the earth angle.
+        assert!(elevation_guess(r, 207.0, 207.0, 100_000.0) < -7.0e-3);
+        // Beyond the arcsine's domain the guess is clamped to straight up or straight down.
+        let up = core::f64::consts::FRAC_PI_2;
+        assert_eq!(elevation_guess(r, 207.0, 20_000.0, 1_000.0), up);
+        assert_eq!(elevation_guess(r, 207.0, -20_000.0, 1_000.0), -up);
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn mean_radius_is_the_gaussian_radius_of_curvature() {
+        let e2 = WGS84_E2;
+        for lat in [0.0_f64, 30.0, 45.0, 60.0] {
+            let site = RadarSite {
+                lat_deg: lat,
+                ..SITE
+            };
+            let got = radar_geom(&site).r_mean_m;
+            let sl = lat.to_radians().sin();
+            let w2 = 1.0 - e2 * sl * sl;
+            let by_formula = WGS84_A * (1.0 - e2).sqrt() / w2;
+            assert!((got - by_formula).abs() < 1.0e-9, "{lat}: {got}");
+            // sqrt(M N) from the meridian and prime-vertical radii.
+            let m = WGS84_A * (1.0 - e2) / w2.powf(1.5);
+            let n = WGS84_A / w2.sqrt();
+            assert!((got - (m * n).sqrt()).abs() < 1.0e-6, "{lat}: {got}");
+        }
+        // Reference values: a sqrt(1 - e2) / (1 - e2 sin^2 lat) at a = 6378137 and
+        // 1/f = 298.257223563 (e2 = f (2 - f)), evaluated in 40-digit decimal arithmetic with
+        // sin^2 = 0, 1/4, 1/2, 3/4. At the equator it is the semi-minor axis b = a (1 - f).
+        for (lat, want) in [
+            (0.0, 6_356_752.314_245),
+            (30.0, 6_367_408.777_723),
+            (45.0, 6_378_101.030_201),
+            (60.0, 6_388_829.252_275),
+        ] {
+            let site = RadarSite {
+                lat_deg: lat,
+                ..SITE
+            };
+            let got = radar_geom(&site).r_mean_m;
+            assert!((got - want).abs() < 1.0e-5, "{lat}: {got} vs {want}");
+        }
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn ecef_matches_wgs84_reference_points() {
+        let near = |p: [f64; 3], w: [f64; 3]| p.iter().zip(w).all(|(a, b)| (a - b).abs() < 1.0e-6);
+        let b = 6_356_752.314_245;
+        assert!(near(ecef(0.0, 0.0, 0.0), [6_378_137.0, 0.0, 0.0]));
+        assert!(near(ecef(0.0, 90.0, 0.0), [0.0, 6_378_137.0, 0.0]));
+        assert!(near(ecef(90.0, 0.0, 0.0), [0.0, 0.0, b]));
+        assert!(near(ecef(0.0, 0.0, 1_000.0), [6_379_137.0, 0.0, 0.0]));
+        assert!(near(ecef(-90.0, 0.0, 500.0), [0.0, 0.0, -b - 500.0]));
+        // Mid-latitude, by the closed form with the semi-minor axis b = a (1 - f):
+        // p = a^2 cos / sqrt(a^2 cos^2 + b^2 sin^2) + h cos, z = b^2 sin / sqrt(...) + h sin.
+        let semi_a = 6_378_137.0_f64;
+        let semi_b = semi_a * (1.0 - 1.0 / 298.257_223_563);
+        for (lat, lon, h) in [(45.0_f64, 0.0_f64, 0.0_f64), (30.0, 60.0, 8_000.0)] {
+            let (sl, cl) = lat.to_radians().sin_cos();
+            let d = (semi_a * semi_a * cl * cl + semi_b * semi_b * sl * sl).sqrt();
+            let p = semi_a * semi_a * cl / d + h * cl;
+            let z = semi_b * semi_b * sl / d + h * sl;
+            let (so, co) = lon.to_radians().sin_cos();
+            assert!(near(ecef(lat, lon, h), [p * co, p * so, z]), "{lat} {lon}");
+        }
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn geodetic_of_ecef_round_trips_reference_points() {
+        for (lat, lon, h) in [
+            (0.0, 0.0, 0.0),
+            (0.0, 90.0, 0.0),
+            (90.0, 0.0, 0.0),
+            (45.0, -87.9, 10_000.0),
+            (-33.0, 151.2, 50.0),
+            (60.0, 10.0, -100.0),
+        ] {
+            let (la, lo, he) = geodetic_of_ecef(&ecef(lat, lon, h));
+            assert!((la - lat).abs() < 1.0e-9, "lat {lat}: {la}");
+            if lat.abs() < 90.0 {
+                assert!((lo - lon).abs() < 1.0e-9, "lon {lon}: {lo}");
+            }
+            assert!((he - h).abs() < 1.0e-6, "h {h}: {he}");
         }
     }
 }
