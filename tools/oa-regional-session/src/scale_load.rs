@@ -419,7 +419,7 @@ mod tests {
         (dlat * dlat + dlon * dlon).sqrt()
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn the_series_match_the_library_functions() {
         for step in -62..=62 {
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(sqrt_newton(0.0), 0.0);
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn a_seed_fixes_every_byte_and_another_seed_changes_them() {
         let a = ScaleLoad::new(spec(LoadVariant::Conus, 400));
@@ -457,7 +457,7 @@ mod tests {
             .collect()
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn the_rows_of_a_seed_are_byte_for_byte_the_recorded_digest() {
         // A change to the generator changes every number the scale test reports: it must be a
@@ -474,7 +474,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn addresses_are_distinct_valid_and_cover_the_load() {
         let load = ScaleLoad::new(spec(LoadVariant::Conus, 10_000));
@@ -485,7 +485,7 @@ mod tests {
         assert!(addresses.iter().all(|a| (1..=0x00ff_ffff).contains(a)));
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn every_aircraft_reports_at_its_interval_inside_the_cutoff_ceiling() {
         let load = ScaleLoad::new(spec(LoadVariant::Conus, 10_000));
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(last_seen.len(), 10_000, "every aircraft reported in 30 s");
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn the_conus_load_spreads_with_a_dense_terminal_cluster() {
         let load = ScaleLoad::new(spec(LoadVariant::Conus, 10_000));
@@ -551,7 +551,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn the_dense_load_puts_every_aircraft_in_one_region_at_every_altitude() {
         let load = ScaleLoad::new(spec(LoadVariant::Dense, 10_000));
@@ -566,7 +566,7 @@ mod tests {
         assert!(altitudes.len() >= 6, "{altitudes:?}");
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn a_climbing_aircraft_levels_off_and_reports_zero_rate() {
         let plan = Plan {
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!((alt, rate), (31_000, 0));
     }
 
-    // REQ: OA-PERF-NEW
+    // REQ: OA-REG-061
     #[test]
     fn velocity_and_position_agree_to_a_few_percent() {
         let load = ScaleLoad::new(spec(LoadVariant::Conus, 200));

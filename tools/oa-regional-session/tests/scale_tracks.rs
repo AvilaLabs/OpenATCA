@@ -61,7 +61,7 @@ fn losses(result: &RunResult) -> u64 {
         .sum()
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn the_scale_profile_is_the_largest_offline_envelope() {
     let profile = RegionalRunProfile::scale_tracks();
@@ -78,7 +78,7 @@ fn the_scale_profile_is_the_largest_offline_envelope() {
     );
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn every_aircraft_of_a_reduced_conus_load_is_tracked_and_nothing_is_dropped() {
     let result = run(&config(LoadVariant::Conus, 1_000, 30), |_| {}).unwrap();
@@ -92,7 +92,7 @@ fn every_aircraft_of_a_reduced_conus_load_is_tracked_and_nothing_is_dropped() {
     assert!(candidates > 0, "the terminal cluster produces pair work");
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn every_aircraft_of_a_reduced_dense_load_is_tracked_with_real_pair_work() {
     let result = run(&config(LoadVariant::Dense, 1_000, 20), |_| {}).unwrap();
@@ -104,7 +104,7 @@ fn every_aircraft_of_a_reduced_dense_load_is_tracked_with_real_pair_work() {
     assert!(open > 0, "a dense region opens conflict alerts");
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
     // Two runs of one seed agree on every deterministic count. Then a profile with room for 40
@@ -134,7 +134,7 @@ fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
     );
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn msaw_runs_over_every_track_of_a_reduced_load() {
     let mut cfg = config(LoadVariant::Conus, 500, 10);
@@ -148,7 +148,7 @@ fn msaw_runs_over_every_track_of_a_reduced_load() {
     assert_eq!(spread(&result, |f| f.counters.msaw_open_table_refused).3, 0);
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn the_scope_is_drawn_with_every_track_of_a_small_load() {
     let mut cfg = config(LoadVariant::Conus, 200, 3);
@@ -164,7 +164,7 @@ fn the_scope_is_drawn_with_every_track_of_a_small_load() {
     assert_eq!(spread(&result, |f| f.counters.display_refused).3, 0);
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 #[ignore = "full scale: about three minutes in the test profile; `regional-scale-load` measures the same load"]
 fn all_ten_thousand_aircraft_are_tracked_in_both_variants() {
@@ -189,7 +189,7 @@ fn small_gap_config() -> RunConfig {
     cfg
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken() {
     // 300 aircraft over a 30 s gap emit about 9,000 tick rows. A table of 4,096 cannot hold
@@ -207,7 +207,7 @@ fn a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken() {
     assert_eq!(taken.tracks_after, 300);
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
     let build = |profile: RegionalRunProfile| {
@@ -249,7 +249,7 @@ fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
     assert!(build(rows).is_err());
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 #[ignore = "full scale: a minute in the test profile; also shows why the output table was raised"]
 fn a_sixty_second_gap_at_ten_thousand_tracks_is_taken_only_on_the_scale_profile() {
@@ -278,7 +278,7 @@ fn evidence(count: usize) -> Vec<FlightEvidence> {
         .collect()
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn controller_views_follow_the_track_count_up_to_the_display_view_limit() {
     let mut generation = 0;
@@ -314,7 +314,7 @@ fn controller_views_follow_the_track_count_up_to_the_display_view_limit() {
     assert_eq!(ten, again, "unchanged rows keep their generations");
 }
 
-// REQ: OA-PERF-NEW
+// REQ: OA-REG-061
 #[test]
 fn operator_input_is_bounded_by_the_display_view_limit_not_the_flight_table() {
     let line = "v1\t1000000000\t1000000000\t1\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000";
