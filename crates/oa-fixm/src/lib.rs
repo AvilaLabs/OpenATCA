@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! oa-fixm: decodes FAA SWIM SFDPS messages (FIXM 3.0 core with the FAA NAS 3.0 extension, root
-//! `MessageCollection` in `http://www.faa.aero/nas/3.0`) into flat flight-event rows. Core
-//! (pure): a function of the parsed document and the bytes it came from, no I/O, no clock
-//! (RULESET B1, B2).
+//! `MessageCollection` in `http://www.faa.aero/nas/3.0`) into flat flight-event rows. Class
+//! shell, because it names the XML and time-window crates (RULESET B8); in behaviour pure: a
+//! function of the parsed document and the bytes it came from, no I/O, no clock (RULESET B1, B2).
 //!
 //! * One row per `<message>`, appended to a caller-owned struct-of-arrays [`Events`] with a
 //!   stated capacity. Capacity is checked for the whole document before anything is kept: a
@@ -273,10 +273,11 @@ pub struct Limits {
     pub max_route_len: usize,
     /// Rows of the unknown-path table; paths beyond it are counted in `unknown_overflow`.
     pub max_unknown_paths: usize,
-    /// A message whose own timestamp, or position time, is in this window is dropped whole
-    /// before any count is updated: it is in no row, no `messages`, `rejected`, field-error or
-    /// unknown count (a document with nothing else is not in `docs` either), and it is counted
-    /// in [`Stats::sealed_window_dropped`]. A message refused whole with no known time is counted
+    /// A document with a message whose own timestamp, or position time, is in this window is
+    /// dropped whole, every message of it (the ones outside the window too), before any count
+    /// is updated: it is in no row, no `messages`, `rejected`, field-error or unknown count and
+    /// not in `docs`, and every message of the document is counted in
+    /// [`Stats::sealed_window_dropped`]. A message refused whole with no known time is counted
     /// as refused. Required: there is no `Default`, so a caller cannot forget it.
     pub drop_window: DropWindow,
 }

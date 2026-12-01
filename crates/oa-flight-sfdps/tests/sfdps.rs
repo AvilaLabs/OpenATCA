@@ -12,13 +12,13 @@ use std::path::PathBuf;
 use oa_feed::encode_frame;
 use oa_fixm::{clear_events, new_events, parse_iso_ms, Decoder, Events, Limits};
 use oa_flight::{
-    flight_by_address, FlightConfig, Op, ALT_NIL, ALT_SIMPLE, ALT_VFR, OP_ADDRESS, OP_ASSIGN,
-    OP_DEPART, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_RETRACT, OP_IDENTITY, OP_INTERIM, OP_OWNER,
-    OP_REQUEST, OP_SET_PLAN,
+    flight_by_address, flight_get, key_gufi, view_of, FlightConfig, Op, ALT_NIL, ALT_SIMPLE,
+    ALT_VFR, OP_ADDRESS, OP_ASSIGN, OP_DEPART, OP_DOUBT, OP_HO_ACCEPT, OP_HO_INITIATE,
+    OP_HO_RETRACT, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
 };
 use oa_flight_sfdps::{
-    lag_quantile_s, recordings_in, replay_sfdps, replay_sfdps_timed_counted, row_ops, AdapterStats,
-    ReplayConfig,
+    lag_quantile_s, recordings_in, replay_sfdps, replay_sfdps_timed_counted, row_ops,
+    row_ops_with_doubt, AdapterStats, ReplayConfig,
 };
 use oa_xml::{Limits as XmlLimits, Parser};
 
@@ -685,7 +685,9 @@ fn audited_replay_observes_handoff_semantics_without_calling_it_prediction() {
     assert_eq!(stats.rows_delivered, 8);
     assert_eq!(rep.lag.rows, stats.rows_delivered);
     assert_eq!(stats.rows_missing_key_or_time, 0);
-    assert_eq!(stats.rows_without_operation, 2);
+    // The two rows that made no operation before (an initiation with no units and one with a
+    // `???` unit) now each make a doubt operation: the handoff held is in doubt.
+    assert_eq!(stats.rows_without_operation, 0);
     let mut applied = [0u64; oa_flight::OP_COUNT];
     let mut unchanged = [0u64; oa_flight::OP_COUNT];
     let mut refused = [[0u64; oa_flight::R_COUNT]; oa_flight::OP_COUNT];
@@ -969,4 +971,273 @@ fn audit_record_encoding_is_explicit_and_preserves_optional_state() {
         departure_not_active: false,
     });
     assert_eq!(observation_text(&event),"ROW\tstream=1\toffset=7\tseq=3\trow=2\tsource_ms=none\treceived_ms=42\tgufi=00000000000000000000000000000001\tpresent=0\terrors=none\tops=0\tcentre=none\treported_owner=none\tposition_ms=none\tlat_e7=none\tlon_e7=none\treported_alt_ft=none\tno_status=0\towner_unknown=0\thandoff_incomplete=0\thandoff_unknown_unit=0\thandoff_receiving_only=0\tdeparture_not_active=0\n");
+}
+
+fn doubt_ops_of(xml: &str, st: &mut AdapterStats) -> Vec<Op> {
+    let mut parser = Parser::new(XmlLimits::default()).unwrap();
+    let d = parser.parse(xml.as_bytes()).unwrap();
+    let mut dec = Decoder::new(Limits::new(
+        oa_sealed::DropWindow::empty_for_tests_and_fuzz(),
+    ));
+    let mut ev: Events = new_events(8, 4096);
+    clear_events(&mut ev);
+    dec.decode(&d, xml.as_bytes(), &mut ev).unwrap();
+    let mut out = Vec::new();
+    for row in 0..ev.len {
+        row_ops_with_doubt(&ev, row, 1_000, row as u64, st, &mut out);
+    }
+    out
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_malformed_or_unknown_field_makes_one_doubt_operation_naming_it() {
+    use oa_flight::{
+        DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS,
+    };
+    let t = "2030-01-02T03:04:05.678Z";
+    let one = |body: &str| {
+        let mut st = AdapterStats::default();
+        let xml = doc(&msg("TH", t, body));
+        let with = doubt_ops_of(&xml, &mut st);
+        // The plain adapter makes the same operations without the doubt one.
+        let mut plain_st = AdapterStats::default();
+        let plain = ops_of(&xml, 1_000, &mut plain_st);
+        let doubt: Vec<u8> = with
+            .iter()
+            .filter(|o| o.kind == OP_DOUBT)
+            .map(|o| o.doubt)
+            .collect();
+        assert!(plain.iter().all(|o| o.kind != OP_DOUBT));
+        assert_eq!(with.len(), plain.len() + doubt.len());
+        (doubt, st)
+    };
+    // Each case is one field the decoder counted as malformed (a status that is not one of the
+    // FAA's, an altitude with a bad unit or value, an unreadable interim) or a unit given as
+    // `???`; the expected bit is that field's. A handoff event that needs a unit it lacks is in
+    // doubt too.
+    let (d, _) = one(r#"<flightStatus fdpsFlightStatus="CANCELED"/>"#);
+    assert_eq!(d, [DOUBT_STATUS]);
+    let (d, _) =
+        one(r#"<assignedAltitude><simple uom="FURLONGS">36000.0</simple></assignedAltitude>"#);
+    assert_eq!(d, [DOUBT_ASSIGNED]);
+    let (d, _) = one(r#"<interimAltitude uom="FEET">many</interimAltitude>"#);
+    assert_eq!(d, [DOUBT_INTERIM]);
+    let (d, _) =
+        one(r#"<requestedAltitude><simple uom="FURLONGS">35000</simple></requestedAltitude>"#);
+    assert_eq!(d, [DOUBT_REQUESTED]);
+    let (d, st) = one(r#"<controllingUnit unitIdentifier="???" sectorIdentifier="12"/>"#);
+    assert_eq!((d, st.owner_unknown), (vec![DOUBT_OWNER], 1));
+    let (d, st) = one(
+        r#"<enRoute><boundaryCrossings><handoff event="INITIATION"><receivingUnit unitIdentifier="ZYY" sectorIdentifier="1E"/></handoff></boundaryCrossings></enRoute>"#,
+    );
+    assert_eq!((d, st.handoff_incomplete), (vec![DOUBT_HANDOFF], 1));
+    // Two fields in one message are one operation with two bits.
+    let (d, st) = one(
+        r#"<flightStatus fdpsFlightStatus="CANCELED"/><controllingUnit unitIdentifier="???" sectorIdentifier="12"/>"#,
+    );
+    assert_eq!((d, st.doubt_rows), (vec![DOUBT_STATUS | DOUBT_OWNER], 1));
+    // A clean message makes no doubt operation.
+    let (d, st) = one(FULL);
+    assert_eq!((d.len(), st.doubt_rows), (0, 0));
+}
+
+// REQ: OA-FLT-018
+#[test]
+fn only_the_units_an_event_needs_can_make_it_unknown() {
+    // An acceptance needs its accepting unit. The transferring unit given as `???` beside it is
+    // not needed: the operation is made, and nothing is counted unknown.
+    let mut st = AdapterStats::default();
+    let acc = r#"<enRoute><boundaryCrossings><handoff event="ACCEPTANCE"><acceptingUnit unitIdentifier="ZYY" sectorIdentifier="1E"/><transferringUnit unitIdentifier="???" sectorIdentifier="12"/></handoff></boundaryCrossings></enRoute>"#;
+    let a = ops_of(
+        &doc(&msg("OH", "2030-01-02T03:04:05.678Z", acc)),
+        1,
+        &mut st,
+    );
+    assert_eq!(a.iter().map(|o| o.kind).collect::<Vec<_>>(), [OP_HO_ACCEPT]);
+    assert_eq!((st.handoff_unknown_unit, st.handoff_incomplete), (0, 0));
+    // An acceptance with its own accepting unit `???` is unknown, and one with no accepting unit
+    // beside an unneeded `???` is incomplete (the `???` is not what is missing).
+    let unknown = r#"<enRoute><boundaryCrossings><handoff event="ACCEPTANCE"><acceptingUnit unitIdentifier="???" sectorIdentifier="1E"/></handoff></boundaryCrossings></enRoute>"#;
+    let incomplete = r#"<enRoute><boundaryCrossings><handoff event="ACCEPTANCE"><transferringUnit unitIdentifier="???" sectorIdentifier="12"/></handoff></boundaryCrossings></enRoute>"#;
+    for body in [unknown, incomplete] {
+        let a = ops_of(
+            &doc(&msg("OH", "2030-01-02T03:04:05.678Z", body)),
+            1,
+            &mut st,
+        );
+        assert!(a.is_empty());
+    }
+    assert_eq!((st.handoff_unknown_unit, st.handoff_incomplete), (1, 1));
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_replayed_flight_keeps_its_old_status_and_owner_marked_in_doubt_until_valid_ones_arrive() {
+    let dir = temp_dir("doubt-replay");
+    let g = 0x1111_1111_2222_3333_4444_5555_5555_5555u128;
+    let frames = [
+        // Active, owned by ZXX sector 12.
+        (
+            1,
+            "2030-01-02T03:04:05.000Z",
+            r#"<flightStatus fdpsFlightStatus="ACTIVE"/><controllingUnit unitIdentifier="ZXX" sectorIdentifier="12"/>"#,
+        ),
+        // A cancellation that is not a FAA status, and a controlling unit given as `???`.
+        (
+            2,
+            "2030-01-02T03:04:10.000Z",
+            r#"<flightStatus fdpsFlightStatus="CANCELED"/><controllingUnit unitIdentifier="???" sectorIdentifier="12"/>"#,
+        ),
+        // Valid values again, the owner a new one.
+        (
+            3,
+            "2030-01-02T03:04:20.000Z",
+            r#"<flightStatus fdpsFlightStatus="ACTIVE"/><controllingUnit unitIdentifier="ZYY" sectorIdentifier="05"/>"#,
+        ),
+    ];
+    let run = |n: usize| {
+        let mut bytes = Vec::new();
+        for (seq, ts, body) in frames.iter().take(n) {
+            let received = parse_iso_ms(ts.as_bytes()).unwrap() + 60_000;
+            bytes.extend(frame(*seq, received, &doc(&msg("TH", ts, body))));
+        }
+        std::fs::write(dir.join("a.oaf"), bytes).unwrap();
+        let rep = replay_sfdps(
+            recordings_in(&dir).unwrap(),
+            &cfg(i64::MIN, i64::MAX),
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        let f = flight_get(&rep.table, &key_gufi(g)).unwrap();
+        (rep, f)
+    };
+    let (_, f) = run(1);
+    assert_eq!(f.doubt, 0);
+    assert_eq!(&f.owner[..3], b"ZXX");
+    // After the second message the plan is still active and ZXX still the owner, and both say
+    // so with their doubt bits (status 1, owner 16) and the doubt operation is applied.
+    let (rep, f) = run(2);
+    assert_eq!(f.doubt, oa_flight::DOUBT_STATUS | oa_flight::DOUBT_OWNER);
+    assert_eq!(
+        view_of(&f, b"ZXX\0").map(|v| v.state),
+        Some(oa_flight::ST_ACTIVE)
+    );
+    assert_eq!(&f.owner[..3], b"ZXX");
+    assert_eq!(rep.adapter.ops[usize::from(OP_DOUBT)], 1);
+    assert_eq!(rep.adapter.doubt_rows, 1);
+    // The third message's valid status and owner clear both bits.
+    let (_, f) = run(3);
+    assert_eq!(f.doubt, 0);
+    assert_eq!(&f.owner[..3], b"ZYY");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-FLT-047
+#[test]
+fn a_position_without_a_usable_time_or_far_older_than_its_message_is_counted_and_not_kept() {
+    let dir = temp_dir("position-time");
+    let pos = r#"<position><location srsName="urn:ogc:def:crs:EPSG::4326"><pos>41.9 -87.9</pos></location></position>"#;
+    let frames = [
+        // No positionTime at all.
+        (
+            1,
+            "2030-01-02T03:04:05.000Z",
+            format!(
+                r#"<flightStatus fdpsFlightStatus="ACTIVE"/><enRoute><position>{pos}</position></enRoute>"#
+            ),
+        ),
+        // A positionTime that does not parse (a field error of the decoder, so absent).
+        (
+            2,
+            "2030-01-02T03:04:10.000Z",
+            format!(
+                r#"<flightStatus fdpsFlightStatus="ACTIVE"/><enRoute><position positionTime="soon">{pos}</position></enRoute>"#
+            ),
+        ),
+        // Message at 03:05:20, position at 03:04:10: 70 s older, over the 60 s bound.
+        (
+            3,
+            "2030-01-02T03:05:20.000Z",
+            format!(
+                r#"<flightStatus fdpsFlightStatus="ACTIVE"/><enRoute><position positionTime="2030-01-02T03:04:10Z">{pos}</position></enRoute>"#
+            ),
+        ),
+    ];
+    let mut bytes = Vec::new();
+    for (seq, ts, body) in &frames {
+        let received = parse_iso_ms(ts.as_bytes()).unwrap() + 60_000;
+        bytes.extend(frame(*seq, received, &doc(&msg("TH", ts, body))));
+    }
+    std::fs::write(dir.join("a.oaf"), bytes).unwrap();
+    let rep = replay_sfdps(
+        recordings_in(&dir).unwrap(),
+        &cfg(i64::MIN, i64::MAX),
+        &mut |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(rep.positions.no_position_time, 2);
+    assert_eq!(rep.positions.position_stale, 1);
+    assert_eq!(rep.positions.updated, 0);
+    assert!(rep
+        .positions
+        .get(0x1111_1111_2222_3333_4444_5555_5555_5555u128)
+        .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One recording of a single document with `n` bare flight messages (a GUFI and a time, no
+/// operations): the decoder's row table holds 4096.
+fn write_overfull_recording(dir: &std::path::Path, n: usize) {
+    let ts = "2030-01-02T03:04:05.000Z";
+    let messages: String = (0..n).map(|_| msg("TH", ts, "")).collect();
+    let received = parse_iso_ms(ts.as_bytes()).unwrap() + 60_000;
+    std::fs::write(dir.join("a.oaf"), frame(1, received, &doc(&messages))).unwrap();
+}
+
+// REQ: OA-FLT-046
+#[test]
+fn messages_the_decoder_could_not_fit_are_counted_in_the_report_and_the_audit() {
+    use oa_flight_sfdps::audit::{AuditLimits, AuditStats, ReplayAudit};
+    let dir = temp_dir("not-decoded");
+    // 4097 messages against a row table of 4096 (DOC_ROW_CAPACITY): exactly one is not decoded.
+    write_overfull_recording(&dir, 4097);
+    let rep = replay_sfdps(
+        recordings_in(&dir).unwrap(),
+        &cfg(i64::MIN, i64::MAX),
+        &mut |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!((rep.lag.rows, rep.not_decoded), (4096, 1));
+    // The audited replay carries the same count in its stats.
+    let mut sink = |_: &oa_flight_sfdps::audit::Observation| Ok(());
+    let mut audit = ReplayAudit {
+        limits: AuditLimits {
+            frames: 4,
+            rows: 5_000,
+            events: 20_000,
+        },
+        stats: AuditStats::default(),
+        inputs: Vec::new(),
+        sink: &mut sink,
+    };
+    let rep = oa_flight_sfdps::replay_sfdps_audited_counted(
+        recordings_in(&dir).unwrap(),
+        &cfg(i64::MIN, i64::MAX),
+        &mut |_, _, _| {},
+        &mut 0,
+        &mut audit,
+    )
+    .unwrap();
+    assert_eq!((rep.not_decoded, audit.stats.not_decoded), (1, 1));
+    // A document that fits counts none.
+    write_overfull_recording(&dir, 4096);
+    let rep = replay_sfdps(
+        recordings_in(&dir).unwrap(),
+        &cfg(i64::MIN, i64::MAX),
+        &mut |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!((rep.lag.rows, rep.not_decoded), (4096, 0));
+    let _ = std::fs::remove_dir_all(&dir);
 }

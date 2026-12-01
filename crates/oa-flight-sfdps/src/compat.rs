@@ -15,9 +15,9 @@ use oa_fixm::{
     STATUS_ACTIVE, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
 };
 use oa_flight::{
-    Op, Outcome, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DROP,
-    OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY,
-    OP_INTERIM, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_COUNT, R_NAMES,
+    Op, Outcome, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT,
+    OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
+    OP_IDENTITY, OP_INTERIM, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_COUNT, R_NAMES,
 };
 
 pub const COMPATIBILITY_HEADER: &str = "H2-COMPATIBILITY-1\tscope=SFDPS-decoder-adapter-replay-compatibility\tindependent_predictions=not-measured\tindependent_agreement_denominator=not-observable";
@@ -338,7 +338,45 @@ fn expected_contributors(events: &Events, row: usize) -> [u64; OP_COUNT] {
     if identity_fields != 0 {
         add(OP_IDENTITY, identity_fields);
     }
+    add(OP_DOUBT, expected_doubt_fields(events, row));
     contributors
+}
+
+/// The fields of a row that arrived malformed or unknown, so the adapter marks them in doubt:
+/// a malformed status, altitude or controlling unit, a `???` controlling unit, and a handoff
+/// event that is malformed or whose operation cannot be made (a needed unit missing or `???`).
+/// Derived from the decoded fields alone, like the other expectations. It is the expectation of
+/// `row_ops_with_doubt`, which the replay uses; the plain `row_ops` makes no doubt operation.
+fn expected_doubt_fields(events: &Events, row: usize) -> u64 {
+    let bit = |field: Field| 1u64 << field as u8;
+    let mut bits = 0u64;
+    for field in [
+        Field::Status,
+        Field::AssignedForm,
+        Field::AssignedAlt,
+        Field::InterimAlt,
+        Field::RequestedForm,
+        Field::ControllingUnit,
+        Field::HandoffEvent,
+    ] {
+        if presence(events, row, field) == Presence::Malformed {
+            bits |= bit(field);
+        }
+    }
+    if presence(events, row, Field::ControllingUnit) == Presence::Valid
+        && events
+            .ctrl
+            .get(row)
+            .is_some_and(|unit| unit_code(unit) == "???")
+    {
+        bits |= bit(Field::ControllingUnit);
+    }
+    if presence(events, row, Field::HandoffEvent) == Presence::Valid
+        && expected_handoff_op(events, row).is_none()
+    {
+        bits |= bit(Field::HandoffEvent);
+    }
+    bits
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1028,7 +1066,7 @@ fn is_handoff(kind: u8) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use crate::adapter::{row_ops, AdapterStats};
+    use crate::adapter::{row_ops, row_ops_with_doubt, AdapterStats};
 
     fn source_row(event: u8, roles: &[Field]) -> Events {
         let mut events = oa_fixm::new_events(1, 0);
@@ -1210,6 +1248,38 @@ mod tests {
                 .and_then(|counts| counts.get(usize::from(oa_flight::R_STALE))),
             Some(&1)
         );
+    }
+
+    // REQ: OA-FLT-045
+    #[test]
+    fn a_malformed_status_and_an_unknown_owner_expect_one_doubt_operation_that_the_adapter_makes() {
+        // The status arrived malformed (an error bit, no value) and the controlling unit is
+        // `???`: two doubt fields, so one doubt operation expected from the decoded fields.
+        let mut events = source_row(0, &[]);
+        events.present[0] &= !(1u64 << Field::HandoffEvent as u8);
+        events.present[0] |= 1u64 << Field::ControllingUnit as u8;
+        events.errors[0] |= 1u64 << Field::Status as u8;
+        events.ctrl.push(*b"???\0A1\0\0");
+        let mut adapter = AdapterStats::default();
+        let mut ops = Vec::new();
+        row_ops_with_doubt(&events, 0, 11, 12, &mut adapter, &mut ops);
+        let mut compat = CompatibilityAudit::default();
+        compat.observe_row(&events, 0, &ops).unwrap();
+        assert_eq!(compat.expected_ops[usize::from(OP_DOUBT)], 1);
+        assert_eq!(compat.emitted_ops[usize::from(OP_DOUBT)], 1);
+        assert_eq!(compat.operation_mapping_mismatch_rows, 0);
+        // The expectation names the two source fields.
+        let status = usize::from(Field::Status as u8);
+        let owner = usize::from(Field::ControllingUnit as u8);
+        assert_eq!(compat.field_expected_operations.get(status), Some(&1));
+        assert_eq!(compat.field_expected_operations.get(owner), Some(&1));
+        // An adapter that made no doubt operation is reported as a mapping gap.
+        let mut gap = CompatibilityAudit::default();
+        let mut plain = Vec::new();
+        row_ops(&events, 0, 11, 12, &mut AdapterStats::default(), &mut plain);
+        gap.observe_row(&events, 0, &plain).unwrap();
+        assert_eq!(gap.operation_mapping_mismatch_rows, 1);
+        assert_eq!(gap.expected_ops_missing[usize::from(OP_DOUBT)], 1);
     }
 
     #[test]

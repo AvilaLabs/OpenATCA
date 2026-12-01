@@ -21,6 +21,9 @@
 //! * The lag: an operation is available at `max(seen, stamped + lag floor)` and never before an
 //!   earlier operation was, so no function reads SFDPS as current before its time (UK-004). The
 //!   driver feeds operations in the order they were seen.
+//! * A value the source sent malformed or unknown is not applied, and the value the record still
+//!   holds is not left looking current: an [`OP_DOUBT`] sets that field's bit in
+//!   [`Flight::doubt`], and the next valid value for the field clears it.
 //! * An operation that does not fit the state, is out of date, or names a flight that is not
 //!   there is refused, counted by operation and reason and listed ([`Refusal`]); nothing is
 //!   applied quietly. A second plan for one flight, and one aircraft address or flight key claimed
@@ -67,14 +70,15 @@ pub use types::{
     key_gufi, key_tfms, Alt, Conflict, Flight, FlightConfig, FlightError, FlightKey, FlightStats,
     FlightTable, Op, Outcome, Refusal, Removal, Stamp, View, ALT_AT_FIX, ALT_BLOCK, ALT_MAX_FT,
     ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS, C_ADDRESS_TWICE,
-    C_COUNT, C_NAMES, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, FLIGHT_FREE, F_ADDRESS,
-    F_ASSIGNED, F_COUNT, F_HANDOFF, F_IDENTITY, F_INTERIM, F_NAMES, F_OWNER, F_REQUESTED,
-    HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS, MAX_VIEWS, OP_ADDRESS,
-    OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL,
-    OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_NAMES,
-    OP_OWNER, OP_REQUEST, OP_SET_PLAN, REM_COUNT, REM_EXPLICIT, REM_NAMES, REM_RETIRED, REM_SILENT,
-    R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NAMES,
-    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
-    R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED,
-    ST_DROPPED, ST_NAMES, ST_NONE, ST_PROPOSED,
+    C_COUNT, C_NAMES, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
+    DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, FLIGHT_FREE,
+    F_ADDRESS, F_ASSIGNED, F_COUNT, F_HANDOFF, F_IDENTITY, F_INTERIM, F_NAMES, F_OWNER,
+    F_REQUESTED, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS, MAX_VIEWS,
+    OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP,
+    OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY,
+    OP_INTERIM, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, REM_COUNT, REM_EXPLICIT, REM_NAMES,
+    REM_RETIRED, REM_SILENT, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT,
+    R_HANDOFF_PENDING, R_NAMES, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE,
+    R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED,
+    ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NAMES, ST_NONE, ST_PROPOSED,
 };

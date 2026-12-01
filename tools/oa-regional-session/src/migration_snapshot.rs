@@ -978,7 +978,8 @@ mod tests {
             handoff_accepted_by: [0; 8],
             reserved_before_handoff_stamp: [0; 7],
             handoff_stamp: Stamp::default(),
-            reserved_tail: [0; 8],
+            doubt: 0,
+            reserved_tail: [0; 7],
         };
         let report = compare_published_view(&row, &view)?;
         assert_eq!(report.identity_state, RowIdentityState::MatchedGufi);

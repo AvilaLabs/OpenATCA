@@ -5,24 +5,29 @@
 //! SFDPS publishes ERAM's state, not the controller's entries, so each message is turned into the
 //! operations the record is built from (`oa-flight`): the plan status, the departure, the
 //! altitudes, the controlling unit, the handoff event, the address and the identity. A field the
-//! message does not carry makes no operation; a field that was present but malformed (a field
-//! error of the decoder) makes none either, and the decoder counted it.
+//! message does not carry makes no operation. A field that was present but malformed (a field
+//! error of the decoder), or a controlling or handoff unit the FAA gives as `???`, makes no value
+//! operation either, but it is not left silent: the value the record holds for that field is no
+//! longer known to be current, so one `OP_DOUBT` marks it ([`row_ops_with_doubt`]). The decoder
+//! counted the malformed field.
 
 use oa_fixm::{
-    has_field, unit_code, Events, Field, ALT_FORM_AT_FIX, ALT_FORM_BLOCK, ALT_FORM_SIMPLE,
-    ALT_FORM_VFR, ALT_FORM_VFR_PLUS, FLAG_INTERIM_NIL, HANDOFF_ACCEPTANCE, HANDOFF_FAILURE,
-    HANDOFF_INITIATION, HANDOFF_RETRACTION, HANDOFF_TAKE_CONTROL, HANDOFF_UPDATE, STATUS_ACTIVE,
-    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
+    field_error, has_field, unit_code, Events, Field, ALT_FORM_AT_FIX, ALT_FORM_BLOCK,
+    ALT_FORM_SIMPLE, ALT_FORM_VFR, ALT_FORM_VFR_PLUS, FLAG_INTERIM_NIL, HANDOFF_ACCEPTANCE,
+    HANDOFF_FAILURE, HANDOFF_INITIATION, HANDOFF_RETRACTION, HANDOFF_TAKE_CONTROL, HANDOFF_UPDATE,
+    STATUS_ACTIVE, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
 };
 use oa_flight::{
     key_gufi, op_new, Alt, Op, ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_SIMPLE, ALT_VFR,
-    ALT_VFR_ON_TOP_PLUS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
-    OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, ST_ACTIVE, ST_PROPOSED,
+    ALT_VFR_ON_TOP_PLUS, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER,
+    DOUBT_REQUESTED, DOUBT_STATUS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
+    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
+    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    ST_ACTIVE, ST_PROPOSED,
 };
 
 /// Operations one message can make: a plan, a departure, three altitudes, the owner, a handoff,
-/// the address and the identity.
+/// the address, the identity and the doubt operation (nine from `row_ops`, ten with the doubt).
 pub const MAX_OPS_PER_MESSAGE: usize = 10;
 
 /// What the adapter did, counted over every row. A7.2: cold struct, size guard waived.
@@ -38,13 +43,17 @@ pub struct AdapterStats {
     pub owner_unknown: u64,
     /// A handoff event with a unit it needs missing, so no operation.
     pub handoff_incomplete: u64,
-    /// A handoff event whose operation needs a unit the FAA gives as `???`: no operation.
+    /// A handoff event whose operation needs a unit the FAA gives as `???`: no operation. A
+    /// unit the event does not need does not count.
     pub handoff_unknown_unit: u64,
     /// Handoff `receivingUnit` elements with no event (the form on track messages): not an
     /// operation, counted.
     pub handoff_receiving_only: u64,
     /// Departure times seen on a row whose status is not active (they make no departure).
     pub departure_not_active: u64,
+    /// Rows that made a doubt operation (a field malformed or unknown); only
+    /// [`row_ops_with_doubt`] makes them.
+    pub doubt_rows: u64,
 }
 
 fn alt_from(form: u8, value: i32, a: Option<i32>, b: Option<i32>) -> Option<Alt> {
@@ -88,9 +97,39 @@ pub fn norm_callsign(c: [u8; 8]) -> [u8; 8] {
     out
 }
 
+/// One row being adapted: what every operation of it shares.
+struct RowCtx<'a> {
+    ev: &'a Events,
+    row: usize,
+    key: oa_flight::FlightKey,
+    centre: [u8; 4],
+    ts: i64,
+    seen_ms: i64,
+    msg: u64,
+}
+
+fn mk(c: &RowCtx<'_>, kind: u8) -> Op {
+    op_new(kind, c.key, c.centre, c.ts, c.seen_ms, c.msg)
+}
+
+fn ok(c: &RowCtx<'_>, f: Field) -> bool {
+    has_field(c.ev, c.row, f)
+}
+
+/// Counts and appends one operation.
+fn push(o: Op, st: &mut AdapterStats, out: &mut Vec<Op>) {
+    if let Some(n) = st.ops.get_mut(usize::from(o.kind)) {
+        *n += 1;
+    }
+    out.push(o);
+}
+
 /// Appends the operations of row `row` of `ev` to `out`. `seen_ms` is when the message arrived and
 /// `msg` the driver's number of the message; every operation carries the message's own time. The
-/// flight is keyed by the GUFI (an SFDPS message always has one).
+/// flight is keyed by the GUFI (an SFDPS message always has one). A field that arrived malformed
+/// or unknown makes no operation here and no doubt either: a consumer that cannot carry doubt
+/// (the regional importer's own flight operations) uses this; [`row_ops_with_doubt`] is the one
+/// that marks it.
 pub fn row_ops(
     ev: &Events,
     row: usize,
@@ -99,59 +138,106 @@ pub fn row_ops(
     st: &mut AdapterStats,
     out: &mut Vec<Op>,
 ) {
+    row_ops_inner(ev, row, seen_ms, msg, st, out, false);
+}
+
+/// [`row_ops`], and a last `OP_DOUBT` naming the fields of the row that arrived malformed or
+/// unknown (a field error of the decoder; a `???` controlling unit; a handoff event whose needed
+/// unit is missing or `???`), so the flight does not keep the value it held for them looking
+/// current. The next valid value for a field clears it (`oa-flight`).
+pub fn row_ops_with_doubt(
+    ev: &Events,
+    row: usize,
+    seen_ms: i64,
+    msg: u64,
+    st: &mut AdapterStats,
+    out: &mut Vec<Op>,
+) {
+    row_ops_inner(ev, row, seen_ms, msg, st, out, true);
+}
+
+fn row_ops_inner(
+    ev: &Events,
+    row: usize,
+    seen_ms: i64,
+    msg: u64,
+    st: &mut AdapterStats,
+    out: &mut Vec<Op>,
+    with_doubt: bool,
+) {
     let (Some(&gufi), Some(&ts)) = (ev.gufi.get(row), ev.ts_ms.get(row)) else {
         return;
     };
     st.rows += 1;
-    let key = key_gufi(gufi);
-    let centre: [u8; 4] = ev.centre.get(row).copied().unwrap_or([0; 4]);
-    let flags = ev.flags.get(row).copied().unwrap_or(0);
-    let ok = |f: Field| has_field(ev, row, f);
-    let mk = |kind: u8| op_new(kind, key, centre, ts, seen_ms, msg);
-    let mut push = |o: Op, st: &mut AdapterStats| {
-        if let Some(c) = st.ops.get_mut(usize::from(o.kind)) {
-            *c += 1;
-        }
-        out.push(o);
+    let c = RowCtx {
+        ev,
+        row,
+        key: key_gufi(gufi),
+        centre: ev.centre.get(row).copied().unwrap_or([0; 4]),
+        ts,
+        seen_ms,
+        msg,
     };
+    let mut doubt = plan_ops(&c, st, out);
+    doubt |= altitude_ops(&c, st, out);
+    doubt |= owner_handoff_ops(&c, st, out);
+    identity_ops(&c, st, out);
+    if with_doubt && doubt != 0 {
+        let mut o = mk(&c, OP_DOUBT);
+        o.doubt = doubt;
+        push(o, st, out);
+        st.doubt_rows += 1;
+    }
+}
 
-    // The plan status, and the departure that makes an active plan departed.
-    let status = if ok(Field::Status) {
+/// The plan status and the departure that makes an active plan departed. Returns the doubt bits.
+fn plan_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) -> u8 {
+    let (ev, row) = (c.ev, c.row);
+    let status = if ok(c, Field::Status) {
         ev.status.get(row).copied().unwrap_or(0)
     } else {
         0
     };
-    let plan_id: [u8; 12] = if ok(Field::FlightPlanId) {
+    let plan_id: [u8; 12] = if ok(c, Field::FlightPlanId) {
         ev.plan_id.get(row).copied().unwrap_or([0; 12])
     } else {
         [0; 12]
     };
     match status {
         STATUS_PROPOSED | STATUS_ACTIVE => {
-            let mut o = mk(OP_SET_PLAN);
+            let mut o = mk(c, OP_SET_PLAN);
             o.state = if status == STATUS_PROPOSED {
                 ST_PROPOSED
             } else {
                 ST_ACTIVE
             };
             o.plan_id = plan_id;
-            push(o, st);
-            if ok(Field::DepartureActual) {
+            push(o, st, out);
+            if ok(c, Field::DepartureActual) {
                 if status == STATUS_ACTIVE {
-                    push(mk(OP_DEPART), st);
+                    push(mk(c, OP_DEPART), st, out);
                 } else {
                     st.departure_not_active += 1;
                 }
             }
         }
-        STATUS_COMPLETED => push(mk(OP_COMPLETE), st),
-        STATUS_CANCELLED => push(mk(OP_CANCEL), st),
-        STATUS_DROPPED => push(mk(OP_DROP), st),
+        STATUS_COMPLETED => push(mk(c, OP_COMPLETE), st, out),
+        STATUS_CANCELLED => push(mk(c, OP_CANCEL), st, out),
+        STATUS_DROPPED => push(mk(c, OP_DROP), st, out),
         _ => st.no_status += 1,
     }
+    if field_error(ev, row, Field::Status) {
+        DOUBT_STATUS
+    } else {
+        0
+    }
+}
 
-    // Altitudes.
-    if ok(Field::AssignedForm) {
+/// The assigned, interim and requested altitudes. Returns the doubt bits.
+fn altitude_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) -> u8 {
+    let (ev, row) = (c.ev, c.row);
+    let flags = ev.flags.get(row).copied().unwrap_or(0);
+    if ok(c, Field::AssignedForm) {
         let form = ev.assigned_form.get(row).copied().unwrap_or(0);
         let value = ev.assigned_ft.get(row).copied().unwrap_or(0);
         let (a, b) = if form == ALT_FORM_BLOCK {
@@ -166,15 +252,15 @@ pub fn row_ops(
             )
         };
         if let Some(alt) = alt_from(form, value, a, b) {
-            let mut o = mk(OP_ASSIGN);
+            let mut o = mk(c, OP_ASSIGN);
             o.alt = alt;
             if form == ALT_FORM_AT_FIX {
                 o.fix = ev.fixalt_point.get(row).copied().unwrap_or([0; 12]);
             }
-            push(o, st);
+            push(o, st, out);
         }
     }
-    if ok(Field::InterimAlt) {
+    if ok(c, Field::InterimAlt) {
         let alt = if flags & FLAG_INTERIM_NIL != 0 {
             Alt {
                 form: ALT_NIL,
@@ -188,105 +274,150 @@ pub fn row_ops(
                 b_ft: 0,
             }
         };
-        let mut o = mk(OP_INTERIM);
+        let mut o = mk(c, OP_INTERIM);
         o.alt = alt;
-        push(o, st);
+        push(o, st, out);
     }
-    if ok(Field::RequestedForm) {
+    if ok(c, Field::RequestedForm) {
         let form = ev.requested_form.get(row).copied().unwrap_or(0);
         let value = ev.requested_ft.get(row).copied().unwrap_or(0);
         if let Some(alt) = alt_from(form, value, None, None) {
-            let mut o = mk(OP_REQUEST);
+            let mut o = mk(c, OP_REQUEST);
             o.alt = alt;
-            push(o, st);
+            push(o, st, out);
         }
     }
+    let bad = |fields: &[Field]| fields.iter().any(|f| field_error(ev, row, *f));
+    let mut doubt = 0;
+    if bad(&[Field::AssignedForm, Field::AssignedAlt]) {
+        doubt |= DOUBT_ASSIGNED;
+    }
+    if bad(&[Field::InterimAlt]) {
+        doubt |= DOUBT_INTERIM;
+    }
+    if bad(&[Field::RequestedForm]) {
+        doubt |= DOUBT_REQUESTED;
+    }
+    doubt
+}
 
-    // Ownership and handoff.
-    if ok(Field::ControllingUnit) {
+/// The controlling unit and the handoff. A unit the FAA gives as `???` says nothing, so it makes
+/// no operation; it is counted, and the field is in doubt. Returns the doubt bits.
+fn owner_handoff_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) -> u8 {
+    let (ev, row) = (c.ev, c.row);
+    let mut doubt = 0;
+    if ok(c, Field::ControllingUnit) {
         let u: [u8; 8] = ev.ctrl.get(row).copied().unwrap_or([0; 8]);
         if unit_code(&u) == "???" {
             st.owner_unknown += 1;
+            doubt |= DOUBT_OWNER;
         } else {
-            let mut o = mk(OP_OWNER);
+            let mut o = mk(c, OP_OWNER);
             o.unit_a = u;
-            push(o, st);
+            push(o, st, out);
         }
     }
-    // A unit the FAA gives as `???` says nothing, here as for the owner: no unit, counted.
-    let mut unknown_unit = false;
-    let mut unit = |f: Field, col: &[[u8; 8]]| -> Option<[u8; 8]> {
-        let u = if ok(f) { col.get(row).copied() } else { None };
-        if u.is_some_and(|u| unit_code(&u) == "???") {
-            unknown_unit = true;
-            return None;
+    if field_error(ev, row, Field::ControllingUnit) {
+        doubt |= DOUBT_OWNER;
+    }
+    // The units as stated, then as usable: a `???` unit is stated and says nothing.
+    let stated = |f: Field, col: &[[u8; 8]]| {
+        if ok(c, f) {
+            col.get(row).copied()
+        } else {
+            None
         }
-        u
     };
-    let (xfer, recv, acpt) = (
-        unit(Field::HandoffTransferring, &ev.xfer),
-        unit(Field::HandoffReceiving, &ev.recv),
-        unit(Field::HandoffAccepting, &ev.acpt),
+    let usable = |u: Option<[u8; 8]>| u.filter(|u| unit_code(u) != "???");
+    let (xfer_s, recv_s, acpt_s) = (
+        stated(Field::HandoffTransferring, &ev.xfer),
+        stated(Field::HandoffReceiving, &ev.recv),
+        stated(Field::HandoffAccepting, &ev.acpt),
     );
-    if ok(Field::HandoffEvent) {
+    let (xfer, recv, acpt) = (usable(xfer_s), usable(recv_s), usable(acpt_s));
+    if ok(c, Field::HandoffEvent) {
         let event = ev.handoff_event.get(row).copied().unwrap_or(0);
+        // The units the event needs, as stated: only those can make the event unknown.
+        let needed: &[Option<[u8; 8]>] = match event {
+            HANDOFF_INITIATION => &[xfer_s, recv_s],
+            HANDOFF_UPDATE => &[recv_s],
+            HANDOFF_ACCEPTANCE | HANDOFF_TAKE_CONTROL => &[acpt_s],
+            _ => &[],
+        };
+        let unknown_unit = needed.iter().flatten().any(|u| unit_code(u) == "???");
         let made = match event {
             HANDOFF_INITIATION => xfer.zip(recv).map(|(x, r)| {
-                let mut o = mk(OP_HO_INITIATE);
+                let mut o = mk(c, OP_HO_INITIATE);
                 o.unit_a = x;
                 o.unit_b = r;
                 o
             }),
             HANDOFF_UPDATE => recv.map(|r| {
-                let mut o = mk(OP_HO_UPDATE);
+                let mut o = mk(c, OP_HO_UPDATE);
                 o.unit_b = r;
                 o
             }),
             HANDOFF_ACCEPTANCE => acpt.map(|a| {
-                let mut o = mk(OP_HO_ACCEPT);
+                let mut o = mk(c, OP_HO_ACCEPT);
                 o.unit_b = a;
                 o
             }),
             HANDOFF_TAKE_CONTROL => acpt.map(|a| {
-                let mut o = mk(OP_HO_TAKE);
+                let mut o = mk(c, OP_HO_TAKE);
                 o.unit_b = a;
                 o
             }),
-            HANDOFF_RETRACTION => Some(mk(OP_HO_RETRACT)),
-            HANDOFF_FAILURE => Some(mk(OP_HO_FAIL)),
+            HANDOFF_RETRACTION => Some(mk(c, OP_HO_RETRACT)),
+            HANDOFF_FAILURE => Some(mk(c, OP_HO_FAIL)),
             _ => None,
         };
         match made {
-            Some(o) => push(o, st),
-            None if unknown_unit => st.handoff_unknown_unit += 1,
-            None => st.handoff_incomplete += 1,
+            Some(o) => push(o, st, out),
+            None => {
+                // The event happened and its operation cannot be made: the handoff held is in
+                // doubt.
+                doubt |= DOUBT_HANDOFF;
+                if unknown_unit {
+                    st.handoff_unknown_unit += 1;
+                } else {
+                    st.handoff_incomplete += 1;
+                }
+            }
         }
     } else if recv.is_some() {
         st.handoff_receiving_only += 1;
     }
+    if field_error(ev, row, Field::HandoffEvent) {
+        doubt |= DOUBT_HANDOFF;
+    }
+    doubt
+}
 
-    // Identity.
-    if ok(Field::AircraftAddress) {
+/// The address and the identity.
+fn identity_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) {
+    let ev = c.ev;
+    let row = c.row;
+    if ok(c, Field::AircraftAddress) {
         if let Some(&a) = ev.address.get(row) {
-            let mut o = mk(OP_ADDRESS);
+            let mut o = mk(c, OP_ADDRESS);
             o.address = a;
-            push(o, st);
+            push(o, st, out);
         }
     }
-    let callsign = ok(Field::Callsign)
+    let callsign = ok(c, Field::Callsign)
         .then(|| ev.callsign.get(row).copied())
         .flatten();
-    let dep = ok(Field::Departure)
+    let dep = ok(c, Field::Departure)
         .then(|| ev.departure.get(row).copied())
         .flatten();
-    let arr = ok(Field::Arrival)
+    let arr = ok(c, Field::Arrival)
         .then(|| ev.arrival.get(row).copied())
         .flatten();
     if callsign.is_some() || dep.is_some() || arr.is_some() {
-        let mut o = mk(OP_IDENTITY);
+        let mut o = mk(c, OP_IDENTITY);
         o.callsign = callsign.map_or([0; 8], norm_callsign);
         o.dep = dep.unwrap_or([0; 12]);
         o.arr = arr.unwrap_or([0; 12]);
-        push(o, st);
+        push(o, st, out);
     }
 }

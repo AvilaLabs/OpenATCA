@@ -164,7 +164,8 @@ fn actual_flight_operations_amend_clear_and_transfer_only_on_take() {
     assert_eq!(before_take.reserved_after_interim, [0; 4]);
     assert_eq!(before_take.reserved_before_identity_stamp, [0; 4]);
     assert_eq!(before_take.reserved_before_handoff_stamp, [0; 7]);
-    assert_eq!(before_take.reserved_tail, [0; 8]);
+    assert_eq!(before_take.reserved_tail, [0; 7]);
+    assert_eq!(before_take.doubt, 0);
     assert_eq!(
         before_take.effective_clearance.reserved_before_altitude,
         [0; 3]
@@ -718,4 +719,43 @@ fn identity_binding_requires_an_explicit_flight_operation_and_source_precision_i
             .address,
         0
     );
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn doubt_event_reaches_the_shared_view_bits_and_a_valid_value_clears_them() {
+    // The plan and owner are stated at 100..103 ms. A doubt event at 104 ms for owner (16) and
+    // interim altitude (4) sets bits 20 in the view and keeps the stored owner; the view helper
+    // reports exactly those bits. An owner restated at 105 ms clears bit 16 only, leaving 4.
+    let gufi = 0x44u128;
+    let mut table = driver(4, 4, 4);
+    for event in active_plan(gufi, ADDRESS, 100, 1) {
+        assert!(apply(&mut table, event).adapter_refusal.is_none());
+    }
+    let owner = FlightOperation::SetOwner {
+        unit: *b"ZAU12\0\0\0",
+    };
+    apply(&mut table, flight_event(gufi, ADDRESS, 103, 4, owner));
+    let outcome = apply(
+        &mut table,
+        flight_event(
+            gufi,
+            ADDRESS,
+            104,
+            5,
+            FlightOperation::SetDoubt {
+                mask: oa_flight::DOUBT_OWNER | oa_flight::DOUBT_INTERIM,
+            },
+        ),
+    );
+    assert_eq!(outcome.operation, Some(oa_flight::Outcome::Applied));
+    let view = flight_view_for_gufi(&mut table, gufi, CENTRE, 104).expect("view is available");
+    assert_eq!(view.doubt, 20);
+    assert!(view.in_doubt(oa_flight::DOUBT_OWNER));
+    assert!(!view.in_doubt(oa_flight::DOUBT_HANDOFF));
+    assert_eq!(view.owner_unit, *b"ZAU12\0\0\0");
+
+    apply(&mut table, flight_event(gufi, ADDRESS, 105, 6, owner));
+    let view = flight_view_for_gufi(&mut table, gufi, CENTRE, 105).expect("view is available");
+    assert_eq!(view.doubt, oa_flight::DOUBT_INTERIM);
 }

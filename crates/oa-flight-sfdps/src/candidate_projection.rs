@@ -5,16 +5,19 @@
 //! deliberately makes them unmatchable by the M4 event comparator. A future state comparison
 //! profile must define synchronized snapshot keys and its own time/matching policy before these
 //! rows can be compared. It does not infer SFDPS history or use `Stamp::msg` as an event key.
-//! Fixed output bound is 25 rows: sector, handoff, up to eight plan views, three altitude fields,
-//! and three identity fields. Route is not represented by `oa-flight` and is counted as absent
-//! from this projection rather than fabricated.
+//! A field in doubt (`Flight::doubt`: the source sent it malformed or unknown since) is emitted
+//! with `FieldState::Unknown` and no value, never as the value the record still holds.
+//! Fixed output bound is 16 rows ([`MAX_CANDIDATE_FLIGHT_RECORDS`]): sector, handoff, up to eight
+//! plan views, three altitude fields, and three identity fields. Route is not represented by
+//! `oa-flight` and is counted as absent from this projection rather than fabricated.
 //!
 //! Class: shell/offline projection. It has no I/O, allocation, clocks, or external dependencies.
 
 use oa_flight::{
     Alt, Flight, Stamp, View, ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR,
-    ALT_VFR_ON_TOP_PLUS, F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED,
-    MAX_VIEWS,
+    ALT_VFR_ON_TOP_PLUS, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER,
+    DOUBT_REQUESTED, DOUBT_STATUS, F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER,
+    F_REQUESTED, MAX_VIEWS,
 };
 use oa_migration_shadow::{
     BusinessKey, EventState, Family, FieldId, FieldState, FieldValue, KeyState, Observation,
@@ -22,10 +25,10 @@ use oa_migration_shadow::{
 };
 
 use crate::migration_adapter::{
-    empty_projected_observation, observation, ProjectedObservation, ProjectionError,
-    SNAPSHOT_FIELD_ARRIVAL, SNAPSHOT_FIELD_ASSIGNED_ALTITUDE, SNAPSHOT_FIELD_CALLSIGN,
-    SNAPSHOT_FIELD_DEPARTURE, SNAPSHOT_FIELD_FLIGHT_STATUS, SNAPSHOT_FIELD_INTERIM_ALTITUDE,
-    SNAPSHOT_FIELD_REQUESTED_ALTITUDE,
+    empty_projected_observation, interim_altitude_bytes, observation, ProjectedObservation,
+    ProjectionError, SNAPSHOT_FIELD_ARRIVAL, SNAPSHOT_FIELD_ASSIGNED_ALTITUDE,
+    SNAPSHOT_FIELD_CALLSIGN, SNAPSHOT_FIELD_DEPARTURE, SNAPSHOT_FIELD_FLIGHT_STATUS,
+    SNAPSHOT_FIELD_INTERIM_ALTITUDE, SNAPSHOT_FIELD_REQUESTED_ALTITUDE,
 };
 
 pub const MAX_CANDIDATE_FLIGHT_RECORDS: usize = 16;
@@ -233,6 +236,32 @@ fn altitude_value(
     })
 }
 
+/// The interim altitude as the comparator reads it: the migration adapter's own encoding (byte 0
+/// is 1 for nil, 0 for a value), not the form code the assigned and requested altitudes use.
+fn interim_value(id: FieldId, value: Alt) -> FieldValue {
+    let bytes = match value.form {
+        ALT_SIMPLE => interim_altitude_bytes(false, Some(value.a_ft)),
+        ALT_NIL => interim_altitude_bytes(true, None),
+        ALT_NONE => return empty(id, FieldState::Absent),
+        _ => return empty(id, FieldState::Invalid),
+    };
+    FieldValue {
+        id: id as u16,
+        state: FieldState::Present,
+        kind: ValueKind::Bytes32,
+        integer: 0,
+        bytes,
+    }
+}
+
+/// Which of the three altitude fields a value is: they are encoded differently.
+#[derive(Clone, Copy)]
+enum AltKind {
+    Assigned,
+    Interim,
+    Requested,
+}
+
 fn view_value(view: View) -> Result<FieldValue, CandidateProjectionError> {
     let mut value = [0; 32];
     value
@@ -323,7 +352,10 @@ pub fn project_candidate_flight(
     if stamp_is_empty(owner_stamp) {
         summary.unstamped_fields = summary.unstamped_fields.saturating_add(1);
     } else {
-        let owner = if has_bytes(&flight.owner) {
+        let in_doubt = flight.doubt & DOUBT_OWNER != 0;
+        let owner = if in_doubt {
+            empty(FieldId::SectorOwnerUnit, FieldState::Unknown)
+        } else if has_bytes(&flight.owner) {
             bytes(
                 FieldId::SectorOwnerUnit,
                 flight
@@ -334,7 +366,9 @@ pub fn project_candidate_flight(
         } else {
             empty(FieldId::SectorOwnerUnit, FieldState::Invalid)
         };
-        let sector = if !has_bytes(&flight.owner) {
+        let sector = if in_doubt {
+            empty(FieldId::SectorIdentifier, FieldState::Unknown)
+        } else if !has_bytes(&flight.owner) {
             empty(FieldId::SectorIdentifier, FieldState::Invalid)
         } else {
             match flight.owner.get(4..) {
@@ -361,29 +395,32 @@ pub fn project_candidate_flight(
     if stamp_is_empty(handoff_stamp) {
         summary.unstamped_fields = summary.unstamped_fields.saturating_add(1);
     } else {
+        let in_doubt = flight.doubt & DOUBT_HANDOFF != 0;
+        // A unit as held, or unknown while its field is in doubt.
+        let unit = |id: FieldId, held: &[u8], in_doubt: bool| {
+            if in_doubt {
+                empty(id, FieldState::Unknown)
+            } else if has_bytes(held) {
+                bytes(id, held)
+            } else {
+                empty(id, FieldState::Absent)
+            }
+        };
         let handoff = [
             empty(FieldId::HandoffKind, FieldState::Unsupported),
-            if has_bytes(&flight.ho_from) {
-                bytes(FieldId::HandoffTransferringUnit, &flight.ho_from)
-            } else {
-                empty(FieldId::HandoffTransferringUnit, FieldState::Absent)
-            },
-            if has_bytes(&flight.ho_to) {
-                bytes(FieldId::HandoffReceivingUnit, &flight.ho_to)
-            } else {
-                empty(FieldId::HandoffReceivingUnit, FieldState::Absent)
-            },
-            if has_bytes(&flight.ho_accepted_by) {
-                bytes(FieldId::HandoffAcceptingUnit, &flight.ho_accepted_by)
-            } else {
-                empty(FieldId::HandoffAcceptingUnit, FieldState::Absent)
-            },
+            unit(FieldId::HandoffTransferringUnit, &flight.ho_from, in_doubt),
+            unit(FieldId::HandoffReceivingUnit, &flight.ho_to, in_doubt),
+            unit(
+                FieldId::HandoffAcceptingUnit,
+                &flight.ho_accepted_by,
+                in_doubt,
+            ),
             empty(FieldId::HandoffPhase, FieldState::Unsupported),
-            if has_bytes(&flight.owner) {
-                bytes(FieldId::HandoffOwner, &flight.owner)
-            } else {
-                empty(FieldId::HandoffOwner, FieldState::Absent)
-            },
+            unit(
+                FieldId::HandoffOwner,
+                &flight.owner,
+                flight.doubt & DOUBT_OWNER != 0,
+            ),
         ];
         let item = record(Family::Handoff, source, handoff_stamp, &handoff)?;
         write(output, &mut written, item)?;
@@ -394,33 +431,36 @@ pub fn project_candidate_flight(
             summary.unstamped_fields = summary.unstamped_fields.saturating_add(1);
             continue;
         }
-        let item = amendment(
-            source,
-            view.stamp,
-            SNAPSHOT_FIELD_FLIGHT_STATUS,
-            view_value(*view)?,
-        )?;
+        let value = if flight.doubt & DOUBT_STATUS != 0 {
+            empty(FieldId::AmendmentValue, FieldState::Unknown)
+        } else {
+            view_value(*view)?
+        };
+        let item = amendment(source, view.stamp, SNAPSHOT_FIELD_FLIGHT_STATUS, value)?;
         write(output, &mut written, item)?;
     }
 
-    for (field, stamp_index, value, requested) in [
+    for (field, stamp_index, value, kind, doubt_bit) in [
         (
             SNAPSHOT_FIELD_ASSIGNED_ALTITUDE,
             F_ASSIGNED,
             flight.assigned,
-            false,
+            AltKind::Assigned,
+            DOUBT_ASSIGNED,
         ),
         (
             SNAPSHOT_FIELD_INTERIM_ALTITUDE,
             F_INTERIM,
             flight.interim,
-            false,
+            AltKind::Interim,
+            DOUBT_INTERIM,
         ),
         (
             SNAPSHOT_FIELD_REQUESTED_ALTITUDE,
             F_REQUESTED,
             flight.requested,
-            true,
+            AltKind::Requested,
+            DOUBT_REQUESTED,
         ),
     ] {
         let stamp = *flight
@@ -431,12 +471,17 @@ pub fn project_candidate_flight(
             summary.unstamped_fields = summary.unstamped_fields.saturating_add(1);
             continue;
         }
-        let item = amendment(
-            source,
-            stamp,
-            field,
-            altitude_value(FieldId::AmendmentValue, value, requested)?,
-        )?;
+        let id = FieldId::AmendmentValue;
+        let value = if flight.doubt & doubt_bit != 0 {
+            empty(id, FieldState::Unknown)
+        } else {
+            match kind {
+                AltKind::Interim => interim_value(id, value),
+                AltKind::Assigned => altitude_value(id, value, false)?,
+                AltKind::Requested => altitude_value(id, value, true)?,
+            }
+        };
+        let item = amendment(source, stamp, field, value)?;
         write(output, &mut written, item)?;
     }
 

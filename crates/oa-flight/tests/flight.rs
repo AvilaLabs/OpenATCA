@@ -1629,3 +1629,95 @@ fn every_flight_that_claims_an_address_is_counted_and_the_flying_ones_copied_new
     let c = flights_claiming_address(&lone, 0x777777, &mut Vec::new(), 8);
     assert_eq!((c.total, c.flying, c.sole_dropped), (1, 0, true));
 }
+
+fn doubt(key: FlightKey, ts: i64, mask: u8) -> Op {
+    let mut o = op(OP_DOUBT, key, ZAU, ts);
+    o.doubt = mask;
+    o
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_status_that_arrived_malformed_marks_the_plan_in_doubt_until_a_valid_status_comes() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    // Active at 1_000 ms. A CANCELLED message at 2_000 ms was malformed: the plan is still
+    // active in the record, and the flight says the status is in doubt.
+    assert_eq!(
+        apply(&mut t, &doubt(k, 2_000, DOUBT_STATUS)),
+        Outcome::Applied
+    );
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.doubt, DOUBT_STATUS);
+    assert_eq!(view_of(&f, &ZAU).unwrap().state, ST_ACTIVE);
+    // The same doubt again changes nothing (bit already set).
+    assert_eq!(
+        apply(&mut t, &doubt(k, 2_500, DOUBT_STATUS)),
+        Outcome::Unchanged
+    );
+    // A valid cancel at 3_000 ms clears the bit and takes the plan to cancelled.
+    assert_eq!(
+        apply(&mut t, &op(OP_CANCEL, k, ZAU, 3_000)),
+        Outcome::Applied
+    );
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.doubt, 0);
+    assert_eq!(view_of(&f, &ZAU).unwrap().state, ST_CANCELLED);
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn an_unknown_controlling_unit_marks_the_owner_in_doubt_until_a_valid_owner_comes() {
+    let mut t = table();
+    let k = gk(2);
+    live(&mut t, k);
+    apply(&mut t, &owner(k, 2_000, "ZAU12"));
+    // At 3_000 ms the controlling unit arrived as `???`: the owner held is ZAU12, in doubt.
+    assert_eq!(
+        apply(&mut t, &doubt(k, 3_000, DOUBT_OWNER)),
+        Outcome::Applied
+    );
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!((f.doubt, f.owner), (DOUBT_OWNER, code("ZAU12")));
+    // A malformed message older than the held owner (1_500 ms < 2_000 ms) is stale: refused.
+    let mut t2 = table();
+    live(&mut t2, k);
+    apply(&mut t2, &owner(k, 2_000, "ZAU12"));
+    assert_eq!(
+        apply(&mut t2, &doubt(k, 1_500, DOUBT_OWNER)),
+        Outcome::Refused(R_STALE)
+    );
+    assert_eq!(flight_get(&t2, &k).unwrap().doubt, 0);
+    // Restating the same owner later is a valid value for the field and clears the bit.
+    assert_eq!(apply(&mut t, &owner(k, 4_000, "ZAU12")), Outcome::Unchanged);
+    assert_eq!(flight_get(&t, &k).unwrap().doubt, 0);
+    // A bit of another field is untouched by an owner value.
+    apply(&mut t, &doubt(k, 5_000, DOUBT_OWNER | DOUBT_INTERIM));
+    apply(&mut t, &owner(k, 6_000, "ZMP07"));
+    assert_eq!(flight_get(&t, &k).unwrap().doubt, DOUBT_INTERIM);
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight() {
+    let mut t = table();
+    let k = gk(3);
+    live(&mut t, k);
+    assert_eq!(
+        apply(&mut t, &doubt(k, 2_000, 0)),
+        Outcome::Refused(R_BAD_VALUE)
+    );
+    assert_eq!(
+        apply(&mut t, &doubt(k, 2_000, 0x80)),
+        Outcome::Refused(R_BAD_VALUE)
+    );
+    assert_eq!(
+        apply(&mut t, &doubt(gk(99), 2_000, DOUBT_STATUS)),
+        Outcome::Refused(R_UNKNOWN_FLIGHT)
+    );
+    assert_eq!(flight_get(&t, &k).unwrap().doubt, 0);
+    // Every field has its own bit, and all of them can be held at once.
+    assert_eq!(apply(&mut t, &doubt(k, 2_000, DOUBT_ALL)), Outcome::Applied);
+    assert_eq!(flight_get(&t, &k).unwrap().doubt, DOUBT_ALL);
+}

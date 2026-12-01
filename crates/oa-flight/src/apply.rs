@@ -8,14 +8,16 @@ use crate::table::{
 use crate::types::{
     Alt, Conflict, Flight, FlightKey, FlightTable, Op, Outcome, Refusal, Stamp, View, ALT_AT_FIX,
     ALT_BLOCK, ALT_MAX_FT, ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS,
-    C_ADDRESS_TWICE, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, F_ADDRESS, F_ASSIGNED,
-    F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED, HO_ACCEPTED, HO_NONE, HO_OFFERED,
-    KEY_GUFI, KEY_TFMS, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
-    OP_DEPART, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
-    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_BAD_KEY,
-    R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW,
-    R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL,
-    ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    C_ADDRESS_TWICE, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
+    DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, F_ADDRESS,
+    F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED, HO_ACCEPTED, HO_NONE,
+    HO_OFFERED, KEY_GUFI, KEY_TFMS, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE,
+    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
+    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST,
+    OP_SET_PLAN, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING,
+    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
+    R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED,
+    ST_NONE, ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -41,6 +43,7 @@ pub fn op_new(kind: u8, key: FlightKey, centre: [u8; 4], ts_ms: i64, seen_ms: i6
         callsign: [0; 8],
         dep: [0; 12],
         arr: [0; 12],
+        doubt: 0,
     }
 }
 
@@ -297,12 +300,15 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
         }
         OP_ADDRESS => address_op(t, slot, op, avail),
         OP_IDENTITY => identity_op(t, slot, op, avail),
+        OP_DOUBT => doubt_op(t, slot, op),
         _ => Err(R_BAD_KEY),
     };
     match result {
         Ok(changed) => {
             if let Some(g) = t.flights.get_mut(slot as usize) {
                 g.last_avail_ms = avail;
+                // A valid value for a field (restated or new) ends the doubt about it.
+                g.doubt &= !doubt_cleared_by(op.kind);
                 if changed {
                     g.ops_applied = g.ops_applied.saturating_add(1);
                 }
@@ -314,6 +320,20 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
             }
         }
         Err(reason) => refuse(t, op, avail, reason, state),
+    }
+}
+
+/// The doubt bits a valid operation of this kind ends. A take of control sets the owner too.
+fn doubt_cleared_by(kind: u8) -> u8 {
+    match kind {
+        OP_SET_PLAN | OP_DEPART | OP_COMPLETE | OP_CANCEL | OP_DROP => DOUBT_STATUS,
+        OP_ASSIGN => DOUBT_ASSIGNED,
+        OP_INTERIM => DOUBT_INTERIM,
+        OP_REQUEST => DOUBT_REQUESTED,
+        OP_OWNER => DOUBT_OWNER,
+        OP_HO_TAKE => DOUBT_HANDOFF | DOUBT_OWNER,
+        OP_HO_INITIATE | OP_HO_UPDATE | OP_HO_ACCEPT | OP_HO_RETRACT | OP_HO_FAIL => DOUBT_HANDOFF,
+        _ => 0,
     }
 }
 
@@ -649,6 +669,47 @@ fn handoff_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<boo
         } else {
             t.stats.handoffs_failed += 1;
         }
+    }
+    Ok(true)
+}
+
+/// Marks the fields of `op.doubt` as in doubt. A field whose held value is newer than the
+/// operation is left alone (the malformed message is older than what the record holds); an
+/// operation with no field left is stale. `Ok(false)` when every bit was already set.
+fn doubt_op(t: &mut FlightTable, slot: u32, op: &Op) -> Result<bool, u8> {
+    if op.doubt == 0 || op.doubt & !DOUBT_ALL != 0 {
+        return Err(R_BAD_VALUE);
+    }
+    let f = *t.flights.get(slot as usize).ok_or(R_UNKNOWN_FLIGHT)?;
+    let held_ts = |field: usize| f.stamps.get(field).map_or(0, |s| s.ts_ms);
+    // The plan's time is that of the op's centre's view (the status is per centre).
+    let status_ts = f
+        .views
+        .iter()
+        .take(usize::from(f.n_views))
+        .find(|v| v.centre == op.centre)
+        .map_or(0, |v| v.stamp.ts_ms);
+    let mut bits = 0;
+    for (bit, ts) in [
+        (DOUBT_STATUS, status_ts),
+        (DOUBT_ASSIGNED, held_ts(F_ASSIGNED)),
+        (DOUBT_INTERIM, held_ts(F_INTERIM)),
+        (DOUBT_REQUESTED, held_ts(F_REQUESTED)),
+        (DOUBT_OWNER, held_ts(F_OWNER)),
+        (DOUBT_HANDOFF, held_ts(F_HANDOFF)),
+    ] {
+        if op.doubt & bit != 0 && op.ts_ms >= ts {
+            bits |= bit;
+        }
+    }
+    if bits == 0 {
+        return Err(R_STALE);
+    }
+    if f.doubt & bits == bits {
+        return Ok(false);
+    }
+    if let Some(g) = t.flights.get_mut(slot as usize) {
+        g.doubt |= bits;
     }
     Ok(true)
 }

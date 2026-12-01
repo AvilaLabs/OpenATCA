@@ -527,6 +527,21 @@ fn assigned_altitude_value(field: SourceField<AssignedAltitude>) -> FieldValue {
     }
 }
 
+/// The comparator's 32 bytes for an interim altitude: byte 0 is 1 for a nil (cleared) interim
+/// and 0 for a value, bytes 1 to 4 the value in feet, little endian (zero for a nil). One
+/// encoder for the migration adapter and the candidate projection, so a state and an event
+/// carrying the same interim altitude give the same bytes.
+pub(crate) fn interim_altitude_bytes(is_nil: bool, value_ft: Option<i32>) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    if let Some(first) = bytes.first_mut() {
+        *first = u8::from(is_nil);
+    }
+    if let (Some(value), Some(dst)) = (value_ft, bytes.get_mut(1..5)) {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 fn interim_altitude_value(
     field: SourceField<crate::migration_projection::InterimAltitude>,
 ) -> FieldValue {
@@ -535,19 +550,12 @@ fn interim_altitude_value(
             if altitude.is_nil && altitude.value_ft.is_none()
                 || !altitude.is_nil && altitude.value_ft.is_some() =>
         {
-            let mut bytes = [0; 32];
-            bytes[0] = u8::from(altitude.is_nil);
-            if let Some(value) = altitude.value_ft {
-                if let Some(dst) = bytes.get_mut(1..5) {
-                    dst.copy_from_slice(&value.to_le_bytes());
-                }
-            }
             FieldValue {
                 id: FieldId::AmendmentValue as u16,
                 state: FieldState::Present,
                 kind: ValueKind::Bytes32,
                 integer: 0,
-                bytes,
+                bytes: interim_altitude_bytes(altitude.is_nil, altitude.value_ft),
             }
         }
         (SourceFieldState::Present, Some(_)) => {

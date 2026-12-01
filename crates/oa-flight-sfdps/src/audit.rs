@@ -120,6 +120,9 @@ pub struct AuditStats {
     pub events_delivered: u64,
     pub rows_missing_key_or_time: u64,
     pub rows_without_operation: u64,
+    /// Messages the decoder could not fit in its row capacity and did not decode. A run with any
+    /// is INCOMPLETE.
+    pub not_decoded: u64,
     pub operations_applied: [u64; OP_COUNT],
     pub operations_unchanged: [u64; OP_COUNT],
     pub operations_refused: [[u64; R_COUNT]; OP_COUNT],
@@ -145,6 +148,7 @@ impl Default for AuditStats {
             events_delivered: 0,
             rows_missing_key_or_time: 0,
             rows_without_operation: 0,
+            not_decoded: 0,
             operations_applied: [0; OP_COUNT],
             operations_unchanged: [0; OP_COUNT],
             operations_refused: [[0; R_COUNT]; OP_COUNT],
@@ -427,6 +431,7 @@ mod counter_tests {
                 callsign: [0; 8],
                 dep: [0; 12],
                 arr: [0; 12],
+                doubt: 0,
             },
             outcome,
             state: None,

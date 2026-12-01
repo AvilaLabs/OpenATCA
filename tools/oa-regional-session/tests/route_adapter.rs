@@ -176,7 +176,8 @@ fn view(gufi: u128, plan_id: [u8; 12]) -> SharedFlightView {
         handoff_accepted_by: [0; 8],
         reserved_before_handoff_stamp: [0; 7],
         handoff_stamp: oa_flight::Stamp::default(),
-        reserved_tail: [0; 8],
+        doubt: 0,
+        reserved_tail: [0; 7],
     }
 }
 
@@ -547,7 +548,9 @@ fn explicit_interim_clear_stamp_remains_the_effective_state_provenance() {
         avail_ms: 9_000,
         msg: 2,
     };
-    let clearance = clearance_evidence(&flight);
+    let evidence = clearance_evidence(&flight);
+    assert!(!evidence.in_doubt);
+    let clearance = evidence.clearance;
     assert_eq!(clearance.form, t::ClearanceForm::Exact);
     assert_eq!(clearance.min_altitude_ft, 30_000);
     assert_eq!(
@@ -569,4 +572,70 @@ fn explicit_interim_clear_stamp_remains_the_effective_state_provenance() {
         route_issue(&store, &flight, &observed(), 10_000_000_000, 6).is_err(),
         "a future flight snapshot is refused at the requested cutoff"
     );
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_clearance_or_owner_in_doubt_is_never_issued_as_a_sure_value() {
+    // The view carries an exact 30,000 ft assigned clearance and a known owner. Expected: with no
+    // doubt the evidence is Exact 30,000 ft, not in doubt, and the issue names neither the owner
+    // nor the clearance as unavailable. A doubt on the assigned altitude (bit 2) or on the interim
+    // altitude (bit 4) flags the evidence in doubt and the issue reports the clearance as
+    // unavailable. A doubt on the owner (bit 16) leaves the clearance sure but reports the owner
+    // as unknown. The stored values are not altered by the doubt.
+    let gufi = 0x3333;
+    let mut store = store_with_route(gufi, PLAN);
+    let route_hash = store.revisions.first().unwrap().text_sha256;
+    let model = oa_regional_session::cli::synthetic_model().unwrap();
+    route_event(
+        &mut store,
+        &model,
+        &cursor(gufi, PLAN, 2, 2_000, 2_000, route_hash, "FIX:FIXA:K1:1:-"),
+    )
+    .unwrap();
+    let mut flight = view(gufi, PLAN);
+    flight.assigned.form = oa_flight::ALT_SIMPLE;
+    flight.assigned.a_ft = 30_000;
+    flight.assigned_stamp = oa_flight::Stamp {
+        ts_ms: 1_000,
+        avail_ms: 1_000,
+        msg: 1,
+    };
+    flight.interim.form = oa_flight::ALT_NIL;
+    flight.interim_stamp = flight.assigned_stamp;
+    flight.owner_unit = *b"ZAU12\0\0\0";
+    let issue = |flight: &SharedFlightView| {
+        route_issue(&store, flight, &observed(), 10_000_000_000, 5).unwrap()
+    };
+
+    let sure = clearance_evidence(&flight);
+    assert!(!sure.in_doubt);
+    assert_eq!(sure.clearance.form, t::ClearanceForm::Exact);
+    assert_eq!(sure.clearance.min_altitude_ft, 30_000);
+    let out = issue(&flight);
+    // The cursor makes the active leg known, so the horizons are available and the flags real.
+    assert_eq!(out.horizons[0].refusal, t::Refusal::None);
+    assert_eq!(out.model_flags & t::MODEL_CLEARANCE_UNAVAILABLE, 0);
+    assert_eq!(out.model_flags & t::MODEL_OWNER_UNKNOWN, 0);
+
+    for bit in [oa_flight::DOUBT_ASSIGNED, oa_flight::DOUBT_INTERIM] {
+        let mut doubtful = flight;
+        doubtful.doubt = bit;
+        let evidence = clearance_evidence(&doubtful);
+        assert!(evidence.in_doubt, "bit {bit}");
+        assert_eq!(doubtful.assigned.a_ft, 30_000);
+        let out = issue(&doubtful);
+        assert_ne!(
+            out.model_flags & t::MODEL_CLEARANCE_UNAVAILABLE,
+            0,
+            "bit {bit}"
+        );
+    }
+
+    let mut owner_doubt = flight;
+    owner_doubt.doubt = oa_flight::DOUBT_OWNER;
+    assert!(!clearance_evidence(&owner_doubt).in_doubt);
+    let out = issue(&owner_doubt);
+    assert_ne!(out.model_flags & t::MODEL_OWNER_UNKNOWN, 0);
+    assert_eq!(out.model_flags & t::MODEL_CLEARANCE_UNAVAILABLE, 0);
 }

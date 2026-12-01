@@ -94,6 +94,37 @@ pub struct EntryFidelity {
     pub response_is_openatca_difference: bool,
 }
 
+/// Why an entry was refused before it could act on a field the flight table marks as unreadable
+/// (`oa_flight::DOUBT_*`). The stored value is a last-known value, not a current one, so no
+/// authorization may rest on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoubtRefusal {
+    /// The command's authorization depends on the owner and the owner is in doubt.
+    OwnerInDoubt,
+    /// The command's authorization depends on the handoff state and that state is in doubt.
+    HandoffInDoubt,
+}
+
+const OWNER_IN_DOUBT: &str = "OWNER IN DOUBT - ENTRY REFUSED";
+const HANDOFF_IN_DOUBT: &str = "HANDOFF IN DOUBT - ENTRY REFUSED";
+
+impl DoubtRefusal {
+    fn message(self) -> &'static str {
+        match self {
+            Self::OwnerInDoubt => OWNER_IN_DOUBT,
+            Self::HandoffInDoubt => HANDOFF_IN_DOUBT,
+        }
+    }
+
+    fn from_message(message: &str) -> Option<Self> {
+        match message {
+            OWNER_IN_DOUBT => Some(Self::OwnerInDoubt),
+            HANDOFF_IN_DOUBT => Some(Self::HandoffInDoubt),
+            _ => None,
+        }
+    }
+}
+
 /// A submitted prototype entry and a status that contains no response text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // A7.2: one cold response record per submitted entry.
@@ -101,6 +132,8 @@ pub struct EntryReceipt {
     pub kind: Option<Kind>,
     pub outcome: EntryOutcome,
     pub fidelity: EntryFidelity,
+    /// Set when the refusal was a field in doubt rather than a rule or a core refusal.
+    pub doubt: Option<DoubtRefusal>,
 }
 
 /// A parsed command, no borrowed input or heap allocation (C3).
@@ -371,6 +404,7 @@ pub fn execute_prototype_entry(
             kind: None,
             outcome: EntryOutcome::Refused,
             fidelity: refused_entry_fidelity(),
+            doubt: None,
         };
     };
     let fidelity = entry_fidelity(command.kind);
@@ -379,9 +413,11 @@ pub fn execute_prototype_entry(
             kind: Some(command.kind),
             outcome: EntryOutcome::Refused,
             fidelity,
+            doubt: None,
         };
     }
-    let outcome = match execute(position, table, coordination, &command, context) {
+    let result = execute(position, table, coordination, &command, context);
+    let outcome = match result {
         Ok("NO CHANGE") => EntryOutcome::Unchanged,
         Ok(_) => EntryOutcome::Applied,
         Err(_) => EntryOutcome::Refused,
@@ -390,6 +426,7 @@ pub fn execute_prototype_entry(
         kind: Some(command.kind),
         outcome,
         fidelity,
+        doubt: result.err().and_then(DoubtRefusal::from_message),
     }
 }
 
@@ -494,6 +531,49 @@ pub struct Context {
     pub message: u64,
 }
 
+/// The doubt that blocks `kind`, if any. Accept and Control are authorized by the handoff target,
+/// so only the handoff matters to them. Every other flight-state command is authorized by the
+/// owner; Retract also acts on the offered handoff, so it needs both. Readout, route, offset and
+/// point-out acknowledgement never read either field and are not listed.
+fn doubt_refusal(f: &oa_flight::Flight, kind: Kind) -> Option<DoubtRefusal> {
+    let owner = f.doubt & oa_flight::DOUBT_OWNER != 0;
+    let handoff = f.doubt & oa_flight::DOUBT_HANDOFF != 0;
+    match kind {
+        Kind::Accept | Kind::Control if handoff => Some(DoubtRefusal::HandoffInDoubt),
+        Kind::Accept | Kind::Control => None,
+        Kind::Retract if owner => Some(DoubtRefusal::OwnerInDoubt),
+        Kind::Retract if handoff => Some(DoubtRefusal::HandoffInDoubt),
+        Kind::Annotation
+        | Kind::Voice
+        | Kind::PointOut
+        | Kind::Assigned
+        | Kind::Interim
+        | Kind::Offer
+            if owner =>
+        {
+            Some(DoubtRefusal::OwnerInDoubt)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `position` may act on the flight with a command of `kind`: a handoff target for Accept
+/// and Control, the owner for everything else. A field in doubt keeps its last value, so doubt is
+/// checked before that value is compared: "owned by us" read from a doubtful field is no answer.
+fn authorize(f: &oa_flight::Flight, position: &Position, kind: Kind) -> Result<(), &'static str> {
+    if let Some(refusal) = doubt_refusal(f, kind) {
+        return Err(refusal.message());
+    }
+    if matches!(kind, Kind::Accept | Kind::Control) {
+        if f.ho_to != position.sector {
+            return Err("NO HANDOFF TO THIS POSITION");
+        }
+    } else if f.owner != position.sector {
+        return Err("FLIGHT NOT OWNED BY THIS POSITION");
+    }
+    Ok(())
+}
+
 /// Executes one parsed OpenATCA prototype command against shared flight data. The returned text
 /// is prototype-only and must not be shown or described as an ERAM/STARS response; controller-
 /// facing adapters should use [`execute_prototype_entry`] and its typed status instead.
@@ -543,7 +623,6 @@ pub fn execute(
     if f.callsign != command.target || coordination.id != command.target {
         return Err("FLIGHT IDENTITY DOES NOT MATCH COMMAND");
     }
-    let ours = f.owner == position.sector;
     if command.kind == Kind::Readout {
         return Ok("FLIGHT PLAN READOUT");
     }
@@ -565,13 +644,7 @@ pub fn execute(
         coordination.acknowledged = 1;
         return Ok("POINT-OUT ACKNOWLEDGED");
     }
-    if matches!(command.kind, Kind::Accept | Kind::Control) {
-        if f.ho_to != position.sector {
-            return Err("NO HANDOFF TO THIS POSITION");
-        }
-    } else if !ours {
-        return Err("FLIGHT NOT OWNED BY THIS POSITION");
-    }
+    authorize(&f, position, command.kind)?;
     if command.kind == Kind::Annotation {
         coordination.annotation = command.text;
         return Ok("ANNOTATION UPDATED");

@@ -385,8 +385,68 @@ fn append_window_source_report(
         writeln!(report, "{label}_{field}\t{value}")
             .map_err(|_| "hour report formatting failed")?;
     }
+    append_sfdps_diagnostic_report(report, label, source)?;
     for (reason_index, count) in source.quarantine_reason_counts.iter().enumerate() {
         writeln!(report, "{label}_quarantine_reason_{reason_index}\t{count}")
+            .map_err(|_| "hour report formatting failed")?;
+    }
+    Ok(())
+}
+
+/// The SFDPS decoder and adapter counts of one source: every one the adapter keeps, so none is
+/// a count held only in memory.
+fn append_sfdps_diagnostic_report(
+    report: &mut String,
+    label: &str,
+    source: &oa_regional_session::recordings_stream::NormalizedInputCounts,
+) -> Result<(), String> {
+    use std::fmt::Write as FmtWrite;
+    for (field, value) in [
+        ("sfdps_field_errors", source.sfdps_field_errors),
+        ("sfdps_rejected_messages", source.sfdps_rejected_messages),
+        ("sfdps_payload_refused", source.sfdps_payload_refused),
+        (
+            "sfdps_timestamp_precision_refused",
+            source.sfdps_timestamp_precision_refused,
+        ),
+        (
+            "sfdps_frames_over_capacity",
+            source.sfdps_frames_over_capacity,
+        ),
+        ("sfdps_not_decoded", source.sfdps_not_decoded),
+        (
+            "sfdps_rows_not_decoded_capacity",
+            source.sfdps_rows_not_decoded_capacity,
+        ),
+        ("sfdps_sealed_messages", source.sfdps_sealed_messages),
+        ("sfdps_no_status", source.sfdps_no_status),
+        ("sfdps_handoff_incomplete", source.sfdps_handoff_incomplete),
+        (
+            "sfdps_handoff_unknown_unit",
+            source.sfdps_handoff_unknown_unit,
+        ),
+        (
+            "sfdps_handoff_receiving_only",
+            source.sfdps_handoff_receiving_only,
+        ),
+        (
+            "sfdps_departure_not_active",
+            source.sfdps_departure_not_active,
+        ),
+        ("sfdps_positions_unmapped", source.sfdps_positions_unmapped),
+        ("sfdps_unknown_elements", source.sfdps_unknown_elements),
+        ("sfdps_unknown_attributes", source.sfdps_unknown_attributes),
+        ("sfdps_unknown_overflow", source.sfdps_unknown_overflow),
+        (
+            "sfdps_unbound_flight_updates",
+            source.sfdps_unbound_flight_updates,
+        ),
+        (
+            "sfdps_output_capacity_refusals",
+            source.sfdps_output_capacity_refusals,
+        ),
+    ] {
+        writeln!(report, "{label}_{field}\t{value}")
             .map_err(|_| "hour report formatting failed")?;
     }
     Ok(())

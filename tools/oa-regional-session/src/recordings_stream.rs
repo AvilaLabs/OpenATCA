@@ -128,6 +128,25 @@ pub struct NormalizedInputCounts {
     pub invalid_operation_address: u64,
     pub sfdps_field_errors: u64,
     pub sfdps_rejected_messages: u64,
+    pub sfdps_payload_refused: u64,
+    pub sfdps_timestamp_precision_refused: u64,
+    pub sfdps_frames_over_capacity: u64,
+    /// Messages the decoder could not fit in its row table (lost rows), and the same count as
+    /// the adapter's capacity quarantine reports it.
+    pub sfdps_not_decoded: u64,
+    pub sfdps_rows_not_decoded_capacity: u64,
+    pub sfdps_sealed_messages: u64,
+    pub sfdps_no_status: u64,
+    pub sfdps_handoff_incomplete: u64,
+    pub sfdps_handoff_unknown_unit: u64,
+    pub sfdps_handoff_receiving_only: u64,
+    pub sfdps_departure_not_active: u64,
+    pub sfdps_positions_unmapped: u64,
+    pub sfdps_unknown_elements: u64,
+    pub sfdps_unknown_attributes: u64,
+    pub sfdps_unknown_overflow: u64,
+    pub sfdps_unbound_flight_updates: u64,
+    pub sfdps_output_capacity_refusals: u64,
 }
 
 const MAX_PENDING_NORMALIZED_EVENTS: usize = crate::recordings::MAX_ADSB_ROWS_PER_ADAPTATION;
@@ -1076,6 +1095,30 @@ fn accumulate_adapter_diagnostics(
             add!(invalid_operation_address);
             add!(sfdps_field_errors);
             add!(sfdps_rejected_messages);
+            add!(sfdps_payload_refused);
+            add!(sfdps_timestamp_precision_refused);
+            add!(sfdps_frames_over_capacity);
+            add!(sfdps_not_decoded);
+            add!(sfdps_rows_not_decoded_capacity);
+            add!(sfdps_sealed_messages);
+            add!(sfdps_no_status);
+            add!(sfdps_handoff_incomplete);
+            add!(sfdps_handoff_unknown_unit);
+            add!(sfdps_handoff_receiving_only);
+            add!(sfdps_departure_not_active);
+            add!(sfdps_positions_unmapped);
+            add!(sfdps_unknown_elements);
+            add!(sfdps_unknown_attributes);
+            add!(sfdps_unknown_overflow);
+            // Unprefixed in the adapter counts; at source index 1 they are SFDPS's alone.
+            source.sfdps_unbound_flight_updates = source
+                .sfdps_unbound_flight_updates
+                .checked_add(adapter.unbound_flight_updates)
+                .ok_or("sfdps_unbound_flight_updates aggregate overflow")?;
+            source.sfdps_output_capacity_refusals = source
+                .sfdps_output_capacity_refusals
+                .checked_add(adapter.output_capacity_refusals)
+                .ok_or("sfdps_output_capacity_refusals aggregate overflow")?;
             for (total, count) in source
                 .sfdps_emitted_operations
                 .iter_mut()
@@ -3684,6 +3727,351 @@ mod tests {
             Some(start + 17 * 60 * 1_000_000_000)
         );
         assert!(sfdps.full_window_covered);
+        Ok(())
+    }
+
+    use super::{accumulate_adapter_diagnostics, NormalizedInputCounts};
+    use crate::recordings::RecordedAdapterCounts;
+
+    /// Every field of the per-frame counts is named here and in the two readers below, with no
+    /// `..`, so a field added to `RecordedAdapterCounts` (or to the aggregate) stops the tests
+    /// from building until it is decided. Each count gets a distinct nonzero value.
+    fn sample_adapter_counts() -> RecordedAdapterCounts {
+        RecordedAdapterCounts {
+            frames_adsb: 7,
+            frames_sfdps: 14,
+            nonmessage_frames_refused: 21,
+            invalid_frame_metadata: 28,
+            cutoff_negative_refused: 35,
+            cutoff_zero_refused: 42,
+            cutoff_sealed_receipt_refused: 49,
+            cutoff_overflow_refused: 56,
+            cutoff_sealed_issue_refused: 63,
+            adsb_payload_refused: 70,
+            adsb_rows_in: 77,
+            adsb_rows_over_capacity: 84,
+            adsb_rows_dropped: 91,
+            adsb_ground_excluded: 98,
+            adsb_unknown_ground_refused: 105,
+            adsb_surface_obstacle_no_baro: 112,
+            adsb_ground_contradicted: 119,
+            adsb_source_ahead_refused: 126,
+            adsb_native_flag_values: [0; 256],
+            adsb_native_source_values: [0; 256],
+            adsb_source_time_regressions: 133,
+            adsb_rows_order_refused: 140,
+            adsb_velocity_unavailable: 147,
+            adsb_quality_removed: [0; 13],
+            adsb_quality_cache_capacity_refused: 154,
+            adsb_unknown_gufi_positions: 161,
+            sfdps_payload_refused: 168,
+            sfdps_timestamp_precision_refused: 175,
+            sfdps_rows_decoded: 182,
+            sfdps_rows_not_decoded_capacity: 189,
+            sfdps_frames_over_capacity: 196,
+            sfdps_rows_refused: 203,
+            sfdps_rows_no_operations: 210,
+            sfdps_no_status: 217,
+            sfdps_operations_unusable: 224,
+            sfdps_owner_unknown: 231,
+            sfdps_rows_positive_address: 238,
+            sfdps_rows_nonempty_callsign: 245,
+            sfdps_emitted_operations: core::array::from_fn(|i| i as u64 + 3),
+            sfdps_handoff_incomplete: 252,
+            sfdps_handoff_unknown_unit: 259,
+            sfdps_handoff_receiving_only: 266,
+            sfdps_departure_not_active: 273,
+            sfdps_not_decoded: 280,
+            sfdps_sealed_messages: 287,
+            sfdps_positions_unmapped: 294,
+            sfdps_field_errors: 301,
+            sfdps_rejected_messages: 308,
+            sfdps_unknown_elements: 315,
+            sfdps_unknown_attributes: 322,
+            sfdps_unknown_overflow: 329,
+            unsupported_operations: core::array::from_fn(|i| i as u64 + 3),
+            invalid_operation_time: 336,
+            source_after_receipt: 343,
+            invalid_operation_identity: 350,
+            invalid_operation_centre: 357,
+            invalid_operation_address: 364,
+            unbound_flight_updates: 371,
+            invalid_position_rows: 378,
+            output_capacity_refusals: 385,
+            receipt_groups_over_capacity: 392,
+            receipt_group_events_refused: 399,
+            candidate_events_before_receipt_filter: 406,
+            receipt_groups_over_frame_capacity: 413,
+            receipt_frame_capacity_events_refused: 420,
+            receipt_gap_groups_refused: 427,
+            receipt_gap_events_refused: 434,
+            unprocessed_frames: 441,
+            events_emitted: 448,
+        }
+    }
+
+    /// The SFDPS counts of one frame, by the name they have in the aggregate. The fields left
+    /// `_` are not SFDPS counts: the ADS-B ones (aggregated at source 0) and the frame, cutoff
+    /// and receipt-group counts both sources share, which the stream state and the summary keep.
+    fn adapter_sfdps_scalars(adapter: &RecordedAdapterCounts) -> Vec<(&'static str, u64)> {
+        let RecordedAdapterCounts {
+            frames_adsb: _,
+            frames_sfdps: _,
+            nonmessage_frames_refused: _,
+            invalid_frame_metadata: _,
+            cutoff_negative_refused: _,
+            cutoff_zero_refused: _,
+            cutoff_sealed_receipt_refused: _,
+            cutoff_overflow_refused: _,
+            cutoff_sealed_issue_refused: _,
+            adsb_payload_refused: _,
+            adsb_rows_in: _,
+            adsb_rows_over_capacity: _,
+            adsb_rows_dropped: _,
+            adsb_ground_excluded: _,
+            adsb_unknown_ground_refused: _,
+            adsb_surface_obstacle_no_baro: _,
+            adsb_ground_contradicted: _,
+            adsb_source_ahead_refused: _,
+            adsb_native_flag_values: _,
+            adsb_native_source_values: _,
+            adsb_source_time_regressions: _,
+            adsb_rows_order_refused: _,
+            adsb_velocity_unavailable: _,
+            adsb_quality_removed: _,
+            adsb_quality_cache_capacity_refused: _,
+            adsb_unknown_gufi_positions: _,
+            sfdps_payload_refused,
+            sfdps_timestamp_precision_refused,
+            sfdps_rows_decoded,
+            sfdps_rows_not_decoded_capacity,
+            sfdps_frames_over_capacity,
+            sfdps_rows_refused,
+            sfdps_rows_no_operations,
+            sfdps_no_status,
+            sfdps_operations_unusable,
+            sfdps_owner_unknown,
+            sfdps_rows_positive_address,
+            sfdps_rows_nonempty_callsign,
+            sfdps_emitted_operations: _,
+            sfdps_handoff_incomplete,
+            sfdps_handoff_unknown_unit,
+            sfdps_handoff_receiving_only,
+            sfdps_departure_not_active,
+            sfdps_not_decoded,
+            sfdps_sealed_messages,
+            sfdps_positions_unmapped,
+            sfdps_field_errors,
+            sfdps_rejected_messages,
+            sfdps_unknown_elements,
+            sfdps_unknown_attributes,
+            sfdps_unknown_overflow,
+            unsupported_operations: _,
+            invalid_operation_time,
+            source_after_receipt,
+            invalid_operation_identity,
+            invalid_operation_centre,
+            invalid_operation_address,
+            unbound_flight_updates,
+            invalid_position_rows: _,
+            output_capacity_refusals,
+            receipt_groups_over_capacity: _,
+            receipt_group_events_refused: _,
+            candidate_events_before_receipt_filter: _,
+            receipt_groups_over_frame_capacity: _,
+            receipt_frame_capacity_events_refused: _,
+            receipt_gap_groups_refused: _,
+            receipt_gap_events_refused: _,
+            unprocessed_frames: _,
+            events_emitted: _,
+        } = *adapter;
+        vec![
+            ("sfdps_payload_refused", sfdps_payload_refused),
+            (
+                "sfdps_timestamp_precision_refused",
+                sfdps_timestamp_precision_refused,
+            ),
+            ("sfdps_rows_decoded", sfdps_rows_decoded),
+            (
+                "sfdps_rows_not_decoded_capacity",
+                sfdps_rows_not_decoded_capacity,
+            ),
+            ("sfdps_frames_over_capacity", sfdps_frames_over_capacity),
+            ("sfdps_rows_refused", sfdps_rows_refused),
+            ("sfdps_rows_no_operations", sfdps_rows_no_operations),
+            ("sfdps_no_status", sfdps_no_status),
+            ("sfdps_operations_unusable", sfdps_operations_unusable),
+            ("sfdps_owner_unknown", sfdps_owner_unknown),
+            ("sfdps_rows_positive_address", sfdps_rows_positive_address),
+            ("sfdps_rows_nonempty_callsign", sfdps_rows_nonempty_callsign),
+            ("sfdps_handoff_incomplete", sfdps_handoff_incomplete),
+            ("sfdps_handoff_unknown_unit", sfdps_handoff_unknown_unit),
+            ("sfdps_handoff_receiving_only", sfdps_handoff_receiving_only),
+            ("sfdps_departure_not_active", sfdps_departure_not_active),
+            ("sfdps_not_decoded", sfdps_not_decoded),
+            ("sfdps_sealed_messages", sfdps_sealed_messages),
+            ("sfdps_positions_unmapped", sfdps_positions_unmapped),
+            ("sfdps_field_errors", sfdps_field_errors),
+            ("sfdps_rejected_messages", sfdps_rejected_messages),
+            ("sfdps_unknown_elements", sfdps_unknown_elements),
+            ("sfdps_unknown_attributes", sfdps_unknown_attributes),
+            ("sfdps_unknown_overflow", sfdps_unknown_overflow),
+            ("invalid_operation_time", invalid_operation_time),
+            ("invalid_operation_identity", invalid_operation_identity),
+            ("invalid_operation_centre", invalid_operation_centre),
+            ("invalid_operation_address", invalid_operation_address),
+            ("source_after_receipt", source_after_receipt),
+            ("sfdps_unbound_flight_updates", unbound_flight_updates),
+            ("sfdps_output_capacity_refusals", output_capacity_refusals),
+        ]
+    }
+
+    /// The same counts as the aggregate holds them.
+    fn aggregate_sfdps_scalars(aggregate: &NormalizedInputCounts) -> Vec<(&'static str, u64)> {
+        let NormalizedInputCounts {
+            message_frames: _,
+            candidate_events_before_receipt_filter: _,
+            max_candidate_events_per_frame: _,
+            outside_window_events: _,
+            adsb_warmup_events: _,
+            adsb_quality_cache_capacity_refused: _,
+            receipt_groups_over_capacity: _,
+            receipt_group_events_refused: _,
+            quarantine_rows: _,
+            quarantine_reason_counts: _,
+            adsb_rows_in: _,
+            adsb_rows_dropped: _,
+            adsb_quality_removed: _,
+            adsb_ground_excluded: _,
+            adsb_unknown_ground_refused: _,
+            adsb_surface_obstacle_no_baro: _,
+            adsb_ground_contradicted: _,
+            adsb_source_ahead_refused: _,
+            adsb_source_time_regressions: _,
+            adsb_rows_order_refused: _,
+            adsb_velocity_unavailable: _,
+            adsb_unknown_gufi_positions: _,
+            invalid_position_rows: _,
+            source_after_receipt,
+            sfdps_rows_decoded,
+            sfdps_rows_refused,
+            sfdps_rows_no_operations,
+            sfdps_operations_unusable,
+            sfdps_owner_unknown,
+            sfdps_rows_positive_address,
+            sfdps_rows_nonempty_callsign,
+            sfdps_emitted_operations: _,
+            sfdps_unsupported_operations: _,
+            invalid_operation_time,
+            invalid_operation_identity,
+            invalid_operation_centre,
+            invalid_operation_address,
+            sfdps_field_errors,
+            sfdps_rejected_messages,
+            sfdps_payload_refused,
+            sfdps_timestamp_precision_refused,
+            sfdps_frames_over_capacity,
+            sfdps_not_decoded,
+            sfdps_rows_not_decoded_capacity,
+            sfdps_sealed_messages,
+            sfdps_no_status,
+            sfdps_handoff_incomplete,
+            sfdps_handoff_unknown_unit,
+            sfdps_handoff_receiving_only,
+            sfdps_departure_not_active,
+            sfdps_positions_unmapped,
+            sfdps_unknown_elements,
+            sfdps_unknown_attributes,
+            sfdps_unknown_overflow,
+            sfdps_unbound_flight_updates,
+            sfdps_output_capacity_refusals,
+        } = *aggregate;
+        vec![
+            ("source_after_receipt", source_after_receipt),
+            ("sfdps_rows_decoded", sfdps_rows_decoded),
+            ("sfdps_rows_refused", sfdps_rows_refused),
+            ("sfdps_rows_no_operations", sfdps_rows_no_operations),
+            ("sfdps_operations_unusable", sfdps_operations_unusable),
+            ("sfdps_owner_unknown", sfdps_owner_unknown),
+            ("sfdps_rows_positive_address", sfdps_rows_positive_address),
+            ("sfdps_rows_nonempty_callsign", sfdps_rows_nonempty_callsign),
+            ("invalid_operation_time", invalid_operation_time),
+            ("invalid_operation_identity", invalid_operation_identity),
+            ("invalid_operation_centre", invalid_operation_centre),
+            ("invalid_operation_address", invalid_operation_address),
+            ("sfdps_field_errors", sfdps_field_errors),
+            ("sfdps_rejected_messages", sfdps_rejected_messages),
+            ("sfdps_payload_refused", sfdps_payload_refused),
+            (
+                "sfdps_timestamp_precision_refused",
+                sfdps_timestamp_precision_refused,
+            ),
+            ("sfdps_frames_over_capacity", sfdps_frames_over_capacity),
+            ("sfdps_not_decoded", sfdps_not_decoded),
+            (
+                "sfdps_rows_not_decoded_capacity",
+                sfdps_rows_not_decoded_capacity,
+            ),
+            ("sfdps_sealed_messages", sfdps_sealed_messages),
+            ("sfdps_no_status", sfdps_no_status),
+            ("sfdps_handoff_incomplete", sfdps_handoff_incomplete),
+            ("sfdps_handoff_unknown_unit", sfdps_handoff_unknown_unit),
+            ("sfdps_handoff_receiving_only", sfdps_handoff_receiving_only),
+            ("sfdps_departure_not_active", sfdps_departure_not_active),
+            ("sfdps_positions_unmapped", sfdps_positions_unmapped),
+            ("sfdps_unknown_elements", sfdps_unknown_elements),
+            ("sfdps_unknown_attributes", sfdps_unknown_attributes),
+            ("sfdps_unknown_overflow", sfdps_unknown_overflow),
+            ("sfdps_unbound_flight_updates", sfdps_unbound_flight_updates),
+            (
+                "sfdps_output_capacity_refusals",
+                sfdps_output_capacity_refusals,
+            ),
+        ]
+    }
+
+    // REQ: OA-REG-029
+    #[test]
+    fn every_sfdps_count_of_the_adapter_reaches_the_aggregate() -> Result<(), Box<dyn Error>> {
+        let adapter = sample_adapter_counts();
+        let mut aggregate = NormalizedInputCounts::default();
+        // Two frames: the aggregate holds exactly twice each per-frame count.
+        for _ in 0..2 {
+            accumulate_adapter_diagnostics(&mut aggregate, &adapter, 1)?;
+        }
+        let per_frame = adapter_sfdps_scalars(&adapter);
+        let total = aggregate_sfdps_scalars(&aggregate);
+        assert_eq!(
+            per_frame.len(),
+            total.len(),
+            "the aggregate has a field for every count"
+        );
+        for (name, one) in &per_frame {
+            let both = total.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+            assert!(*one > 0, "{name}: the sample gives every count a value");
+            assert_eq!(
+                both,
+                Some(2 * one),
+                "{name} is carried through the aggregate"
+            );
+        }
+        // Operation counts by kind.
+        for (name, one, both) in [
+            (
+                "sfdps_emitted_operations",
+                adapter.sfdps_emitted_operations,
+                aggregate.sfdps_emitted_operations,
+            ),
+            (
+                "unsupported_operations",
+                adapter.unsupported_operations,
+                aggregate.sfdps_unsupported_operations,
+            ),
+        ] {
+            for (kind, (a, b)) in one.iter().zip(both.iter()).enumerate() {
+                assert_eq!(*b, 2 * a, "{name}[{kind}] is carried through the aggregate");
+            }
+        }
         Ok(())
     }
 }

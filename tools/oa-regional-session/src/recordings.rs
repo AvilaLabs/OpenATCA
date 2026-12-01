@@ -12,11 +12,11 @@ use oa_adsb::{
 };
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
-    Alt, ALT_NIL, ALT_SIMPLE, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
-    OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
+    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
+    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
 };
-use oa_flight_sfdps::{row_ops, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
+use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
 use oa_quarantine::{
     queue_new, route_input, Disposition, InputIdentity, InputOutcome, InputSource, QuarantineEvent,
     QuarantineQueue, ReasonFlags, SourceStats, REASON_ALTITUDE_ROUTE_INVALID,
@@ -2563,7 +2563,7 @@ fn adapt_sfdps_frame(
         let mut ops = Vec::new();
         ops.try_reserve_exact(MAX_OPS_PER_MESSAGE)
             .map_err(|_| AdapterError::AllocationRefused)?;
-        row_ops(
+        row_ops_with_doubt(
             &events,
             row,
             seen_ms,
@@ -2677,6 +2677,7 @@ fn adapt_sfdps_frame(
                 callsign: op.callsign,
                 dep: op.dep,
                 arr: op.arr,
+                doubt: op.doubt,
             }) {
                 Some((operation, address)) => {
                     let Some(source_ns) = op.ts_ms.checked_mul(1_000_000) else {
@@ -2836,6 +2837,7 @@ struct NormalizedFlightOperationInput {
     callsign: [u8; 8],
     dep: [u8; 12],
     arr: [u8; 12],
+    doubt: u8,
 }
 
 fn normalized_flight_operation(
@@ -2853,6 +2855,7 @@ fn normalized_flight_operation(
         callsign,
         dep,
         arr,
+        doubt,
     } = input;
     let op = match kind {
         OP_SET_PLAN if valid_padded_code(&plan_id) => FlightOperation::SetPlan {
@@ -2881,6 +2884,9 @@ fn normalized_flight_operation(
             }
         }
         OP_ADDRESS => FlightOperation::SetAddress,
+        OP_DOUBT if doubt != 0 && doubt & !DOUBT_ALL == 0 => {
+            FlightOperation::SetDoubt { mask: doubt }
+        }
         OP_IDENTITY
             if (callsign != [0; 8] || dep != [0; 12] || arr != [0; 12])
                 && valid_optional_padded_ascii(&callsign)
@@ -3299,6 +3305,12 @@ fn append_recorded_event_payload(
                     )
                 }
                 FlightOperation::SetAddress => write!(out, "\tADDRESS"),
+                FlightOperation::SetDoubt { mask } => {
+                    if mask == 0 || mask & !DOUBT_ALL != 0 {
+                        return Err(AdapterError::InvalidField);
+                    }
+                    write!(out, "\tDOUBT\t{mask}")
+                }
                 FlightOperation::SetIdentity {
                     callsign,
                     departure,
@@ -4289,6 +4301,7 @@ mod tests {
             callsign: [0; 8],
             dep: [0; 12],
             arr: [0; 12],
+            doubt: 0,
         });
         assert_eq!(
             set,
@@ -4314,6 +4327,7 @@ mod tests {
             callsign: [0; 8],
             dep: [0; 12],
             arr: [0; 12],
+            doubt: 0,
         });
         assert_eq!(block, None);
         let initiation = normalized_flight_operation(NormalizedFlightOperationInput {
@@ -4327,8 +4341,36 @@ mod tests {
             callsign: [0; 8],
             dep: [0; 12],
             arr: [0; 12],
+            doubt: 0,
         });
         assert_eq!(initiation, None);
+    }
+
+    // REQ: OA-FLT-045
+    #[test]
+    fn doubt_operation_maps_to_a_normalized_event_and_is_never_unknown() {
+        use crate::input::FlightOperation;
+        // Expected: a non-empty mask inside DOUBT_ALL (63) maps to SetDoubt with that mask and no
+        // address; an empty mask or a bit outside DOUBT_ALL (64) has no meaning and is refused.
+        let input = |doubt| NormalizedFlightOperationInput {
+            kind: OP_DOUBT,
+            alt: Alt::default(),
+            plan_id: [0; 12],
+            state: 0,
+            unit_a: [0; 8],
+            unit_b: [0; 8],
+            address: 0,
+            callsign: [0; 8],
+            dep: [0; 12],
+            arr: [0; 12],
+            doubt,
+        };
+        assert_eq!(
+            normalized_flight_operation(input(oa_flight::DOUBT_OWNER | oa_flight::DOUBT_HANDOFF)),
+            Some((FlightOperation::SetDoubt { mask: 48 }, 0))
+        );
+        assert_eq!(normalized_flight_operation(input(0)), None);
+        assert_eq!(normalized_flight_operation(input(64)), None);
     }
 
     fn sfdps_short_codes_adaptation() -> (RecordedAdaptation, i64) {
@@ -4441,6 +4483,72 @@ mod tests {
             reparsed.push(crate::input::parse_event_line(row).unwrap());
         }
         assert_eq!(reparsed, adapted.events);
+    }
+
+    // REQ: OA-FLT-045
+    #[test]
+    fn sfdps_doubt_operation_is_emitted_serialized_applied_and_reaches_the_view() {
+        // The first message states `unitIdentifier="???"`, an unreadable owner, so the importer
+        // must emit one doubt operation carrying the owner bit with it. Expected: it is counted as
+        // emitted, never as unsupported, no row is refused, it survives serialization, and once
+        // applied the session view of that flight carries DOUBT_OWNER. The second message states
+        // a valid owner, so applying it clears the bit.
+        let (adapted, _) = sfdps_short_codes_adaptation();
+        let doubt_index = usize::from(OP_DOUBT);
+        assert!(adapted.counts.sfdps_emitted_operations[doubt_index] >= 1);
+        assert_eq!(adapted.counts.unsupported_operations[doubt_index], 0);
+        assert_eq!(adapted.counts.sfdps_rows_refused, 0);
+        let doubts: Vec<_> = adapted
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    EventKind::Flight(crate::input::FlightOperation::SetDoubt { .. })
+                )
+            })
+            .collect();
+        assert!(doubts.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Flight(crate::input::FlightOperation::SetDoubt { mask })
+                if mask & oa_flight::DOUBT_OWNER != 0
+        )));
+        let serialized = serialize_recorded_events(&adapted.events).unwrap();
+        let reparsed: Vec<_> = serialized
+            .split_terminator('\n')
+            .skip(1)
+            .map(|row| crate::input::parse_event_line(row).unwrap())
+            .collect();
+        assert_eq!(reparsed, adapted.events);
+
+        let mut driver = crate::flight::flight_driver_new(crate::flight::FlightDriverConfig {
+            flight_capacity: 8,
+            refusal_log_capacity: 16,
+            conflict_log_capacity: 16,
+        })
+        .unwrap();
+        let gufi = oa_fixm::parse_uuid(b"11111111-2222-3333-4444-555555555555").unwrap();
+        let first_message = adapted.events[0].source_message_id;
+        let cutoff_ms = adapted.events.last().unwrap().receipt_ns / 1_000_000;
+        let mut checked_first = false;
+        for event in &adapted.events {
+            if !checked_first && event.source_message_id != first_message {
+                let view =
+                    crate::flight::flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", cutoff_ms)
+                        .unwrap();
+                assert!(view.in_doubt(oa_flight::DOUBT_OWNER));
+                checked_first = true;
+            }
+            let outcome = crate::flight::flight_apply_event(&mut driver, event).unwrap();
+            assert!(matches!(
+                outcome.operation,
+                Some(oa_flight::Outcome::Applied | oa_flight::Outcome::Unchanged)
+            ));
+        }
+        assert!(checked_first);
+        let view =
+            crate::flight::flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", cutoff_ms).unwrap();
+        assert!(!view.in_doubt(oa_flight::DOUBT_OWNER));
     }
 
     #[test]

@@ -1195,9 +1195,25 @@ fn later_stamp(a: oa_flight::Stamp, b: oa_flight::Stamp) -> oa_flight::Stamp {
     }
 }
 
+/// The predictor's clearance evidence plus whether the clearance is in doubt. A clearance is in
+/// doubt when the assigned or the interim altitude is marked unreadable: an unreadable interim
+/// could override the assigned value, so either bit makes the whole result unsure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearanceEvidence {
+    pub clearance: t::Clearance,
+    pub in_doubt: bool,
+}
+
 /// Build the predictor's effective-clearance evidence from the separately stamped assigned and
 /// interim fields. Explicit interim NIL uses assigned value with the later field stamp.
-pub fn clearance_evidence(view: &SharedFlightView) -> t::Clearance {
+pub fn clearance_evidence(view: &SharedFlightView) -> ClearanceEvidence {
+    ClearanceEvidence {
+        clearance: clearance_value(view),
+        in_doubt: view.in_doubt(oa_flight::DOUBT_ASSIGNED | oa_flight::DOUBT_INTERIM),
+    }
+}
+
+fn clearance_value(view: &SharedFlightView) -> t::Clearance {
     // SharedFlightView retains assigned and interim values and stamps independently. Its
     // effective_clearance is a convenience summary; derive the supported form here from those
     // source fields so unsupported non-NIL interim forms cannot fall back to assigned. For an
@@ -1453,12 +1469,18 @@ fn prepare_route_issue(
         vertical_rate_fpm: observed.vertical_rate_fpm,
         groundspeed_mmps: speed as u32,
     };
+    // An owner marked in doubt is reported as unknown, which the predictor already degrades on.
+    let owner_in_doubt = view.in_doubt(oa_flight::DOUBT_OWNER);
     let owner = t::OwnerProvenance {
         source_ms: view.owner_stamp.ts_ms,
         available_ms: view.owner_stamp.avail_ms,
         message_id: view.owner_stamp.msg,
-        owner_unit: view.owner_unit,
-        owner_state: if view.owner_unit == [0; 8] {
+        owner_unit: if owner_in_doubt {
+            [0; 8]
+        } else {
+            view.owner_unit
+        },
+        owner_state: if owner_in_doubt || view.owner_unit == [0; 8] {
             t::OwnerState::Unknown
         } else {
             t::OwnerState::Known
@@ -1475,6 +1497,17 @@ fn prepare_route_issue(
         reserved: [0; 4],
     };
     let target = points.last().ok_or("converted route is empty")?.fix;
+    let evidence = clearance_evidence(view);
+    let mut clearance = evidence.clearance;
+    if evidence.in_doubt {
+        // Never hand a doubtful altitude to the predictor as a sure clearance: the unsupported
+        // form keeps the stamps, drops the levels, degrades the issue and refuses the vertical
+        // profile.
+        clearance.form = t::ClearanceForm::Unsupported;
+        clearance.min_altitude_ft = t::NO_ALTITUDE_FT;
+        clearance.max_altitude_ft = t::NO_ALTITUDE_FT;
+        clearance.altitude_at_fix_ft = t::NO_ALTITUDE_FT;
+    }
     Ok(PreparedRouteIssue {
         key,
         route,
@@ -1483,7 +1516,7 @@ fn prepare_route_issue(
         owner,
         route_cursor: cursor,
         track,
-        clearance: clearance_evidence(view),
+        clearance,
         eta_target: t::EtaTarget {
             present: true,
             fix: target,

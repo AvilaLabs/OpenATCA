@@ -209,3 +209,95 @@ fn position_preferences_are_separate_while_annotations_are_shared() {
     apply(&mut a, &mut t, &mut c, "VCI UAL901", 2004).unwrap();
     assert_eq!(c.voice, 1);
 }
+
+fn doubt_op(ts: i64, msg: u64, mask: u8) -> Op {
+    let mut op = op_new(OP_DOUBT, key_gufi(1), *b"ZAU\0", ts, ts, msg);
+    op.doubt = mask;
+    op
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn an_owner_in_doubt_refuses_owner_authorized_commands_until_a_valid_owner_clears_it() {
+    // The seed owns the flight at ZAU12 (owner stamp 1002). A doubt op at 2000 is newer than that
+    // stamp so it sets the owner bit and leaves the stored value. Expected, step by step: before
+    // the bit, QZ 300 is allowed; with the bit, every command authorized by the owner is refused
+    // with OwnerInDoubt (for the owner and for a non-owner alike, since neither answer is known),
+    // and the assigned value is unchanged; a restated owner at 2002 clears the bit and QZ 280 is
+    // allowed again. Commands that never read the owner (readout, route display) stay allowed.
+    let (mut t, mut a, mut b, mut c) = seed();
+    apply(&mut a, &mut t, &mut c, "QZ 300 UAL901", 2000).unwrap();
+    assert_eq!(
+        flights_apply(&mut t, &doubt_op(2001, 20, DOUBT_OWNER)),
+        Outcome::Applied
+    );
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().doubt, DOUBT_OWNER);
+    for entry in [
+        "QZ 280 UAL901",
+        "QQ 290 UAL901",
+        "QS NOTE UAL901",
+        "HO ZAU13 UAL901",
+        "VCI UAL901",
+        "PO ZAU13 UAL901",
+        "CANCEL UAL901",
+    ] {
+        assert_eq!(
+            apply(&mut a, &mut t, &mut c, entry, 2002),
+            Err("OWNER IN DOUBT - ENTRY REFUSED"),
+            "{entry}"
+        );
+    }
+    assert_eq!(
+        apply(&mut b, &mut t, &mut c, "QZ 280 UAL901", 2002),
+        Err("OWNER IN DOUBT - ENTRY REFUSED")
+    );
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().assigned.a_ft, 30000);
+    assert!(apply(&mut a, &mut t, &mut c, "QF UAL901", 2002).is_ok());
+    assert!(apply(&mut a, &mut t, &mut c, "QU UAL901", 2002).is_ok());
+
+    let mut owner = op_new(OP_OWNER, key_gufi(1), *b"ZAU\0", 2003, 2003, 21);
+    owner.unit_a = identifier("ZAU12").unwrap();
+    assert_eq!(flights_apply(&mut t, &owner), Outcome::Unchanged);
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().doubt, 0);
+    apply(&mut a, &mut t, &mut c, "QZ 280 UAL901", 2004).unwrap();
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().assigned.a_ft, 28000);
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_handoff_in_doubt_refuses_accept_and_control_until_a_valid_handoff_value_clears_it() {
+    // ZAU12 offers to ZAU13 at 2000 (handoff stamp 2000). A doubt op at 2001 sets the handoff bit
+    // and keeps the stored target ZAU13. Expected: ACCEPT and CONTROL by ZAU13 are refused with
+    // HandoffInDoubt (the stored target would have allowed them), CANCEL by the owner is refused
+    // too because it acts on the offered handoff, and the owner's altitude edit is still allowed
+    // because the owner is not in doubt. A restated update to ZAU13 at 2002 clears the bit, after
+    // which ACCEPT and CONTROL succeed and ZAU13 owns the flight.
+    let (mut t, mut a, mut b, mut c) = seed();
+    apply(&mut a, &mut t, &mut c, "HO ZAU13 UAL901", 2000).unwrap();
+    assert_eq!(
+        flights_apply(&mut t, &doubt_op(2001, 30, DOUBT_HANDOFF)),
+        Outcome::Applied
+    );
+    for (who, entry) in [
+        (0, "ACCEPT UAL901"),
+        (0, "CONTROL UAL901"),
+        (1, "CANCEL UAL901"),
+    ] {
+        let position = if who == 0 { &mut b } else { &mut a };
+        assert_eq!(
+            apply(position, &mut t, &mut c, entry, 2002),
+            Err("HANDOFF IN DOUBT - ENTRY REFUSED"),
+            "{entry}"
+        );
+    }
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().owner, a.sector);
+    apply(&mut a, &mut t, &mut c, "QZ 300 UAL901", 2002).unwrap();
+
+    let mut update = op_new(OP_HO_UPDATE, key_gufi(1), *b"ZAU\0", 2003, 2003, 31);
+    update.unit_b = identifier("ZAU13").unwrap();
+    flights_apply(&mut t, &update);
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().doubt, 0);
+    apply(&mut b, &mut t, &mut c, "ACCEPT UAL901", 2004).unwrap();
+    apply(&mut b, &mut t, &mut c, "CONTROL UAL901", 2005).unwrap();
+    assert_eq!(flight_get(&t, &key_gufi(1)).unwrap().owner, b.sector);
+}

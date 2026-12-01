@@ -20,7 +20,7 @@ use oa_replay::{
 };
 use oa_xml::Parser;
 
-use crate::adapter::{row_ops, AdapterStats};
+use crate::adapter::{row_ops_with_doubt, AdapterStats};
 use crate::audit::{
     audit_check_limits, audit_emit, audit_frame, FrameDisposition, Observation,
     OperationObservation, ReplayAudit, RowIdentity, RowObservation, StateProjection,
@@ -115,8 +115,13 @@ pub struct ReplayReport {
     /// Refused documents by reason: unsupported root, too many elements, input mismatch, row
     /// capacity, string capacity.
     pub refused_by: [u64; 5],
-    pub first_recv_ns: i64,
-    pub last_recv_ns: i64,
+    /// Receive time of the first and the last frame that reached the decoder's report; `None`
+    /// when no frame did.
+    pub first_recv_ns: Option<i64>,
+    pub last_recv_ns: Option<i64>,
+    /// Messages the decoder could not fit in its row capacity and did not decode (a rows-lost
+    /// count: a run with any is not `measurement-complete`).
+    pub not_decoded: u64,
     pub fixm: oa_fixm::Stats,
     pub adapter: AdapterStats,
     pub lag: LagHist,
@@ -210,6 +215,12 @@ pub struct Positions {
     pub bad_time: u64,
     /// Positions whose own timestamp is beyond availability or too far ahead of receipt.
     pub bad_position_time: u64,
+    /// Rows with a position and no usable position time (missing or malformed): no position is
+    /// kept, because its age cannot be told.
+    pub no_position_time: u64,
+    /// Positions whose own time is more than [`POSITION_MAX_AGE_MS`] before their message's
+    /// timestamp: refused as current, not kept.
+    pub position_stale: u64,
     capacity: usize,
     pub updated: u64,
     pub refused_full: u64,
@@ -281,6 +292,10 @@ impl Positions {
     }
 }
 
+/// How much older than its message's timestamp a position may be and still count as current, ms.
+/// A position older than this is `position_stale`, not kept.
+pub const POSITION_MAX_AGE_MS: i64 = 60_000;
+
 /// Replays the SFDPS recordings `paths` into a new table. Before each operation is applied,
 /// `before_op(table, positions, avail_ms)` is called with the time the operation will become available, so
 /// the caller can answer questions as of any earlier time; a last call with `i64::MAX` follows the
@@ -296,8 +311,8 @@ pub fn replay_sfdps(
 /// Counts one frame that reached the decoder's report.
 fn note_frame(rep: &mut ReplayReport, recv_ns: i64) {
     rep.frames += 1;
-    rep.first_recv_ns = rep.first_recv_ns.min(recv_ns);
-    rep.last_recv_ns = rep.last_recv_ns.max(recv_ns);
+    rep.first_recv_ns = Some(rep.first_recv_ns.map_or(recv_ns, |t| t.min(recv_ns)));
+    rep.last_recv_ns = Some(rep.last_recv_ns.map_or(recv_ns, |t| t.max(recv_ns)));
 }
 
 /// The decoder limits of every replay here: the replay pipeline's own, with the sealed window as
@@ -446,8 +461,9 @@ fn replay_sfdps_counted_inner(
         docs_unparsed: 0,
         docs_refused: 0,
         refused_by: [0; 5],
-        first_recv_ns: i64::MAX,
-        last_recv_ns: i64::MIN,
+        first_recv_ns: None,
+        last_recv_ns: None,
+        not_decoded: 0,
         fixm: decoder.stats().clone(),
         adapter: AdapterStats::default(),
         lag: lag_new(),
@@ -554,6 +570,10 @@ fn replay_sfdps_counted_inner(
             }
         }
         note_frame(&mut rep, m.recv_ns);
+        // Messages that did not fit the row capacity are lost rows: counted, and the run is
+        // not complete.
+        let not_decoded = decoded.as_ref().map_or(0, |s| u64::from(s.not_decoded));
+        rep.not_decoded += not_decoded;
         if let Err(e) = decoded {
             rep.docs_refused += 1;
             let k = match e {
@@ -573,6 +593,9 @@ fn replay_sfdps_counted_inner(
             return Ok(());
         }
         frame_event(FrameDisposition::Decoded)?;
+        if let Some(audit) = audit.as_deref_mut() {
+            audit.stats.not_decoded += not_decoded;
+        }
         for row in 0..events.len {
             if let Some(audit) = audit.as_deref_mut() {
                 if audit.stats.rows_delivered >= audit.limits.rows {
@@ -586,7 +609,7 @@ fn replay_sfdps_counted_inner(
             ops.clear();
             let msg = m.seq << 16 | (row as u64 & 0xFFFF);
             let adapter_before = audit.as_ref().map(|_| rep.adapter.clone());
-            row_ops(&events, row, seen_ms, msg, &mut rep.adapter, &mut ops);
+            row_ops_with_doubt(&events, row, seen_ms, msg, &mut rep.adapter, &mut ops);
             if let Some(compatibility) = compatibility.as_deref_mut() {
                 compatibility.observe_row(&events, row, &ops)?;
             }
@@ -677,6 +700,8 @@ fn replay_sfdps_counted_inner(
             // and the question is announced first.
             match position_avail(&events, row, seen_ms, &table) {
                 PositionAvail::NoPosition => {}
+                PositionAvail::NoPositionTime => positions.no_position_time += 1,
+                PositionAvail::Stale => positions.position_stale += 1,
                 PositionAvail::BadMessageTime => positions.bad_time += 1,
                 PositionAvail::BadPositionTime => positions.bad_position_time += 1,
                 PositionAvail::At(avail) => {
@@ -779,6 +804,10 @@ mod audit_window_tests {
 enum PositionAvail {
     /// The row has no position.
     NoPosition,
+    /// The row has a position and no usable position time.
+    NoPositionTime,
+    /// Its position time is more than [`POSITION_MAX_AGE_MS`] before the message's timestamp.
+    Stale,
     /// Its parent message is stamped too far ahead of receipt.
     BadMessageTime,
     /// Its own position timestamp is too far ahead of receipt or availability.
@@ -793,8 +822,11 @@ fn position_avail(
     table: &FlightTable,
 ) -> PositionAvail {
     use oa_fixm::{has_field, Field};
-    if !has_field(ev, row, Field::Position) || !has_field(ev, row, Field::PositionTime) {
+    if !has_field(ev, row, Field::Position) {
         return PositionAvail::NoPosition;
+    }
+    if !has_field(ev, row, Field::PositionTime) {
+        return PositionAvail::NoPositionTime;
     }
     let Some(&ts) = ev.ts_ms.get(row) else {
         return PositionAvail::NoPosition;
@@ -806,10 +838,13 @@ fn position_avail(
         .max(ts.saturating_add(table.cfg.lag_floor_ms))
         .max(table.clock_ms);
     let Some(&position_ts) = ev.pos_time_ms.get(row) else {
-        return PositionAvail::NoPosition;
+        return PositionAvail::NoPositionTime;
     };
     if position_ts.saturating_sub(seen_ms) > table.cfg.max_future_ms || position_ts > avail {
         return PositionAvail::BadPositionTime;
+    }
+    if ts.saturating_sub(position_ts) > POSITION_MAX_AGE_MS {
+        return PositionAvail::Stale;
     }
     PositionAvail::At(avail)
 }
@@ -928,6 +963,7 @@ pub const OPS: usize = OP_COUNT;
 pub const CONFLICTS: usize = C_COUNT;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -938,6 +974,73 @@ mod tests {
             lat_e7: 1,
             lon_e7: 2,
         }
+    }
+
+    /// A row with a position, a message time and a position time, as the replay asks about it.
+    fn row_with_position(ts_ms: i64, position_ts_ms: Option<i64>) -> oa_fixm::Events {
+        let mut ev = oa_fixm::new_events(1, 0);
+        let mut present = oa_fixm::field_bit(oa_fixm::Field::Position);
+        if position_ts_ms.is_some() {
+            present |= oa_fixm::field_bit(oa_fixm::Field::PositionTime);
+        }
+        ev.present.push(present);
+        ev.ts_ms.push(ts_ms);
+        ev.pos_time_ms.push(position_ts_ms.unwrap_or(0));
+        ev.len = 1;
+        ev
+    }
+
+    fn position_table() -> FlightTable {
+        flights_new(&FlightConfig {
+            capacity: 1,
+            lag_floor_ms: 58_000,
+            max_future_ms: 5_000,
+            refusal_log: 1,
+            conflict_log: 1,
+            removal_log: 1,
+        })
+        .unwrap()
+    }
+
+    // REQ: OA-FLT-047
+    #[test]
+    fn a_position_more_than_60_s_older_than_its_message_is_refused_as_current() {
+        // The message is stamped at 1_000_000 ms and seen 60 s later, so every position below
+        // is available (its time is before the availability, 1_060_000 ms). The age is the
+        // message time minus the position time: 59 s and 60 s are current, 61 s is stale.
+        let table = position_table();
+        let (ts, seen) = (1_000_000, 1_060_000);
+        let age = |age_ms: i64| {
+            position_avail(&row_with_position(ts, Some(ts - age_ms)), 0, seen, &table)
+        };
+        assert!(matches!(age(59_000), PositionAvail::At(_)));
+        assert!(matches!(age(60_000), PositionAvail::At(_)));
+        assert!(matches!(age(61_000), PositionAvail::Stale));
+        // A position stamped after its message is not old: it is current (its own future bound
+        // is the separate BadPositionTime check).
+        assert!(matches!(age(-1_000), PositionAvail::At(_)));
+    }
+
+    // REQ: OA-FLT-047
+    #[test]
+    fn a_position_with_no_position_time_is_counted_not_dropped_silently() {
+        let table = position_table();
+        // Position present, position time absent: counted as such.
+        let ev = row_with_position(1_000_000, None);
+        assert!(matches!(
+            position_avail(&ev, 0, 1_060_000, &table),
+            PositionAvail::NoPositionTime
+        ));
+        // No position at all is nothing to count.
+        let mut none = oa_fixm::new_events(1, 0);
+        none.present.push(0);
+        none.ts_ms.push(1_000_000);
+        none.pos_time_ms.push(0);
+        none.len = 1;
+        assert!(matches!(
+            position_avail(&none, 0, 1_060_000, &table),
+            PositionAvail::NoPosition
+        ));
     }
 
     // REQ: OA-FLT-040

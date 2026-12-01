@@ -1,4 +1,5 @@
-//! The decoder: a parsed SFDPS document in, flight-event rows out. Core (pure).
+//! The decoder: a parsed SFDPS document in, flight-event rows out. Pure in behaviour; shell by
+//! class, because it names the XML crate (RULESET B8).
 
 use crate::known::KNOWN;
 use crate::scalar::{

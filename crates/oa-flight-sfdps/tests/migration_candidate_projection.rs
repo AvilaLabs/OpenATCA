@@ -7,7 +7,8 @@
 )]
 
 use oa_flight::{
-    Flight, Stamp, View, ALT_SIMPLE, FLIGHT_FREE, F_ASSIGNED, F_IDENTITY, F_OWNER, ST_ACTIVE,
+    Flight, Stamp, View, ALT_NIL, ALT_SIMPLE, DOUBT_ASSIGNED, DOUBT_INTERIM, DOUBT_OWNER,
+    DOUBT_STATUS, FLIGHT_FREE, F_ASSIGNED, F_IDENTITY, F_INTERIM, F_OWNER, ST_ACTIVE,
 };
 use oa_flight_sfdps::candidate_projection::{
     candidate_observation, project_candidate_flight, CandidateProjectionError,
@@ -153,4 +154,105 @@ fn unstamped_fields_are_counted_and_not_materialized_as_plausible_zeroes() {
     assert_eq!(summary.unstamped_fields, 6);
     assert_eq!(summary.route_not_modeled, 1);
     assert!(output.iter().all(|record| record.field_count == 0));
+}
+
+fn stamp(msg: u64) -> Stamp {
+    Stamp {
+        ts_ms: 1_000,
+        avail_ms: 2_000,
+        msg,
+    }
+}
+
+fn source() -> SourceIdentity {
+    SourceIdentity {
+        stream: 1,
+        decoded_offset: 0,
+        row: 0,
+        operation_index: 0,
+    }
+}
+
+// REQ: OA-MIG-405
+#[test]
+fn an_interim_altitude_is_byte_zero_one_for_nil_and_zero_for_a_value_as_the_event_adapter_has_it() {
+    let mut flight: Flight = FLIGHT_FREE;
+    flight.stamps[F_INTERIM] = stamp(1);
+    let mut output = [empty_projected_observation(); MAX_CANDIDATE_FLIGHT_RECORDS];
+    // A value of 30_000 ft: byte 0 is 0 (not nil), bytes 1 to 4 the value, little endian.
+    flight.interim.form = ALT_SIMPLE;
+    flight.interim.a_ft = 30_000;
+    project_candidate_flight(&flight, source(), &mut output).unwrap();
+    let value = candidate_observation(&output[0]).unwrap().fields[2];
+    assert_eq!(value.state, FieldState::Present);
+    assert_eq!(value.bytes[0], 0);
+    assert_eq!(&value.bytes[1..5], &30_000_i32.to_le_bytes());
+    // Cleared (nil): byte 0 is 1 and the value bytes are zero.
+    flight.interim.form = ALT_NIL;
+    flight.interim.a_ft = 0;
+    project_candidate_flight(&flight, source(), &mut output).unwrap();
+    let nil = candidate_observation(&output[0]).unwrap().fields[2];
+    assert_eq!(nil.state, FieldState::Present);
+    assert_eq!(nil.bytes[0], 1);
+    assert!(nil.bytes[1..5].iter().all(|b| *b == 0));
+}
+
+// REQ: OA-FLT-045
+#[test]
+fn a_field_in_doubt_is_projected_unknown_never_as_the_value_the_record_still_holds() {
+    let mut flight: Flight = FLIGHT_FREE;
+    flight.owner = *b"ZXXA0102";
+    flight.stamps[F_OWNER] = stamp(1);
+    flight.assigned.form = ALT_SIMPLE;
+    flight.assigned.a_ft = 36_000;
+    flight.stamps[F_ASSIGNED] = stamp(2);
+    flight.interim.form = ALT_SIMPLE;
+    flight.interim.a_ft = 30_000;
+    flight.stamps[F_INTERIM] = stamp(3);
+    flight.n_views = 1;
+    flight.views[0] = View {
+        centre: *b"ZXXA",
+        state: ST_ACTIVE,
+        plan_id: *b"PLAN12345678",
+        stamp: stamp(4),
+    };
+    let mut output = [empty_projected_observation(); MAX_CANDIDATE_FLIGHT_RECORDS];
+    let states = |flight: &Flight, output: &mut [_]| {
+        let summary = project_candidate_flight(flight, source(), output).unwrap();
+        // Records: sector (2 fields), the plan view, assigned, interim.
+        assert_eq!(summary.records_written, 4);
+        let sector = candidate_observation(&output[0]).unwrap();
+        let view = candidate_observation(&output[1]).unwrap();
+        let assigned = candidate_observation(&output[2]).unwrap();
+        let interim = candidate_observation(&output[3]).unwrap();
+        (
+            sector.fields[0].state,
+            sector.fields[1].state,
+            view.fields[2].state,
+            assigned.fields[2].state,
+            interim.fields[2].state,
+        )
+    };
+    use FieldState::{Present, Unknown};
+    assert_eq!(
+        states(&flight, &mut output),
+        (Present, Present, Present, Present, Present)
+    );
+    // Each bit makes only its own field unknown: owner (unit and sector), status, assigned,
+    // interim.
+    flight.doubt = DOUBT_OWNER;
+    assert_eq!(
+        states(&flight, &mut output),
+        (Unknown, Unknown, Present, Present, Present)
+    );
+    flight.doubt = DOUBT_STATUS;
+    assert_eq!(
+        states(&flight, &mut output),
+        (Present, Present, Unknown, Present, Present)
+    );
+    flight.doubt = DOUBT_ASSIGNED | DOUBT_INTERIM;
+    assert_eq!(
+        states(&flight, &mut output),
+        (Present, Present, Present, Unknown, Unknown)
+    );
 }

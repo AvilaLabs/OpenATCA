@@ -655,7 +655,7 @@ impl Digest {
         self.bytes(&f.callsign);
         self.bytes(&f.dep);
         self.bytes(&f.arr);
-        self.bytes(&[f.n_views]);
+        self.bytes(&[f.n_views, f.doubt]);
         for v in f.views.iter().take(usize::from(f.n_views)) {
             self.bytes(&v.centre);
             self.bytes(&[v.state]);
@@ -892,6 +892,9 @@ pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
         }
         if usize::from(f.n_views) > MAX_VIEWS {
             return Err(inv("views within MAX_VIEWS"));
+        }
+        if f.doubt & !crate::types::DOUBT_ALL != 0 {
+            return Err(inv("doubt holds only the doubt bits"));
         }
         for (k, v) in f.views.iter().enumerate() {
             if k >= usize::from(f.n_views) {

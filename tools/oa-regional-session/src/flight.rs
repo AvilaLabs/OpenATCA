@@ -6,7 +6,7 @@ use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_remove, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
     ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, HO_NONE, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL,
-    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
+    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
     OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN,
     REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
@@ -413,7 +413,17 @@ pub struct SharedFlightView {
     pub handoff_accepted_by: [u8; 8],
     pub reserved_before_handoff_stamp: [u8; 7],
     pub handoff_stamp: Stamp,
-    pub reserved_tail: [u8; 8],
+    /// `oa_flight::DOUBT_*` bits: a set bit means that field is known to be unknown (a source
+    /// message left it unreadable), so its value above must not be acted on as current.
+    pub doubt: u8,
+    pub reserved_tail: [u8; 7],
+}
+
+impl SharedFlightView {
+    /// True when any field in `mask` is marked in doubt.
+    pub fn in_doubt(&self, mask: u8) -> bool {
+        self.doubt & mask != 0
+    }
 }
 // Budget: snapshots copied per admitted receipt frame are bounded by the selected driver's
 // capacity (32 for ordinary sessions; larger only for explicit offline profiles).
@@ -819,6 +829,10 @@ fn flight_apply_validated_event(
             Some(event.identity.aircraft_address),
             None,
         ),
+        FlightOperation::SetDoubt { mask } => {
+            // The mask rides in `state`; `op.doubt` is set below once the op exists.
+            (OP_DOUBT, mask, [0; 12], None, [0; 8], [0; 8], None, None)
+        }
         FlightOperation::SetIdentity {
             callsign,
             departure,
@@ -946,6 +960,10 @@ fn flight_apply_validated_event(
         event.source_message_id.unwrap_or(event.sequence),
     );
     op.state = state;
+    if kind == OP_DOUBT {
+        op.state = 0;
+        op.doubt = state;
+    }
     op.plan_id = plan_id;
     if let Some(altitude) = alt {
         op.alt = altitude;
@@ -1276,7 +1294,8 @@ fn view_for_flight(flight: &Flight, centre: [u8; 4]) -> Option<SharedFlightView>
         handoff_accepted_by: flight.ho_accepted_by,
         reserved_before_handoff_stamp: [0; 7],
         handoff_stamp: *flight.stamps.get(oa_flight::F_HANDOFF)?,
-        reserved_tail: [0; 8],
+        doubt: flight.doubt,
+        reserved_tail: [0; 7],
     })
 }
 

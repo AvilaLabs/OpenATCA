@@ -215,7 +215,10 @@ fn audited_replay(
         input_records.push_str(&oa_replay::source::observed_input_line(index, input)?);
     }
     use std::fmt::Write as _;
+    // A run that lost messages for want of row capacity is not complete, whatever else it read.
+    let complete = result.is_ok() && stats.not_decoded == 0;
     let mut footer = match &result {
+        Ok(report) if stats.not_decoded > 0 => format!("RESULT\tstatus=INCOMPLETE\treason=messages_not_decoded\tnot_decoded={}\tframes={}\tdecoded_rows={}\n", stats.not_decoded, report.frames, report.lag.rows),
         Ok(report) => format!("RESULT\tstatus=measurement-complete\tqualification=not-assessed\tframes={}\tdecoded_rows={}\tdocs_unparsed={}\tdocs_refused={}\treader_loss={}\n", report.frames, report.lag.rows, report.docs_unparsed, report.docs_refused, u8::from(oa_replay::errors_total(&stats.merge_errors)>0)),
         Err(error) => {
             let message = error.to_string();
@@ -224,7 +227,7 @@ fn audited_replay(
             format!("RESULT\tstatus=INCOMPLETE\terror_hex={escaped}\n")
         }
     };
-    let _ = writeln!(footer,"COUNTS\tframes_visited={}\trows_delivered={}\tevents_delivered={}\tmissing_key_or_time={}\tzero_op_rows={}\tcap_refused={}\tsink_failed={}\tsealed_drops={}\tmerge_files={}\tmerge_bytes={}\treader_steps={}\tdecoded_bytes_charged={}\traw_input_bytes_reserved={}\traw_input_cap_refused={}",stats.frames_visited,stats.rows_delivered,stats.events_delivered,stats.rows_missing_key_or_time,stats.rows_without_operation,u8::from(stats.cap_refused),u8::from(stats.sink_failed),stats.sealed_drops,stats.merge_files,stats.merge_bytes,stats.reader_steps_used,stats.decoded_bytes_charged,stats.raw_input_bytes_reserved,u8::from(stats.raw_input_cap_refused));
+    let _ = writeln!(footer,"COUNTS\tframes_visited={}\trows_delivered={}\tevents_delivered={}\tmissing_key_or_time={}\tzero_op_rows={}\tnot_decoded={}\tcap_refused={}\tsink_failed={}\tsealed_drops={}\tmerge_files={}\tmerge_bytes={}\treader_steps={}\tdecoded_bytes_charged={}\traw_input_bytes_reserved={}\traw_input_cap_refused={}",stats.frames_visited,stats.rows_delivered,stats.events_delivered,stats.rows_missing_key_or_time,stats.rows_without_operation,stats.not_decoded,u8::from(stats.cap_refused),u8::from(stats.sink_failed),stats.sealed_drops,stats.merge_files,stats.merge_bytes,stats.reader_steps_used,stats.decoded_bytes_charged,stats.raw_input_bytes_reserved,u8::from(stats.raw_input_cap_refused));
     for (reason, count) in stats.merge_errors.iter().enumerate() {
         let _ = writeln!(footer, "READER_ERROR\treason={reason}\tcount={count}");
     }
@@ -257,7 +260,7 @@ fn audited_replay(
     writer.get_ref().sync_all()?;
     if let Some(compatibility_path) = compatibility_path {
         let records = compatibility_run_records(&compatibility, &build, cfg, &stats, &inputs)?;
-        write_compatibility(compatibility_path, &records, result.is_ok())?;
+        write_compatibility(compatibility_path, &records, complete)?;
     }
     result
 }
@@ -319,7 +322,10 @@ fn main() -> ExitCode {
                     "--from" => from = v,
                     "--to" => to = v,
                     "--measure-from" => measure_from = Some(v),
-                    _ => unreachable!(),
+                    _ => {
+                        eprintln!("{a}: not a numeric option");
+                        return ExitCode::from(2);
+                    }
                 }
             }
             _ if dir.is_none() => dir = Some(PathBuf::from(a)),
@@ -424,9 +430,28 @@ fn main() -> ExitCode {
             rep.sealed_window_dropped.saturating_sub(scan.sealed_window_dropped),
         );
     }
+    // With no rows the extremes are the fold's starting values, not lags: print `none`.
+    if rep.lag.rows == 0 {
+        println!("rows 0 lag_ms min none max none");
+    } else {
+        println!(
+            "rows {} lag_ms min {} max {}",
+            rep.lag.rows, rep.lag.min_ms, rep.lag.max_ms
+        );
+    }
     println!(
-        "rows {} lag_ms min {} max {}",
-        rep.lag.rows, rep.lag.min_ms, rep.lag.max_ms
+        "recv_ns first {} last {}",
+        rep.first_recv_ns.map_or("none".into(), |t| t.to_string()),
+        rep.last_recv_ns.map_or("none".into(), |t| t.to_string())
+    );
+    println!(
+        "messages_not_decoded {} run_status {}",
+        rep.not_decoded,
+        if rep.not_decoded == 0 {
+            "measurement-complete"
+        } else {
+            "INCOMPLETE"
+        }
     );
     for (n, d) in [(50, 100), (95, 100), (99, 100)] {
         println!("lag p{n} s {:?}", lag_quantile_s(&rep.lag, n, d));
@@ -498,13 +523,15 @@ fn main() -> ExitCode {
     println!("view_states {:?}", rep.view_states);
     println!("removed_by_reason {:?}", rep.removed_by_reason);
     println!(
-        "position_evidence held={} updates={} capacity_refusals={} out_of_order_ignored={} future_message_time_ignored={} future_position_time_ignored={} refiled_held={} refile_capacity_refusals={}",
+        "position_evidence held={} updates={} capacity_refusals={} out_of_order_ignored={} future_message_time_ignored={} future_position_time_ignored={} no_position_time={} position_stale={} refiled_held={} refile_capacity_refusals={}",
         rep.positions.len(),
         rep.positions.updated,
         rep.positions.refused_full,
         rep.positions.out_of_order,
         rep.positions.bad_time,
         rep.positions.bad_position_time,
+        rep.positions.no_position_time,
+        rep.positions.position_stale,
         rep.positions.refiled_len(),
         rep.positions.refiled_refused,
     );

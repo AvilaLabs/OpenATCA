@@ -100,6 +100,11 @@ pub enum FlightOperation {
         unit: [u8; 8],
     },
     SetAddress,
+    /// Marks the fields in the `oa_flight::DOUBT_*` mask as not currently known. Sets bits only;
+    /// a later valid value for a field clears its bit.
+    SetDoubt {
+        mask: u8,
+    },
     SetIdentity {
         callsign: [u8; 8],
         departure: [u8; 12],
@@ -580,6 +585,12 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
             },
         },
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
+        "DOUBT" if parts.len() == 11 => FlightOperation::SetDoubt {
+            mask: match part(parts, 10)?.parse::<u8>() {
+                Ok(mask) if mask != 0 && mask & !oa_flight::DOUBT_ALL == 0 => mask,
+                _ => return Err(InputError::InvalidInteger),
+            },
+        },
         "IDENTITY" if parts.len() == 13 => FlightOperation::SetIdentity {
             callsign: field::<8>(part(parts, 10)?)?,
             departure: field::<12>(part(parts, 11)?)?,

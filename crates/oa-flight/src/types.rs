@@ -110,6 +110,18 @@ pub const HO_OFFERED: u8 = 1;
 /// Accepted by the accepting unit; ownership has not moved yet.
 pub const HO_ACCEPTED: u8 = 2;
 
+/// Fields whose last value is in doubt, bits of [`Flight::doubt`]. A bit is set by an
+/// [`OP_DOUBT`] when the source sent that field malformed or unknown, so the value the record
+/// still holds is not known to be current; the next valid value for the field clears it.
+pub const DOUBT_STATUS: u8 = 1 << 0;
+pub const DOUBT_ASSIGNED: u8 = 1 << 1;
+pub const DOUBT_INTERIM: u8 = 1 << 2;
+pub const DOUBT_REQUESTED: u8 = 1 << 3;
+pub const DOUBT_OWNER: u8 = 1 << 4;
+pub const DOUBT_HANDOFF: u8 = 1 << 5;
+/// Every doubt bit.
+pub const DOUBT_ALL: u8 = 0b11_1111;
+
 /// Plan views one flight can hold: one per reporting centre. A flight crosses at most the
 /// centres of the country in a day (seven on the longest routes); eight is one more.
 pub const MAX_VIEWS: usize = 8;
@@ -199,6 +211,9 @@ pub struct Flight {
     pub arr: [u8; 12],
     /// Plan views in the order the centres were first seen; `n_views` of them are used.
     pub n_views: u8,
+    /// `DOUBT_*` bits: the fields whose held value the source has since sent malformed or
+    /// unknown. 0 when every held value is the source's latest.
+    pub doubt: u8,
     pub views: [View; MAX_VIEWS],
     /// Stamps by `F_*`.
     pub stamps: [Stamp; F_COUNT],
@@ -247,6 +262,7 @@ pub const FLIGHT_FREE: Flight = Flight {
     dep: [0; 12],
     arr: [0; 12],
     n_views: 0,
+    doubt: 0,
     views: [View {
         centre: [0; 4],
         state: ST_NONE,
@@ -295,8 +311,11 @@ pub const OP_ADDRESS: u8 = 16;
 /// The callsign, departure and arrival (`Op::callsign`, `dep`, `arr`; an all-zero part is not
 /// stated and changes nothing).
 pub const OP_IDENTITY: u8 = 17;
+/// Marks the fields in `Op::doubt` as in doubt: the source sent them malformed or unknown, so
+/// the value held for each is no longer known to be current. It changes no value.
+pub const OP_DOUBT: u8 = 18;
 /// Number of operation codes.
-pub const OP_COUNT: usize = 18;
+pub const OP_COUNT: usize = 19;
 
 /// Display names, indexed by operation code.
 pub const OP_NAMES: [&str; OP_COUNT] = [
@@ -318,6 +337,7 @@ pub const OP_NAMES: [&str; OP_COUNT] = [
     "take_control",
     "address",
     "identity",
+    "doubt",
 ];
 
 /// One operation on a flight, as plain data. A7.2: cold struct, size guard waived (built and
@@ -345,6 +365,8 @@ pub struct Op {
     pub callsign: [u8; 8],
     pub dep: [u8; 12],
     pub arr: [u8; 12],
+    /// `DOUBT_*` bits for [`OP_DOUBT`].
+    pub doubt: u8,
 }
 
 /// Why an operation was refused.
