@@ -1,7 +1,10 @@
 //! Every measurement the tracker is offered has exactly one outcome, and each outcome is one
 //! count (OA-TRK-414): applied, refused by validation, a duplicate, a rejected jump, a restart of
 //! the filter, a tentative track's restart (implausible or window expired), too late, or no
-//! room. A restart is not also a rejected jump or an applied report.
+//! room. A restart is not also a rejected jump or an applied report. A restart the filter makes
+//! because its own update is not finite, and a numerical refusal, need state the public interface
+//! cannot set: their one-count test is in the tracker's own unit tests
+//! (`a_numerical_restart_is_counted_in_resyncs_alone`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

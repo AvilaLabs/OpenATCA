@@ -3950,6 +3950,64 @@ mod tests {
         assert_eq!(t.stats, expected);
     }
 
+    /// The counts that are one measurement's outcome each (the identity of the excerpt test).
+    fn outcome_total(s: &TrackerStats) -> u64 {
+        s.applied
+            + s.refused.iter().sum::<u64>()
+            + s.duplicates
+            + s.jump_rejected
+            + s.resyncs
+            + s.init_implausible
+            + s.init_window_expired
+            + s.late_window
+            + s.late_ring
+            + s.capacity_refused
+            + s.numerical_refused
+    }
+
+    // A restart the filter makes because its own update is not representable (here a position
+    // state and covariance so large that the filtered position is not finite) is the
+    // report's one outcome, `resyncs`: not also a numerical refusal, which is for an update
+    // rolled back with the prior state retained.
+    // REQ: OA-TRK-330, OA-TRK-414
+    #[test]
+    fn a_numerical_restart_is_counted_in_resyncs_alone() {
+        let (mut t, mut out, slot) = full_ring_tracker();
+        let mut bad = col(&t.cur, slot, blank_filter());
+        for model in &mut bad.h.m {
+            // A covariance so wide that the position gate lets the report through, and a state
+            // so far that the filtered position overflows.
+            model.x[0] = 1.0e150;
+            model.p[0][0] = 1.0e300;
+        }
+        put(&mut t.cur, slot, bad);
+        let before = t.stats;
+        tracker_update(&mut t, &at(RING_DEPTH as i64, 0, 100.0), &mut out);
+
+        assert_eq!(t.stats.offered, before.offered + 1);
+        assert_eq!(t.stats.resyncs, before.resyncs + 1);
+        assert_eq!(t.stats.applied, before.applied);
+        assert_eq!(t.stats.jump_rejected, before.jump_rejected);
+        assert_eq!(t.stats.numerical_refused, before.numerical_refused);
+        assert_eq!(outcome_total(&t.stats), outcome_total(&before) + 1);
+        // The identity of the excerpt test holds for this path: every offered measurement has
+        // exactly one outcome count.
+        assert_eq!(outcome_total(&t.stats), t.stats.offered);
+        assert_eq!(
+            ring_len(&t, slot),
+            1,
+            "the restart starts the history again"
+        );
+
+        // A numerical refusal is one outcome too, in its own count.
+        let (mut t, mut out, slot) = full_ring_tracker();
+        poison_anchor_velocity_covariance(&mut t, slot);
+        let before = t.stats;
+        tracker_update(&mut t, &at(RING_DEPTH as i64, 0, 100.0), &mut out);
+        assert_eq!(outcome_total(&t.stats), outcome_total(&before) + 1);
+        assert_eq!(outcome_total(&t.stats), t.stats.offered);
+    }
+
     // REQ: OA-TRK-331
     #[test]
     fn invalid_anchor_refuses_ring_full_update_without_partial_commit_and_recovers() {
