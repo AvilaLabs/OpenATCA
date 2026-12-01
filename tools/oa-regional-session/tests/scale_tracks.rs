@@ -3,11 +3,19 @@
 //! `#[ignore]`d and run by `regional-scale-load`, which also measures them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use oa_regional_session::runtime::RegionalRunProfile;
+use oa_display::interaction::{
+    interaction_new, FlightIdentity, Intent, TargetView, MAX_TARGET_VIEWS,
+};
+use oa_regional_session::commands::{current_views, dispatch};
+use oa_regional_session::flight::{flight_driver_new, FlightDriverConfig};
+use oa_regional_session::input::OperatorCommand;
+use oa_regional_session::parse_event_line;
+use oa_regional_session::runtime::{FlightEvidence, RegionalRunProfile};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
 use oa_regional_session::surveillance::{
-    SurveillanceConfig, MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS,
+    ObservedTrack, SurveillanceConfig, MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS,
+    MAX_OFFLINE_TRACKS,
 };
 
 // The capacities the gate needs, checked when this file compiles.
@@ -251,4 +259,122 @@ fn a_sixty_second_gap_at_ten_thousand_tracks_is_taken_only_on_the_scale_profile(
     old.surveillance.max_drain_rows = 262_144;
     let refused = gap_probe(&cfg, old, 60).unwrap();
     assert_eq!(refused.refusal.as_deref(), Some("tracker output lost work"));
+}
+
+fn evidence(count: usize) -> Vec<FlightEvidence> {
+    (0..count)
+        .map(|i| FlightEvidence {
+            address: 0x10_0000 + i as u32,
+            claimants: 0,
+            view: None,
+            trajectory: None,
+            vertical_profile: None,
+            vertical_refusal: String::new(),
+            refusal: String::new(),
+        })
+        .collect()
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn controller_views_follow_the_track_count_up_to_the_display_view_limit() {
+    let mut generation = 0;
+    let at_limit = current_views(
+        &[],
+        &evidence(MAX_TARGET_VIEWS),
+        &mut generation,
+        MAX_TARGET_VIEWS,
+    )
+    .unwrap();
+    assert_eq!(at_limit.len(), MAX_TARGET_VIEWS);
+    assert!(
+        MAX_TARGET_VIEWS >= MAX_OFFLINE_TRACKS,
+        "a view for every track"
+    );
+    // One past the limit, whether the capacity or the rows exceed it.
+    assert!(current_views(
+        &[],
+        &evidence(MAX_TARGET_VIEWS + 1),
+        &mut generation,
+        MAX_TARGET_VIEWS + 1
+    )
+    .is_err());
+    assert!(current_views(
+        &[],
+        &evidence(MAX_TARGET_VIEWS + 1),
+        &mut generation,
+        MAX_TARGET_VIEWS
+    )
+    .is_err());
+    assert!(current_views(&[], &evidence(10), &mut generation, 0).is_err());
+    // Rows past the capacity, and prior rows past it, are refused; rows equal to it are taken.
+    assert!(current_views(&[], &evidence(11), &mut generation, 10).is_err());
+    assert!(current_views(&at_limit, &evidence(10), &mut generation, 10).is_err());
+    let ten = current_views(&[], &evidence(10), &mut generation, 10).unwrap();
+    let again = current_views(&ten, &evidence(10), &mut generation, 10).unwrap();
+    assert_eq!(ten, again, "unchanged rows keep their generations");
+}
+
+// REQ: OA-PERF-NEW
+#[test]
+fn operator_input_is_bounded_by_the_display_view_limit_not_the_flight_table() {
+    let line = "v1\t1000000000\t1000000000\t1\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000";
+    let event = parse_event_line(line).unwrap();
+    let request = OperatorCommand {
+        plan_id: *b"PLAN00000001",
+        target_generation: 1,
+        view_sequence: 1,
+        actor_unit: 1,
+        intent: Intent::SetAssignedAltitude(12_000),
+    };
+    let key = FlightIdentity {
+        gufi: [0; 16],
+        aircraft_address: 1,
+        centre: *b"ZAU1",
+        plan_id: [0; 12],
+    };
+    let view = TargetView {
+        address: 1,
+        generation: 1,
+        identity_claims: 0,
+        identity_present: 0,
+        reserved: 0,
+        identity: key,
+    };
+    let track = ObservedTrack {
+        state_ns: 0,
+        newest_source_ns: 0,
+        address: 1,
+        lat_e7: 0,
+        lon_e7: 0,
+        altitude_ft: 0,
+        vertical_rate_fpm: 0,
+        east_mmps: 0,
+        north_mmps: 0,
+        r95_mm: 0,
+    };
+    let budget = |views: usize, observed: usize| {
+        let mut driver = flight_driver_new(FlightDriverConfig {
+            flight_capacity: 2,
+            refusal_log_capacity: 1,
+            conflict_log_capacity: 1,
+        })
+        .unwrap();
+        let mut state = interaction_new();
+        dispatch(
+            &mut driver,
+            &mut state,
+            &vec![view; views],
+            &vec![track; observed],
+            1,
+            &event,
+            request,
+        )
+        .refusal
+    };
+    let over = "operator input budget exceeded";
+    // At the limit (far above the two-flight table) the request is judged on its merits.
+    assert_ne!(budget(MAX_TARGET_VIEWS, MAX_TARGET_VIEWS), over);
+    assert_eq!(budget(MAX_TARGET_VIEWS + 1, 1), over);
+    assert_eq!(budget(1, MAX_TARGET_VIEWS + 1), over);
 }

@@ -446,6 +446,34 @@ mod tests {
         assert!(!lines(&a).is_empty());
     }
 
+    fn digest(load: &ScaleLoad, seconds: u32) -> String {
+        let text = (1..=seconds)
+            .flat_map(|second| load.lines(second))
+            .collect::<Vec<_>>()
+            .join("\n");
+        oa_sha256::sha256(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    // REQ: OA-PERF-NEW
+    #[test]
+    fn the_rows_of_a_seed_are_byte_for_byte_the_recorded_digest() {
+        // A change to the generator changes every number the scale test reports: it must be a
+        // deliberate edit of these digests, never a side effect.
+        let conus = ScaleLoad::new(spec(LoadVariant::Conus, 400));
+        let dense = ScaleLoad::new(spec(LoadVariant::Dense, 400));
+        assert_eq!(
+            digest(&conus, 8),
+            "f8f755e62d3404ad5f658f8a6fc310d4d5979fef8fa27d2df15c24087c6fd182"
+        );
+        assert_eq!(
+            digest(&dense, 8),
+            "fcfc729782303b63feea7848009f2bcfeb165b67d43ab015e74a2683a2af9c03"
+        );
+    }
+
     // REQ: OA-PERF-NEW
     #[test]
     fn addresses_are_distinct_valid_and_cover_the_load() {
