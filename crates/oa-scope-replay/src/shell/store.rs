@@ -13,7 +13,7 @@ use crate::core::rows::{
     RF_HAS_ALT, RF_REACQUIRED,
 };
 use oa_display::core::traffic::{NO_ALT, NO_U16};
-use oa_track::{NO_IDENT, NO_IDENT_NS};
+use oa_track::{ident_conflict_emergency, IDENT_CONFLICT_MAX, NO_IDENT, NO_IDENT_NS};
 
 /// The capacities of the store: addresses, rows of one address, rows in all.
 // A7.2: cold struct, size guard waived (one per run).
@@ -120,7 +120,9 @@ pub fn store_add_with(
             continue;
         }
         let unavailable = ident == NO_IDENT && ident_ns == NO_IDENT_NS && ident_conflict == 0;
-        let conflicted = ident == NO_IDENT && ident_ns != NO_IDENT_NS && ident_conflict == 1;
+        let conflicted = ident == NO_IDENT
+            && ident_ns != NO_IDENT_NS
+            && (1..=IDENT_CONFLICT_MAX).contains(&ident_conflict);
         let observed = ident <= 0o7777 && ident_ns != NO_IDENT_NS && ident_conflict == 0;
         if !(unavailable || conflicted || observed) {
             st.invalid_identity = st.invalid_identity.saturating_add(1);
@@ -148,6 +150,13 @@ pub fn store_add_with(
         } else {
             st.r95_bad += 1;
             f32::NAN
+        };
+        // A conflict carries the emergency code among the conflicting ones (or `NO_IDENT`), so the
+        // display can mark it instead of hiding it.
+        let ident = if conflicted {
+            ident_conflict_emergency(ident_conflict)
+        } else {
+            ident
         };
         let row = Row {
             t_ns,

@@ -31,7 +31,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oa_adsb::{reports_len, reports_row, Reports, F_RATE_GEOM, NONE_I32, NONE_U16};
+use oa_adsb::{
+    reports_len, reports_row, squawk_code, Reports, Squawk, F_RATE_GEOM, NONE_I32, NONE_U16,
+};
 use oa_truth::{
     nacp_epu_m, quality_check, QualityState, TruthConfig, DEFAULT_CONFIG, REMOVE_KINDS, SIGMA95,
 };
@@ -142,6 +144,9 @@ pub struct AdsbStats {
     pub quality_state_capacity_refused: u64,
     /// Rows older than the newest held value; they cannot consume or replace future carry state.
     pub quality_state_order_refused: u64,
+    /// Reports whose squawk is present but not four octal digits: tracked without a code
+    /// ([`NO_IDENT`]), never refused for it and never given a guessed one.
+    pub squawk_invalid: u64,
 }
 
 struct QualityCacheEntry {
@@ -352,10 +357,13 @@ pub fn adsb_measurements_with_cache_indexed(
             addr: row.icao,
             alt_quant_ft: 0,
             sensor: cfg.sensor,
-            ident: if row.squawk == NONE_U16 {
-                NO_IDENT
-            } else {
-                row.squawk
+            ident: match squawk_code(row.squawk) {
+                Squawk::Code(code) => code,
+                Squawk::Absent => NO_IDENT,
+                Squawk::Invalid => {
+                    stats.squawk_invalid += 1;
+                    NO_IDENT
+                }
             },
             flags: if position.low_quality {
                 M_LOW_QUALITY

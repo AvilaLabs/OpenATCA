@@ -3554,6 +3554,7 @@ mod transaction_tests {
                     vertical_rate_fpm: None,
                     track_callsign: None,
                     accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                    squawk: None,
                 },
             })
             .collect();
@@ -4861,6 +4862,7 @@ mod transaction_tests {
                         vertical_rate_fpm: None,
                         track_callsign: None,
                         accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                        squawk: None,
                     },
                 })
                 .collect(),

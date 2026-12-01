@@ -45,6 +45,8 @@ pub struct RecordedPosition {
     pub vertical_rate_fpm: Option<i32>,
     /// The report's own accuracy; the tracker's measurement noise comes from it.
     pub accuracy: PositionAccuracy,
+    /// Mode 3/A code of the report (the 12-bit value of its four octal digits), if it carries one.
+    pub squawk: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +230,9 @@ pub struct RecordedAdapterCounts {
     /// Rows whose current quality passed but whose source state could not be retained at cache cap.
     pub adsb_quality_cache_capacity_refused: u64,
     pub adsb_unknown_gufi_positions: u64,
+    /// ADS-B rows whose squawk is present but not four octal digits (a digit 8 or 9, or above
+    /// 7777): published without a code, never with a guessed one.
+    pub adsb_squawk_invalid: u64,
     pub sfdps_payload_refused: u64,
     pub sfdps_timestamp_precision_refused: u64,
     pub sfdps_rows_decoded: u64,
@@ -303,6 +308,7 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         adsb_quality_removed: [0; 13],
         adsb_quality_cache_capacity_refused: 0,
         adsb_unknown_gufi_positions: 0,
+        adsb_squawk_invalid: 0,
         sfdps_payload_refused: 0,
         sfdps_timestamp_precision_refused: 0,
         sfdps_rows_decoded: 0,
@@ -1895,6 +1901,9 @@ fn publish_adsb_measurement(
         vertical_rate_fpm: baro_alt_ft
             .and((measurement.vrate_fpm != oa_track::NONE_I32).then_some(measurement.vrate_fpm)),
         accuracy,
+        // The adapter reads the row's squawk (`oa_adsb::squawk_code`); an invalid one is already
+        // `NO_IDENT` there and counted in its stats.
+        squawk: (measurement.ident != oa_track::NO_IDENT).then_some(measurement.ident),
     };
     let adapted = adapt_positions(core::slice::from_ref(&position), 1)?;
     context.out.counts.adsb_unknown_gufi_positions = context
@@ -2071,6 +2080,11 @@ fn adapt_adsb_rows(
         .counts
         .adsb_quality_cache_capacity_refused
         .saturating_add(stats.quality_state_capacity_refused);
+    context.out.counts.adsb_squawk_invalid = context
+        .out
+        .counts
+        .adsb_squawk_invalid
+        .saturating_add(stats.squawk_invalid);
     context.out.counts.adsb_rows_order_refused = context
         .out
         .counts
@@ -3043,6 +3057,7 @@ pub fn adapt_positions(
                 vertical_rate_fpm,
                 track_callsign: None,
                 accuracy: row.accuracy,
+                squawk: row.squawk,
             },
         });
         counts.emitted += 1;
@@ -3093,6 +3108,7 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
         vertical_rate_fpm,
         track_callsign,
         accuracy,
+        squawk,
     } = event.kind
     else {
         return Err(AdapterError::UnsupportedEvent);
@@ -3131,6 +3147,10 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
         if accuracy.low_quality { "LOW" } else { "OK" }
     )
     .map_err(|_| AdapterError::CountOverflow)?;
+    if let Some(code) = squawk {
+        let digits = crate::input::squawk_octal_text(code).ok_or(AdapterError::InvalidField)?;
+        write!(out, "\tSQUAWK\t{digits}").map_err(|_| AdapterError::CountOverflow)?;
+    }
     Ok(())
 }
 
@@ -3958,6 +3978,7 @@ mod tests {
             north_mmps: -456,
             vertical_rate_fpm: Some(0),
             accuracy: PositionAccuracy::FIXED_10M,
+            squawk: None,
         }
     }
 
@@ -5873,6 +5894,7 @@ mod tests {
                 vertical_rate_fpm: None,
                 track_callsign: None,
                 accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                squawk: None,
             },
             SourceKind::Flight => EventKind::Flight(crate::input::FlightOperation::SetOwner {
                 unit: *b"SECTOR1\0",
@@ -6084,5 +6106,44 @@ mod tests {
         let entity = b"<flight timestamp=\"2020-01-01T00:00:00.123&#52;Z\"/>";
         let doc = parser.parse(entity).unwrap();
         assert!(has_submillisecond_flight_timestamp(&doc, entity));
+    }
+
+    // Derivation: one airborne row per case through the whole importer. A valid code reaches the
+    // position event as its 12-bit value and is not counted; an absent one is `None` and not
+    // counted; an invalid one is `None` and counted once in `adsb_squawk_invalid`.
+    // REQ: OA-REG-025, OA-ADSB-176
+    #[test]
+    fn an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted() {
+        let source_ns = 1_893_456_780_000_000_000i64;
+        for (raw, expected, invalid) in [
+            (7700u16, Some(4032u16), 0u64),
+            (7777, Some(4095), 0),
+            (0, Some(0), 0),
+            (NONE_U16, None, 0),
+            (7778, None, 1),
+            (7708, None, 1),
+            (9999, None, 1),
+        ] {
+            let mut row =
+                test_support::valid_adsb_row(source_ns, 0xABCDEF, 419_000_000, -873_000_000);
+            row.squawk = raw;
+            let frame = test_support::adsb_frame(1, 0, 1, source_ns, None, 0, &[row])
+                .expect("source row encodes");
+            let counts = RecordingCounts {
+                total_decoded_bytes: u64::try_from(frame.payload.len())
+                    .expect("fixture payload length fits"),
+                ..RecordingCounts::default()
+            };
+            let adapted = adapt_recorded_frames(core::slice::from_ref(&frame), counts, 4, *b"ZAU1")
+                .expect("row is adapted");
+            let Some(EventKind::Position { squawk, .. }) = adapted.events.first().map(|e| e.kind)
+            else {
+                panic!("the row is admitted as a position");
+            };
+            assert_eq!(squawk, expected, "{raw}");
+            assert_eq!(adapted.counts.adsb_squawk_invalid, invalid, "{raw}");
+            let text = serialize_recorded_events(&adapted.events).expect("serializes");
+            assert_eq!(text.contains("\tSQUAWK\t"), expected.is_some(), "{raw}");
+        }
     }
 }

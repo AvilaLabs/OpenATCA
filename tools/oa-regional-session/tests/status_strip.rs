@@ -67,6 +67,7 @@ fn position(
             vertical_rate_fpm: Some(0),
             track_callsign: None,
             accuracy: oa_regional_session::input::PositionAccuracy::FIXED_10M,
+            squawk: None,
         },
     }
 }

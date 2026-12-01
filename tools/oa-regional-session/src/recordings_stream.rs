@@ -110,6 +110,7 @@ pub struct NormalizedInputCounts {
     pub adsb_rows_order_refused: u64,
     pub adsb_velocity_unavailable: u64,
     pub adsb_unknown_gufi_positions: u64,
+    pub adsb_squawk_invalid: u64,
     pub invalid_position_rows: u64,
     pub source_after_receipt: u64,
     pub sfdps_rows_decoded: u64,
@@ -1047,6 +1048,7 @@ fn accumulate_adapter_diagnostics(
             add!(adsb_rows_order_refused);
             add!(adsb_velocity_unavailable);
             add!(adsb_unknown_gufi_positions);
+            add!(adsb_squawk_invalid);
             add!(invalid_position_rows);
             add!(source_after_receipt);
             for (total, count) in source

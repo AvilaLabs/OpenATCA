@@ -19,6 +19,7 @@
 //! | coasting and uncertain | the diamond with an X through it, the circle; tags `CST UNC`     |
 //! | reacquired             | any of the above plus a 9 px radius circle in [`palette::ALERT`] for [`TrafficStyle::reacquired_s`] seconds after the reacquisition; tag `REACQ` |
 //! | callsign conflict      | the hex address in place of the callsign and the tag `CS?` ([`T_CS_CONFLICT`]) |
+//! | emergency code        | the observed Mode 3/A 7500, 7600 or 7700: the word `HIJK`, `RDOF` or `EMRG` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?` |
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
 //!
 //! Every target also has a velocity leader (a line from the symbol along the ground track, as long
@@ -50,7 +51,7 @@
 
 use crate::core::list::{
     check_limit, push_circle, push_line, push_rect, push_text, DisplayError, DisplayList, ListCaps,
-    ALIGN_LEFT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
+    ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -66,6 +67,25 @@ pub const LAYER_TRAIL: u8 = 7;
 pub const LAYER_LEADER: u8 = 8;
 pub const LAYER_SYMBOL: u8 = 9;
 pub const LAYER_BLOCK: u8 = 10;
+/// The emergency word beside the symbol. Its own text layer: the shell's block placement moves and
+/// hides the rows of [`LAYER_BLOCK`], and must never move or hide this one.
+pub const LAYER_EMERGENCY: u8 = 9;
+
+/// Mode 3/A hijack code (octal 7500), shown as [`EMERGENCY_HIJACK`].
+pub const SQUAWK_HIJACK: u16 = 0o7500;
+/// Mode 3/A radio failure code (octal 7600), shown as [`EMERGENCY_RADIO`].
+pub const SQUAWK_RADIO_FAILURE: u16 = 0o7600;
+/// Mode 3/A general emergency code (octal 7700), shown as [`EMERGENCY_GENERAL`].
+pub const SQUAWK_EMERGENCY: u16 = 0o7700;
+/// The words drawn for the three emergency codes.
+pub const EMERGENCY_HIJACK: &str = "HIJK";
+pub const EMERGENCY_RADIO: &str = "RDOF";
+pub const EMERGENCY_GENERAL: &str = "EMRG";
+/// The words for a same-time conflict among codes one of which is an emergency code: the word,
+/// then `?`, because which code is true is not known.
+pub const EMERGENCY_HIJACK_CONFLICT: &str = "HIJK?";
+pub const EMERGENCY_RADIO_CONFLICT: &str = "RDOF?";
+pub const EMERGENCY_GENERAL_CONFLICT: &str = "EMRG?";
 
 /// Most history positions a target carries.
 pub const MAX_TRAIL: usize = 16;
@@ -120,6 +140,11 @@ const BLOCK_DX: i32 = 14;
 const BLOCK_DY: i32 = -30;
 const BLOCK_SIZE: u8 = 10;
 const BLOCK_PITCH: i32 = 14;
+/// The emergency word sits left of the symbol, right-aligned, clear of the block on its right.
+const EMERGENCY_DX: i32 = 14;
+const EMERGENCY_DY: i32 = -5;
+/// Text rows beyond the block's: the emergency word.
+const EMERGENCY_LINES: usize = 1;
 const NOTICE_SIZE: u8 = 12;
 const NOTICE_X: i32 = 8;
 const NOTICE_FROM_BOTTOM: i32 = 22;
@@ -195,7 +220,8 @@ pub struct Target {
     pub gs_dkt: u16,
     /// Seconds since the track was last reacquired, or [`NO_REACQ`].
     pub reacq_age_s: u16,
-    /// Last source-observed Mode 3/A code, or [`NO_IDENT`].
+    /// Last source-observed Mode 3/A code, or [`NO_IDENT`]. In [`IDENT_CONFLICT`] it is the
+    /// emergency code (7500, 7600 or 7700) among the conflicting ones, or [`NO_IDENT`].
     pub ident: u16,
     /// [`T_COAST`], [`T_UNCERTAIN`], [`T_CS_CONFLICT`] and [`T_RADAR_DISAGREES`].
     pub flags: u8,
@@ -394,7 +420,10 @@ fn malformed(t: &Target) -> Option<&'static str> {
     }
     if t.ident_state > IDENT_CONFLICT
         || (t.ident_state == IDENT_OBSERVED && (t.ident == NO_IDENT || t.ident > 0o7777))
-        || (t.ident_state != IDENT_OBSERVED && t.ident != NO_IDENT)
+        || (t.ident_state == IDENT_UNKNOWN && t.ident != NO_IDENT)
+        || (t.ident_state == IDENT_CONFLICT
+            && t.ident != NO_IDENT
+            && emergency_word(t.ident, IDENT_CONFLICT).is_none())
     {
         return Some("invalid observed Mode 3/A state");
     }
@@ -555,6 +584,9 @@ pub struct TrafficStats {
     pub unprojectable: u32,
     /// Texts the frame could not hold (a text buffer clip).
     pub text_clipped: u32,
+    /// Targets whose observed Mode 3/A code is 7500, 7600 or 7700, counted whether or not the
+    /// position is on the map area; each on the map area carries its emergency word.
+    pub emergency_tracks: u32,
 }
 
 /// The sum of the counts in `s` that are work lost, as opposed to a scope's edge (`off_screen`) or
@@ -604,7 +636,11 @@ pub fn traffic_caps(max_targets: usize, st: &TrafficStyle) -> Result<ListCaps, D
         circles: rows("traffic circles", 2, 0)?,
         polylines: 0,
         poly_vertices: 0,
-        texts: rows("traffic texts", MAX_BLOCK_LINES as u128, NOTICES as u128)?,
+        texts: rows(
+            "traffic texts",
+            (MAX_BLOCK_LINES + EMERGENCY_LINES) as u128,
+            NOTICES as u128,
+        )?,
         text_bytes: check_limit(
             "traffic text bytes",
             n * BYTES_PER_TARGET as u128 + (NOTICES * NOTICE_BYTES) as u128,
@@ -998,6 +1034,43 @@ fn validate_block_policy(
     Ok(())
 }
 
+/// The word for an emergency code: for an observed code, the word; for a same-time conflict whose
+/// `ident` is the emergency code among the conflicting ones, the word with `?`. `None` for every
+/// other code, and for an unknown identity (an unknown never reads as an emergency, nor as safe).
+fn emergency_word(ident: u16, ident_state: u8) -> Option<&'static str> {
+    match (ident_state, ident) {
+        (IDENT_OBSERVED, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK),
+        (IDENT_OBSERVED, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO),
+        (IDENT_OBSERVED, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL),
+        (IDENT_CONFLICT, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK_CONFLICT),
+        (IDENT_CONFLICT, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO_CONFLICT),
+        (IDENT_CONFLICT, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL_CONFLICT),
+        _ => None,
+    }
+}
+
+/// Draws the emergency word, if the target has one, in the alert colour at a fixed offset from the
+/// symbol. It is drawn at every block detail level and is not part of the block, so a block that
+/// is moved, shortened or not placed does not take it away.
+fn draw_emergency_word(
+    list: &mut DisplayList,
+    center: (i32, i32),
+    target: &Scalars,
+) -> Result<(), DisplayError> {
+    let Some(word) = emergency_word(target.ident, target.ident_state) else {
+        return Ok(());
+    };
+    push_text(
+        list,
+        add(center, -px(EMERGENCY_DX), px(EMERGENCY_DY)),
+        BLOCK_SIZE,
+        ALIGN_RIGHT,
+        palette::ALERT,
+        LAYER_EMERGENCY,
+        word,
+    )
+}
+
 fn draw_data_block(
     list: &mut DisplayList,
     center: (i32, i32),
@@ -1159,6 +1232,9 @@ pub fn build_traffic_with_policy(
             stats.inconsistent += 1;
             continue;
         };
+        if emergency_word(t.ident, t.ident_state).is_some() {
+            stats.emergency_tracks = stats.emergency_tracks.saturating_add(1);
+        }
         let c = match map_position(proj, t.lat, t.lon) {
             MapPos::On(c) => c,
             MapPos::Off => {
@@ -1233,6 +1309,7 @@ pub fn build_traffic_with_policy(
             t.callsign = callsign;
         }
         draw_data_block(l, c, t, detail, reacq, no_circle, &mut stats)?;
+        draw_emergency_word(l, c, &t)?;
         match detail {
             TrafficBlockDetail::Full => stats.full_blocks = stats.full_blocks.saturating_add(1),
             TrafficBlockDetail::AltitudeOnly => {

@@ -963,12 +963,13 @@ pub fn totals_add(
 /// listed.
 pub fn adsb_line(s: &AdsbStats) -> String {
     format!(
-        "adsb     of {} reports, {} admitted, {} removed as invalid (position off the globe); of the admitted, {} low quality (below the 14 CFR 91.227 bar, tracked and marked) and {} with unknown position accuracy",
+        "adsb     of {} reports, {} admitted, {} removed as invalid (position off the globe); of the admitted, {} low quality (below the 14 CFR 91.227 bar, tracked and marked) and {} with unknown position accuracy; {} with an invalid squawk (tracked without a code)",
         s.rows_in,
         s.passed,
         s.removed.first().copied().unwrap_or(0),
         s.low_quality,
-        s.position_accuracy_unknown
+        s.position_accuracy_unknown,
+        s.squawk_invalid
     )
 }
 

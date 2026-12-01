@@ -74,12 +74,12 @@ use crate::time_gate::{
     RUN_BUF,
 };
 use crate::types::{
-    check_config, log_new, output_push, Measurement, OutRow, PredictError, TrackError, TrackLog,
-    TrackOutput, TrackerConfig, TrackerStats, END_DROPPED, END_FLUSHED, END_TENTATIVE, M_HAS_VEL,
-    M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
-    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
-    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    check_config, ident_conflict_level, log_new, output_push, Measurement, OutRow, PredictError,
+    TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED, END_FLUSHED,
+    END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST,
+    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED,
+    O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION,
+    REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -1757,11 +1757,23 @@ fn update_observed_ident(t: &mut Tracker, slot: usize, m: &Measurement) {
     } else if m.toa_ns == known_ns && col(&t.ident, slot, NO_IDENT) != m.ident {
         // Equal-time sensors disagree: no arrival-order winner is selected. A non-sentinel time
         // with NO_IDENT is the explicit same-time-conflict state until a later code is observed.
-        if col(&t.ident_conflict, slot, 0) == 0 {
+        let held = col(&t.ident_conflict, slot, 0);
+        if held == 0 {
             t.stats.ident_conflicts = t.stats.ident_conflicts.saturating_add(1);
         }
+        // An emergency code among the conflicting ones is kept (highest level wins), so the
+        // conflict cannot hide it. The first conflict also counts the code it displaces.
+        let prior = if held == 0 {
+            ident_conflict_level(col(&t.ident, slot, NO_IDENT))
+        } else {
+            held
+        };
         put(&mut t.ident, slot, NO_IDENT);
-        put(&mut t.ident_conflict, slot, 1);
+        put(
+            &mut t.ident_conflict,
+            slot,
+            prior.max(ident_conflict_level(m.ident)),
+        );
     }
 }
 
@@ -2691,6 +2703,85 @@ mod tests {
         assert_eq!(
             (t.ident[0], t.ident_ns[0], t.ident_conflict[0]),
             (NO_IDENT, NO_IDENT_NS, 0)
+        );
+    }
+
+    // Derivation: levels are 1 for an ordinary pair, 2 for 7600, 3 for 7700, 4 for 7500 (highest
+    // wins, in either arrival order, and a third code at the same instant keeps it); the codes one
+    // step either side of each emergency code are ordinary. A later report resolves the conflict.
+    // REQ: OA-DSP-084
+    #[test]
+    fn a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it() {
+        use crate::types::{ident_conflict_emergency, ident_conflict_level, IDENT_CONFLICT_MAX};
+        for (code, level) in [
+            (0o7477, 1),
+            (0o7500, 4),
+            (0o7501, 1),
+            (0o7577, 1),
+            (0o7600, 2),
+            (0o7601, 1),
+            (0o7677, 1),
+            (0o7700, 3),
+            (0o7701, 1),
+            (0o1200, 1),
+            (0, 1),
+        ] {
+            assert_eq!(ident_conflict_level(code), level, "{code:o}");
+        }
+        assert_eq!(IDENT_CONFLICT_MAX, 4);
+        for (level, code) in [
+            (0, NO_IDENT),
+            (1, NO_IDENT),
+            (2, 0o7600),
+            (3, 0o7700),
+            (4, 0o7500),
+            (5, NO_IDENT),
+        ] {
+            assert_eq!(ident_conflict_emergency(level), code, "{level}");
+        }
+        let run = |codes: &[u16]| {
+            let mut t = tracker_new(&cfg(2, 0)).unwrap();
+            let mut first = at(0, 0, 100.0);
+            first.ident = codes[0];
+            track_begin(&mut t, 0, &first);
+            for &code in &codes[1..] {
+                let mut m = first;
+                m.ident = code;
+                update_observed_ident(&mut t, 0, &m);
+            }
+            t
+        };
+        for (codes, level, conflicts) in [
+            (vec![0o1200, 0o2000], 1u8, 1u64),
+            (vec![0o1200, 0o7600], 2, 1),
+            (vec![0o7600, 0o1200], 2, 1),
+            (vec![0o1200, 0o7700], 3, 1),
+            (vec![0o7700, 0o1200], 3, 1),
+            (vec![0o1200, 0o7500], 4, 1),
+            (vec![0o7500, 0o7700], 4, 1),
+            (vec![0o7700, 0o7500], 4, 1),
+            (vec![0o7600, 0o7700, 0o1200], 3, 1),
+            (vec![0o7500, 0o1200, 0o2000], 4, 1),
+            (vec![0o1200, 0o2000, 0o7500], 4, 1),
+        ] {
+            let t = run(&codes);
+            assert_eq!(
+                (t.ident[0], t.ident_conflict[0], t.stats.ident_conflicts),
+                (NO_IDENT, level, conflicts),
+                "{codes:?}"
+            );
+        }
+        // A newer report resolves the conflict to its single code.
+        let mut t = run(&[0o1200, 0o7700]);
+        let mut newer = at(1, 0, 100.0);
+        newer.ident = 0o2000;
+        update_observed_ident(&mut t, 0, &newer);
+        assert_eq!((t.ident[0], t.ident_conflict[0]), (0o2000, 0));
+        // The same code twice is no conflict.
+        let t = run(&[0o7700, 0o7700]);
+        assert_eq!(
+            (t.ident[0], t.ident_conflict[0], t.stats.ident_conflicts),
+            (0o7700, 0, 0)
         );
     }
 

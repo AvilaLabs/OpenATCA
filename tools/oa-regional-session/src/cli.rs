@@ -2314,6 +2314,7 @@ mod recorded_hour_tests {
                 vertical_rate_fpm: None,
                 track_callsign,
                 accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                squawk: None,
             },
         }
     }

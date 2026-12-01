@@ -835,3 +835,89 @@ fn the_scoring_confirmation_window_is_init_n_times_the_init_interval_with_a_one_
         4_000_000_004
     );
 }
+
+/// Six stationary live-mode reports of one aircraft, one second apart, each carrying `squawk`,
+/// through the adapter and into a tracker. Returns the measurements, the stats, and the tracker.
+fn squawk_run(
+    squawk: u16,
+) -> (
+    Vec<oa_track::Measurement>,
+    oa_track::adsb::AdsbStats,
+    oa_track::Tracker,
+    oa_track::TrackOutput,
+) {
+    let rows: Vec<Row> = (0..6)
+        .map(|k| Row {
+            squawk,
+            gs_dkt: 0,
+            track_ddeg: 0,
+            ..row(k, 0x500001, 41.9, -88.3)
+        })
+        .collect();
+    let (ms, stats) = adsb_measurements(&reports(&rows), &LIVE_ADSB_CONFIG);
+    let cfg = oa_track::TrackerConfig {
+        max_tracks: 8,
+        out_capacity: 1 << 12,
+        log_capacity: 64,
+        ..oa_track::DEFAULT_CONFIG
+    };
+    let mut t = oa_track::tracker_new(&cfg).unwrap();
+    let mut out = oa_track::output_new(cfg.out_capacity);
+    for m in &ms {
+        oa_track::tracker_update(&mut t, m, &mut out);
+    }
+    (ms, stats, t, out)
+}
+
+// REQ: OA-ADSB-176
+#[test]
+fn an_emergency_squawk_reaches_the_tracker_as_its_octal_code_and_the_track_exists() {
+    // Derivation: the row value 7700 is the code 0o7700 (4032), under the 0o7777 limit the tracker
+    // enforces, so no report is refused; 7500 and 7600 likewise. Six reports confirm the track.
+    for (raw, code) in [
+        (7700u16, 0o7700u16),
+        (7500, 0o7500),
+        (7600, 0o7600),
+        (7777, 0o7777),
+    ] {
+        let (ms, stats, t, out) = squawk_run(raw);
+        assert_eq!(ms.len(), 6, "{raw}");
+        assert!(ms.iter().all(|m| m.ident == code), "{raw}");
+        assert_eq!(stats.squawk_invalid, 0);
+        assert_eq!(oa_track::tracker_stats(&t).refused, [0; 7], "{raw}");
+        let live = oa_track::tracker_live(&t);
+        assert_eq!(live.iter().filter(|(a, _)| *a == 0x500001).count(), 1);
+        assert!(oa_track::tracker_live(&t)
+            .iter()
+            .any(|(a, _)| *a == 0x500001));
+        // The newest output row carries the code, with the time of the last report (5 s).
+        assert_eq!(out.ident.last(), Some(&code));
+        assert_eq!(out.ident_ns.last(), Some(&5_000_000_000));
+        assert_eq!(out.ident_conflict.last(), Some(&0));
+    }
+}
+
+// REQ: OA-ADSB-176
+#[test]
+fn an_invalid_squawk_is_no_code_and_counted_and_the_measurement_is_kept() {
+    // Derivation: 7778 is one above 7777, 7708 has a digit 8, 9999 has digit 9: each is invalid, so
+    // the ident is NO_IDENT and one count per report (6), while every measurement is kept and the
+    // track is confirmed with no code. The absent marker is no code and no count.
+    for raw in [7778u16, 7708, 9999, 10_000] {
+        let (ms, stats, t, out) = squawk_run(raw);
+        assert_eq!(ms.len(), 6, "{raw}");
+        assert!(ms.iter().all(|m| m.ident == oa_track::NO_IDENT), "{raw}");
+        assert_eq!(stats.squawk_invalid, 6, "{raw}");
+        assert_eq!(stats.passed, 6);
+        assert_eq!(oa_track::tracker_stats(&t).refused, [0; 7]);
+        assert!(oa_track::tracker_live(&t)
+            .iter()
+            .any(|(a, _)| *a == 0x500001));
+        assert!(!out.ident.is_empty());
+        assert!(out.ident.iter().all(|&i| i == oa_track::NO_IDENT));
+    }
+    let (ms, stats, _, _) = squawk_run(NONE_U16);
+    assert_eq!(ms.len(), 6);
+    assert!(ms.iter().all(|m| m.ident == oa_track::NO_IDENT));
+    assert_eq!(stats.squawk_invalid, 0);
+}

@@ -226,6 +226,9 @@ pub enum EventKind {
         track_callsign: Option<[u8; 8]>,
         /// The report's own accuracy; the tracker's measurement noise comes from it.
         accuracy: PositionAccuracy,
+        /// Mode 3/A code this report carries, as the 12-bit value of its four octal digits
+        /// (`0o7700` is 4032), or `None` when the report carries none. Never a 0000 placeholder.
+        squawk: Option<u16>,
     },
     /// Explicit source report that this address is on the ground; it carries no position.
     Ground,
@@ -473,39 +476,23 @@ fn parse_position(
         track_callsign = Some(callsign);
         tail = tail.get(2..).unwrap_or(&[]);
     }
-    let accuracy = if tail.first() == Some(&"ACCURACY") {
-        if tail.len() != 5 {
+    let mut accuracy = PositionAccuracy::UNKNOWN;
+    if tail.first() == Some(&"ACCURACY") {
+        let group = tail.get(..5).ok_or(InputError::BadFieldCount)?;
+        accuracy = parse_accuracy_group(group)?;
+        tail = tail.get(5..).unwrap_or(&[]);
+    }
+    let mut squawk = None;
+    if tail.first() == Some(&"SQUAWK") {
+        if tail.len() != 2 {
             return Err(InputError::BadFieldCount);
         }
-        let velocity = part(tail, 2)?;
-        let accuracy = PositionAccuracy {
-            pos_sigma_mm: part(tail, 1)?
-                .parse()
-                .map_err(|_| InputError::InvalidInteger)?,
-            vel_sigma_mmps: if velocity == "-" {
-                0
-            } else {
-                velocity.parse().map_err(|_| InputError::InvalidInteger)?
-            },
-            vel_lag_ms: part(tail, 3)?
-                .parse()
-                .map_err(|_| InputError::InvalidInteger)?,
-            has_velocity: velocity != "-",
-            low_quality: match part(tail, 4)? {
-                "LOW" => true,
-                "OK" => false,
-                _ => return Err(InputError::InvalidInteger),
-            },
-        };
-        if !accuracy.is_valid() {
-            return Err(InputError::InvalidInteger);
-        }
-        accuracy
-    } else if tail.is_empty() {
-        PositionAccuracy::UNKNOWN
-    } else {
+        squawk = Some(parse_squawk(part(tail, 1)?)?);
+        tail = &[];
+    }
+    if !tail.is_empty() {
         return Err(InputError::BadFieldCount);
-    };
+    }
     Ok(EventKind::Position {
         latitude_e7: lat,
         longitude_e7: lon,
@@ -515,7 +502,52 @@ fn parse_position(
         vertical_rate_fpm: vertical,
         track_callsign,
         accuracy,
+        squawk,
     })
+}
+
+/// Parses the five tokens `ACCURACY <pos mm> <vel mm/s or -> <lag ms> <LOW|OK>`.
+fn parse_accuracy_group(group: &[&str]) -> Result<PositionAccuracy, InputError> {
+    let velocity = part(group, 2)?;
+    let accuracy = PositionAccuracy {
+        pos_sigma_mm: part(group, 1)?
+            .parse()
+            .map_err(|_| InputError::InvalidInteger)?,
+        vel_sigma_mmps: if velocity == "-" {
+            0
+        } else {
+            velocity.parse().map_err(|_| InputError::InvalidInteger)?
+        },
+        vel_lag_ms: part(group, 3)?
+            .parse()
+            .map_err(|_| InputError::InvalidInteger)?,
+        has_velocity: velocity != "-",
+        low_quality: match part(group, 4)? {
+            "LOW" => true,
+            "OK" => false,
+            _ => return Err(InputError::InvalidInteger),
+        },
+    };
+    if !accuracy.is_valid() {
+        return Err(InputError::InvalidInteger);
+    }
+    Ok(accuracy)
+}
+
+/// The largest Mode 3/A code: four octal digits, `0o7777`.
+pub const MAX_SQUAWK: u16 = 0o7777;
+
+/// Parses exactly four octal digits into the 12-bit code; any other text is refused.
+fn parse_squawk(text: &str) -> Result<u16, InputError> {
+    if text.len() != 4 || !text.bytes().all(|byte| (b'0'..=b'7').contains(&byte)) {
+        return Err(InputError::InvalidInteger);
+    }
+    u16::from_str_radix(text, 8).map_err(|_| InputError::InvalidInteger)
+}
+
+/// The four octal digits of a code, `None` above [`MAX_SQUAWK`].
+pub fn squawk_octal_text(code: u16) -> Option<String> {
+    (code <= MAX_SQUAWK).then(|| format!("{code:04o}"))
 }
 
 fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
@@ -666,7 +698,7 @@ fn parse_event_kind(
     altitude_out_of_range: &mut bool,
 ) -> Result<EventKind, InputError> {
     let kind = match kind_name {
-        "POS" if matches!(parts.len(), 15 | 17 | 20 | 22) => {
+        "POS" if matches!(parts.len(), 15 | 17 | 19 | 20 | 22 | 24) => {
             parse_position(parts, altitude_out_of_range)?
         }
         "GROUND" if parts.len() == 9 => EventKind::Ground,
@@ -758,9 +790,11 @@ fn parse_event_kind(
 
 /// Parses one protocol event. The caller checks line length before calling this function.
 ///
-/// Position rows have 15 legacy fields, or 17 fields with a source callsign extension; the event type selects the remaining fields:
+/// Position rows have 15 legacy fields, or more with the optional groups below (17 and 19 with one
+/// or two of CALLSIGN and SQUAWK, 20, 22 and 24 with ACCURACY); the event type selects the remaining fields:
 /// `v1<TAB>receipt_ns<TAB>source_ns<TAB>sequence<TAB>source<TAB>gufi_hex<TAB>address_hex<TAB>centre<TAB>kind...`.
-/// Position rows append `lat<TAB>lon<TAB>alt-or--<TAB>east-mmps<TAB>north-mmps<TAB>vertical-rate-or--`, then optionally `CALLSIGN<TAB>value`;
+/// Position rows append `lat<TAB>lon<TAB>alt-or--<TAB>east-mmps<TAB>north-mmps<TAB>vertical-rate-or--`, then optionally `CALLSIGN<TAB>value`,
+/// then `ACCURACY<TAB>pos<TAB>vel<TAB>lag<TAB>LOW|OK`, then `SQUAWK<TAB>four-octal-digits` (each group optional, in that order);
 /// `GROUND` and `GROUND_UNKNOWN` rows carry no payload after the kind token;
 /// flight and route payloads use the field counts checked below. Recorded rows may append
 /// `RAWRECEIPT<TAB>ns` to preserve an exact source receipt distinct from the issue cutoff.
@@ -1168,5 +1202,104 @@ mod tests {
                 sector_code: [0; 4],
             })
         );
+    }
+
+    const SQUAWK_POS: &str = "v1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0";
+
+    fn squawk_of(line: &str) -> Option<Option<u16>> {
+        match parse_event_line(line).map(|event| event.kind) {
+            Ok(crate::input::EventKind::Position { squawk, .. }) => Some(squawk),
+            _ => None,
+        }
+    }
+
+    // Derivation: the group is `SQUAWK` and exactly four octal digits, the 12-bit code. 0000 is 0,
+    // 7700 is 7*512 + 7*64 = 4032, 7777 is 4095, the largest. Five digits (10000), three digits
+    // (777), an 8 or 9 digit, a letter, an empty value and a missing value are parse errors; a row
+    // without the group has `None`, never zero.
+    // REQ: OA-REG-026
+    #[test]
+    fn a_squawk_group_is_four_octal_digits_and_absent_is_none() {
+        let acc = "\tACCURACY\t10000\t2000\t0\tOK";
+        assert_eq!(squawk_of(SQUAWK_POS), Some(None));
+        assert_eq!(squawk_of(&format!("{SQUAWK_POS}{acc}")), Some(None));
+        for (text, code) in [
+            ("0000", 0),
+            ("0001", 1),
+            ("1200", 0o1200),
+            ("7500", 0o7500),
+            ("7600", 0o7600),
+            ("7700", 4032),
+            ("7777", 4095),
+        ] {
+            let line = format!("{SQUAWK_POS}{acc}\tSQUAWK\t{text}");
+            assert_eq!(squawk_of(&line), Some(Some(code)), "{text}");
+        }
+        for text in [
+            "10000", "777", "7778", "7708", "8000", "9999", "770a", "", "-770", "+770", "77 0",
+        ] {
+            let line = format!("{SQUAWK_POS}{acc}\tSQUAWK\t{text}");
+            assert_eq!(squawk_of(&line), None, "{text:?}");
+        }
+        // A missing value, trailing fields and a group out of order are errors.
+        assert_eq!(squawk_of(&format!("{SQUAWK_POS}{acc}\tSQUAWK")), None);
+        assert_eq!(
+            squawk_of(&format!("{SQUAWK_POS}{acc}\tSQUAWK\t7700\tX")),
+            None
+        );
+        assert_eq!(squawk_of(&format!("{SQUAWK_POS}\tSQUAWK\t7700{acc}")), None);
+        assert_eq!(squawk_of(&format!("{SQUAWK_POS}{acc}\tX\t7700")), None);
+        // With a callsign group in front, and without an accuracy group.
+        let line = format!("{SQUAWK_POS}\tCALLSIGN\tN123AB{acc}\tSQUAWK\t7600");
+        assert_eq!(squawk_of(&line), Some(Some(0o7600)));
+        assert_eq!(
+            squawk_of(&format!("{SQUAWK_POS}\tSQUAWK\t7500")),
+            Some(Some(0o7500))
+        );
+    }
+
+    // Derivation: the serializer writes the group exactly when a code is held, as four zero-padded
+    // octal digits, so the parse of the row is the event (code 7 is `0007`, 0 is `0000`).
+    // REQ: OA-REG-026
+    #[test]
+    fn a_squawk_round_trips_exactly_through_the_row_text() {
+        for (code, digits) in [
+            (None, None),
+            (Some(0), Some("0000")),
+            (Some(7), Some("0007")),
+            (Some(0o7700), Some("7700")),
+            (Some(0o7777), Some("7777")),
+        ] {
+            let line = format!("{SQUAWK_POS}\tACCURACY\t10000\t2000\t0\tOK");
+            let mut event = parse_event_line(&line).unwrap();
+            if let crate::input::EventKind::Position { squawk, .. } = &mut event.kind {
+                *squawk = code;
+            }
+            let serialized = serialize_recorded_events(&[event]).unwrap();
+            let row = serialized.lines().nth(1).unwrap();
+            match digits {
+                Some(d) => assert!(row.ends_with(&format!("\tSQUAWK\t{d}")), "{row}"),
+                None => assert!(!row.contains("SQUAWK")),
+            }
+            assert_eq!(parse_event_line(row).unwrap(), event);
+        }
+        // A code above 0o7777 cannot be written.
+        let mut event = parse_event_line(SQUAWK_POS).unwrap();
+        if let crate::input::EventKind::Position { squawk, .. } = &mut event.kind {
+            *squawk = Some(0o7777 + 1);
+        }
+        assert!(serialize_recorded_events(&[event]).is_err());
+    }
+
+    // Derivation: `squawk_octal_text` pads to four octal digits and refuses above 4095.
+    // REQ: OA-REG-026
+    #[test]
+    fn the_octal_text_of_a_code_is_four_digits_up_to_the_limit() {
+        use super::{squawk_octal_text, MAX_SQUAWK};
+        assert_eq!(MAX_SQUAWK, 4095);
+        assert_eq!(squawk_octal_text(0).as_deref(), Some("0000"));
+        assert_eq!(squawk_octal_text(8).as_deref(), Some("0010"));
+        assert_eq!(squawk_octal_text(MAX_SQUAWK).as_deref(), Some("7777"));
+        assert_eq!(squawk_octal_text(MAX_SQUAWK + 1), None);
     }
 }

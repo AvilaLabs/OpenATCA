@@ -520,7 +520,8 @@ fn target_of(
     let (ident, ident_age_s, ident_state) = if row.ident_ns > t_ns || row.ident_ns == NO_IDENT_NS {
         (NO_IDENT, u32::MAX, IDENT_UNKNOWN)
     } else if row.ident_conflict != 0 {
-        (NO_IDENT, u32::MAX, IDENT_CONFLICT)
+        // `ident` is the emergency code among the conflicting ones, or `NO_IDENT`.
+        (row.ident, u32::MAX, IDENT_CONFLICT)
     } else if row.ident == NO_IDENT {
         (NO_IDENT, u32::MAX, IDENT_UNKNOWN)
     } else {

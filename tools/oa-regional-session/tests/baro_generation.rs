@@ -60,6 +60,7 @@ fn batch(receipt_s: i64, source_times_s: &[i64], altitudes_ft: &[Option<i32>]) -
                 vertical_rate_fpm: Some(0),
                 track_callsign: None,
                 accuracy: oa_regional_session::input::PositionAccuracy::FIXED_10M,
+                squawk: None,
             },
         })
         .collect();

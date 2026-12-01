@@ -1080,3 +1080,250 @@ fn target_checkpoint_preserves_columns_and_continues_independently() {
     targets_push(&mut checkpoint, &next).unwrap();
     assert_eq!(checkpoint, source);
 }
+
+/// An observed Mode 3/A code, age 0, on a plain target.
+fn with_code(code: u16) -> Target {
+    let mut t = plain(ORD.0, ORD.1);
+    t.ident = code;
+    t.ident_age_s = 0;
+    t.ident_state = IDENT_OBSERVED;
+    t
+}
+
+/// Draws one target at the given block detail through the regional policy.
+fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficStats) {
+    let p = proj();
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, t).unwrap();
+    let policy = [TrafficBlockPolicy {
+        address: t.addr,
+        detail,
+        flight_callsign: matches!(detail, TrafficBlockDetail::Full).then(|| callsign("UAL1")),
+    }];
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_with_policy(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        Some(&policy),
+    )
+    .unwrap();
+    (l, st)
+}
+
+fn emergency_rows(l: &DisplayList) -> Vec<(String, (i32, i32), u8)> {
+    (0..l.texts.x.len())
+        .filter(|&i| l.texts.layer[i] == LAYER_EMERGENCY)
+        .map(|i| {
+            let (s, n) = (l.texts.start[i] as usize, l.texts.len[i] as usize);
+            (
+                l.text[s..s + n].to_string(),
+                (l.texts.x[i], l.texts.y[i]),
+                l.texts.colour[i],
+            )
+        })
+        .collect()
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn emergency_codes_show_their_word_in_the_alert_colour_at_every_detail_level() {
+    // The three codes are octal 7500, 7600 and 7700 and show HIJK, RDOF and EMRG. A target at the
+    // projection centre has its symbol at the centre; the word is 14 px left of it and 5 px up
+    // (right-aligned, 1/16 px units), the block's first row 14 px right and 30 px up.
+    let alt_target = |code| {
+        let mut t = with_code(code);
+        t.alt_ft = 12_000;
+        t
+    };
+    for (code, word) in [(0o7500, "HIJK"), (0o7600, "RDOF"), (0o7700, "EMRG")] {
+        for (detail, t) in [
+            (TrafficBlockDetail::Full, with_code(code)),
+            (TrafficBlockDetail::AltitudeOnly, alt_target(code)),
+            (TrafficBlockDetail::SymbolOnly, with_code(code)),
+        ] {
+            let (l, st) = draw_detail(&t, detail);
+            let rows = emergency_rows(&l);
+            assert_eq!(rows.len(), 1, "{word} {detail:?}");
+            let (text, at, colour) = &rows[0];
+            assert_eq!(text, word);
+            assert_eq!(*colour, pal::ALERT);
+            assert_eq!(
+                l.texts.align[l
+                    .texts
+                    .layer
+                    .iter()
+                    .position(|&y| y == LAYER_EMERGENCY)
+                    .unwrap()],
+                ALIGN_RIGHT
+            );
+            let centre = (at.0 + 14 * 16, at.1 + 5 * 16);
+            // The block text, when there is one, is anchored to the same centre.
+            if let Some((_, block_at, _)) =
+                texts_of(&l).into_iter().find(|(_, _, c)| *c == pal::TARGET)
+            {
+                assert_eq!(block_at, (centre.0 + 14 * 16, centre.1 - 30 * 16));
+            }
+            assert_eq!(st.emergency_tracks, 1);
+        }
+    }
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn symbol_only_emergency_adds_exactly_one_line_holding_only_the_word() {
+    // A symbol-only target without a code has no text; with 7700 it has one row, the word.
+    let (plain_list, plain_stats) =
+        draw_detail(&plain(ORD.0, ORD.1), TrafficBlockDetail::SymbolOnly);
+    assert!(texts_of(&plain_list).is_empty());
+    assert_eq!(plain_stats.emergency_tracks, 0);
+    let (l, st) = draw_detail(&with_code(0o7700), TrafficBlockDetail::SymbolOnly);
+    let texts = texts_of(&l);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0, "EMRG");
+    assert_eq!(st.symbol_only_targets, 1);
+    assert_eq!(st.emergency_tracks, 1);
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn codes_one_step_either_side_of_each_emergency_code_show_no_word() {
+    // Octal neighbours of 7500, 7600 and 7700 (one below, one above) are ordinary codes.
+    for code in [
+        0o7477, 0o7501, 0o7577, 0o7601, 0o7677, 0o7701, 0o7777, 0o0000, 0o1200,
+    ] {
+        let (l, st) = draw(&[with_code(code)], &DEFAULT_STYLE);
+        assert!(emergency_rows(&l).is_empty(), "{code:o}");
+        assert_eq!(st.emergency_tracks, 0, "{code:o}");
+    }
+    // The decimal digits 7500 read as a number (7500 = 0o16514) exceed 0o7777: refused, not drawn.
+    let mut set = targets_new(1).unwrap();
+    assert!(targets_push(&mut set, &with_code(7500)).is_err());
+    assert!(targets_push(&mut set, &with_code(0o7777)).is_ok());
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn a_code_that_is_not_observed_never_shows_an_emergency_word() {
+    // Unknown and conflicting identity carry NO_IDENT, so there is no code to read.
+    let mut conflict = plain(ORD.0, ORD.1);
+    conflict.ident_state = IDENT_CONFLICT;
+    let (l, st) = draw(&[plain(ORD.0, ORD.1), conflict], &DEFAULT_STYLE);
+    assert!(emergency_rows(&l).is_empty());
+    assert_eq!(st.emergency_tracks, 0);
+    // An unobserved state holding an emergency code is refused as malformed, not drawn.
+    let mut bad = with_code(0o7700);
+    bad.ident_state = IDENT_UNKNOWN;
+    let mut set = targets_new(1).unwrap();
+    assert!(targets_push(&mut set, &bad).is_err());
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn emergency_tracks_counts_every_emergency_target_including_off_screen_ones() {
+    // Three emergency targets (one of each code), one off the map area, and two ordinary ones:
+    // the count is 3, the drawn count 4, the off-screen count 1, and only 2 words are drawn.
+    let mut t1 = with_code(0o7500);
+    t1.addr = 1;
+    let mut t2 = with_code(0o7600);
+    t2.addr = 2;
+    let mut t3 = with_code(0o7700);
+    t3.addr = 3;
+    t3.lon_e7 = ORD.1 + 900_000_000; // 90 degrees east: far off the 20 NM view
+    let mut t4 = with_code(0o1200);
+    t4.addr = 4;
+    let mut t5 = plain(ORD.0, ORD.1);
+    t5.addr = 5;
+    let (l, st) = draw(&[t1, t2, t3, t4, t5], &DEFAULT_STYLE);
+    assert_eq!(st.emergency_tracks, 3);
+    assert_eq!(st.off_screen, 1);
+    assert_eq!(st.drawn, 4);
+    assert_eq!(emergency_rows(&l).len(), 2);
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn a_non_emergency_code_changes_no_block_text() {
+    // 1200 shows only on the Full block's existing Mode A line; no word is added anywhere.
+    let (l, _) = draw_detail(&with_code(0o1200), TrafficBlockDetail::Full);
+    let texts = texts_of(&l);
+    assert!(texts.iter().any(|(t, _, _)| t == "MODE A 1200 AGE 0s"));
+    assert!(emergency_rows(&l).is_empty());
+    let (l, _) = draw_detail(&with_code(0o1200), TrafficBlockDetail::SymbolOnly);
+    assert!(texts_of(&l).is_empty());
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn traffic_capacity_holds_the_emergency_word_row_for_every_target() {
+    // n targets need n * (4 block rows + 1 emergency row) + 2 notices text rows: 3 * 5 + 2 = 17.
+    let caps = traffic_caps(3, &DEFAULT_STYLE).unwrap();
+    assert_eq!(caps.texts, 17);
+    // Three emergency targets in a full-capacity set all draw their word and none is clipped.
+    let ts: Vec<Target> = [0o7500, 0o7600, 0o7700]
+        .iter()
+        .zip(1u32..)
+        .map(|(&c, a)| {
+            let mut t = with_code(c);
+            t.addr = a;
+            t.callsign = callsign("N1");
+            t.alt_ft = 5_000;
+            t.gs_dkt = 1_000;
+            t.flags = T_COAST | T_UNCERTAIN | T_RADAR_DISAGREES;
+            t.r95_m = f32::NAN;
+            t.reacq_age_s = 1;
+            t
+        })
+        .collect();
+    let (l, st) = draw(&ts, &DEFAULT_STYLE);
+    assert_eq!(emergency_rows(&l).len(), 3);
+    assert_eq!(st.text_clipped, 0);
+    assert_eq!(st.emergency_tracks, 3);
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_question_mark() {
+    // Derivation: a same-time conflict has no single code, so the state is IDENT_CONFLICT; the
+    // target carries the emergency code among the conflicting ones in `ident`. The word is the
+    // emergency word plus `?`, in the alert colour, and counts in emergency_tracks. A conflict of
+    // ordinary codes (ident NO_IDENT) shows no word and does not count.
+    for (code, word) in [(0o7500, "HIJK?"), (0o7600, "RDOF?"), (0o7700, "EMRG?")] {
+        let mut t = plain(ORD.0, ORD.1);
+        t.ident = code;
+        t.ident_state = IDENT_CONFLICT;
+        for detail in [
+            TrafficBlockDetail::Full,
+            TrafficBlockDetail::AltitudeOnly,
+            TrafficBlockDetail::SymbolOnly,
+        ] {
+            if detail == TrafficBlockDetail::AltitudeOnly {
+                t.alt_ft = 12_000;
+            } else {
+                t.alt_ft = NO_ALT;
+            }
+            let (l, st) = draw_detail(&t, detail);
+            let rows = emergency_rows(&l);
+            assert_eq!(rows.len(), 1, "{word} {detail:?}");
+            assert_eq!((rows[0].0.as_str(), rows[0].2), (word, pal::ALERT));
+            assert_eq!(st.emergency_tracks, 1);
+        }
+        let (l, _) = draw(&[t], &DEFAULT_STYLE);
+        assert!(texts_of(&l).iter().any(|(s, _, _)| s == "MODE A CONFLICT"));
+    }
+    let mut ordinary = plain(ORD.0, ORD.1);
+    ordinary.ident_state = IDENT_CONFLICT;
+    let (l, st) = draw(&[ordinary], &DEFAULT_STYLE);
+    assert!(emergency_rows(&l).is_empty());
+    assert_eq!(st.emergency_tracks, 0);
+    // An ordinary code (7501 is one above 7500) in a conflict is not a valid target.
+    let mut set = targets_new(2).unwrap();
+    for code in [0o7501, 0o7477, 0o1200] {
+        let mut bad = plain(ORD.0, ORD.1);
+        bad.ident = code;
+        bad.ident_state = IDENT_CONFLICT;
+        assert!(targets_push(&mut set, &bad).is_err(), "{code:o}");
+    }
+}

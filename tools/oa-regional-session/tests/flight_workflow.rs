@@ -688,6 +688,7 @@ fn identity_binding_requires_an_explicit_flight_operation_and_source_precision_i
             vertical_rate_fpm: None,
             track_callsign: None,
             accuracy: oa_regional_session::input::PositionAccuracy::FIXED_10M,
+            squawk: None,
         },
     };
     assert!(

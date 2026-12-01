@@ -15,7 +15,7 @@ use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
-use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK};
+use oa_display::core::traffic::{targets_columns, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
@@ -1306,10 +1306,12 @@ fn surveillance_stage_event_at_cutoff(
         longitude_e7,
         track_callsign,
         accuracy,
+        squawk,
         ..
     } = event.kind
     {
         if event.identity.aircraft_address == 0
+            || squawk.is_some_and(|code| code > crate::input::MAX_SQUAWK)
             || event.identity.aircraft_address > MAX_AIRCRAFT_ADDRESS
             || !accuracy.is_valid()
             || !(-900_000_000..=900_000_000).contains(&latitude_e7)
@@ -1344,6 +1346,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             vertical_rate_fpm,
             track_callsign,
             accuracy,
+            squawk,
         } => {
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
@@ -1384,7 +1387,10 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     addr: event.identity.aircraft_address,
                     alt_quant_ft: 25,
                     sensor: 1,
-                    ident: NO_IDENT,
+                    // The tracker keeps the newest observed code with its source time, does not
+                    // clear it on a report without one, and drops it with the track. Absent is
+                    // `NO_IDENT`, never a 0000 placeholder.
+                    ident: squawk.unwrap_or(NO_IDENT),
                     flags: measurement_flags,
                     category: 0,
                     vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
@@ -3122,7 +3128,9 @@ fn collect_priority_text_bounds(
         if text_at(list, row).is_empty()
             || map_text_layer(layer)
             || layer == LAYER_BLOCK
-            || (row < start && layer != oa_display::core::safety::LAYER_INHIBITION_CAPTION)
+            || (row < start
+                && layer != oa_display::core::safety::LAYER_INHIBITION_CAPTION
+                && layer != LAYER_EMERGENCY)
         {
             continue;
         }
@@ -3327,7 +3335,8 @@ fn yield_map_labels_against_appended_text(
             .ok_or("missing appended text layer")?;
         if !map_text_layer(layer)
             && (row >= appended_start
-                || layer == oa_display::core::safety::LAYER_INHIBITION_CAPTION)
+                || layer == oa_display::core::safety::LAYER_INHIBITION_CAPTION
+                || layer == LAYER_EMERGENCY)
         {
             obstacles.push(text_row_bounds(list, row)?);
         }
@@ -4642,6 +4651,7 @@ mod tests {
                 vertical_rate_fpm: Some(0),
                 track_callsign: None,
                 accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                squawk: None,
             },
         }
     }
@@ -7246,5 +7256,227 @@ mod tests {
                 count: 1,
             }
         );
+    }
+
+    /// One address, one report per frame at 1 s, 2 s, ... carrying `codes[k]` in frame `k`; the
+    /// block detail is `detail`. Returns the last frame and the session.
+    fn squawk_frames(
+        codes: &[Option<u16>],
+        detail: oa_display::core::traffic::TrafficBlockDetail,
+    ) -> Result<(SurveillanceFrame, Surveillance), String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail,
+                flight_callsign: matches!(detail, TrafficBlockDetail::Full)
+                    .then_some(*b"UAL1\0\0\0\0"),
+            })
+        };
+        let altitude = (detail != TrafficBlockDetail::SymbolOnly).then_some(20_000);
+        let mut latest = None;
+        for (k, code) in codes.iter().enumerate() {
+            let time = (k as i64 + 1) * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event =
+                position_with(time, 0x123456, k as u64 + 1, -870_000_000, 10_000, altitude);
+            if let EventKind::Position { squawk, .. } = &mut event.kind {
+                *squawk = *code;
+            }
+            surveillance_event(&mut s, &event)?;
+            latest = Some(surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?);
+        }
+        Ok((latest.ok_or("no frame")?, s))
+    }
+
+    fn rendered_texts(s: &Surveillance) -> Vec<String> {
+        surveillance_text_rows(s)
+            .expect("text rows")
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
+
+    // Derivation: the three emergency codes are octal 7500, 7600 and 7700 (HIJK, RDOF, EMRG). A
+    // single track is confirmed after three reports 1 s apart, so the third frame shows it; the
+    // word is drawn at every block detail, and the stats count one emergency track.
+    // REQ: OA-REG-025, OA-DSP-084
+    #[test]
+    fn an_emergency_squawk_reaches_the_scope_at_every_block_detail() -> Result<(), String> {
+        use oa_display::core::traffic::TrafficBlockDetail::{AltitudeOnly, Full, SymbolOnly};
+        for (code, word) in [(0o7500, "HIJK"), (0o7600, "RDOF"), (0o7700, "EMRG")] {
+            for detail in [Full, AltitudeOnly, SymbolOnly] {
+                let (frame, s) = squawk_frames(&[Some(code); 3], detail)?;
+                let texts = rendered_texts(&s);
+                assert_eq!(texts.iter().filter(|t| t.as_str() == word).count(), 1);
+                let stats = frame.traffic_stats.ok_or("no traffic stats")?;
+                assert_eq!(stats.emergency_tracks, 1, "{word} {detail:?}");
+                assert_eq!(
+                    texts.iter().any(|t| t.starts_with("MODE A ")),
+                    detail == Full,
+                    "{word} {detail:?}: the Mode A line is the Full block's existing field"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // Derivation: 1200 is an ordinary code (one step either side of the emergency ones are 7501 and
+    // 7477 and are tested in oa-display): the Full block shows it on its Mode A line, with its
+    // age 0 s, and nothing else changes; no code at all shows no Mode A line and no word.
+    // REQ: OA-REG-025, OA-DSP-084
+    #[test]
+    fn an_ordinary_squawk_shows_only_on_the_full_block_and_no_squawk_shows_nothing(
+    ) -> Result<(), String> {
+        use oa_display::core::traffic::TrafficBlockDetail::{AltitudeOnly, Full};
+        let (frame, s) = squawk_frames(&[Some(0o1200); 3], Full)?;
+        let texts = rendered_texts(&s);
+        assert!(texts.iter().any(|t| t == "MODE A 1200 AGE 0s"));
+        assert!(!texts
+            .iter()
+            .any(|t| ["HIJK", "RDOF", "EMRG"].contains(&t.as_str())));
+        assert_eq!(frame.traffic_stats.ok_or("stats")?.emergency_tracks, 0);
+        let (_, s) = squawk_frames(&[Some(0o1200); 3], AltitudeOnly)?;
+        assert!(!rendered_texts(&s).iter().any(|t| t.starts_with("MODE A")));
+        // Never a 0000 placeholder: with no code ever seen there is no Mode A line at all.
+        let (frame, s) = squawk_frames(&[None; 3], Full)?;
+        assert!(!rendered_texts(&s).iter().any(|t| t.starts_with("MODE A")));
+        assert_eq!(frame.traffic_stats.ok_or("stats")?.emergency_tracks, 0);
+        Ok(())
+    }
+
+    // Derivation: reports at 1 s, 2 s, 3 s, 4 s. Code 7500 at 1 s, none at 2 s and 3 s: the held
+    // code stays, with its own time, so at 3 s it is 2 s old. A report at 4 s with 1200 replaces
+    // it: no word, age 0 s.
+    // REQ: OA-REG-025, OA-DSP-084
+    #[test]
+    fn a_held_squawk_survives_reports_without_one_and_a_newer_code_replaces_it(
+    ) -> Result<(), String> {
+        use oa_display::core::traffic::TrafficBlockDetail::Full;
+        let (frame, s) = squawk_frames(&[Some(0o7500), None, None], Full)?;
+        let texts = rendered_texts(&s);
+        assert!(texts.iter().any(|t| t == "HIJK"));
+        assert!(texts.iter().any(|t| t == "MODE A 7500 AGE 2s"));
+        assert_eq!(frame.traffic_stats.ok_or("stats")?.emergency_tracks, 1);
+        let (frame, s) = squawk_frames(&[Some(0o7500), None, None, Some(0o1200)], Full)?;
+        let texts = rendered_texts(&s);
+        assert!(!texts.iter().any(|t| t == "HIJK"));
+        assert!(texts.iter().any(|t| t == "MODE A 1200 AGE 0s"));
+        assert_eq!(frame.traffic_stats.ok_or("stats")?.emergency_tracks, 0);
+        Ok(())
+    }
+
+    // Derivation: a code is four octal digits, so 0o7777 (4095) is the largest accepted and
+    // 0o10000 (4096) is refused as an invalid position report; 0o0000 is a real code, accepted.
+    // REQ: OA-REG-025
+    #[test]
+    fn a_squawk_above_the_largest_octal_code_is_refused_by_the_session() -> Result<(), String> {
+        for (code, accepted) in [(0, true), (0o7777, true), (0o7777 + 1, false)] {
+            let mut s = new_surveillance();
+            surveillance_begin(&mut s, SECOND_NS)?;
+            let mut event = position(SECOND_NS, SECOND_NS, 0x123456, 1);
+            if let EventKind::Position { squawk, .. } = &mut event.kind {
+                *squawk = Some(code);
+            }
+            assert_eq!(
+                surveillance_stage_event(&s, &event).is_ok(),
+                accepted,
+                "{code:o}"
+            );
+        }
+        Ok(())
+    }
+
+    // Derivation: a block that cannot be placed is hidden and counted (NOT PLACED 1), but the
+    // emergency word is its own row on its own layer, so it keeps its text and its place at the
+    // symbol. Three 200 px rows of `W` cover the whole 800x600 view as priority obstacles, so no
+    // candidate for the block is clear.
+    // REQ: OA-DSP-084
+    #[test]
+    fn declutter_never_removes_the_emergency_word_of_a_block_it_cannot_place() {
+        use oa_display::core::list::{list_new, push_text};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            build_traffic, targets_new, targets_push, traffic_caps, Target, IDENT_OBSERVED,
+            MAX_TRAIL, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("one target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: 0x123456,
+                ident_age_s: 0,
+                r95_m: f32::NAN,
+                trail: [(0, 0); MAX_TRAIL],
+                callsign: *b"UAL1\0\0\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                ident: 0o7700,
+                flags: 0,
+                trail_len: 0,
+                ident_state: IDENT_OBSERVED,
+            },
+        )
+        .expect("well-formed emergency target");
+        let mut caps = traffic_caps(1, &DEFAULT_STYLE).expect("caps");
+        caps.texts += 3;
+        caps.text_bytes += 64;
+        let mut list = list_new(caps).expect("list");
+        build_traffic(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &DEFAULT_STYLE,
+        )
+        .expect("traffic");
+        let emergency_row = (0..list.texts.x.len())
+            .find(|&row| list.texts.layer.get(row) == Some(&LAYER_EMERGENCY))
+            .expect("the emergency word row");
+        assert_eq!(text_at(&list, emergency_row), "EMRG");
+        let obstacle_start = list.texts.x.len();
+        for k in 0..3 {
+            push_text(
+                &mut list,
+                (0, (k * 200) * 16),
+                200,
+                0,
+                oa_display::core::palette::ALERT,
+                oa_display::core::interaction::LAYER_INTERACTION,
+                "WWWWWWWWWW",
+            )
+            .expect("covering obstacle");
+        }
+        let columns = targets_columns(&targets);
+        let mut not_placed = 0usize;
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &columns,
+            &[],
+            &mut Vec::new(),
+            Some(obstacle_start),
+            &mut not_placed,
+        )
+        .expect("declutter");
+        assert_eq!(not_placed, 1, "the block is counted as not placed");
+        assert_eq!(text_at(&list, emergency_row), "EMRG", "the word stays");
+        assert!((0..obstacle_start)
+            .filter(|&row| list.texts.layer.get(row) == Some(&LAYER_BLOCK))
+            .all(|row| text_at(&list, row).is_empty()));
     }
 }

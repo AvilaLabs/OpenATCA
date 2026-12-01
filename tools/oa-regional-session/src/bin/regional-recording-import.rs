@@ -352,6 +352,7 @@ fn append_window_source_report(
             "adsb_unknown_gufi_positions",
             source.adsb_unknown_gufi_positions,
         ),
+        ("adsb_squawk_invalid", source.adsb_squawk_invalid),
         ("invalid_position_rows", source.invalid_position_rows),
         ("source_after_receipt", source.source_after_receipt),
         ("sfdps_rows_decoded", source.sfdps_rows_decoded),

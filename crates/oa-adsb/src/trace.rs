@@ -242,7 +242,12 @@ fn read_object(doc: &Doc<'_>, obj: NodeIx, row: &mut Row, bad: &mut u64, st: &mu
             }
             "squawk" => match doc.str(v) {
                 Some(s) if s.len() == 4 && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {
-                    row.squawk = s.parse().unwrap_or(NONE_U16);
+                    match s.parse() {
+                        Ok(value) => row.squawk = value,
+                        // Cannot happen for four octal digits; counted with the other bad values
+                        // rather than dropped, and the row is kept.
+                        Err(_) => note(st, FLD_SQUAWK, doc, v),
+                    }
                 }
                 _ => note(st, FLD_SQUAWK, doc, v),
             },

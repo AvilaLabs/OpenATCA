@@ -153,6 +153,38 @@ pub use snapshot::{
 pub use summary::{summarize, Summary, MIN_JUMP_NM};
 pub use trace::{decode_trace, TraceError};
 
+/// What a row's squawk field says, read as a Mode 3/A code.
+// A7.2: cold result type, size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Squawk {
+    /// The row carries no squawk ([`NONE_U16`]).
+    Absent,
+    /// A valid code: the 12-bit value of its four octal digits, in `0..=0o7777`. `7700` in the
+    /// row is `0o7700`, which is 4032.
+    Code(u16),
+    /// Present, but not four octal digits: a digit 8 or 9, or a value above 7777.
+    Invalid,
+}
+
+/// Reads [`Row::squawk`] (four decimal digits read as a number, `7700` is 7700) as the Mode 3/A
+/// code it names. This is the one conversion; a value that is not four octal digits is
+/// [`Squawk::Invalid`], never a guessed code.
+pub fn squawk_code(row_value: u16) -> Squawk {
+    if row_value == NONE_U16 {
+        return Squawk::Absent;
+    }
+    let digits = [
+        row_value / 1000,
+        row_value / 100 % 10,
+        row_value / 10 % 10,
+        row_value % 10,
+    ];
+    if row_value > 7777 || digits.iter().any(|&digit| digit > 7) {
+        return Squawk::Invalid;
+    }
+    Squawk::Code(digits.iter().fold(0, |code, &digit| code << 3 | digit))
+}
+
 /// Limit: rows in one trace. A busy day's longest real trace is tens of thousands of rows; at
 /// about 100 bytes a row the 32 MiB file limit already bounds this near 330 000.
 pub const MAX_TRACE_ROWS: usize = 500_000;

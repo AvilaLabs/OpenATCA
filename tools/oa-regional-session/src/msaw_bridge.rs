@@ -1313,6 +1313,7 @@ mod tests {
                     vertical_rate_fpm: Some(-600),
                     track_callsign: None,
                     accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                    squawk: None,
                 },
             }],
         }
@@ -1752,6 +1753,7 @@ mod tests {
                     vertical_rate_fpm: Some(0),
                     track_callsign: None,
                     accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                    squawk: None,
                 },
             })
             .collect();

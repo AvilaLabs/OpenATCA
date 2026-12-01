@@ -22,6 +22,33 @@ const _: () = assert!(RADAR_KEY_BASE > MAX_AIRCRAFT_ADDRESS);
 pub const NO_IDENT: u16 = u16::MAX;
 /// No source time for an observed Mode 3/A code.
 pub const NO_IDENT_NS: i64 = i64::MIN;
+/// The largest value of `ident_conflict`: 0 is no conflict, 1 a same-time conflict of ordinary
+/// codes, and 2 to 4 a conflict in which an emergency code is among the codes (7600, 7700, 7500
+/// in that order of precedence), so a conflict never hides an emergency.
+pub const IDENT_CONFLICT_MAX: u8 = 4;
+
+/// The `ident_conflict` level a code contributes to a same-time conflict: 1 for an ordinary code,
+/// 2 for 7600 (radio failure), 3 for 7700 (emergency), 4 for 7500 (hijack). A conflict keeps the
+/// highest level of the codes it has seen.
+pub fn ident_conflict_level(code: u16) -> u8 {
+    match code {
+        0o7600 => 2,
+        0o7700 => 3,
+        0o7500 => 4,
+        _ => 1,
+    }
+}
+
+/// The emergency code a conflict level stands for, or [`NO_IDENT`] for no conflict or one of
+/// ordinary codes.
+pub fn ident_conflict_emergency(level: u8) -> u16 {
+    match level {
+        2 => 0o7600,
+        3 => 0o7700,
+        4 => 0o7500,
+        _ => NO_IDENT,
+    }
+}
 
 /// [`Measurement::flags`]: the velocity fields are present.
 pub const M_HAS_VEL: u8 = 1;
@@ -405,7 +432,8 @@ pub struct TrackOutput {
     pub ident: Vec<u16>,
     /// Applicability time of `ident`; `NO_IDENT_NS` when `ident` is absent.
     pub ident_ns: Vec<i64>,
-    /// Same-time source reports with different codes; one byte per row.
+    /// Same-time source reports with different codes; one byte per row (0 none, 1 to
+    /// [`IDENT_CONFLICT_MAX`] as [`ident_conflict_level`]).
     pub ident_conflict: Vec<u8>,
     pub lat_e7: Vec<i32>,
     pub lon_e7: Vec<i32>,
@@ -472,7 +500,8 @@ pub struct OutRow {
     pub ident: u16,
     /// Applicability time of `ident`, or `NO_IDENT_NS`.
     pub ident_ns: i64,
-    /// 1 when same-time sources reported different codes for this track.
+    /// Nonzero when same-time sources reported different codes for this track: 1, or 2 to
+    /// [`IDENT_CONFLICT_MAX`] when an emergency code is among them ([`ident_conflict_level`]).
     pub ident_conflict: u8,
     pub lat_e7: i32,
     pub lon_e7: i32,

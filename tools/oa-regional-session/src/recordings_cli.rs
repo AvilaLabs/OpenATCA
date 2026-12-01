@@ -423,6 +423,7 @@ mod recorded_hour_window_tests {
                 vertical_rate_fpm: None,
                 track_callsign: None,
                 accuracy: crate::input::PositionAccuracy::FIXED_10M,
+                squawk: None,
             },
         };
         let adsb_origin = EventProvenance {

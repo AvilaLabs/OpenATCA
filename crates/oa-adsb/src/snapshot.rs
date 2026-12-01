@@ -554,7 +554,11 @@ pub fn decode_snapshot(
             if doc.kind(n) != Some(Kind::Null) {
                 match doc.str(n) {
                     Some(sq) if sq.len() == 4 && sq.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {
-                        row.squawk = sq.parse().unwrap_or(NONE_U16)
+                        match sq.parse() {
+                            Ok(value) => row.squawk = value,
+                            // Cannot happen for four octal digits; counted, and the row is kept.
+                            Err(_) => st.bad_optional_fields += 1,
+                        }
                     }
                     _ => st.bad_optional_fields += 1,
                 }

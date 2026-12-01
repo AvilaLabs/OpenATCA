@@ -1804,8 +1804,19 @@ fn tracked_mode_report_counts_an_invalid_position_under_the_invalid_removal() {
     // NIC 8, SIL 3, version 2) so none low quality, and with accuracy so none unknown.
     assert_eq!(
         cli::adsb_line(&stats),
-        "adsb     of 5 reports, 4 admitted, 1 removed as invalid (position off the globe); of the admitted, 0 low quality (below the 14 CFR 91.227 bar, tracked and marked) and 0 with unknown position accuracy"
+        "adsb     of 5 reports, 4 admitted, 1 removed as invalid (position off the globe); of the admitted, 0 low quality (below the 14 CFR 91.227 bar, tracked and marked) and 0 with unknown position accuracy; 0 with an invalid squawk (tracked without a code)"
     );
+}
+
+// REQ: OA-ADSB-176
+#[test]
+fn the_adsb_line_reports_the_invalid_squawk_count() {
+    // Derivation: a stats record with 3 invalid squawks ends the line with exactly that count.
+    let stats = oa_track::adsb::AdsbStats {
+        squawk_invalid: 3,
+        ..oa_track::adsb::AdsbStats::default()
+    };
+    assert!(cli::adsb_line(&stats).ends_with("; 3 with an invalid squawk (tracked without a code)"));
 }
 
 // REQ: OA-DSP-051
@@ -3164,4 +3175,39 @@ fn a_sealed_snapshot_path_is_refused_by_the_guard_before_its_size_is_read() {
     let e = cli::run(&a, &mut Vec::new()).unwrap_err().to_string();
     assert!(e.contains("OA-SEAL-001"), "{e}");
     let _ = std::fs::remove_dir_all(&out);
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn a_conflict_that_includes_an_emergency_code_reaches_the_target_as_that_code() {
+    // Derivation: the tracker's conflict byte is 1 for ordinary codes and 2, 3, 4 when 7600, 7700,
+    // 7500 is among them; 5 is one above the largest and is not a valid identity (counted, not a
+    // target). A conflict row has no single code (`NO_IDENT`) and a source time. The target in
+    // the conflict state carries the emergency code, or `NO_IDENT` for level 1.
+    for (level, expected) in [(1u8, u16::MAX), (2, 0o7600), (3, 0o7700), (4, 0o7500)] {
+        let mut c = cols(1);
+        c.ident_ns[0] = T0;
+        c.ident_conflict[0] = level;
+        let mut s = RowStore::default();
+        let st = store_add(&mut s, &view(&c), i64::MIN).unwrap();
+        assert_eq!((st.kept, st.invalid_identity), (1, 0), "{level}");
+        let mut set = targets_new(1).unwrap();
+        targets_at(
+            &s,
+            &Callsigns::default(),
+            T0,
+            &DEFAULT_CONVERT,
+            &proj(),
+            &mut set,
+        );
+        let t = targets_columns(&set);
+        assert_eq!(t.ident[0], expected, "{level}");
+        assert_eq!(t.ident_state[0], oa_display::traffic::IDENT_CONFLICT);
+    }
+    let mut c = cols(1);
+    c.ident_ns[0] = T0;
+    c.ident_conflict[0] = 5;
+    let mut s = RowStore::default();
+    let st = store_add(&mut s, &view(&c), i64::MIN).unwrap();
+    assert_eq!((st.kept, st.invalid_identity), (0, 1));
 }
