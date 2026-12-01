@@ -1337,3 +1337,200 @@ fn over_capacity_performance_slice_refuses_before_runtime_mutation() {
     assert_eq!(frame.sequence, 1);
     assert!(frame.flights.is_empty());
 }
+
+fn pos(t: i64, seq: u64, address: u32) -> oa_regional_session::NormalizedEvent {
+    row(
+        t,
+        seq,
+        "SURVEILLANCE",
+        0,
+        address,
+        "POS\t410000000\t-870000000\t10000\t0\t0\t0",
+    )
+}
+
+fn feed(t: i64, seq: u64, source: &str, state: &str) -> oa_regional_session::NormalizedEvent {
+    row(t, seq, source, 0, 0, &format!("FEED\t{state}\t2"))
+}
+
+fn step_at(
+    engine: &mut oa_regional_session::runtime::RegionalRuntime,
+    t: i64,
+    events: Vec<oa_regional_session::NormalizedEvent>,
+) -> Result<oa_regional_session::runtime::RegionalFrame, String> {
+    regional_step(
+        engine,
+        &ReceiptBatch {
+            receipt_ns: t,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+}
+
+/// A track confirmed by 1 s and 2 s reports, then `FEED DOWN` on the surveillance feed at 3 s.
+fn engine_down_at_three_seconds() -> (
+    oa_regional_session::runtime::RegionalRuntime,
+    oa_regional_session::runtime::RegionalFrame,
+) {
+    let mut engine = runtime();
+    step_at(&mut engine, SECOND, vec![pos(SECOND, 1, 0xabc101)]).unwrap();
+    let live = step_at(&mut engine, 2 * SECOND, vec![pos(2 * SECOND, 2, 0xabc101)]).unwrap();
+    assert_eq!(live.surveillance.tracks.len(), 1);
+    let down = step_at(
+        &mut engine,
+        3 * SECOND,
+        vec![feed(3 * SECOND, 3, "SURVEILLANCE", "DOWN")],
+    )
+    .unwrap();
+    (engine, down)
+}
+
+// Derivation: a track is confirmed at 2 s and the surveillance feed is declared DOWN at 3 s (the
+// only feed that supplied data). The runtime frames are made per receipt group, not on a clock,
+// so the frame at the gap start (3 s) is the state shown for the whole gap: the surveillance feed
+// is Lost, the track and CA products are Withheld (Unavailable), no track is drawn. The next group
+// is 61 s or 10 min later with `FEED UP` and a new aircraft: the gap is accepted, the feed shows
+// its data age and the products stay withheld until a second report is accepted a second later
+// (then Live, CA Available), and the
+// track the tracker dropped over the gap is counted once in `tracks_dropped_in_outage`.
+// REQ: OA-REG-035
+#[test]
+fn a_declared_outage_replays_through_with_the_feed_down_and_the_nets_unavailable() {
+    use oa_display::core::safety::FeedState;
+    use oa_regional_session::surveillance::{ProductAvailability, ProductUnavailableReason};
+    for gap_s in [61i64, 600] {
+        let (mut engine, down) = engine_down_at_three_seconds();
+        assert!(matches!(
+            down.surveillance.feeds[0].state,
+            FeedState::Lost { .. }
+        ));
+        let unavailable =
+            ProductAvailability::Withheld(ProductUnavailableReason::SurveillanceFeedUnavailable);
+        assert_eq!(down.surveillance.ca_product, unavailable);
+        assert_eq!(down.surveillance.track_product, unavailable);
+        assert!(down.surveillance.surveillance_withheld);
+        assert!(down.surveillance.tracks.is_empty());
+        assert_eq!(down.surveillance.tracks_dropped_in_outage, 0);
+
+        let resume = (3 + gap_s) * SECOND;
+        let up = step_at(
+            &mut engine,
+            resume,
+            vec![
+                feed(resume, 4, "SURVEILLANCE", "UP"),
+                pos(resume, 5, 0xabc102),
+            ],
+        )
+        .expect("a declared outage gap is accepted");
+        // The new aircraft's first report is not yet an accepted track measurement, so the track
+        // feed still shows its data age (Lost, over the gap) and is not called healthy.
+        assert!(
+            matches!(up.surveillance.feeds[0].state, FeedState::Lost { age_ms } if age_ms >= 60_000),
+            "{gap_s}"
+        );
+        // Products stay withheld on the UP frame: it is not a healthy look yet.
+        assert!(up.surveillance.surveillance_withheld);
+        assert_eq!(up.surveillance.tracks_dropped_in_outage, 1, "gap {gap_s} s");
+        // The second report a second later is accepted: the feed is Live and CA runs again.
+        let next = resume + SECOND;
+        let live = step_at(&mut engine, next, vec![pos(next, 6, 0xabc102)]).unwrap();
+        assert_eq!(live.surveillance.feeds[0].state, FeedState::Live, "{gap_s}");
+        assert_eq!(live.surveillance.ca_product, ProductAvailability::Available);
+        assert!(!live.surveillance.surveillance_withheld);
+        assert_eq!(live.surveillance.tracks_dropped_in_outage, 1);
+    }
+}
+
+// Derivation: the same confirmed track, but no DOWN at 3 s: the surveillance feed is still up at
+// the gap start, so an undeclared gap of 61 s (first frame at 2 s, next at 63 s) is refused with
+// the frame-gap error, exactly as before. Exactly 60 s (2 s to 62 s) needs no DOWN and is
+// accepted. A DOWN on the flight feed alone does not declare it: the surveillance feed is up.
+// REQ: OA-REG-035
+#[test]
+fn an_undeclared_gap_over_sixty_seconds_is_refused_and_exactly_sixty_is_not() {
+    let mut engine = runtime();
+    step_at(&mut engine, SECOND, vec![pos(SECOND, 1, 0xabc101)]).unwrap();
+    step_at(&mut engine, 2 * SECOND, vec![pos(2 * SECOND, 2, 0xabc101)]).unwrap();
+    let error = step_at(
+        &mut engine,
+        63 * SECOND,
+        vec![pos(63 * SECOND, 3, 0xabc101)],
+    )
+    .expect_err("a 61 s gap with the feed up is refused");
+    assert!(error.contains("frame gap"), "{error}");
+
+    let mut engine = runtime();
+    step_at(&mut engine, SECOND, vec![pos(SECOND, 1, 0xabc101)]).unwrap();
+    step_at(&mut engine, 2 * SECOND, vec![pos(2 * SECOND, 2, 0xabc101)]).unwrap();
+    step_at(
+        &mut engine,
+        62 * SECOND,
+        vec![pos(62 * SECOND, 3, 0xabc101)],
+    )
+    .expect("exactly 60 s is within the limit");
+
+    let mut engine = runtime();
+    step_at(&mut engine, SECOND, vec![pos(SECOND, 1, 0xabc101)]).unwrap();
+    step_at(
+        &mut engine,
+        2 * SECOND,
+        vec![feed(2 * SECOND, 2, "FLIGHT", "DOWN")],
+    )
+    .unwrap();
+    // The flight feed is down but surveillance is not, and surveillance supplied data.
+    let error = step_at(
+        &mut engine,
+        70 * SECOND,
+        vec![pos(70 * SECOND, 3, 0xabc101)],
+    )
+    .expect_err("only one of two feeds with data is down");
+    assert!(error.contains("frame gap"), "{error}");
+}
+
+// Derivation: the surveillance feed is DOWN from 3 s while the flight feed keeps supplying data
+// every 50 s (3 s, 53 s, 103 s): no gap between frames exceeds 60 s, so no declaration is needed
+// and every frame is accepted; the surveillance feed shows Lost in each and its products stay
+// Withheld, exactly as a one-sided DOWN did before. A flight group 61 s after the last, with the
+// flight feed up, is refused.
+// REQ: OA-REG-035
+#[test]
+fn a_one_sided_outage_needs_no_declared_gap_and_shows_down() {
+    use oa_display::core::safety::FeedState;
+    use oa_regional_session::surveillance::{ProductAvailability, ProductUnavailableReason};
+    let mut engine = runtime();
+    step_at(&mut engine, SECOND, vec![pos(SECOND, 1, 0xabc101)]).unwrap();
+    step_at(
+        &mut engine,
+        3 * SECOND,
+        vec![
+            feed(3 * SECOND, 2, "SURVEILLANCE", "DOWN"),
+            feed(3 * SECOND, 2, "FLIGHT", "UP"),
+        ],
+    )
+    .unwrap();
+    for (index, second) in [53i64, 103].into_iter().enumerate() {
+        let frame = step_at(
+            &mut engine,
+            second * SECOND,
+            vec![feed(second * SECOND, 3 + index as u64, "FLIGHT", "UP")],
+        )
+        .unwrap();
+        assert!(matches!(
+            frame.surveillance.feeds[0].state,
+            FeedState::Lost { .. }
+        ));
+        assert_eq!(
+            frame.surveillance.ca_product,
+            ProductAvailability::Withheld(ProductUnavailableReason::SurveillanceFeedUnavailable)
+        );
+        assert_eq!(frame.surveillance.tracks_dropped_in_outage, 0);
+    }
+    let error = step_at(
+        &mut engine,
+        164 * SECOND,
+        vec![feed(164 * SECOND, 5, "FLIGHT", "UP")],
+    )
+    .expect_err("a 61 s gap with the flight feed up is not declared");
+    assert!(error.contains("frame gap"), "{error}");
+}

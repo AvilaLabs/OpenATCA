@@ -264,6 +264,10 @@ pub struct Surveillance {
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, BaroEvidence>,
     altitude_out_of_range: u64,
+    /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
+    /// the ones the tracker dropped over the gap.
+    outage_tracks: Option<Vec<u32>>,
+    tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
     ground_transitions: BTreeMap<u32, GroundCausality>,
@@ -360,6 +364,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
         altitude_out_of_range: source.altitude_out_of_range,
+        outage_tracks: source.outage_tracks.clone(),
+        tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
         ground_transitions: source.ground_transitions.clone(),
@@ -763,6 +769,8 @@ pub struct SurveillanceFrame {
     /// Position reports kept with their altitude dropped because it was outside
     /// [`crate::input::ALTITUDE_MIN_FT`]..=[`crate::input::ALTITUDE_MAX_FT`] (the session total).
     pub altitude_out_of_range: u64,
+    /// Tracks the tracker dropped, at their coast limit, over declared feed outages so far.
+    pub tracks_dropped_in_outage: u64,
     /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
     /// altitude age is unknown to MSAW (the session total).
     pub baro_table_full: u64,
@@ -1014,6 +1022,8 @@ pub fn surveillance_new_with_profile_and_ca(
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
         altitude_out_of_range: 0,
+        outage_tracks: None,
+        tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
         ground_transitions: BTreeMap::new(),
@@ -1334,6 +1344,22 @@ pub fn surveillance_begin_for_monitor(s: &mut Surveillance, time_ns: i64) -> Res
     surveillance_begin_with_resolution(s, time_ns, true)
 }
 
+/// A frame gap over [`MAX_FRAME_GAP_NS`] is accepted only when the outage was declared: every feed
+/// that had supplied data is DOWN (a `FEED DOWN` row set at or before the gap's start and not yet
+/// cleared by data or UP). Any other long gap is a lost-input refusal.
+fn outage_declared(s: &Surveillance) -> bool {
+    let mut any = false;
+    for (seen, down) in s.seen.iter().zip(s.down.iter()) {
+        if seen.is_some() {
+            any = true;
+            if !*down {
+                return false;
+            }
+        }
+    }
+    any
+}
+
 fn surveillance_begin_with_resolution(
     s: &mut Surveillance,
     time_ns: i64,
@@ -1363,8 +1389,15 @@ fn surveillance_begin_with_resolution(
         let gap = time_ns
             .checked_sub(previous)
             .ok_or("frame time difference overflow")?;
-        if gap <= 0 || gap > MAX_FRAME_GAP_NS {
+        if gap <= 0 || (gap > MAX_FRAME_GAP_NS && !outage_declared(s)) {
             return Err("frame gap must be positive and at most 60 seconds".into());
+        }
+        if gap > MAX_FRAME_GAP_NS {
+            let mut live = Vec::new();
+            live.try_reserve_exact(s.profile.max_tracks)
+                .map_err(|_| "outage track list allocation refused")?;
+            live.extend(tracker_live_iter(&s.tracker).map(|(address, _)| address));
+            s.outage_tracks = Some(live);
         }
     }
     output_clear(&mut s.drain);
@@ -2175,6 +2208,15 @@ fn prepare_current_frame_rows(
     time_ns: i64,
 ) -> Result<PreparedFrameRows, String> {
     tracker_advance(&mut s.tracker, time_ns, &mut s.drain);
+    if let Some(before) = s.outage_tracks.take() {
+        let dropped = before
+            .iter()
+            .filter(|address| !tracker_live_iter(&s.tracker).any(|(live, _)| live == **address))
+            .count();
+        s.tracks_dropped_in_outage = s
+            .tracks_dropped_in_outage
+            .saturating_add(u64::try_from(dropped).map_err(|_| "dropped track count overflow")?);
+    }
     let has_frame_snapshot = capture_frame_snapshot(s, time_ns)?;
     let frame_output = if has_frame_snapshot {
         &s.frame_snapshot
@@ -3272,6 +3314,7 @@ fn surveillance_finish_with_policy(
         withheld_msaw_records,
         measurement_rejections: s.measurement_rejections,
         altitude_out_of_range: s.altitude_out_of_range,
+        tracks_dropped_in_outage: s.tracks_dropped_in_outage,
         baro_table_full: s.baro_table_full,
         low_quality_tracks,
         tentative_tracks,
