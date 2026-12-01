@@ -397,6 +397,7 @@ fn busy_target(n: i32) -> Target {
         track_ddeg: (n as u16 * 37) % 3_600,
         gs_dkt: 2_400 + n as u16,
         reacq_age_s: if n % 5 == 0 { 2 } else { NO_REACQ },
+        meas_age_s: 0,
         ident: NO_IDENT,
         ident_age_s: u32::MAX,
         ident_state: IDENT_UNKNOWN,
@@ -520,6 +521,7 @@ pub(super) fn display_window(inject: bool) -> Result<DisplayEvidence, &'static s
         alt_ft: &c.alt,
         flags: &c.flags,
         vrate_fpm: &c.vrate,
+        meas_ns: None,
     };
     store_add(&mut store, &cols, i64::MIN).map_err(|_| "store_add")?;
     if store_finish(&mut store) != 0 {

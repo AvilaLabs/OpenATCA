@@ -429,6 +429,7 @@ fn target() -> Target {
         flags: 0,
         vrate_fpm: 0,
         reacq_age_s: NO_REACQ,
+        meas_age_s: 0,
         r95_m: f32::NAN,
         trail: [(0, 0); MAX_TRAIL],
         trail_len: 0,

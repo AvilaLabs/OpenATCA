@@ -39,6 +39,12 @@ fn check_len(column: &'static str, got: usize, want: usize) -> Result<(), RowsEr
     }
 }
 
+/// The time of the newest measurement of row `i`: 0 (unknown, OA-DSP-099) when the input has no
+/// such column; `None` when the column is shorter than the row index (checked not to happen).
+fn meas_at(cols: &RowColumns<'_>, i: usize) -> Option<i64> {
+    cols.meas_ns.map_or(Some(0), |m| m.get(i).copied())
+}
+
 /// Adds the rows of `cols` at or after `keep_from_ns` (earlier ones are not needed for any frame,
 /// and are counted as before the window). The column lengths and the room left in the store are
 /// checked before any row is read; a row that cannot be added later (its address would be
@@ -71,6 +77,8 @@ pub fn store_add_with(
     check_len("alt_ft", cols.alt_ft.len(), n)?;
     check_len("vrate_fpm", cols.vrate_fpm.len(), n)?;
     check_len("flags", cols.flags.len(), n)?;
+    cols.meas_ns
+        .map_or(Ok(()), |m| check_len("meas_ns", m.len(), n))?;
     // Room, from the sizes the input declares, before the work (C7).
     let wanted = cols.t_ns.iter().filter(|&&t| t >= keep_from_ns).count();
     if store.rows.saturating_add(wanted) > caps.rows {
@@ -99,6 +107,7 @@ pub fn store_add_with(
             Some(&alt),
             Some(&vrate_fpm),
             Some(&flags),
+            Some(meas_ns),
         ) = (
             cols.t_ns.get(i),
             cols.addr.get(i),
@@ -113,6 +122,7 @@ pub fn store_add_with(
             cols.alt_ft.get(i),
             cols.vrate_fpm.get(i),
             cols.flags.get(i),
+            meas_at(cols, i),
         )
         else {
             st.missing_column += 1;
@@ -165,6 +175,7 @@ pub fn store_add_with(
             t_ns,
             ident,
             ident_ns,
+            meas_ns,
             ident_conflict,
             lat_e7,
             lon_e7,
@@ -188,6 +199,7 @@ pub fn store_add_with(
         v.t_ns.push(row.t_ns);
         v.ident.push(row.ident);
         v.ident_ns.push(row.ident_ns);
+        v.meas_ns.push(row.meas_ns);
         v.ident_conflict.push(row.ident_conflict);
         v.lat_e7.push(row.lat_e7);
         v.lon_e7.push(row.lon_e7);
@@ -234,6 +246,7 @@ pub fn store_finish(store: &mut RowStore) -> u64 {
         let ok = gather(&mut v.t_ns, &order)
             && gather(&mut v.ident, &order)
             && gather(&mut v.ident_ns, &order)
+            && gather(&mut v.meas_ns, &order)
             && gather(&mut v.ident_conflict, &order)
             && gather(&mut v.lat_e7, &order)
             && gather(&mut v.lon_e7, &order)

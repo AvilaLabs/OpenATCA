@@ -293,6 +293,7 @@ pub(crate) fn raw_targets_at_with_after_gap(
                     track_ddeg,
                     gs_dkt,
                     reacq_age_s: NO_REACQ,
+                    meas_age_s: 0,
                     flags: T_UNCERTAIN,
                     vrate_fpm: NO_VRATE,
                     trail_len: 0,

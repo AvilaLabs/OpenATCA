@@ -494,6 +494,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         trail_n: style.trail_n,
         trail_step_ns: trail_step.unwrap_or(DEFAULT_CONVERT.trail_step_ns),
         stale_ns: DEFAULT_CONVERT.stale_ns,
+        meas_old_ns: DEFAULT_CONVERT.meas_old_ns,
         reacq_window_s: style.reacquired_s,
     };
     convert_check(&convert).map_err(|e| CliError::Usage(e.to_string()))?;

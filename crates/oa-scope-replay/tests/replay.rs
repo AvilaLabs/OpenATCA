@@ -13,9 +13,10 @@ use oa_display::core::palette;
 use oa_display::project::projection_new;
 use oa_display::raster::frame_digest;
 use oa_display::traffic::{
-    targets_clear, targets_columns, targets_len, targets_new, targets_refused, NO_ALT, NO_REACQ,
-    NO_U16, NO_VRATE, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
-    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
+    targets_clear, targets_columns, targets_len, targets_new, targets_refused, MEAS_AGE_99_PLUS,
+    NO_ALT, NO_REACQ, NO_U16, NO_VRATE, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED,
+    T_LOW_QUALITY, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD, T_MOVE_UNCONFIRMED,
+    T_RADAR_DISAGREES, T_UNCERTAIN,
 };
 use oa_scope_replay::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use oa_scope_replay::adapt::{row_flags, row_vrate_fpm};
@@ -215,9 +216,54 @@ fn push(
 
 fn store_of(o: &TrackOutput) -> RowStore {
     let mut s = RowStore::default();
-    store_add(&mut s, &row_columns(o, &mut ColumnBuf::default()), i64::MIN).unwrap();
+    let mut buf = ColumnBuf::default();
+    let mut cols = row_columns(o, &mut buf);
+    // The tracker's output has no measurement time: these tests are about other things, so each
+    // row is taken as measured at its own time (fresh). OA-DSP-099 tests set their own.
+    cols.meas_ns = Some(&o.t_ns);
+    store_add(&mut s, &cols, i64::MIN).unwrap();
     assert_eq!(store_finish(&mut s), 0);
     s
+}
+
+/// The store of one tracker row of address 1 at `T0` measured at `meas_ns` (`None`: no column).
+fn aged_store(meas_ns: Option<i64>, flags: u16) -> RowStore {
+    let mut o = output_new(1);
+    push(
+        &mut o,
+        T0,
+        1,
+        ORD,
+        (0.0, 0.0),
+        1000.0,
+        COV,
+        flags | O_HAS_ALT,
+    );
+    let mut s = RowStore::default();
+    let mut buf = ColumnBuf::default();
+    let mut cols = row_columns(&o, &mut buf);
+    let m = [meas_ns.unwrap_or(0)];
+    cols.meas_ns = meas_ns.map(|_| &m[..]);
+    store_add(&mut s, &cols, i64::MIN).unwrap();
+    assert_eq!(store_finish(&mut s), 0);
+    s
+}
+
+/// The flags and the age shown for a row at `T0` whose newest measurement was `meas_ns`.
+fn aged_flags(meas_ns: Option<i64>, flags: u16) -> (u16, u16) {
+    let store = aged_store(meas_ns, flags);
+    let mut set = targets_new(2).unwrap();
+    let st = targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    assert_eq!((st.added, st.ended), (1, 0));
+    let c = targets_columns(&set);
+    (c.flags[0], c.meas_age_s[0])
 }
 
 fn proj() -> oa_display::project::Projection {
@@ -1329,6 +1375,8 @@ fn view(c: &Cols) -> RowColumns<'_> {
         alt_ft: &c.alt,
         vrate_fpm: &c.vrate,
         flags: &c.flags,
+        // Fresh: the measurement is the row's own time. OA-DSP-099 tests set their own.
+        meas_ns: Some(&c.t),
     }
 }
 
@@ -1950,6 +1998,7 @@ fn a_bad_history_position_drops_that_dot_only_and_the_target_stays() {
         trail_step_ns: 5 * S,
         stale_ns: 3 * S,
         reacq_window_s: 10,
+        meas_old_ns: DEFAULT_CONVERT.meas_old_ns,
     };
     let st = targets_at(&s, &Callsigns::default(), T0, &cfg, &proj(), &mut set);
     assert_eq!((st.added, st.trail_dropped), (1, 1));
@@ -3380,4 +3429,84 @@ fn the_stored_altitude_is_rounded_down_not_to_nearest() {
         &mut set,
     );
     assert_eq!(targets_columns(&set).alt_ft, &[4_999, 35_000, -1, 5_000]);
+}
+
+// The mark is at 30 s, whole seconds below 100 s, `99+` from 100 s; the age is the frame time
+// minus the last measurement.
+// REQ: OA-DSP-099
+#[test]
+fn the_measurement_age_mark_starts_at_thirty_seconds() {
+    let ms = S / 1000;
+    assert_eq!(aged_flags(Some(T0), 0), (0, 0));
+    assert_eq!(aged_flags(Some(T0 - 29_999 * ms), 0), (0, 0));
+    assert_eq!(aged_flags(Some(T0 - 30 * S), 0), (T_MEASUREMENT_OLD, 30));
+    assert_eq!(
+        aged_flags(Some(T0 - 99_900 * ms), 0),
+        (T_MEASUREMENT_OLD, 99)
+    );
+    assert_eq!(aged_flags(Some(T0 - 100 * S), 0), (T_MEASUREMENT_OLD, 100));
+    assert_eq!(
+        aged_flags(Some(T0 - 100_000 * S), 0),
+        (T_MEASUREMENT_OLD, MEAS_AGE_99_PLUS)
+    );
+}
+
+// A missing, future or uncomputable measurement time is an unknown age, never fresh and never
+// `OLD nn`.
+// REQ: OA-DSP-099
+#[test]
+fn an_unknown_measurement_age_is_marked_and_never_read_as_fresh() {
+    let unknown = (T_MEASUREMENT_AGE_UNKNOWN, 0);
+    assert_eq!(aged_flags(Some(0), 0), unknown, "zero time");
+    assert_eq!(aged_flags(None, 0), unknown, "no column");
+    assert_eq!(aged_flags(Some(T0 + 1), 0), unknown, "later than the frame");
+    assert_eq!(aged_flags(Some(i64::MIN), 0), unknown, "overflow");
+    assert_eq!(
+        aged_flags(Some(-S), 0),
+        (T_MEASUREMENT_OLD, MEAS_AGE_99_PLUS)
+    );
+}
+
+// A track can be coasting and old at once; neither bit hides the other.
+// REQ: OA-DSP-099
+#[test]
+fn a_coasting_track_can_also_be_old() {
+    assert_eq!(
+        aged_flags(Some(T0 - 45 * S), O_COAST),
+        (T_COAST | T_MEASUREMENT_OLD, 45)
+    );
+}
+
+// A sparse 10 s source never shows the mark while it updates; 30 s of silence shows `OLD 30`. The
+// boundary does not depend on the tracker's coast window.
+// REQ: OA-DSP-099
+#[test]
+fn a_ten_second_source_is_not_old_until_thirty_seconds_of_silence() {
+    for since_update_s in 0..30 {
+        assert_eq!(
+            aged_flags(Some(T0 - since_update_s * S), 0).0 & T_MEASUREMENT_OLD,
+            0
+        );
+    }
+    assert_eq!(aged_flags(Some(T0 - 30 * S), 0), (T_MEASUREMENT_OLD, 30));
+}
+
+// A measurement column of the wrong length is refused before any row is read.
+// REQ: OA-DSP-099
+#[test]
+fn a_short_measurement_column_is_a_length_error() {
+    let c = cols(2);
+    let mut s = RowStore::default();
+    let m = [T0];
+    let mut v = view(&c);
+    v.meas_ns = Some(&m);
+    let e = store_add(&mut s, &v, i64::MIN).unwrap_err();
+    assert_eq!(
+        e,
+        RowsError::ColumnLength {
+            column: "meas_ns",
+            got: 1,
+            want: 2
+        }
+    );
 }

@@ -3077,6 +3077,7 @@ mod transaction_tests {
     mod block_overflow_tests;
     mod final_monitor_tests;
     mod flight_doubt_tests;
+    mod measurement_age_tests;
     mod overflow_pixels;
     mod step_refusal_tests;
     mod track_loss_tests;

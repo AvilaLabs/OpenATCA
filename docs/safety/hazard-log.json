@@ -275,6 +275,7 @@
     "OA-DSP-096",
     "OA-DSP-097",
     "OA-DSP-098",
+    "OA-DSP-099",
     "OA-E1-002",
     "OA-ENC-023",
     "OA-FEED-001",
@@ -5940,6 +5941,7 @@
         "OA-DSP-086",
         "OA-DSP-085",
         "OA-DSP-098",
+        "OA-DSP-099",
         "OA-DSP-041",
         "OA-DSP-042",
         "OA-DSP-043",
@@ -6634,6 +6636,21 @@
           "requirement_id": "OA-DSP-098",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "the_policy_raises_fp_at_every_block_level"
+        },
+        {
+          "requirement_id": "OA-DSP-099",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_measurement_age_tags_follow_cst_and_show_at_every_block_level"
+        },
+        {
+          "requirement_id": "OA-DSP-099",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "the_measurement_age_mark_starts_at_thirty_seconds"
+        },
+        {
+          "requirement_id": "OA-DSP-099",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "an_unknown_measurement_age_is_marked_and_never_read_as_fresh"
         }
       ],
       "proof_refs": []
@@ -13985,6 +14002,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "A target whose flight plan is held back for doubt must not look like a target with no plan; FP? marks it."
+    },
+    {
+      "id": "OA-DSP-099",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A track built on old surveillance must not be taken for a fresh one; OLD nn gives the age of the newest measurement and OLD? says it is unknown, never fresh."
     },
     {
       "id": "OA-E1-002",

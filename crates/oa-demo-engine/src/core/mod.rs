@@ -1150,6 +1150,7 @@ impl DemoEngine {
                 track_ddeg: history.track_ddeg,
                 gs_dkt: history.gs_dkt,
                 reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
                 flags,
                 vrate_fpm,
                 trail_len: n as u8,

@@ -37,6 +37,7 @@ fn plain(lat: i32, lon: i32) -> Target {
         flags: 0,
         vrate_fpm: 0,
         reacq_age_s: NO_REACQ,
+        meas_age_s: 0,
         r95_m: f32::NAN,
         trail: [(0, 0); MAX_TRAIL],
         trail_len: 0,
@@ -329,7 +330,13 @@ fn ident(c: &[u8; 8], addr: u32) -> String {
 
 fn tags(flags: u16, reacq: bool, r95: bool) -> String {
     let mut b = text_new();
-    tags_text(&mut b, flags, reacq, r95);
+    tags_text(&mut b, flags, 0, reacq, r95);
+    text_str(&b).to_string()
+}
+
+fn tags_aged(flags: u16, age_s: u16) -> String {
+    let mut b = text_new();
+    tags_text(&mut b, flags, age_s, false, false);
     text_str(&b).to_string()
 }
 
@@ -1853,16 +1860,16 @@ fn the_short_line_is_empty_exactly_when_no_doubt_is_active() {
         assert!(doubt_tags_present(flag));
         assert!(doubt_tags_present(flag | T_CS_CONFLICT));
         let mut b = text_new();
-        doubt_tags_text(&mut b, flag, false);
+        doubt_tags_text(&mut b, flag, 0, false);
         assert!(!text_str(&b).is_empty());
     }
     let mut b = text_new();
-    doubt_tags_text(&mut b, T_CS_CONFLICT, false);
+    doubt_tags_text(&mut b, T_CS_CONFLICT, 0, false);
     assert_eq!(text_str(&b), "");
 }
 
-// The flags a target may carry are the nine of this module (bits 1 to 256); the bits above them
-// are refused.
+// The flags a target may carry are the nine of this module (bits 1 to 256) and the two
+// measurement-age flags; the other bits above them are refused.
 // REQ: OA-DSP-085
 #[test]
 fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
@@ -1875,9 +1882,14 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_CS_CONFLICT;
     assert!(targets_push(&mut set, &t).is_ok());
-    for bit in 9..16 {
+    // Bit 9 (`FP?`) is the policy's; bits 10 and 11 are the measurement-age flags.
+    for bit in [9, 12, 13, 14, 15] {
         t.flags = 1 << bit;
         assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
+    }
+    for flag in [T_MEASUREMENT_OLD, T_MEASUREMENT_AGE_UNKNOWN] {
+        t.flags = flag;
+        assert!(targets_push(&mut set, &t).is_ok(), "{flag}");
     }
 }
 
@@ -1927,4 +1939,71 @@ fn an_unplaced_mark_is_a_dashed_ring_the_size_of_the_symbol_footprint() {
     // the original sizing kept, and the 12 dashes of the mark: 20 a target.
     assert_eq!(traffic_caps(1, &DEFAULT_STYLE).unwrap().lines, 20);
     assert_eq!(traffic_caps(3, &DEFAULT_STYLE).unwrap().lines, 60);
+}
+
+// The measurement-age tags: `OLD nn` right after `CST`, `99+` from 100 s, `OLD?` for an unknown
+// age, at every block level; both are doubt flags.
+// REQ: OA-DSP-099
+#[test]
+fn the_measurement_age_tags_follow_cst_and_show_at_every_block_level() {
+    assert_eq!(tags_aged(T_MEASUREMENT_OLD, 30), "OLD 30");
+    assert_eq!(tags_aged(T_MEASUREMENT_OLD, 99), "OLD 99");
+    assert_eq!(tags_aged(T_MEASUREMENT_OLD, MEAS_AGE_99_PLUS), "OLD 99+");
+    assert_eq!(tags_aged(T_MEASUREMENT_AGE_UNKNOWN, 0), "OLD?");
+    assert_eq!(
+        tags_aged(T_COAST | T_MEASUREMENT_OLD | T_UNCERTAIN, 41),
+        "CST OLD 41 UNC"
+    );
+    assert!(is_tag_line("CST OLD 41 UNC"));
+    assert!(is_tag_line("OLD 99+"));
+    assert!(is_tag_line("OLD?"));
+    assert!(!is_tag_line("OLD"));
+    assert!(!is_tag_line("41"));
+    assert!(!is_tag_line("UNC 41"));
+    assert!(doubt_tags_present(T_MEASUREMENT_OLD));
+    assert!(doubt_tags_present(T_MEASUREMENT_AGE_UNKNOWN));
+    for (flags, age, tag) in [
+        (T_COAST | T_MEASUREMENT_OLD, 30, "CST OLD 30"),
+        (T_MEASUREMENT_OLD, MEAS_AGE_99_PLUS, "OLD 99+"),
+        (T_MEASUREMENT_AGE_UNKNOWN, 0, "OLD?"),
+    ] {
+        let mut t = measured(1);
+        t.flags = flags;
+        t.meas_age_s = age;
+        let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
+        assert_eq!(block_lines(&l), ["UAL1", "270 --", tag], "full {tag}");
+        let (l, _) = draw_with_policy(
+            t,
+            TrafficBlockDetail::AltitudeOnly,
+            TrafficGround::NotReported,
+        );
+        assert_eq!(block_lines(&l), ["270", tag], "altitude-only {tag}");
+        t.alt_ft = NO_ALT;
+        t.vrate_fpm = NO_VRATE;
+        let (l, _) = draw_with_policy(
+            t,
+            TrafficBlockDetail::SymbolOnly,
+            TrafficGround::NotReported,
+        );
+        assert_eq!(block_lines(&l), [tag], "symbol-only {tag}");
+    }
+}
+
+// A target cannot be both old and of unknown age, nor carry an age beyond the `99+` value.
+// REQ: OA-DSP-099
+#[test]
+fn a_contradictory_measurement_age_is_refused() {
+    let mut set = targets_new(4).unwrap();
+    let mut both = measured(1);
+    both.flags = T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN;
+    assert!(targets_push(&mut set, &both).is_err());
+    let mut over = measured(1);
+    over.flags = T_MEASUREMENT_OLD;
+    over.meas_age_s = MEAS_AGE_99_PLUS + 1;
+    assert!(targets_push(&mut set, &over).is_err());
+    let mut ok = measured(1);
+    ok.flags = T_MEASUREMENT_OLD;
+    ok.meas_age_s = MEAS_AGE_99_PLUS;
+    assert!(targets_push(&mut set, &ok).is_ok());
+    assert_eq!(targets_columns(&set).meas_age_s, vec![MEAS_AGE_99_PLUS]);
 }

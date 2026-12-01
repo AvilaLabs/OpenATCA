@@ -1571,6 +1571,7 @@ mod banner_tests {
                     track_ddeg: NO_U16,
                     gs_dkt: NO_U16,
                     reacq_age_s: NO_REACQ,
+                    meas_age_s: 0,
                     ident: NO_IDENT,
                     flags: 0,
                     vrate_fpm: 0,

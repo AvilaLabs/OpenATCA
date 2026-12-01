@@ -28,9 +28,10 @@
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
     map_position, position_valid, targets_push, MapPos, Target, TargetSet, IDENT_CONFLICT,
-    IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, NO_ALT, NO_IDENT, NO_IDENT_NS,
-    NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
-    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
+    IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS, NO_ALT, NO_IDENT,
+    NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
+    T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD, T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES,
+    T_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -142,6 +143,9 @@ pub struct RowColumns<'a> {
     pub vrate_fpm: &'a [i16],
     /// `RF_*` bits.
     pub flags: &'a [u8],
+    /// Unix ns of the newest measurement applied to the track, or 0 when there is none. `None`
+    /// when the input has no such column: every row then has an unknown measurement age.
+    pub meas_ns: Option<&'a [i64]>,
 }
 
 /// One stored row, the columns the display needs, ready to show (fixed point where it is state).
@@ -151,15 +155,19 @@ pub struct RowColumns<'a> {
 /// drawn circle; every other column is fixed point.
 // Budget: one per kept tracker row, built per row on the way into the columns of an address
 // (the store itself is struct-of-arrays, A3). 40 bytes packed with no padding after field
-// reordering. A7.1: +8 bytes over the former 32-byte record carries the code, source time, and
+// reordering (56 with the measurement time below). A7.1: +8 bytes over the former 32-byte record carries the code, source time, and
 // conflict state so the display shows the observation age without claiming it is current.
 // A7.1: +8 bytes (two for the vertical rate, six of alignment padding) so the display can show a
 // trend or say the rate is unknown.
+// A7.1: +8 bytes (the six bytes of padding are not enough for a time) carry the time of the newest
+// measurement, so the display can show its age (OA-DSP-099).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Row {
     pub t_ns: i64,
     pub ident_ns: i64,
+    /// Time of the newest measurement applied to the track, Unix ns; 0 when there is none.
+    pub meas_ns: i64,
     pub lat_e7: i32,
     pub lon_e7: i32,
     /// Feet, or [`NO_ALT`]; a real altitude is never `NO_ALT`.
@@ -177,7 +185,7 @@ pub struct Row {
     pub flags: u8,
     pub ident_conflict: u8,
 }
-const _: () = assert!(core::mem::size_of::<Row>() == 48);
+const _: () = assert!(core::mem::size_of::<Row>() == 56);
 
 /// The rows of one address in columns (A3), sharing an index; in time order once `store_finish`
 /// (shell) has run. Visible to this crate only, for the shell's builder (A4, A5).
@@ -187,6 +195,7 @@ pub(crate) struct AddrRows {
     pub(crate) t_ns: Vec<i64>,
     pub(crate) ident: Vec<u16>,
     pub(crate) ident_ns: Vec<i64>,
+    pub(crate) meas_ns: Vec<i64>,
     pub(crate) ident_conflict: Vec<u8>,
     pub(crate) lat_e7: Vec<i32>,
     pub(crate) lon_e7: Vec<i32>,
@@ -366,6 +375,10 @@ pub struct ConvertConfig {
     /// How far back a reacquisition is looked for, seconds: the display's reacquired window, at
     /// most [`MAX_REACQ_AGE_S`] so that an age never equals the absent value.
     pub reacq_window_s: u16,
+    /// A track whose newest measurement is this old (ns before the time asked) or older carries
+    /// the `OLD nn` tag. Not a profile field: one boundary for every profile (design note
+    /// ca-coast-age, 2026-12-01, OA-DSP-099). Not negative.
+    pub meas_old_ns: i64,
 }
 
 /// Five history positions 5 s apart; a track silent for 3 s has ended (the tracker ticks every
@@ -375,6 +388,7 @@ pub const DEFAULT_CONVERT: ConvertConfig = ConvertConfig {
     trail_step_ns: 5 * NS_PER_S,
     stale_ns: 3 * NS_PER_S,
     reacq_window_s: 10,
+    meas_old_ns: 30 * NS_PER_S,
 };
 
 /// Refuses a configuration outside its ranges (E8).
@@ -382,8 +396,10 @@ pub fn convert_check(cfg: &ConvertConfig) -> Result<(), RowsError> {
     if usize::from(cfg.trail_n) > MAX_TRAIL {
         return Err(RowsError::Config("trail length above the maximum"));
     }
-    if cfg.trail_step_ns < 0 || cfg.stale_ns < 0 {
-        return Err(RowsError::Config("a trail step or stale time below zero"));
+    if cfg.trail_step_ns < 0 || cfg.stale_ns < 0 || cfg.meas_old_ns < 0 {
+        return Err(RowsError::Config(
+            "a trail step, stale time or old-measurement time below zero",
+        ));
     }
     if cfg.reacq_window_s > MAX_REACQ_AGE_S {
         return Err(RowsError::Config(
@@ -453,6 +469,7 @@ fn row_at(v: &AddrRows, i: usize) -> Option<Row> {
         t_ns: *v.t_ns.get(i)?,
         ident: *v.ident.get(i)?,
         ident_ns: *v.ident_ns.get(i)?,
+        meas_ns: *v.meas_ns.get(i)?,
         ident_conflict: *v.ident_conflict.get(i)?,
         lat_e7: *v.lat_e7.get(i)?,
         lon_e7: *v.lon_e7.get(i)?,
@@ -517,6 +534,24 @@ fn target_of(
             None => st.reacq_age_unrepresentable += 1,
         }
     }
+    // The age of the newest measurement applied to the track, never of the predicted state. A
+    // missing time (0), one after the frame, or an age that does not fit is unknown, never fresh.
+    let mut meas_age_s = 0;
+    let age_ns = if row.meas_ns == 0 {
+        None
+    } else {
+        t_ns.checked_sub(row.meas_ns).filter(|&a| a >= 0)
+    };
+    match age_ns {
+        None => flags |= T_MEASUREMENT_AGE_UNKNOWN,
+        Some(a) if a >= cfg.meas_old_ns => {
+            flags |= T_MEASUREMENT_OLD;
+            meas_age_s = u16::try_from(a / NS_PER_S)
+                .unwrap_or(MEAS_AGE_99_PLUS)
+                .min(MEAS_AGE_99_PLUS);
+        }
+        Some(_) => {}
+    }
     let mut trail = [(0, 0); MAX_TRAIL];
     let mut trail_len = 0u8;
     for k in 1..=i64::from(cfg.trail_n.min(MAX_TRAIL as u8)) {
@@ -569,6 +604,7 @@ fn target_of(
         flags,
         vrate_fpm: row.vrate_fpm,
         trail_len,
+        meas_age_s,
     }
 }
 

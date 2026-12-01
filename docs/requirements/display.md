@@ -891,6 +891,11 @@ frame of their feed has been fed (as the ADS-B table is).
   `FP?`: two or more flights claim the address, the plan's identity does not match, or the lookup
   was refused. A target with no plan, a matched plan that is shown, or a matched plan that is not
   active takes no `FP?`. The tag follows `ID?` in the tag order, at every block level.
+- **OA-DSP-099** A target whose newest contributing measurement is 30 s old or older carries the
+  doubt tag `OLD` with its age in whole seconds, shown `99+` from 100 s. A target whose measurement
+  time is missing, later than the frame time, or not computable carries `OLD?`. The age is measured
+  from the last measurement applied to the track, never from the predicted state time. Neither
+  mark changes conflict alert evaluation or track retirement.
 
 ## Controller interaction (oa-display)
 

@@ -218,6 +218,8 @@ pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColum
         alt_ft: &out.alt_ft,
         vrate_fpm: &buf.vrate_fpm,
         flags: &buf.flags,
+        // The tracker's output carries no measurement time; a caller that has one sets it.
+        meas_ns: None,
     }
 }
 

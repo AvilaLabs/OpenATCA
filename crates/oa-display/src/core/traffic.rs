@@ -26,6 +26,8 @@
 //! | flight plan in doubt  | a flight plan claims the aircraft but is not shown; the data block tag `FP?` ([`T_FLIGHT_PLAN_DOUBT`], set by the block policy, never by a target) |
 //! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
 //! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
+//! | measurement old       | the newest measurement is [`MEAS_OLD_S`] seconds old or more: the tag `OLD nn` (whole seconds, `OLD 99+` from 100 s) ([`T_MEASUREMENT_OLD`], [`Target::meas_age_s`]) |
+//! | measurement age unknown | the measurement time is missing, later than the frame or not computable: the tag `OLD?` ([`T_MEASUREMENT_AGE_UNKNOWN`]) |
 //!
 //! Every target also has a velocity leader (a line from the symbol along the ground track, as long
 //! as the target flies in [`TrafficStyle::leader_min`] minutes, absent without a velocity), a
@@ -34,7 +36,7 @@
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
 //! rounded down (never above the measured altitude), the vertical trend and the ground speed in
 //! knots over ten (`---` or `--` when absent), line 3 the state tags above when there are any, in
-//! the order `CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
+//! the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
 //! one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500 ft/min,
 //! nothing between, and `?` when the rate is unknown.
 //!
@@ -151,14 +153,30 @@ pub const T_GROUND_UNKNOWN: u16 = 256;
 /// block policy carries it ([`TrafficBlockPolicy::flight_plan_in_doubt`]) and [`policy_flags`]
 /// sets it for drawing. A target that carries it is refused as an unknown bit.
 pub const T_FLIGHT_PLAN_DOUBT: u16 = 512;
+/// The newest contributing measurement is [`MEAS_OLD_S`] seconds old or more; tag `OLD nn`. The
+/// age is [`Target::meas_age_s`]. Not the tracker's coast state (`CST`): the boundary is fixed and
+/// does not depend on the profile.
+pub const T_MEASUREMENT_OLD: u16 = 1024;
+/// The age of the newest measurement is not known (no measurement time, one later than the frame,
+/// or an age that cannot be computed); tag `OLD?`. Never read as fresh.
+pub const T_MEASUREMENT_AGE_UNKNOWN: u16 = 2048;
+/// A measurement this old, whole seconds, is shown as old.
+pub const MEAS_OLD_S: u16 = 30;
+/// [`Target::meas_age_s`] when the age is 100 s or more: the tag reads `99+`.
+pub const MEAS_AGE_99_PLUS: u16 = 100;
 /// Every flag bit a target may carry; a target with another bit is refused.
 /// The nine flags are the bits 1 to 256 with none missing, so the known set is every bit below
-/// the one after the highest.
-const FLAGS_KNOWN: u16 = (T_GROUND_UNKNOWN << 1) - 1;
+/// the one after the highest; the two measurement-age flags are the bits above the policy-only
+/// `FP?` bit.
+const FLAGS_KNOWN: u16 =
+    ((T_GROUND_UNKNOWN << 1) - 1) | T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
-/// The ten flags are the bits 1 to 512 with none missing, so every bit below the one after the highest.
-pub const DOUBT_FLAGS: u16 = ((T_FLIGHT_PLAN_DOUBT << 1) - 1) & !T_CS_CONFLICT;
+/// The ten flags are the bits 1 to 512 with none missing, so every bit below the one after the
+/// highest; the two measurement-age flags come on top.
+pub const DOUBT_FLAGS: u16 = (((T_FLIGHT_PLAN_DOUBT << 1) - 1) & !T_CS_CONFLICT)
+    | T_MEASUREMENT_OLD
+    | T_MEASUREMENT_AGE_UNKNOWN;
 
 /// Largest leader, minutes.
 pub const MAX_LEADER_MIN: f64 = 30.0;
@@ -194,8 +212,8 @@ const NOTICE_PITCH: i32 = 14;
 const NOTICES: usize = 2;
 const MAX_BLOCK_LINES: usize = 4;
 /// Text bytes one target can need: line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
-/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 50 (`CST UNC CS? RADAR? MOV? ID?
-/// FP? LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 96 in all, 128 allowed.
+/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV?
+/// ID? FP? LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 104 in all, 128 allowed.
 const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;
 
@@ -241,6 +259,7 @@ impl std::error::Error for TrafficError {}
 // A7.1: +8 bytes expose source-observed beacon identity and its age/conflict state; no code is inferred.
 // A7.1: +4 bytes widen the flags to 16 bits (every tracker doubt has its own bit) and carry the
 // vertical rate, so the block can show a trend or say the rate is unknown.
+// The measurement age (two bytes) takes the two bytes of trailing padding: still 176.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Target {
@@ -268,8 +287,8 @@ pub struct Target {
     /// emergency code (7500, 7600 or 7700) among the conflicting ones, or [`NO_IDENT`].
     pub ident: u16,
     /// The `T_*` bits: [`T_COAST`], [`T_UNCERTAIN`], [`T_CS_CONFLICT`], [`T_RADAR_DISAGREES`],
-    /// [`T_MOVE_UNCONFIRMED`], [`T_IDENTITY_UNCONFIRMED`], [`T_LOW_QUALITY`], [`T_ON_GROUND`] and
-    /// [`T_GROUND_UNKNOWN`].
+    /// [`T_MOVE_UNCONFIRMED`], [`T_IDENTITY_UNCONFIRMED`], [`T_LOW_QUALITY`], [`T_ON_GROUND`],
+    /// [`T_GROUND_UNKNOWN`], [`T_MEASUREMENT_OLD`] and [`T_MEASUREMENT_AGE_UNKNOWN`].
     pub flags: u16,
     /// Vertical rate, feet per minute, or [`NO_VRATE`] when unknown (no altitude, or a rate the
     /// tracker does not stand behind).
@@ -277,6 +296,9 @@ pub struct Target {
     pub trail_len: u8,
     /// [`IDENT_UNKNOWN`], [`IDENT_OBSERVED`] or [`IDENT_CONFLICT`].
     pub ident_state: u8,
+    /// Whole seconds since the newest contributing measurement, at most [`MEAS_AGE_99_PLUS`];
+    /// read only with [`T_MEASUREMENT_OLD`], else 0.
+    pub meas_age_s: u16,
 }
 const _: () = assert!(core::mem::size_of::<Target>() == 176);
 
@@ -302,6 +324,7 @@ pub struct TargetSet {
     flags: Vec<u16>,
     vrate_fpm: Vec<i16>,
     reacq_age_s: Vec<u16>,
+    meas_age_s: Vec<u16>,
     r95_m: Vec<f32>,
     trail_len: Vec<u8>,
     trail_lat_e7: Vec<i32>,
@@ -328,6 +351,7 @@ pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
         flags: crate::core::checkpoint_vec(&source.flags, source.capacity)?,
         vrate_fpm: crate::core::checkpoint_vec(&source.vrate_fpm, source.capacity)?,
         reacq_age_s: crate::core::checkpoint_vec(&source.reacq_age_s, source.capacity)?,
+        meas_age_s: crate::core::checkpoint_vec(&source.meas_age_s, source.capacity)?,
         r95_m: crate::core::checkpoint_vec(&source.r95_m, source.capacity)?,
         trail_len: crate::core::checkpoint_vec(&source.trail_len, source.capacity)?,
         trail_lat_e7: crate::core::checkpoint_vec(&source.trail_lat_e7, trail_capacity)?,
@@ -352,6 +376,7 @@ pub struct TargetColumns<'a> {
     pub flags: &'a [u16],
     pub vrate_fpm: &'a [i16],
     pub reacq_age_s: &'a [u16],
+    pub meas_age_s: &'a [u16],
     pub r95_m: &'a [f32],
     pub trail_len: &'a [u8],
     pub trail_lat_e7: &'a [i32],
@@ -380,6 +405,7 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
         flags: Vec::with_capacity(capacity),
         vrate_fpm: Vec::with_capacity(capacity),
         reacq_age_s: Vec::with_capacity(capacity),
+        meas_age_s: Vec::with_capacity(capacity),
         r95_m: Vec::with_capacity(capacity),
         trail_len: Vec::with_capacity(capacity),
         trail_lat_e7: Vec::with_capacity(trail),
@@ -423,6 +449,7 @@ pub fn targets_columns(s: &TargetSet) -> TargetColumns<'_> {
         flags: &s.flags,
         vrate_fpm: &s.vrate_fpm,
         reacq_age_s: &s.reacq_age_s,
+        meas_age_s: &s.meas_age_s,
         r95_m: &s.r95_m,
         trail_len: &s.trail_len,
         trail_lat_e7: &s.trail_lat_e7,
@@ -447,6 +474,7 @@ pub fn targets_clear(s: &mut TargetSet) {
     s.flags.clear();
     s.vrate_fpm.clear();
     s.reacq_age_s.clear();
+    s.meas_age_s.clear();
     s.r95_m.clear();
     s.trail_len.clear();
     s.trail_lat_e7.clear();
@@ -472,6 +500,14 @@ fn malformed(t: &Target) -> Option<&'static str> {
     }
     if t.flags & !FLAGS_KNOWN != 0 {
         return Some("unknown flag bits");
+    }
+    if t.flags & (T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN)
+        == (T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN)
+    {
+        return Some("measurement age both old and unknown");
+    }
+    if t.meas_age_s > MEAS_AGE_99_PLUS {
+        return Some("measurement age above the largest shown");
     }
     if t.ident_state > IDENT_CONFLICT
         || (t.ident_state == IDENT_OBSERVED && (t.ident == NO_IDENT || t.ident > 0o7777))
@@ -511,6 +547,7 @@ pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
     s.flags.push(t.flags);
     s.vrate_fpm.push(t.vrate_fpm);
     s.reacq_age_s.push(t.reacq_age_s);
+    s.meas_age_s.push(t.meas_age_s);
     s.r95_m.push(t.r95_m);
     // Checked above: at most MAX_TRAIL (16).
     let n = usize::from(t.trail_len);
@@ -848,10 +885,18 @@ pub fn ident_text(b: &mut TextBuf, callsign: &[u8; 8], addr: u32, conflict: bool
 
 /// Writes the state tags of line 3 into `b`, space separated; nothing for a plain tracking
 /// target. `r95_unknown` is the uncertain target whose circle could not be drawn.
-pub fn tags_text(b: &mut TextBuf, flags: u16, reacquired: bool, r95_unknown: bool) {
+pub fn tags_text(
+    b: &mut TextBuf,
+    flags: u16,
+    meas_age_s: u16,
+    reacquired: bool,
+    r95_unknown: bool,
+) {
     let mut first = true;
     for (on, tag) in [
         (flags & T_COAST != 0, "CST"),
+        (flags & T_MEASUREMENT_OLD != 0, "OLD"),
+        (flags & T_MEASUREMENT_AGE_UNKNOWN != 0, "OLD?"),
         (flags & T_UNCERTAIN != 0, "UNC"),
         (flags & T_CS_CONFLICT != 0, "CS?"),
         (flags & T_RADAR_DISAGREES != 0, "RADAR?"),
@@ -869,6 +914,14 @@ pub fn tags_text(b: &mut TextBuf, flags: u16, reacquired: bool, r95_unknown: boo
                 text_push_char(b, b' ');
             }
             text_push_str(b, tag);
+            if tag == "OLD" {
+                text_push_char(b, b' ');
+                if meas_age_s >= MEAS_AGE_99_PLUS {
+                    text_push_str(b, "99+");
+                } else {
+                    text_push_dec(b, u64::from(meas_age_s), 1);
+                }
+            }
             first = false;
         }
     }
@@ -879,19 +932,36 @@ pub fn tags_text(b: &mut TextBuf, flags: u16, reacquired: bool, r95_unknown: boo
 /// mark are not here: the first is about a callsign these blocks do not show, the second is drawn
 /// as a ring at the symbol. `r95_unknown` is only ever true for an uncertain target, so the line
 /// is empty exactly when [`doubt_tags_present`] is false.
-pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, r95_unknown: bool) {
-    tags_text(b, flags & DOUBT_FLAGS, false, r95_unknown);
+pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown: bool) {
+    tags_text(b, flags & DOUBT_FLAGS, meas_age_s, false, r95_unknown);
 }
 
 /// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 12] = [
-    "CST", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "R95?", "REACQ",
+const TAG_WORDS: [&str; 13] = [
+    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "R95?",
+    "REACQ",
 ];
+
+/// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
+fn is_old_age_word(word: &str) -> bool {
+    word == "99+" || (word.len() == 2 && word.bytes().all(|c| c.is_ascii_digit()))
+}
 
 /// True when `line` is a tag line: one or more tags of [`tags_text`] and nothing else. A placer
 /// that sees only drawn text uses this to find the tag row of a block.
 pub fn is_tag_line(line: &str) -> bool {
-    !line.is_empty() && line.split(' ').all(|word| TAG_WORDS.contains(&word))
+    // `OLD` is a tag only with its age word after it.
+    let mut after_old = false;
+    let all_tags = line.split(' ').all(|word| {
+        let ok = if after_old {
+            is_old_age_word(word)
+        } else {
+            word == "OLD" || TAG_WORDS.contains(&word)
+        };
+        after_old = !after_old && word == "OLD";
+        ok
+    });
+    !line.is_empty() && all_tags && !after_old
 }
 
 fn add(p: (i32, i32), dx: i32, dy: i32) -> (i32, i32) {
@@ -1071,6 +1141,7 @@ struct Scalars {
     track: u16,
     gs: u16,
     reacq_age: u16,
+    meas_age_s: u16,
     flags: u16,
     vrate: i16,
     trail_len: u8,
@@ -1090,6 +1161,7 @@ fn scalars_at(s: &TargetSet, i: usize) -> Option<Scalars> {
         track: *s.track_ddeg.get(i)?,
         gs: *s.gs_dkt.get(i)?,
         reacq_age: *s.reacq_age_s.get(i)?,
+        meas_age_s: *s.meas_age_s.get(i)?,
         flags: *s.flags.get(i)?,
         vrate: *s.vrate_fpm.get(i)?,
         trail_len: *s.trail_len.get(i)?,
@@ -1248,7 +1320,7 @@ fn draw_data_block(
     let mut text = text_new();
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
-        doubt_tags_text(&mut text, target.flags, no_circle);
+        doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
         return block_line(list, &mut at, &text, stats);
     }
     if detail == TrafficBlockDetail::Full {
@@ -1274,9 +1346,15 @@ fn draw_data_block(
     // The tags come before the Mode A line so that a placer that has to shorten the block can
     // drop the Mode A line without moving a tag.
     if detail == TrafficBlockDetail::Full {
-        tags_text(&mut text, target.flags, reacquired, no_circle);
+        tags_text(
+            &mut text,
+            target.flags,
+            target.meas_age_s,
+            reacquired,
+            no_circle,
+        );
     } else {
-        doubt_tags_text(&mut text, target.flags, no_circle);
+        doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
     block_line(list, &mut at, &text, stats)?;
     if detail == TrafficBlockDetail::Full {
