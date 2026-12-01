@@ -57,6 +57,27 @@ pub struct RegionalDataPaths {
     pub terrain_dir: Option<PathBuf>,
     pub dof_files: Vec<PathBuf>,
     pub metar_files: Vec<MetarSource>,
+    /// The minimum-altitude chart the session declares, with the digest its bytes must have.
+    pub chart: Option<ChartSource>,
+}
+
+/// A declared AIXM chart file and the lower-case hex SHA-256 its bytes must have. A file whose
+/// bytes differ is refused, not loaded.
+// A7.2: cold startup input record, size guard waived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartSource {
+    pub path: PathBuf,
+    pub sha256_hex: String,
+}
+
+/// The chart a session runs with, as published: the file name, the digest of its bytes and the
+/// sectors it holds.
+// A7.2: cold startup record, size guard waived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartIdentity {
+    pub name: String,
+    pub sha256: [u8; 32],
+    pub sectors: usize,
 }
 
 /// Every caller-supplied limit is required to be no larger than these implementation ceilings.
@@ -125,6 +146,7 @@ pub enum RegionalSourceKind {
     Dof = 1,
     Metar = 2,
     GtmPolygon = 3,
+    Chart = 4,
 }
 
 /// Content evidence. `available_at_ms` is zero for non-weather files; weather has the caller's
@@ -149,6 +171,8 @@ pub struct RegionalProvenance {
     pub terrain_dir_present: bool,
     pub obstacle_source_present: bool,
     pub chart_available: bool,
+    /// The chart loaded, or `None` when the session declares none: it then runs with no chart.
+    pub chart: Option<ChartIdentity>,
     pub metar_source_files: usize,
     pub dof_records: usize,
     /// Obstacle lines refused while reading the DOF files, over all files. The obstacles on them
@@ -261,6 +285,7 @@ fn manifest_hash(
     sources: &[RegionalSourceEvidence],
     limits: RegionalDataLimits,
     terrain_dir_present: bool,
+    chart_present: bool,
     dof_file_count: usize,
     metar_file_count: usize,
 ) -> [u8; 32] {
@@ -268,7 +293,7 @@ fn manifest_hash(
     bytes.extend_from_slice(b"OA-MSAW-REGIONAL-DATA-v1\0");
     bytes.extend_from_slice(&cutoff_ms.to_le_bytes());
     bytes.push(u8::from(terrain_dir_present));
-    bytes.push(0); // Chart model is not loaded by this data-service increment.
+    bytes.push(u8::from(chart_present));
     bytes.extend_from_slice(
         &u64::try_from(dof_file_count)
             .unwrap_or(u64::MAX)
@@ -491,8 +516,13 @@ pub fn load_regional_data(
     let (settings, areas) = load_regional_config(paths, limits, &mut sources)?;
     let (obstacles, dof_total_records, dof_facts) = load_obstacles(paths, limits, &mut sources)?;
     let qnh = load_qnh(paths, limits, weather, &settings, &mut sources)?;
+    let chart = load_chart(paths, &mut sources)?;
     let obstacle_source_present = obstacles.is_some();
-    let mut floors = Floors::new(paths.terrain_dir.clone(), obstacles, None);
+    let (chart_model, chart_identity) = match chart {
+        Some((model, identity)) => (Some(model), Some(identity)),
+        None => (None, None),
+    };
+    let mut floors = Floors::new(paths.terrain_dir.clone(), obstacles, chart_model);
     floors.set_terrain_limits(TerrainServiceLimits {
         max_tiles: limits.max_terrain_tiles,
         max_file_bytes: limits.max_terrain_file_bytes,
@@ -509,6 +539,7 @@ pub fn load_regional_data(
         &sources,
         limits,
         paths.terrain_dir.is_some(),
+        paths.chart.is_some(),
         paths.dof_files.len(),
         paths.metar_files.len(),
     );
@@ -519,6 +550,7 @@ pub fn load_regional_data(
         terrain_dir_present: paths.terrain_dir.is_some(),
         obstacle_source_present,
         chart_available: floors.has_chart(),
+        chart: chart_identity,
         metar_source_files: paths.metar_files.len(),
         dof_records: dof_total_records,
         dof_rejected_lines: dof_facts.rejected_lines,
@@ -656,6 +688,53 @@ fn load_obstacles(
         sources.push(source_evidence);
     }
     Ok((obstacles, dof_total_records, facts))
+}
+
+/// Reads the declared chart through the sealed guard, holds its bytes to the declared digest and
+/// loads it with `oa-mva`. A chart that fails to load, whose rings are open or cross, or that
+/// holds no sector is refused; nothing is repaired.
+fn load_chart(
+    paths: &RegionalDataPaths,
+    sources: &mut Vec<RegionalSourceEvidence>,
+) -> Result<Option<(oa_mva::Model, ChartIdentity)>, String> {
+    let Some(source) = &paths.chart else {
+        return Ok(None);
+    };
+    let shown = source.path.display();
+    let bytes = read_bounded(&source.path, oa_mva::MAX_FILE_BYTES)?;
+    let digest = sha256(&bytes);
+    if oa_sha256::to_hex(&digest) != source.sha256_hex {
+        return Err(format!(
+            "{shown}: chart digest differs from the declared one"
+        ));
+    }
+    let mut model = oa_mva::new_model();
+    let mut parser = oa_mva::new_parser().map_err(|e| format!("{shown}: {e}"))?;
+    oa_mva::load_message(&mut model, &mut parser, &bytes).map_err(|e| format!("{shown}: {e}"))?;
+    let report = oa_mva::check::rings::model_rings(&model).map_err(|e| format!("{shown}: {e}"))?;
+    if report.not_closed != 0 || report.proper_crossings != 0 || report.spikes != 0 {
+        return Err(format!(
+            "{shown}: chart rings are not sound ({} open, {} crossing, {} spikes)",
+            report.not_closed, report.proper_crossings, report.spikes
+        ));
+    }
+    let sectors = oa_mva::sector_count(&model);
+    if sectors == 0 {
+        return Err(format!("{shown}: chart holds no sector"));
+    }
+    let name = source
+        .path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    sources.push(evidence(RegionalSourceKind::Chart, &source.path, &bytes, 0));
+    Ok(Some((
+        model,
+        ChartIdentity {
+            name,
+            sha256: digest,
+            sectors,
+        },
+    )))
 }
 
 fn load_qnh(

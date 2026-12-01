@@ -745,12 +745,29 @@ impl Floors {
         chart: Option<Model>,
     ) -> Floors {
         let mut f = Floors::new(Some(PathBuf::new()), obstacles, chart);
-        f.preloaded = true;
-        for g in &set.tiles {
-            f.coarse.add_grid(g);
-        }
-        f.stats.terrain_grid_bytes = f.coarse.bytes() as u64;
+        f.install_tiles(&set);
         f
+    }
+
+    /// Hands the lookups tiles held in memory, so no file is read.
+    fn install_tiles(&mut self, set: &TileSet) {
+        self.preloaded = true;
+        for g in &set.tiles {
+            self.coarse.add_grid(g);
+        }
+        self.stats.terrain_grid_bytes = self.coarse.bytes() as u64;
+    }
+
+    /// A test swaps the terrain and obstacles of floors built from files for data held in
+    /// memory; the chart stays.
+    #[cfg(test)]
+    pub(crate) fn replace_floor_data_for_test(
+        &mut self,
+        set: &TileSet,
+        obstacles: Option<ObstacleIndex>,
+    ) {
+        self.install_tiles(set);
+        self.obstacles = obstacles;
     }
 
     /// Areas with their own clearance above terrain; where several hold a point the highest wins.

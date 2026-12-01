@@ -27,7 +27,8 @@ const MAX_REGIONAL_MSAW_OPEN: usize = 4096;
 /// file's actual receipt time. Relative paths resolve beside this manifest.
 pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, [u8; 32]), String> {
     use crate::msaw_provider::regional::{
-        load_regional_data, MetarSource, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
+        load_regional_data, ChartSource, MetarSource, RegionalDataLimits, RegionalDataPaths,
+        WeatherAdmission,
     };
     let bytes = crate::cli::read_guarded(path, 64 * 1024)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "MSAW manifest is not UTF-8")?;
@@ -48,6 +49,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
     let mut terrain_dir = None;
     let mut dof_files = Vec::new();
     let mut metar_files = Vec::new();
+    let mut chart = None;
     for (index, line) in lines.enumerate() {
         if index >= 66 || line.len() > 1100 {
             return Err("MSAW manifest row/byte budget exceeded".into());
@@ -62,6 +64,19 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
                     return Err("duplicate DOF input".into());
                 }
                 dof_files.push(candidate);
+            }
+            ["CHART", sha256_hex, name] if chart.is_none() => {
+                if sha256_hex.len() != 64
+                    || !sha256_hex
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("CHART digest is not 64 lower-case hex digits".into());
+                }
+                chart = Some(ChartSource {
+                    path: resolve(name)?,
+                    sha256_hex: (*sha256_hex).to_owned(),
+                });
             }
             ["METAR", received, name] if metar_files.len() < 32 => {
                 let received_at_ms = received
@@ -95,6 +110,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
         terrain_dir,
         dof_files,
         metar_files,
+        chart,
     };
     let data = load_regional_data(
         &paths,
@@ -128,6 +144,8 @@ pub struct RegionalMsaw {
     dof_rejected_lines: u64,
     /// The currency date of each DOF file, to be held against the date of every cycle.
     dof_currencies: Vec<oa_dof::Currency>,
+    /// The chart the session loaded, or `None` when it runs with no chart.
+    chart: Option<regional::ChartIdentity>,
 }
 
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
@@ -179,6 +197,7 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
             &service.dof_currencies,
             service.dof_currencies.capacity(),
         )?,
+        chart: service.chart.clone(),
     })
 }
 
@@ -267,6 +286,11 @@ pub struct RegionalMsawFrame {
     pub planned_points: usize,
     pub completed_floor_samples: usize,
     pub evaluation_attempted: bool,
+    /// The chart loaded (name, digest, sectors), or `None` when the session runs with no chart.
+    pub chart: Option<regional::ChartIdentity>,
+    /// Of this cycle's floor samples, those at a point no sector of the chart holds. Zero when
+    /// no chart is loaded.
+    pub chart_absent: u64,
 }
 
 fn assemble(
@@ -330,6 +354,7 @@ fn assemble(
         admitted_cutoff_ms: 0,
         dof_rejected_lines: 0,
         dof_currencies: Vec::new(),
+        chart: None,
     })
 }
 
@@ -345,6 +370,7 @@ pub fn regional_msaw_new_for_profile(
     let admitted_cutoff_ms = data.provenance.cutoff_ms;
     let dof_rejected_lines = data.provenance.dof_rejected_lines;
     let dof_currencies = data.provenance.dof_currencies.clone();
+    let chart = data.provenance.chart.clone();
     let mut service = assemble(
         data.settings,
         Some(data.floors),
@@ -357,6 +383,7 @@ pub fn regional_msaw_new_for_profile(
     service.admitted_cutoff_ms = admitted_cutoff_ms;
     service.dof_rejected_lines = dof_rejected_lines;
     service.dof_currencies = dof_currencies;
+    service.chart = chart;
     Ok(service)
 }
 
@@ -604,6 +631,10 @@ fn evaluate_cycle(
             "MSAW core exceeded the preflight point budget".into(),
         ));
     }
+    let chart_absent_before = service
+        .floors
+        .as_ref()
+        .map_or(0, |floors| floors.stats.chart_absent);
     for point in points {
         let sample = if service.synthetic {
             synthetic_floor(point)
@@ -664,6 +695,13 @@ fn evaluate_cycle(
         planned_points,
         completed_floor_samples: service.samples.len(),
         evaluation_attempted: true,
+        chart: service.chart.clone(),
+        chart_absent: service.floors.as_ref().map_or(0, |floors| {
+            floors
+                .stats
+                .chart_absent
+                .saturating_sub(chart_absent_before)
+        }),
     })
 }
 
@@ -728,6 +766,8 @@ pub fn regional_msaw_cycle(
                 },
                 completed_floor_samples: service.samples.len(),
                 evaluation_attempted: attempted,
+                chart: service.chart.clone(),
+                chart_absent: 0,
             })
         }
     }
@@ -1507,6 +1547,7 @@ mod tests {
                 terrain_dir: Some(root.join("tiles")),
                 dof_files: Vec::new(),
                 metar_files: Vec::new(),
+                chart: None,
             },
             RegionalDataLimits::default(),
             WeatherAdmission { cutoff_ms: 0 },
@@ -2534,6 +2575,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                 terrain_dir: Some(root.join("tiles")),
                 dof_files,
                 metar_files: Vec::new(),
+                chart: None,
             },
             RegionalDataLimits::default(),
             WeatherAdmission { cutoff_ms: 0 },

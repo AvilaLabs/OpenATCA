@@ -5,3 +5,6 @@ pub mod floors;
 pub mod guard;
 pub mod qnh;
 pub mod regional;
+
+#[cfg(test)]
+mod chart_load_tests;
