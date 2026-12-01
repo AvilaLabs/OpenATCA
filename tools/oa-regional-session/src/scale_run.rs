@@ -114,6 +114,7 @@ pub struct RunResult {
 
 /// On-CPU and run-queue-wait nanoseconds of the calling thread so far, `(0, 0)` where unreadable.
 pub fn thread_times_ns() -> (u64, u64) {
+    // seal-allow: a /proc file of this thread's CPU time for the measurement; never an input
     let Ok(text) = std::fs::read_to_string("/proc/thread-self/schedstat") else {
         return (0, 0);
     };
@@ -126,6 +127,7 @@ pub fn thread_times_ns() -> (u64, u64) {
 /// The one-minute load average as `/proc/loadavg` prints it (digits and a point), `?` where
 /// unreadable. Text, so no float is read from outside the program.
 pub fn load_average() -> String {
+    // seal-allow: a /proc file of the host load for the measurement record; never an input
     std::fs::read_to_string("/proc/loadavg")
         .ok()
         .and_then(|t| t.split_whitespace().next().map(str::to_string))
@@ -135,6 +137,7 @@ pub fn load_average() -> String {
 
 /// Peak resident memory of this process in KiB, 0 where `/proc` is unreadable.
 pub fn peak_rss_kib() -> u64 {
+    // seal-allow: a /proc file of this process's peak memory for the measurement; never an input
     let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
         return 0;
     };

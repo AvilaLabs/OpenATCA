@@ -75,6 +75,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // seal-allow: a /proc file naming the host CPU for the measurement record; never an input
     let cpu = std::fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|text| {
