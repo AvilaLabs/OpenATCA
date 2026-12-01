@@ -443,15 +443,29 @@ IDs are never reused. A withdrawn requirement stays in the register marked WITHD
 ### Synthetic performance verification and certification evidence (oa-certification)
 
 - **OA-CERT-001** The synthetic PVER target catalog is a separate, versioned, bounded adaptation-data component issued in a G2 v4 package. The canonical manifest binds its exact length and SHA-256 digest; normal PVER and certification verify that package and refuse a missing or damaged catalog without falling back to an embedded copy. `FULL` covers all six catalog targets; `ABBREVIATED` covers exactly its declared three-target subset. The catalog records target IDs, positions, velocities and tolerances and is bound into the evidence record with the verified G2 adaptation snapshot digest and issued adaptation version. These targets and runs are synthetic development evidence, not recorded, live or authority-provided data.
-- **OA-CERT-002** PVER feeds the fixed catalog targets through the production `oa-track` tracker and compares emitted output positions and east/north velocities with each target's expected values at the emitted timestamp. Residuals and tolerances are each rounded to the nearest micrometre (or micrometre per second) and the same integer values drive both threshold decisions and recorded evidence. Every required target must emit a comparable row within its catalog tolerances. Tracker refusals, velocity gates, capacity refusals, unrepresentable rows, output overflow, missing rows or tolerance failures fail PVER; a partial or lossy run cannot pass.
+- **OA-CERT-002** PVER feeds the fixed catalog targets through the production `oa-track` tracker and compares emitted output positions and east/north velocities with each target's expected values at the final report time (OA-CERT-012). Residuals and tolerances are each rounded to the nearest micrometre (or micrometre per second) and the same integer values drive both threshold decisions and recorded evidence. Every required target must emit a comparable row within its catalog tolerances. Tracker refusals, velocity gates, capacity refusals, unrepresentable rows, output overflow, missing rows or tolerance failures fail PVER; a partial or lossy run cannot pass.
 - **OA-CERT-003** A separately supplied, bounded, versioned expected processor roster carries each expected software artifact SHA-256 and expected adaptation snapshot SHA-256; its exact input bytes are hashed and retained in the certification event. Observations are read from a distinct bounded input and use `oa-build-info` for local artifact hashing and successful `oa-adapt` G2 package verification against a separate manifest pin. Missing, refused and invalid values carry an explicit state and no digest; they are never replaced by a zero digest. These local observations are not authenticated processor identity, loaded-image attestation or deployment proof.
 - **OA-CERT-004** A decision is `certified` only when the actual full or abbreviated PVER passed and the complete expected processor inventory has present, matching software and adaptation digests. An omitted responding processor is recorded with explicit missing evidence and forces `not_certified`. `certified_with_exceptions` has the same prerequisites and requires nonempty exception text. Any failed PVER, missing/refused/invalid evidence or processor digest mismatch produces `not_certified`, regardless of exception text. Principal IDs and UTC timestamps are caller-supplied claims; this workflow does not authenticate, qualify or authorize a technician and does not claim operational certification.
 - **OA-CERT-005** The certification evidence event is appended to the verified hash-chain audit log before success is returned. It records the caller principal and UTC timestamp claims, service, PVER mode/result, catalog and G2 binding digests, the expected roster and separately observed processor ID list (including multiplicity), each processor's expected and observed digests with evidence states, recomputed missing/duplicate/unexpected findings, outcome and exception text. Append revalidation derives those findings from the preserved roster, observed IDs and evidence; a disagreement or failed append prevents a success result.
-- **OA-CERT-006** The text certification report is generated only from certification events read through audit-chain verification against the caller's expected checkpoint. The report retains the recorded outcome, principal/time claim, service, PVER scope, catalog/G2 identities, processor digests and exception text; it does not upgrade claims to authenticated or operational certification.
+- **OA-CERT-006** The text certification report is generated only from certification events read through audit-chain verification against the caller's expected checkpoint. The report re-derives the outcome (OA-CERT-015) and retains the principal/time claim, service, PVER scope, catalog/G2 identities, processor digests and exception text; it does not upgrade claims to authenticated or operational certification.
 - **OA-CERT-007** Artifact digest requests accept only byte caps in `1..=512 MiB`; the cap is checked before guarded file access, and hashing is refused if the opened regular-file descriptor changes identity, length, or timestamps during the bounded read. This is a local byte observation, not loaded-image attestation.
 - **OA-CERT-008** Certification input counts, expected roster rows, observation rows, registry rows, and file sizes are preflighted against fixed limits before processor paths are examined. The separately supplied expected roster, never the observed rows, defines the processor denominator. Missing, duplicate, or unexpected observations remain explicit and prevent a certified result. The versioned local principal registry must contain one unique `configure` claim for the supplied principal; the exact registry digest and role claim are recorded. The registry is caller-provided policy data, not authentication, identity proof, or an external authorization service.
-- **OA-CERT-009** Every PVER record binds the fixed tracker configuration, runner build claim, locally observed runner artifact digest, and each target's output time, residual, tolerance, and pass/failure state. These bindings identify the reported local run; they do not prove remote deployment or runtime identity.
+- **OA-CERT-009** Every PVER record binds the fixed tracker configuration, runner build claim, locally observed runner artifact digest, and each target's output time, residual, tolerance, and pass/failure state. The profile binding is present only when the runner artifact is present. These bindings identify the reported local run; they do not prove remote deployment or runtime identity.
 - **OA-CERT-010** The `certify` command reports a committed outcome only after the append-only audit shell returns its receipt following file and directory sync. All three outcomes are audited; a failed append emits no committed result. The principal, timestamp, registry, and processor inputs remain caller-supplied claims.
+- **OA-CERT-011** After the record is appended, `certify` exits 0 only for Certified, 2 for
+  CertifiedWithExceptions and 3 for NotCertified; a refused request exits 1 and appends nothing.
+  `techops-status` prints every poll and exits 0 only when every poll ends verified, otherwise 3,
+  naming the first unverified status.
+- **OA-CERT-012** A PVER target passes only if the tracker emitted its row at the final report time and
+  on at least the number of updates the confirmation rule allows (11 of 12 for M = 2); otherwise the
+  target is missing output and fails.
+- **OA-CERT-013** A PVER catalog tolerance above 1,500 m in position or 35 m/s in velocity is refused.
+- **OA-CERT-014** A PVER source whose adaptation package fails verification, or has no valid catalog,
+  is recorded as NotCertified with catalog version `pver-not-run` and the catalog digest absent. An
+  all-zero catalog digest is accepted only in such a record.
+- **OA-CERT-015** The report decoder re-derives the outcome from the decoded record and refuses a
+  record whose stored outcome, PVER result or target counts disagree with it. Records of schemas 1 to
+  4, which cannot be re-derived, decode with `outcome_rederived=false`.
 
 ### Route conversion (oa-airspace)
 
@@ -2808,6 +2822,10 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   that does not fit is refused with `Grib2Error::WorkBudget` before any of it is unpacked, so a message that
   declares 16 Mi points in a few hundred bytes (a constant field, a flat codestream) costs nothing. The densest
   real input has 12.9 points per byte; reading the inventory (`inspect_stream`) is not limited.
+- **OA-GRIB-061** `wind_at` refuses with `FieldMismatch` unless u is UGRD, v is VGRD, and both share
+  the level kind and value, reference time, time unit and forecast time.
+- **OA-GRIB-062** A fixed-surface level whose value is missing decodes as absent (`None`), and crosses
+  the C ABI as NaN; it is never 0.
 
 ## JPEG 2000 decoder (oa-j2k)
 
@@ -3025,7 +3043,8 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
   order; `active_hazards_at` selects the rows valid at a time; `hazard_covers` tests a point and an
   optional altitude against the rings (open bounds, antimeridian longitudes, and a line covers nothing).
 - **OA-AWC-014** TAF records give a header (station, issue, validity, position) and periods (change
-  group, probability, wind, gust, visibility, lowest broken or overcast ceiling); a period with an
+  group, probability, wind, gust, visibility, lowest broken or overcast ceiling, and a ceiling-unknown flag when such a layer has no base); a
+  period with an
   end before its start refuses the whole forecast; duplicate issuances are removed and counted.
 - **OA-AWC-015** No input panics: every prefix of a sample for each product and 400 seeded random byte
   mutations of each give tables or typed errors.
@@ -3056,6 +3075,8 @@ US SIGMET and G-AIRMET); fields and null patterns are recorded in that directory
 - **OA-AWC-023** `point_hazards_near` measures the WGS-84 geodesic distance (`oa-geo` inverse), not a spherical one.
 - **OA-AWC-024** The ISO timestamp parser's calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that
   do not exist in the month (29 February of a non-leap year, day 31 of a 30-day month); hour 24 is refused.
+- **OA-AWC-025** A TAF period with a broken or overcast layer that has no base sets
+  `FLAG_CEILING_UNKNOWN`; it is never read as no ceiling. The lowest known base is kept.
 
 ## M2 — Benchmark truth (oa-truth)
 
@@ -4972,18 +4993,19 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   (`trackNum`, `mrtTime`, `lat`, `lon`, `reportedAltitude`, `vx`, `vy`, `vVert`, `reportedBeaconCode`,
   `acAddress`, `status`) and flight-plan field (`acid`, `acType`, both beacon codes, both altitudes,
   `airport`, `runway`, both flight-rule fields, `ECID`, `sfpn`, `ptdTime`, entry and exit fix, `type`,
-  `status`) in fixed integer units named in the field (1e-7 degree, Unix ms, feet, cm/s, feet per minute);
-  no floating point is used.
+  `status`, `delete`, `suspended`) in fixed integer units named in the field (1e-7 degree, Unix ms, feet,
+  cm/s, feet per minute); no floating point is used.
 - **OA-STD-004** A field absent from a record clears only its own presence bit and is no error; a
-  latitude or longitude left without its partner is refused as an incomplete pair.
+  position or velocity half without a readable partner is refused as an incomplete pair.
 - **OA-STD-005** A field that is present but malformed (syntax, range, empty, too long) is a counted
   error naming the field and the byte offset of its element; the record is kept, the field is absent and
   its bit is set in the record's error word, the other fields are intact, and nothing is defaulted.
 - **OA-STD-006** A field given twice in one record is a duplicate error at the second element and keeps
   neither value.
-- **OA-STD-007** A latitude without a longitude, or the reverse (a delta-encoded message), is refused as
-  an incomplete position pair in both TAIS and SMES; the other fields of the record are kept.
-- **OA-STD-008** Values are checked exactly: beacon codes are four octal digits, Mode S addresses 1 to 6
+- **OA-STD-007** A latitude without a readable longitude, or the reverse (a delta-encoded message), is refused
+  as an incomplete position pair in both TAIS and SMES, and so is a vx without vy or the reverse; neither
+  half is kept, and the other fields of the record are kept.
+- **OA-STD-008** Values are checked exactly: beacon codes are four octal digits, Mode S addresses exactly 6
   hex digits, decimals take no sign, exponent or spaces and round half away from zero, and each range
   (latitude +-90, longitude +-180, altitude -2,000 to 100,000 ft, velocity +-3,000 m/s, vertical rate
   +-30,000 ft/min) accepts its edge and refuses one past it.
@@ -5036,6 +5058,14 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   `1`, `0`; an element is no longer skipped): absent stays absent, a present but unreadable value is a counted
   field error and the field is absent, and the stats keep its presence count and a `[false, true]` count
   (fifth flag), which the summary prints.
+- **OA-STD-044** A numeric field, identifier or track flag absent from a TAIS or SMES record decodes
+  as absent, never as 0 or false; beacon code 0000 and address 000000 are values, not absence.
+- **OA-STD-045** A latitude/longitude or vx/vy pair with one half absent or unreadable keeps neither
+  half and is counted as an incomplete pair.
+- **OA-STD-046** SMES `nic`, `sil` and `NACp` decode in range (NIC and NACp 0 to 11, SIL 0 to 3; out of
+  range is a field error), TAIS flight-plan `delete` and `suspended` decode as booleans, and every other
+  skipped path is counted per path.
+- **OA-STD-047** A Mode S address is exactly six hex digits; any other length is a counted field error.
 - **OA-STD-028** The TAIS record header decodes: `recType`, `recSrc`, `recSTARSSrcID` as codes,
   `recSTARSTimestamp` as milliseconds since midnight (ASSUMED from the observed digits; range 0 to 24 h) and
   `recSAFAReceiptTime` as ISO-8601. The stats count the latency (receipt time of day minus STARS time of
@@ -5048,7 +5078,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   its `v` for `STDDSStatus`) and counted as a value histogram. Any other root of that namespace is unknown.
 - **OA-STD-030** An `AssetMessage` in the `https://mmixm.aero/base/` namespace classifies as kind `mmixm-asset`
   and is counted, not decoded.
-- **OA-STD-031** ASDE-X `status/*` sub-elements other than `vertRate` stay unknown and are counted.
+- **OA-STD-031** ASDE-X `status/*` sub-elements other than `vertRate`, `nic`, `sil` and `NACp` are skipped and
+  counted per path.
 - **OA-STD-032** A refused field is diagnosed by its text's shape (length and the first 12 character classes
   with runs collapsed), kept per field and error kind in the stats and printed by the summary; no value is
   kept or printed.
@@ -5336,7 +5367,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-015** Operated replay selection checks the exact displayed address, generation and full identity; refusal clears selection and remains visible. Bounded console redraws replace only control primitives, preserve the observation epoch and safety presentation, and retain selection/input evidence.
 - **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss.
 - **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
-- **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Barometric evidence capacity is checked before tracker mutation. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
+- **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. Unexpected internal and whole-batch finish failures still poison the runtime; quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
 - **OA-REG-020** The regional settings are persisted and bound by the run manifest digest.
 - **OA-REG-021** The session's tracker input admits every ADS-B row with a valid position
@@ -5360,6 +5391,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   of no source time after receipt.
 - **OA-REG-024** An anonymous (non-ICAO) address is tracked and never used to attach a flight by
   address. Each such lookup returns no flight and is counted in `anonymous_address_queries`.
+- **OA-REG-027** A well-formed altitude outside -2,000 to 100,000 ft, in the text input, the
+  recordings adapter or session staging, keeps the position with altitude and vertical rate absent
+  and is counted; a malformed altitude is still a parse error. One bounds function serves all three.
+- **OA-REG-028** Barometric evidence older than 600 s, the longest age any MSAW consumer accepts, is
+  pruned each frame. When the table is still full, a new aircraft is counted in `baro_table_full`,
+  its altitude age is unknown, and its event is kept.
 
 ## Current alert presentation (oa-display)
 
@@ -5538,6 +5575,19 @@ FAA value.
   reciprocal or crossing one or one too slow to have a ground track, gets the general rules (the full look-ahead,
   terrain and obstacle floors). Where boxes overlap a track takes those it is aligned with. The alert records the
   ground track and the corridors that held its worst point.
+- **OA-MSAW-080** Above `COLD_MAX_HEIGHT_FT` (5,000 ft above the station) the cold-temperature
+  correction is the correction at that height: capped, never dropped. Such rows are counted in
+  `cold_high`.
+- **OA-MSAW-081** MSAW judges the lower of the last measured altitude and the tracker's predicted
+  altitude, at the age of the last measurement. With no measurement, the altitude and its age are
+  unknown.
+- **OA-MSAW-082** A failed MSAW cycle latches the net unavailable for the session with reason
+  `CycleFailed` and the error kind; it is never published as missing input.
+- **OA-MSAW-083** Every refused METAR, every altimeter withheld as disagreeing, missing or
+  uncheckable, and every report skipped by the cutoff, the receipt check or a missing altimeter is
+  counted and published with the regional source evidence. Refused or disagreeing reports degrade a
+  running MSAW (`AltimeterRefused`) with their count.
+- **OA-MSAW-084** A METAR is used only from its receipt time on, never before it was received.
 
 ## Runway geometry and occupancy (oa-runway)
 
@@ -6241,6 +6291,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   retains the fixed poll,
   heartbeat, divergence and alarm-instance state; each invocation is limited to 86,400 polls,
   24 hours, 65,536 expected records per poll plus one overflow-detection record, and 1 MiB output.
+  It exits 3 unless every poll ends verified (OA-CERT-011).
   A one-shot query is an observation, not continuous monitoring. The checkpoint publisher and
   principal origin remain unauthenticated caller claims, and this feature provides no RMM
   transport, persistent alarm history, authenticated identity, or migration gate.

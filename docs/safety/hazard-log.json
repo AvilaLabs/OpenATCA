@@ -126,6 +126,7 @@
     "OA-AWC-012",
     "OA-AWC-013",
     "OA-AWC-014",
+    "OA-AWC-025",
     "OA-AWC-015",
     "OA-AWC-018",
     "OA-AWC-019",
@@ -170,6 +171,11 @@
     "OA-CERT-008",
     "OA-CERT-009",
     "OA-CERT-010",
+    "OA-CERT-011",
+    "OA-CERT-012",
+    "OA-CERT-013",
+    "OA-CERT-014",
+    "OA-CERT-015",
     "OA-CORE-006",
     "OA-CORE-007",
     "OA-CSV-001",
@@ -552,6 +558,11 @@
     "OA-MSAW-070",
     "OA-MSAW-075",
     "OA-MSAW-079",
+    "OA-MSAW-080",
+    "OA-MSAW-081",
+    "OA-MSAW-082",
+    "OA-MSAW-083",
+    "OA-MSAW-084",
     "OA-MVA-001",
     "OA-MVA-002",
     "OA-MVA-003",
@@ -721,6 +732,10 @@
     "OA-STD-006",
     "OA-STD-007",
     "OA-STD-008",
+    "OA-STD-044",
+    "OA-STD-045",
+    "OA-STD-046",
+    "OA-STD-047",
     "OA-STD-009",
     "OA-STD-010",
     "OA-STD-011",
@@ -1033,7 +1048,9 @@
     "OA-REG-021",
     "OA-REG-022",
     "OA-REG-023",
-    "OA-REG-024"
+    "OA-REG-024",
+    "OA-REG-027",
+    "OA-REG-028"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -1797,6 +1814,18 @@
       "function": "unused_grib2_subset",
       "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
       "register_clause": "Earth-relative wind at a point: when the resolution and component flags say u and v follow the grid axes, they are rotated by the Lambert convergence angle `n (lon - LoV)`; the rotation is checked against true east and north found independently by projecting small steps, and against the sign convention on both sides of the orientation longitude. A grid whose components are already east and north is left alone."
+    },
+    {
+      "id": "OA-GRIB-061",
+      "function": "unused_grib2_subset",
+      "rationale": "Specifies a GRIB2 sampling helper not connected to a live product path; it refuses components that are not one wind.",
+      "register_clause": "`wind_at` refuses with `FieldMismatch` unless u is UGRD, v is VGRD, and both share the level kind and value, reference time, time unit and forecast time."
+    },
+    {
+      "id": "OA-GRIB-062",
+      "function": "unused_grib2_subset",
+      "rationale": "Specifies a GRIB2 decoding subset not connected to a live product path; a missing level is kept distinct from 0.",
+      "register_clause": "A fixed-surface level whose value is missing decodes as absent (`None`), and crosses the C ABI as NaN; it is never 0."
     },
     {
       "id": "OA-GRIB-014",
@@ -6705,6 +6734,11 @@
         "OA-CERT-008",
         "OA-CERT-009",
         "OA-CERT-010",
+        "OA-CERT-011",
+        "OA-CERT-012",
+        "OA-CERT-013",
+        "OA-CERT-014",
+        "OA-CERT-015",
         "OA-AUDIT-011",
         "OA-AUDIT-012",
         "OA-FEED-197"
@@ -7799,6 +7833,10 @@
         "OA-STD-006",
         "OA-STD-007",
         "OA-STD-008",
+        "OA-STD-044",
+        "OA-STD-045",
+        "OA-STD-046",
+        "OA-STD-047",
         "OA-STD-009",
         "OA-STD-010",
         "OA-STD-011",
@@ -9375,7 +9413,12 @@
         "OA-MSAW-069",
         "OA-MSAW-070",
         "OA-MSAW-075",
-        "OA-MSAW-079"
+        "OA-MSAW-079",
+        "OA-MSAW-080",
+        "OA-MSAW-081",
+        "OA-MSAW-082",
+        "OA-MSAW-083",
+        "OA-MSAW-084"
       ],
       "source_refs": [
         {
@@ -9916,7 +9959,9 @@
         "OA-TRK-324",
         "OA-TRK-325",
         "OA-TRK-326",
-        "OA-REG-024"
+        "OA-REG-024",
+        "OA-REG-027",
+        "OA-REG-028"
       ],
       "source_refs": [
         {
@@ -11740,6 +11785,7 @@
         "OA-AWC-012",
         "OA-AWC-013",
         "OA-AWC-014",
+        "OA-AWC-025",
         "OA-AWC-015",
         "OA-AWC-018",
         "OA-AWC-019",
@@ -15312,6 +15358,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: TAF records give a header (station, issue, validity, position) and periods (change group, probability, wind, gust, visibility, lowest broken or overcast ceiling); a period with an end before its start refuses the whole forecast; duplicate issuances are removed and counted."
     },
     {
+      "id": "OA-AWC-025",
+      "function": "weather_and_pressure_altitude_inputs",
+      "hazard_id": "HZ-WEATHER-001",
+      "rationale": "A ceiling layer with no base read as no ceiling would overstate the weather; the period is flagged ceiling unknown."
+    },
+    {
       "id": "OA-AWC-015",
       "function": "weather_and_pressure_altitude_inputs",
       "hazard_id": "HZ-WEATHER-001",
@@ -16848,6 +16900,30 @@
       "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Values are checked exactly: beacon codes are four octal digits, Mode S addresses 1 to 6 hex digits, decimals take no sign, exponent or spaces and round half away from zero, and each range (latitude +-90, longitude +-180, altitude -2,000 to 100,000 ft, velocity +-3,000 m/s, vertical rate +-30,000 ft/min) accepts its edge and refuses one past it."
     },
     {
+      "id": "OA-STD-044",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "An absent coast or ADS-B flag read as false, or an absent position read as 0, would make unknown quality look good (RULESET S1, S4)."
+    },
+    {
+      "id": "OA-STD-045",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "Half a position or velocity would place or move a target wrongly; refusing both halves keeps an unknown from looking measured (RULESET S1)."
+    },
+    {
+      "id": "OA-STD-046",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "ADS-B integrity and accuracy and a plan's delete or suspended state are quality evidence; reading or counting them keeps doubt visible (RULESET S3)."
+    },
+    {
+      "id": "OA-STD-047",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A truncated Mode S address could match a different aircraft; requiring all 24 bits keeps identity exact (RULESET E7)."
+    },
+    {
       "id": "OA-STD-009",
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
@@ -17616,6 +17692,36 @@
       "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The approach capture box rules (the terminal look-ahead, the approach surface as a floor, the obstacle-under-surface filter) apply only to a track whose ground track is within `capture_heading_deg` of the box's inbound course; a runway strip holds a track within it of either direction of the runway. Any other track, a reciprocal or crossing one or one too slow to have a ground track, gets the general rules (the full look-ahead, terrain and obstacle floors). Where boxes overlap a track takes those it is aligned with. The alert records the ground track and the corridors that held its worst point."
     },
     {
+      "id": "OA-MSAW-080",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "Skipping the cold correction above the limit height made the judged altitude jump up by hundreds of feet."
+    },
+    {
+      "id": "OA-MSAW-081",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "Treating a predicted climb as measured would credit altitude never observed, raising the altitude MSAW judges."
+    },
+    {
+      "id": "OA-MSAW-082",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "A failed cycle published as missing input misleads the technician about the cause."
+    },
+    {
+      "id": "OA-MSAW-083",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "Refused or disagreeing altimeter reports are replaced by older ones; counting and publishing them keeps the degradation visible (RULESET S2, S8)."
+    },
+    {
+      "id": "OA-MSAW-084",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "Using a setting before it was received would make replay results better than live operation could be (RULESET G6)."
+    },
+    {
       "id": "OA-MIG-401",
       "function": "migration_comparison_and_safety_evidence",
       "hazard_id": "HZ-EVIDENCE-001",
@@ -18060,6 +18166,36 @@
       "rationale": "Engineering safety candidate: reporting an outcome before durable audit commit, or omitting a failed append, could leave a reviewer with an uncommitted or incomplete certification record. The CLI requires the append receipt after file and directory sync and emits no committed result on failure; this does not authenticate principal or timestamp claims or establish operational certification."
     },
     {
+      "id": "OA-CERT-011",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A checker that exits as success on a failed certification or an unverified audit log passes failed work to any gate that reads the exit code."
+    },
+    {
+      "id": "OA-CERT-012",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A tracker that stops reporting a target must fail PVER, not pass on a stale row."
+    },
+    {
+      "id": "OA-CERT-013",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "An unbounded tolerance would let any tracker output pass PVER."
+    },
+    {
+      "id": "OA-CERT-014",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A refused certification attempt that left no audit record would be invisible to review."
+    },
+    {
+      "id": "OA-CERT-015",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A report that trusted a stored outcome byte could show a certification the record does not support."
+    },
+    {
       "id": "OA-DEMO-002",
       "function": "controller_display_and_interaction",
       "hazard_id": "HZ-DISPLAY-001",
@@ -18088,6 +18224,18 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "An anonymous address is tracked but never attached to a flight by address, because it carries no positive identity evidence."
+    },
+    {
+      "id": "OA-REG-027",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "An implausible altitude must not cost the aircraft its position; the altitude alone is unknown."
+    },
+    {
+      "id": "OA-REG-028",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A full barometric table must not refuse surveillance; the aircraft keeps its position with its altitude age unknown."
     }
   ],
   "unresolved_requirement_assessments": []
