@@ -1273,8 +1273,8 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   wrappers have exact child cardinality/order; selected element-only parents reject hidden text.
 - **OA-IWXXM-004** Nil values and their reason strings remain distinct from numeric measurements, and a
   schema-permitted absent observation stays distinct from a nil observation. This subset supports the
-  IWXXM/GML `nilReason` attribute form and refuses `xsi:nil` as unsupported. Temperatures below
-  absolute zero, nonpositive QNH, negative wind speeds/gusts, and directions outside 0..360 degrees
+  IWXXM/GML `nilReason` attribute form and refuses `xsi:nil` as unsupported. Temperatures outside
+  -90 to +60 °C, a dewpoint above the air temperature, QNH outside 850 to 1100 hPa, negative wind speeds/gusts, and directions outside 0..360 degrees
   are refused. Timestamps use a declared positive-four-digit-year UTC-Z subset, converted to Unix
   milliseconds without fractional rounding; offsets, year zero, 24:00, leap-second `:60`, and
   sub-millisecond precision are refused. Only NORMAL, AMENDMENT and CORRECTION statuses are
@@ -1306,6 +1306,9 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   measured-unit checks. Product-level physical-domain bounds are enforced separately from the XSD
   simple-type checks. This is not a general XSD validator, full imported-type validation, or
   Schematron validation; see the schema source manifest for the exact schema closure and limits.
+- **OA-IWXXM-007** QNH outside 850 to 1100 hPa, a temperature outside -90 to +60 °C, and a dewpoint
+  above the air temperature are refused as invalid values, by the decoder and by the encoder's
+  validation alike. A nil value is not compared.
 
 ### TBFM metering publication (oa-tbfm)
 
@@ -1893,10 +1896,10 @@ the FAA event extension).
   entity-decoded with white space kept exactly; a text longer than the limit, empty, or in
   several text nodes is a field error and takes no table space.
 - **OA-NOTAM-008** The altitude floor and ceiling are in feet with a reference (MSL, AGL, flight
-  level): `lowerLimit` and `upperLimit` (`SFC`, `GND`, `UNL`, `FLnnn`, feet and metres above
-  ground or mean sea level) win over the `minimumFL` and `maximumFL` pair; an unknown form, a
-  value outside -2,000 to 100,000 ft, or a floor above the ceiling in the same reference is a
-  field error.
+  level): `lowerLimit` and `upperLimit` (`SFC`, `GND`, `UNL` as a ceiling only, `FLnnn`, feet and
+  metres above ground or mean sea level, metres rounded down for a floor and up for a ceiling) and the
+  `minimumFL` and `maximumFL` pair are merged by OA-NOTAM-028; an unknown form, a value outside
+  -2,000 to 100,000 ft, or a floor above the ceiling in the same reference is a field error.
 - **OA-NOTAM-009** The circle is the centre of `coordinates` (`DDMM[NS]DDDMM[EW]`, whole minutes,
   range checked) in 1e-7 degree and the `radius` (1 to 999 nautical miles) in metres; a centre
   or radius alone is kept but is not a circle.
@@ -1918,7 +1921,8 @@ the FAA event extension).
 - **OA-NOTAM-014** Elements and attributes outside the structure seen in real data, including a
   known name in another namespace and feature kinds not in the survey, are counted per path in a
   bounded table (overflow counted too) and never errors; only the topmost unknown element of a
-  subtree is counted and nothing inside it is read.
+  subtree is counted and nothing inside it is read. Known elements the decoder does not read are
+  counted as `known_ignored` (OA-NOTAM-030).
 - **OA-NOTAM-015** The decoder never panics: every truncation, deletion, duplication and
   replacement of each byte of messages with every feature kind and field, and seeded random
   damage, give a row or an error, with every present column inside its model range and the
@@ -1975,6 +1979,19 @@ the FAA event extension).
     5.1, Event and FNSE schemas: element order, NOTAM type and classification facets, the GML
     time-position values, and polygon-ring constraints.
   - **Limits.** Not a full XSD validator, a general AIXM encoder or a SWIM publisher.
+- **OA-NOTAM-027** An estimated (`EST`) end is not a hard end: the NOTAM leaves on its cancelled time,
+  or after thirty days without an update, counted as `expired_estimated`. A permanent NOTAM never ages
+  out. One with an unknown end leaves after thirty days without an update, counted as
+  `expired_unknown_end`. Both counts are printed beside `expired`.
+- **OA-NOTAM-028** When `lowerLimit`/`upperLimit` and the `minimumFL`/`maximumFL` pair differ in the
+  same reference, the wider is kept (the lower floor, the higher ceiling); in different references the
+  bound is a field error. Either way the row carries `FLAG_LIMIT_CONFLICT` and is counted once in
+  `limit_conflicts`. `UNL` as a floor is a field error.
+- **OA-NOTAM-029** An unknown `issued` time never orders. An update with one is applied and counted in
+  `issued_unknown`. A cancellation with one is applied, and its tombstone refuses every redelivery
+  except one with a known issue time after the tombstone's receive time.
+- **OA-NOTAM-030** Known elements carrying a value the decoder does not read are counted as
+  `known_ignored`; the replay report prints it with the unknown element and attribute counts.
 
 - **OA-RPL-027** A frame whose receive time goes backwards inside one stream is not reordered
   (that would need unbounded lookahead): it is emitted in file order and the pipeline counts a time
@@ -2059,10 +2076,10 @@ frame of their feed has been fed (as the ADS-B table is).
   replacement removes the NOTAM it names and is stored, a cancellation removes the NOTAM it names and is
   not stored, and a replacement or cancellation naming nothing held is counted.
 - **OA-RPL-050** A NOTAM re-issued under a held identity replaces it whole, unless it was issued earlier
-  than the held one, which is refused whole and counted.
+  than the held one, which is refused whole and counted. An unknown issue time never orders
+  (OA-NOTAM-029).
 - **OA-RPL-051** A NOTAM leaves the table at the first sweep after its end or cancelled time in replay
-  time; one with no end time leaves after thirty days without an update; a reader can ask how many are in
-  force at a time.
+  time, under the end rules of OA-NOTAM-027; a reader can ask how many are in force at a time.
 - **OA-RPL-052** A NOTAM keeps its circle, altitude limits and references, affected feature, polygon and
   vertex counts and the bounding box of its polygon vertices: the latitude range and the smallest
   longitude interval covering them, with the west end larger than the east end when the interval
@@ -2206,7 +2223,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-RPL-203** A cancelled or replaced NOTAM leaves a tombstone (identity, and the `issued` time of the
   cancelling or replacing notice). A new or replacing notice whose identity has a tombstone and whose `issued`
   time is not later than the tombstone's is refused and counted (`tomb_refused`, an out-of-order row), so a
-  redelivery cannot bring it back; a cancellation or replacement of a NOTAM not held still leaves a tombstone,
+  redelivery cannot bring it back (a tombstone with an unknown issue time follows OA-NOTAM-029); a cancellation or replacement of a NOTAM not held still leaves a tombstone,
   so a cancellation that arrives first holds.
 - **OA-RPL-204** A tombstone is kept until the cancelled NOTAM's end (or cancelled) time if it was held and had
   one, else for seven days of replay time from the cancellation (a redelivery arrives within hours; a week is far

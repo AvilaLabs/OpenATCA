@@ -98,7 +98,8 @@ Unconfirmed meanings, from names and value shapes:
 * Vertical limits: `minimumFL`/`maximumFL` are 3-digit flight levels (93 messages);
   `lowerLimit`/`upperLimit` (9 messages) are words or numbers with a reference: `SFC`, `GND`,
   `FL` plus 3 digits, `UNL`, feet `AGL` and metres `AMSL` forms. Unconfirmed which takes precedence; the decoder
-  prefers `lowerLimit`/`upperLimit` and falls back to the FL pair.
+  keeps the wider of the two in the same reference and refuses a bound whose two forms differ in
+  reference (OA-NOTAM-028).
 * Polygons: the only polygons are under feature members, `aixm:ElevatedSurface` inside
   `RunwayElement` and `TaxiwayElement` (12 surfaces), each `gml:Polygon` with one exterior ring
   as a `gml:posList` in the EPSG:4326 URN (latitude first). No interior rings occur. The

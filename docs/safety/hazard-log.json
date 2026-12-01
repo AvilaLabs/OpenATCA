@@ -421,6 +421,7 @@
     "OA-IWXXM-002",
     "OA-IWXXM-003",
     "OA-IWXXM-004",
+    "OA-IWXXM-007",
     "OA-IWXXM-005",
     "OA-IWXXM-006",
     "OA-J2K-001",
@@ -643,6 +644,10 @@
     "OA-NOTAM-006",
     "OA-NOTAM-007",
     "OA-NOTAM-008",
+    "OA-NOTAM-027",
+    "OA-NOTAM-028",
+    "OA-NOTAM-029",
+    "OA-NOTAM-030",
     "OA-NOTAM-009",
     "OA-NOTAM-010",
     "OA-NOTAM-011",
@@ -4639,6 +4644,10 @@
         "OA-NOTAM-006",
         "OA-NOTAM-007",
         "OA-NOTAM-008",
+        "OA-NOTAM-027",
+        "OA-NOTAM-028",
+        "OA-NOTAM-029",
+        "OA-NOTAM-030",
         "OA-NOTAM-009",
         "OA-NOTAM-010",
         "OA-NOTAM-011",
@@ -11798,6 +11807,7 @@
         "OA-IWXXM-002",
         "OA-IWXXM-003",
         "OA-IWXXM-004",
+        "OA-IWXXM-007",
         "OA-IWXXM-005",
         "OA-IWXXM-006"
       ],
@@ -13672,6 +13682,12 @@
       "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Nil values and their reason strings remain distinct from numeric measurements, and a schema-permitted absent observation stays distinct from a nil observation. This subset supports the IWXXM/GML `nilReason` attribute form and refuses `xsi:nil` as unsupported. Temperatures below absolute zero, nonpositive QNH, negative wind speeds/gusts, and directions outside 0..360 degrees are refused. Timestamps use a declared positive-four-digit-year UTC-Z subset, converted to Unix milliseconds without fractional rounding; offsets, year zero, 24:00, leap-second `:60`, and sub-millisecond precision are refused. Only NORMAL, AMENDMENT and CORRECTION statuses are accepted. This limited decoder is not an XSD/Schematron validator and does not claim full edition conformance."
     },
     {
+      "id": "OA-IWXXM-007",
+      "function": "weather_and_pressure_altitude_inputs",
+      "hazard_id": "HZ-WEATHER-001",
+      "rationale": "A QNH or temperature that can only be a unit error, such as inHg read as hPa, would corrupt altitude correction if used."
+    },
+    {
       "id": "OA-TBFM-001",
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
@@ -14318,6 +14334,30 @@
       "function": "navigation_and_adaptation_data",
       "hazard_id": "HZ-AIRSPACE-001",
       "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The altitude floor and ceiling are in feet with a reference (MSL, AGL, flight level): `lowerLimit` and `upperLimit` (`SFC`, `GND`, `UNL`, `FLnnn`, feet and metres above ground or mean sea level) win over the `minimumFL` and `maximumFL` pair; an unknown form, a value outside -2,000 to 100,000 ft, or a floor above the ceiling in the same reference is a field error."
+    },
+    {
+      "id": "OA-NOTAM-027",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "An estimated end applied as hard, or a permanent NOTAM aged out, would drop a restriction still in force."
+    },
+    {
+      "id": "OA-NOTAM-028",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A conflicting or unlimited floor resolved silently could hide a restriction; the wider volume is kept, or the bound is refused when the references differ."
+    },
+    {
+      "id": "OA-NOTAM-029",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "An unknown issue time ordered as the oldest would refuse a real update or resurrect a cancelled NOTAM."
+    },
+    {
+      "id": "OA-NOTAM-030",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "Known elements the decoder does not read, such as an operational status, are counted so new or ignored FAA fields are seen (RULESET S2, S3)."
     },
     {
       "id": "OA-NOTAM-009",
