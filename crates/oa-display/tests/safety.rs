@@ -130,11 +130,11 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     )
     .unwrap();
     assert_eq!(stats.banner_lines, 2);
-    // Independent geometry: safety rows are anchored at 160px and 176px; the 8px font has
-    // 12px pitch and 2px padding, so the reserved box spans y=158px through y=189px inclusive.
+    // Independent geometry: safety rows are anchored at 142px and 158px; the 8px font has
+    // 12px pitch and 2px padding, so the reserved box spans y=140px through y=171px inclusive.
     // Display-list coordinates use sixteenths of a pixel.
-    assert_eq!(exact.rects.y0.as_slice(), &[158 * 16]);
-    assert_eq!(exact.rects.y1.as_slice(), &[189 * 16]);
+    assert_eq!(exact.rects.y0.as_slice(), &[140 * 16]);
+    assert_eq!(exact.rects.y1.as_slice(), &[171 * 16]);
     assert_eq!(
         exact.texts.y,
         [
@@ -157,8 +157,8 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     )
     .unwrap();
     assert_eq!(stats.banner_lines, 2);
-    assert_eq!(longer_band.rects.y0.as_slice(), &[158 * 16]);
-    assert_eq!(longer_band.rects.y1.as_slice(), &[189 * 16]);
+    assert_eq!(longer_band.rects.y0.as_slice(), &[140 * 16]);
+    assert_eq!(longer_band.rects.y1.as_slice(), &[171 * 16]);
 
     let mut short = list_new(safety_caps()).unwrap();
     let before = short.clone();
@@ -262,7 +262,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(list.texts.x[index], 8 * 16);
         assert_eq!(
             list.texts.y[index],
-            if slot == 0 { 160 * 16 } else { 176 * 16 }
+            if slot == 0 { 142 * 16 } else { 158 * 16 }
         );
         assert_eq!(list.texts.size[index], 8);
         assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 778);
@@ -373,12 +373,12 @@ fn reserved_banner_keeps_first_lost_feed_visible_before_its_overflow_summary() {
     let lines = texts(&list);
     assert_eq!(lines, ["FEED FLIGHT LOST 2.0S", "+2 MORE STATES NOT SHOWN"]);
     assert_eq!(list.texts.x, [8 * 16, 8 * 16]);
-    assert_eq!(list.texts.y, [160 * 16, 176 * 16]);
+    assert_eq!(list.texts.y, [142 * 16, 158 * 16]);
     assert_eq!(list.rects.x0, [6 * 16]);
-    assert_eq!(list.rects.y0, [158 * 16]);
+    assert_eq!(list.rects.y0, [140 * 16]);
     assert_eq!(list.rects.x1, [199 * 16]);
-    // Second row176 + line pitch12 + padding2 - inclusive edge1 =189px.
-    assert_eq!(list.rects.y1, [189 * 16]);
+    // Second row158 + line pitch12 + padding2 - inclusive edge1 =171px.
+    assert_eq!(list.rects.y1, [171 * 16]);
 
     // Raster output retains the independently pinned banner border and opaque interior.
     let spec = FrameSpec {

@@ -34,11 +34,10 @@ use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
-    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_snapshot_at, tracker_stats,
-    tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG,
-    M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_UNCERTAIN,
+    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
+    tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow,
+    TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
+    NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -238,7 +237,6 @@ pub struct SurveillanceConfig {
 pub struct Surveillance {
     tracker: Tracker,
     drain: TrackOutput,
-    frame_snapshot: TrackOutput,
     scope: Replay,
     ca: oa_ca::CaState,
     alerts: oa_ca::AlertLog,
@@ -329,8 +327,6 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .ok_or("tracker transaction checkpoint allocation refused")?,
         drain: oa_track::output_checkpoint(&source.drain)
             .ok_or("tracker drain checkpoint allocation refused")?,
-        frame_snapshot: oa_track::output_checkpoint(&source.frame_snapshot)
-            .ok_or("tracker snapshot checkpoint allocation refused")?,
         scope: oa_scope_replay::frame::replay_checkpoint(&source.scope)
             .ok_or("scope replay checkpoint allocation refused")?,
         ca: oa_ca::ca_checkpoint(&source.ca).ok_or("CA checkpoint allocation refused")?,
@@ -979,17 +975,7 @@ pub(crate) fn alert_family_text_reservation() -> Result<(usize, usize), String> 
     use oa_display::core::alert_markers::{alert_render_budget, AlertRenderKind};
 
     let msaw = alert_render_budget(AlertRenderKind::Msaw, 0).map_err(err)?;
-    let final_monitor =
-        alert_render_budget(AlertRenderKind::FinalMonitor { degraded: true }, 0).map_err(err)?;
-    let rows = msaw
-        .texts
-        .checked_add(final_monitor.texts)
-        .ok_or("alert family text-row reservation overflow")?;
-    let bytes = msaw
-        .text_bytes
-        .checked_add(final_monitor.text_bytes)
-        .ok_or("alert family text-byte reservation overflow")?;
-    Ok((rows, bytes))
+    Ok((msaw.texts, msaw.text_bytes))
 }
 
 pub fn surveillance_new(model: Model, cfg: SurveillanceConfig) -> Result<Surveillance, String> {
@@ -1036,7 +1022,6 @@ pub fn surveillance_new_with_profile_and_ca(
     Ok(Surveillance {
         tracker,
         drain: output_new(profile.max_drain_rows),
-        frame_snapshot: output_new(profile.max_tracks),
         scope,
         ca,
         alerts: alert_log_new(profile.max_open_alerts).map_err(err)?,
@@ -1132,7 +1117,6 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
             oa_display::core::status_strip::RegionalStripProfile {
                 max_data_blocks: profile.max_tracks,
                 msaw_marker_budget: None,
-                final_monitor_marker_budget: None,
             },
         )
         .map_err(err)?;
@@ -1214,8 +1198,8 @@ fn new_regional_scope(
             + oa_display::core::alert_markers::MAX_ALERT_MARKERS
                 * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER,
         rects: 1,
-        // The marker reservation is shared by MSAW and final-monitor. Runtime admission checks
-        // their combined maximum against this existing per-profile row and header allowance.
+        // Runtime admission checks the MSAW marker maximum against this per-profile row and header
+        // allowance.
         circles: profile.max_tracks * oa_display::core::alert_markers::ALERT_CIRCLES_PER_MARKER,
         polylines: 0,
         poly_vertices: 0,
@@ -1363,16 +1347,6 @@ pub fn source_index(source: SourceKind) -> usize {
     }
 }
 
-pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
-    surveillance_begin_with_resolution(s, time_ns, false)
-}
-
-/// Configured monitor path accepts exact millisecond scan times, which the downstream flight
-/// snapshot API can represent. Existing research replay keeps its whole-second receipt contract.
-pub fn surveillance_begin_for_monitor(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
-    surveillance_begin_with_resolution(s, time_ns, true)
-}
-
 /// A frame gap over [`MAX_FRAME_GAP_NS`] is accepted only when the outage was declared: every feed
 /// that had supplied data is DOWN (a `FEED DOWN` row set at or before the gap's start and not yet
 /// cleared by data or UP). Any other long gap is a lost-input refusal.
@@ -1389,11 +1363,7 @@ fn outage_declared(s: &Surveillance) -> bool {
     any
 }
 
-fn surveillance_begin_with_resolution(
-    s: &mut Surveillance,
-    time_ns: i64,
-    allow_millisecond_scan: bool,
-) -> Result<(), String> {
+pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
     if s.failed {
         return Err("surveillance failed; reconstruct from the admitted input prefix".into());
     }
@@ -1403,9 +1373,7 @@ fn surveillance_begin_with_resolution(
     if time_ns <= 0 {
         return Err("frame receipt must be positive".into());
     }
-    if (!allow_millisecond_scan && time_ns % SECOND_NS != 0)
-        || (allow_millisecond_scan && time_ns % 1_000_000 != 0)
-    {
+    if time_ns % SECOND_NS != 0 {
         return Err("frame receipt does not match the selected time resolution".into());
     }
     if oa_sealed::in_sealed_window(time_ns) {
@@ -2215,24 +2183,6 @@ pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
     )
 }
 
-fn capture_frame_snapshot(s: &mut Surveillance, time_ns: i64) -> Result<bool, String> {
-    output_clear(&mut s.frame_snapshot);
-    let tick_ns = tracker_config(&s.tracker).tick_ns;
-    if time_ns.rem_euclid(tick_ns) == 0 {
-        return Ok(false);
-    }
-    if tracker_counts(&s.tracker).1 == 0 {
-        return Ok(true);
-    }
-    if !tracker_snapshot_at(&mut s.tracker, time_ns, &mut s.frame_snapshot) {
-        return Err("tracker refused a snapshot outside its advanced non-grid clock".into());
-    }
-    if s.frame_snapshot.overflow != 0 || s.frame_snapshot.t_ns.len() > s.profile.max_tracks {
-        return Err("current-frame tracker snapshot lost work".into());
-    }
-    Ok(true)
-}
-
 fn prepare_current_frame_rows(
     s: &mut Surveillance,
     time_ns: i64,
@@ -2247,12 +2197,7 @@ fn prepare_current_frame_rows(
             .tracks_dropped_in_outage
             .saturating_add(u64::try_from(dropped).map_err(|_| "dropped track count overflow")?);
     }
-    let has_frame_snapshot = capture_frame_snapshot(s, time_ns)?;
-    let frame_output = if has_frame_snapshot {
-        &s.frame_snapshot
-    } else {
-        &s.drain
-    };
+    let frame_output = &s.drain;
     if s.drain.overflow != 0
         || s.drain.t_ns.len() > s.profile.max_drain_rows
         || frame_output.overflow != 0
@@ -4383,9 +4328,7 @@ pub fn surveillance_present_controls(
             oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
         ),
         console,
-        None,
     )
-    .map(|(digest, _)| digest)
 }
 
 pub(crate) fn surveillance_present_controls_with_mode(
@@ -4394,30 +4337,7 @@ pub(crate) fn surveillance_present_controls_with_mode(
     mode: &str,
     console: &str,
 ) -> Result<[u8; 32], String> {
-    surveillance_present_controls_inner(s, interaction, mode, console, None)
-        .map(|(digest, _)| digest)
-}
-
-pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
-    s: &mut Surveillance,
-    interaction: &oa_display::interaction::InteractionState,
-    mode: &str,
-    console: &str,
-    markers: &[oa_display::core::alert_markers::FinalMonitorMarker],
-    degraded: bool,
-    marker_budget: usize,
-) -> Result<([u8; 32], oa_display::core::alert_markers::MarkerStats), String> {
-    let (digest, stats) = surveillance_present_controls_inner(
-        s,
-        interaction,
-        mode,
-        console,
-        Some((markers, degraded, marker_budget)),
-    )?;
-    Ok((
-        digest,
-        stats.ok_or("final-monitor presentation statistics are unavailable")?,
-    ))
+    surveillance_present_controls_inner(s, interaction, mode, console)
 }
 
 fn surveillance_present_controls_inner(
@@ -4425,18 +4345,7 @@ fn surveillance_present_controls_inner(
     interaction: &oa_display::interaction::InteractionState,
     mode: &str,
     console: &str,
-    final_monitor: Option<(
-        &[oa_display::core::alert_markers::FinalMonitorMarker],
-        bool,
-        usize,
-    )>,
-) -> Result<
-    (
-        [u8; 32],
-        Option<oa_display::core::alert_markers::MarkerStats>,
-    ),
-    String,
-> {
+) -> Result<[u8; 32], String> {
     if !s.profile.render_scope {
         return Err("analysis-only profile does not produce a rendered control frame".into());
     }
@@ -4524,20 +4433,6 @@ fn surveillance_present_controls_inner(
         oa_display::core::safety::build_surveillance_lost(&mut s.scope.list, &s.scope.view.proj)
             .map_err(err)?;
     }
-    let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
-        Some(
-            oa_display::core::alert_markers::append_final_monitor_frame_with_budget(
-                &mut s.scope.list,
-                &s.scope.view.proj,
-                markers,
-                degraded,
-                marker_budget,
-            )
-            .map_err(err)?,
-        )
-    } else {
-        None
-    };
     let priority_text_start = s
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
@@ -4567,7 +4462,7 @@ fn surveillance_present_controls_inner(
     replay_raster(&mut s.scope).map_err(err)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
-    Ok((digest, final_monitor_stats))
+    Ok(digest)
 }
 
 fn capture_overlay_base(list: &DisplayList) -> Result<OverlayBase, String> {
@@ -5170,7 +5065,7 @@ mod tests {
         ))
     }
 
-    // Mutation killed: place mode, MSAW, final-monitor, or safety text on a shared status row.
+    // Mutation killed: place mode, MSAW, or safety text on a shared status row.
     // REQ: OA-DSP-078, OA-REG-019
     #[test]
     fn composed_reserved_status_headers_have_disjoint_renderer_bounds() {
@@ -5216,24 +5111,13 @@ mod tests {
         let operator_console = "C".repeat(128);
         let mode_text = crate::runtime::automation_status_label(automation);
         assert!(mode_text.len() <= 64);
-        let final_marker = oa_display::core::alert_markers::FinalMonitorMarker {
-            address: SPARSE_TEST_ADDRESS,
-            lat_e7: oa_display::core::alert_markers::NO_POSITION_E7,
-            lon_e7: oa_display::core::alert_markers::NO_POSITION_E7,
-            severity: oa_display::core::alert_markers::FinalMonitorSeverity::ProtectionLost as u8,
-            position_known: 0,
-            reserved: [0; 2],
-        };
-        surveillance_present_controls_with_final_monitor_budget(
+        surveillance_present_controls_with_mode(
             &mut session,
             &oa_display::interaction::interaction_new(),
             mode_text,
             &operator_console,
-            &[final_marker],
-            true,
-            oa_display::core::alert_markers::MAX_ALERT_MARKERS,
         )
-        .expect("compose mode, both alerts, and compact safety headers");
+        .expect("compose mode, MSAW, and compact safety headers");
 
         let list = &session.scope.list;
         let rows = 0..list.texts.start.len();
@@ -5262,23 +5146,10 @@ mod tests {
             .iter()
             .map(|row| one_line_bounds(list, *row).expect("operator text bounds"))
             .collect();
-        let final_row = rows
-            .clone()
-            .find(|row| {
-                text_at(list, *row).starts_with("FINAL ")
-                    && text_at(list, *row).contains("PROTECTION LOST")
-            })
-            .expect("final-monitor protection-lost header remains present");
-        let final_bounds = one_line_bounds(list, final_row).expect("final header bounds");
-        let final_y = *list.texts.y.get(final_row).expect("final row y");
         let msaw_row = rows
             .clone()
             .find(|row| text_at(list, *row).starts_with("MSAW WARNING "))
             .expect("legacy synthetic MSAW count header remains present");
-        assert!(
-            list.texts.y.get(msaw_row).is_some_and(|y| *y < final_y),
-            "MSAW header stays above final-monitor header"
-        );
         let msaw = one_line_bounds(list, msaw_row).expect("MSAW summary header bounds");
         let plan = regional_status_plan().expect("status plan");
         let safety: Vec<_> = (0..2)
@@ -5299,7 +5170,7 @@ mod tests {
         assert!(safety.len() >= 2, "compact safety rows must be included");
         let all_rows: Vec<_> = mode_bounds
             .into_iter()
-            .chain([msaw, final_bounds])
+            .chain([msaw])
             .chain(safety)
             .collect();
         for (index, first) in all_rows.iter().enumerate() {
@@ -5479,40 +5350,6 @@ mod tests {
             FeedState::Lost { age_ms: 1_000 }
         );
         assert!(feed_statuses_with_track_period(&surveillance, SECOND_NS, i64::MAX).is_err());
-    }
-
-    // Mutation killed: reuse the last whole-second tick as a non-grid frame, or make its source
-    // time equal the frame time instead of preserving the last accepted measurement.
-    // REQ: OA-TRK-013, OA-REG-004
-    #[test]
-    fn non_grid_frame_uses_separate_current_snapshot_and_preserves_source_time() {
-        let mut surveillance = new_surveillance();
-        let address = 0x00ab_cdef;
-        let first_time = 1_000 * SECOND_NS;
-        let second_time = first_time + SECOND_NS;
-        let frame_time = second_time + SECOND_NS / 5;
-
-        for (time_ns, sequence) in [(first_time, 1), (second_time, 2)] {
-            surveillance_begin(&mut surveillance, time_ns).unwrap();
-            surveillance_event(
-                &mut surveillance,
-                &position(time_ns, time_ns, address, sequence),
-            )
-            .unwrap();
-            surveillance_finish(&mut surveillance, None).unwrap();
-        }
-
-        surveillance_begin_for_monitor(&mut surveillance, frame_time).unwrap();
-        let frame = surveillance_finish(&mut surveillance, None).unwrap();
-        let track = frame
-            .tracks
-            .iter()
-            .find(|track| track.address == address)
-            .unwrap();
-        assert_eq!(track.state_ns, frame_time);
-        assert_eq!(track.newest_source_ns, second_time);
-        assert!(surveillance.frame_snapshot.t_ns.contains(&frame_time));
-        assert!(!surveillance.drain.t_ns.contains(&frame_time));
     }
 
     // Mutation killed: using fixed legacy dimensions after a review profile is
@@ -9677,7 +9514,7 @@ mod tests {
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost
     // alerting track "UAL1", the strip draws the data-block notice (24 characters) on its row and
     // the other three joined by " | " (18 + 3 + 21 + 3 + 25 = 70 characters) once, on the
-    // track-loss row below it, in the alert colour, 14 pixels lower (anchors 228 and 242); each
+    // track-loss row below it, in the alert colour, 14 pixels lower (anchors 192 and 206); each
     // part is also in the warnings, and no two drawn rows overlap.
     // REQ: OA-DSP-096, OA-DSP-097, OA-DSP-085
     #[test]
@@ -9701,8 +9538,8 @@ mod tests {
             assert_eq!(hits.len(), 1, "{text} drawn once");
             hits[0].bounds.y0
         };
-        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 226);
-        assert_eq!(top_of(joined), 240);
+        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 190);
+        assert_eq!(top_of(joined), 204);
         assert_eq!(drawn_colour(&s, joined), Some(oa_display::palette::ALERT));
         let warnings = surveillance_current_warnings(&s).unwrap();
         assert!(warnings.iter().any(|w| w == "DATA BLOCK +2 NOT PLACED"));

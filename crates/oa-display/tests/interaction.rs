@@ -618,8 +618,10 @@ fn planned_minimum_height_fits_padded_selection_at_the_strip_boundary() {
     let plan = regional_status_plan().unwrap();
     let inset = plan.top_inset_px();
     let minimum = plan.minimum_frame_height_with_selection().unwrap();
-    assert_eq!(inset, 280);
-    assert_eq!(minimum, 356);
+    // Derivation: the last console row is anchored at 233 with a 9 px pitch and 2 px padding, so
+    // the strip ends at 233 + 9 + 2 = 244; selection status needs 76 px below it (320 - 244).
+    assert_eq!(inset, 244);
+    assert_eq!(minimum, 320);
     let state = selected_interaction();
     let mut too_short = list_new(display_caps(2, 128)).unwrap();
     let before = too_short.clone();

@@ -23,7 +23,6 @@ use oa_quarantine::{
     InputOutcome, InputSource, QuarantineEvent, QuarantineQueue, ReasonFlags, SourceStats,
     REASON_INPUT_INVALID, REASON_RESOURCE_LIMIT, REASON_SURVEILLANCE_INVALID,
 };
-use oa_runway::final_monitor as final_monitor_core;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
@@ -82,101 +81,7 @@ pub struct RegionalAutomationStatus {
     pub fusion_off: bool,
 }
 
-/// Caller-provided runtime configuration for one explicitly selected parallel runway pair.
-/// These values are not implied by the adaptation snapshot or authenticated by its manifest.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RuntimeFinalMonitorConfig {
-    pub pair: final_monitor_core::FinalPair,
-    pub assignments: Vec<FinalApproachAssignment>,
-}
-
-/// Full flight identity and selected runway end supplied by an authorized runtime caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FinalApproachAssignment {
-    pub flight: oa_flight::FlightKey,
-    pub runway_id: u32,
-    pub end_name: [u8; 3],
-}
-
-const MAX_FINAL_APPROACH_ASSIGNMENTS: usize = oa_display::core::alert_markers::MAX_ALERT_MARKERS;
-const _: () = assert!(MAX_FINAL_APPROACH_ASSIGNMENTS <= final_monitor_core::MAX_TRACKS);
 const MAX_OPERATOR_CONSOLE_BYTES: usize = 128;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FinalMonitorStatus {
-    NotConfigured,
-    Available,
-    Degraded(FinalMonitorDegradation),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FinalMonitorDegradation {
-    MissingAssignedTrack,
-    UnusableUncertainty,
-    StalePrediction,
-    InputCadence,
-    StalePredictionAndInputCadence,
-    InvalidPrediction,
-    CoreRefusal,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RegionalFinalMonitorAlert {
-    pub address: u32,
-    pub pair_id: final_monitor_core::FinalPairId,
-    pub assigned_runway_id: u32,
-    pub severity: final_monitor_core::FinalSeverity,
-    pub lat_e7: i32,
-    pub lon_e7: i32,
-    pub seconds_to_entry_milli: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RegionalFinalMonitorTiming {
-    pub observed_input_interval_ns: u64,
-    pub observed_evaluation_interval_ns: u64,
-    pub prediction_age_ns: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegionalFinalMonitorFrame {
-    pub status: FinalMonitorStatus,
-    pub alerts: Vec<RegionalFinalMonitorAlert>,
-    pub timing: Option<RegionalFinalMonitorTiming>,
-    /// Renderer accounting for omitted markers; raw `alerts` remains complete.
-    pub display_stats: Option<oa_display::core::alert_markers::MarkerStats>,
-}
-
-struct ConfiguredFinalMonitor {
-    pair: final_monitor_core::FinalPair,
-    assignments: Vec<FinalApproachAssignment>,
-    state: final_monitor_core::FinalMonitorState,
-    latest_alerts: Vec<RegionalFinalMonitorAlert>,
-    loss_reason: Option<FinalMonitorDegradation>,
-}
-
-#[derive(Clone, Copy)]
-struct FinalMonitorTrack {
-    address: u32,
-    assigned_runway_id: u32,
-    east_m: f64,
-    north_m: f64,
-    velocity_east_mps: f64,
-    velocity_north_mps: f64,
-    r95_m: f64,
-    lat_e7: i32,
-    lon_e7: i32,
-    newest_source_ns: i64,
-}
-
-struct FinalMonitorBuffers {
-    addresses: Vec<u32>,
-    pair_ids: Vec<final_monitor_core::FinalPairId>,
-    severity: Vec<final_monitor_core::FinalSeverity>,
-    lat_e7: Vec<i32>,
-    lon_e7: Vec<i32>,
-    seconds_to_entry_milli: Vec<u32>,
-}
 
 #[derive(Clone, Copy)]
 struct CurrentFlightView {
@@ -346,9 +251,6 @@ pub struct RegionalRuntime {
     selected_mode: RegionalAutomationMode,
     last_automation: RegionalAutomationStatus,
     known_flights: Vec<KnownFlight>,
-    final_monitor: Option<ConfiguredFinalMonitor>,
-    final_monitor_display: RegionalFinalMonitorFrame,
-    final_monitor_marker_budget: usize,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
 }
@@ -392,46 +294,10 @@ impl RegionalRuntime {
                 &self.known_flights,
                 self.known_flights.capacity(),
             )?,
-            final_monitor: self
-                .final_monitor
-                .as_ref()
-                .map(checkpoint_final_monitor)
-                .transpose()?,
-            final_monitor_display: checkpoint_final_monitor_frame(&self.final_monitor_display)?,
-            final_monitor_marker_budget: self.final_monitor_marker_budget,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
         })
     }
-}
-
-fn checkpoint_final_monitor(
-    source: &ConfiguredFinalMonitor,
-) -> Result<ConfiguredFinalMonitor, String> {
-    Ok(ConfiguredFinalMonitor {
-        pair: source.pair,
-        assignments: crate::checkpoint::clone_vec(
-            &source.assignments,
-            source.assignments.capacity(),
-        )?,
-        state: source.state,
-        latest_alerts: crate::checkpoint::clone_vec(
-            &source.latest_alerts,
-            source.latest_alerts.capacity(),
-        )?,
-        loss_reason: source.loss_reason,
-    })
-}
-
-fn checkpoint_final_monitor_frame(
-    source: &RegionalFinalMonitorFrame,
-) -> Result<RegionalFinalMonitorFrame, String> {
-    Ok(RegionalFinalMonitorFrame {
-        status: source.status,
-        alerts: crate::checkpoint::clone_vec(&source.alerts, source.alerts.capacity())?,
-        timing: source.timing,
-        display_stats: source.display_stats,
-    })
 }
 
 /// Versioned capacities for a single offline replay. Defaults reproduce the historic small
@@ -628,8 +494,6 @@ pub struct RegionalFrame {
     /// Per-cutoff scalar evidence from the runtime's final classification.
     pub cutoff_audit: CutoffAudit,
     pub surveillance: SurveillanceFrame,
-    /// Parallel-runway monitor output; NotConfigured is distinct from an empty healthy result.
-    pub final_monitor: RegionalFinalMonitorFrame,
     pub automation: RegionalAutomationStatus,
     pub flight_operations: Vec<FlightApplyOutcome>,
     pub flights: Vec<FlightEvidence>,
@@ -1114,24 +978,6 @@ pub fn regional_new_from_issued_package(
     )
 }
 
-/// Construct an analysis runtime with caller-supplied final-monitor geometry and explicit
-/// full-key runway assignments. The config is not claimed to be issued or facility-authenticated.
-pub fn regional_new_with_runtime_final_monitor(
-    model: Model,
-    snapshot_sha256: [u8; 32],
-    centre: [u8; 4],
-    cfg: SurveillanceConfig,
-    profile: RegionalRunProfile,
-    monitor: RuntimeFinalMonitorConfig,
-) -> Result<RegionalRuntime, String> {
-    let configured = configure_final_monitor(monitor, profile)?;
-    let marker_budget = configured.assignments.len();
-    let mut runtime = regional_new_with_profile(model, snapshot_sha256, centre, cfg, profile)?;
-    runtime.final_monitor = Some(configured);
-    runtime.final_monitor_marker_budget = marker_budget;
-    Ok(runtime)
-}
-
 #[derive(Clone, Copy)]
 struct AlertFamilyDemand {
     marker_budget: usize,
@@ -1139,17 +985,12 @@ struct AlertFamilyDemand {
 
 fn validate_alert_composition(
     profile: surveillance::SurveillanceProfile,
-    final_demand: Option<AlertFamilyDemand>,
     msaw_demand: Option<AlertFamilyDemand>,
 ) -> Result<(), String> {
-    let final_rows = final_demand.map_or(0, |demand| demand.marker_budget);
     let msaw_rows = msaw_demand.map_or(0, |demand| demand.marker_budget);
-    let total_rows = final_rows
-        .checked_add(msaw_rows)
-        .ok_or("composed alert row count overflow")?;
-    if total_rows > profile.max_tracks {
+    if msaw_rows > profile.max_tracks {
         return Err(format!(
-            "composed MSAW/final alert rows {total_rows} exceed shared profile reservation {}",
+            "MSAW alert rows {msaw_rows} exceed shared profile reservation {}",
             profile.max_tracks
         ));
     }
@@ -1162,14 +1003,10 @@ fn validate_alert_composition(
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.max_tracks,
             msaw_marker_budget: msaw_demand.map(|demand| demand.marker_budget),
-            final_monitor_marker_budget: final_demand.map(|demand| demand.marker_budget),
         },
     )
     .map_err(|error| format!("regional strip width: {error:?}"))?;
-    let budgets = [
-        requirements.final_monitor_budget(),
-        requirements.msaw_budget(),
-    ];
+    let budgets = [requirements.msaw_budget()];
     let required_width = requirements.minimum_width_px();
     if profile.frame_width < required_width {
         return Err(format!(
@@ -1262,100 +1099,6 @@ fn maximum_operator_status_label() -> &'static str {
     .unwrap_or_default()
 }
 
-fn configure_final_monitor(
-    monitor: RuntimeFinalMonitorConfig,
-    run_profile: RegionalRunProfile,
-) -> Result<ConfiguredFinalMonitor, String> {
-    let profile = run_profile.surveillance;
-    if monitor.assignments.is_empty() {
-        return Err("final-monitor requires at least one runway assignment".into());
-    }
-    if monitor.assignments.len() > MAX_FINAL_APPROACH_ASSIGNMENTS {
-        return Err(format!(
-            "final-monitor assignment count must be within the renderable bound of {MAX_FINAL_APPROACH_ASSIGNMENTS}"
-        ));
-    }
-    if monitor.assignments.len() > profile.max_tracks {
-        return Err(format!(
-            "final-monitor assignment count {} exceeds selected profile track capacity {}",
-            monitor.assignments.len(),
-            profile.max_tracks
-        ));
-    }
-    if monitor.assignments.len() > run_profile.max_flights {
-        return Err(format!(
-            "final-monitor assignment count {} exceeds active full-key flight/view capacity {}",
-            monitor.assignments.len(),
-            run_profile.max_flights
-        ));
-    }
-    validate_alert_composition(
-        profile,
-        Some(AlertFamilyDemand {
-            marker_budget: monitor.assignments.len(),
-        }),
-        None,
-    )?;
-    let mut validation_state = final_monitor_core::FinalMonitorState::new();
-    let empty: [u32; 0] = [];
-    let empty_f64: [f64; 0] = [];
-    let empty_i32: [i32; 0] = [];
-    let mut empty_pair_ids: [final_monitor_core::FinalPairId; 0] = [];
-    let mut empty_severity: [final_monitor_core::FinalSeverity; 0] = [];
-    let mut empty_u32: [u32; 0] = [];
-    final_monitor_core::update(
-        monitor.pair,
-        &mut validation_state,
-        1,
-        1,
-        final_monitor_core::PredictedTracks {
-            addresses: &empty,
-            east_m: &empty_f64,
-            north_m: &empty_f64,
-            velocity_east_mps: &empty_f64,
-            velocity_north_mps: &empty_f64,
-            r95_m: &empty_f64,
-            lat_e7: &empty_i32,
-            lon_e7: &empty_i32,
-        },
-        final_monitor_core::FinalAlertBuffer {
-            addresses: &mut [],
-            pair_ids: &mut empty_pair_ids,
-            severity: &mut empty_severity,
-            lat_e7: &mut [],
-            lon_e7: &mut [],
-            seconds_to_entry_milli: &mut empty_u32,
-        },
-    )
-    .map_err(|error| format!("final-monitor pair refused: {error:?}"))?;
-    let pair_id = monitor.pair.id;
-    for (index, assignment) in monitor.assignments.iter().enumerate() {
-        let valid_end = (assignment.runway_id == pair_id.first_runway_id
-            && assignment.end_name == pair_id.first_end_name)
-            || (assignment.runway_id == pair_id.second_runway_id
-                && assignment.end_name == pair_id.second_end_name);
-        if !valid_end || !valid_flight_key(assignment.flight) {
-            return Err(
-                "final-monitor assignment does not name a pair end and full flight key".into(),
-            );
-        }
-        if monitor
-            .assignments
-            .get(..index)
-            .is_some_and(|prior| prior.iter().any(|row| row.flight == assignment.flight))
-        {
-            return Err("duplicate full flight key in final-monitor assignments".into());
-        }
-    }
-    Ok(ConfiguredFinalMonitor {
-        pair: monitor.pair,
-        assignments: monitor.assignments,
-        state: final_monitor_core::FinalMonitorState::new(),
-        latest_alerts: Vec::with_capacity(MAX_FINAL_APPROACH_ASSIGNMENTS),
-        loss_reason: None,
-    })
-}
-
 fn valid_flight_key(key: oa_flight::FlightKey) -> bool {
     match key.kind {
         oa_flight::KEY_GUFI => {
@@ -1379,363 +1122,21 @@ fn flight_key_from_view(view: &SharedFlightView) -> Option<oa_flight::FlightKey>
     valid_flight_key(key).then_some(key)
 }
 
-fn prepare_final_monitor_tracks(
-    monitor: &ConfiguredFinalMonitor,
-    frame: &SurveillanceFrame,
-    flight_data: &[SharedFlightView],
-    unavailable_flight_data: u32,
-) -> Result<Vec<FinalMonitorTrack>, FinalMonitorDegradation> {
-    if unavailable_flight_data != 0 {
-        return Err(FinalMonitorDegradation::MissingAssignedTrack);
-    }
-    let origin = monitor
-        .pair
-        .projection_origin
-        .ok_or(FinalMonitorDegradation::InvalidPrediction)?;
-    let plane = oa_runway::plane::plane_new(origin.lat_deg, origin.lon_deg)
-        .ok_or(FinalMonitorDegradation::InvalidPrediction)?;
-    let mut tracks = Vec::with_capacity(monitor.assignments.len());
-    for view in flight_data {
-        if view.plan_state != oa_flight::ST_ACTIVE {
-            continue;
-        }
-        let Some(key) = flight_key_from_view(view) else {
-            continue;
-        };
-        let Some(assignment) = monitor.assignments.iter().find(|row| row.flight == key) else {
-            continue;
-        };
-        if tracks.len() >= monitor.assignments.len() {
-            return Err(FinalMonitorDegradation::InvalidPrediction);
-        }
-        let mut matching_tracks = frame
-            .tracks
-            .iter()
-            .filter(|track| track.address == view.address);
-        let Some(track) = matching_tracks.next() else {
-            return Err(FinalMonitorDegradation::MissingAssignedTrack);
-        };
-        if matching_tracks.next().is_some() || track.address == 0 || track.newest_source_ns < 0 {
-            return Err(FinalMonitorDegradation::InvalidPrediction);
-        }
-        let geo = oa_runway::plane::Geo {
-            lat_deg: f64::from(track.lat_e7) / 10_000_000.0,
-            lon_deg: f64::from(track.lon_e7) / 10_000_000.0,
-        };
-        let local = oa_runway::plane::to_local(&plane, geo)
-            .ok_or(FinalMonitorDegradation::InvalidPrediction)?;
-        let local_velocity = oa_runway::plane::true_velocity_to_local(
-            &plane,
-            geo,
-            f64::from(track.east_mmps) / 1000.0,
-            f64::from(track.north_mmps) / 1000.0,
-        )
-        .ok_or(FinalMonitorDegradation::InvalidPrediction)?;
-        tracks.push(FinalMonitorTrack {
-            address: track.address,
-            assigned_runway_id: assignment.runway_id,
-            east_m: local.east_m,
-            north_m: local.north_m,
-            velocity_east_mps: local_velocity.east_m,
-            velocity_north_mps: local_velocity.north_m,
-            r95_m: f64::from(track.r95_mm) / 1000.0,
-            lat_e7: track.lat_e7,
-            lon_e7: track.lon_e7,
-            newest_source_ns: track.newest_source_ns,
-        });
-    }
-    if tracks.len() != monitor.assignments.len() {
-        return Err(FinalMonitorDegradation::MissingAssignedTrack);
-    }
-    tracks.sort_by_key(|track| track.address);
-    if tracks.windows(2).any(|rows| {
-        rows.first()
-            .zip(rows.get(1))
-            .is_some_and(|(left, right)| left.address == right.address)
-    }) {
-        return Err(FinalMonitorDegradation::InvalidPrediction);
-    }
-    Ok(tracks)
-}
-
-fn evaluate_final_monitor(
-    monitor: &mut ConfiguredFinalMonitor,
-    tracks: &[FinalMonitorTrack],
-    now_ns: u64,
-    prediction_report_ns: u64,
-) -> Result<(final_monitor_core::UpdateResult, FinalMonitorBuffers), final_monitor_core::UpdateError>
-{
-    let addresses: Vec<u32> = tracks.iter().map(|track| track.address).collect();
-    let east_m: Vec<f64> = tracks.iter().map(|track| track.east_m).collect();
-    let north_m: Vec<f64> = tracks.iter().map(|track| track.north_m).collect();
-    let velocity_east_mps: Vec<f64> = tracks.iter().map(|track| track.velocity_east_mps).collect();
-    let velocity_north_mps: Vec<f64> = tracks
-        .iter()
-        .map(|track| track.velocity_north_mps)
-        .collect();
-    let r95_m: Vec<f64> = tracks.iter().map(|track| track.r95_m).collect();
-    let lat_e7: Vec<i32> = tracks.iter().map(|track| track.lat_e7).collect();
-    let lon_e7: Vec<i32> = tracks.iter().map(|track| track.lon_e7).collect();
-    let mut output = FinalMonitorBuffers {
-        addresses: vec![0; tracks.len()],
-        pair_ids: vec![monitor.pair.id; tracks.len()],
-        severity: vec![final_monitor_core::FinalSeverity::Caution; tracks.len()],
-        lat_e7: vec![0; tracks.len()],
-        lon_e7: vec![0; tracks.len()],
-        seconds_to_entry_milli: vec![0; tracks.len()],
-    };
-    let result = final_monitor_core::update(
-        monitor.pair,
-        &mut monitor.state,
-        now_ns,
-        prediction_report_ns,
-        final_monitor_core::PredictedTracks {
-            addresses: &addresses,
-            east_m: &east_m,
-            north_m: &north_m,
-            velocity_east_mps: &velocity_east_mps,
-            velocity_north_mps: &velocity_north_mps,
-            r95_m: &r95_m,
-            lat_e7: &lat_e7,
-            lon_e7: &lon_e7,
-        },
-        final_monitor_core::FinalAlertBuffer {
-            addresses: &mut output.addresses,
-            pair_ids: &mut output.pair_ids,
-            severity: &mut output.severity,
-            lat_e7: &mut output.lat_e7,
-            lon_e7: &mut output.lon_e7,
-            seconds_to_entry_milli: &mut output.seconds_to_entry_milli,
-        },
-    )?;
-    Ok((result, output))
-}
-
-fn regional_alert_from_buffers(
-    index: usize,
-    tracks: &[FinalMonitorTrack],
-    output: &FinalMonitorBuffers,
-) -> Option<RegionalFinalMonitorAlert> {
-    let address = output.addresses.get(index).copied()?;
-    let pair_id = output.pair_ids.get(index).copied()?;
-    let severity = output.severity.get(index).copied()?;
-    let lat_e7 = output.lat_e7.get(index).copied()?;
-    let lon_e7 = output.lon_e7.get(index).copied()?;
-    let seconds_to_entry_milli = output.seconds_to_entry_milli.get(index).copied()?;
-    let assigned_runway_id = tracks
-        .iter()
-        .find(|track| track.address == address)?
-        .assigned_runway_id;
-    Some(RegionalFinalMonitorAlert {
-        address,
-        pair_id,
-        assigned_runway_id,
-        severity,
-        lat_e7,
-        lon_e7,
-        seconds_to_entry_milli,
-    })
-}
-
-fn regional_final_monitor_frame(
-    status: FinalMonitorStatus,
-    alerts: Vec<RegionalFinalMonitorAlert>,
-    timing: Option<RegionalFinalMonitorTiming>,
-) -> RegionalFinalMonitorFrame {
-    RegionalFinalMonitorFrame {
-        status,
-        alerts,
-        timing,
-        display_stats: None,
-    }
-}
-
-fn present_final_monitor_controls(
-    surveillance: &mut Surveillance,
-    interaction: &oa_display::interaction::InteractionState,
-    mode: &str,
-    console: &str,
-    display: &RegionalFinalMonitorFrame,
-    marker_budget: usize,
-) -> Result<
-    (
-        [u8; 32],
-        Option<oa_display::core::alert_markers::MarkerStats>,
-    ),
-    String,
-> {
-    if display.status == FinalMonitorStatus::NotConfigured {
-        return surveillance::surveillance_present_controls_with_mode(
-            surveillance,
-            interaction,
-            mode,
-            console,
-        )
-        .map(|digest| (digest, None));
-    }
-    let mut markers = Vec::new();
-    markers
-        .try_reserve_exact(display.alerts.len())
-        .map_err(|_| "final-monitor marker allocation refused")?;
-    for alert in &display.alerts {
-        markers.push(oa_display::core::alert_markers::FinalMonitorMarker {
-            address: alert.address,
-            lat_e7: alert.lat_e7,
-            lon_e7: alert.lon_e7,
-            severity: alert.severity as u8,
-            position_known: 1,
-            reserved: [0; 2],
-        });
-    }
-    surveillance::surveillance_present_controls_with_final_monitor_budget(
-        surveillance,
-        interaction,
-        mode,
-        console,
-        &markers,
-        display.status != FinalMonitorStatus::Available,
-        marker_budget,
-    )
-    .map(|(digest, stats)| (digest, Some(stats)))
-}
-
-fn present_runtime_controls(
-    runtime: &mut RegionalRuntime,
-    display: &RegionalFinalMonitorFrame,
-) -> Result<
-    (
-        [u8; 32],
-        Option<oa_display::core::alert_markers::MarkerStats>,
-    ),
-    String,
-> {
+fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
-    match present_final_monitor_controls(
+    match surveillance::surveillance_present_controls_with_mode(
         &mut runtime.surveillance,
         &runtime.interaction,
         mode,
         console,
-        display,
-        runtime.final_monitor_marker_budget,
     ) {
-        Ok(result) => Ok(result),
+        Ok(digest) => Ok(digest),
         Err(reason) => {
             runtime.failed = true;
             Err(reason)
         }
     }
-}
-
-fn regional_final_monitor_timing(
-    result: final_monitor_core::UpdateResult,
-) -> RegionalFinalMonitorTiming {
-    RegionalFinalMonitorTiming {
-        observed_input_interval_ns: result.observed_input_interval_ns,
-        observed_evaluation_interval_ns: result.observed_interval_ns,
-        prediction_age_ns: result.prediction_age_ns,
-    }
-}
-
-fn final_monitor_degradation(result: final_monitor_core::UpdateResult) -> FinalMonitorDegradation {
-    match (result.input_cadence_degraded, result.prediction_stale) {
-        (true, true) => FinalMonitorDegradation::StalePredictionAndInputCadence,
-        (true, false) => FinalMonitorDegradation::InputCadence,
-        (false, true) => FinalMonitorDegradation::StalePrediction,
-        (false, false) => FinalMonitorDegradation::CoreRefusal,
-    }
-}
-
-fn configured_final_monitor_frame(
-    monitor: Option<&mut ConfiguredFinalMonitor>,
-    frame: &SurveillanceFrame,
-    flight_data: &[SharedFlightView],
-    unavailable_flight_data: u32,
-) -> RegionalFinalMonitorFrame {
-    let Some(monitor) = monitor else {
-        return regional_final_monitor_frame(FinalMonitorStatus::NotConfigured, Vec::new(), None);
-    };
-    let tracks =
-        match prepare_final_monitor_tracks(monitor, frame, flight_data, unavailable_flight_data) {
-            Ok(tracks) => tracks,
-            Err(reason) => return degrade_final_monitor(monitor, reason, None),
-        };
-    let now_ns = match u64::try_from(frame.time_ns) {
-        Ok(value) => value,
-        Err(_) => {
-            return degrade_final_monitor(
-                monitor,
-                FinalMonitorDegradation::InvalidPrediction,
-                None,
-            );
-        }
-    };
-    let prediction_report_ns = tracks
-        .iter()
-        .map(|track| track.newest_source_ns)
-        .min()
-        .and_then(|value| u64::try_from(value).ok())
-        .unwrap_or(now_ns);
-    let (result, output) =
-        match evaluate_final_monitor(monitor, &tracks, now_ns, prediction_report_ns) {
-            Ok(result) => result,
-            Err(final_monitor_core::UpdateError::UnusableUncertainty) => {
-                return degrade_final_monitor(
-                    monitor,
-                    FinalMonitorDegradation::UnusableUncertainty,
-                    None,
-                );
-            }
-            Err(_) => {
-                return degrade_final_monitor(monitor, FinalMonitorDegradation::CoreRefusal, None);
-            }
-        };
-    let timing = Some(regional_final_monitor_timing(result));
-    if result.degraded {
-        return degrade_final_monitor(monitor, final_monitor_degradation(result), timing);
-    }
-    if result.due {
-        let mut latest_alerts = Vec::new();
-        if latest_alerts
-            .try_reserve_exact(usize::from(result.alerts))
-            .is_err()
-        {
-            return degrade_final_monitor(monitor, FinalMonitorDegradation::CoreRefusal, timing);
-        }
-        for index in 0..usize::from(result.alerts) {
-            let Some(alert) = regional_alert_from_buffers(index, &tracks, &output) else {
-                return degrade_final_monitor(
-                    monitor,
-                    FinalMonitorDegradation::CoreRefusal,
-                    timing,
-                );
-            };
-            latest_alerts.push(alert);
-        }
-        monitor.latest_alerts = latest_alerts;
-        monitor.loss_reason = None;
-    } else if let Some(reason) = monitor.loss_reason {
-        return regional_final_monitor_frame(
-            FinalMonitorStatus::Degraded(reason),
-            Vec::new(),
-            timing,
-        );
-    }
-    regional_final_monitor_frame(
-        FinalMonitorStatus::Available,
-        monitor.latest_alerts.clone(),
-        timing,
-    )
-}
-
-fn degrade_final_monitor(
-    monitor: &mut ConfiguredFinalMonitor,
-    reason: FinalMonitorDegradation,
-    timing: Option<RegionalFinalMonitorTiming>,
-) -> RegionalFinalMonitorFrame {
-    monitor.latest_alerts.clear();
-    monitor.loss_reason = Some(reason);
-    regional_final_monitor_frame(FinalMonitorStatus::Degraded(reason), Vec::new(), timing)
 }
 
 /// Construct from a verified issued package while preserving the caller's durable audit-chain
@@ -2170,13 +1571,6 @@ fn regional_new_with_source_identity_and_checkpoint(
             fusion_off: true,
         },
         known_flights: Vec::with_capacity(profile.max_flights),
-        final_monitor: None,
-        final_monitor_marker_budget: 0,
-        final_monitor_display: regional_final_monitor_frame(
-            FinalMonitorStatus::NotConfigured,
-            Vec::new(),
-            None,
-        ),
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
     })
@@ -2323,7 +1717,7 @@ fn execute(
                 .map_err(|error| format!("cutoff accounting: {error:?}"))?,
         }
         if !frame_started {
-            begin_surveillance_frame(runtime, batch.receipt_ns)?;
+            surveillance::surveillance_begin(&mut runtime.surveillance, batch.receipt_ns)?;
             frame_started = true;
             surveillance::record_non_applicable_phase_count(
                 &mut runtime.surveillance,
@@ -2486,21 +1880,14 @@ fn execute(
         return Ok(ExecutedCutoff { frame: None, audit });
     }
     if !frame_started {
-        begin_surveillance_frame(runtime, batch.receipt_ns)?;
+        surveillance::surveillance_begin(&mut runtime.surveillance, batch.receipt_ns)?;
     }
     let prepared_batch = prepared.into_batch();
     let input = summarize_input_batch_with_budget(&prepared_batch, budget)
         .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
     // Flight ownership presentation currently requires an explicitly selected flight. Per-flight
     // snapshots below preserve every owner; no arbitrary 'first' flight is promoted to selection.
-    let configured_track_period = runtime
-        .final_monitor
-        .as_ref()
-        .map_or(surveillance::SECOND_NS as u64, |monitor| {
-            monitor.pair.update_ns
-        });
-    let track_health_period_ns = i64::try_from(configured_track_period)
-        .map_err(|_| "configured track health period exceeds the supported time range")?;
+    let track_health_period_ns = surveillance::SECOND_NS;
     let current_feeds = surveillance::feed_statuses_with_track_period(
         &runtime.surveillance,
         batch.receipt_ns,
@@ -2772,29 +2159,10 @@ fn execute(
     flight_correlation.positive_address_claims_for_runtime_centre =
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
-    let monitor_flight_data: Vec<_> = flights
-        .iter()
-        .filter_map(|flight| flight.view)
-        .filter(|view| {
-            matches!(
-                view.plan_state,
-                oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
-            )
-        })
-        .collect();
-    let mut final_monitor = configured_final_monitor_frame(
-        runtime.final_monitor.as_mut(),
-        &surveillance,
-        &monitor_flight_data,
-        flight_data_unavailable,
-    );
     if runtime.profile.surveillance.render_scope {
-        let (digest, display_stats) = present_runtime_controls(runtime, &final_monitor)?;
-        final_monitor.display_stats = display_stats;
-        surveillance.frame_sha256 = digest;
+        surveillance.frame_sha256 = present_runtime_controls(runtime)?;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
     }
-    runtime.final_monitor_display = final_monitor.clone();
     Ok(ExecutedCutoff {
         frame: Some(RegionalFrame {
             sequence: runtime.frame_sequence,
@@ -2802,7 +2170,6 @@ fn execute(
             phase_candidates_dropped: 0,
             cutoff_audit: audit,
             surveillance,
-            final_monitor,
             automation,
             flight_operations,
             flights,
@@ -2830,14 +2197,6 @@ fn execute(
         }),
         audit,
     })
-}
-
-fn begin_surveillance_frame(runtime: &mut RegionalRuntime, receipt_ns: i64) -> Result<(), String> {
-    if runtime.final_monitor.is_some() {
-        surveillance::surveillance_begin_for_monitor(&mut runtime.surveillance, receipt_ns)
-    } else {
-        surveillance::surveillance_begin(&mut runtime.surveillance, receipt_ns)
-    }
 }
 
 /// Runs one clock/input cutoff. Source-only phase candidates return an error without advancing the
@@ -3027,9 +2386,7 @@ pub fn regional_select(
     if !matches!(outcome, oa_display::interaction::InteractionResult::Applied) {
         oa_display::interaction::clear_selection(&mut runtime.interaction);
     }
-    let display = runtime.final_monitor_display.clone();
-    let (digest, stats) = present_runtime_controls(runtime, &display)?;
-    runtime.final_monitor_display.display_stats = stats;
+    let digest = present_runtime_controls(runtime)?;
     match outcome {
         oa_display::interaction::InteractionResult::Applied => Ok(digest),
         other => Err(format!("selection: {other:?}")),
@@ -3052,10 +2409,7 @@ pub fn regional_console_overlay(
     }
     runtime.console_text.clear();
     runtime.console_text.push_str(text);
-    let display = runtime.final_monitor_display.clone();
-    let (digest, stats) = present_runtime_controls(runtime, &display)?;
-    runtime.final_monitor_display.display_stats = stats;
-    Ok(digest)
+    present_runtime_controls(runtime)
 }
 
 /// Clear only operator selection; captured authority requests retain their own full identity.
@@ -3064,10 +2418,7 @@ pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32
         return Err("selection clearing requires a completed regional frame".into());
     }
     oa_display::interaction::clear_selection(&mut runtime.interaction);
-    let display = runtime.final_monitor_display.clone();
-    let (digest, stats) = present_runtime_controls(runtime, &display)?;
-    runtime.final_monitor_display.display_stats = stats;
-    Ok(digest)
+    present_runtime_controls(runtime)
 }
 
 pub fn regional_enable_msaw(
@@ -3092,18 +2443,12 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
 
 fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
     let profile = runtime.profile.surveillance;
-    let final_rows = runtime
-        .final_monitor
-        .as_ref()
-        .map_or(0, |monitor| monitor.assignments.len());
-    let remaining = profile
-        .max_tracks
-        .checked_sub(final_rows)
-        .ok_or("final-monitor rows exceed the selected profile track capacity")?;
     let max_rows = if profile.render_scope {
-        remaining.min(MAX_FINAL_APPROACH_ASSIGNMENTS)
+        profile
+            .max_tracks
+            .min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
     } else {
-        remaining
+        profile.max_tracks
     };
     if max_rows == 0 {
         return Err("MSAW has no remaining shared alert rows in this rendered profile".into());
@@ -3129,22 +2474,9 @@ pub fn regional_attach_msaw(
             "MSAW open-alert capacity {alert_limit} exceeds composed profile allowance {available_rows}"
         ));
     }
-    let final_rows = runtime
-        .final_monitor
-        .as_ref()
-        .map_or(0, |monitor| monitor.assignments.len());
-    let final_demand = (final_rows > 0).then_some(AlertFamilyDemand {
-        marker_budget: final_rows,
-    });
-    let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand {
-        marker_budget: alert_limit.min(MAX_FINAL_APPROACH_ASSIGNMENTS),
-    });
-    validate_alert_composition(runtime.profile.surveillance, final_demand, msaw_demand)?;
-    let marker_budget = if runtime.profile.surveillance.render_scope {
-        alert_limit.min(MAX_FINAL_APPROACH_ASSIGNMENTS)
-    } else {
-        alert_limit.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
-    };
+    let marker_budget = alert_limit.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS);
+    let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand { marker_budget });
+    validate_alert_composition(runtime.profile.surveillance, msaw_demand)?;
     surveillance::surveillance_enable_msaw(&mut runtime.surveillance, service, marker_budget)
 }
 
@@ -3423,6 +2755,18 @@ mod transaction_tests {
             profile,
         )
         .unwrap()
+    }
+
+    fn try_runtime_with_profile(profile: RegionalRunProfile) -> Result<RegionalRuntime, String> {
+        let model = synthetic_model().expect("public synthetic model");
+        let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode model");
+        regional_new_with_profile(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            test_config(180.0),
+            profile,
+        )
     }
 
     fn runtime_with_model_and_centre(model: Model, centre: [u8; 4]) -> RegionalRuntime {
@@ -5203,226 +4547,30 @@ mod transaction_tests {
         );
     }
 
-    const EXACT_FINAL_MONITOR_PERIOD_NS: i64 = 4_800_000_000;
-
-    const OVER_FINAL_MONITOR_PERIOD_NS: i64 = 4_801_000_000;
-
-    fn final_monitor_config(max_r95_m: f64) -> RuntimeFinalMonitorConfig {
-        RuntimeFinalMonitorConfig {
-            pair: final_monitor_core::FinalPair {
-                id: final_monitor_core::FinalPairId {
-                    first_runway_id: 27_001,
-                    first_end_name: *b"27R",
-                    second_runway_id: 27_002,
-                    second_end_name: *b"27L",
-                },
-                projection_origin: Some(oa_runway::plane::Geo {
-                    lat_deg: 41.0,
-                    lon_deg: -87.0,
-                }),
-                origin: oa_runway::plane::Local {
-                    east_m: 0.0,
-                    north_m: 0.0,
-                },
-                axis_east: 1.0,
-                axis_north: 0.0,
-                normal_east: 0.0,
-                normal_north: 1.0,
-                course_length_m: 10_000.0,
-                ntz_half_width_m: 10.0,
-                max_r95_m,
-                lookahead_ns: 60_000_000_000,
-                update_ns: EXACT_FINAL_MONITOR_PERIOD_NS as u64,
-            },
-            assignments: vec![FinalApproachAssignment {
-                flight: oa_flight::key_gufi(1),
-                runway_id: 27_001,
-                end_name: *b"27R",
-            }],
-        }
-    }
-
-    fn configured_runtime(max_r95_m: f64) -> RegionalRuntime {
-        let model = synthetic_model().unwrap();
-        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
-        regional_new_with_runtime_final_monitor(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU1",
-            test_config(180.0),
-            DEFAULT_REGIONAL_RUN_PROFILE,
-            final_monitor_config(max_r95_m),
-        )
-        .unwrap()
-    }
-
-    fn configured_runtime_with_profile(
-        profile: RegionalRunProfile,
-        monitor: RuntimeFinalMonitorConfig,
-    ) -> Result<RegionalRuntime, String> {
-        let model = synthetic_model().expect("public synthetic model");
-        let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode model");
-        regional_new_with_runtime_final_monitor(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU1",
-            SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
-            profile,
-            monitor,
-        )
-    }
-
-    // Mutation killed: admit more assignments than the presenter can represent, then omit or
-    // truncate the excess while rendering final-monitor markers.
-    #[test]
-    fn final_monitor_refuses_assignments_beyond_renderable_marker_capacity() {
-        let mut monitor = final_monitor_config(100.0);
-        monitor.assignments = (1..=MAX_FINAL_APPROACH_ASSIGNMENTS + 1)
-            .map(|key| FinalApproachAssignment {
-                flight: oa_flight::key_gufi(u128::try_from(key).expect("bounded key")),
-                runway_id: 27_001,
-                end_name: *b"27R",
-            })
-            .collect();
-        let result = configured_runtime_with_profile(DEFAULT_REGIONAL_RUN_PROFILE, monitor);
-        assert!(result.is_err(), "unrenderable assignments must be refused");
-    }
-
-    // Mutation killed: accept a configured assignment count larger than the selected track cap.
-    // REQ: OA-REG-019
-    #[test]
-    fn final_monitor_admission_uses_selected_profile_track_capacity() {
-        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.max_tracks = 32;
-        let mut at_edge = final_monitor_config(100.0);
-        at_edge.assignments = (1..=32)
-            .map(|key| FinalApproachAssignment {
-                flight: oa_flight::key_gufi(key),
-                runway_id: 27_001,
-                end_name: *b"27R",
-            })
-            .collect();
-        assert!(configured_runtime_with_profile(profile, at_edge).is_ok());
-
-        let mut beyond_edge = final_monitor_config(100.0);
-        beyond_edge.assignments = (1..=33)
-            .map(|key| FinalApproachAssignment {
-                flight: oa_flight::key_gufi(key),
-                runway_id: 27_001,
-                end_name: *b"27R",
-            })
-            .collect();
-        let error = configured_runtime_with_profile(profile, beyond_edge)
-            .err()
-            .expect("first count past the 32-track profile must refuse at startup");
-        assert!(error.contains("selected profile track capacity 32"));
-    }
-
-    // Mutation killed: admit more assigned full-key views than the runtime can retain.
-    // REQ: OA-REG-019
-    #[test]
-    fn final_monitor_admission_uses_effective_flight_view_capacity() {
-        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.max_tracks = 32;
-        profile.max_flights = 1;
-        let mut at_edge = final_monitor_config(100.0);
-        at_edge.assignments = vec![FinalApproachAssignment {
-            flight: oa_flight::key_gufi(1),
-            runway_id: 27_001,
-            end_name: *b"27R",
-        }];
-        let mut accepted = configured_runtime_with_profile(profile, at_edge)
-            .expect("one assignment fits the effective flight-view capacity");
-        let frame = seed_confirmed_final_monitor_track(&mut accepted, 410_009_000, -10_000);
-        assert_eq!(frame.final_monitor.status, FinalMonitorStatus::Available);
-        assert!(frame.surveillance.raster_rendered);
-        assert!(!frame.final_monitor.alerts.is_empty());
-        assert!(frame
-            .final_monitor
-            .display_stats
-            .is_some_and(|stats| stats.drawn > 0));
-
-        let mut beyond_edge = final_monitor_config(100.0);
-        beyond_edge.assignments = (1..=2)
-            .map(|key| FinalApproachAssignment {
-                flight: oa_flight::key_gufi(key),
-                runway_id: 27_001,
-                end_name: *b"27R",
-            })
-            .collect();
-        let error = configured_runtime_with_profile(profile, beyond_edge)
-            .err()
-            .expect("first assignment beyond the active view capacity must refuse");
-        assert!(error.contains("active full-key flight/view capacity 1"));
-    }
-
-    // Mutation killed: install a final monitor on a frame too narrow for its real presenter.
-    // REQ: OA-REG-019, OA-DSP-078
-    #[test]
-    fn final_monitor_admission_refuses_unrenderable_profile_width() {
-        let mut at_boundary = DEFAULT_REGIONAL_RUN_PROFILE;
-        // The final-family heading still needs 710px; the shared safety rows dominate
-        // this complete profile at their independently measured 778px right edge.
-        let family = oa_display::alert_markers::alert_render_budget(
-            oa_display::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
-            1,
-        )
-        .unwrap();
-        assert_eq!(family.minimum_width_px, 710);
-        at_boundary.surveillance.frame_width = 778;
-        let mut accepted =
-            configured_runtime_with_profile(at_boundary, final_monitor_config(100.0))
-                .expect("independent 778 px complete-profile edge is admitted");
-        let loss = regional_step(
-            &mut accepted,
-            &final_monitor_batch(1_000_000_000, 1_000_000_000, 410_000_000, 0, false),
-        )
-        .expect("accepted-width runtime returns its first loss frame");
-        assert!(matches!(
-            loss.final_monitor.status,
-            FinalMonitorStatus::Degraded(_)
-        ));
-        assert!(loss.surveillance.raster_rendered);
-
-        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_width = 777;
-        let error = configured_runtime_with_profile(profile, final_monitor_config(100.0))
-            .err()
-            .expect("narrow rendered profile must refuse before the first receipt");
-        assert_eq!(
-            error,
-            "rendered regional strip requires width 778 px; profile width is 777"
-        );
-    }
-
     // Mutation killed: admit a rendered canvas too short for the actual selection block.
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn rendered_profile_uses_shared_selection_height_and_first_fit_is_interactive() {
-        for height in [300, 355] {
+        for height in [300, 319] {
             let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
             profile.surveillance.frame_height = height;
-            let error = configured_runtime_with_profile(profile, final_monitor_config(100.0))
+            let error = try_runtime_with_profile(profile)
                 .err()
                 .expect("short rendered profile must refuse before accepting input");
             assert!(
-                error.contains("rendered selection requires frame height 356 px"),
+                error.contains("below the status/selection minimum 320"),
                 "height {height} must refuse for the selection-height limit; got: {error}"
             );
         }
 
-        // Independent geometry oracle: 280 px plan inset + 34 px padded two-line block
-        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve. This does
-        // not derive the expected edge from the admission helper.
+        // Independent geometry oracle: 244 px plan inset + 34 px padded two-line block
+        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve = 320 px.
+        // This does not derive the expected edge from the admission helper.
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_height = 356;
-        let mut runtime = configured_runtime_with_profile(profile, final_monitor_config(100.0))
-            .expect("first independently calculated 356 px fit is admitted");
-        let frame = seed_confirmed_final_monitor_track(&mut runtime, 410_009_000, -10_000);
+        profile.surveillance.frame_height = 320;
+        let mut runtime = try_runtime_with_profile(profile)
+            .expect("first independently calculated 320 px fit is admitted");
+        let frame = seed_low_altitude_population(&mut runtime);
         assert!(frame.surveillance.raster_rendered);
         let target = frame
             .controller_views
@@ -5435,49 +4583,47 @@ mod transaction_tests {
         regional_clear_selection(&mut runtime).expect("clear redraw renders at minimum height");
     }
 
-    // Mutation killed: allow the MSAW provider and final monitor to exceed their shared marker
-    // rows, then fail when both real product packets reach the runtime presenter.
+    // Mutation killed: allow the MSAW provider to exceed the profile's marker rows, then fail
+    // when its real product packet reaches the runtime presenter.
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
-    fn dual_alert_families_fit_the_composed_edge_and_refuse_the_next_msaw_row() {
+    fn msaw_family_fits_the_profile_edge_and_refuses_the_next_row() {
         let mut edge_profile = DEFAULT_REGIONAL_RUN_PROFILE;
         edge_profile.surveillance.max_tracks = 32;
         edge_profile.surveillance.frame_width = 800;
-        let mut edge_runtime =
-            configured_runtime_with_profile(edge_profile, final_monitor_config(100.0))
-                .expect("renderer-derived width edge admits the composed alert families");
+        let mut edge_runtime = try_runtime_with_profile(edge_profile)
+            .expect("renderer-derived width edge admits the alert family");
         let edge_service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
-            31,
+            32,
             edge_runtime.profile.surveillance.max_frames,
         )
-        .expect("31 MSAW rows plus one assigned final row fit the 32-row envelope");
+        .expect("32 MSAW rows fit the 32-row envelope");
         regional_attach_msaw(&mut edge_runtime, edge_service)
-            .expect("both provider capacities are admitted before the first frame");
+            .expect("provider capacity is admitted before the first frame");
 
-        let mut too_wide =
-            configured_runtime_with_profile(edge_profile, final_monitor_config(100.0))
-                .expect("same renderer-derived width supports the configured families");
+        let mut too_many = try_runtime_with_profile(edge_profile)
+            .expect("same renderer-derived width supports the alert family");
         let over_service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
-            32,
-            too_wide.profile.surveillance.max_frames,
+            33,
+            too_many.profile.surveillance.max_frames,
         )
-        .expect("provider can independently construct a 32-row service");
-        let error = regional_attach_msaw(&mut too_wide, over_service)
-            .expect_err("one final row plus 32 MSAW rows exceeds shared capacity");
-        assert!(error.contains("open-alert capacity 32 exceeds composed profile allowance 31"));
-        assert_eq!(too_wide.frame_sequence, 0);
-        assert!(!too_wide.failed);
+        .expect("provider can independently construct a 33-row service");
+        let error = regional_attach_msaw(&mut too_many, over_service)
+            .expect_err("33 MSAW rows exceed the 32-row profile capacity");
+        assert!(
+            error.contains(
+                "MSAW service row capacity 33 exceeds selected profile track capacity 32"
+            ),
+            "got: {error}"
+        );
+        assert_eq!(too_many.frame_sequence, 0);
+        assert!(!too_many.failed);
 
         let mut plain_runtime = runtime();
         let plain_frame = seed_low_altitude_population(&mut plain_runtime);
         let plain_counts =
             surveillance::surveillance_overlay_primitive_counts(&plain_runtime.surveillance);
         let frame = seed_low_altitude_population(&mut edge_runtime);
-        assert!(frame
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
         let msaw = frame
             .surveillance
             .msaw
@@ -5493,8 +4639,8 @@ mod transaction_tests {
             surveillance::surveillance_overlay_primitive_counts(&edge_runtime.surveillance);
         assert_eq!(
             edge_counts.circles.checked_sub(plain_counts.circles),
-            Some(64),
-            "31 MSAW rows and one final row each emit two circles at the runtime consumer"
+            Some(62),
+            "31 MSAW rows each emit two circles at the runtime consumer"
         );
         assert_eq!(plain_frame.surveillance.tracks.len(), 31);
         assert_eq!(frame.surveillance.tracks.len(), 31);
@@ -5507,14 +4653,13 @@ mod transaction_tests {
     fn runtime_msaw_overflow_is_visible_audited_and_does_not_block_next_frame() {
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
         profile.surveillance.max_tracks = 32;
-        let mut runtime = configured_runtime_with_profile(profile, final_monitor_config(100.0))
-            .expect("32-row composed profile");
+        let mut runtime = try_runtime_with_profile(profile).expect("32-row profile");
         let service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
             31,
             profile.surveillance.max_frames,
         )
         .expect("31-row synthetic MSAW producer");
-        regional_attach_msaw(&mut runtime, service).expect("31+1 display composition");
+        regional_attach_msaw(&mut runtime, service).expect("31-row display composition");
         let first = seed_low_altitude_population(&mut runtime);
         assert_eq!(first.surveillance.msaw.as_ref().unwrap().open.len(), 31);
         surveillance::surveillance_set_msaw_marker_budget_for_test(&mut runtime.surveillance, 30);
@@ -5652,94 +4797,6 @@ mod transaction_tests {
         last.expect("four scans produce an admitted runtime frame")
     }
 
-    // Mutation killed: overflow in a retained runtime output must be visible and audited without
-    // poisoning the completed session or discarding the source alert records.
-    // REQ: OA-REG-019, OA-DSP-078
-    #[test]
-    fn runtime_final_overflow_is_visible_audited_and_does_not_block_next_frame() {
-        let mut runtime = configured_runtime(100.0);
-        let first = seed_confirmed_final_monitor_track(&mut runtime, 410_000_000, 0);
-        assert_eq!(first.final_monitor.status, FinalMonitorStatus::Available);
-        assert!(!first.final_monitor.alerts.is_empty());
-        let source_alert = first
-            .final_monitor
-            .alerts
-            .first()
-            .copied()
-            .expect("the confirmed assigned track produces a valid alert");
-        let input_count = MAX_FINAL_APPROACH_ASSIGNMENTS + 1;
-        let mut injected = Vec::with_capacity(input_count);
-        for index in 0..input_count {
-            let mut alert = source_alert;
-            alert.address = 0x00ad_0000_u32
-                .checked_add(u32::try_from(index).expect("bounded final marker fixture"))
-                .expect("bounded final address range");
-            if index + 1 == input_count {
-                alert.severity = final_monitor_core::FinalSeverity::Warning;
-            } else {
-                alert.severity = final_monitor_core::FinalSeverity::Caution;
-            }
-            injected.push(alert);
-        }
-        runtime.final_monitor_display.alerts = injected;
-        runtime.final_monitor_marker_budget = MAX_FINAL_APPROACH_ASSIGNMENTS;
-
-        regional_console_overlay(&mut runtime, "operator review")
-            .expect("overflow is a rendered status row, not a failed presentation");
-        let display_stats = runtime
-            .final_monitor_display
-            .display_stats
-            .expect("final family exposes presenter audit counts");
-        assert_eq!(display_stats.examined, u64::try_from(input_count).unwrap());
-        assert_eq!(
-            display_stats.drawn,
-            u64::try_from(MAX_FINAL_APPROACH_ASSIGNMENTS).unwrap()
-        );
-        assert_eq!(
-            display_stats.omitted,
-            u64::try_from(input_count - MAX_FINAL_APPROACH_ASSIGNMENTS).unwrap()
-        );
-        assert_eq!(display_stats.warning, 1);
-        assert_eq!(
-            runtime.final_monitor_display.alerts.len(),
-            input_count,
-            "all source alert records remain in the runtime output"
-        );
-        assert!(surveillance::surveillance_text_rows(&runtime.surveillance)
-            .expect("read rendered synthetic text rows")
-            .iter()
-            .any(|row| row.text == "FINAL +1 NOT SHOWN"));
-
-        let next = regional_step(
-            &mut runtime,
-            &final_monitor_batch(5_000_000_000, 5_000_000_000, 410_000_000, 0, false),
-        )
-        .expect("an overflow report does not prevent the next complete frame");
-        assert!(next.surveillance.raster_rendered);
-        assert!(next.final_monitor.display_stats.is_some());
-    }
-
-    // Mutation killed: skip validation of malformed records in a valid over-budget final packet.
-    #[test]
-    fn runtime_final_overflow_still_refuses_duplicate_marker_identity() {
-        let mut runtime = configured_runtime(100.0);
-        let frame = seed_confirmed_final_monitor_track(&mut runtime, 410_000_000, 0);
-        let source_alert = frame
-            .final_monitor
-            .alerts
-            .first()
-            .copied()
-            .expect("the confirmed assigned track produces a valid alert");
-        runtime.final_monitor_display.alerts =
-            vec![source_alert; MAX_FINAL_APPROACH_ASSIGNMENTS + 1];
-        let result = regional_console_overlay(&mut runtime, "operator review");
-        assert!(
-            result.is_err(),
-            "duplicate identities remain malformed input"
-        );
-        assert!(runtime.failed, "malformed display input fails closed");
-    }
-
     fn low_altitude_population_batch(receipt_ns: i64, include_flight_setup: bool) -> ReceiptBatch {
         low_altitude_population_batch_with_count(receipt_ns, include_flight_setup, 31)
     }
@@ -5749,7 +4806,7 @@ mod transaction_tests {
         include_flight_setup: bool,
         track_count: usize,
     ) -> ReceiptBatch {
-        let mut batch = final_monitor_batch_with_altitude(
+        let mut batch = single_track_batch_with_altitude(
             receipt_ns,
             receipt_ns,
             410_000_000,
@@ -5797,14 +4854,14 @@ mod transaction_tests {
         }
     }
 
-    fn final_monitor_batch(
+    fn single_track_batch(
         receipt_ns: i64,
         source_ns: i64,
         latitude_e7: i32,
         north_mmps: i32,
         include_flight_setup: bool,
     ) -> ReceiptBatch {
-        final_monitor_batch_with_altitude(
+        single_track_batch_with_altitude(
             receipt_ns,
             source_ns,
             latitude_e7,
@@ -5814,7 +4871,7 @@ mod transaction_tests {
         )
     }
 
-    fn final_monitor_batch_with_altitude(
+    fn single_track_batch_with_altitude(
         receipt_ns: i64,
         source_ns: i64,
         latitude_e7: i32,
@@ -5852,7 +4909,6 @@ mod transaction_tests {
     fn assert_runtime_status_layout(
         runtime: &RegionalRuntime,
         console: &str,
-        degraded: bool,
         expected_safety_rows: usize,
     ) {
         let rows = surveillance::surveillance_text_rows(&runtime.surveillance)
@@ -5909,22 +4965,6 @@ mod transaction_tests {
             );
             mode_bounds.push(found.first().expect("one planned operator row").bounds);
         }
-        let final_rows: Vec<_> = rows
-            .iter()
-            .filter(|row| row.text.starts_with("FINAL") && row.text.contains("PROTECTION LOST"))
-            .collect();
-        assert_eq!(
-            final_rows.len(),
-            1,
-            "final-monitor summary is rendered once"
-        );
-        assert_eq!(
-            final_rows
-                .first()
-                .map(|row| row.text.starts_with("FINAL DEGRADED")),
-            Some(degraded),
-            "runtime status text reflects the completed monitor result"
-        );
         let msaw_rows: Vec<_> = rows
             .iter()
             .filter(|row| row.text.starts_with("MSAW WARNING"))
@@ -5934,12 +4974,12 @@ mod transaction_tests {
             1,
             "configured MSAW summary is rendered once"
         );
-        let final_bounds = final_rows.first().expect("one final summary").bounds;
+        let msaw_bounds = msaw_rows.first().expect("one MSAW summary").bounds;
         let safety_rows: Vec<_> = rows
             .iter()
             .filter(|row| {
                 !expected_operator_lines.iter().any(|line| line == &row.text)
-                    && row.bounds.y0 > final_bounds.y0
+                    && row.bounds.y0 > msaw_bounds.y0
                     && row.bounds.y1
                         < i32::try_from(
                             oa_display::status_strip::regional_status_plan()
@@ -5961,8 +5001,7 @@ mod transaction_tests {
             .any(|row| row.text == "NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
         assert!(safety_rows.iter().any(|row| row.text.starts_with("DATA ")));
         let mut checked_bounds = mode_bounds;
-        checked_bounds.push(msaw_rows.first().expect("one MSAW summary").bounds);
-        checked_bounds.push(final_bounds);
+        checked_bounds.push(msaw_bounds);
         checked_bounds.extend(safety_rows.iter().map(|row| row.bounds));
         let frame_width =
             i32::try_from(runtime.profile.surveillance.frame_width).expect("bounded frame width");
@@ -5998,412 +5037,23 @@ mod transaction_tests {
         width * height
     }
 
-    fn seed_confirmed_final_monitor_track(
-        runtime: &mut RegionalRuntime,
-        latitude_e7: i32,
-        north_mmps: i32,
-    ) -> RegionalFrame {
-        seed_confirmed_final_monitor_track_from(runtime, latitude_e7, north_mmps, 1_000_000_000)
-    }
-
-    fn seed_confirmed_final_monitor_track_from(
-        runtime: &mut RegionalRuntime,
-        latitude_e7: i32,
-        north_mmps: i32,
-        first_scan_ns: i64,
-    ) -> RegionalFrame {
-        let mut latest = None;
-        for scan in 0_i64..4 {
-            let time_ns = first_scan_ns + scan * 1_000_000_000;
-            let mut batch =
-                final_monitor_batch(time_ns, time_ns, latitude_e7, north_mmps, scan == 0);
-            for event in &mut batch.events {
-                event.centre = runtime.centre;
-            }
-            latest = Some(regional_step(runtime, &batch).unwrap());
-        }
-        latest.expect("four synthetic scans produce a final frame")
-    }
-
-    // REQ: OA-RWY-015
-    #[test]
-    fn configured_runtime_runs_caution_on_exact_4_8_second_source_period() {
-        // Mutation killed: configured runtime ignores the explicit flight-key assignment and emits no caution.
-        // Mutation killed: measure input cadence from the last evaluation, making 4.0→8.8 look like 6.8 s.
-        let mut runtime = configured_runtime(100.0);
-        let first = seed_confirmed_final_monitor_track(&mut runtime, 410_009_000, -10_000);
-        assert_eq!(
-            first.final_monitor.status,
-            FinalMonitorStatus::Available,
-            "flight-data={:?} unavailable={} tracks={:?} ops={:?} quarantine={:?} feeds={:?} tracker={:?}",
-            first.flight_data,
-            first.flight_data_unavailable,
-            first.surveillance.tracks,
-            first.flight_operations,
-            first.quarantine.records,
-            first.surveillance.feeds,
-            first.surveillance.tracker_stats
-        );
-        assert!(first
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| { alert.severity == final_monitor_core::FinalSeverity::Caution }));
-
-        let last_input_ns = runtime
-            .final_monitor
-            .as_ref()
-            .expect("explicit monitor config remains attached")
-            .state
-            .last_input_frame_ns;
-        assert!(
-            last_input_ns <= u64::try_from(first.surveillance.time_ns).unwrap(),
-            "the monitor clock cannot be ahead of the latest processed frame"
-        );
-        let monitor_state = runtime.final_monitor.as_ref().unwrap().state;
-        assert_eq!(monitor_state.last_input_frame_ns, 4_000_000_000);
-        assert_eq!(monitor_state.last_evaluation_ns, 2_000_000_000);
-        let next_scan_ns =
-            i64::try_from(last_input_ns + EXACT_FINAL_MONITOR_PERIOD_NS as u64).unwrap();
-        assert_eq!(
-            runtime.final_monitor.as_ref().unwrap().pair.update_ns,
-            EXACT_FINAL_MONITOR_PERIOD_NS as u64
-        );
-        assert_eq!(
-            next_scan_ns as u64 - last_input_ns,
-            EXACT_FINAL_MONITOR_PERIOD_NS as u64,
-            "fixture advances by the exact monitor period"
-        );
-        assert!(first
-            .surveillance
-            .tracks
-            .iter()
-            .all(|track| track.newest_source_ns == first.surveillance.time_ns));
-        let second = regional_step(
-            &mut runtime,
-            &final_monitor_batch(next_scan_ns, next_scan_ns, 410_004_700, -10_000, false),
-        )
-        .unwrap();
-        assert_eq!(
-            second.final_monitor.status,
-            FinalMonitorStatus::Available,
-            "first_frame_time={} first_track_source={:?} previous_update={} actual_interval={} limit={} second_frame_time={} second_track_sources={:?} tracker={:?}",
-            first.surveillance.time_ns,
-            first
-                .surveillance
-                .tracks
-                .iter()
-                .map(|track| track.newest_source_ns)
-                .collect::<Vec<_>>(),
-            last_input_ns,
-            next_scan_ns as u64 - last_input_ns,
-            runtime.final_monitor.as_ref().unwrap().pair.update_ns,
-            second.surveillance.time_ns,
-            second
-                .surveillance
-                .tracks
-                .iter()
-                .map(|track| track.newest_source_ns)
-                .collect::<Vec<_>>(),
-            second.surveillance.tracker_stats
-        );
-        assert_eq!(
-            second
-                .final_monitor
-                .timing
-                .unwrap()
-                .observed_input_interval_ns,
-            EXACT_FINAL_MONITOR_PERIOD_NS as u64
-        );
-        assert_eq!(
-            second
-                .final_monitor
-                .timing
-                .unwrap()
-                .observed_evaluation_interval_ns,
-            6_800_000_000
-        );
-        assert_eq!(second.final_monitor.timing.unwrap().prediction_age_ns, 0);
-        assert!(second
-            .surveillance
-            .tracks
-            .iter()
-            .all(|track| track.newest_source_ns == second.surveillance.time_ns));
-
-        let mut last_exact_scan_ns = next_scan_ns;
-        for scan_index in 1..=3_i64 {
-            last_exact_scan_ns += EXACT_FINAL_MONITOR_PERIOD_NS;
-            let frame = regional_step(
-                &mut runtime,
-                &final_monitor_batch(
-                    last_exact_scan_ns,
-                    last_exact_scan_ns,
-                    410_004_700,
-                    -10_000,
-                    false,
-                ),
-            )
-            .unwrap();
-            assert_eq!(frame.final_monitor.status, FinalMonitorStatus::Available);
-            let timing = frame.final_monitor.timing.unwrap();
-            assert_eq!(
-                timing.observed_input_interval_ns,
-                EXACT_FINAL_MONITOR_PERIOD_NS as u64
-            );
-            assert_eq!(timing.prediction_age_ns, 0);
-            assert_eq!(
-                last_exact_scan_ns - next_scan_ns,
-                scan_index * EXACT_FINAL_MONITOR_PERIOD_NS
-            );
-        }
-
-        let beyond_limit_ns = last_exact_scan_ns + OVER_FINAL_MONITOR_PERIOD_NS;
-        let beyond_limit = regional_step(
-            &mut runtime,
-            &final_monitor_batch(beyond_limit_ns, beyond_limit_ns, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            beyond_limit.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::InputCadence)
-        );
-        let timing = beyond_limit.final_monitor.timing.unwrap();
-        assert_eq!(
-            timing.observed_input_interval_ns,
-            OVER_FINAL_MONITOR_PERIOD_NS as u64
-        );
-        assert_eq!(timing.prediction_age_ns, 0);
-        assert!(beyond_limit.final_monitor.alerts.is_empty());
-    }
-
-    // Mutation killed: turn a configured assignment with no corroborated flight into an empty,
-    // apparently available monitor update when there are no unavailable-flight rows.
-    // REQ: OA-RWY-015
-    #[test]
-    fn configured_runtime_degrades_when_assignment_has_no_corroborated_flight() {
-        let mut configured = configured_runtime(100.0);
-        let configured_frame = regional_step(
-            &mut configured,
-            &final_monitor_batch(1_000_000_000, 1_000_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert!(configured_frame.flight_data.is_empty());
-        assert_eq!(configured_frame.flight_data_unavailable, 0);
-        assert_eq!(
-            configured_frame.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::MissingAssignedTrack)
-        );
-        assert!(configured_frame.final_monitor.alerts.is_empty());
-
-        let mut plain = runtime();
-        let plain_frame = regional_step(
-            &mut plain,
-            &final_monitor_batch(1_000_000_000, 1_000_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_ne!(
-            configured_frame.surveillance.frame_sha256, plain_frame.surveillance.frame_sha256,
-            "the actual presenter must expose missing-assignment degradation"
-        );
-    }
-
-    // REQ: OA-RWY-015
-    #[test]
-    fn configured_runtime_warning_reaches_frame_and_raster_consumer() {
-        // Mutation killed: final-monitor output is not consumed by the actual scope presenter.
-        let mut configured = configured_runtime(100.0);
-        let frame = seed_confirmed_final_monitor_track(&mut configured, 410_000_000, 0);
-        assert_eq!(frame.final_monitor.status, FinalMonitorStatus::Available);
-        assert!(frame
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| { alert.severity == final_monitor_core::FinalSeverity::Warning }));
-        assert!(!regional_pixels(&configured).unwrap().is_empty());
-
-        let mut plain = runtime();
-        let plain_frame = seed_confirmed_final_monitor_track(&mut plain, 410_000_000, 0);
-        assert_ne!(
-            frame.surveillance.frame_sha256,
-            plain_frame.surveillance.frame_sha256
-        );
-    }
-
-    // REQ: OA-RWY-015
-    #[test]
-    fn configured_runtime_withholds_stale_and_unusable_prediction_alerts() {
-        // Mutation killed: stale data or unusable uncertainty leaves a previously rendered warning active.
-        let mut configured = configured_runtime(100.0);
-        let warning = seed_confirmed_final_monitor_track(&mut configured, 410_000_000, 0);
-        assert!(warning
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
-        let target = warning
-            .surveillance
-            .tracks
-            .iter()
-            .find(|track| {
-                warning
-                    .final_monitor
-                    .alerts
-                    .iter()
-                    .any(|alert| alert.address == track.address)
-            })
-            .expect("warning has a corresponding live track");
-        let target_address = target.address;
-        let last_source_ns = target.newest_source_ns;
-        let stale_frame = regional_step(
-            &mut configured,
-            &ReceiptBatch {
-                receipt_ns: 8_801_000_000,
-                source_clock_regressions: 0,
-                events: Vec::new(),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            stale_frame.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePredictionAndInputCadence)
-        );
-        assert!(stale_frame.final_monitor.alerts.is_empty());
-        assert!(stale_frame
-            .surveillance
-            .tracks
-            .iter()
-            .any(|track| track.address == target_address
-                && track.state_ns == stale_frame.surveillance.time_ns
-                && track.newest_source_ns == last_source_ns));
-        assert_ne!(
-            warning.surveillance.frame_sha256, stale_frame.surveillance.frame_sha256,
-            "the ordinary presenter replaces the prior warning with stale degraded status"
-        );
-
-        let mut wide = configured_runtime(100.0);
-        let wide_warning = seed_confirmed_final_monitor_track(&mut wide, 410_000_000, 0);
-        assert!(wide_warning
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
-        wide.final_monitor.as_mut().unwrap().pair.max_r95_m = 0.01;
-        let wide_frame = regional_step(
-            &mut wide,
-            &final_monitor_batch(8_800_000_000, 8_800_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            wide_frame.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::UnusableUncertainty)
-        );
-        assert!(wide_frame.final_monitor.alerts.is_empty());
-        assert_ne!(
-            wide_warning.surveillance.frame_sha256, wide_frame.surveillance.frame_sha256,
-            "the ordinary presenter removes the warning when prediction uncertainty is unusable"
-        );
-        let mut plain = runtime();
-        let plain_frame = seed_confirmed_final_monitor_track(&mut plain, 410_000_000, 0);
-        assert_ne!(
-            wide_frame.surveillance.frame_sha256, plain_frame.surveillance.frame_sha256,
-            "the configured runtime must render a degraded status through its real consumer"
-        );
-    }
-
-    // REQ: OA-RWY-015, OA-RWY-016, OA-RWY-017
-    #[test]
-    fn configured_runtime_clears_stale_warning_and_recovers_on_fresh_source() {
-        // Mutation killed: prediction staleness leaves a prior warning displayed or never recovers.
-        let mut runtime = configured_runtime(100.0);
-        let warning =
-            seed_confirmed_final_monitor_track_from(&mut runtime, 410_000_000, 0, 1_200_000_000);
-        assert!(warning
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
-
-        let near_limit = regional_step(
-            &mut runtime,
-            &final_monitor_batch(9_000_000_000, 4_201_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            near_limit.final_monitor.status,
-            FinalMonitorStatus::Available
-        );
-        let near_limit_timing = near_limit.final_monitor.timing.unwrap();
-        assert_eq!(
-            near_limit_timing.observed_input_interval_ns,
-            EXACT_FINAL_MONITOR_PERIOD_NS as u64
-        );
-        assert_eq!(near_limit_timing.prediction_age_ns, 4_799_000_000);
-
-        let stale = regional_step(
-            &mut runtime,
-            &final_monitor_batch(14_000_000_000, 8_999_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            stale.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePredictionAndInputCadence)
-        );
-        assert!(stale.final_monitor.alerts.is_empty());
-        assert_eq!(
-            stale
-                .final_monitor
-                .timing
-                .unwrap()
-                .observed_input_interval_ns,
-            5_000_000_000,
-            "the consumer reports the actual frame gap alongside stale source age"
-        );
-        assert_ne!(
-            near_limit.surveillance.frame_sha256, stale.surveillance.frame_sha256,
-            "the ordinary presenter removes the stale warning"
-        );
-
-        let fresh_but_not_due = regional_step(
-            &mut runtime,
-            &final_monitor_batch(15_000_000_000, 15_000_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            fresh_but_not_due.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePredictionAndInputCadence),
-            "a fresh frame does not clear a loss state before the next scheduled evaluation"
-        );
-        assert!(fresh_but_not_due.final_monitor.alerts.is_empty());
-
-        let recovered = regional_step(
-            &mut runtime,
-            &final_monitor_batch(18_800_000_000, 18_800_000_000, 410_000_000, 0, false),
-        )
-        .unwrap();
-        assert_eq!(
-            recovered.final_monitor.status,
-            FinalMonitorStatus::Available
-        );
-        assert_eq!(recovered.final_monitor.timing.unwrap().prediction_age_ns, 0);
-        assert!(recovered
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
-    }
-
-    // Mutation killed: positioned final-monitor circles accumulate on each operator redraw.
+    // Mutation killed: positioned MSAW circles accumulate on each operator redraw.
     #[test]
     fn operator_redraws_reuse_positioned_warning_overlay() {
-        let mut monitored = configured_runtime(100.0);
-        let active = seed_confirmed_final_monitor_track(&mut monitored, 410_000_000, 0);
+        let mut monitored = runtime();
+        let service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
+            31,
+            monitored.profile.surveillance.max_frames,
+        )
+        .expect("synthetic MSAW service");
+        regional_attach_msaw(&mut monitored, service).expect("MSAW capacity is admitted");
+        let active = seed_low_altitude_population(&mut monitored);
         let mut plain = runtime();
-        seed_confirmed_final_monitor_track(&mut plain, 410_000_000, 0);
+        seed_low_altitude_population(&mut plain);
         assert!(active
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
+            .surveillance
+            .msaw_markers
+            .is_some_and(|stats| stats.drawn > 0));
         let active_counts =
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance);
         assert!(
@@ -6488,25 +5138,36 @@ mod transaction_tests {
 
     // Mutation killed: the runtime's widest console/status rows clip or overlap alert and safety rows.
     #[test]
-    fn runtime_status_layout_handles_maximum_console_before_and_after_loss() {
-        let mut monitored = configured_runtime(100.0);
+    fn runtime_status_layout_handles_maximum_console_across_a_following_frame() {
+        let mut monitored = runtime();
         let synthetic_msaw = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
             31,
             monitored.profile.surveillance.max_frames,
         )
-        .expect("synthetic service reserves the 31 rows left beside the final assignment");
+        .expect("synthetic MSAW service");
         regional_attach_msaw(&mut monitored, synthetic_msaw)
-            .expect("composed synthetic MSAW capacity is admitted");
-        let warning = seed_confirmed_final_monitor_track(&mut monitored, 410_000_000, 0);
-        assert_eq!(warning.final_monitor.status, FinalMonitorStatus::Available);
+            .expect("synthetic MSAW capacity is admitted");
+        // One low track keeps the scene to a single placed data block, so the strip holds only the
+        // safety rows this test counts.
+        let mut warning = None;
+        for scan in 0_i64..4 {
+            let time_ns = (scan + 1) * 1_000_000_000;
+            warning = Some(
+                regional_step(
+                    &mut monitored,
+                    &low_altitude_population_batch_with_count(time_ns, scan == 0, 1),
+                )
+                .expect("single low track produces a rendered frame"),
+            );
+        }
+        let warning = warning.expect("four scans produce an admitted runtime frame");
         assert!(warning
-            .final_monitor
-            .alerts
-            .iter()
-            .any(|alert| alert.severity == final_monitor_core::FinalSeverity::Warning));
+            .surveillance
+            .msaw_markers
+            .is_some_and(|stats| stats.drawn > 0));
         // Distinct full rows make every expected operator row independently identifiable.
         let console = format!("{}{}", "A".repeat(64), "B".repeat(64));
-        regional_console_overlay(&mut monitored, &console).expect("pre-loss console state");
+        regional_console_overlay(&mut monitored, &console).expect("first console state");
         let warning_safety_rows = usize::try_from(
             warning
                 .surveillance
@@ -6515,7 +5176,7 @@ mod transaction_tests {
                 .banner_lines,
         )
         .expect("bounded safety row count");
-        assert_runtime_status_layout(&monitored, &console, false, warning_safety_rows);
+        assert_runtime_status_layout(&monitored, &console, warning_safety_rows);
         let warning_counts =
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance);
         assert!(
@@ -6523,53 +5184,43 @@ mod transaction_tests {
             "warning has a positioned runtime marker"
         );
 
-        // The seeded data ends at receipt/source 4 s; this cutoff is 9 s with no newer source.
-        let stale = regional_step(
+        // The seeded data ends at receipt/source 4 s; the next scan is a fresh report at 5 s from
+        // the same track, now above the MSAW floor.
+        let next = regional_step(
             &mut monitored,
-            &final_monitor_batch(9_000_000_000, 4_000_000_000, 410_000_000, 0, false),
+            &single_track_batch(5_000_000_000, 5_000_000_000, 410_000_000, 0, false),
         )
-        .expect("synthetic stale frame is admitted");
-        assert_eq!(
-            stale.final_monitor.status,
-            FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePredictionAndInputCadence)
-        );
-        let timing = stale.final_monitor.timing.expect("stale evaluation timing");
-        assert_eq!(timing.observed_input_interval_ns, 5_000_000_000);
-        assert_eq!(timing.prediction_age_ns, 5_000_000_000);
-        let stale_safety_rows = usize::try_from(
-            stale
-                .surveillance
+        .expect("following frame is admitted");
+        let next_safety_rows = usize::try_from(
+            next.surveillance
                 .safety_stats
-                .expect("stale frame safety summary")
+                .expect("following frame safety summary")
                 .banner_lines,
         )
         .expect("bounded safety row count");
 
-        regional_console_overlay(&mut monitored, &console).expect("loss console redraw");
-        assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
-        let stale_counts =
+        regional_console_overlay(&mut monitored, &console).expect("following-frame console redraw");
+        assert_runtime_status_layout(&monitored, &console, next_safety_rows);
+        let next_counts =
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance);
-        regional_console_overlay(&mut monitored, &console).expect("repeat loss console redraw");
+        regional_console_overlay(&mut monitored, &console)
+            .expect("repeat following-frame console redraw");
         assert_eq!(
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance),
-            stale_counts,
-            "repeating protection-loss console replaces every primitive and byte"
+            next_counts,
+            "repeating console replaces every primitive and byte"
         );
 
-        let monitored_target = monitored
-            .views
-            .first()
-            .copied()
-            .expect("stale monitored view");
+        let monitored_target = monitored.views.first().copied().expect("monitored view");
         regional_select(
             &mut monitored,
             monitored_target.address,
             monitored_target.generation,
             (monitored_target.identity_present == 1).then_some(monitored_target.identity),
         )
-        .expect("select stale monitored track");
-        assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
-        let after_loss_selection =
+        .expect("select monitored track");
+        assert_runtime_status_layout(&monitored, &console, next_safety_rows);
+        let after_next_selection =
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance);
         regional_select(
             &mut monitored,
@@ -6577,25 +5228,25 @@ mod transaction_tests {
             monitored_target.generation,
             (monitored_target.identity_present == 1).then_some(monitored_target.identity),
         )
-        .expect("repeat stale monitored selection");
+        .expect("repeat monitored selection");
         assert_eq!(
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance),
-            after_loss_selection,
-            "repeating protection-loss selection replaces the prior marker set"
+            after_next_selection,
+            "repeating selection replaces the prior marker set"
         );
-        assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
+        assert_runtime_status_layout(&monitored, &console, next_safety_rows);
 
         regional_clear_selection(&mut monitored).expect("monitored clear redraw");
-        assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
-        let after_loss_clear =
+        assert_runtime_status_layout(&monitored, &console, next_safety_rows);
+        let after_next_clear =
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance);
         regional_clear_selection(&mut monitored).expect("repeat monitored clear redraw");
         assert_eq!(
             surveillance::surveillance_overlay_primitive_counts(&monitored.surveillance),
-            after_loss_clear,
-            "repeating protection-loss clear redraw keeps primitive counts stable"
+            after_next_clear,
+            "repeating clear redraw keeps primitive counts stable"
         );
-        assert_runtime_status_layout(&monitored, &console, true, stale_safety_rows);
+        assert_runtime_status_layout(&monitored, &console, next_safety_rows);
     }
 }
 

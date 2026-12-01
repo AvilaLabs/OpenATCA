@@ -129,8 +129,8 @@ fn regional_reserved_status_strip_reports_faults_without_covering_edge_targets()
     let mut source_screens = edge_screens.to_vec();
     source_screens.push((
         400,
-        plan.row(StatusStripRow::FinalHeading)
-            .expect("final heading has a reserved row")
+        plan.row(StatusStripRow::MsawHeading)
+            .expect("MSAW heading has a reserved row")
             .y_px(),
     ));
     let positions: Vec<_> = source_screens

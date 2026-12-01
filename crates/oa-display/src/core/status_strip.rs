@@ -45,10 +45,8 @@ const TRACK_LOSS_MAX_CHARS: usize = 96;
 pub enum StatusStripRow {
     Mode,
     MsawHeading,
-    FinalHeading,
     Safety(usize),
     MsawOverflow,
-    FinalOverflow,
     DataBlockOmitted,
     /// The tracks the nets or the scope did not see and the alerting tracks lost: its own row, as
     /// the data-block row also carries the `NOT PROVIDED` line and the data age.
@@ -80,7 +78,6 @@ pub const fn regional_operator_mode_label(mode: RegionalOperatorMode) -> &'stati
 pub struct RegionalStripProfile {
     pub max_data_blocks: usize,
     pub msaw_marker_budget: Option<usize>,
-    pub final_monitor_marker_budget: Option<usize>,
 }
 
 /// Renderer-owned widths and family allocations for one regional strip profile.
@@ -90,7 +87,6 @@ pub struct RegionalStripProfile {
 pub struct RegionalStripRequirements {
     minimum_width_px: u32,
     msaw_budget: Option<crate::core::alert_markers::AlertRenderBudget>,
-    final_monitor_budget: Option<crate::core::alert_markers::AlertRenderBudget>,
 }
 
 impl RegionalStripRequirements {
@@ -101,17 +97,11 @@ impl RegionalStripRequirements {
     pub const fn msaw_budget(self) -> Option<crate::core::alert_markers::AlertRenderBudget> {
         self.msaw_budget
     }
-
-    pub const fn final_monitor_budget(
-        self,
-    ) -> Option<crate::core::alert_markers::AlertRenderBudget> {
-        self.final_monitor_budget
-    }
 }
 
 /// Pixel placement and draw style for one status row. Coordinates use whole canvas pixels.
 // D5: prepared renderer geometry; methods query the privately constructed row reservation.
-// A7.2: cold struct, size guard waived (one of ten fixed renderer configuration rows).
+// A7.2: cold struct, size guard waived (one of nine fixed renderer configuration rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusStripPlacement {
     x_px: i32,
@@ -182,10 +172,8 @@ impl StatusStripPlacement {
 pub struct RegionalStatusPlan {
     mode: StatusStripPlacement,
     msaw_heading: StatusStripPlacement,
-    final_heading: StatusStripPlacement,
     safety: [StatusStripPlacement; 2],
     msaw_overflow: StatusStripPlacement,
-    final_overflow: StatusStripPlacement,
     data_block_omitted: StatusStripPlacement,
     track_loss: StatusStripPlacement,
     console: [StatusStripPlacement; 2],
@@ -198,10 +186,8 @@ impl RegionalStatusPlan {
         match row {
             StatusStripRow::Mode => Some(self.mode),
             StatusStripRow::MsawHeading => Some(self.msaw_heading),
-            StatusStripRow::FinalHeading => Some(self.final_heading),
             StatusStripRow::Safety(index) => self.safety.get(index).copied(),
             StatusStripRow::MsawOverflow => Some(self.msaw_overflow),
-            StatusStripRow::FinalOverflow => Some(self.final_overflow),
             StatusStripRow::DataBlockOmitted => Some(self.data_block_omitted),
             StatusStripRow::TrackLoss => Some(self.track_loss),
             StatusStripRow::Console(index) => self.console.get(index).copied(),
@@ -342,16 +328,12 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     y = next_anchor(mode)?;
     let msaw_heading = placement_at(y, alert_style)?;
     y = next_anchor(msaw_heading)?;
-    let final_heading = placement_at(y, alert_style)?;
-    y = next_anchor(final_heading)?;
     let safety_first = placement_at(y, safety_style)?;
     y = next_anchor(safety_first)?;
     let safety_second = placement_at(y, safety_style)?;
     y = next_anchor(safety_second)?;
     let msaw_overflow = placement_at(y, overflow_style)?;
     y = next_anchor(msaw_overflow)?;
-    let final_overflow = placement_at(y, overflow_style)?;
-    y = next_anchor(final_overflow)?;
     let data_block_omitted = placement_at(y, notice_style)?;
     y = next_anchor(data_block_omitted)?;
     let track_loss = placement_at(y, track_loss_style)?;
@@ -364,10 +346,8 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
     Ok(RegionalStatusPlan {
         mode,
         msaw_heading,
-        final_heading,
         safety: [safety_first, safety_second],
         msaw_overflow,
-        final_overflow,
         data_block_omitted,
         track_loss,
         console: [console_first, console_second],
@@ -462,20 +442,9 @@ pub fn regional_strip_requirements(
     } else {
         None
     };
-    let final_monitor_budget = if let Some(marker_budget) = profile.final_monitor_marker_budget {
-        let budget = crate::core::alert_markers::alert_render_budget(
-            crate::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
-            marker_budget,
-        )?;
-        maximum = maximum.max(budget.minimum_width_px);
-        Some(budget)
-    } else {
-        None
-    };
     Ok(RegionalStripRequirements {
         minimum_width_px: maximum,
         msaw_budget,
-        final_monitor_budget,
     })
 }
 
@@ -598,7 +567,6 @@ mod tests {
         let profile = RegionalStripProfile {
             max_data_blocks: 4096,
             msaw_marker_budget: None,
-            final_monitor_marker_budget: None,
         };
         // Independently measured from the 96-character degraded net line at x=8, size=8,
         // with the renderer's two-pixel font padding. Inhibition count is bounded by its table.
@@ -610,21 +578,12 @@ mod tests {
         let no_families = regional_strip_requirements(profile).unwrap();
         assert_eq!(no_families.minimum_width_px(), safety_right_edge_px);
         assert_eq!(no_families.msaw_budget(), None);
-        assert_eq!(no_families.final_monitor_budget(), None);
 
-        let maximum_final = RegionalStripProfile {
-            final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS),
-            ..profile
-        };
-        // The retained final-family budget conservatively probes a 77-character heading
-        // envelope at size10: x8 + 770px + 2px padding. It exceeds the safety floor by2px.
-        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 780);
-        let mixed = RegionalStripProfile {
+        let small_msaw = RegionalStripProfile {
             msaw_marker_budget: Some(3),
-            final_monitor_marker_budget: Some(5),
             ..profile
         };
-        let requirements = regional_strip_requirements(mixed).unwrap();
+        let requirements = regional_strip_requirements(small_msaw).unwrap();
         // These small budgets keep all heading counts to one digit. Even the exact u64 MSAW
         // overflow row is narrower than the independently measured 778px safety envelope.
         assert_eq!(requirements.minimum_width_px(), safety_right_edge_px);
@@ -635,19 +594,6 @@ mod tests {
         // One dashed ring of 12 dashes per marker for doubt, MSAW only.
         assert_eq!(msaw.lines, 3 * 12);
         assert_eq!(msaw.texts, 5);
-        let final_monitor = requirements
-            .final_monitor_budget()
-            .expect("final allocation is present");
-        assert_eq!(final_monitor.circles, 10);
-        assert_eq!(final_monitor.lines, 0);
-        assert_eq!(final_monitor.texts, 7);
-
-        let invalid_final = RegionalStripProfile {
-            final_monitor_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
-            ..profile
-        };
-        assert!(regional_strip_minimum_width(invalid_final).is_err());
-        assert!(regional_strip_requirements(invalid_final).is_err());
 
         let invalid_family = RegionalStripProfile {
             msaw_marker_budget: Some(crate::core::alert_markers::MAX_ALERT_MARKERS + 1),
@@ -682,8 +628,8 @@ mod tests {
     // + " | " (3) + "DATA BLOCK +1048576 DECLUTTERED" (31, at most one block per target) = 92
     // characters; the row holds 96, so its padded right edge is at most 6 + 96 * 8 + 4 = 778, the
     // profile's minimum width. A 97th character is refused. The row is 14 pixels below the
-    // data-block row (anchors 228 and 242): that row's padded bottom and this row's padded top are
-    // both 240, so the two do not overlap.
+    // data-block row (anchors 192 and 206): that row's padded bottom and this row's padded top are
+    // both 204, so the two do not overlap.
     // REQ: OA-DSP-096
     #[test]
     fn the_track_loss_row_holds_the_longest_session_notices_below_the_data_block_row() {
@@ -702,8 +648,8 @@ mod tests {
         assert_eq!(row.max_chars(), 96);
         assert_eq!(row.colour(), palette::ALERT);
         let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
-        assert_eq!(above.reserved_bounds().y1, 240);
-        assert_eq!(row.reserved_bounds().y0, 240);
+        assert_eq!(above.reserved_bounds().y1, 204);
+        assert_eq!(row.reserved_bounds().y0, 204);
         assert_eq!(above.max_chars(), 64);
     }
 
@@ -720,12 +666,18 @@ mod tests {
         assert_eq!(decluttered(4096), "DATA BLOCK +4096 DECLUTTERED");
     }
 
+    // Derivation: each row's next anchor is its padded bottom plus 2. Mode (106, pitch 14 over the
+    // 9 px glyph box) ends at 122, so the MSAW heading is at 124 and ends at 124 + 14 + 2 = 140;
+    // the first safety row (pitch 12) is at 142 and ends at 156, the second at 158 ends at 172, the
+    // MSAW overflow row at 174 ends at 190, the data-block row (pitch 10) at 192 ends at 204, the
+    // track-loss row at 206 ends at 218, console 0 (pitch 9) at 220 ends at 231 and console 1 at
+    // 233 ends at 233 + 9 + 2 = 244, the derived inset. Texts are drawn at sixteenths of a pixel.
     // Mutation: moving rows or corrupting their public style/bounds getters must fail the geometry oracle.
     // REQ: OA-REG-020
     #[test]
     fn reserved_rows_have_independent_numeric_bounds_and_derived_inset() {
         let plan = regional_status_plan().expect("status plan is valid");
-        let rows: [(StatusStripRow, i32, u8, u32, usize, u8); 11] = [
+        let rows: [(StatusStripRow, i32, u8, u32, usize, u8); 9] = [
             (StatusStripRow::Mode, 106, 7, 14, 64, palette::TEXT),
             (
                 StatusStripRow::MsawHeading,
@@ -735,27 +687,11 @@ mod tests {
                 128,
                 palette::ALERT,
             ),
-            (
-                StatusStripRow::FinalHeading,
-                142,
-                10,
-                14,
-                128,
-                palette::ALERT,
-            ),
-            (StatusStripRow::Safety(0), 160, 8, 12, 128, palette::ALERT),
-            (StatusStripRow::Safety(1), 176, 8, 12, 128, palette::ALERT),
+            (StatusStripRow::Safety(0), 142, 8, 12, 128, palette::ALERT),
+            (StatusStripRow::Safety(1), 158, 8, 12, 128, palette::ALERT),
             (
                 StatusStripRow::MsawOverflow,
-                192,
-                10,
-                14,
-                67,
-                palette::ALERT,
-            ),
-            (
-                StatusStripRow::FinalOverflow,
-                210,
+                174,
                 10,
                 14,
                 67,
@@ -763,15 +699,15 @@ mod tests {
             ),
             (
                 StatusStripRow::DataBlockOmitted,
-                228,
+                192,
                 8,
                 10,
                 64,
                 palette::ALERT,
             ),
-            (StatusStripRow::TrackLoss, 242, 8, 10, 96, palette::ALERT),
-            (StatusStripRow::Console(0), 256, 7, 9, 64, palette::TEXT),
-            (StatusStripRow::Console(1), 269, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::TrackLoss, 206, 8, 10, 96, palette::ALERT),
+            (StatusStripRow::Console(0), 220, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::Console(1), 233, 7, 9, 64, palette::TEXT),
         ];
         let mut bottoms = 0i32;
         for (index, (row_kind, anchor, size, pitch, chars, colour)) in rows.iter().enumerate() {
@@ -904,7 +840,7 @@ mod tests {
             let mut list = list_new(caps).unwrap();
             append_regional_operator_rows(&mut list, &plan, mode, &console).unwrap();
             assert_eq!(list.texts.x, [128, 128, 128]);
-            assert_eq!(list.texts.y, [1696, 4096, 4304]);
+            assert_eq!(list.texts.y, [1696, 3520, 3728]);
             assert_eq!(list.texts.size, [7, 7, 7]);
             assert_eq!(list.texts.align, [0, 0, 0]);
             for (row, expected) in [expected_mode, first.as_str(), second.as_str()]
