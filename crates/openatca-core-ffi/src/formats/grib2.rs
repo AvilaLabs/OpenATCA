@@ -52,6 +52,8 @@ pub struct OaGrib2Field {
     pub forecast_time_unit: u8,
     pub reference_time: OaGrib2Time,
     pub forecast_time: u32,
+    /// The fixed surface's value in its code's unit (Pa for isobaric, m above ground); NaN when
+    /// the message gives the surface no value (a missing level), never 0.
     pub level_value: f32,
     pub interval_present: u8,
     pub interval_ranges: u8,
@@ -288,7 +290,7 @@ fn describe_field(field: &Field, offset: usize) -> Result<OaGrib2Field, AdapterE
         forecast_time_unit: field.time_unit,
         reference_time: time_from_ref(field.ref_time),
         forecast_time: field.forecast_time,
-        level_value: field.level.value,
+        level_value: field.level.value.unwrap_or(f32::NAN),
         interval_present,
         interval_ranges,
         interval_statistic,
@@ -339,5 +341,74 @@ fn parameter_code(parameter: Parameter) -> u8 {
         Parameter::Hgt => PARAMETER_HGT,
         Parameter::Pres => PARAMETER_PRES,
         Parameter::Other => PARAMETER_OTHER,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use oa_grib2::grid::LatLonGrid;
+    use oa_grib2::product::Level;
+
+    fn field(level_value: Option<f32>) -> Field {
+        Field {
+            discipline: 0,
+            category: 0,
+            number: 0,
+            parameter: Parameter::Tmp,
+            level: Level {
+                kind: 100,
+                value: level_value,
+            },
+            ref_time: RefTime {
+                year: 2026,
+                month: 11,
+                day: 14,
+                hour: 18,
+                minute: 0,
+                second: 0,
+            },
+            time_unit: 1,
+            forecast_time: 0,
+            product_template: 0,
+            interval: None,
+            packing_template: 0,
+            grid: Grid::LatLon(LatLonGrid {
+                ni: 1,
+                nj: 1,
+                la1: 0.0,
+                lo1: 0.0,
+                di: 1.0,
+                dj: 1.0,
+                j_dir: 1,
+                global: false,
+                flags: 0,
+                scan: 0x40,
+            }),
+            values: vec![1.0],
+            missing_count: 0,
+        }
+    }
+
+    // REQ: OA-GRIB-062
+    #[test]
+    fn a_missing_level_value_crosses_the_abi_as_nan_never_zero() {
+        // A present value 0 (0 m above ground) is carried as 0.0; a missing one as NaN, so a
+        // caller can tell them apart. 25,000 Pa passes through unchanged.
+        assert_eq!(
+            describe_field(&field(Some(0.0)), 0).unwrap().level_value,
+            0.0
+        );
+        assert_eq!(
+            describe_field(&field(Some(25_000.0)), 0)
+                .unwrap()
+                .level_value,
+            25_000.0
+        );
+        assert!(describe_field(&field(None), 0)
+            .unwrap()
+            .level_value
+            .is_nan());
     }
 }

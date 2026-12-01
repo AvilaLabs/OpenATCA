@@ -14,9 +14,9 @@ oa-xml = { path = "../oa-xml" }
 oa-time-window = { path = "../oa-time-window" }
 
 [dev-dependencies]
-# Workspace crates, used by the summary example only to read recordings (not outside code).
+# Workspace crates, used by the tests only (not outside code): `oa-feed` frames the fixtures
+# in the feed test.
 oa-feed = { path = "../oa-feed" }
-oa-zip = { path = "../oa-zip" }
 oa-sealed = { path = "../oa-sealed" }
 
 [package.metadata.openatca]

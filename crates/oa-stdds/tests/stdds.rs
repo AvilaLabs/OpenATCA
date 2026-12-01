@@ -137,25 +137,31 @@ fn a_full_tais_message_parses_every_field_in_its_unit() {
     let r = &m.records[0];
     assert_eq!(r.present, (1u64 << TAIS_FIELD_COUNT) - 1, "all fields");
     assert_eq!((r.errors, r.invalidated), (0, 0));
-    assert_eq!(r.track_num, 1234);
-    assert_eq!(r.mrt_time_ms, FULL_TS_MS);
-    assert_eq!((r.lat_e7, r.lon_e7), (401_234_567, -747_654_321));
-    assert_eq!(r.reported_alt_ft, 8500);
-    assert_eq!((r.vx_cmps, r.vy_cmps), (12_345, -6_789));
-    assert_eq!(r.vvert_ftmin, -86);
-    assert_eq!(r.reported_beacon, 1200);
-    assert_eq!(r.mode_s_addr, 0xA1_B2C3);
+    assert_eq!(r.track_num, Some(1234));
+    assert_eq!(r.mrt_time_ms, Some(FULL_TS_MS));
+    assert_eq!(
+        (r.lat_e7, r.lon_e7),
+        (Some(401_234_567), Some(-747_654_321))
+    );
+    assert_eq!(r.reported_alt_ft, Some(8500));
+    assert_eq!((r.vx_cmps, r.vy_cmps), (Some(12_345), Some(-6_789)));
+    assert_eq!(r.vvert_ftmin, Some(-86));
+    assert_eq!(r.reported_beacon, Some(1200));
+    assert_eq!(r.mode_s_addr, Some(0xA1_B2C3));
     assert_eq!(code(r.track_status), "active");
     assert_eq!(code(r.acid), "TST123");
     assert_eq!(code(r.ac_type), "B738");
-    assert_eq!(r.assigned_beacon, 4521);
-    assert_eq!((r.requested_alt_ft, r.assigned_alt_ft), (11_000, 9_000));
+    assert_eq!(r.assigned_beacon, Some(4521));
+    assert_eq!(
+        (r.requested_alt_ft, r.assigned_alt_ft),
+        (Some(11_000), Some(9_000))
+    );
     assert_eq!(code(r.airport), "ZZB");
     assert_eq!(code(r.runway), "04L");
     assert_eq!(code(r.flight_rules), "IFR");
     assert_eq!(code(r.raw_flight_rules), "E");
     assert_eq!(code(r.ecid), "103");
-    assert_eq!(r.sfpn, 58);
+    assert_eq!(r.sfpn, Some(58));
     assert_eq!(code(r.ptd_time), "1952");
     assert_eq!(code(r.entry_fix), "ENTRY");
     assert_eq!(code(r.exit_fix), "EXITF");
@@ -163,15 +169,18 @@ fn a_full_tais_message_parses_every_field_in_its_unit() {
     assert_eq!(code16(r.plan_status), "ACTIVE");
     assert_eq!(
         (r.pseudo, r.frozen, r.is_new, r.adsb),
-        (false, false, true, true)
+        (Some(false), Some(false), Some(true), Some(true))
     );
     assert_eq!(code(r.rec_type), "TAIS");
     assert_eq!(code(r.rec_stars_src_id), "ZZA1");
-    assert_eq!(r.rec_safa_receipt_ms, FULL_TS_MS);
+    assert_eq!(r.rec_safa_receipt_ms, Some(FULL_TS_MS));
     // The second record has only a track, with whole-second time and a southern latitude.
     let r2 = &m.records[1];
-    assert_eq!(r2.mrt_time_ms, 1_893_553_446_000);
-    assert_eq!((r2.lat_e7, r2.lon_e7), (-335_000_000, 1_512_500_000));
+    assert_eq!(r2.mrt_time_ms, Some(1_893_553_446_000));
+    assert_eq!(
+        (r2.lat_e7, r2.lon_e7),
+        (Some(-335_000_000), Some(1_512_500_000))
+    );
     assert_eq!(r2.present & tais_bit(TaisField::Acid), 0);
     assert_eq!(
         r2.offset as usize,
@@ -199,9 +208,14 @@ fn each_optional_field_absent_clears_only_its_bit() {
         cut.push_str(&full[end..]);
         let m = tais(cut.as_bytes());
         let r = &m.records[0];
-        if leaf == "lat" || leaf == "lon" {
-            // A position is a pair: the half left behind is refused, both bits go.
-            let both = tais_bit(TaisField::Lat) | tais_bit(TaisField::Lon);
+        if matches!(leaf, "lat" | "lon" | "vx" | "vy") {
+            // A position, and a velocity, is a pair: the half left behind is refused, both bits
+            // go.
+            let both = if matches!(leaf, "lat" | "lon") {
+                tais_bit(TaisField::Lat) | tais_bit(TaisField::Lon)
+            } else {
+                tais_bit(TaisField::Vx) | tais_bit(TaisField::Vy)
+            };
             assert_eq!(m.errors.len(), 1, "{name}");
             assert_eq!(m.errors[0].kind, FieldErrorKind::PairIncomplete, "{name}");
             assert_eq!(r.present, base.present & !both, "{name}");
@@ -240,7 +254,17 @@ fn a_malformed_field_is_a_named_error_with_its_offset_and_the_record_is_kept() {
         ("flightPlan/acid", FieldErrorKind::Empty, "<acid>"),
         ("flightPlan/acType", FieldErrorKind::TooLong, "<acType>"),
     ];
-    assert_eq!(m.errors.len(), expect.len(), "{:?}", m.errors);
+    // Two more: the lon beside the refused lat and the vy beside the refused vx are refused as
+    // halves of a pair, so no half-valid position or velocity is kept.
+    assert_eq!(m.errors.len(), expect.len() + 2, "{:?}", m.errors);
+    assert_eq!(
+        (m.errors[9].field, m.errors[9].kind),
+        ("track/lon", FieldErrorKind::PairIncomplete)
+    );
+    assert_eq!(
+        (m.errors[10].field, m.errors[10].kind),
+        ("track/vy", FieldErrorKind::PairIncomplete)
+    );
     for (e, (field, kind, tag)) in m.errors.iter().zip(expect) {
         assert_eq!(e.field, field);
         assert_eq!(e.kind, kind, "{field}");
@@ -249,13 +273,9 @@ fn a_malformed_field_is_a_named_error_with_its_offset_and_the_record_is_kept() {
         assert_ne!(r.errors & (1 << i), 0, "{field}");
         assert_eq!(r.present & (1 << i), 0, "{field}");
     }
-    // The fields that were fine are kept.
-    assert_eq!(r.lon_e7, -745_000_000);
-    assert_eq!(r.vy_cmps, 1_050);
-    assert_eq!(
-        r.present,
-        tais_bit(TaisField::Lon) | tais_bit(TaisField::Vy)
-    );
+    // Every field of the record is refused, the two pair halves included.
+    assert_eq!((r.lon_e7, r.vy_cmps), (None, None));
+    assert_eq!(r.present, 0);
     assert!(format!("{}", m.errors[2]).contains("track/lat out of range at byte"));
     assert_eq!(ERROR_KIND_NAMES.len(), ERROR_KIND_COUNT);
 }
@@ -273,7 +293,7 @@ fn a_field_given_twice_is_an_error_and_keeps_neither_value() {
     assert_eq!(m.errors[0].offset as usize, second);
     assert_eq!(r.present & tais_bit(TaisField::TrackNum), 0);
     assert_ne!(r.errors & tais_bit(TaisField::TrackNum), 0);
-    assert_eq!(r.reported_alt_ft, 5000);
+    assert_eq!(r.reported_alt_ft, Some(5000));
 }
 
 // REQ: OA-STD-007
@@ -316,7 +336,9 @@ fn values_are_range_and_syntax_checked_exactly() {
     assert_eq!(parse_beacon(b"1289"), None);
     assert_eq!(parse_beacon(b"120"), None);
     assert_eq!(parse_hex24(b"A1b2C3"), Some(0xA1_B2C3));
-    assert_eq!(parse_hex24(b"1"), Some(1));
+    // Exactly six digits: a short address is refused, not padded (OA-STD-047).
+    assert_eq!(parse_hex24(b"1"), None);
+    assert_eq!(parse_hex24(b"12345"), None);
     assert_eq!(parse_hex24(b""), None);
     assert_eq!(parse_hex24(b"1234567"), None);
     assert_eq!(parse_hex24(b"12G456"), None);
@@ -338,17 +360,17 @@ fn values_are_range_and_syntax_checked_exactly() {
     };
     let ok = one("<lat>90</lat><lon>-180</lon><reportedAltitude>100000</reportedAltitude><vx>3000</vx><vy>-3000</vy><vVert>30000</vVert>");
     assert!(ok.errors.is_empty(), "{:?}", ok.errors);
-    assert_eq!(ok.records[0].lat_e7, 900_000_000);
-    assert_eq!(ok.records[0].lon_e7, -1_800_000_000);
+    assert_eq!(ok.records[0].lat_e7, Some(900_000_000));
+    assert_eq!(ok.records[0].lon_e7, Some(-1_800_000_000));
     assert_eq!(
         (ok.records[0].vx_cmps, ok.records[0].vy_cmps),
-        (300_000, -300_000)
+        (Some(300_000), Some(-300_000))
     );
     let bad = one("<lat>90.0000001</lat><lon>180.0000001</lon><reportedAltitude>100001</reportedAltitude><vx>3000.01</vx><vy>-3000.01</vy><vVert>-30001</vVert>");
     assert_eq!(bad.errors.len(), 6);
     assert!(bad.errors.iter().all(|e| e.kind == FieldErrorKind::Range));
     let alt = one("<reportedAltitude>-2000</reportedAltitude>");
-    assert_eq!(alt.records[0].reported_alt_ft, -2000);
+    assert_eq!(alt.records[0].reported_alt_ft, Some(-2000));
     assert_eq!(
         one("<reportedAltitude>-2001</reportedAltitude>")
             .errors
@@ -560,16 +582,19 @@ fn an_asdex_position_report_parses_every_field_in_its_unit() {
     assert_eq!(m.records.len(), 1);
     let r = &m.records[0];
     assert_eq!(r.present, (1u64 << SMES_FIELD_COUNT) - 1);
-    assert_eq!(r.time_ms, 1_893_553_445_123);
-    assert_eq!((r.lat_e7, r.lon_e7), (406_398_000, -737_789_000));
-    assert_eq!(r.altitude_ft, 0);
-    assert_eq!(r.heading_cdeg, 27_050);
-    assert_eq!(r.speed_cmps, 725);
-    assert_eq!((r.vx_cmps, r.vy_cmps), (-720, 50));
-    assert_eq!(r.vvert_ftmin, 0);
-    assert_eq!((r.seq_num, r.track_num), (1001, 321));
-    assert_eq!(r.mode_s_addr, 0xAB_C123);
-    assert_eq!(r.mode3a, 1234);
+    assert_eq!(r.time_ms, Some(1_893_553_445_123));
+    assert_eq!(
+        (r.lat_e7, r.lon_e7),
+        (Some(406_398_000), Some(-737_789_000))
+    );
+    assert_eq!(r.altitude_ft, Some(0));
+    assert_eq!(r.heading_cdeg, Some(27_050));
+    assert_eq!(r.speed_cmps, Some(725));
+    assert_eq!((r.vx_cmps, r.vy_cmps), (Some(-720), Some(50)));
+    assert_eq!(r.vvert_ftmin, Some(0));
+    assert_eq!((r.seq_num, r.track_num), (Some(1001), Some(321)));
+    assert_eq!(r.mode_s_addr, Some(0xAB_C123));
+    assert_eq!(r.mode3a, Some(1234));
     assert_eq!(code(r.aircraft_id), "TST9");
     assert_eq!(code(r.ac_type), "A320");
     assert_eq!(code(r.runway), "04L");
@@ -638,7 +663,9 @@ fn stats_count_kinds_errors_and_per_field_presence_and_nothing_else() {
     assert_eq!(st.tais_present[TaisField::TrackNum as usize], 2);
     assert_eq!(st.tais_errors[TaisField::TrackNum as usize], 1);
     assert_eq!(st.tais_present[TaisField::Acid as usize], 1);
-    assert_eq!(st.tais_present[TaisField::Lon as usize], 3);
+    // Lon: present in both full records; the malformed record's lon is refused as the half of
+    // a pair whose lat is out of range.
+    assert_eq!(st.tais_present[TaisField::Lon as usize], 2);
     assert_eq!(st.field_error_kinds[FieldErrorKind::Syntax as usize], 5);
     assert_eq!(st.field_error_kinds[FieldErrorKind::Range as usize], 2);
     assert_eq!(st.field_error_kinds[FieldErrorKind::Empty as usize], 1);
@@ -725,10 +752,10 @@ fn text_is_trimmed_and_references_and_cdata_are_decoded_before_parsing() {
     let m = tais(&fixture("tais_text_forms.xml"));
     assert!(m.errors.is_empty(), "{:?}", m.errors);
     let r = &m.records[0];
-    assert_eq!(r.track_num, 42);
-    assert_eq!(r.lat_e7, 405_000_000);
-    assert_eq!(r.lon_e7, 102_500_000);
-    assert_eq!(r.reported_beacon, 7);
+    assert_eq!(r.track_num, Some(42));
+    assert_eq!(r.lat_e7, Some(405_000_000));
+    assert_eq!(r.lon_e7, Some(102_500_000));
+    assert_eq!(r.reported_beacon, Some(7));
 }
 
 // REQ: OA-STD-022
@@ -783,7 +810,7 @@ fn messages_framed_in_a_feed_parse_to_the_same_counts_as_direct_parsing() {
         let len = encode_frame(&mut out, 1, 0, i as u64, 0, 0, &fixture(n)).unwrap();
         stream.extend_from_slice(&out[..len]);
     }
-    // Optionally leave the synthetic feed on disk to smoke-test the summary example.
+    // Optionally leave the synthetic feed on disk for a manual smoke test of a feed reader.
     if let Ok(path) = std::env::var("OA_STDDS_SYNTH_OUT") {
         std::fs::write(path, &stream).unwrap();
     }
@@ -857,7 +884,7 @@ fn forms_the_real_feed_uses_are_accepted_and_damaged_text_is_still_refused() {
     // A heading printed as a binary double (13 fraction digits) is a heading.
     let m = smes_rec("<movement><heading>123.4567890123456</heading></movement>");
     assert!(m.errors.is_empty(), "{:?}", m.errors);
-    assert_eq!(m.records[0].heading_cdeg, 12_346);
+    assert_eq!(m.records[0].heading_cdeg, Some(12_346));
     // Still bounded: a heading past a circle is out of range.
     let m = smes_rec("<movement><heading>360.5000000000000</heading></movement>");
     assert_eq!(m.errors[0].kind, FieldErrorKind::Range);
@@ -932,20 +959,20 @@ fn track_coast_decodes_true_false_absent_and_unreadable() {
         "{:?}",
         t.errors
     );
-    assert!(t.records[0].coast);
+    assert_eq!(t.records[0].coast, Some(true));
     assert_ne!(
         t.records[0].present & (1 << TaisField::TrackCoast as u32),
         0
     );
     let f = tais_rec("<track><coast>0</coast></track>");
-    assert!(!f.records[0].coast);
+    assert_eq!(f.records[0].coast, Some(false));
     assert_ne!(
         f.records[0].present & (1 << TaisField::TrackCoast as u32),
         0
     );
     // Absent stays absent: not present, and not false-counted.
     let a = tais_rec("<track><adsb>true</adsb></track>");
-    assert!(!a.records[0].coast);
+    assert_eq!(a.records[0].coast, None);
     assert_eq!(
         a.records[0].present & (1 << TaisField::TrackCoast as u32),
         0
@@ -990,7 +1017,7 @@ fn track_flags_decode_and_the_stats_keep_a_histogram_of_them() {
     assert!(m.errors.is_empty(), "{:?}", m.errors);
     assert_eq!(
         (r.pseudo, r.frozen, r.is_new, r.adsb),
-        (false, true, true, false)
+        (Some(false), Some(true), Some(true), Some(false))
     );
     assert_eq!(m.unknown_elements, 0);
     let bad = tais_rec("<track><adsb>maybe</adsb></track>");
@@ -1033,8 +1060,8 @@ fn the_record_header_decodes_and_latency_and_distinct_sources_are_counted() {
     assert_eq!(code(r.rec_type), "TAIS");
     assert_eq!(code(r.rec_src), "ZZ1");
     assert_eq!(code(r.rec_stars_src_id), "ZZA1");
-    assert_eq!(r.rec_stars_tod_ms, 11_045_600);
-    assert_eq!(r.rec_safa_receipt_ms, FULL_TS_MS);
+    assert_eq!(r.rec_stars_tod_ms, Some(11_045_600));
+    assert_eq!(r.rec_safa_receipt_ms, Some(FULL_TS_MS));
     let mut p = parser();
     let mut st = new_stats();
     // Latencies 78 ms, 5 ms, -22 ms, 20 ms.
@@ -1183,7 +1210,7 @@ fn asdex_status_sub_elements_stay_unknown_and_counted() {
         "<status><vertRate>-300</vertRate><mon>1</mon><src>x</src><nc>2</nc></status><targetExtent>1</targetExtent>",
     );
     assert!(m.errors.is_empty(), "{:?}", m.errors);
-    assert_eq!(m.records[0].vvert_ftmin, -300);
+    assert_eq!(m.records[0].vvert_ftmin, Some(-300));
     assert_eq!(m.unknown_elements, 4);
     let mut p = parser();
     let mut st = new_stats();
@@ -1405,7 +1432,7 @@ fn integer_fields_take_whole_numbers_only() {
     let m = smes_rec(
         "<position><altitude>125.5</altitude></position><status><vertRate>12.5</vertRate></status>",
     );
-    assert_eq!(m.records[0].altitude_ft, 126);
+    assert_eq!(m.records[0].altitude_ft, Some(126));
     assert_eq!(m.errors.len(), 1);
     assert_eq!(m.errors[0].field, "status/vertRate");
     let m = tais_rec("<recSTARSTimestamp>0</recSTARSTimestamp>");
@@ -1416,10 +1443,10 @@ fn integer_fields_take_whole_numbers_only() {
 #[test]
 fn bounds_are_checked_on_the_exact_value_and_a_heading_stays_below_360() {
     let heading = |v: &str| smes_rec(&format!("<movement><heading>{v}</heading></movement>"));
-    assert_eq!(heading("0").records[0].heading_cdeg, 0);
-    assert_eq!(heading("359.99").records[0].heading_cdeg, 35_999);
+    assert_eq!(heading("0").records[0].heading_cdeg, Some(0));
+    assert_eq!(heading("359.99").records[0].heading_cdeg, Some(35_999));
     // Under 360 by less than half the unit: in range, and the stored value wraps to 0.
-    assert_eq!(heading("359.9951").records[0].heading_cdeg, 0);
+    assert_eq!(heading("359.9951").records[0].heading_cdeg, Some(0));
     for bad in ["360", "360.0", "360.00000001", "-0.001", "361"] {
         assert_eq!(heading(bad).errors[0].kind, FieldErrorKind::Range, "{bad}");
     }
@@ -1436,7 +1463,7 @@ fn bounds_are_checked_on_the_exact_value_and_a_heading_stays_below_360() {
         .iter()
         .any(|e| e.kind == FieldErrorKind::Range));
     // A velocity edge: 3000.004 m/s is past 3000 although it rounds to the edge.
-    let vx = |v: &str| tais_rec(&format!("<track><vx>{v}</vx></track>"));
+    let vx = |v: &str| tais_rec(&format!("<track><vx>{v}</vx><vy>0</vy></track>"));
     assert!(vx("3000").errors.is_empty());
     assert_eq!(vx("3000.004").errors[0].kind, FieldErrorKind::Range);
     assert_eq!(vx("-3000.004").errors[0].kind, FieldErrorKind::Range);
@@ -1528,7 +1555,7 @@ fn a_status_key_or_value_over_the_limit_is_counted_and_never_silent() {
 fn only_fields_in_the_root_namespace_or_none_are_read_and_others_are_unknown() {
     // Children unqualified (the real feed): read.
     let m = tais_rec("<track><trackNum>5</trackNum></track>");
-    assert_eq!(m.records[0].track_num, 5);
+    assert_eq!(m.records[0].track_num, Some(5));
     // A child in a foreign namespace is unknown and counted, with nothing below it read.
     let xml = tais_xml(
         r#"<record><track xmlns="urn:other"><trackNum>5</trackNum></track><f:track xmlns:f="urn:other"><trackNum>6</trackNum></f:track></record><x:record xmlns:x="urn:other"><track><trackNum>7</trackNum></track></x:record>"#,
@@ -1565,7 +1592,7 @@ fn only_fields_in_the_root_namespace_or_none_are_read_and_others_are_unknown() {
     )
     .unwrap()
     {
-        Message::Tais(m) => assert_eq!(m.records[0].track_num, 9),
+        Message::Tais(m) => assert_eq!(m.records[0].track_num, Some(9)),
         other => panic!("{other:?}"),
     }
 }
@@ -1576,7 +1603,7 @@ fn an_r_attribute_other_than_one_or_zero_is_a_field_error_and_unknown_paths_are_
     let m = tais_rec(
         r#"<track><trackNum r="0">5</trackNum><lat r="2">1</lat><lon r="">1</lon></track>"#,
     );
-    assert_eq!(m.records[0].track_num, 5);
+    assert_eq!(m.records[0].track_num, Some(5));
     assert_eq!(m.errors.len(), 2);
     assert!(m.errors.iter().all(|e| e.kind == FieldErrorKind::Syntax));
     // An unknown path longer than the cap is stored cut, and the same cut path merges.
@@ -1813,4 +1840,290 @@ fn the_production_window_has_a_margin_that_covers_the_rounding_of_a_fraction() {
         parse_message(&mut p, at(t).as_bytes(), &limits, &mut st).unwrap();
         assert_eq!((st.sealed_window_dropped, st.records), (0, 1), "{t}");
     }
+}
+
+fn smes_stats(body: &str) -> (oa_stdds::SmesMessage, oa_stdds::Stats) {
+    let xml = format!(
+        r#"<a:asdexMsg xmlns:a="{SMES_NS}"><positionReport>{body}</positionReport></a:asdexMsg>"#
+    );
+    let mut st = new_stats();
+    let m = match parse_message(
+        &mut parser(),
+        xml.as_bytes(),
+        &Limits::new(oa_sealed::DropWindow::empty_for_tests_and_fuzz()),
+        &mut st,
+    )
+    .unwrap()
+    {
+        Message::Smes(m) => m,
+        other => panic!("not SMES: {other:?}"),
+    };
+    (m, st)
+}
+
+fn tais_stats(body: &str) -> (oa_stdds::TaisMessage, oa_stdds::Stats) {
+    let xml = format!(
+        r#"<a:TATrackAndFlightPlan xmlns:a="{TAIS_NS}"><record>{body}</record></a:TATrackAndFlightPlan>"#
+    );
+    let mut st = new_stats();
+    let m = match parse_message(
+        &mut parser(),
+        xml.as_bytes(),
+        &Limits::new(oa_sealed::DropWindow::empty_for_tests_and_fuzz()),
+        &mut st,
+    )
+    .unwrap()
+    {
+        Message::Tais(m) => m,
+        other => panic!("not TAIS: {other:?}"),
+    };
+    (m, st)
+}
+
+// REQ: OA-STD-044
+#[test]
+fn a_field_absent_from_a_record_is_none_never_zero_or_false() {
+    // The record has only a track number. Every other numeric field and every flag is absent, so
+    // each is None: 0 feet, 0 cm/s, latitude 0 and `false` are all real values it must not read as.
+    let t = tais_rec("<track><trackNum>7</trackNum></track>");
+    let r = &t.records[0];
+    assert_eq!(r.track_num, Some(7));
+    assert_eq!(
+        (r.lat_e7, r.lon_e7, r.vx_cmps, r.vy_cmps, r.vvert_ftmin),
+        (None, None, None, None, None)
+    );
+    assert_eq!(
+        (r.reported_alt_ft, r.requested_alt_ft, r.assigned_alt_ft),
+        (None, None, None)
+    );
+    assert_eq!(
+        (r.mrt_time_ms, r.rec_safa_receipt_ms, r.rec_stars_tod_ms),
+        (None, None, None)
+    );
+    assert_eq!((r.mode_s_addr, r.sfpn), (None, None));
+    assert_eq!((r.reported_beacon, r.assigned_beacon), (None, None));
+    assert_eq!(
+        (r.pseudo, r.frozen, r.coast, r.is_new, r.adsb),
+        (None, None, None, None, None)
+    );
+    assert_eq!((r.plan_delete, r.plan_suspended), (None, None));
+    // The same for a position report with only a sequence number.
+    let s = smes_rec("<seqNum>5</seqNum>");
+    let r = &s.records[0];
+    assert_eq!(r.seq_num, Some(5));
+    assert_eq!(
+        (
+            r.lat_e7,
+            r.lon_e7,
+            r.altitude_ft,
+            r.heading_cdeg,
+            r.speed_cmps
+        ),
+        (None, None, None, None, None)
+    );
+    assert_eq!(
+        (r.vx_cmps, r.vy_cmps, r.vvert_ftmin, r.time_ms),
+        (None, None, None, None)
+    );
+    assert_eq!((r.track_num, r.mode_s_addr, r.mode3a), (None, None, None));
+    assert_eq!((r.nic, r.sil, r.nacp), (None, None, None));
+    // A flag that is present reads as present: `false` is Some(false), not absent.
+    let f = tais_rec("<track><coast>false</coast></track>");
+    assert_eq!(f.records[0].coast, Some(false));
+    // A zero value that is present reads as Some(0): the two are told apart.
+    let z = smes_rec("<position><altitude>0</altitude></position>");
+    assert_eq!(z.records[0].altitude_ft, Some(0));
+}
+
+// REQ: OA-STD-045
+#[test]
+fn a_position_or_velocity_with_one_half_not_ok_keeps_neither_half() {
+    // Expected: the good half and the bad half both end absent, the bad half's own error is kept
+    // (Range for 200 degrees, Syntax for text), and the good half gets a PairIncomplete error.
+    let one = |m: &oa_stdds::TaisMessage, bits: u64| {
+        let r = &m.records[0];
+        assert_eq!((r.lat_e7, r.lon_e7), (None, None));
+        assert_eq!(r.present & bits, 0);
+        assert_eq!((r.errors | r.invalidated) & bits, bits);
+    };
+    let pos = tais_bit(TaisField::Lat) | tais_bit(TaisField::Lon);
+    let range = tais_rec("<track><lat>40</lat><lon>200</lon></track>");
+    one(&range, pos);
+    assert_eq!(range.errors.len(), 2);
+    assert_eq!(
+        (range.errors[0].field, range.errors[0].kind),
+        ("track/lon", FieldErrorKind::Range)
+    );
+    assert_eq!(
+        (range.errors[1].field, range.errors[1].kind),
+        ("track/lat", FieldErrorKind::PairIncomplete)
+    );
+    let syn = tais_rec("<track><lat>40</lat><lon>west</lon></track>");
+    one(&syn, pos);
+    assert_eq!(syn.errors[0].kind, FieldErrorKind::Syntax);
+    assert_eq!(syn.errors[1].kind, FieldErrorKind::PairIncomplete);
+    // The order does not matter: bad lat with good lon.
+    let rev = tais_rec("<track><lat>95</lat><lon>10</lon></track>");
+    one(&rev, pos);
+    assert_eq!(rev.errors[1].field, "track/lon");
+    // An invalidated half (r="1") is absent too, so the other half goes.
+    let inv = tais_rec(r#"<track><lat r="1">40</lat><lon>10</lon></track>"#);
+    one(&inv, pos);
+    // Both halves good stay.
+    let ok = tais_rec("<track><lat>40</lat><lon>10</lon></track>");
+    assert_eq!(
+        (ok.records[0].lat_e7, ok.records[0].lon_e7),
+        (Some(400_000_000), Some(100_000_000))
+    );
+    // Velocity is a pair as well: vx good, vy out of range (3001 m/s).
+    let v = tais_rec("<track><vx>5</vx><vy>3001</vy></track>");
+    assert_eq!((v.records[0].vx_cmps, v.records[0].vy_cmps), (None, None));
+    assert_eq!(v.errors[1].kind, FieldErrorKind::PairIncomplete);
+    assert_eq!(v.errors[1].field, "track/vx");
+    // SMES: the same for both pairs.
+    let s = smes_rec("<position><latitude>40</latitude><longitude>200</longitude></position>");
+    assert_eq!((s.records[0].lat_e7, s.records[0].lon_e7), (None, None));
+    assert_eq!(s.errors[1].kind, FieldErrorKind::PairIncomplete);
+    let s = smes_rec("<position><latitude>40</latitude><longitude>x</longitude></position>");
+    assert_eq!((s.records[0].lat_e7, s.records[0].lon_e7), (None, None));
+    assert_eq!(s.errors[0].kind, FieldErrorKind::Syntax);
+    let s = smes_rec("<movement><vx>1</vx><vy>bad</vy></movement>");
+    assert_eq!((s.records[0].vx_cmps, s.records[0].vy_cmps), (None, None));
+    assert_eq!(s.errors[1].field, "movement/vx");
+}
+
+// REQ: OA-STD-046
+#[test]
+fn quality_fields_are_parsed_in_range_and_skipped_paths_are_counted() {
+    // SMES NIC and NACp take 0 to 11 and SIL 0 to 3 (DO-260B): each edge is read, one past is a
+    // Range field error and the field is absent.
+    let (ok, _) = smes_stats("<status><nic>11</nic><sil>3</sil><NACp>11</NACp></status>");
+    assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+    let r = &ok.records[0];
+    assert_eq!((r.nic, r.sil, r.nacp), (Some(11), Some(3), Some(11)));
+    let (lo, _) = smes_stats("<status><nic>0</nic><sil>0</sil><NACp>0</NACp></status>");
+    let r = &lo.records[0];
+    assert_eq!((r.nic, r.sil, r.nacp), (Some(0), Some(0), Some(0)));
+    let (bad, _) = smes_stats("<status><nic>12</nic><sil>4</sil><NACp>12</NACp></status>");
+    let r = &bad.records[0];
+    assert_eq!((r.nic, r.sil, r.nacp), (None, None, None));
+    let names: Vec<_> = bad.errors.iter().map(|e| (e.field, e.kind)).collect();
+    assert_eq!(
+        names,
+        [
+            ("status/nic", FieldErrorKind::Range),
+            ("status/sil", FieldErrorKind::Range),
+            ("status/NACp", FieldErrorKind::Range)
+        ]
+    );
+    // TAIS flightPlan delete and suspended are booleans.
+    let (t, _) =
+        tais_stats("<flightPlan><delete>true</delete><suspended>0</suspended></flightPlan>");
+    assert_eq!(t.records[0].plan_delete, Some(true));
+    assert_eq!(t.records[0].plan_suspended, Some(false));
+    // Skipped paths: every one met is counted per path. Two scratchPad1, one rnav, one
+    // equipmentSuffix, one enhancedData below the record: 2, 1, 1, 1.
+    let (t, st) = tais_stats(
+        "<flightPlan><scratchPad1>A</scratchPad1><scratchPad1>B</scratchPad1><rnav>1</rnav>\
+         <equipmentSuffix>W</equipmentSuffix></flightPlan><enhancedData><x>1</x></enhancedData>",
+    );
+    assert_eq!(t.unknown_elements, 0);
+    let want = vec![
+        ("flightPlan/scratchPad1".to_string(), 2),
+        ("flightPlan/rnav".to_string(), 1),
+        ("flightPlan/equipmentSuffix".to_string(), 1),
+        ("enhancedData".to_string(), 1),
+    ];
+    assert_eq!(t.skipped, want);
+    // The stats carry them with the product named; the record element itself is not a skip.
+    let in_stats: Vec<_> = st.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    assert_eq!(
+        in_stats,
+        [
+            ("tais flightPlan/scratchPad1", 2),
+            ("tais flightPlan/rnav", 1),
+            ("tais flightPlan/equipmentSuffix", 1),
+            ("tais enhancedData", 1)
+        ]
+    );
+    // SMES: status/vs, status/ud and movement/ax are skipped; nic/sil/NACp are read, not skipped.
+    let (s, st) = smes_stats(
+        "<status><vs>1</vs><ud>2</ud><sil>3</sil></status><movement><ax>0.1</ax></movement>",
+    );
+    assert_eq!(s.unknown_elements, 0);
+    let in_stats: Vec<_> = st.skipped.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    assert_eq!(
+        in_stats,
+        [
+            ("smes status/vs", 1),
+            ("smes status/ud", 1),
+            ("smes movement/ax", 1)
+        ]
+    );
+    // A second message adds to the same counts.
+    let mut p = parser();
+    let mut st = new_stats();
+    let xml = format!(
+        r#"<a:asdexMsg xmlns:a="{SMES_NS}"><positionReport><wake>L</wake></positionReport></a:asdexMsg>"#
+    );
+    let lim = Limits::new(oa_sealed::DropWindow::empty_for_tests_and_fuzz());
+    for _ in 0..2 {
+        parse_message(&mut p, xml.as_bytes(), &lim, &mut st).unwrap();
+    }
+    assert_eq!(st.skipped, [("smes wake".to_string(), 2)]);
+}
+
+// REQ: OA-STD-011
+#[test]
+fn field_errors_past_the_limit_reach_the_stats() {
+    // Two records of three refused fields each against a limit of four kept errors: two are
+    // dropped, and the stats say so.
+    let bad = "<record><track><lat>x</lat><lon>x</lon><vx>x</vx></track></record>";
+    let xml = format!(
+        r#"<a:TATrackAndFlightPlan xmlns:a="{TAIS_NS}">{}</a:TATrackAndFlightPlan>"#,
+        bad.repeat(2)
+    );
+    let lim = Limits {
+        max_errors: 4,
+        ..Limits::new(oa_sealed::DropWindow::empty_for_tests_and_fuzz())
+    };
+    let mut st = new_stats();
+    parse_message(&mut parser(), xml.as_bytes(), &lim, &mut st).unwrap();
+    assert_eq!(st.errors_dropped, 2);
+    // The same for SMES: one report of three refused fields against a limit of one.
+    let xml = format!(
+        r#"<a:asdexMsg xmlns:a="{SMES_NS}"><positionReport><seqNum>x</seqNum><track>x</track><tgtType>*</tgtType></positionReport></a:asdexMsg>"#
+    );
+    let lim = Limits {
+        max_errors: 1,
+        ..Limits::new(oa_sealed::DropWindow::empty_for_tests_and_fuzz())
+    };
+    let mut st = new_stats();
+    parse_message(&mut parser(), xml.as_bytes(), &lim, &mut st).unwrap();
+    assert_eq!(st.errors_dropped, 2);
+}
+
+// REQ: OA-STD-047
+#[test]
+fn a_mode_s_address_is_exactly_six_hex_digits() {
+    // 1 to 5 digits and 7 are refused, 6 are read (24 bits, either case).
+    for bad in ["", "1", "abc12", "A1B2C", "1234567"] {
+        assert_eq!(parse_hex24(bad.as_bytes()), None, "{bad:?}");
+    }
+    assert_eq!(parse_hex24(b"000001"), Some(1));
+    assert_eq!(parse_hex24(b"ffffff"), Some(0xFF_FFFF));
+    // Through the parsers: a short address is a counted Syntax error and the field is absent,
+    // never an address read from its low digits.
+    let t = tais_rec("<track><acAddress>abc12</acAddress></track>");
+    assert_eq!(t.records[0].mode_s_addr, None);
+    assert_eq!(
+        (t.errors[0].field, t.errors[0].kind),
+        ("track/acAddress", FieldErrorKind::Syntax)
+    );
+    let s = smes_rec("<flightId><acAddress>1</acAddress></flightId>");
+    assert_eq!(s.records[0].mode_s_addr, None);
+    assert_eq!(
+        (s.errors[0].field, s.errors[0].kind),
+        ("flightId/acAddress", FieldErrorKind::Syntax)
+    );
 }

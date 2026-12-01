@@ -346,7 +346,7 @@ class Grib2Field:
     forecast_time_unit: int
     reference_time: tuple[int, int, int, int, int, int]
     forecast_time: int
-    level_value: float
+    level_value: float  # NaN when the message gives the surface no value; never 0
     interval_present: bool
     interval_ranges: int
     interval_statistic: int

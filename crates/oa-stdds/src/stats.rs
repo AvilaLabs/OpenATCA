@@ -95,6 +95,11 @@ pub struct Stats {
     pub empty_records: u64,
     /// Fields marked `r="1"` by the sender.
     pub invalidated: u64,
+    /// Field errors past [`Limits::max_errors`]: counted here, not kept in the message.
+    pub errors_dropped: u64,
+    /// Known elements met and not read, as `product path` text (`tais flightPlan/rnav`) and
+    /// count. The paths are those of the fixed skip tables, so the list is bounded by them.
+    pub skipped: Vec<(String, u64)>,
     /// Field errors per [`crate::FieldErrorKind`].
     pub field_error_kinds: [u64; ERROR_KIND_COUNT],
     /// TAIS records in which each field was present and valid.
@@ -151,6 +156,8 @@ pub fn new_stats() -> Stats {
         records_with_errors: 0,
         empty_records: 0,
         invalidated: 0,
+        errors_dropped: 0,
+        skipped: Vec::new(),
         field_error_kinds: [0; ERROR_KIND_COUNT],
         tais_present: [0; TAIS_FIELD_COUNT],
         tais_errors: [0; TAIS_FIELD_COUNT],
@@ -254,6 +261,17 @@ impl Stats {
         }
     }
 
+    fn merge_skipped(&mut self, product: &str, skipped: &[(String, u64)]) {
+        for (t, n) in skipped {
+            let t = format!("{product} {t}");
+            if let Some(e) = self.skipped.iter_mut().find(|(k, _)| *k == t) {
+                e.1 += n;
+            } else {
+                self.skipped.push((t, *n));
+            }
+        }
+    }
+
     fn merge_unknown(&mut self, unknown: &[(String, u64)], dropped: u64, limits: &Limits) {
         self.unknown_overflow += dropped;
         for (t, n) in unknown {
@@ -281,6 +299,8 @@ impl Stats {
     ) {
         self.invalidated += invalidated;
         self.observe_errors(&m.errors);
+        self.errors_dropped += m.errors_dropped;
+        self.merge_skipped("tais", &m.skipped);
         self.merge_unknown(unknown, dropped, limits);
         for r in &m.records {
             self.records += 1;
@@ -293,18 +313,12 @@ impl Stats {
             bump_bits(&mut self.tais_present, r.present);
             bump_bits(&mut self.tais_errors, r.errors);
             bump_bits(&mut self.tais_present_empty, r.present_empty);
-            let has = |f: TaisField| r.present & (1u64 << (f as u32)) != 0;
-            for (i, (f, v)) in [
-                (TaisField::TrackPseudo, r.pseudo),
-                (TaisField::TrackFrozen, r.frozen),
-                (TaisField::TrackNew, r.is_new),
-                (TaisField::TrackAdsb, r.adsb),
-                (TaisField::TrackCoast, r.coast),
-            ]
-            .into_iter()
-            .enumerate()
+            for (i, v) in [r.pseudo, r.frozen, r.is_new, r.adsb, r.coast]
+                .into_iter()
+                .enumerate()
             {
-                if has(f) {
+                // Only a flag that was read is counted; an absent one is in no bucket.
+                if let Some(v) = v {
                     if let Some(c) = self
                         .tais_flags
                         .get_mut(i)
@@ -314,13 +328,13 @@ impl Stats {
                     }
                 }
             }
-            if has(TaisField::RecStarsTimestamp) && has(TaisField::RecSafaReceiptTime) {
+            let has = |f: TaisField| r.present & (1u64 << (f as u32)) != 0;
+            if let (Some(receipt), Some(tod)) = (r.rec_safa_receipt_ms, r.rec_stars_tod_ms) {
                 // Receipt time of day minus the STARS time of day, wrapped into a day and then
                 // folded into -12 h..=12 h, so a skew of a few seconds is negative and a true
                 // midnight crossing is a small positive latency.
-                let mut d = (r.rec_safa_receipt_ms.rem_euclid(86_400_000)
-                    - i64::from(r.rec_stars_tod_ms))
-                .rem_euclid(86_400_000);
+                let mut d =
+                    (receipt.rem_euclid(86_400_000) - i64::from(tod)).rem_euclid(86_400_000);
                 if d > 43_200_000 {
                     d -= 86_400_000;
                 }
@@ -367,6 +381,8 @@ impl Stats {
     ) {
         self.invalidated += invalidated;
         self.observe_errors(&m.errors);
+        self.errors_dropped += m.errors_dropped;
+        self.merge_skipped("smes", &m.skipped);
         self.merge_unknown(unknown, dropped, limits);
         for r in &m.records {
             self.records += 1;

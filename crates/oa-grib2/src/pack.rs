@@ -1,4 +1,4 @@
-//! Data representation (section 5), data (section 7) and bitmap (section 6). Core (pure).
+//! Data representation (section 5), data (section 7) and bitmap (section 6). Pure, no I/O.
 //!
 //! * 5.0 simple packing; 5.2 complex packing (groups); 5.3 complex packing with spatial
 //!   differencing of order 1 or 2; 5.40 JPEG 2000 (lossless, decoded by `oa-j2k`). 5.41 (PNG)
@@ -87,8 +87,8 @@ pub fn parse_repr(sect: &[u8]) -> Result<Repr, Grib2Error> {
         return Err(Grib2Error::BadPacking("scale factor out of range"));
     }
     if template == 40 {
-        // Octet 22: type of original field values (any); 23: compression type, 0 = lossless.
-        // The codestream says what it holds, but a section that admits to lossy compression
+        // Octet 21: type of original field values (any). Octet 22 (index 21): compression type,
+        // 0 = lossless. The codestream says what it holds, but a section that admits to lossy compression
         // is not a field this decoder vouches for.
         if u8_at(sect, 21).ok_or_else(|| t.clone())? != 0 {
             return Err(Grib2Error::BadPacking("lossy JPEG 2000 compression"));

@@ -1,4 +1,4 @@
-//! Messages and sections 0-8, and the decoded [`Field`]. Core (pure): bytes in, fields out.
+//! Messages and sections 0-8, and the decoded [`Field`]. Pure: bytes in, fields out, no I/O.
 //!
 //! A message is `GRIB` (section 0), identification (1), optional local use (2), then one or more
 //! fields, each `[3] 4 5 6 7`: the grid (3) may be omitted when the previous field's grid holds,

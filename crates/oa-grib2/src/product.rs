@@ -1,4 +1,4 @@
-//! Product definition (section 4): what a field is, at what level, for what time. Core (pure).
+//! Product definition (section 4): what a field is, at what level, for what time. Pure, no I/O.
 //!
 //! Templates 4.0 (analysis or forecast at a point in time) and 4.8 (statistical interval) are
 //! read, and so are their ensemble forms 4.1 and 4.11 (GEFS); all four share the same first 34
@@ -69,12 +69,14 @@ pub fn parameter_name(p: Parameter) -> Option<&'static str> {
 }
 
 /// A fixed surface: its code (table 4.5) and its value in the code's unit (Pa for isobaric,
-/// m for height above ground), already scaled.
+/// m for height above ground), already scaled. `value` is `None` when the message gives the
+/// surface no value (type 255, or scale and value octets all ones): a missing level is not
+/// level 0, which is a real value (0 m above ground).
 #[derive(Debug, Clone, Copy, PartialEq)]
 // A7.2: cold struct, size guard waived
 pub struct Level {
     pub kind: u8,
-    pub value: f32,
+    pub value: Option<f32>,
 }
 
 /// Reference time of the data (section 1), as written, validated for calendar ranges.
@@ -154,21 +156,24 @@ pub fn parse_product(sect: &[u8]) -> Result<Product, Grib2Error> {
     let forecast_time = be(sect, 18, 4).ok_or_else(|| t.clone())? as u32;
     let kind = u8_at(sect, 22).ok_or_else(|| t.clone())?;
     let level = if kind == LEVEL_NONE {
-        Level { kind, value: 0.0 }
+        Level { kind, value: None }
     } else {
         let scale_raw = u8_at(sect, 23).ok_or_else(|| t.clone())?;
         let scale = sign_mag(sect, 23, 1).ok_or_else(|| t.clone())?;
         let scaled_raw = be(sect, 24, 4).ok_or_else(|| t.clone())?;
         if scale_raw == 0xFF && scaled_raw == 0xFFFF_FFFF {
             // Both octets all ones is "missing": a surface that has no value (ground, MSL).
-            Level { kind, value: 0.0 }
+            Level { kind, value: None }
         } else {
             // Scale factor is a power of ten: value = scaled * 10^-scale.
             let v = (scaled_raw as f64 * 10f64.powi(-(scale as i32))) as f32;
             if !v.is_finite() {
                 return Err(Grib2Error::BadProduct("level value is not finite"));
             }
-            Level { kind, value: v }
+            Level {
+                kind,
+                value: Some(v),
+            }
         }
     };
     // Octet 35 starts the end-of-interval time in 4.8; 4.11 puts three ensemble octets before it.

@@ -1,4 +1,4 @@
-//! Bounds-checked big-endian readers. Core (pure). Every read returns `None` past the end, so no
+//! Bounds-checked big-endian readers. Pure, no I/O. Every read returns `None` past the end, so no
 //! caller can index out of range.
 
 /// Big-endian unsigned integer of `n` bytes (n <= 8) at `pos`.

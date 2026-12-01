@@ -1,5 +1,5 @@
 //! The `.idx` inventory that NOAA publishes beside each GRIB2 file (wgrib2 `-s` style), used to
-//! find the byte range of one field for an HTTP range request. Core (pure).
+//! find the byte range of one field for an HTTP range request. Pure, no I/O.
 //!
 //! A line is `msg:offset:d=YYYYMMDDHH:VAR:level:forecast:` with optional further fields, for
 //! example `12:345678:d=2026111418:UGRD:250 mb:anl:`. A message that holds several fields

@@ -235,9 +235,11 @@ pub fn parse_beacon(s: &[u8]) -> Option<u16> {
     Some(v)
 }
 
-/// A Mode S aircraft address: 1 to 6 hexadecimal digits (either case) as a 24-bit number.
+/// A Mode S aircraft address: exactly 6 hexadecimal digits (either case) as a 24-bit number. A
+/// shorter text is refused, not padded: an address read from its low digits could be a different
+/// aircraft's.
 pub fn parse_hex24(s: &[u8]) -> Option<u32> {
-    if s.is_empty() || s.len() > 6 {
+    if s.len() != 6 {
         return None;
     }
     let mut v = 0u32;

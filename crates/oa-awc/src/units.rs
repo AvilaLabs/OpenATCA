@@ -1,4 +1,4 @@
-//! Units, time and identifiers. Core (pure).
+//! Units, time and identifiers. Pure, no I/O.
 //!
 //! Units used by the tables (the names carry them):
 //! * pressure: hectopascals in tenths (`_dhpa`); the API's `altim` is hPa with one decimal.

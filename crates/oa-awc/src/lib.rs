@@ -54,7 +54,7 @@ pub use pirep::{
 };
 pub use taf::{
     finalize_taf, new_taf_table, parse_taf, taf_len, taf_periods, taf_raw, TafDedupe, TafStats,
-    TafTable,
+    TafTable, FLAG_CEILING_UNKNOWN,
 };
 pub use units::{indicated_altitude_ft, pack_ident, parse_iso_ms, unpack_ident};
 

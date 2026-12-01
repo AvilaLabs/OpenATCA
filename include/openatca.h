@@ -236,7 +236,7 @@ typedef struct OaGrib2Field {
     uint8_t level_kind, forecast_time_unit;
     OaGrib2Time reference_time;
     uint32_t forecast_time;
-    float level_value;
+    float level_value; /* NaN when the message gives the surface no value; never 0 */
     uint8_t interval_present, interval_ranges, interval_statistic, reserved0;
     OaGrib2Time interval_end;
     uint32_t nx, ny;

@@ -35,8 +35,10 @@
 //! counted, not an error.
 
 use crate::kind::{children, in_message_ns, name_of, Kind};
-use crate::walk::{elem_offset, prescan, text_index, walk, Got, Sink, Slot, Spec, Val};
-use crate::{FieldError, FieldErrorKind, Limits, Stats, StdError};
+use crate::walk::{
+    elem_offset, prescan, refuse_half_pair, text_index, walk, Got, Sink, Slot, Spec, Val,
+};
+use crate::{FieldError, Limits, Stats, StdError};
 use oa_xml::{Doc, ElemIx};
 
 /// The fields of a TAIS record, in bit order of [`TaisRecord::present`] and friends.
@@ -80,10 +82,12 @@ pub enum TaisField {
     RecStarsTimestamp,
     RecSafaReceiptTime,
     TrackCoast,
+    PlanDelete,
+    PlanSuspended,
 }
 
 /// Number of [`TaisField`] values.
-pub const TAIS_FIELD_COUNT: usize = 37;
+pub const TAIS_FIELD_COUNT: usize = 39;
 
 /// Field names, in order; the element path below `record` with the unit where it has one.
 pub const TAIS_FIELD_NAMES: [&str; TAIS_FIELD_COUNT] = [
@@ -124,6 +128,8 @@ pub const TAIS_FIELD_NAMES: [&str; TAIS_FIELD_COUNT] = [
     "recSTARSTimestamp",
     "recSAFAReceiptTime",
     "track/coast",
+    "flightPlan/delete",
+    "flightPlan/suspended",
 ];
 
 const ALT: Val = Val::Int {
@@ -294,6 +300,14 @@ const SPECS: [Spec; TAIS_FIELD_COUNT] = [
         path: &["track", "coast"],
         val: Val::Flag,
     },
+    Spec {
+        path: &["flightPlan", "delete"],
+        val: Val::Flag,
+    },
+    Spec {
+        path: &["flightPlan", "suspended"],
+        val: Val::Flag,
+    },
 ];
 
 /// The message-level fields, read with the same walker as a record's: `src`, the producing TRACON.
@@ -305,12 +319,11 @@ const ROOT_NAMES: [&str; 1] = ["src"];
 /// Under the root, the records are read apart.
 const ROOT_SKIP: [&[&str]; 1] = [&["record"]];
 
-/// Known elements that are deliberately not read (not counted as unknown).
-const SKIP: [&[&str]; 7] = [
+/// Known elements that are deliberately not read (not counted as unknown); each met one is
+/// counted per path in [`TaisMessage::skipped`].
+const SKIP: [&[&str]; 5] = [
     &["flightPlan", "scratchPad1"],
     &["flightPlan", "scratchPad2"],
-    &["flightPlan", "delete"],
-    &["flightPlan", "suspended"],
     &["flightPlan", "rnav"],
     &["flightPlan", "equipmentSuffix"],
     &["enhancedData"],
@@ -330,34 +343,34 @@ pub struct TaisRecord {
     pub present_empty: u64,
     /// Byte offset of the `record` element's name in the message.
     pub offset: u32,
-    /// `track/mrtTime` as Unix milliseconds (UTC).
-    pub mrt_time_ms: i64,
+    /// `track/mrtTime` as Unix milliseconds (UTC); `None` if absent or refused.
+    pub mrt_time_ms: Option<i64>,
     /// `track/lat` in 1e-7 degree.
-    pub lat_e7: i32,
+    pub lat_e7: Option<i32>,
     /// `track/lon` in 1e-7 degree.
-    pub lon_e7: i32,
+    pub lon_e7: Option<i32>,
     /// `track/reportedAltitude` in feet (ASSUMED feet).
-    pub reported_alt_ft: i32,
+    pub reported_alt_ft: Option<i32>,
     /// `flightPlan/requestedAltitude` in feet (ASSUMED feet).
-    pub requested_alt_ft: i32,
+    pub requested_alt_ft: Option<i32>,
     /// `flightPlan/assignedAltitude` in feet (ASSUMED feet).
-    pub assigned_alt_ft: i32,
+    pub assigned_alt_ft: Option<i32>,
     /// `track/vx` in centimetres per second (ASSUMED published in m/s, east).
-    pub vx_cmps: i32,
+    pub vx_cmps: Option<i32>,
     /// `track/vy` in centimetres per second (ASSUMED published in m/s, north).
-    pub vy_cmps: i32,
+    pub vy_cmps: Option<i32>,
     /// `track/vVert` in feet per minute (ASSUMED).
-    pub vvert_ftmin: i32,
+    pub vvert_ftmin: Option<i32>,
     /// `track/trackNum`.
-    pub track_num: u32,
+    pub track_num: Option<u32>,
     /// `flightPlan/sfpn`.
-    pub sfpn: u32,
+    pub sfpn: Option<u32>,
     /// `track/acAddress`, the 24-bit Mode S address (ASSUMED hex text).
-    pub mode_s_addr: u32,
+    pub mode_s_addr: Option<u32>,
     /// `track/reportedBeaconCode`: four octal digits read as a decimal number.
-    pub reported_beacon: u16,
+    pub reported_beacon: Option<u16>,
     /// `flightPlan/assignedBeaconCode`: four octal digits read as a decimal number.
-    pub assigned_beacon: u16,
+    pub assigned_beacon: Option<u16>,
     pub track_status: [u8; 8],
     pub acid: [u8; 8],
     pub ac_type: [u8; 8],
@@ -371,14 +384,17 @@ pub struct TaisRecord {
     pub exit_fix: [u8; 8],
     pub plan_type: [u8; 8],
     pub plan_status: [u8; 16],
-    /// `track/pseudo`, `track/frozen`, `track/new`, `track/adsb`, `track/coast` (`xs:boolean`); each meaningful
-    /// only if its bit is set in `present`. `adsb` is the candidate radar-only marker.
-    pub pseudo: bool,
-    pub frozen: bool,
+    /// `track/pseudo`, `track/frozen`, `track/new`, `track/adsb`, `track/coast` and the flight
+    /// plan's `delete` and `suspended` (`xs:boolean`); `None` if absent or refused, never
+    /// `false`. `adsb` is the candidate radar-only marker.
+    pub pseudo: Option<bool>,
+    pub frozen: Option<bool>,
     /// `track/coast`: the position is dead-reckoned, not measured.
-    pub coast: bool,
-    pub is_new: bool,
-    pub adsb: bool,
+    pub coast: Option<bool>,
+    pub is_new: Option<bool>,
+    pub adsb: Option<bool>,
+    pub plan_delete: Option<bool>,
+    pub plan_suspended: Option<bool>,
     /// Record header `recType`, `recSrc` and `recSTARSSrcID`.
     pub rec_type: [u8; 8],
     pub rec_src: [u8; 8],
@@ -386,9 +402,9 @@ pub struct TaisRecord {
     /// `recSTARSTimestamp`: observed as 3 to 8 digits that grow through the day, so read as
     /// milliseconds since midnight UTC (confirmed by the feed latency on real data, see the
     /// module doc).
-    pub rec_stars_tod_ms: i32,
+    pub rec_stars_tod_ms: Option<i32>,
     /// `recSAFAReceiptTime` as Unix milliseconds (UTC).
-    pub rec_safa_receipt_ms: i64,
+    pub rec_safa_receipt_ms: Option<i64>,
 }
 
 /// A whole TAIS message.
@@ -405,6 +421,8 @@ pub struct TaisMessage {
     pub errors_dropped: u64,
     /// Elements outside the known structure (topmost of each subtree).
     pub unknown_elements: u64,
+    /// Known elements met and not read, per path below the record and how often.
+    pub skipped: Vec<(String, u64)>,
 }
 
 /// A bit for field `f`.
@@ -470,6 +488,7 @@ pub fn parse_tais(
             errors: Vec::new(),
             errors_dropped: 0,
             unknown_elements: 0,
+            skipped: Vec::new(),
         });
     }
     let root = ElemIx(0);
@@ -480,8 +499,10 @@ pub fn parse_tais(
         errors: Vec::new(),
         errors_dropped: 0,
         unknown_elements: 0,
+        skipped: Vec::new(),
     };
     let mut unknown: Vec<(String, u64)> = Vec::new();
+    let mut skipped: Vec<(String, u64)> = Vec::new();
     let mut errors = Vec::new();
     let mut dropped = 0u64;
     let mut sink = Sink {
@@ -489,6 +510,7 @@ pub fn parse_tais(
         max_errors: limits.max_errors,
         errors_dropped: &mut dropped,
         unknown: &mut unknown,
+        skipped: &mut skipped,
         unknown_dropped: 0,
         invalidated: 0,
     };
@@ -504,6 +526,8 @@ pub fn parse_tais(
         &mut root_slots,
         &mut sink,
     );
+    // The root's skip entry is only the record element, read apart below: not a skipped field.
+    sink.skipped.clear();
     if let Some(Slot::Ok(Got::Code(v))) = root_slots.first() {
         msg.src = *v;
         msg.src_present = true;
@@ -532,6 +556,7 @@ pub fn parse_tais(
     let unknown_dropped = sink.unknown_dropped;
     msg.errors = errors;
     msg.errors_dropped = dropped;
+    msg.skipped = skipped;
     msg.unknown_elements = unknown.iter().map(|(_, n)| *n).sum::<u64>() + unknown_dropped;
     stats.observe_tais(&msg, &unknown, unknown_dropped, invalidated, limits);
     match refusal {
@@ -561,23 +586,19 @@ fn record(
         sink,
     )?;
     let offset = elem_offset(doc, rec);
-    // A position is a pair: one half alone (a delta-encoded message) is refused.
+    // A position, and a velocity, is a pair: one half alone (a delta-encoded message) or a half
+    // beside a refused one is refused, and both halves are absent.
     for (a, b) in [
         (TaisField::Lat, TaisField::Lon),
-        (TaisField::Lon, TaisField::Lat),
+        (TaisField::Vx, TaisField::Vy),
     ] {
-        if matches!(slots.get(a as usize), Some(Slot::Ok(_)))
-            && matches!(slots.get(b as usize), Some(Slot::Empty | Slot::Invalid))
-        {
-            if let Some(s) = slots.get_mut(a as usize) {
-                *s = Slot::Bad;
-            }
-            sink.error(
-                TAIS_FIELD_NAMES.get(a as usize).copied().unwrap_or("?"),
-                FieldErrorKind::PairIncomplete,
-                offset,
-            );
-        }
+        refuse_half_pair(
+            &mut slots,
+            &TAIS_FIELD_NAMES,
+            (a as usize, b as usize),
+            sink,
+            offset,
+        );
     }
     let (mut present, mut errors, mut invalidated, mut present_empty) = (0u64, 0u64, 0u64, 0u64);
     for (i, s) in slots.iter().enumerate() {
@@ -590,21 +611,10 @@ fn record(
             Slot::Empty => {}
         }
     }
-    let i32_of = |f| {
-        int(&slots, f)
-            .and_then(|v| i32::try_from(v).ok())
-            .unwrap_or(0)
-    };
-    let u32_of = |f| {
-        int(&slots, f)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0)
-    };
-    let u16_of = |f| {
-        int(&slots, f)
-            .and_then(|v| u16::try_from(v).ok())
-            .unwrap_or(0)
-    };
+    let i32_of = |f| int(&slots, f).and_then(|v| i32::try_from(v).ok());
+    let u32_of = |f| int(&slots, f).and_then(|v| u32::try_from(v).ok());
+    let u16_of = |f| int(&slots, f).and_then(|v| u16::try_from(v).ok());
+    let flag = |f| int(&slots, f).map(|v| v == 1);
     let c = |f| code(&slots, f).unwrap_or([0; 8]);
     Ok(TaisRecord {
         present,
@@ -612,7 +622,7 @@ fn record(
         invalidated,
         present_empty,
         offset,
-        mrt_time_ms: int(&slots, TaisField::MrtTime).unwrap_or(0),
+        mrt_time_ms: int(&slots, TaisField::MrtTime),
         lat_e7: i32_of(TaisField::Lat),
         lon_e7: i32_of(TaisField::Lon),
         reported_alt_ft: i32_of(TaisField::ReportedAltitude),
@@ -639,15 +649,17 @@ fn record(
         exit_fix: c(TaisField::ExitFix),
         plan_type: c(TaisField::PlanType),
         plan_status: word(&slots, TaisField::PlanStatus).unwrap_or([0; 16]),
-        pseudo: int(&slots, TaisField::TrackPseudo) == Some(1),
-        frozen: int(&slots, TaisField::TrackFrozen) == Some(1),
-        coast: int(&slots, TaisField::TrackCoast) == Some(1),
-        is_new: int(&slots, TaisField::TrackNew) == Some(1),
-        adsb: int(&slots, TaisField::TrackAdsb) == Some(1),
+        pseudo: flag(TaisField::TrackPseudo),
+        frozen: flag(TaisField::TrackFrozen),
+        coast: flag(TaisField::TrackCoast),
+        is_new: flag(TaisField::TrackNew),
+        adsb: flag(TaisField::TrackAdsb),
+        plan_delete: flag(TaisField::PlanDelete),
+        plan_suspended: flag(TaisField::PlanSuspended),
         rec_type: c(TaisField::RecType),
         rec_src: c(TaisField::RecSrc),
         rec_stars_src_id: c(TaisField::RecStarsSrcId),
         rec_stars_tod_ms: i32_of(TaisField::RecStarsTimestamp),
-        rec_safa_receipt_ms: int(&slots, TaisField::RecSafaReceiptTime).unwrap_or(0),
+        rec_safa_receipt_ms: int(&slots, TaisField::RecSafaReceiptTime),
     })
 }

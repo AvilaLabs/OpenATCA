@@ -2,7 +2,7 @@
 //! oa-stdds: parser for FAA SWIM STDDS (SWIM Terminal Data Distribution System) messages
 //! delivered through SCDS. Class `shell`, like its sibling SWIM parsers (`oa-fixm`, `oa-tbfm`):
 //! every function here is a function of the parsed document and the bytes it came from, no I/O,
-//! no clock (RULESET B1, B2), and the crate's only I/O is the example.
+//! no clock (RULESET B1, B2).
 //!
 //! * [`kind`]: classifies a message by root element and namespace into a [`Kind`]. A message of
 //!   no known kind is counted, with its root name and namespace, never an error (IF-R6).

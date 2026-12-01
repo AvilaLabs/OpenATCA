@@ -35,7 +35,7 @@ fn lambert_field(values: Vec<f32>, flags: u8) -> Field {
         parameter: Parameter::Ugrd,
         level: Level {
             kind: 100,
-            value: 25_000.0,
+            value: Some(25_000.0),
         },
         ref_time: RefTime {
             year: 2026,
@@ -54,6 +54,13 @@ fn lambert_field(values: Vec<f32>, flags: u8) -> Field {
         missing_count: values.iter().filter(|v| v.is_nan()).count() as u32,
         values,
     }
+}
+
+/// `f` as the v-component (VGRD, 0-2-3) of the wind whose u-component `lambert_field` makes.
+fn vgrd(mut f: Field) -> Field {
+    f.number = 3;
+    f.parameter = Parameter::Vgrd;
+    f
 }
 
 // REQ: OA-GRIB-001
@@ -321,7 +328,7 @@ fn bitmap_present_absent_and_previous() {
     );
     let f = decode_message(&m).unwrap();
     assert_eq!(f.len(), 2);
-    assert_eq!(f[1].level.value, 25_000.0);
+    assert_eq!(f[1].level.value, Some(25_000.0));
     assert_eq!(f[1].values[0], 1.0);
     assert!(f[1].values[1].is_nan());
     assert_eq!(f[1].missing_count, 7);
@@ -399,7 +406,7 @@ fn files_with_several_messages_and_fields() {
         d.fields[3].level,
         Level {
             kind: 103,
-            value: 10.0
+            value: Some(10.0)
         }
     );
     assert_eq!(d.fields[0].ref_time.hour, 18);
@@ -695,7 +702,7 @@ fn inspect_reads_the_inventory_without_unpacking() {
         i.fields[0].level,
         Level {
             kind: LEVEL_ISOBARIC,
-            value: 25_000.0
+            value: Some(25_000.0)
         }
     );
     // Framing is still checked.
@@ -733,7 +740,7 @@ fn product_templates_parameters_and_levels() {
                 f[0].level,
                 Level {
                     kind: LEVEL_ISOBARIC,
-                    value: 85_000.0
+                    value: Some(85_000.0)
                 }
             );
             assert_eq!(f[0].forecast_time, 6);
@@ -750,7 +757,7 @@ fn product_templates_parameters_and_levels() {
         decode_message(&m).unwrap()[0].level,
         Level {
             kind: LEVEL_HEIGHT_ABOVE_GROUND,
-            value: 2.0
+            value: Some(2.0)
         }
     );
     let m = simple_message(
@@ -759,7 +766,7 @@ fn product_templates_parameters_and_levels() {
         &p,
         sect6(None, false),
     );
-    assert_eq!(decode_message(&m).unwrap()[0].level.value, 500.0);
+    assert_eq!(decode_message(&m).unwrap()[0].level.value, Some(500.0));
     // Missing surface.
     let m = simple_message(
         small_grid(),
@@ -767,7 +774,8 @@ fn product_templates_parameters_and_levels() {
         &p,
         sect6(None, false),
     );
-    assert_eq!(decode_message(&m).unwrap()[0].level.kind, 255);
+    let l = decode_message(&m).unwrap()[0].level;
+    assert_eq!((l.kind, l.value), (255, None));
     // Other product templates refused (4.2 derived forecast).
     let m = simple_message(
         small_grid(),
@@ -1169,7 +1177,7 @@ fn wind_rotation_signs_and_end_to_end() {
     // End to end on a small grid: a uniform grid-relative wind (0, 10) is a different earth wind
     // at different longitudes; with the flag clear the same field is returned unrotated.
     let u = lambert_field(vec![0.0; 12], 0x08);
-    let v = lambert_field(vec![10.0; 12], 0x08);
+    let v = vgrd(lambert_field(vec![10.0; 12], 0x08));
     let (la, lo) = ij_to_latlon(&u.grid, 3.0, 1.0).unwrap();
     let w = wind_at(&u, &v, la, lo).unwrap().unwrap();
     let th = grid_rotation(&u.grid, lo);
@@ -1181,7 +1189,7 @@ fn wind_rotation_signs_and_end_to_end() {
     );
     let (u0, v0) = (
         lambert_field(vec![0.0; 12], 0),
-        lambert_field(vec![10.0; 12], 0),
+        vgrd(lambert_field(vec![10.0; 12], 0)),
     );
     let w0 = wind_at(&u0, &v0, la, lo).unwrap().unwrap();
     assert_eq!((w0.east, w0.north), (0.0, 10.0));
@@ -1816,4 +1824,75 @@ fn the_committed_point_seeds_are_what_the_builders_write_and_are_refused() {
             Err(Grib2Error::WorkBudget { .. })
         ));
     }
+}
+
+// REQ: OA-GRIB-061
+#[test]
+fn wind_at_refuses_fields_that_are_not_one_wind() {
+    let u = lambert_field(vec![0.0; 12], 0x08);
+    let v = vgrd(lambert_field(vec![10.0; 12], 0x08));
+    let (la, lo) = ij_to_latlon(&u.grid, 3.0, 1.0).unwrap();
+    // A matching UGRD/VGRD pair works (the reference the refusals are measured against).
+    assert!(wind_at(&u, &v, la, lo).unwrap().is_some());
+    // Swapped: u is VGRD and v is UGRD.
+    assert_eq!(wind_at(&v, &u, la, lo), Err(Grib2Error::FieldMismatch));
+    // Two UGRD fields, and a temperature as v.
+    assert_eq!(wind_at(&u, &u, la, lo), Err(Grib2Error::FieldMismatch));
+    let mut t = v.clone();
+    t.parameter = Parameter::Tmp;
+    assert_eq!(wind_at(&u, &t, la, lo), Err(Grib2Error::FieldMismatch));
+    // A different level: v at 500 hPa (50,000 Pa) against u at 250 hPa (25,000 Pa), the value
+    // of `lambert_field`.
+    let mut other = v.clone();
+    other.level.value = Some(50_000.0);
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    // A different level kind with the same value.
+    let mut other = v.clone();
+    other.level.kind = LEVEL_HEIGHT_ABOVE_GROUND;
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    // A different forecast time (0 against 6), time unit and reference time.
+    let mut other = v.clone();
+    other.forecast_time = 6;
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    let mut other = v.clone();
+    other.time_unit = 0;
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    let mut other = v.clone();
+    other.ref_time.hour = 19;
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    // One missing level against a present one differs; two missing levels are the same level.
+    let mut other = v.clone();
+    other.level.value = None;
+    assert_eq!(wind_at(&u, &other, la, lo), Err(Grib2Error::FieldMismatch));
+    let mut u_none = u.clone();
+    u_none.level.value = None;
+    assert!(wind_at(&u_none, &other, la, lo).unwrap().is_some());
+}
+
+// REQ: OA-GRIB-062
+#[test]
+fn a_missing_fixed_surface_value_is_none_not_zero() {
+    let p = encode_simple(&[1; 12], 0.0, 0, 0);
+    let make = |kind: u8, scale: i64, value: u32| {
+        let m = simple_message(
+            small_grid(),
+            sect4(0, 0, 0, kind, scale, value),
+            &p,
+            sect6(None, false),
+        );
+        decode_message(&m).unwrap()[0].level
+    };
+    // Surface type 255 (no surface): no value.
+    assert_eq!(make(255, 0, 0).value, None);
+    // A real surface at value 0 reads as Some(0.0): 0 m above ground is a value, a missing one
+    // is not.
+    assert_eq!(make(103, 0, 0).value, Some(0.0));
+    // Scale and value octets all ones is the missing value of a surface that has none (ground,
+    // mean sea level). The section's byte 23 is the scale factor, bytes 24 to 27 the value.
+    let mut sect = sect4(0, 0, 0, 1, 0, 0);
+    sect[23] = 0xFF;
+    sect[24..28].copy_from_slice(&[0xFF; 4]);
+    let m = simple_message(small_grid(), sect, &p, sect6(None, false));
+    let l = decode_message(&m).unwrap()[0].level;
+    assert_eq!((l.kind, l.value), (1, None));
 }

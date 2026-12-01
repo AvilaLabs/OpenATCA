@@ -4,7 +4,11 @@
 //! * Wind direction is degrees, [`crate::WDIR_VRB`] for variable; speed and gust are knots.
 //! * Visibility is hundredths of a statute mile; `"6+"` is 600 with [`FLAG_VISIB_PLUS`]; an
 //!   empty text means "not given" (`NONE_U16`).
-//! * The ceiling is the lowest `BKN` or `OVC` base in feet above ground (`NO_ALT` if none).
+//! * The ceiling is the lowest `BKN` or `OVC` base in feet above ground (`NO_ALT` if none). A
+//!   `BKN` or `OVC` layer with no base makes the ceiling unknown: [`FLAG_CEILING_UNKNOWN`] is set
+//!   on the period, and its ceiling is then at most the lowest known base (`NO_ALT` there means
+//!   no ceiling is known, not that there is none). Vertical visibility (`VV`) is not read: no
+//!   captured TAF or document of this crate shows it as a TAF cover value.
 //! * The API's TAF `altim` and temperature fields are null throughout the captured data and are
 //!   not read.
 //! * De-duplication key: (station, issue time, valid from); the copy with the greatest `rawTAF`
@@ -22,6 +26,8 @@ use crate::units::{pack_ident, parse_iso_ms, MAX_TIME_S, MIN_TIME_S, NONE_U16, N
 use crate::{MAX_RAW_BYTES, MAX_RECORDS_PER_FILE, MAX_TABLE_ROWS};
 use oa_json::{parse, Doc, Kind, NodeIx, DEFAULT_LIMITS};
 
+/// Period flag bit: a `BKN` or `OVC` layer had no base, so the period's ceiling is unknown.
+pub const FLAG_CEILING_UNKNOWN: u8 = 2;
 /// `change` codes of a period: 0 base group, then these words.
 pub const CHANGE_NAMES: [&str; 5] = ["", "FM", "TEMPO", "BECMG", "PROB"];
 /// Bound: periods in one forecast.
@@ -163,12 +169,18 @@ fn read_period(doc: &Doc<'_>, o: NodeIx) -> Result<Period, Refusal> {
         for c in doc.elements(arr) {
             require_object(doc, c)?;
             let covers = matches!(opt_str(doc, c, "cover")?, Some("BKN" | "OVC"));
-            if let (true, Some(b)) = (covers, opt_int(doc, c, "base", 0, 100_000)?) {
-                ceiling = if ceiling == NO_ALT {
-                    b as i32
-                } else {
-                    ceiling.min(b as i32)
-                };
+            let base = opt_int(doc, c, "base", 0, 100_000)?;
+            match (covers, base) {
+                (true, Some(b)) => {
+                    ceiling = if ceiling == NO_ALT {
+                        b as i32
+                    } else {
+                        ceiling.min(b as i32)
+                    };
+                }
+                // A ceiling layer with no base: the ceiling is not known, whatever else is.
+                (true, None) => flags |= FLAG_CEILING_UNKNOWN,
+                (false, _) => {}
             }
         }
     }

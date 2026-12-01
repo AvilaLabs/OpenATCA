@@ -35,15 +35,21 @@ fuzz_target!(|data: &[u8]| {
             Ok(oa_stdds::Message::Tais(t)) => {
                 for r in &t.records {
                     assert!(
-                        !oa_time_window::contains(w, r.mrt_time_ms)
-                            && !oa_time_window::contains(w, r.rec_safa_receipt_ms),
+                        !r.mrt_time_ms
+                            .is_some_and(|t| oa_time_window::contains(w, t))
+                            && !r
+                                .rec_safa_receipt_ms
+                                .is_some_and(|t| oa_time_window::contains(w, t)),
                         "kept record in the window"
                     );
                 }
             }
             Ok(oa_stdds::Message::Smes(t)) => {
                 for r in &t.records {
-                    assert!(!oa_time_window::contains(w, r.time_ms), "kept report in the window");
+                    assert!(
+                        !r.time_ms.is_some_and(|t| oa_time_window::contains(w, t)),
+                        "kept report in the window"
+                    );
                 }
             }
             _ => {}

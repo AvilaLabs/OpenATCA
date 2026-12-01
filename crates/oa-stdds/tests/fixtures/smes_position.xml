@@ -31,6 +31,8 @@
     <status>
       <vertRate>0</vertRate>
       <sil>3</sil>
+      <nic>8</nic>
+      <NACp>9</NACp>
     </status>
     <enhancedData><sfdpsGufi>x</sfdpsGufi></enhancedData>
   </positionReport>

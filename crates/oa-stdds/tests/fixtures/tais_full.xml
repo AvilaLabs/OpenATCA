@@ -44,6 +44,7 @@
       <status>ACTIVE</status>
       <scratchPad1>ABC</scratchPad1>
       <delete>0</delete>
+      <suspended>false</suspended>
     </flightPlan>
     <enhancedData>
       <sfdpsGufi>00000000-0000-0000-0000-000000000000</sfdpsGufi>

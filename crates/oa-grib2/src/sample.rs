@@ -1,8 +1,9 @@
-//! Interpolation and earth-relative wind. Core (pure).
+//! Interpolation and earth-relative wind. Pure, no I/O.
 
 use crate::error::Grib2Error;
 use crate::grid::{grid_dims, latlon_to_ij, to_earth_relative, Grid};
 use crate::message::Field;
+use crate::product::Parameter;
 
 /// Earth-relative wind, m/s.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,8 +74,19 @@ pub fn bilinear_ij(f: &Field, i: f64, j: f64) -> Option<f32> {
 /// Earth-relative wind at a position from the u and v fields on one grid. The two components
 /// are interpolated in the grid's own axes, then turned at the position by the grid's
 /// convergence angle when the grid says they are grid-relative. Errors when the fields do not
-/// share a grid; `Ok(None)` when the position has no data.
+/// share a grid ([`Grib2Error::GridMismatch`]) or are not a wind pair ([`Grib2Error::FieldMismatch`]):
+/// `u` must be UGRD and `v` VGRD, at the same level (kind and value), reference time, forecast
+/// time unit and forecast time. `Ok(None)` when the position has no data.
 pub fn wind_at(u: &Field, v: &Field, lat: f64, lon: f64) -> Result<Option<Wind>, Grib2Error> {
+    if u.parameter != Parameter::Ugrd
+        || v.parameter != Parameter::Vgrd
+        || u.level != v.level
+        || u.ref_time != v.ref_time
+        || u.time_unit != v.time_unit
+        || u.forecast_time != v.forecast_time
+    {
+        return Err(Grib2Error::FieldMismatch);
+    }
     if u.grid != v.grid || u.values.len() != v.values.len() {
         return Err(Grib2Error::GridMismatch);
     }

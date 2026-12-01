@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! oa-grib2: GRIB Edition 2 decoder for NOAA RAP (13 km) and HRRR (3 km) winds and temperatures
 //! aloft, written from the WMO Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2
-//! documentation. Core (pure): bytes in, plain values out; the caller reads the files. The
-//! pages followed are listed in `openatca-data/raw/grib2-docs/SOURCE.md`.
+//! documentation. Class `shell` (see Cargo.toml): bytes in, plain values out, and no I/O: the
+//! caller reads the files. The pages followed are listed in `openatca-data/raw/grib2-docs/SOURCE.md`.
 //!
 //! NOAA writes RAP (all fields) and many other products (GEFS) with JPEG 2000 packing
 //! (template 5.40); those decode through `oa-j2k`, and a field's packed integers can be read

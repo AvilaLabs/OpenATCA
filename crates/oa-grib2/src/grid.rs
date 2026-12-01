@@ -1,4 +1,4 @@
-//! Grid definition (section 3) and map geometry. Core (pure).
+//! Grid definition (section 3) and map geometry. Pure, no I/O.
 //!
 //! Two templates are read: 3.30 (Lambert conformal, NCEP RAP and HRRR) and 3.0 (regular
 //! latitude/longitude, GFS). Both are held as plain records ([`Grid`]); geometry is in free
@@ -435,9 +435,9 @@ pub fn ij_to_latlon(g: &Grid, i: f64, j: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// Angle in radians by which the grid's +y axis is turned counter-clockwise from true north at
-/// longitude `lon`. For Lambert conformal this is the convergence angle `n * (lon - LoV)`;
-/// for a latitude/longitude grid it is zero.
+/// Angle `theta` in radians at longitude `lon` by which the grid's +y axis is turned
+/// counter-clockwise to give true north (counter-clockwise positive). For Lambert conformal this
+/// is the convergence angle `n * (lon - LoV)`; for a latitude/longitude grid it is zero.
 pub fn grid_rotation(g: &Grid, lon: f64) -> f64 {
     match g {
         Grid::Lambert(l) => l.n * wrap180(lon - l.lov).to_radians(),
@@ -456,8 +456,8 @@ pub fn components_grid_relative(g: &Grid) -> bool {
 
 /// Turns a grid-relative vector `(u, v)` at longitude `lon` into `(east, north)`.
 ///
-/// The grid's +y axis points at angle `theta` counter-clockwise from true north (`grid_rotation`),
-/// so true east is the grid +x axis turned by `theta` the same way:
+/// True north is the grid +y axis turned counter-clockwise by `theta` (`grid_rotation`), and true
+/// east is the grid +x axis turned the same way:
 /// `east = u cos(theta) + v sin(theta)`, `north = -u sin(theta) + v cos(theta)`.
 /// A grid that is already east/north is returned unchanged.
 pub fn to_earth_relative(g: &Grid, lon: f64, u: f64, v: f64) -> (f64, f64) {

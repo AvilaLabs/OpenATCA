@@ -16,8 +16,10 @@
 //! half is refused as an incomplete pair. An element with `r="1"` is invalidated by the sender.
 
 use crate::kind::{children, in_message_ns, name_of, Kind};
-use crate::walk::{elem_offset, prescan, text_index, walk, Got, Sink, Slot, Spec, Val};
-use crate::{FieldError, FieldErrorKind, Limits, Stats, StdError};
+use crate::walk::{
+    elem_offset, prescan, refuse_half_pair, text_index, walk, Got, Sink, Slot, Spec, Val,
+};
+use crate::{FieldError, Limits, Stats, StdError};
 use oa_xml::{Doc, ElemIx};
 
 /// The fields of a position report, in bit order.
@@ -41,10 +43,13 @@ pub enum SmesField {
     Track,
     VertRate,
     TgtType,
+    Nic,
+    Sil,
+    NacP,
 }
 
 /// Number of [`SmesField`] values.
-pub const SMES_FIELD_COUNT: usize = 17;
+pub const SMES_FIELD_COUNT: usize = 20;
 
 /// Field names, in order: the element path below `positionReport`.
 pub const SMES_FIELD_NAMES: [&str; SMES_FIELD_COUNT] = [
@@ -65,6 +70,9 @@ pub const SMES_FIELD_NAMES: [&str; SMES_FIELD_COUNT] = [
     "track",
     "status/vertRate",
     "tgtType",
+    "status/nic",
+    "status/sil",
+    "status/NACp",
 ];
 
 const VEL: Val = Val::Scaled {
@@ -153,6 +161,20 @@ const SPECS: [Spec; SMES_FIELD_COUNT] = [
         path: &["tgtType"],
         val: Val::Code,
     },
+    // ADS-B quality indicators (DO-260B): NIC and NACp are 0 to 11, SIL is 0 to 3. A value
+    // outside is a field error, never clamped.
+    Spec {
+        path: &["status", "nic"],
+        val: Val::Int { lo: 0, hi: 11 },
+    },
+    Spec {
+        path: &["status", "sil"],
+        val: Val::Int { lo: 0, hi: 3 },
+    },
+    Spec {
+        path: &["status", "NACp"],
+        val: Val::Int { lo: 0, hi: 11 },
+    },
 ];
 
 /// The message-level fields, read with the same walker as a report's: `airport`.
@@ -164,17 +186,15 @@ const ROOT_NAMES: [&str; 1] = ["airport"];
 /// Under the root, the reports are read apart.
 const ROOT_SKIP: [&[&str]; 1] = [&["positionReport"]];
 
-/// Known elements deliberately not read.
-const SKIP: [&[&str]; 12] = [
+/// Known elements deliberately not read; each met one is counted per path in
+/// [`SmesMessage::skipped`].
+const SKIP: [&[&str]; 9] = [
     &["flightInfo", "fix"],
     &["manual"],
     &["movement", "ax"],
     &["movement", "ay"],
     &["status", "vs"],
     &["status", "ud"],
-    &["status", "sil"],
-    &["status", "nic"],
-    &["status", "NACp"],
     &["enhancedData"],
     &["wake"],
     &["flightInfo", "wake"],
@@ -191,26 +211,32 @@ pub struct SmesRecord {
     pub present_empty: u64,
     /// Byte offset of the `positionReport` element's name.
     pub offset: u32,
-    /// `time` as Unix milliseconds (UTC).
-    pub time_ms: i64,
-    pub lat_e7: i32,
-    pub lon_e7: i32,
+    /// `time` as Unix milliseconds (UTC); `None` if absent or refused.
+    pub time_ms: Option<i64>,
+    pub lat_e7: Option<i32>,
+    pub lon_e7: Option<i32>,
     /// `position/altitude` in feet (ASSUMED feet).
-    pub altitude_ft: i32,
+    pub altitude_ft: Option<i32>,
     /// `movement/heading` in 0.01 degree (ASSUMED degrees).
-    pub heading_cdeg: i32,
+    pub heading_cdeg: Option<i32>,
     /// `movement/speed` in centimetres per second (ASSUMED m/s).
-    pub speed_cmps: i32,
+    pub speed_cmps: Option<i32>,
     /// `movement/vx` in centimetres per second (ASSUMED m/s).
-    pub vx_cmps: i32,
+    pub vx_cmps: Option<i32>,
     /// `movement/vy` in centimetres per second (ASSUMED m/s).
-    pub vy_cmps: i32,
+    pub vy_cmps: Option<i32>,
     /// `status/vertRate` in feet per minute (ASSUMED).
-    pub vvert_ftmin: i32,
-    pub seq_num: u32,
-    pub track_num: u32,
-    pub mode_s_addr: u32,
-    pub mode3a: u16,
+    pub vvert_ftmin: Option<i32>,
+    pub seq_num: Option<u32>,
+    pub track_num: Option<u32>,
+    pub mode_s_addr: Option<u32>,
+    pub mode3a: Option<u16>,
+    /// `status/nic`, Navigation Integrity Category, 0 to 11.
+    pub nic: Option<u8>,
+    /// `status/sil`, Source Integrity Level, 0 to 3.
+    pub sil: Option<u8>,
+    /// `status/NACp`, Navigation Accuracy Category for position, 0 to 11.
+    pub nacp: Option<u8>,
     pub aircraft_id: [u8; 8],
     pub ac_type: [u8; 8],
     pub runway: [u8; 8],
@@ -228,6 +254,8 @@ pub struct SmesMessage {
     pub errors: Vec<FieldError>,
     pub errors_dropped: u64,
     pub unknown_elements: u64,
+    /// Known elements met and not read, per path below the report and how often.
+    pub skipped: Vec<(String, u64)>,
 }
 
 /// A bit for field `f`.
@@ -284,6 +312,7 @@ pub fn parse_smes(
             errors: Vec::new(),
             errors_dropped: 0,
             unknown_elements: 0,
+            skipped: Vec::new(),
         });
     }
     let root = ElemIx(0);
@@ -294,8 +323,10 @@ pub fn parse_smes(
         errors: Vec::new(),
         errors_dropped: 0,
         unknown_elements: 0,
+        skipped: Vec::new(),
     };
     let mut unknown: Vec<(String, u64)> = Vec::new();
+    let mut skipped: Vec<(String, u64)> = Vec::new();
     let mut errors = Vec::new();
     let mut dropped = 0u64;
     let mut sink = Sink {
@@ -303,6 +334,7 @@ pub fn parse_smes(
         max_errors: limits.max_errors,
         errors_dropped: &mut dropped,
         unknown: &mut unknown,
+        skipped: &mut skipped,
         unknown_dropped: 0,
         invalidated: 0,
     };
@@ -318,6 +350,8 @@ pub fn parse_smes(
         &mut root_slots,
         &mut sink,
     );
+    // The root's skip entry is only the report element, read apart below: not a skipped field.
+    sink.skipped.clear();
     if let Some(Slot::Ok(Got::Code(v))) = root_slots.first() {
         msg.airport = *v;
         msg.airport_present = true;
@@ -346,6 +380,7 @@ pub fn parse_smes(
     let unknown_dropped = sink.unknown_dropped;
     msg.errors = errors;
     msg.errors_dropped = dropped;
+    msg.skipped = skipped;
     msg.unknown_elements = unknown.iter().map(|(_, n)| *n).sum::<u64>() + unknown_dropped;
     stats.observe_smes(&msg, &unknown, unknown_dropped, invalidated, limits);
     match refusal {
@@ -377,20 +412,15 @@ fn report(
     let offset = elem_offset(doc, rec);
     for (a, b) in [
         (SmesField::Latitude, SmesField::Longitude),
-        (SmesField::Longitude, SmesField::Latitude),
+        (SmesField::Vx, SmesField::Vy),
     ] {
-        if matches!(slots.get(a as usize), Some(Slot::Ok(_)))
-            && matches!(slots.get(b as usize), Some(Slot::Empty | Slot::Invalid))
-        {
-            if let Some(s) = slots.get_mut(a as usize) {
-                *s = Slot::Bad;
-            }
-            sink.error(
-                SMES_FIELD_NAMES.get(a as usize).copied().unwrap_or("?"),
-                FieldErrorKind::PairIncomplete,
-                offset,
-            );
-        }
+        refuse_half_pair(
+            &mut slots,
+            &SMES_FIELD_NAMES,
+            (a as usize, b as usize),
+            sink,
+            offset,
+        );
     }
     let (mut present, mut errors, mut invalidated, mut present_empty) = (0u64, 0u64, 0u64, 0u64);
     for (i, s) in slots.iter().enumerate() {
@@ -403,16 +433,9 @@ fn report(
             Slot::Empty => {}
         }
     }
-    let i32_of = |f| {
-        int(&slots, f)
-            .and_then(|v| i32::try_from(v).ok())
-            .unwrap_or(0)
-    };
-    let u32_of = |f| {
-        int(&slots, f)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0)
-    };
+    let i32_of = |f| int(&slots, f).and_then(|v| i32::try_from(v).ok());
+    let u32_of = |f| int(&slots, f).and_then(|v| u32::try_from(v).ok());
+    let u8_of = |f| int(&slots, f).and_then(|v| u8::try_from(v).ok());
     let c = |f| code(&slots, f).unwrap_or([0; 8]);
     Ok(SmesRecord {
         present,
@@ -420,7 +443,7 @@ fn report(
         invalidated,
         present_empty,
         offset,
-        time_ms: int(&slots, SmesField::Time).unwrap_or(0),
+        time_ms: int(&slots, SmesField::Time),
         lat_e7: i32_of(SmesField::Latitude),
         lon_e7: i32_of(SmesField::Longitude),
         altitude_ft: i32_of(SmesField::Altitude),
@@ -432,9 +455,10 @@ fn report(
         seq_num: u32_of(SmesField::SeqNum),
         track_num: u32_of(SmesField::Track),
         mode_s_addr: u32_of(SmesField::AcAddress),
-        mode3a: int(&slots, SmesField::Mode3A)
-            .and_then(|v| u16::try_from(v).ok())
-            .unwrap_or(0),
+        mode3a: int(&slots, SmesField::Mode3A).and_then(|v| u16::try_from(v).ok()),
+        nic: u8_of(SmesField::Nic),
+        sil: u8_of(SmesField::Sil),
+        nacp: u8_of(SmesField::NacP),
         aircraft_id: c(SmesField::AircraftId),
         ac_type: c(SmesField::AcType),
         runway: c(SmesField::Runway),

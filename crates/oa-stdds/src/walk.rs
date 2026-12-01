@@ -33,7 +33,7 @@ pub(crate) enum Val {
     Int { lo: i64, hi: i64 },
     /// Four octal digits.
     Beacon,
-    /// 1 to 6 hex digits.
+    /// Exactly 6 hex digits.
     Hex24,
     /// Unsigned decimal of at most this many digits.
     Uint(usize),
@@ -106,6 +106,9 @@ pub(crate) struct Sink<'s> {
     pub max_errors: usize,
     pub errors_dropped: &'s mut u64,
     pub unknown: &'s mut Vec<(String, u64)>,
+    /// Known paths met and not read, with how often. Bounded by the skip table: only paths of
+    /// that table are ever noted, so it has no overflow count.
+    pub skipped: &'s mut Vec<(String, u64)>,
     pub unknown_dropped: u64,
     pub invalidated: u64,
 }
@@ -353,8 +356,9 @@ pub(crate) fn walk(
                 doc, tx, cur, specs, names, si, slots, sink, &mut tbuf, &mut abuf,
             );
         } else if skip.iter().any(|s| path_eq(s, path)) {
-            // Known and deliberately not read: nothing below it is looked at.
+            // Known and deliberately not read: nothing below it is looked at, and it is counted.
             descend = false;
+            note_skipped(sink, path);
         } else if skip.iter().any(|s| is_prefix(s, path)) {
             // A container of skipped paths.
         } else if specs.iter().any(|s| is_prefix(s.path, path)) {
@@ -445,6 +449,47 @@ pub(crate) fn note_unknown(sink: &mut Sink<'_>, path: &[&[u8]]) {
         sink.unknown.push((text, 1));
     } else {
         sink.unknown_dropped += 1;
+    }
+}
+
+/// Counts one met occurrence of a skipped path (see [`Sink::skipped`]).
+fn note_skipped(sink: &mut Sink<'_>, path: &[&[u8]]) {
+    let mut text = String::new();
+    for (i, p) in path.iter().enumerate() {
+        if i > 0 {
+            text.push('/');
+        }
+        text.push_str(&String::from_utf8_lossy(p));
+    }
+    if let Some(e) = sink.skipped.iter_mut().find(|(t, _)| *t == text) {
+        e.1 += 1;
+    } else {
+        sink.skipped.push((text, 1));
+    }
+}
+
+/// A pair of fields that is one value (latitude and longitude, or the two velocity components):
+/// if exactly one half is read, it is refused as [`FieldErrorKind::PairIncomplete`] and both
+/// halves are absent. A half that is empty, invalidated, refused or blank leaves the other
+/// half unusable alone.
+pub(crate) fn refuse_half_pair(
+    slots: &mut [Slot],
+    names: &[&'static str],
+    (a, b): (usize, usize),
+    sink: &mut Sink<'_>,
+    offset: u32,
+) {
+    for (x, y) in [(a, b), (b, a)] {
+        if matches!(slots.get(x), Some(Slot::Ok(_))) && !matches!(slots.get(y), Some(Slot::Ok(_))) {
+            if let Some(s) = slots.get_mut(x) {
+                *s = Slot::Bad;
+            }
+            sink.error(
+                names.get(x).copied().unwrap_or("?"),
+                FieldErrorKind::PairIncomplete,
+                offset,
+            );
+        }
     }
 }
 

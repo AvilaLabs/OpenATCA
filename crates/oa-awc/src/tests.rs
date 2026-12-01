@@ -759,6 +759,8 @@ fn taf_headers_periods_and_duplicates() {
     );
     assert_eq!(t.p_flags[k] & FLAG_VISIB_PLUS, FLAG_VISIB_PLUS);
     assert_eq!(t.p_ceiling_ft[k], NO_ALT);
+    // FEW250 has no ceiling and nothing is missing: the ceiling is known to be absent.
+    assert_eq!(t.p_flags[k] & FLAG_CEILING_UNKNOWN, 0);
     assert_eq!(CHANGE_NAMES[t.p_change[k + 1] as usize], "FM");
     assert_eq!(
         (
@@ -968,4 +970,48 @@ fn point_hazards_near_uses_the_ellipsoidal_distance() {
     assert_eq!(out.len(), 1, "a 1 mm margin outside the geodesic");
     point_hazards_near(&t, qla, qlo, g - 0.001, None, &mut out);
     assert!(out.is_empty(), "a 1 mm margin inside the geodesic");
+}
+
+// REQ: OA-AWC-025
+#[test]
+fn a_ceiling_layer_with_no_base_makes_the_period_ceiling_unknown() {
+    // One TAF per case, its single period holding the given cloud layers. Expected: the flag is
+    // set exactly when a BKN or OVC layer has a null or missing base; the ceiling is the lowest
+    // known base (or NO_ALT when none is known).
+    let case = |clouds: &str| {
+        let taf = TAF.replace(
+            r#""fcsts":["#,
+            &format!(
+                r#""fcsts":[{{"timeFrom":1794679200,"timeTo":1794754800,"visib":6,"clouds":{clouds}}},"#
+            ),
+        );
+        let mut t = new_taf_table();
+        let mut s = TafStats::default();
+        parse_taf(&arr(&[taf]), &mut t, &mut s).unwrap();
+        assert_eq!(s.accepted, 1, "{clouds}");
+        // The first period is the one built here.
+        (t.p_ceiling_ft[0], t.p_flags[0] & FLAG_CEILING_UNKNOWN)
+    };
+    // BKN with a null base and no ceiling elsewhere: unknown, not "no ceiling".
+    assert_eq!(
+        case(r#"[{"cover":"BKN","base":null}]"#),
+        (NO_ALT, FLAG_CEILING_UNKNOWN)
+    );
+    // OVC with no base key at all.
+    assert_eq!(case(r#"[{"cover":"OVC"}]"#), (NO_ALT, FLAG_CEILING_UNKNOWN));
+    // A known BKN at 1,200 ft beside an OVC with no base: the lowest known base is kept, and the
+    // period is still marked, since the unknown layer may be lower.
+    assert_eq!(
+        case(r#"[{"cover":"BKN","base":1200},{"cover":"OVC","base":null}]"#),
+        (1200, FLAG_CEILING_UNKNOWN)
+    );
+    // Layers that are not ceilings do not mark the period, with or without a base.
+    assert_eq!(
+        case(r#"[{"cover":"FEW","base":null},{"cover":"SCT"}]"#),
+        (NO_ALT, 0)
+    );
+    // Every ceiling layer has a base: known, flag clear.
+    assert_eq!(case(r#"[{"cover":"OVC","base":500}]"#), (500, 0));
+    // VV is not a recognised cover here: it neither sets the flag nor a ceiling.
+    assert_eq!(case(r#"[{"cover":"VV","base":null}]"#), (NO_ALT, 0));
 }

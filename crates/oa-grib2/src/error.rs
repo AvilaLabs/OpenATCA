@@ -58,6 +58,9 @@ pub enum Grib2Error {
     BadBitmap(&'static str),
     /// The two fields given to a wind query do not share one grid.
     GridMismatch,
+    /// The two fields given to a wind query are not the u and v of one wind: `u` is not UGRD, `v`
+    /// is not VGRD, or their level, reference time or forecast time differ.
+    FieldMismatch,
     /// An `.idx` line was refused.
     BadIdx { line: usize, why: &'static str },
 }
@@ -113,6 +116,10 @@ impl fmt::Display for Grib2Error {
             }
             Grib2Error::BadBitmap(why) => write!(f, "bad bitmap: {why}"),
             Grib2Error::GridMismatch => write!(f, "fields are on different grids"),
+            Grib2Error::FieldMismatch => write!(
+                f,
+                "fields are not the u and v of one wind (parameter, level or time differ)"
+            ),
             Grib2Error::BadIdx { line, why } => write!(f, "idx line {line}: {why}"),
         }
     }
