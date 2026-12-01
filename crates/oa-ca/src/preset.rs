@@ -20,6 +20,13 @@ pub struct CaPreset {
     pub n_volumes: usize,
     pub max_alert_suppression_ns: Option<i64>,
     pub allow_military_group_suppression: bool,
+    /// Longest conflict-alert area inhibit, from its start. `None`: the facility issued none, so
+    /// no area inhibit is admitted.
+    pub inhibit_max_duration_ns: Option<i64>,
+    /// Farthest an area inhibit may start after the request. `None` as above.
+    pub inhibit_max_start_ahead_ns: Option<i64>,
+    /// Widest area inhibit, latitude or longitude extent in 1e-7 degree. `None` as above.
+    pub inhibit_max_extent_e7: Option<i32>,
 }
 
 fn parse_i32(s: &str) -> Result<i32, &'static str> {
@@ -156,6 +163,15 @@ pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset
             Some("false") => false,
             _ => return Err("preset group policy"),
         };
+    // The three area-inhibit limits are optional and keep this order; a preset without them
+    // admits no area inhibit (the facility has issued no limit, and none is invented).
+    let mut lines = lines.peekable();
+    let inhibit_max_duration_ns = inhibit_limit(&mut lines, "inhibit_max_duration_ns=", 1)?;
+    let inhibit_max_start_ahead_ns = inhibit_limit(&mut lines, "inhibit_max_start_ahead_ns=", 0)?;
+    let inhibit_max_extent_e7 = inhibit_limit(&mut lines, "inhibit_max_extent_e7=", 1)?
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| "preset inhibit policy")?;
     let mut volumes = [default_volume; MAX_VOLUMES];
     let mut n_volumes = 0usize;
     for line in lines {
@@ -179,11 +195,34 @@ pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset
         n_volumes,
         max_alert_suppression_ns,
         allow_military_group_suppression,
+        inhibit_max_duration_ns,
+        inhibit_max_start_ahead_ns,
+        inhibit_max_extent_e7,
     })
 }
 
-/// Copies the default volume, ordered volumes and count only. Alert-control policy remains on
-/// the parsed preset; time horizons, capacities and budgets remain in the runtime configuration.
+/// One optional `key=<integer>|none` line of the inhibit policy: absent or `none` is no limit,
+/// anything else must be an integer of at least `min`.
+fn inhibit_limit(
+    lines: &mut core::iter::Peekable<core::str::Lines<'_>>,
+    key: &str,
+    min: i64,
+) -> Result<Option<i64>, &'static str> {
+    let Some(text) = lines.peek().and_then(|line| line.strip_prefix(key)) else {
+        return Ok(None);
+    };
+    lines.next();
+    if text == "none" {
+        return Ok(None);
+    }
+    match text.parse::<i64>() {
+        Ok(v) if v >= min => Ok(Some(v)),
+        _ => Err("preset inhibit policy"),
+    }
+}
+
+/// Copies the default volume, ordered volumes and count only. Alert-control and inhibit policy
+/// remain on the parsed preset, which the session reads for its operator commands; time horizons, capacities and budgets remain in the runtime configuration.
 pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
     cfg.default_volume = preset.default_volume;
     cfg.volumes = preset.volumes;
@@ -236,5 +275,71 @@ mod tests {
         assert_eq!(cfg.volumes[0], preset.volumes[0]);
         assert_eq!(preset.max_alert_suppression_ns, Some(60_000_000_000));
         assert!(preset.allow_military_group_suppression);
+    }
+
+    const POLICY_HEAD: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=false\n";
+
+    // Derivation: the three area-inhibit limits are read in their fixed order, each as written,
+    // and a preset that carries none leaves each `None` (no limit is invented).
+    // REQ: OA-CA-036, OA-CA-060
+    #[test]
+    fn the_preset_carries_the_area_inhibit_limits_and_defaults_each_to_none() {
+        let body = format!(
+            "{POLICY_HEAD}inhibit_max_duration_ns=300000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\nvolume=box,415400000,415600000,-880100000,-879900000,0,40000,5556,1000\n"
+        );
+        let preset = ca_preset_parse(body.as_bytes(), "ZAU").expect("policy preset");
+        assert_eq!(preset.inhibit_max_duration_ns, Some(300_000_000_000));
+        assert_eq!(preset.inhibit_max_start_ahead_ns, Some(0));
+        assert_eq!(preset.inhibit_max_extent_e7, Some(50_000_000));
+        assert_eq!(preset.n_volumes, 1);
+        assert_eq!(preset.max_alert_suppression_ns, Some(60_000_000_000));
+        assert!(!preset.allow_military_group_suppression);
+
+        let bare = ca_preset_parse(POLICY_HEAD.as_bytes(), "ZAU").expect("preset without limits");
+        assert_eq!(bare.inhibit_max_duration_ns, None);
+        assert_eq!(bare.inhibit_max_start_ahead_ns, None);
+        assert_eq!(bare.inhibit_max_extent_e7, None);
+
+        let none = format!(
+            "{POLICY_HEAD}inhibit_max_duration_ns=none\ninhibit_max_start_ahead_ns=none\ninhibit_max_extent_e7=none\n"
+        );
+        let none = ca_preset_parse(none.as_bytes(), "ZAU").expect("explicit none");
+        assert_eq!(none.inhibit_max_duration_ns, None);
+        assert_eq!(none.inhibit_max_extent_e7, None);
+
+        // Each limit may be given alone, in its place.
+        let only_extent = format!("{POLICY_HEAD}inhibit_max_extent_e7=1\n");
+        let only_extent = ca_preset_parse(only_extent.as_bytes(), "ZAU").expect("one limit");
+        assert_eq!(only_extent.inhibit_max_extent_e7, Some(1));
+        assert_eq!(only_extent.inhibit_max_duration_ns, None);
+    }
+
+    // Derivation: a zero duration or extent, a negative start horizon, a value past the extent
+    // type, a malformed number, a repeated or out-of-order line and an unknown line are refused;
+    // a start horizon of zero is valid (an inhibit may start now).
+    // REQ: OA-CA-036, OA-CA-060
+    #[test]
+    fn a_malformed_or_misplaced_inhibit_limit_is_refused() {
+        let refused = |tail: &str| {
+            let body = format!("{POLICY_HEAD}{tail}");
+            assert!(ca_preset_parse(body.as_bytes(), "ZAU").is_err(), "{tail}");
+        };
+        refused("inhibit_max_duration_ns=0\n");
+        refused("inhibit_max_duration_ns=-5\n");
+        refused("inhibit_max_duration_ns=ten\n");
+        refused("inhibit_max_duration_ns=\n");
+        refused("inhibit_max_start_ahead_ns=-1\n");
+        refused("inhibit_max_extent_e7=0\n");
+        refused("inhibit_max_extent_e7=2147483648\n");
+        refused("inhibit_max_duration_ns=5\ninhibit_max_duration_ns=5\n");
+        refused("inhibit_max_extent_e7=5\ninhibit_max_duration_ns=5\n");
+        refused("inhibit_max_start_ahead_ns=0\ninhibit_max_duration_ns=5\n");
+        refused("inhibit_unknown=5\n");
+        let zero = format!("{POLICY_HEAD}inhibit_max_start_ahead_ns=0\n");
+        assert!(ca_preset_parse(zero.as_bytes(), "ZAU").is_ok());
+        let edge = format!("{POLICY_HEAD}inhibit_max_extent_e7=2147483647\n");
+        assert!(ca_preset_parse(edge.as_bytes(), "ZAU").is_ok());
+        let one = format!("{POLICY_HEAD}inhibit_max_duration_ns=1\n");
+        assert!(ca_preset_parse(one.as_bytes(), "ZAU").is_ok());
     }
 }

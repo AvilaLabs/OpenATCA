@@ -1356,3 +1356,224 @@ fn the_reason_list_and_texts_cover_every_code() {
     assert_eq!(AlsoReasons::NONE.len(), 0);
     assert!(AlsoReasons::NONE.is_empty());
 }
+
+fn pair_request(
+    a: u32,
+    b: u32,
+    alert_start: i64,
+    start: i64,
+    end: i64,
+) -> PairSuppressRequest<'static> {
+    PairSuppressRequest {
+        addr_a: a,
+        addr_b: b,
+        alert_start_ns: alert_start,
+        start_ns: start,
+        end_ns: end,
+        text: AlertControlText {
+            reason: "COORDINATED",
+            author: "P51",
+        },
+    }
+}
+
+fn group_request(members: &[u32], start: i64, end: i64) -> GroupSuppressRequest<'_> {
+    GroupSuppressRequest {
+        members,
+        start_ns: start,
+        end_ns: end,
+        purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+        text: AlertControlText {
+            reason: "FORMATION",
+            author: "P51",
+        },
+    }
+}
+
+fn pair_controlled(inh: &mut InhibitTable, a: u32, b: u32, alert_start: i64, now: i64) -> bool {
+    alert_control_suppress(
+        inh,
+        &alert_candidate(a, b, alert_start, now, CONTROL_LOOKUP_WORK_MAX),
+    )
+    .unwrap()
+}
+
+// Derivation: the pair control runs 5 s to 10 s. Removal at 7 s cuts its window to end at 7 s, so
+// 6 s was controlled and 7 s is not; the record keeps its start and the id; a second removal, an
+// unknown id and a removal at or after the end find nothing. The group control behaves the same.
+// REQ: OA-SAF-021, OA-SAF-023, OA-CA-060
+#[test]
+fn a_pair_or_group_control_is_removed_by_id_and_the_alert_is_revealed_from_that_instant() {
+    let mut inh = table();
+    let pair = pair_suppress_create(
+        &mut inh,
+        &cfg(1),
+        &pair_request(11, 22, 4 * S, 5 * S, 10 * S),
+        5 * S,
+    )
+    .unwrap();
+    let group = group_suppress_create(
+        &mut inh,
+        &cfg(1),
+        &group_request(&[31, 32, 33], 5 * S, 10 * S),
+        5 * S,
+    )
+    .unwrap();
+    assert!(pair_controlled(&mut inh, 11, 22, 4 * S, 6 * S));
+    assert!(pair_controlled(&mut inh, 31, 33, 4 * S, 6 * S));
+    assert_eq!(alert_controls_in_force(&inh, 6 * S), 2);
+
+    assert_eq!(alert_control_remove(&mut inh, pair, "P52", 7 * S), Ok(()));
+    let record = pair_suppressions(&inh)[0];
+    assert_eq!(
+        (record.start_ns, record.end_ns, record.id),
+        (5 * S, 7 * S, pair)
+    );
+    assert!(!pair_controlled(&mut inh, 11, 22, 4 * S, 7 * S));
+    assert!(
+        pair_controlled(&mut inh, 31, 33, 4 * S, 7 * S),
+        "the group is untouched"
+    );
+    assert_eq!(alert_controls_in_force(&inh, 7 * S), 1);
+    assert_eq!(
+        alert_control_remove(&mut inh, pair, "P52", 7 * S),
+        Err(RemoveError::NotFound)
+    );
+
+    assert_eq!(alert_control_remove(&mut inh, group, "P52", 8 * S), Ok(()));
+    let record = group_suppressions(&inh)[0];
+    assert_eq!((record.start_ns, record.end_ns), (5 * S, 8 * S));
+    assert!(!pair_controlled(&mut inh, 31, 33, 4 * S, 8 * S));
+    assert_eq!(alert_controls_in_force(&inh, 8 * S), 0);
+
+    assert_eq!(
+        alert_control_remove(&mut inh, 99, "P52", 8 * S),
+        Err(RemoveError::NotFound)
+    );
+    assert_eq!(
+        alert_control_remove(&mut inh, 0, "P52", 8 * S),
+        Err(RemoveError::NotFound)
+    );
+}
+
+// Derivation: a control whose end equals the removal instant has already ended, so removing it is
+// NotFound and leaves the record alone; one nanosecond earlier it is still in force and is cut. A
+// control that has not started yet is cut to start and end at the removal instant. The author is
+// required, printable and within its field.
+// REQ: OA-SAF-021, OA-CA-060
+#[test]
+fn removal_boundaries_future_controls_and_the_author_check() {
+    let mut inh = table();
+    let a = pair_suppress_create(
+        &mut inh,
+        &cfg(1),
+        &pair_request(11, 22, 4 * S, 5 * S, 10 * S),
+        5 * S,
+    )
+    .unwrap();
+    assert_eq!(
+        alert_control_remove(&mut inh, a, "P52", 10 * S),
+        Err(RemoveError::NotFound)
+    );
+    assert_eq!(pair_suppressions(&inh)[0].end_ns, 10 * S);
+    assert_eq!(
+        alert_control_remove(&mut inh, a, "", 9 * S),
+        Err(RemoveError::BadAuthor)
+    );
+    assert_eq!(
+        alert_control_remove(&mut inh, a, "A-NAME-LONGER-THAN-TWENTY-FOUR", 9 * S),
+        Err(RemoveError::BadAuthor)
+    );
+    assert_eq!(
+        alert_control_remove(&mut inh, a, "P\u{7f}", 9 * S),
+        Err(RemoveError::BadAuthor)
+    );
+    assert_eq!(
+        pair_suppressions(&inh)[0].end_ns,
+        10 * S,
+        "a refused removal changes nothing"
+    );
+    assert_eq!(alert_control_remove(&mut inh, a, "P52", 10 * S - 1), Ok(()));
+    assert_eq!(pair_suppressions(&inh)[0].end_ns, 10 * S - 1);
+
+    // Created now (6 s) for a start in the future (8 s): the control has not begun.
+    let future = group_suppress_create(
+        &mut inh,
+        &cfg(1),
+        &group_request(&[41, 42], 8 * S, 12 * S),
+        6 * S,
+    )
+    .unwrap();
+    assert_eq!(
+        alert_controls_in_force(&inh, 7 * S),
+        1,
+        "only the first pair is in force; the future group has not begun"
+    );
+    assert_eq!(alert_control_remove(&mut inh, future, "P52", 7 * S), Ok(()));
+    let record = group_suppressions(&inh)[0];
+    assert_eq!((record.start_ns, record.end_ns), (7 * S, 7 * S));
+    assert!(!pair_controlled(&mut inh, 41, 42, 0, 9 * S));
+}
+
+// Derivation: controls end at 6, 8, 10 and 8 s (pair, pair, pair, group). Expiring at 8 s drops
+// those ending at or before 8 s (three records), keeps the one ending at 10 s, in creation order,
+// and empties the freed slots; expiring again drops nothing; a full pair table accepts a new
+// control after expiry.
+// REQ: OA-SAF-021, OA-CA-060
+#[test]
+fn spent_controls_are_dropped_in_order_and_free_their_slots() {
+    let mut inh = table();
+    let c = cfg(1);
+    pair_suppress_create(&mut inh, &c, &pair_request(1, 2, 0, S, 6 * S), S).unwrap();
+    pair_suppress_create(&mut inh, &c, &pair_request(3, 4, 0, S, 8 * S), S).unwrap();
+    let keep = pair_suppress_create(&mut inh, &c, &pair_request(5, 6, 0, S, 10 * S), S).unwrap();
+    group_suppress_create(&mut inh, &c, &group_request(&[7, 8], S, 8 * S), S).unwrap();
+    let keep_group =
+        group_suppress_create(&mut inh, &c, &group_request(&[9, 10], S, 12 * S), S).unwrap();
+
+    assert_eq!(alert_control_expire(&mut inh, 7 * S), 1);
+    assert_eq!(pair_suppressions(&inh).len(), 2);
+    assert_eq!(alert_control_expire(&mut inh, 8 * S), 2);
+    let pairs = pair_suppressions(&inh);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(
+        (pairs[0].id, pairs[0].addr_a, pairs[0].addr_b),
+        (keep, 5, 6)
+    );
+    let groups = group_suppressions(&inh);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].id, keep_group);
+    assert_eq!(alert_control_expire(&mut inh, 8 * S), 0);
+    assert!(pair_controlled(&mut inh, 5, 6, 0, 9 * S));
+    assert!(pair_controlled(&mut inh, 9, 10, 0, 9 * S));
+    assert!(!pair_controlled(&mut inh, 3, 4, 0, 9 * S));
+    assert_eq!(alert_control_expire(&mut inh, 12 * S), 2);
+    assert!(pair_suppressions(&inh).is_empty());
+    assert!(group_suppressions(&inh).is_empty());
+
+    let mut full = table();
+    for i in 0..PAIR_SUPPRESS_CAP as u32 {
+        pair_suppress_create(
+            &mut full,
+            &c,
+            &pair_request(2 * i + 1, 2 * i + 2, 0, S, 5 * S),
+            S,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        pair_suppress_create(&mut full, &c, &pair_request(1000, 1001, 0, S, 5 * S), S),
+        Err(InhibitError::AlertControlFull)
+    );
+    assert_eq!(
+        alert_control_expire(&mut full, 5 * S),
+        PAIR_SUPPRESS_CAP as u32
+    );
+    assert!(pair_suppress_create(
+        &mut full,
+        &c,
+        &pair_request(1000, 1001, 0, 6 * S, 9 * S),
+        6 * S
+    )
+    .is_ok());
+}

@@ -695,6 +695,96 @@ pub fn group_suppressions(t: &InhibitTable) -> &[GroupSuppression] {
     t.group_controls.get(..t.group_controls_len).unwrap_or(&[])
 }
 
+/// Number of pair and group controls in force at `now_ns`.
+pub fn alert_controls_in_force(t: &InhibitTable, now_ns: TimeNs) -> u32 {
+    let pairs = pair_suppressions(t)
+        .iter()
+        .filter(|c| in_force(c.start_ns, c.end_ns, now_ns))
+        .count();
+    let groups = group_suppressions(t)
+        .iter()
+        .filter(|c| in_force(c.start_ns, c.end_ns, now_ns))
+        .count();
+    u32::try_from(pairs.saturating_add(groups)).unwrap_or(u32::MAX)
+}
+
+/// Ends the pair or group control `id` now, by an explicit action that names who did it. The
+/// record stays in the table with its window cut at `now_ns`, so the alert is revealed from the
+/// next cycle and the record still shows what was removed. A control already past its end, or an
+/// unknown id, is `NotFound`. The caller's audit record is the durable account of the removal.
+pub fn alert_control_remove(
+    t: &mut InhibitTable,
+    id: u32,
+    by: &str,
+    now_ns: TimeNs,
+) -> Result<(), RemoveError> {
+    text_put::<AUTHOR_BYTES>(by, InhibitError::EmptyAuthor).map_err(|_| RemoveError::BadAuthor)?;
+    for control in t.pair_controls.iter_mut().take(t.pair_controls_len) {
+        if control.id == id && control.end_ns > now_ns {
+            control.start_ns = control.start_ns.min(now_ns);
+            control.end_ns = now_ns;
+            return Ok(());
+        }
+    }
+    for control in t.group_controls.iter_mut().take(t.group_controls_len) {
+        if control.id == id && control.end_ns > now_ns {
+            control.start_ns = control.start_ns.min(now_ns);
+            control.end_ns = now_ns;
+            return Ok(());
+        }
+    }
+    Err(RemoveError::NotFound)
+}
+
+/// Drops the pair and group controls whose end is at or before `now_ns` and returns how many, in
+/// creation order, so a long session does not fill the fixed tables with spent records. The
+/// caller keeps the audit record of each control before it is dropped.
+pub fn alert_control_expire(t: &mut InhibitTable, now_ns: TimeNs) -> u32 {
+    let mut kept = 0usize;
+    for i in 0..t.pair_controls_len {
+        if let Some(control) = t.pair_controls.get(i).copied() {
+            if control.end_ns > now_ns {
+                if let Some(slot) = t.pair_controls.get_mut(kept) {
+                    *slot = control;
+                }
+                kept += 1;
+            }
+        }
+    }
+    let pairs_dropped = t.pair_controls_len - kept;
+    for slot in t
+        .pair_controls
+        .iter_mut()
+        .take(t.pair_controls_len)
+        .skip(kept)
+    {
+        *slot = PAIR_SUPPRESSION_EMPTY;
+    }
+    t.pair_controls_len = kept;
+    let mut kept = 0usize;
+    for i in 0..t.group_controls_len {
+        if let Some(control) = t.group_controls.get(i).copied() {
+            if control.end_ns > now_ns {
+                if let Some(slot) = t.group_controls.get_mut(kept) {
+                    *slot = control;
+                }
+                kept += 1;
+            }
+        }
+    }
+    let groups_dropped = t.group_controls_len - kept;
+    for slot in t
+        .group_controls
+        .iter_mut()
+        .take(t.group_controls_len)
+        .skip(kept)
+    {
+        *slot = GROUP_SUPPRESSION_EMPTY;
+    }
+    t.group_controls_len = kept;
+    u32::try_from(pairs_dropped + groups_dropped).unwrap_or(u32::MAX)
+}
+
 /// True if the inhibition is in force at `t`: `start <= t < end`.
 pub fn in_force(start_ns: TimeNs, end_ns: TimeNs, t: TimeNs) -> bool {
     start_ns <= t && t < end_ns
