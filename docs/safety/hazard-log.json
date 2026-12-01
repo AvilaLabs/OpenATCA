@@ -11133,6 +11133,21 @@
           "requirement_id": "OA-TRK-414",
           "file": "crates/oa-track-core/src/filter.rs",
           "test_name": "a_resync_carries_a_vertical_channel_that_agrees_with_the_report"
+        },
+        {
+          "requirement_id": "OA-REG-061",
+          "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+          "test_name": "every_aircraft_of_a_reduced_conus_load_is_tracked_and_nothing_is_dropped"
+        },
+        {
+          "requirement_id": "OA-REG-061",
+          "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+          "test_name": "the_profile_ceilings_are_admitted_and_one_past_each_is_refused"
+        },
+        {
+          "requirement_id": "OA-REG-061",
+          "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+          "test_name": "a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken"
         }
       ],
       "proof_refs": [
