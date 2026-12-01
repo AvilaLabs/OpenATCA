@@ -22,5 +22,11 @@ exclude_re = [
   # `lon + 180.0` to `lon - 180.0` moves `floor(x * n)` by exactly `n` cells, and the Euclidean
   # remainder by `n` takes it back out: the same cell for every longitude.
   '^crates/oa-track/src/core/coarse\.rs:115:50: replace \+ with - in cell_of$',
+  # The same shift in `box_span`: both ends of the span move by `n` cells and `box_takes` reduces
+  # the offset modulo `n`.
+  '^crates/oa-track/src/core/coarse\.rs:288:45: replace \+ with - in box_span$',
+  # And in `piece_box`'s `wrap`: a longitude difference moved by 360 degrees moves both ends of the
+  # box by `n` cells, which `box_takes` reduces away.
+  '^crates/oa-track/src/core/coarse\.rs:357:(47|63): replace [+-] with [+-] in piece_box$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']

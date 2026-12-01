@@ -17,9 +17,10 @@ const WIDTH_BANDS: u8 = 9;
 const ALWAYS_BAND: u8 = u8::MAX;
 const RADIAL_CELLS_MAX: u32 = 32_000;
 const RADIX_BUCKETS: usize = 256;
-const RADIX_PASSES: usize = 2;
-/// Radix work too large to count: always costs more than the heap bound.
-const WORK_OVERFLOW: usize = 1 << 62;
+/// Work charged per value (a count and a placement in each of two passes) and for the bucket
+/// tables (two sweeps of 256 buckets in each pass).
+const RADIX_WORK_PER_VALUE: usize = 4;
+const RADIX_WORK_FIXED: usize = 1_024;
 
 /// Fixed-capacity polar candidate index, one per radar. Capacity is the configured track limit.
 // A7.2: cold subsystem.
@@ -351,9 +352,8 @@ fn order(
     let levels = len.ilog2() as usize;
     let heap_bound = len.saturating_mul(5usize.saturating_add(6usize.saturating_mul(levels)));
     let radix_work = len
-        .checked_mul(2 * RADIX_PASSES)
-        .and_then(|n| n.checked_add(2 * RADIX_BUCKETS * RADIX_PASSES))
-        .unwrap_or(WORK_OVERFLOW);
+        .saturating_mul(RADIX_WORK_PER_VALUE)
+        .saturating_add(RADIX_WORK_FIXED);
     let ordered = if radix_work < heap_bound {
         radix_order_budgeted(ix, out, radix_work, remaining, spent)
     } else {
@@ -540,6 +540,51 @@ mod tests {
             if coarse_passes(3_000.0, (plot_rho, 0.0), *track) {
                 assert!(candidates.binary_search(&(i as u32)).is_ok(), "missed {i}");
             }
+        }
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_build_of_more_tracks_than_either_limit_holds_is_capped_before_any_work() {
+        let rows = [(5_000.0, 1.0, 100.0, 0.0); 3];
+        for (max_tracks, scratch) in [(2usize, 3usize), (3, 2)] {
+            let mut index = polar_new(3);
+            index.max_tracks = max_tracks;
+            index.sort_scratch.truncate(scratch);
+            let (mut remaining, mut spent) = (BUILD_WORK, 0);
+            let result = polar_build(
+                &mut index,
+                rows.len(),
+                |i| rows.get(i).copied(),
+                |_| false,
+                &mut remaining,
+                &mut spent,
+            );
+            assert_eq!(
+                result,
+                PolarBuildResult::Capped {
+                    work: 0,
+                    track_visits: 0
+                }
+            );
+            assert_eq!((remaining, spent), (BUILD_WORK, 0));
+        }
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn ordering_takes_the_radix_passes_only_where_they_cost_less_than_the_heap() {
+        let mut index = polar_new(1_000);
+        for (len, radix) in [(4usize, false), (64, true), (1_000, true)] {
+            let mut out: Vec<u32> = (0..len as u32).rev().collect();
+            let (mut remaining, mut spent) = (1usize << 20, 0usize);
+            let result = order(&mut index, &mut out, &mut remaining, &mut spent);
+            assert!(matches!(result, PolarQueryResult::Complete { .. }), "{len}");
+            assert!(out.windows(2).all(|w| w[0] < w[1]), "{len}");
+            // the radix route charges its whole fixed bound at once
+            let radix_work = len * 4 + 1_024;
+            assert_eq!(spent == radix_work, radix, "{len}: {spent}");
+            assert_eq!(remaining, (1usize << 20) - spent, "{len}");
         }
     }
 

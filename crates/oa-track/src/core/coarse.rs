@@ -1023,6 +1023,9 @@ mod tests {
         }
         // The grid is a narrowing, not the whole list (the poles and the NaN track excepted).
         assert!(visited * 4 < total, "{visited} of {total}");
+        // Exactly the candidates the grid lists: a box that grew or shrank by a cell changes the
+        // count though every track the window passes is still found.
+        assert_eq!(visited, 1_506_978, "candidates listed");
     }
 
     // REQ: OA-TRK-177, OA-TRK-300
@@ -1332,6 +1335,9 @@ mod tests {
     #[test]
     fn queries_over_piece_boundaries_equal_the_brute_force_and_stay_within_the_tracks() {
         let mut rng = Rng::from_seed(312);
+        // The candidates over all the queries: a box that grew or shrank by any amount that
+        // changes a cell changes the total, though every track the window passes is still found.
+        let mut listed = 0usize;
         for (lat, lon) in [(0.0, 0.0), (45.0, -100.0), (80.0, 20.0), (0.0, 179.9)] {
             let s = site(lat, lon);
             let g = radar_geom(&s);
@@ -1356,7 +1362,7 @@ mod tests {
                     let along = (a_lo + step * k as f64 + 60.0 * (rng.unit() - 0.5)).max(1.0);
                     let cross = 2.0 * width * (rng.unit() - 0.5);
                     let r = oa_math::hypot(along, cross);
-                    let a = az + cross.atan2(along).to_degrees();
+                    let a = az + oa_math::atan2(cross, along).to_degrees();
                     let Ok(geo) = polar_to_geodetic(&g, r, a, g.height_m) else {
                         continue;
                     };
@@ -1367,6 +1373,7 @@ mod tests {
                 let cap = out.capacity();
                 coarse_query(&ix, &mut out, rho, az, 0.0, width);
                 assert!(out.len() <= t.len());
+                listed += out.len();
                 assert_eq!(out.capacity(), cap, "reallocated at {lat} N");
                 assert!(out.windows(2).all(|w| w[0] < w[1]));
                 let plot = (rho, az);
@@ -1379,6 +1386,32 @@ mod tests {
                 }
             }
         }
+        assert_eq!(listed, 30_782, "candidates over all the queries");
+    }
+
+    // REQ: OA-TRK-221
+    #[test]
+    fn a_pole_just_off_either_end_of_a_piece_still_counts_as_inside_its_box() {
+        // Site 80 N, the piece along the line due north (`st` 0, `ct` 1, so `along` is the y of
+        // the chart and `cross` its x): the pole is `py` along it.
+        let s = site(80.0, 10.0);
+        let frame = frame_new(s.lat_deg, s.lon_deg);
+        let (px, py) = oa_geo::aeqd::project(&frame, 90.0, 0.0);
+        assert!(px.abs() < 1.0, "{px}");
+        let pad = 2.0 * PAD_DEG * M_PER_DEG;
+        let reaches = |a_lo: f64, a_hi: f64| {
+            piece_box(&frame, (0.0, 1.0), (a_lo, a_hi), 20_000.0)
+                .unwrap()
+                .reaches_pole
+        };
+        // within the margin before the start, and past the end of the piece
+        assert!(reaches(py + 0.5 * pad, py + 30_000.0));
+        assert!(reaches(py - 30_000.0, py - 0.5 * pad));
+        // beyond the margin on either side
+        assert!(!reaches(py + 1.5 * pad, py + 30_000.0));
+        assert!(!reaches(py - 30_000.0, py - 1.5 * pad));
+        // inside the piece
+        assert!(reaches(py - 10_000.0, py + 10_000.0));
     }
 
     // REQ: OA-TRK-221
@@ -1448,6 +1481,29 @@ mod tests {
             assert!(spent < 49);
             assert_eq!(remaining + spent, 49);
         }
+    }
+
+    // REQ: OA-TRK-325
+    #[test]
+    fn the_budgeted_point_grid_counts_rings_in_cells_and_not_in_metres() {
+        let points = [(5.0, 5.0), (30_000.0, 0.0)];
+        let mut grid = point_grid_new(points.len(), 12_000.0);
+        point_grid_build(&mut grid, points.len(), |i| points.get(i).copied());
+        let mut out = Vec::with_capacity(points.len());
+        let (mut remaining, mut spent) = (1_000usize, 0usize);
+        assert_eq!(
+            point_grid_query_budgeted(
+                &grid,
+                &mut out,
+                points.len(),
+                (0.0, 0.0),
+                100.0,
+                &mut remaining,
+                &mut spent,
+            ),
+            PointGridQueryResult::Complete(true)
+        );
+        assert_eq!(out, [0]);
     }
 
     // REQ: OA-TRK-325
@@ -1829,6 +1885,9 @@ mod tests {
         point_grid_build(&mut g, pts.len(), |i| pts.get(i).copied());
         let before = point_grid_buffer(&g);
         let mut out = Vec::with_capacity(pts.len());
+        // The points listed over all the queries: a grid that put points in other cells, or
+        // searched more or fewer, changes the total though every point in reach is still found.
+        let mut listed = 0usize;
         for _ in 0..300 {
             let (x, y) = (
                 600_000.0 * (rng.unit() - 0.5),
@@ -1840,12 +1899,14 @@ mod tests {
                 assert!(r > POINT_RINGS_MAX as f64 * 12_000.0);
                 continue;
             }
+            listed += out.len();
             for (i, p) in pts.iter().enumerate() {
                 if oa_math::hypot(p.0 - x, p.1 - y) <= r {
                     assert!(out.contains(&(i as u32)), "point {i} at {r}");
                 }
             }
         }
+        assert_eq!(listed, 1_217, "points listed over all the queries");
         // A point somewhere else entirely is found by a query at its own place; a point with no
         // place is left out; nothing was reallocated.
         let mut h = point_grid_new(4, 12_000.0);
@@ -1923,6 +1984,21 @@ mod tests {
         }
         // Away from the poles the grid is a narrowing to a few per cent of the tracks.
         assert!(visited * 10 < total, "{visited} of {total}");
+        assert_eq!(visited, 1_528_933, "candidates listed");
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn azimuth_differences_wrap_to_a_half_open_half_turn_without_a_stray_rounding() {
+        assert_eq!(az_diff(10.0, 350.0), 20.0);
+        assert_eq!(az_diff(350.0, 10.0), -20.0);
+        assert_eq!(az_diff(180.0, 0.0), -180.0);
+        assert_eq!(az_diff(0.0, 180.0), -180.0);
+        // inputs whose sum with 180 and with -180 round differently
+        assert_eq!(az_diff(-89.4, -6.0), -83.4);
+        assert_eq!(az_diff(7.6, 128.2), -120.6);
+        assert_eq!(az_diff(-405.0, -58.2), 13.199999999999989);
+        assert_eq!(az_diff(486.1, 81.3), 44.799999999999955);
     }
 
     // REQ: OA-TRK-306
