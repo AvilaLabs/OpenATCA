@@ -665,8 +665,15 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, VerifyError> {
     }
     if is_v5 {
         bytes.push(
-            u8::from(manifest.ca_preset.is_some()) * V5_CA_PRESET
-                + u8::from(manifest.pver_catalog.is_some()) * V5_PVER_CATALOG,
+            if manifest.ca_preset.is_some() {
+                V5_CA_PRESET
+            } else {
+                0
+            } + if manifest.pver_catalog.is_some() {
+                V5_PVER_CATALOG
+            } else {
+                0
+            },
         );
     }
     push_companions(&mut bytes, manifest)?;
@@ -2464,8 +2471,22 @@ mod tests {
             Err(VerifyError::InvalidField("unreferenced package component"))
         ));
         fs::remove_file(root.join("extra.bin")).expect("remove extra file");
+        // Either required file missing alone is the inventory refusal, not a later one.
+        let snapshot = fs::read(root.join(SNAPSHOT_FILE)).expect("read snapshot component");
         fs::remove_file(root.join(SNAPSHOT_FILE)).expect("remove snapshot component");
-        assert!(verify_current(&root, pin).is_err());
+        assert!(matches!(
+            verify_current(&root, pin),
+            Err(VerifyError::InvalidField("package component set"))
+        ));
+        fs::write(root.join(SNAPSHOT_FILE), &snapshot).expect("restore snapshot component");
+        let manifest = fs::read(root.join(MANIFEST_FILE)).expect("read manifest component");
+        fs::remove_file(root.join(MANIFEST_FILE)).expect("remove manifest component");
+        assert!(matches!(
+            verify_current(&root, pin),
+            Err(VerifyError::InvalidField("package component set"))
+        ));
+        fs::write(root.join(MANIFEST_FILE), manifest).expect("restore manifest component");
+        assert!(verify_current(&root, pin).is_ok());
         let _ = fs::remove_dir_all(root);
     }
 
