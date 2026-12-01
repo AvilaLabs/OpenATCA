@@ -10807,4 +10807,24 @@ mod tests {
             Some((order(5), GroundEvidence::Unknown))
         );
     }
+
+    // Derivation: the list reserves one text row for each strip row the session writes: the mode
+    // row (1), the two console rows, the two safety rows, the data-block row, the track-loss row,
+    // the alert-control notice and the fixed note rows; and the bytes of the longest text of each.
+    // REQ: OA-REG-020, OA-CA-060
+    #[test]
+    fn the_status_reservation_counts_every_strip_row_including_the_alert_control_notice() {
+        assert_eq!(
+            status_aux_text_rows().unwrap(),
+            1 + 2 + 2 + 1 + 1 + 1 + NOTE_TEXT_ROWS
+        );
+        assert_eq!(
+            status_aux_text_bytes().unwrap(),
+            STATUS_AUX_TEXT_BYTES
+                + 64
+                + 96
+                + crate::alert_control::NOTICE_MAX_CHARS
+                + NOTE_TEXT_BYTES
+        );
+    }
 }

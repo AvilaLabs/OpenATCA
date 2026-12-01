@@ -1513,6 +1513,24 @@ fn removal_boundaries_future_controls_and_the_author_check() {
     let record = group_suppressions(&inh)[0];
     assert_eq!((record.start_ns, record.end_ns), (7 * S, 7 * S));
     assert!(!pair_controlled(&mut inh, 41, 42, 0, 9 * S));
+    // The same boundary on the group side: ended at the removal instant is NotFound.
+    let ended = group_suppress_create(
+        &mut inh,
+        &cfg(1),
+        &group_request(&[51, 52], 5 * S, 9 * S),
+        5 * S,
+    )
+    .unwrap();
+    assert_eq!(
+        alert_control_remove(&mut inh, ended, "P52", 9 * S),
+        Err(RemoveError::NotFound)
+    );
+    assert_eq!(group_suppressions(&inh)[1].end_ns, 9 * S);
+    assert_eq!(
+        alert_control_remove(&mut inh, ended, "P52", 9 * S - 1),
+        Ok(())
+    );
+    assert_eq!(group_suppressions(&inh)[1].end_ns, 9 * S - 1);
 }
 
 // Derivation: controls end at 6, 8, 10 and 8 s (pair, pair, pair, group). Expiring at 8 s drops
