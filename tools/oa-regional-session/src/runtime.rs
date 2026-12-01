@@ -2669,7 +2669,8 @@ pub fn regional_attach_msaw(
         ));
     }
     let marker_budget = alert_limit.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS);
-    let msaw_demand = (alert_limit > 0).then_some(AlertFamilyDemand { marker_budget });
+    // An attached MSAW service reserves its family's rows and heading even at a zero limit.
+    let msaw_demand = Some(AlertFamilyDemand { marker_budget });
     let final_demand = runtime
         .final_monitor
         .is_configured()

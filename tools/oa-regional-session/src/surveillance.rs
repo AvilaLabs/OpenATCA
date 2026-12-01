@@ -9216,6 +9216,26 @@ mod tests {
         }
     }
 
+    // Mutation killed: return a constant digest from the plain control presenter, or present it
+    // in another mode than surveillance.
+    // REQ: OA-DSP-094
+    #[test]
+    fn the_plain_control_presenter_draws_the_surveillance_mode_and_returns_the_frame_digest() {
+        use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin scan");
+        surveillance_finish(&mut s, None).expect("frame");
+        let interaction = oa_display::interaction::interaction_new();
+        let digest =
+            surveillance_present_controls(&mut s, &interaction, "").expect("plain controls");
+        assert_ne!(digest, [0; 32]);
+        let normal = regional_operator_mode_label(RegionalOperatorMode::Surveillance);
+        assert!(list_texts(&s.scope.list).iter().any(|text| text == normal));
+        let again = surveillance_present_controls_with_mode(&mut s, &interaction, normal, "")
+            .expect("the same controls through the mode presenter");
+        assert_eq!(digest, again);
+    }
+
     // Mutation killed: leave the lost-surveillance notice at the 7 px mode-row size, draw it for
     // other modes, or draw it off centre.
     // REQ: OA-DSP-094
