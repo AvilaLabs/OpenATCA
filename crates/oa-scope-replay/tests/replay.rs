@@ -3622,10 +3622,14 @@ fn a_negative_trail_step_stale_or_old_time_is_refused_and_zero_is_not() {
     assert!(with(5, -1, 5).is_err());
     assert!(with(-1, 5, 5).is_err());
     assert!(with(5, 5, -1).is_err());
-    // The trail length and the window keep their own bounds.
-    assert!(convert_check(&ConvertConfig {
-        trail_n: u8::MAX,
-        ..DEFAULT_CONVERT
-    })
-    .is_err());
+    // The trail length keeps its own bound: at the maximum is fine, one more is not.
+    let trail = |n: usize| {
+        convert_check(&ConvertConfig {
+            trail_n: u8::try_from(n).unwrap(),
+            ..DEFAULT_CONVERT
+        })
+    };
+    assert!(trail(oa_display::traffic::MAX_TRAIL - 1).is_ok());
+    assert!(trail(oa_display::traffic::MAX_TRAIL).is_ok());
+    assert!(trail(oa_display::traffic::MAX_TRAIL + 1).is_err());
 }

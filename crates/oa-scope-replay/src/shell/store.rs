@@ -458,4 +458,13 @@ mod tests {
             assert_eq!(s.by_addr[&2].t_ns, [1, 2, 3], "column {k}");
         }
     }
+
+    // REQ: OA-DSP-099
+    #[test]
+    fn a_column_longer_than_the_time_column_is_counted_too() {
+        let mut bad = unsorted();
+        bad.flags.push(0);
+        let mut s = store_of(bad);
+        assert_eq!(store_finish(&mut s), 1);
+    }
 }
