@@ -295,6 +295,8 @@ fn every_unit_constant_has_its_exact_value() {
     assert_eq!(CAT021_ROLL_DEG, 0.01);
     // CAT048
     assert_eq!(CAT048_TIME_S, 0.007_812_5);
+    assert_eq!(CAT034_TIME_S, 0.007_812_5);
+    assert_eq!(CAT034_SECTOR_DEG, 1.406_25);
     assert_eq!(CAT048_RHO_NM, 0.003_906_25);
     assert_eq!(CAT048_THETA_DEG, 0.005_493_164_062_5);
     assert_eq!(CAT048_XY_NM, 0.007_812_5);

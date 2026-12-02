@@ -327,6 +327,10 @@ fn north_markers_merge_with_plots_as_radar_rows_and_are_counted_apart() {
     let mut no_time = marker(1, 0, s(4), 1);
     no_time.time_of_day = None;
     f0.extend(encode_block(&Block::Cat034(vec![no_time])).unwrap());
+    // A time of day past a day cannot be placed.
+    let mut past_day = marker(1, 0, s(4), 1);
+    past_day.time_of_day = Some(0xFF_FFFF);
+    f0.extend(encode_block(&Block::Cat034(vec![past_day])).unwrap());
     let b = base(&[
         (T0 + 1_000_000_000, "FLIGHT", "GROUND"),
         (T0 + 3_000_000_000, "FLIGHT", "GROUND"),
@@ -353,9 +357,16 @@ fn north_markers_merge_with_plots_as_radar_rows_and_are_counted_apart() {
             report.service_rows_written,
             report.rows_written
         ),
-        (6, 6, 5, 3, 4)
+        (7, 7, 6, 3, 4)
     );
-    assert_eq!((report.unknown_source, report.missing_time), (1, 1));
+    assert_eq!(
+        (
+            report.unknown_source,
+            report.missing_time,
+            report.outside_window
+        ),
+        (1, 1, 1)
+    );
     // The identity: every record read is a row or a counted refusal.
     assert_eq!(
         report.records,
@@ -370,7 +381,7 @@ fn north_markers_merge_with_plots_as_radar_rows_and_are_counted_apart() {
     // And the report names both service counts.
     let tsv = report.tsv("x", "sites.tsv");
     assert!(
-        tsv.contains("\nservice_records\t5\nservice_rows_written\t3\n"),
+        tsv.contains("\nservice_records\t6\nservice_rows_written\t3\n"),
         "{tsv}"
     );
 }

@@ -1096,3 +1096,32 @@ fn service_messages_are_counted_by_type_and_each_bad_one_by_its_reason() {
     assert_eq!(c.rows, c.accepted() + c.refused());
     assert_eq!(c.refused(), 6);
 }
+
+// REQ: OA-REG-018
+#[test]
+fn frame_totals_count_every_service_type_across_sensors() {
+    let table = sites_text(&[A, B]);
+    let t = |s: i64| T0 + s * 1_000_000_000;
+    let r =
+        |at: i64, sic: u8, msg: u8| serialize_row(&row(t(at), 1, sic, marker(1, sic, t(at), msg)));
+    let rows = [
+        r(1, 0, 1),
+        r(1, 0, 2),
+        r(1, 0, 2),
+        r(1, 1, 1),
+        r(1, 1, 2),
+        r(1, 1, 7),
+        r(1, 1, 7),
+        r(1, 1, 7),
+    ];
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::new(&side);
+    f.publish_frame(1, t(2)).unwrap();
+    let text = f.finish();
+    let line = text.lines().find(|l| l.starts_with("F\t")).unwrap();
+    // seen 2, up 2, degraded 0, lost 0, rows 8, plots 0, markers 2, sector crossings 3, other 3.
+    assert_eq!(
+        line.split('\t').skip(3).collect::<Vec<_>>(),
+        ["2", "2", "0", "0", "8", "0", "2", "3", "3", "0"]
+    );
+}
