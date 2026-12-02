@@ -70,6 +70,8 @@ pub(crate) struct BlockGrid {
     sat_w: usize,
     sat_h: usize,
     entries: Vec<Entry>,
+    /// Whether any obstacle of the kind is listed in this pass; a kind with none is not visited.
+    listed: [bool; KINDS],
     entry_capacity: usize,
     cell_capacity: usize,
     /// What the index was sized for, so a copy can be sized the same.
@@ -151,6 +153,7 @@ impl BlockGrid {
             sat_w: 0,
             sat_h: 0,
             entries: Vec::with_capacity(entry_capacity),
+            listed: [false; KINDS],
             entry_capacity,
             cell_capacity,
             max_tracks,
@@ -184,6 +187,7 @@ impl BlockGrid {
             .ok_or("data block index heads are shorter than their grid")?
             .fill(NIL);
         self.entries.clear();
+        self.listed = [false; KINDS];
         let (len, w) = sat_dims(width, height)?;
         // A table too small for the pass (a grid made for no targets) stays off: every symbol then
         // goes through the grid, which gives the same sums.
@@ -334,6 +338,9 @@ impl BlockGrid {
         };
         let id = u32::try_from(id).map_err(|_| "data block index id exceeds u32")?;
         let cells = self.cols * self.rows;
+        if let Some(listed) = self.listed.get_mut(kind) {
+            *listed = true;
+        }
         for row in first_row..=last_row {
             for col in first_col..=last_col {
                 if self.entries.len() >= self.entry_capacity {
@@ -360,6 +367,9 @@ impl BlockGrid {
         query: TextBounds,
         mut visit: impl FnMut(usize, usize, usize) -> bool,
     ) -> bool {
+        if !self.listed.get(kind).copied().unwrap_or(false) {
+            return false;
+        }
         let Some((first_col, last_col, first_row, last_row)) = self.span(query) else {
             return false;
         };

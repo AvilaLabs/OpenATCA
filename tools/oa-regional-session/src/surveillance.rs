@@ -4448,8 +4448,12 @@ fn place_block_bounds(
         let cost = (priority_overlap, outside, ordinary_overlap);
         Some((candidate, cost))
     };
-    for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
+    'base: for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
         for distance in BLOCK_PLACEMENT_BASE_DISTANCES_PX {
+            // No cost is below (0, 0, 0), so once it is held no later candidate can replace it.
+            if best_cost == Some((0, 0, 0)) {
+                break 'base;
+            }
             let Some((candidate, cost)) = score_candidate(dx, dy, distance, best_cost) else {
                 continue;
             };
