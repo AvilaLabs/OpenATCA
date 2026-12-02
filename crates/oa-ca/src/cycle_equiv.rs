@@ -1076,7 +1076,7 @@ fn run_new(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
     (r, out)
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-010, OA-CA-011
 #[test]
 fn a_big_airport_gives_the_oracles_alerts_with_less_work() {
     // Rows stacked in altitude over a small area, a cycle at a time against the oracle: every
@@ -1112,7 +1112,7 @@ fn a_big_airport_gives_the_oracles_alerts_with_less_work() {
     assert!(new_work * 2 < old_work, "{new_work} against {old_work}");
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-010, OA-CA-011
 #[test]
 fn the_scan_pays_one_unit_for_a_run_of_cells_and_one_for_each_track_met_in_it() {
     // One level, still track at the equator: the window is the band of the track and one either
@@ -1137,7 +1137,7 @@ fn the_scan_pays_one_unit_for_a_run_of_cells_and_one_for_each_track_met_in_it() 
     assert_eq!(one_across.stats.grid_work, 3 + 2 * 3 + 1);
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-010, OA-CA-011
 #[test]
 fn a_band_at_the_pole_whose_window_is_every_cell_finds_the_pair_near_and_not_the_far_one() {
     // Close to the pole the window of a band is all its cells (one run from the first): the pair
@@ -1153,7 +1153,7 @@ fn a_band_at_the_pole_whose_window_is_every_cell_finds_the_pair_near_and_not_the
     assert_eq!((r.st.cands[0].i, r.st.cands[0].j), (0, 1));
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-010, OA-CA-011
 #[test]
 fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() {
     let mut g = Lcg(23);
@@ -1196,7 +1196,7 @@ fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() 
     }
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-010, OA-CA-011
 #[test]
 fn the_vertical_skip_is_exact_at_the_distance_the_pair_can_close_in_the_look_ahead() {
     // The largest vertical limit is 5,000 ft and the look-ahead 120 s. A pair closing at 1,200

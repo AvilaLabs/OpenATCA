@@ -195,6 +195,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   over capacity and alerts not opened are counts that make the net degraded. A candidate table that fills
   keeps the pairs with the smallest current separation (ties by track numbers), whatever the scan order,
   with bounded work per pair, and counts each pair it gives up.
+  The grid scan charges one unit for each run of consecutive cells it searches and one for each track
+  it meets, never one per empty cell, so its work is never more than a cell-by-cell scan's and it finds
+  the same pairs in the same order.
 - **OA-CA-011** Each cycle publishes the net's state to the `oa-safety` table: running when everything was
   evaluated; degraded, with the count of every shortfall of the cycle (`BudgetExceeded` when work was left
   undone or lost, `InputMissing` for rows left out, lost before the cycle or altered; the cycle result gives
