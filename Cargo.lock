@@ -344,6 +344,7 @@ dependencies = [
  "oa-adapt",
  "oa-adsb",
  "oa-airspace",
+ "oa-arinc424",
  "oa-audit-core",
  "oa-audit-log",
  "oa-awc",

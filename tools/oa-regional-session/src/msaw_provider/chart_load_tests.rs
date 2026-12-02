@@ -102,6 +102,7 @@ impl Fixture {
                 dof_files: Vec::new(),
                 metar_files: Vec::new(),
                 chart,
+                cifp: None,
             },
             RegionalDataLimits::default(),
             WeatherAdmission { cutoff_ms: 0 },

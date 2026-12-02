@@ -20,7 +20,7 @@
 //! wins). The chart altitude is no alert floor.
 //!
 //! A corridor line is a final-approach corridor of the core. A `cifp_airport` line asks for the
-//! corridors the CIFP gives at that airport (needs `--cifp`). `cifp_area_margin_nm` asks for the approach
+//! corridors the CIFP gives at that airport (needs a `CIFP` row in the input manifest). `cifp_area_margin_nm` asks for the approach
 //! capture boxes and runway strips of every airport with an instrument approach in the area of the clip
 //! widened by that margin; the `cifp_airport` lines give theirs, with departure corridors, instead. An inhibit
 //! line is an inhibition of the net made when the run starts: its times are seconds after the
@@ -107,7 +107,7 @@ pub struct Settings {
     pub inhibit_cfg: InhibitConfig,
     pub inhibits: Vec<InhibitSpec>,
     pub cifp_airports: Vec<String>,
-    /// With `--cifp`: corridors for every runway end with an approach at every airport within the
+    /// With a CIFP (the regional session refuses it: it has no clip to widen): corridors for every runway end with an approach at every airport within the
     /// area of the clip widened by this many nautical miles (`cifp_airport` lines are overrides).
     pub cifp_area_margin_nm: Option<f64>,
     /// The address whose rows `--rows-of` asks for (set by the run, not the configuration).

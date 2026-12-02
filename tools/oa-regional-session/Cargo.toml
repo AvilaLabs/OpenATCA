@@ -46,6 +46,8 @@ oa-awc = { path = "../../crates/oa-awc" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.
 oa-dof = { path = "../../crates/oa-dof" }
 oa-math = { path = "../../crates/oa-math" }
+# Airport and approach records of the CIFP, for the terrain-warning areas and corridors.
+oa-arinc424 = { path = "../../crates/oa-arinc424" }
 oa-mva = { path = "../../crates/oa-mva" }
 oa-tiff = { path = "../../crates/oa-tiff" }
 # F1: the isolated Linux

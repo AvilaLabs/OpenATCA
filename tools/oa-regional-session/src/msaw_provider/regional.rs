@@ -10,6 +10,7 @@ use oa_sealed::Sealed;
 use oa_sha256::sha256;
 use oa_zip::{Archive, Limits as ZipLimits};
 
+use crate::msaw_provider::cifp::{self, CifpBuild, CifpCounts, CifpParams};
 use crate::msaw_provider::config::{parse_config, GtmShape, Settings};
 use crate::msaw_provider::floors::{
     obstacle_index, Area, Floors, ObstacleIndex, TerrainServiceLimits,
@@ -59,7 +60,32 @@ pub struct RegionalDataPaths {
     pub metar_files: Vec<MetarSource>,
     /// The minimum-altitude chart the session declares, with the digest its bytes must have.
     pub chart: Option<ChartSource>,
+    /// The CIFP the session declares, with the digest its bytes must have: the source of the
+    /// airport terminal areas and of the corridors the configuration asks for.
+    pub cifp: Option<CifpSource>,
 }
+
+/// A declared CIFP file and the lower-case hex SHA-256 its bytes must have. A file whose bytes
+/// differ, or that is missing or not a CIFP, is refused, not loaded.
+// A7.2: cold startup input record, size guard waived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CifpSource {
+    pub path: PathBuf,
+    pub sha256_hex: String,
+}
+
+/// The CIFP a session runs with, as published: the file name, the digest of its bytes and what
+/// was made of it and left out, by reason.
+// A7.2: cold startup record, size guard waived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CifpIdentity {
+    pub name: String,
+    pub sha256: [u8; 32],
+    pub counts: CifpCounts,
+}
+
+/// The largest CIFP file read, bytes (the FAA's whole-country file is about 53 MB).
+pub const MAX_CIFP_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A declared AIXM chart file and the lower-case hex SHA-256 its bytes must have. A file whose
 /// bytes differ is refused, not loaded.
@@ -147,6 +173,7 @@ pub enum RegionalSourceKind {
     Metar = 2,
     GtmPolygon = 3,
     Chart = 4,
+    Cifp = 5,
 }
 
 /// Content evidence. `available_at_ms` is zero for non-weather files; weather has the caller's
@@ -173,6 +200,9 @@ pub struct RegionalProvenance {
     pub chart_available: bool,
     /// The chart loaded, or `None` when the session declares none: it then runs with no chart.
     pub chart: Option<ChartIdentity>,
+    /// The CIFP loaded, or `None` when the session declares none: it then has no airport terminal
+    /// areas and no CIFP corridors.
+    pub cifp: Option<CifpIdentity>,
     pub metar_source_files: usize,
     pub dof_records: usize,
     /// Obstacle lines refused while reading the DOF files, over all files. The obstacles on them
@@ -516,10 +546,11 @@ pub fn load_regional_data(
     checked_limits(limits)?;
     validate_regional_paths(paths, limits)?;
     let mut sources = Vec::new();
-    let (settings, areas) = load_regional_config(paths, limits, &mut sources)?;
+    let (mut settings, areas) = load_regional_config(paths, limits, &mut sources)?;
     let (obstacles, dof_total_records, dof_facts) = load_obstacles(paths, limits, &mut sources)?;
     let qnh = load_qnh(paths, limits, weather, &settings, &mut sources)?;
     let chart = load_chart(paths, &mut sources)?;
+    let (cifp_build, cifp_identity) = load_cifp(paths, &mut settings, &mut sources)?;
     let obstacle_source_present = obstacles.is_some();
     let (chart_model, chart_identity) = match chart {
         Some((model, identity)) => (Some(model), Some(identity)),
@@ -535,6 +566,7 @@ pub fn load_regional_data(
         max_query_cells: limits.max_terrain_query_cells,
     });
     let gtm_areas_refused = floors.set_areas(areas);
+    floors.set_airports(cifp_build.airports);
     floors.set_corridors(&settings.msaw);
 
     let manifest_sha256 = manifest_hash(
@@ -554,6 +586,7 @@ pub fn load_regional_data(
         obstacle_source_present,
         chart_available: floors.has_chart(),
         chart: chart_identity,
+        cifp: cifp_identity,
         metar_source_files: paths.metar_files.len(),
         dof_records: dof_total_records,
         dof_rejected_lines: dof_facts.rejected_lines,
@@ -609,8 +642,13 @@ fn load_regional_config(
         .map_err(|_| format!("{}: not UTF-8 text", paths.config.display()))?;
     let settings =
         parse_config(&config_text).map_err(|e| format!("{}: {e}", paths.config.display()))?;
-    if !settings.cifp_airports.is_empty() || settings.cifp_area_margin_nm.is_some() {
-        return Err("bounded regional data service does not load CIFP; configuration requests CIFP corridors".into());
+    if settings.cifp_area_margin_nm.is_some() {
+        return Err("cifp_area_margin_nm: the regional session has no clip area to widen; name the airports with cifp_airport lines".into());
+    }
+    if !settings.cifp_airports.is_empty() && paths.cifp.is_none() {
+        return Err(
+            "configuration names cifp_airport lines but the manifest has no CIFP row".into(),
+        );
     }
     sources.push(evidence(
         RegionalSourceKind::Config,
@@ -739,6 +777,72 @@ fn load_chart(
             sectors,
         },
     )))
+}
+
+/// Reads the declared CIFP through the sealed guard, holds its bytes to the declared digest,
+/// parses it and builds the airport terminal areas and the corridors. The corridors are added to
+/// the configuration's own, which the core is then asked to check again. A file that is missing,
+/// whose digest differs, that is not a CIFP or that has no record at all is refused; a record the
+/// parser refuses is counted and its airport or runway end left out, never repaired.
+fn load_cifp(
+    paths: &RegionalDataPaths,
+    settings: &mut Settings,
+    sources: &mut Vec<RegionalSourceEvidence>,
+) -> Result<(CifpBuild, Option<CifpIdentity>), String> {
+    let Some(source) = &paths.cifp else {
+        return Ok((CifpBuild::default(), None));
+    };
+    let shown = source.path.display();
+    let bytes = read_bounded(&source.path, MAX_CIFP_FILE_BYTES)?;
+    let digest = sha256(&bytes);
+    if oa_sha256::to_hex(&digest) != source.sha256_hex {
+        return Err(format!(
+            "{shown}: CIFP digest differs from the declared one"
+        ));
+    }
+    let cifp = oa_arinc424::parse_bytes(&bytes, &shown.to_string())
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if cifp.airports.is_empty() {
+        return Err(format!("{shown}: CIFP holds no airport"));
+    }
+    let existing = settings.msaw.corridors.len();
+    let template = settings.msaw.clone();
+    let accepts = |c: &oa_msaw::Corridor| {
+        let mut probe = template.clone();
+        probe.corridors = vec![*c].into_boxed_slice();
+        oa_msaw::msaw_check(&probe).is_ok()
+    };
+    let build = cifp::build(
+        &cifp,
+        &CifpParams {
+            airport_area_nm: settings.airport_area_nm,
+            airport_area_ceiling_ft_agl: settings.airport_area_ceiling_ft_agl,
+            airport_area_clearance_ft: settings.airport_area_clearance_ft,
+            approach_half_width_nm: settings.approach_half_width_nm,
+            named: &settings.cifp_airports,
+            area: None,
+            room: oa_msaw::MAX_CORRIDORS.saturating_sub(existing),
+            max_airports: cifp::MAX_AIRPORT_AREAS,
+            accepts: &accepts,
+        },
+    )
+    .map_err(|e| format!("{shown}: {e}"))?;
+    let mut all = settings.msaw.corridors.to_vec();
+    all.extend_from_slice(&build.corridors);
+    settings.msaw.corridors = all.into_boxed_slice();
+    oa_msaw::msaw_check(&settings.msaw)
+        .map_err(|e| format!("{shown}: configuration with the CIFP corridors refused: {e}"))?;
+    let name = source
+        .path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    sources.push(evidence(RegionalSourceKind::Cifp, &source.path, &bytes, 0));
+    let identity = CifpIdentity {
+        name,
+        sha256: digest,
+        counts: build.counts,
+    };
+    Ok((build, Some(identity)))
 }
 
 fn load_qnh(

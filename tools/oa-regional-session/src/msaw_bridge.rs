@@ -30,8 +30,8 @@ const MAX_REGIONAL_MSAW_OPEN: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
 /// file's actual receipt time. Relative paths resolve beside this manifest.
 pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, [u8; 32]), String> {
     use crate::msaw_provider::regional::{
-        load_regional_data, ChartSource, MetarSource, RegionalDataLimits, RegionalDataPaths,
-        WeatherAdmission,
+        load_regional_data, ChartSource, CifpSource, MetarSource, RegionalDataLimits,
+        RegionalDataPaths, WeatherAdmission,
     };
     let bytes = crate::cli::read_guarded(path, 64 * 1024)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "MSAW manifest is not UTF-8")?;
@@ -53,6 +53,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
     let mut dof_files = Vec::new();
     let mut metar_files = Vec::new();
     let mut chart = None;
+    let mut cifp = None;
     for (index, line) in lines.enumerate() {
         if index >= 66 || line.len() > 1100 {
             return Err("MSAW manifest row/byte budget exceeded".into());
@@ -77,6 +78,19 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
                     return Err("CHART digest is not 64 lower-case hex digits".into());
                 }
                 chart = Some(ChartSource {
+                    path: resolve(name)?,
+                    sha256_hex: (*sha256_hex).to_owned(),
+                });
+            }
+            ["CIFP", sha256_hex, name] if cifp.is_none() => {
+                if sha256_hex.len() != 64
+                    || !sha256_hex
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("CIFP digest is not 64 lower-case hex digits".into());
+                }
+                cifp = Some(CifpSource {
                     path: resolve(name)?,
                     sha256_hex: (*sha256_hex).to_owned(),
                 });
@@ -114,6 +128,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
         dof_files,
         metar_files,
         chart,
+        cifp,
     };
     let data = load_regional_data(
         &paths,
@@ -152,6 +167,8 @@ pub struct RegionalMsaw {
     dof_currencies: Vec<oa_dof::Currency>,
     /// The chart the session loaded, or `None` when it runs with no chart.
     chart: Option<regional::ChartIdentity>,
+    /// The CIFP the session loaded, or `None` when it runs without one.
+    cifp: Option<regional::CifpIdentity>,
 }
 
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
@@ -205,6 +222,7 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
             service.dof_currencies.capacity(),
         )?,
         chart: service.chart.clone(),
+        cifp: service.cifp.clone(),
     })
 }
 
@@ -298,6 +316,20 @@ pub struct RegionalMsawFrame {
     /// Of this cycle's floor samples, those at a point no sector of the chart holds. Zero when
     /// no chart is loaded.
     pub chart_absent: u64,
+    /// The CIFP loaded (name, digest, what was made and what was left out by reason), or `None`
+    /// when the session runs without one.
+    pub cifp: Option<regional::CifpIdentity>,
+}
+
+/// CIFP settings need the CIFP the session loaded the corridors from, not silent omission; the
+/// margin has no area to widen in a regional session.
+pub(crate) fn refuse_unloaded_cifp(settings: &Settings, cifp_loaded: bool) -> Result<(), String> {
+    if settings.cifp_area_margin_nm.is_some()
+        || (!settings.cifp_airports.is_empty() && !cifp_loaded)
+    {
+        return Err("automatic CIFP MSAW adaptation requires the corridor-loading adapter".into());
+    }
+    Ok(())
 }
 
 fn assemble(
@@ -332,9 +364,6 @@ fn assemble(
             "configured MSAW inhibitions/service requests require an authority adapter".into(),
         );
     }
-    if !settings.cifp_airports.is_empty() || settings.cifp_area_margin_nm.is_some() {
-        return Err("automatic CIFP MSAW adaptation requires the corridor-loading adapter".into());
-    }
     let max_points = max_rows
         .checked_mul(settings.msaw.samples)
         .ok_or("MSAW point budget overflow")?;
@@ -363,6 +392,7 @@ fn assemble(
         gtm_areas_refused: 0,
         dof_currencies: Vec::new(),
         chart: None,
+        cifp: None,
     })
 }
 
@@ -380,6 +410,8 @@ pub fn regional_msaw_new_for_profile(
     let gtm_areas_refused = data.provenance.gtm_areas_refused;
     let dof_currencies = data.provenance.dof_currencies.clone();
     let chart = data.provenance.chart.clone();
+    let cifp = data.provenance.cifp.clone();
+    refuse_unloaded_cifp(&data.settings, cifp.is_some())?;
     let mut service = assemble(
         data.settings,
         Some(data.floors),
@@ -394,6 +426,7 @@ pub fn regional_msaw_new_for_profile(
     service.gtm_areas_refused = gtm_areas_refused;
     service.dof_currencies = dof_currencies;
     service.chart = chart;
+    service.cifp = cifp;
     Ok(service)
 }
 
@@ -420,6 +453,7 @@ fn regional_msaw_synthetic_with_limits(
         "look_ahead_s=60\nwarning_s=20\nsamples=13\nhysteresis_s=3\ngtm_clearance_ft=500\nobstacle_clearance_ft=500\nmax_tracks={max_tracks}\nmax_open={max_open}\ntrack_budget={max_rows}\nmax_speed_mps=400\nwide_degrade_share=0.2\nnet_stale_limit_s=10\nnet_future_horizon_s=0\nalert_log_capacity=64\nskip_log_capacity=4096\ninhibit_max_duration_s=3600\ninhibit_max_start_ahead_s=0\ninhibit_max_extent_deg=2\napproach_half_width_nm=1\napproach_allowance_ft=100\napproach_min_clearance_ft=100\ndeparture_min_clearance_ft=100\nvelocity_uncertainty_mps=0\nmax_altitude_age_s=5\nstale_hold_s=30\naltitude_loss_degrade_share=0\nterminal_lookahead_s=60\ncapture_heading_deg=10\nno_qnh_allowance_ft=100\nmetar_radius_nm=50\nmetar_max_age_s=3600\nairport_area_nm=5\nairport_area_ceiling_ft_agl=3000\nairport_area_clearance_ft=200\n"
     );
     let settings = config_module::parse_config(&config)?;
+    refuse_unloaded_cifp(&settings, false)?;
     let mut qnh = Qnh::from_stations(vec![(41.0, -87.0, vec![(0, 1013.25)])], 50.0, 3600);
     qnh.set_station_weather(0, 0.0, vec![15.0]);
     let mut provenance = b"OA_REGIONAL_SYNTHETIC_MSAW_V1\nflat=500ft\nbox=40,42,-88,-86\nstation=41,-87,0,1013.25,15\n".to_vec();
@@ -725,6 +759,7 @@ fn evaluate_cycle(
         completed_floor_samples: service.samples.len(),
         evaluation_attempted: true,
         chart: service.chart.clone(),
+        cifp: service.cifp.clone(),
         chart_absent: service.floors.as_ref().map_or(0, |floors| {
             floors
                 .stats
@@ -797,6 +832,7 @@ pub fn regional_msaw_cycle(
                 evaluation_attempted: attempted,
                 chart: service.chart.clone(),
                 chart_absent: 0,
+                cifp: service.cifp.clone(),
             })
         }
     }
@@ -1578,6 +1614,7 @@ mod tests {
                 dof_files: Vec::new(),
                 metar_files: Vec::new(),
                 chart: None,
+                cifp: None,
             },
             RegionalDataLimits::default(),
             WeatherAdmission { cutoff_ms: 0 },
@@ -2622,6 +2659,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                 dof_files,
                 metar_files: Vec::new(),
                 chart: None,
+                cifp: None,
             },
             RegionalDataLimits::default(),
             WeatherAdmission { cutoff_ms: 0 },
