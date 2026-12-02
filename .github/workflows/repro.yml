@@ -64,7 +64,8 @@ jobs:
           # differently), so link with the lld that ships inside the pinned toolchain.
           gcc_ld="$(rustc +1.89.0 --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"
           test -x "$gcc_ld/ld.lld"
-          export RUSTFLAGS="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup -C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld"
+          remap="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup"
+          export RUSTFLAGS="$remap -C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld"
           echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME checkout=$GITHUB_WORKSPACE/$CHECKOUT"
           cargo +1.89.0 build --workspace --release --locked --offline --bins --target "$TARGET"
           out="$RUNNER_TEMP/repro-out"
@@ -73,7 +74,7 @@ jobs:
           extra=()
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
             asset=crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd
-            OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
+            RUSTFLAGS="$remap" OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
               OA_DEMO_SCENARIO_ASSET_SHA256="$(sha256sum "$asset" | cut -d' ' -f1)" \
               OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
               cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
