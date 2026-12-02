@@ -238,3 +238,98 @@ fn a_clip_whose_headers_claim_more_rows_than_the_cap_is_refused_before_decoding(
     let e = oa_sensorsim::clip::read_clip(path.to_str().unwrap()).unwrap_err();
     assert!(e.contains("50000001 rows, over the cap of 50000000"), "{e}");
 }
+
+// REQ: OA-SIM-019
+#[test]
+fn grid_mode_writes_one_file_set_per_site_and_a_site_table_the_same_every_run() {
+    let path = tmp("sensorsim_grid.oaf");
+    std::fs::write(&path, clip()).unwrap();
+    let exe = env!("CARGO_BIN_EXE_oa-sensorsim");
+    let run = |dir: &str, extra: &[&str]| {
+        let out = tmp(dir);
+        let _ = std::fs::remove_dir_all(&out);
+        let o = Command::new(exe)
+            .arg(&path)
+            .arg(&out)
+            .args([
+                "--grid",
+                "400",
+                "--split-dr-m",
+                "300",
+                "--split-daz-deg",
+                "0.3",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        (o, out)
+    };
+    let (o, a) = run("grid_a", &["--seed", "5"]);
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let tsv = std::fs::read_to_string(a.join("sites.tsv")).unwrap();
+    let rows: Vec<&str> = tsv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 18, "{tsv}");
+    assert!(
+        stdout.contains("grid: 18 sites at 400 NM spacing, seed 5"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("grid done: 18 sites"), "{stdout}");
+    let mut with_plots = 0;
+    for (i, row) in rows.iter().enumerate() {
+        let f: Vec<&str> = row.split('\t').collect();
+        assert_eq!((f[0], f[1]), ("1", i.to_string().as_str()));
+        let bytes = std::fs::read(a.join(format!("site-1-{i}.cat048"))).unwrap();
+        assert!(a.join(format!("site-1-{i}.plots.csv")).exists());
+        for b in decode_stream(&bytes).unwrap() {
+            if let Block::Cat048(recs) = b {
+                with_plots += 1;
+                assert!(recs
+                    .iter()
+                    .all(|r| r.source.sac == 1 && r.source.sic == i as u8));
+            }
+        }
+    }
+    assert!(with_plots > 0);
+    // The same seed: identical files; another seed: another site table.
+    let (_, b) = run("grid_b", &["--seed", "5"]);
+    let (_, c) = run("grid_c", &["--seed", "6"]);
+    assert_eq!(tsv, std::fs::read_to_string(b.join("sites.tsv")).unwrap());
+    assert_ne!(tsv, std::fs::read_to_string(c.join("sites.tsv")).unwrap());
+    for i in 0..18 {
+        let n = format!("site-1-{i}.cat048");
+        assert_eq!(
+            std::fs::read(a.join(&n)).unwrap(),
+            std::fs::read(b.join(&n)).unwrap()
+        );
+    }
+    // No sourced default for the split geometry; a spacing below the minimum is refused.
+    let o = Command::new(exe)
+        .arg(&path)
+        .arg(tmp("grid_d"))
+        .args(["--grid", "400"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let (o, _) = run("grid_e", &["--seed", "1", "--minutes", "0"]);
+    assert!(!o.status.success());
+    let o = Command::new(exe)
+        .arg(&path)
+        .arg(tmp("grid_f"))
+        .args([
+            "--grid",
+            "29.9",
+            "--split-dr-m",
+            "300",
+            "--split-daz-deg",
+            "0.3",
+        ])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("grid spacing"));
+}

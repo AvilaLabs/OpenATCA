@@ -8,6 +8,12 @@
 //!     [--seed N] [--period-s V] [--lat V --lon V --height-m V] [--earth-k V] [--name NAME]
 //! ```
 //!
+//! `--grid <spacing_nm>` replaces `--site`: it lays the generated site grid of `oa_sensorsim::grid`
+//! (a hex grid over the conterminous US, every number generated and none from real radars),
+//! builds the truth once and writes `site-<sac>-<sic>.cat048` and `.plots.csv` for each site plus
+//! `sites.tsv`. It takes `--seed`, `--profile`, `--split-dr-m`, `--split-daz-deg`, `--terminals`
+//! (also lay the terminal sites) and `--minutes N` (simulate only the first N minutes of the clip).
+//!
 //! The biases, coverage and split geometry have no sourced value and so no default (docs/
 //! BENCHMARKS.md 3.1 "Gaps"); every run must state them. `--profile realistic_mssr` turns the
 //! opt-in realism effects on (crate README). Sites: `terminal` is the O'Hare
@@ -25,6 +31,7 @@ use std::time::Instant;
 use oa_asterix::SourceId;
 use oa_sensorsim::clip::read_clip_tallied;
 use oa_sensorsim::geom::{FT_M, NM_M};
+use oa_sensorsim::grid::{lay_grid, sites_tsv, GridConfig, CONUS_POLYGON};
 use oa_sensorsim::plots::{plots_len, plots_row, to_cat048, NONE_ADDR, NONE_ALT, NONE_CODE};
 use oa_sensorsim::profile::{
     profile_by_name, EARTH_K_STANDARD, MSSR_EUROCONTROL_1997, SCAN_EN_ROUTE_S, SCAN_TERMINAL_S,
@@ -57,6 +64,143 @@ fn need(args: &[String], name: &str) -> Result<f64, String> {
     num(args, name)?.ok_or_else(|| format!("{name} is required (no sourced default)\n{}", usage()))
 }
 
+fn plots_csv(plots: &oa_sensorsim::plots::Plots) -> String {
+    let mut csv = String::from("time_ns,scan,kind,range_m,az_deg,alt_ft,mode_a,addr,truth_addr,truth_range_m,truth_az_deg,garbled\n");
+    for i in 0..plots_len(plots) {
+        let Some(p) = plots_row(plots, i) else { break };
+        let opt_i = |v: i64, none: bool| if none { String::new() } else { v.to_string() };
+        csv.push_str(&format!(
+            "{},{},{},{:.3},{:.5},{},{},{},{},{:.3},{:.5},{}\n",
+            p.time_ns,
+            p.scan,
+            p.kind,
+            p.range_m,
+            p.az_deg,
+            opt_i(i64::from(p.alt_ft), p.alt_ft == NONE_ALT),
+            if p.mode_a == NONE_CODE {
+                String::new()
+            } else {
+                format!("{:04o}", p.mode_a)
+            },
+            opt_i(i64::from(p.addr), p.addr == NONE_ADDR),
+            opt_i(i64::from(p.truth_addr), p.truth_addr == NONE_ADDR),
+            p.truth_range_m,
+            p.truth_az_deg,
+            u8::from(p.garbled)
+        ));
+    }
+    csv
+}
+
+/// `--grid`: every site of the generated grid over one truth, one file set per site.
+fn run_grid(
+    args: &[String],
+    clip: &str,
+    out_dir: &str,
+    spacing_nm: f64,
+    drops: &mut oa_sealed::DropReport,
+) -> Result<(), String> {
+    let seed: u64 = flag(args, "--seed")
+        .map(|s| s.parse().map_err(|_| "--seed: not an integer".to_string()))
+        .transpose()?
+        .unwrap_or(1);
+    let profile = match flag(args, "--profile") {
+        Some(n) => profile_by_name(&n).ok_or_else(|| format!("unknown profile {n}"))?,
+        None => MSSR_EUROCONTROL_1997,
+    };
+    let (split_dr_m, split_daz_deg) = (need(args, "--split-dr-m")?, need(args, "--split-daz-deg")?);
+    let minutes = num(args, "--minutes")?;
+    let mut cfg = GridConfig::new(spacing_nm, seed);
+    cfg.terminals = args.iter().any(|a| a == "--terminals");
+    let sites = lay_grid(&CONUS_POLYGON, &cfg).map_err(|e| e.to_string())?;
+    println!(
+        "grid: {} sites at {spacing_nm} NM spacing, seed {seed}",
+        sites.len()
+    );
+    let t_total = Instant::now();
+    let mut sealed = 0u64;
+    let read = read_clip_tallied(clip, &mut sealed);
+    drops.add(sealed);
+    let (reports, bad, dropped) = read?;
+    println!(
+        "clip: {} reports ({bad} frames not decoded, {dropped} records dropped)",
+        oa_adsb::reports_len(&reports)
+    );
+    let t0 = Instant::now();
+    let (truth, ts) = build_truth(&reports, &DEFAULT_CONFIG).map_err(|e| e.to_string())?;
+    println!(
+        "truth: {} aircraft, {} legs ({:.1} s)",
+        ts.aircraft_out,
+        ts.legs,
+        t0.elapsed().as_secs_f64()
+    );
+    let first = reports.time_ns.iter().copied().min().unwrap_or(0);
+    let mut last = reports.time_ns.iter().copied().max().unwrap_or(0);
+    if let Some(m) = minutes {
+        if !(m > 0.0 && m.is_finite()) {
+            return Err("--minutes: must be positive".to_string());
+        }
+        last = last.min(first.saturating_add((m * 60e9) as i64));
+    }
+    drop(reports);
+    fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
+    let base = Path::new(out_dir);
+    fs::write(base.join("sites.tsv"), sites_tsv(&sites)).map_err(|e| e.to_string())?;
+    let (mut total_plots, mut total_bytes) = (0usize, 0usize);
+    for (i, g) in sites.iter().enumerate() {
+        let site = RadarSite {
+            lat_deg: g.lat_deg,
+            lon_deg: g.lon_deg,
+            height_m: g.height_m,
+            rotation_period_s: g.period_s,
+            initial_az_deg: 0.0,
+            epoch_ns: first,
+            coverage_range_m: g.coverage_nm * NM_M,
+            earth_k: EARTH_K_STANDARD,
+            profile,
+            bias_range_m: g.bias_range_m,
+            bias_az_deg: g.bias_az_deg,
+            split_dr_m,
+            split_daz_deg,
+            sac: g.sac,
+            sic: g.sic,
+        };
+        let t1 = Instant::now();
+        // The plot table is capped at MAX_PLOTS; a site over it is an error naming the site.
+        let (plots, st) = simulate_radar(&truth, &site, seed, first, last + 1)
+            .map_err(|e| format!("site {}/{}: {e}", g.sac, g.sic))?;
+        let bytes = to_cat048(
+            &plots,
+            SourceId {
+                sac: g.sac,
+                sic: g.sic,
+            },
+        )
+        .map_err(|e| format!("site {}/{}: {e}", g.sac, g.sic))?;
+        let name = format!("site-{}-{}", g.sac, g.sic);
+        fs::write(base.join(format!("{name}.cat048")), &bytes).map_err(|e| e.to_string())?;
+        fs::write(base.join(format!("{name}.plots.csv")), plots_csv(&plots))
+            .map_err(|e| e.to_string())?;
+        total_plots += plots_len(&plots);
+        total_bytes += bytes.len();
+        println!(
+            "site {}/{} ({i}): {} plots ({} true, {} false), {:.1} s",
+            g.sac,
+            g.sic,
+            plots_len(&plots),
+            st.detected,
+            st.false_plots,
+            t1.elapsed().as_secs_f64()
+        );
+    }
+    println!(
+        "grid done: {} sites, {total_plots} plots, {total_bytes} bytes CAT048, total {:.1} s",
+        sites.len(),
+        t_total.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(clip), Some(out_dir)) = (args.first(), args.get(1)) else {
@@ -65,6 +209,9 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
     // The sealed hold-out guard: the clip and the output directory, before anything is opened.
     oa_sealed::refuse(std::path::Path::new(clip))?;
     oa_sealed::refuse(std::path::Path::new(out_dir))?;
+    if let Some(sp) = num(&args, "--grid")? {
+        return run_grid(&args, clip, out_dir, sp, drops);
+    }
     let site_kind = flag(&args, "--site").ok_or_else(|| usage().to_string())?;
     let (lat, lon, h_ft, period, name) = match site_kind.as_str() {
         "terminal" => (
@@ -147,30 +294,7 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
     let base = Path::new(out_dir);
     fs::write(base.join(format!("{name}.cat048")), &bytes).map_err(|e| e.to_string())?;
-    let mut csv = String::from("time_ns,scan,kind,range_m,az_deg,alt_ft,mode_a,addr,truth_addr,truth_range_m,truth_az_deg,garbled\n");
-    for i in 0..plots_len(&plots) {
-        let Some(p) = plots_row(&plots, i) else { break };
-        let opt_i = |v: i64, none: bool| if none { String::new() } else { v.to_string() };
-        csv.push_str(&format!(
-            "{},{},{},{:.3},{:.5},{},{},{},{},{:.3},{:.5},{}\n",
-            p.time_ns,
-            p.scan,
-            p.kind,
-            p.range_m,
-            p.az_deg,
-            opt_i(i64::from(p.alt_ft), p.alt_ft == NONE_ALT),
-            if p.mode_a == NONE_CODE {
-                String::new()
-            } else {
-                format!("{:04o}", p.mode_a)
-            },
-            opt_i(i64::from(p.addr), p.addr == NONE_ADDR),
-            opt_i(i64::from(p.truth_addr), p.truth_addr == NONE_ADDR),
-            p.truth_range_m,
-            p.truth_az_deg,
-            u8::from(p.garbled)
-        ));
-    }
+    let csv = plots_csv(&plots);
     fs::write(base.join(format!("{name}.plots.csv")), csv).map_err(|e| e.to_string())?;
     let cov_den = (st.in_coverage + st.out_of_range + st.below_horizon).max(1);
     println!("profile {}, seed {seed}", site.profile.name);

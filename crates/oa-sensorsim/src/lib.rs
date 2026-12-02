@@ -18,10 +18,13 @@
 //!   the profile and off in the sourced ones.
 //! * [`prng`]: xoshiro256** seeded by SplitMix64, with the published test vectors.
 //! * [`geom`]: WGS-84 radar frame and line of sight.
+//! * [`grid`]: a generated hex grid of en-route (and optionally terminal) radars over the
+//!   conterminous US, with seeded registration biases and unique SAC/SIC.
 
 pub mod clip;
 pub mod error;
 pub mod geom;
+pub mod grid;
 pub mod plots;
 pub mod prng;
 pub mod profile;

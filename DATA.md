@@ -21,3 +21,15 @@ The NASR server returns 503 to clients without a browser-like User-Agent.
 FAA aeronautical data is public. The CIFP customer agreement obliges recipients to notify their
 own users of reported CIFP errors and to report CIFP errors they discover to FAA Aeronautical
 Information Services. See `docs/M0_DESIGN.md`, "Obligations from the data".
+
+## Generated radar site grid (no external data)
+
+The multi-site simulation (`oa-sensorsim --grid <spacing_nm>`, `crates/oa-sensorsim/src/grid.rs`)
+lays a hexagonal grid of en-route radars over the conterminous US. Nothing in it is downloaded
+or taken from FAA data: the lattice, the 52-vertex CONUS outline (hand-written, accurate to
+roughly 0.1 degree), the seeded registration biases (within 100 m and 0.1 degree), the 12 s
+rotation period, the 200 NM coverage, the 30 m antenna height and the optional 12 terminal sites
+(4.8 s, 60 NM, at busy-airport coordinates rounded to 0.01 degree) are all stated choices, the
+unsourced ones marked `GUESS` in the source. The default spacing is 70 NM, 543 sites. A run
+writes the grid to `sites.tsv` next to the per-site CAT048 files; the same spacing and seed
+always give the same grid.
