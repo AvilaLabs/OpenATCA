@@ -332,6 +332,28 @@ pub fn regional_start_memory_line(runtime: &mut RegionalRuntime) -> String {
     crate::memory_guard::start_line(&report, &guard)
 }
 
+/// Prints the start memory line to stderr; the operated console calls it once, before any input,
+/// so a memory shortfall ends the session at start, not mid-shift.
+pub fn regional_print_start_memory(runtime: &mut RegionalRuntime) {
+    eprintln!("{}", regional_start_memory_line(runtime));
+}
+
+/// A runtime with the operated console's profile (prefault on).
+pub fn regional_new_operated(
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+) -> Result<RegionalRuntime, String> {
+    regional_new_with_profile(
+        model,
+        snapshot_sha256,
+        centre,
+        cfg,
+        OPERATOR_REGIONAL_RUN_PROFILE,
+    )
+}
+
 /// Cumulative scalar totals for unmatched or stale phase candidates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PhaseCandidateTotals {

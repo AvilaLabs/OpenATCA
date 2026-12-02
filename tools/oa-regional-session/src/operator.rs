@@ -5,7 +5,7 @@ use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
 use crate::runtime::{
-    regional_adaptation_sha256, regional_new_from_issued_package, regional_new_with_profile,
+    regional_adaptation_sha256, regional_new_from_issued_package, regional_new_operated,
     regional_pixels, RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
@@ -1385,13 +1385,7 @@ fn init_runner(
         }
         _ => {
             let (model, model_sha, model_label) = load_model(model_source)?;
-            let runtime = regional_new_with_profile(
-                model,
-                model_sha,
-                *b"ZAU1",
-                cfg,
-                crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-            )?;
+            let runtime = regional_new_operated(model, model_sha, *b"ZAU1", cfg)?;
             (
                 runtime,
                 model_label,
@@ -1417,11 +1411,7 @@ fn init_runner(
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
     let mut runtime = runtime;
-    // Before any input: a memory shortfall ends the session here, not mid-shift.
-    eprintln!(
-        "{}",
-        crate::runtime::regional_start_memory_line(&mut runtime)
-    );
+    crate::runtime::regional_print_start_memory(&mut runtime);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     crate::runtime::regional_set_entry_audit(
         &mut runtime,
