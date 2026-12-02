@@ -76,10 +76,11 @@ fn fspec_total<const N: usize>(uap: &'static Uap) {
     kani::assume(len <= N);
     let input = &buf[..len];
     let start = 0;
-    match parse_fspec(input, start, uap) {
-        Ok((frns, at)) => {
+    let mut frns = [0u8; MAX_FRNS];
+    match parse_fspec(input, start, uap, &mut frns) {
+        Ok((n, at)) => {
             assert!(start < at && at <= len);
-            assert!(!frns.is_empty());
+            assert!(n > 0);
         }
         Err((_, at)) => assert!(at <= len),
     }
