@@ -663,7 +663,11 @@ mod tests {
     fn collect(seconds: &[u32]) -> Result<Vec<(i64, usize)>, String> {
         let mut ticker = Ticker::default();
         let mut steps = Vec::new();
+        // A ticker that never reaches the next cutoff would fill this vector without end.
         let mut step = |ns: i64, events: Vec<NormalizedEvent>| {
+            if steps.len() > 1000 {
+                return Err("runaway ticker".to_string());
+            }
             steps.push((ns, events.len()));
             Ok(())
         };
