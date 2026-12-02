@@ -256,7 +256,8 @@ impl Stepper<'_> {
             &batch,
             index,
             &mut self.totals.previous_rows,
-        )?;
+        )
+        .map_err(|text| format!("second {second}: {text}"))?;
         if self.config.progress && index % 10 == 0 {
             eprintln!(
                 "second {second} wall {:.0} s tracks {} events {} step {:.0} ms rss {} MiB ca_open {}",
@@ -876,6 +877,23 @@ mod tests {
         assert_eq!(run.totals.frames.len(), 1);
         let all = run_clip_events(&config(), feed_seconds(&[1, 2])).unwrap();
         assert_eq!(all.totals.frames.len(), 2);
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_refused_cutoff_names_its_second() {
+        let one = events_at(1).remove(0);
+        let run = run_clip_events(&config(), |sink| {
+            for _ in 0..=crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT {
+                sink(one.clone())?;
+            }
+            for event in events_at(2) {
+                sink(event)?;
+            }
+            Ok(None)
+        });
+        let text = run.err().expect("a cutoff past the event limit is refused");
+        assert!(text.starts_with("second 0: "), "{text}");
     }
 
     // REQ: OA-REG-061
