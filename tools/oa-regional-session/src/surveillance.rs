@@ -12534,6 +12534,49 @@ mod tests {
     // and group records equal those of the exhaustive placement after each of three passes. The
     // scenes together place blocks in all eight directions, shorten some, leave some unplaced
     // and yield map labels, so each branch of the choice is compared.
+    // Candidates that tie on warning overlap and outside area are told apart by the ordinary
+    // overlap: the first has some, a later one has none, and the later one is chosen.
+    // REQ: OA-REG-019
+    #[test]
+    fn candidates_tied_on_the_first_two_costs_are_told_apart_by_ordinary_overlap() {
+        let projection = block_projection();
+        let center = (400 * 16, 300 * 16);
+        // The first candidate tried: right and up, 60 px out, 40 by 20.
+        let first = TextBounds {
+            x0: 460,
+            y0: 220,
+            x1: 500,
+            y1: 240,
+        };
+        let placed = [first];
+        let scene = BruteScene {
+            obstacles: BlockPlacementObstacles {
+                placed: &placed,
+                priority: &[],
+            },
+            symbols: &[],
+            labels: &[],
+        };
+        let chosen = place_block_bounds(center, 40, 20, &scene, true, &projection);
+        let all = place_block_bounds_all_costs(center, 40, 20, &scene, true, &projection);
+        assert_eq!(
+            (chosen.x0, chosen.y0, chosen.x1, chosen.y1),
+            (all.x0, all.y0, all.x1, all.y1)
+        );
+        assert_eq!(overlap_area(chosen, first), 0);
+        // With nothing in the way the first candidate keeps the win over every equal one.
+        let clear = BruteScene {
+            obstacles: BlockPlacementObstacles {
+                placed: &[],
+                priority: &[],
+            },
+            symbols: &[],
+            labels: &[],
+        };
+        let kept = place_block_bounds(center, 40, 20, &clear, true, &projection);
+        assert_eq!((kept.x0, kept.y0), (first.x0, first.y0));
+    }
+
     // The placement that stops costing a candidate once it cannot win chooses what the one that
     // costs every candidate does, on scenes crowded enough for ties and empty enough for none.
     // REQ: OA-REG-019
