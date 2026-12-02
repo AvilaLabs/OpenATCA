@@ -393,11 +393,11 @@ fn claims_at(
             for &(_, gi) in lat_window(&by_lat, s.lat_deg, VICINITY_3NM_M) {
                 if let Some(f) = frames.get(gi) {
                     let (e, n) = project(f, s.lat_deg, s.lon_deg);
-                    m = m.min(oa_ieee::sqrt(e * e + n * n));
+                    m = oa_math::min_f64(m, oa_ieee::sqrt(e * e + n * n));
                 }
             }
             let slot = near.entry(key).or_insert(f64::INFINITY);
-            *slot = slot.min(m);
+            *slot = oa_math::min_f64(*slot, m);
         }
     }
     claims

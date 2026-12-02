@@ -45,8 +45,9 @@
 //!   primary row shows is counted in `idchg_unshown` and fails the limit.
 
 use crate::core::track_score::percentiles;
-use crate::core::types::{TrackOutput, NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, O_TICK};
-use crate::RADAR_KEY_BASE;
+use crate::core::types::{
+    TrackOutput, NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, O_TICK, RADAR_KEY_BASE,
+};
 use std::collections::BTreeMap;
 
 const NM_M: f64 = 1_852.0;
@@ -395,11 +396,11 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
             *w = share(n, e.rms_flights);
         }
     }
-    e.rms_max = rms.iter().copied().fold(0.0, f64::max);
+    e.rms_max = rms.iter().copied().fold(0.0, oa_math::max_f64);
     let p = percentiles(rms);
     (e.rms_p50, e.rms_p95) = (p.p50, p.p95);
     e.pu_flights = pus.len() as u64;
-    e.pu_min = pus.iter().copied().fold(f64::INFINITY, f64::min);
+    e.pu_min = pus.iter().copied().fold(f64::INFINITY, oa_math::min_f64);
     if pus.is_empty() {
         e.pu_min = 0.0;
     }
@@ -408,7 +409,7 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
         pus.iter().filter(|&&u| u >= PU_MIN - 1e-9).count() as u64,
         e.pu_flights,
     );
-    e.idchg_max = delays.iter().copied().fold(0.0, f64::max);
+    e.idchg_max = delays.iter().copied().fold(0.0, oa_math::max_f64);
     e.idchg_p95 = percentiles(delays).p95;
     for &(key, near) in i.false_tracks {
         let ix = i.keys.get(&key).map_or(&[][..], Vec::as_slice);
