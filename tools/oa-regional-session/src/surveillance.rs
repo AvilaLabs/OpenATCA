@@ -5242,6 +5242,46 @@ mod tests {
         surveillance_finish(s, None).expect("conflict frame is rendered")
     }
 
+    // A track lost before the nets is input lost in that frame: the ledger reads it as doubt for the
+    // alerts open then, and not in the frames before.
+    // REQ: OA-REG-062
+    #[test]
+    fn lost_input_in_a_frame_reaches_the_onset_ledger_as_doubt_for_that_frame() {
+        let mut s = new_surveillance();
+        surveillance_enable_ca_onsets(&mut s).expect("ledger starts");
+        let scan = |s: &mut Surveillance, second: i64| {
+            let time = second * SECOND_NS;
+            surveillance_begin(s, time).expect("begin scan");
+            for address in [0x123456, 0x123457, 0x123458] {
+                let mut event = position(time, time, address, u64::try_from(time).unwrap());
+                event.identity.flight_gufi = u128::from(address);
+                if address == 0x123458 {
+                    // Well away from the pair, so it is never in conflict.
+                    if let EventKind::Position { latitude_e7, .. } = &mut event.kind {
+                        *latitude_e7 += 20_000_000;
+                    }
+                }
+                surveillance_event(s, &event).expect("position is admitted");
+            }
+            surveillance_finish(s, None).expect("frame is rendered")
+        };
+        for second in 1..=4 {
+            let frame = scan(&mut s, second);
+            assert_eq!(frame.track_loss.tracks_not_shown, 0);
+        }
+        s.test_hidden_rows = vec![0x123458];
+        let frame = scan(&mut s, 5);
+        s.test_hidden_rows.clear();
+        assert_eq!(frame.track_loss.tracks_not_shown, 1);
+        let report = surveillance_take_ca_onsets(&mut s).expect("ledger report");
+        let pair = report
+            .records
+            .iter()
+            .find(|record| (record.addr_a, record.addr_b) == (0x123456, 0x123457))
+            .expect("the pair is in conflict");
+        assert_eq!(pair.doubt_ns, Some(5 * SECOND_NS));
+    }
+
     // The onset ledger only reads the alert tables: the frames, the scope raster and the open
     // alerts of a session with it are those of a session without it.
     // REQ: OA-REG-062

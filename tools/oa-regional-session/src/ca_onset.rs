@@ -99,6 +99,8 @@ pub(crate) struct CaOnsetLedger {
     open: Vec<Entry>,
     capacity: usize,
     records: Vec<OnsetRecord>,
+    /// The most records kept; set to [`MAX_RECORDS`], lower only by the tests.
+    max_records: usize,
     /// Open alerts seen while the table was full, counted once per frame they were seen.
     overflow_observations: u64,
     /// Closed alerts the table never held (it was full when they opened).
@@ -126,6 +128,7 @@ impl CaOnsetLedger {
             open,
             capacity,
             records: Vec::new(),
+            max_records: MAX_RECORDS,
             overflow_observations: 0,
             overflow_closed: 0,
             records_dropped: 0,
@@ -137,6 +140,7 @@ impl CaOnsetLedger {
         Ok(Self {
             open: crate::checkpoint::clone_vec(&self.open, self.open.capacity())?,
             capacity: self.capacity,
+            max_records: self.max_records,
             records: crate::checkpoint::clone_vec(&self.records, self.records.capacity())?,
             overflow_observations: self.overflow_observations,
             overflow_closed: self.overflow_closed,
@@ -222,23 +226,24 @@ impl CaOnsetLedger {
             entry.ttl_first_s = alert.ttl_first_s;
             entry.ttl_peak_s = alert.ttl_peak_s;
             entry.suppressed |= alert.flags & AF_SUPPRESSED != 0;
-            let record = entry.record(false);
-            if self.records.len() >= MAX_RECORDS || self.records.try_reserve(1).is_err() {
-                self.records_dropped = self.records_dropped.saturating_add(1);
-            } else {
-                self.records.push(record);
-            }
+            self.keep(entry.record(false));
+        }
+    }
+
+    /// Keeps one closed record, or counts it dropped when the table of records is full.
+    fn keep(&mut self, record: OnsetRecord) {
+        if self.records.len() >= self.max_records || self.records.try_reserve(1).is_err() {
+            self.records_dropped = self.records_dropped.saturating_add(1);
+        } else {
+            self.records.push(record);
         }
     }
 
     /// Ends the run: the alerts still open join the records as open at the end.
     pub(crate) fn finish(mut self) -> CaOnsetReport {
-        for entry in &self.open {
-            if self.records.len() >= MAX_RECORDS || self.records.try_reserve(1).is_err() {
-                self.records_dropped = self.records_dropped.saturating_add(1);
-            } else {
-                self.records.push(entry.record(true));
-            }
+        let open = std::mem::take(&mut self.open);
+        for entry in &open {
+            self.keep(entry.record(true));
         }
         CaOnsetReport {
             records: self.records,
@@ -338,15 +343,12 @@ impl CaOnsetReport {
                 }
             }
             delays.sort_unstable();
+            // Nearest rank: the smallest delay at or above `percent` of the alerts; 0 with none.
             let rank = |percent: usize| {
-                let n = delays.len();
-                match n {
-                    0 => 0,
-                    _ => delays
-                        .get((n * percent).div_ceil(100).saturating_sub(1))
-                        .copied()
-                        .unwrap_or(0),
-                }
+                delays
+                    .get((delays.len() * percent).div_ceil(100).saturating_sub(1))
+                    .copied()
+                    .unwrap_or(0)
             };
             text.push_str(&format!(
                 "{name}_alerts\t{}\n{name}_transients\t{transients}\n{name}_delay_p50_ns\t{}\n{name}_delay_p95_ns\t{}\n{name}_delay_max_ns\t{}\n{name}_loss_late\t{loss_late}\n{name}_loss_at_detection_delayed\t{loss_at_detection_delayed}\n",
@@ -578,6 +580,232 @@ mod tests {
         );
         assert_eq!(tsv.lines().count(), 5);
         assert!(tsv.contains("\topen_at_end\t"));
+    }
+
+    /// A record for the summary tests; times in seconds, `presented` per candidate.
+    fn rec(start: i64, open: bool, presented: [Option<i64>; 5], loss: Option<i64>) -> OnsetRecord {
+        OnsetRecord {
+            addr_a: 1,
+            addr_b: 2,
+            start_ns: start * S,
+            end_ns: start * S,
+            open_at_end: open,
+            presented_ns: presented.map(|p| p.map(|t| t * S)),
+            urgent_ns: None,
+            loss_ns: loss.map(|t| t * S),
+            doubt_ns: None,
+            ttl_first_s: 100.0,
+            ttl_peak_s: 100.0,
+            suppressed: false,
+        }
+    }
+
+    fn report(records: Vec<OnsetRecord>) -> CaOnsetReport {
+        CaOnsetReport {
+            records,
+            overflow_observations: 7,
+            overflow_closed: 3,
+            records_dropped: 2,
+        }
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn the_summary_pins_every_count_per_candidate() {
+        let n = None;
+        let r = report(vec![
+            rec(
+                0,
+                false,
+                [Some(0), Some(3), Some(6), Some(12), Some(24)],
+                Some(0),
+            ),
+            rec(
+                10,
+                false,
+                [Some(10), Some(13), Some(16), Some(22), n],
+                Some(15),
+            ),
+            rec(20, true, [Some(20), n, n, n, n], None),
+            rec(30, false, [n; 5], None),
+            rec(40, false, [Some(45); 5], Some(45)),
+        ]);
+        let text = r.summary();
+        // Per candidate: transients, p50, p95 and max delay (s), loss_late, at-detection-delayed.
+        let expect = |name: &str, t: [i64; 6]| {
+            let line = format!(
+                "{name}_alerts\t5\n{name}_transients\t{}\n{name}_delay_p50_ns\t{}\n{name}_delay_p95_ns\t{}\n{name}_delay_max_ns\t{}\n{name}_loss_late\t{}\n{name}_loss_at_detection_delayed\t{}\n",
+                t[0],
+                t[1] * S,
+                t[2] * S,
+                t[3] * S,
+                t[4],
+                t[5]
+            );
+            assert!(text.contains(&line), "{name}\n{text}");
+        };
+        expect("ca_onset_confirm_0s", [1, 0, 5, 5, 0, 0]);
+        expect("ca_onset_confirm_3s", [1, 3, 5, 5, 1, 1]);
+        expect("ca_onset_confirm_6s", [1, 6, 6, 6, 2, 1]);
+        expect("ca_onset_confirm_12s", [1, 12, 12, 12, 2, 1]);
+        expect("ca_onset_confirm_24s", [2, 5, 24, 24, 1, 1]);
+        assert!(text.starts_with(
+            "ca_onset_alerts\t5\nca_onset_open_at_end\t1\nca_onset_overflow_observations\t7\nca_onset_overflow_closed\t3\nca_onset_records_dropped\t2\n"
+        ));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn nearest_rank_percentiles_sit_on_the_right_element() {
+        // Delays 1..=n seconds, shuffled; nearest rank is ceil(n * p / 100), one-based.
+        for (n, p50, p95) in [
+            (1, 1, 1),
+            (2, 1, 2),
+            (7, 4, 7),
+            (10, 5, 10),
+            (20, 10, 19),
+            (21, 11, 20),
+            (100, 50, 95),
+        ] {
+            let records = (0..n)
+                .rev()
+                .map(|k| rec(0, false, [Some(k + 1), None, None, None, None], None))
+                .collect();
+            let text = report(records).summary();
+            let get = |field: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(&format!("ca_onset_confirm_0s_{field}\t")))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .expect(field)
+            };
+            assert_eq!(get("delay_p50_ns"), p50 * S, "n={n}");
+            assert_eq!(get("delay_p95_ns"), p95 * S, "n={n}");
+            assert_eq!(get("delay_max_ns"), n * S, "n={n}");
+        }
+        // No presented alert: every delay is zero.
+        let text = report(vec![rec(0, false, [None; 5], None)]).summary();
+        assert!(text.contains("ca_onset_confirm_0s_delay_p50_ns\t0\nca_onset_confirm_0s_delay_p95_ns\t0\nca_onset_confirm_0s_delay_max_ns\t0\n"));
+        let text = report(vec![]).summary();
+        assert!(text.contains("ca_onset_alerts\t0\n"));
+        assert!(text.contains("ca_onset_confirm_24s_delay_max_ns\t0\n"));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn suppression_is_kept_once_seen_and_only_for_the_suppression_flag() {
+        let at = |flags: u16, end: i64| {
+            let mut a = alert(10, end);
+            a.flags = flags;
+            a
+        };
+        // Open alert: none, another flag, then the suppression flag, then clear again.
+        for (flags, want) in [(0, false), (AF_RATE_UNKNOWN, false), (AF_SUPPRESSED, true)] {
+            let mut ledger = CaOnsetLedger::new(4).expect("ledger");
+            ledger.observe(10 * S, &[at(flags, 10)], &[], false);
+            assert_eq!(ledger.finish().records[0].suppressed, want, "{flags}");
+        }
+        let mut ledger = CaOnsetLedger::new(4).expect("ledger");
+        ledger.observe(10 * S, &[at(AF_SUPPRESSED, 10)], &[], false);
+        ledger.observe(11 * S, &[at(0, 11)], &[], false);
+        assert!(ledger.finish().records[0].suppressed);
+        // Closing flags: set at close, other flag at close, and cleared at close after a suppression.
+        for (before, closing, want) in [
+            (0, AF_SUPPRESSED, true),
+            (0, AF_RATE_UNKNOWN, false),
+            (0, 0, false),
+            (AF_SUPPRESSED, 0, true),
+        ] {
+            let mut ledger = CaOnsetLedger::new(4).expect("ledger");
+            ledger.observe(10 * S, &[at(before, 10)], &[], false);
+            ledger.observe(20 * S, &[], &[at(closing, 10)], false);
+            assert_eq!(
+                ledger.finish().records[0].suppressed,
+                want,
+                "{before} {closing}"
+            );
+        }
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn the_record_table_is_bounded_and_overflow_is_counted_at_close_and_at_the_end() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.max_records = 2;
+        let keyed = |k: u32| {
+            let mut a = alert(10, 10);
+            a.addr_a = k;
+            a
+        };
+        let all: Vec<Alert> = (1..=3).map(keyed).collect();
+        ledger.observe(10 * S, &all, &[], false);
+        ledger.observe(20 * S, &[], &all, false);
+        // Two kept, the third dropped; a fourth still open at the end is dropped too.
+        ledger.observe(30 * S, &[keyed(4)], &[], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 2);
+        assert_eq!(report.records_dropped, 2);
+        assert_eq!(report.records[0].addr_a, 1);
+        assert_eq!(report.records[1].addr_a, 2);
+        // Exactly full is not a drop.
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.max_records = 2;
+        ledger.observe(10 * S, &all[..2], &[], false);
+        ledger.observe(20 * S, &[], &all[..2], false);
+        let report = ledger.finish();
+        assert_eq!((report.records.len(), report.records_dropped), (2, 0));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn finish_orders_open_alerts_by_key_and_marks_them_open() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        let mut late = alert(10, 12);
+        late.addr_a = 0x20;
+        let mut early = alert(10, 12);
+        early.addr_a = 0x10;
+        let mut closed = alert(5, 5);
+        closed.addr_a = 0x30;
+        ledger.observe(5 * S, &[closed], &[], false);
+        ledger.observe(10 * S, &[late, early], &[], false);
+        ledger.observe(12 * S, &[], &[closed], false);
+        let report = ledger.finish();
+        let keys: Vec<(u32, bool, i64)> = report
+            .records
+            .iter()
+            .map(|r| (r.addr_a, r.open_at_end, r.end_ns))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                (0x30, false, 5 * S),
+                (0x10, true, 12 * S),
+                (0x20, true, 12 * S)
+            ]
+        );
+        assert_eq!(report.records_dropped, 0);
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn a_freed_slot_and_a_returning_pair_are_separate_alerts() {
+        let mut ledger = CaOnsetLedger::new(1).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.observe(20 * S, &[], &[alert(10, 10)], false);
+        // The slot is free again: the same pair starting anew is tracked, not an overflow.
+        ledger.observe(30 * S, &[alert(30, 30)], &[], false);
+        let report = ledger.finish();
+        assert_eq!(report.overflow_observations, 0);
+        assert_eq!(report.overflow_closed, 0);
+        assert_eq!(report.records.len(), 2);
+        assert_eq!(
+            (report.records[0].start_ns, report.records[0].open_at_end),
+            (10 * S, false)
+        );
+        assert_eq!(
+            (report.records[1].start_ns, report.records[1].open_at_end),
+            (30 * S, true)
+        );
+        assert_eq!(report.records[1].presented_ns[0], Some(30 * S));
     }
 
     // REQ: OA-REG-062
