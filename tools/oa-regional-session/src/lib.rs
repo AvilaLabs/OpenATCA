@@ -9,6 +9,7 @@
 //! ```
 
 pub mod alert_control;
+mod ca_onset;
 mod checkpoint;
 pub mod cli;
 pub mod commands;

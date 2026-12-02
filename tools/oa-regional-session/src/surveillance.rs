@@ -298,6 +298,8 @@ pub struct Surveillance {
     profile: SurveillanceProfile,
     tracker_drop_after_ns: i64,
     ca_run: CaRunSettings,
+    /// The onset measurement of a recorded hour; none otherwise. It only reads the alert tables.
+    ca_onsets: Option<crate::ca_onset::CaOnsetLedger>,
     /// What the tracker counted that left aircraft out of the frame, and the lost alerting tracks.
     loss: TrackLossState,
     /// The not-shown count and the lost alerting tracks the current frame's strip carries.
@@ -397,6 +399,11 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         profile: source.profile,
         tracker_drop_after_ns: source.tracker_drop_after_ns,
         ca_run: source.ca_run,
+        ca_onsets: source
+            .ca_onsets
+            .as_ref()
+            .map(crate::ca_onset::CaOnsetLedger::checkpoint_clone)
+            .transpose()?,
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
@@ -1100,6 +1107,7 @@ pub fn surveillance_new_with_profile_and_ca(
         profile,
         tracker_drop_after_ns: tracker_config.drop_after_ns,
         ca_run,
+        ca_onsets: None,
         loss: TrackLossState::default(),
         notice_tracks_not_shown: 0,
         notice_lost_tracks: Vec::new(),
@@ -1326,6 +1334,24 @@ impl Surveillance {
     pub(crate) fn ended_controls(&self) -> &crate::alert_control::EndedControls {
         &self.ended_controls
     }
+}
+
+/// Starts the onset measurement: from now each frame's open and closed alerts are accounted, and
+/// nothing the session publishes changes.
+pub(crate) fn surveillance_enable_ca_onsets(s: &mut Surveillance) -> Result<(), String> {
+    s.ca_onsets = Some(crate::ca_onset::CaOnsetLedger::new(
+        s.profile.max_open_alerts,
+    )?);
+    Ok(())
+}
+
+/// Ends the onset measurement and hands back what it kept; none if it was not started.
+pub(crate) fn surveillance_take_ca_onsets(
+    s: &mut Surveillance,
+) -> Option<crate::ca_onset::CaOnsetReport> {
+    s.ca_onsets
+        .take()
+        .map(crate::ca_onset::CaOnsetLedger::finish)
 }
 
 /// The conflict-alert settings this session runs on.
@@ -2566,6 +2592,14 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
+    if let Some(ledger) = s.ca_onsets.as_mut() {
+        ledger.observe(
+            context.time_ns,
+            ca_open(&s.ca),
+            &s.alerts.items,
+            ca.stats.rows_lost_upstream > 0,
+        );
+    }
     degrade_for_development_settings(s, context.time_ns, ca.report)?;
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
@@ -5166,6 +5200,81 @@ mod tests {
     fn new_surveillance() -> Surveillance {
         surveillance_new(test_model(), test_config(100.0))
             .expect("synthetic surveillance setup is valid")
+    }
+
+    // REQ: OA-CA-036
+    #[test]
+    fn every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead() {
+        let bytes = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
+        let preset = oa_ca::ca_preset_parse(bytes, "ZAU").expect("test preset parses");
+        let profiles = [
+            DEFAULT_SURVEILLANCE_PROFILE,
+            crate::cli::regional_cli_runtime_profile(crate::cli::RegionalCliProfile::Default)
+                .surveillance,
+            crate::cli::regional_cli_runtime_profile(
+                crate::cli::RegionalCliProfile::RecordedPeakRendered,
+            )
+            .surveillance,
+            crate::cli::regional_cli_runtime_profile(
+                crate::cli::RegionalCliProfile::RecordedHourRendered,
+            )
+            .surveillance,
+            crate::scale_run::profile_for(false).surveillance,
+            crate::scale_run::profile_for(true).surveillance,
+        ];
+        for profile in profiles {
+            for preset in [None, Some(&preset)] {
+                let config = regional_ca_config(profile, preset);
+                assert_eq!(config.hysteresis_ns, 3 * SECOND_NS);
+                assert_eq!(config.look_ahead_ns, 120 * SECOND_NS);
+            }
+        }
+    }
+
+    /// Two aircraft 10 m apart and level: in conflict from the first scan.
+    fn conflict_scan(s: &mut Surveillance, time: i64) -> SurveillanceFrame {
+        surveillance_begin(s, time).expect("begin conflict scan");
+        for address in [0x123456, 0x123457] {
+            let mut event = position(time, time, address, u64::try_from(time).unwrap());
+            event.identity.flight_gufi = u128::from(address);
+            surveillance_event(s, &event).expect("conflict position is admitted");
+        }
+        surveillance_finish(s, None).expect("conflict frame is rendered")
+    }
+
+    // The onset ledger only reads the alert tables: the frames, the scope raster and the open
+    // alerts of a session with it are those of a session without it.
+    // REQ: OA-REG-062
+    #[test]
+    fn the_onset_ledger_changes_no_output() {
+        let mut plain = new_surveillance();
+        let mut measured = new_surveillance();
+        surveillance_enable_ca_onsets(&mut measured).expect("ledger starts");
+        for time in (1..=6).map(|second| second * SECOND_NS) {
+            let a = conflict_scan(&mut plain, time);
+            let b = conflict_scan(&mut measured, time);
+            assert_eq!(a, b);
+            assert_eq!(plain.scope.buf, measured.scope.buf);
+            assert_eq!(ca_open(&plain.ca), ca_open(&measured.ca));
+        }
+        assert!(
+            !ca_open(&measured.ca).is_empty(),
+            "the fixture is in conflict"
+        );
+        assert!(surveillance_take_ca_onsets(&mut plain).is_none());
+        let report = surveillance_take_ca_onsets(&mut measured).expect("ledger report");
+        assert_eq!(report.records.len(), ca_open(&measured.ca).len());
+        assert!(report.records.iter().all(|record| record.open_at_end));
+        assert_eq!(report.overflow_observations, 0);
+        // A copy for a runtime transaction carries the ledger.
+        let mut again = new_surveillance();
+        surveillance_enable_ca_onsets(&mut again).expect("ledger starts");
+        conflict_scan(&mut again, SECOND_NS);
+        let copy = checkpoint_clone(&again).expect("checkpoint copy");
+        assert_eq!(surveillance_take_ca_onsets(&mut again), {
+            let mut copy = copy;
+            surveillance_take_ca_onsets(&mut copy)
+        });
     }
 
     // Mutation killed: skip validation at the 100,000-row boundary or accept malformed text columns.

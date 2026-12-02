@@ -2534,6 +2534,18 @@ pub fn regional_last_cutoff_audit(runtime: &RegionalRuntime) -> CutoffAudit {
     runtime.last_cutoff_audit
 }
 
+/// Starts the conflict-alert onset measurement of a recorded hour.
+pub(crate) fn regional_enable_ca_onsets(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    surveillance::surveillance_enable_ca_onsets(&mut runtime.surveillance)
+}
+
+/// Ends the onset measurement and hands back what it kept.
+pub(crate) fn regional_take_ca_onsets(
+    runtime: &mut RegionalRuntime,
+) -> Option<crate::ca_onset::CaOnsetReport> {
+    surveillance::surveillance_take_ca_onsets(&mut runtime.surveillance)
+}
+
 pub(crate) fn regional_cutoff_budget(runtime: &RegionalRuntime) -> CutoffBudget {
     runtime.cutoff_budget
 }

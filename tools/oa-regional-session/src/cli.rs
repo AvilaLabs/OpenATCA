@@ -1954,6 +1954,9 @@ fn render_session_frames<'runtime, 'input, 'data>(
         processed_frames: 0,
         processed_warmup_frames: 0,
     };
+    if options.recorded_hour.is_some() {
+        crate::runtime::regional_enable_ca_onsets(context.runtime)?;
+    }
     loop {
         let batch = context.batches.next_batch()?;
         let Some(batch) = batch else { break };
@@ -2237,11 +2240,27 @@ fn write_recorded_hour_outputs(
     {
         summary.push_str(&format!("tracker_final_{name}\t{value}\n"));
     }
+    // The onset ledger is started with the hour's frames; a caller that bypassed that has none.
+    let onsets = crate::runtime::regional_take_ca_onsets(context.runtime);
+    if let Some(onsets) = &onsets {
+        summary.push_str(&onsets.summary());
+    }
     write_new(&context.output.join("frame-index.tsv"), rows.as_bytes())?;
     write_new(&context.output.join("hour-summary.tsv"), summary.as_bytes())?;
     context.manifest.push_str(&format!(
-        "frame_index\tframe-index.tsv\t{}\nhour_summary\thour-summary.tsv\t{}\n",
+        "frame_index\tframe-index.tsv\t{}\n",
         oa_sha256::to_hex(&oa_sha256::sha256(rows.as_bytes())),
+    ));
+    if let Some(onsets) = onsets {
+        let tsv = onsets.tsv();
+        write_new(&context.output.join("ca_onsets.tsv"), tsv.as_bytes())?;
+        context.manifest.push_str(&format!(
+            "ca_onsets\tca_onsets.tsv\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(tsv.as_bytes())),
+        ));
+    }
+    context.manifest.push_str(&format!(
+        "hour_summary\thour-summary.tsv\t{}\n",
         oa_sha256::to_hex(&oa_sha256::sha256(summary.as_bytes())),
     ));
     Ok(())
@@ -3623,7 +3642,7 @@ mod recorded_hour_tests {
 
     // Mutation killed: rejecting the warmup frame capacity at runtime startup
     // or publishing warmup ticks as recorded-hour output.
-    // REQ: OA-REG-019
+    // REQ: OA-REG-019, OA-REG-062
     #[test]
     fn warmup_run_session_starts_with_expanded_capacity_and_exports_display_window_only() {
         let display_start = 1_800_000_000_000_000_000i64;
@@ -3725,6 +3744,24 @@ mod recorded_hour_tests {
             .expect("published hour summary");
         assert!(summary.contains("tracks_not_shown_total\t0\n"));
         assert!(summary.contains("tracker_final_capacity_refused\t0\n"));
+        // The onset measurement is published beside the frame index and bound by the manifest.
+        for name in [
+            "ca_onset_alerts",
+            "ca_onset_overflow_observations",
+            "ca_onset_confirm_0s_alerts",
+            "ca_onset_confirm_24s_loss_late",
+        ] {
+            assert!(summary.lines().any(|line| line.starts_with(name)), "{name}");
+        }
+        let onsets = std::fs::read_to_string(output.join("ca_onsets.tsv"))
+            .expect("published CA onset records");
+        assert!(onsets.starts_with("OA_REGIONAL_CA_ONSETS\t1\naddr_a\taddr_b\t"));
+        let manifest =
+            std::fs::read_to_string(output.join("manifest.tsv")).expect("published manifest");
+        assert!(manifest.contains(&format!(
+            "ca_onsets\tca_onsets.tsv\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(onsets.as_bytes()))
+        )));
         for sequence in 1..=window.warmup_frame_count() {
             for extension in ["ppm", "txt"] {
                 let name = format!("frame-{sequence:04}.{extension}");

@@ -97,6 +97,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   10,000-aircraft load, every frame keeps all 10,000 tracks with every loss and refusal count at
   zero, and a 60 s receipt gap at that load is accepted. Drawing the scope at this load is not
   covered.
+- **OA-REG-062** In a recorded hour the session keeps, for each conflict alert, the first frame time at
+  which each candidate presentation rule would have shown it: the conflict held for 0, 3, 6, 12 or 24 s;
+  a time to loss of 30 s or less; loss current; or doubt (rate unknown, a cycle kept alive unevaluated, or
+  input lost in the frame). The measurement changes no output: the scope, the open alerts and every
+  existing line of the hour's files are those of a run without it. Each closed alert, and each still open
+  at the end, is written to `ca_onsets.tsv`; the hour summary counts, per candidate, the alerts, the
+  transients, the delay (p50, p95, maximum) and the alerts presented after loss. An alert the bounded
+  table could not hold is counted, never dropped silently.
 
 ## Recorded-day streaming (oa-regional-session)
 

@@ -1,0 +1,600 @@
+//! The conflict-alert onset ledger: what each candidate presentation rule would do on recorded
+//! traffic, measured without changing anything a controller sees.
+//!
+//! OA-CA-012 opens an alert on its first cycle in conflict and the session presents it at once.
+//! The ledger watches every open alert, frame by frame, and records the first frame at which each
+//! of four rules held: the conflict confirmed for `confirm_ns` (five values tried side by side),
+//! an urgent time to loss, loss now, or doubt about the evidence. The would-be presentation time
+//! of one candidate is the earliest of its confirmation and the three other rules. When the
+//! alert closes, one record is kept. The ledger only reads the alert tables; it writes nothing the
+//! session publishes. A8: the ledger and its open table are allocated when it is enabled; the
+//! per-frame update moves entries inside that capacity and allocates nothing.
+
+use crate::surveillance::SECOND_NS;
+use oa_ca::{Alert, AF_RATE_UNKNOWN, AF_SUPPRESSED};
+
+/// The candidate confirmation times, ns: an alert in conflict this long is presented.
+pub(crate) const CONFIRM_NS: [i64; 5] = [
+    0,
+    3 * SECOND_NS,
+    6 * SECOND_NS,
+    12 * SECOND_NS,
+    24 * SECOND_NS,
+];
+const CANDIDATES: usize = CONFIRM_NS.len();
+/// The time to loss at or below which an alert is urgent, seconds.
+const URGENT_TTL_S: f32 = 30.0;
+/// The most closed records kept; one more is counted in `records_dropped`.
+const MAX_RECORDS: usize = 1 << 18;
+
+/// One open alert's account so far. A8: plain data, one per open alert.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    addr_a: u32,
+    addr_b: u32,
+    start_ns: i64,
+    end_ns: i64,
+    ttl_first_s: f32,
+    ttl_peak_s: f32,
+    confirmed_ns: [Option<i64>; CANDIDATES],
+    urgent_ns: Option<i64>,
+    loss_ns: Option<i64>,
+    doubt_ns: Option<i64>,
+    suppressed: bool,
+}
+
+impl Entry {
+    fn key(&self) -> (u32, u32, i64) {
+        (self.addr_a, self.addr_b, self.start_ns)
+    }
+
+    fn record(&self, open_at_end: bool) -> OnsetRecord {
+        let mut presented_ns = [None; CANDIDATES];
+        for (slot, confirmed) in presented_ns.iter_mut().zip(self.confirmed_ns) {
+            *slot = [confirmed, self.urgent_ns, self.loss_ns, self.doubt_ns]
+                .into_iter()
+                .flatten()
+                .min();
+        }
+        OnsetRecord {
+            addr_a: self.addr_a,
+            addr_b: self.addr_b,
+            start_ns: self.start_ns,
+            end_ns: self.end_ns,
+            open_at_end,
+            presented_ns,
+            urgent_ns: self.urgent_ns,
+            loss_ns: self.loss_ns,
+            doubt_ns: self.doubt_ns,
+            ttl_first_s: self.ttl_first_s,
+            ttl_peak_s: self.ttl_peak_s,
+            suppressed: self.suppressed,
+        }
+    }
+}
+
+/// One alert's would-be presentation, as the ledger kept it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OnsetRecord {
+    pub addr_a: u32,
+    pub addr_b: u32,
+    pub start_ns: i64,
+    pub end_ns: i64,
+    /// The alert was still open when the run ended (its end is the last cycle seen).
+    pub open_at_end: bool,
+    /// Per candidate of [`CONFIRM_NS`], the first frame time a rule held; none if none did.
+    pub presented_ns: [Option<i64>; CANDIDATES],
+    pub urgent_ns: Option<i64>,
+    pub loss_ns: Option<i64>,
+    pub doubt_ns: Option<i64>,
+    pub ttl_first_s: f32,
+    pub ttl_peak_s: f32,
+    pub suppressed: bool,
+}
+
+/// The ledger of one session: a bounded table of the open alerts and the closed records.
+#[derive(Debug)]
+pub(crate) struct CaOnsetLedger {
+    /// Open alerts, sorted by key, at most `capacity`.
+    open: Vec<Entry>,
+    capacity: usize,
+    records: Vec<OnsetRecord>,
+    /// Open alerts seen while the table was full, counted once per frame they were seen.
+    overflow_observations: u64,
+    /// Closed alerts the table never held (it was full when they opened).
+    overflow_closed: u64,
+    /// Closed records past [`MAX_RECORDS`], or that could not be allocated.
+    records_dropped: u64,
+}
+
+/// What a finished run kept.
+#[derive(Debug, PartialEq)]
+pub(crate) struct CaOnsetReport {
+    pub records: Vec<OnsetRecord>,
+    pub overflow_observations: u64,
+    pub overflow_closed: u64,
+    pub records_dropped: u64,
+}
+
+impl CaOnsetLedger {
+    /// A ledger for at most `capacity` open alerts, allocated now.
+    pub(crate) fn new(capacity: usize) -> Result<Self, String> {
+        let mut open = Vec::new();
+        open.try_reserve_exact(capacity)
+            .map_err(|_| "CA onset ledger allocation refused")?;
+        Ok(Self {
+            open,
+            capacity,
+            records: Vec::new(),
+            overflow_observations: 0,
+            overflow_closed: 0,
+            records_dropped: 0,
+        })
+    }
+
+    /// A copy for a runtime transaction, keeping the table's capacity.
+    pub(crate) fn checkpoint_clone(&self) -> Result<Self, String> {
+        Ok(Self {
+            open: crate::checkpoint::clone_vec(&self.open, self.open.capacity())?,
+            capacity: self.capacity,
+            records: crate::checkpoint::clone_vec(&self.records, self.records.capacity())?,
+            overflow_observations: self.overflow_observations,
+            overflow_closed: self.overflow_closed,
+            records_dropped: self.records_dropped,
+        })
+    }
+
+    fn position(&self, key: (u32, u32, i64)) -> Result<usize, usize> {
+        self.open.binary_search_by(|entry| entry.key().cmp(&key))
+    }
+
+    /// One frame at `t_ns`, after the cycle: the alerts open now, the alerts that closed in it,
+    /// and whether the cycle lost input.
+    pub(crate) fn observe(
+        &mut self,
+        t_ns: i64,
+        open: &[Alert],
+        closed: &[Alert],
+        lost_input: bool,
+    ) {
+        for alert in open {
+            let key = (alert.addr_a, alert.addr_b, alert.start_ns);
+            let index = match self.position(key) {
+                Ok(index) => index,
+                Err(index) => {
+                    if self.open.len() >= self.capacity {
+                        self.overflow_observations = self.overflow_observations.saturating_add(1);
+                        continue;
+                    }
+                    self.open.insert(
+                        index,
+                        Entry {
+                            addr_a: alert.addr_a,
+                            addr_b: alert.addr_b,
+                            start_ns: alert.start_ns,
+                            end_ns: alert.end_ns,
+                            ttl_first_s: alert.ttl_first_s,
+                            ttl_peak_s: alert.ttl_peak_s,
+                            confirmed_ns: [None; CANDIDATES],
+                            urgent_ns: None,
+                            loss_ns: None,
+                            doubt_ns: None,
+                            suppressed: false,
+                        },
+                    );
+                    index
+                }
+            };
+            let Some(entry) = self.open.get_mut(index) else {
+                continue;
+            };
+            entry.end_ns = alert.end_ns;
+            entry.ttl_first_s = alert.ttl_first_s;
+            entry.ttl_peak_s = alert.ttl_peak_s;
+            entry.suppressed |= alert.flags & AF_SUPPRESSED != 0;
+            let in_conflict = alert.end_ns == t_ns;
+            let age_ns = t_ns.saturating_sub(alert.start_ns);
+            for (slot, confirm_ns) in entry.confirmed_ns.iter_mut().zip(CONFIRM_NS) {
+                if slot.is_none() && in_conflict && age_ns >= confirm_ns {
+                    *slot = Some(t_ns);
+                }
+            }
+            if entry.urgent_ns.is_none() && alert.ttl_peak_s <= URGENT_TTL_S {
+                entry.urgent_ns = Some(t_ns);
+            }
+            if entry.loss_ns.is_none() && alert.ticks_current > 0 {
+                entry.loss_ns = Some(t_ns);
+            }
+            let doubt =
+                alert.flags & AF_RATE_UNKNOWN != 0 || alert.ticks_unevaluated > 0 || lost_input;
+            if entry.doubt_ns.is_none() && doubt {
+                entry.doubt_ns = Some(t_ns);
+            }
+        }
+        for alert in closed {
+            let key = (alert.addr_a, alert.addr_b, alert.start_ns);
+            let Ok(index) = self.position(key) else {
+                self.overflow_closed = self.overflow_closed.saturating_add(1);
+                continue;
+            };
+            let mut entry = self.open.remove(index);
+            entry.end_ns = alert.end_ns;
+            entry.ttl_first_s = alert.ttl_first_s;
+            entry.ttl_peak_s = alert.ttl_peak_s;
+            entry.suppressed |= alert.flags & AF_SUPPRESSED != 0;
+            let record = entry.record(false);
+            if self.records.len() >= MAX_RECORDS || self.records.try_reserve(1).is_err() {
+                self.records_dropped = self.records_dropped.saturating_add(1);
+            } else {
+                self.records.push(record);
+            }
+        }
+    }
+
+    /// Ends the run: the alerts still open join the records as open at the end.
+    pub(crate) fn finish(mut self) -> CaOnsetReport {
+        for entry in &self.open {
+            if self.records.len() >= MAX_RECORDS || self.records.try_reserve(1).is_err() {
+                self.records_dropped = self.records_dropped.saturating_add(1);
+            } else {
+                self.records.push(entry.record(true));
+            }
+        }
+        CaOnsetReport {
+            records: self.records,
+            overflow_observations: self.overflow_observations,
+            overflow_closed: self.overflow_closed,
+            records_dropped: self.records_dropped,
+        }
+    }
+}
+
+fn time_text(time: Option<i64>) -> String {
+    time.map_or_else(|| "never".to_owned(), |t| t.to_string())
+}
+
+/// The columns of the onset file.
+pub(crate) fn tsv_columns() -> String {
+    let mut header = String::from("addr_a\taddr_b\tstart_ns\tend_ns\tstate");
+    for confirm_ns in CONFIRM_NS {
+        header.push_str(&format!("\tpresent_confirm_{}s_ns", confirm_ns / SECOND_NS));
+    }
+    header.push_str(
+        "\turgent_ns\tloss_ns\tdoubt_ns\tttl_first_s\tttl_peak_s\treached_loss\tsuppressed\n",
+    );
+    header
+}
+
+impl CaOnsetReport {
+    /// The records as `ca_onsets.tsv`: one line per alert, "never" where no rule held.
+    pub(crate) fn tsv(&self) -> String {
+        let mut text = format!("OA_REGIONAL_CA_ONSETS\t1\n{}", tsv_columns());
+        for record in &self.records {
+            text.push_str(&format!(
+                "{:06x}\t{:06x}\t{}\t{}\t{}",
+                record.addr_a,
+                record.addr_b,
+                record.start_ns,
+                record.end_ns,
+                if record.open_at_end {
+                    "open_at_end"
+                } else {
+                    "closed"
+                },
+            ));
+            for presented in record.presented_ns {
+                text.push('\t');
+                text.push_str(&time_text(presented));
+            }
+            text.push_str(&format!(
+                "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                time_text(record.urgent_ns),
+                time_text(record.loss_ns),
+                time_text(record.doubt_ns),
+                record.ttl_first_s,
+                record.ttl_peak_s,
+                u8::from(record.loss_ns.is_some()),
+                u8::from(record.suppressed),
+            ));
+        }
+        text
+    }
+
+    /// The hour-summary lines. Per candidate: the alerts, the transients (closed with no rule
+    /// ever holding), the delay from detection to presentation (p50, p95, maximum, nearest rank,
+    /// over the alerts that were presented), and the alerts that reached loss but were presented
+    /// after their first current cycle (`loss_late`, none by construction) or with a delay when
+    /// loss was current at detection (`loss_at_detection_delayed`, none by construction).
+    pub(crate) fn summary(&self) -> String {
+        let mut text = format!(
+            "ca_onset_alerts\t{}\nca_onset_open_at_end\t{}\nca_onset_overflow_observations\t{}\nca_onset_overflow_closed\t{}\nca_onset_records_dropped\t{}\n",
+            self.records.len(),
+            self.records.iter().filter(|r| r.open_at_end).count(),
+            self.overflow_observations,
+            self.overflow_closed,
+            self.records_dropped,
+        );
+        for (index, confirm_ns) in CONFIRM_NS.into_iter().enumerate() {
+            let name = format!("ca_onset_confirm_{}s", confirm_ns / SECOND_NS);
+            let mut delays = Vec::new();
+            let mut transients = 0u64;
+            let mut loss_late = 0u64;
+            let mut loss_at_detection_delayed = 0u64;
+            for record in &self.records {
+                match record.presented_ns.get(index).copied().flatten() {
+                    Some(presented) => {
+                        delays.push(presented.saturating_sub(record.start_ns));
+                        if let Some(loss) = record.loss_ns {
+                            if presented > loss {
+                                loss_late += 1;
+                            }
+                            if loss == record.start_ns && presented > record.start_ns {
+                                loss_at_detection_delayed += 1;
+                            }
+                        }
+                    }
+                    None if !record.open_at_end => transients += 1,
+                    None => {}
+                }
+            }
+            delays.sort_unstable();
+            let rank = |percent: usize| {
+                let n = delays.len();
+                match n {
+                    0 => 0,
+                    _ => delays
+                        .get((n * percent).div_ceil(100).saturating_sub(1))
+                        .copied()
+                        .unwrap_or(0),
+                }
+            };
+            text.push_str(&format!(
+                "{name}_alerts\t{}\n{name}_transients\t{transients}\n{name}_delay_p50_ns\t{}\n{name}_delay_p95_ns\t{}\n{name}_delay_max_ns\t{}\n{name}_loss_late\t{loss_late}\n{name}_loss_at_detection_delayed\t{loss_at_detection_delayed}\n",
+                self.records.len(),
+                rank(50),
+                rank(95),
+                delays.last().copied().unwrap_or(0),
+            ));
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    const S: i64 = SECOND_NS;
+
+    /// An alert that began at `start` s, last in conflict at `end` s, with no doubt, no loss and a
+    /// time to loss of 100 s.
+    fn alert(start: i64, end: i64) -> Alert {
+        Alert {
+            addr_a: 0xa0,
+            addr_b: 0xb0,
+            start_ns: start * S,
+            end_ns: end * S,
+            peak_ns: start * S,
+            ttl_first_s: 100.0,
+            ttl_peak_s: 100.0,
+            h_now_peak_m: 0.0,
+            h_miss_peak_m: 0.0,
+            min_h_miss_m: 0.0,
+            min_v_miss_ft: 0.0,
+            h_eff_m: 0.0,
+            v_eff_ft: 0.0,
+            alt_ft: 0.0,
+            lat_e7: 0,
+            lon_e7: 0,
+            ticks_conflict: 1,
+            ticks_current: 0,
+            ticks_unevaluated: 0,
+            flags: 0,
+            ground_either: 0,
+        }
+    }
+
+    /// Runs a steady conflict from 10 s for `cycles` one-second frames, then a closing frame.
+    fn run_steady(mutate: impl Fn(&mut Alert), cycles: i64) -> OnsetRecord {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        for frame in 0..cycles {
+            let mut a = alert(10, 10 + frame);
+            mutate(&mut a);
+            ledger.observe((10 + frame) * S, &[a], &[], false);
+        }
+        let mut last = alert(10, 10 + cycles - 1);
+        mutate(&mut last);
+        ledger.observe((10 + cycles + 3) * S, &[], &[last], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 1);
+        report.records[0]
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn a_one_cycle_alert_is_never_presented_above_confirm_zero() {
+        let record = run_steady(|_| {}, 1);
+        assert_eq!(record.presented_ns[0], Some(10 * S));
+        assert!(record.presented_ns[1..].iter().all(Option::is_none));
+        assert!(!record.open_at_end);
+        let report = CaOnsetReport {
+            records: vec![record],
+            overflow_observations: 0,
+            overflow_closed: 0,
+            records_dropped: 0,
+        };
+        assert!(report
+            .summary()
+            .contains("ca_onset_confirm_3s_transients\t1\n"));
+        assert!(report
+            .summary()
+            .contains("ca_onset_confirm_0s_transients\t0\n"));
+        assert!(report.tsv().contains("\tnever\t"));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn an_urgent_alert_is_presented_at_detection_for_every_candidate() {
+        let record = run_steady(
+            |a| {
+                a.ttl_first_s = 30.0;
+                a.ttl_peak_s = 30.0;
+            },
+            1,
+        );
+        assert_eq!(record.urgent_ns, Some(10 * S));
+        assert_eq!(record.presented_ns, [Some(10 * S); CANDIDATES]);
+        let record = run_steady(
+            |a| {
+                a.ttl_first_s = 30.5;
+                a.ttl_peak_s = 30.5;
+            },
+            1,
+        );
+        assert_eq!(record.urgent_ns, None);
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn the_first_current_cycle_presents_for_every_candidate() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        for frame in 0..5 {
+            let mut a = alert(10, 10 + frame);
+            a.ticks_current = u32::from(frame == 3);
+            ledger.observe((10 + frame) * S, &[a], &[], false);
+        }
+        let report = ledger.finish();
+        let record = report.records[0];
+        assert!(record.open_at_end);
+        assert_eq!(record.loss_ns, Some(13 * S));
+        assert_eq!(record.presented_ns[0], Some(10 * S));
+        // Candidates 3 s and up present at the first frame at or after their time or at loss.
+        assert_eq!(record.presented_ns[1], Some(13 * S));
+        assert_eq!(record.presented_ns[4], Some(13 * S));
+        let summary = report.summary();
+        assert!(summary.contains("ca_onset_confirm_24s_loss_late\t0\n"));
+        assert!(summary.contains("ca_onset_confirm_24s_loss_at_detection_delayed\t0\n"));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn each_doubt_source_presents_at_detection() {
+        for source in 0..3 {
+            let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+            let mut a = alert(10, 10);
+            match source {
+                0 => a.flags |= AF_RATE_UNKNOWN,
+                1 => a.ticks_unevaluated = 1,
+                _ => {}
+            }
+            ledger.observe(10 * S, &[a], &[], source == 2);
+            let record = ledger.finish().records[0];
+            assert_eq!(record.doubt_ns, Some(10 * S), "source {source}");
+            assert_eq!(record.presented_ns, [Some(10 * S); CANDIDATES]);
+        }
+        // Lost input in a later frame doubts every alert open in that frame, not before.
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.observe(11 * S, &[alert(10, 11)], &[], true);
+        let record = ledger.finish().records[0];
+        assert_eq!(record.doubt_ns, Some(11 * S));
+        assert_eq!(record.presented_ns[4], Some(11 * S));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn a_steady_conflict_is_presented_at_start_plus_confirm() {
+        let record = run_steady(|_| {}, 40);
+        for (presented, confirm_ns) in record.presented_ns.iter().zip(CONFIRM_NS) {
+            assert_eq!(*presented, Some(10 * S + confirm_ns));
+        }
+        assert_eq!(record.urgent_ns, None);
+        assert_eq!(record.loss_ns, None);
+        // A frame that skips the exact time presents at the first frame at or after it.
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.observe(14 * S, &[alert(10, 14)], &[], false);
+        let record = ledger.finish().records[0];
+        assert_eq!(record.presented_ns[1], Some(14 * S));
+        assert_eq!(record.presented_ns[2], None);
+        // A kept-alive alert (end before the frame) does not confirm.
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.observe(20 * S, &[alert(10, 10)], &[], false);
+        assert_eq!(ledger.finish().records[0].presented_ns[1], None);
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn ledger_overflow_is_counted_and_reported() {
+        let mut ledger = CaOnsetLedger::new(1).expect("ledger");
+        let first = alert(10, 10);
+        let mut second = alert(10, 10);
+        second.addr_a = 0xa1;
+        ledger.observe(10 * S, &[first, second], &[], false);
+        ledger.observe(11 * S, &[first, second], &[], false);
+        // The second never fit: it is counted again each frame it is seen, and once when it closes.
+        ledger.observe(20 * S, &[], &[second], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(report.overflow_observations, 2);
+        assert_eq!(report.overflow_closed, 1);
+        let summary = report.summary();
+        assert!(summary.contains("ca_onset_overflow_observations\t2\n"));
+        assert!(summary.contains("ca_onset_overflow_closed\t1\n"));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn summary_counts_delays_and_open_alerts_per_candidate() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        // One steady alert that closes, one transient, one still open.
+        let steady = |end: i64| alert(10, end);
+        for t in 10..=14 {
+            ledger.observe(t * S, &[steady(t)], &[], false);
+        }
+        let mut transient = alert(20, 20);
+        transient.addr_a = 0xa1;
+        ledger.observe(20 * S, &[transient], &[], false);
+        ledger.observe(24 * S, &[], &[transient, steady(14)], false);
+        let mut open = alert(30, 30);
+        open.addr_a = 0xa2;
+        ledger.observe(30 * S, &[open], &[], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 3);
+        let summary = report.summary();
+        assert!(summary.contains("ca_onset_alerts\t3\n"));
+        assert!(summary.contains("ca_onset_open_at_end\t1\n"));
+        // At 3 s: the steady alert waited 3 s, the transient never, the open one not yet.
+        assert!(summary.contains("ca_onset_confirm_3s_transients\t1\n"));
+        assert!(summary.contains(&format!("ca_onset_confirm_3s_delay_max_ns\t{}\n", 3 * S)));
+        assert!(summary.contains("ca_onset_confirm_0s_delay_p50_ns\t0\n"));
+        let tsv = report.tsv();
+        assert_eq!(
+            tsv.lines().nth(1).map(str::to_owned),
+            Some(tsv_columns().trim_end().to_owned())
+        );
+        assert_eq!(tsv.lines().count(), 5);
+        assert!(tsv.contains("\topen_at_end\t"));
+    }
+
+    // REQ: OA-REG-062
+    #[test]
+    fn the_ledger_table_does_not_allocate_after_it_is_made() {
+        let mut ledger = CaOnsetLedger::new(4).expect("ledger");
+        let pointer = ledger.open.as_ptr();
+        for t in 10..30 {
+            let mut alerts = Vec::new();
+            for k in 0..4u32 {
+                let mut a = alert(10, t);
+                a.addr_a = 0xa0 + k;
+                alerts.push(a);
+            }
+            ledger.observe(t * S, &alerts, &[], false);
+        }
+        assert_eq!(ledger.open.as_ptr(), pointer);
+        assert_eq!(ledger.open.len(), 4);
+    }
+}
