@@ -554,6 +554,7 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
         frozen_limit_ns: S,
         use_reserved_status_header: false,
         traffic_block_policies: policy,
+        probe: oa_display::core::safety::ProbeBanner::default(),
     };
     let store = store_of(&output());
     let marks = BlockMarks::default();
