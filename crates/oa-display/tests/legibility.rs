@@ -416,7 +416,7 @@ fn arcmin(px: f64, pitch_mm: f64, dist_mm: f64) -> f64 {
 
 // REQ: OA-DSP-015
 #[test]
-fn the_glyph_grid_the_measurement_assumes_is_the_one_the_font_has() {
+fn legibility_the_glyph_grid_the_measurement_assumes_is_the_one_the_font_has() {
     // A text size is the cap height in pixels (OA-DSP-015), and the font has glyphs for the
     // characters measured here.
     assert_eq!(CAP_HEIGHT, 6);
@@ -436,7 +436,7 @@ fn the_glyph_grid_the_measurement_assumes_is_the_one_the_font_has() {
 
 // REQ: OA-DSP-016
 #[test]
-fn print_character_size_as_visual_angle_for_every_text_style_the_scope_draws() {
+fn legibility_print_character_size_as_visual_angle_for_every_text_style_the_scope_draws() {
     let styles = collect_styles();
     assert!(!styles.is_empty());
     out("== Text styles drawn (real builders): source | size px | colour index | example ==");
@@ -620,7 +620,7 @@ fn de2000(p: [f64; 3], q: [f64; 3]) -> f64 {
 // identity.
 // REQ: OA-DSP-016
 #[test]
-fn the_colour_difference_tool_reproduces_published_values() {
+fn legibility_the_colour_difference_tool_reproduces_published_values() {
     let d = de2000([50.0, 2.6772, -79.7751], [50.0, 0.0, -82.7485]);
     assert!((d - 2.0425).abs() < 1e-3, "pair 1: {d}");
     let d = de2000([50.0, 3.1571, -77.2803], [50.0, 0.0, -82.7485]);
@@ -740,7 +740,7 @@ fn told_apart_without_colour(a: &Meaning, b: &Meaning) -> Option<&'static str> {
 
 // REQ: OA-DSP-016
 #[test]
-fn print_colour_separation_of_every_pair_of_meanings_under_the_three_dichromacies() {
+fn legibility_print_colour_separation_of_every_pair_of_meanings_under_the_three_dichromacies() {
     let ms = meanings();
     out("== Meanings carried by colour (colour index) | form | cue other than colour ==");
     for m in &ms {
@@ -825,7 +825,7 @@ fn contrast(a: u8, b: u8) -> f64 {
 /// luminance of sRGB, (L1 + 0.05) / (L2 + 0.05)).
 // REQ: OA-DSP-016
 #[test]
-fn contrast_at_every_brightness_setting_the_display_has() {
+fn legibility_contrast_at_every_brightness_setting_the_display_has() {
     // The display has no brightness control: the only setting is the fixed palette. A search of
     // the crate's sources for a brightness, dim or night setting finds none (it is printed).
     let sources = [
