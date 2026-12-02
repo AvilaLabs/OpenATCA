@@ -424,7 +424,9 @@ fn c_abi_matches_the_language_neutral_asterix_vectors() {
 // carry it and refuses the block as an unsupported category, with nothing written.
 #[test]
 fn the_c_surface_refuses_a_cat034_block_the_rust_codec_reads() {
-    let input = [34u8, 0, 13, 0xF8, 7, 9, 1, 0x01, 0x23, 0x45, 0x40, 0x06, 0x00];
+    let input = [
+        34u8, 0, 13, 0xF8, 7, 9, 1, 0x01, 0x23, 0x45, 0x40, 0x06, 0x00,
+    ];
     assert!(oa_asterix::decode_block(&input).is_ok());
     let mut rows = [unused_row(); 2];
     let mut counts = sentinel_counts();
