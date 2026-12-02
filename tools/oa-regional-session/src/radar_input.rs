@@ -181,6 +181,11 @@ pub struct RadarSites {
     index: BTreeMap<(u8, u8), usize>,
 }
 
+/// A scan period in seconds as whole nanoseconds.
+fn period_to_ns(period_s: f64) -> i64 {
+    (period_s * 1e9).round() as i64
+}
+
 fn finite(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|v| v.is_finite())
 }
@@ -272,7 +277,7 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
             sigma_az_deg: PLACEHOLDER_SIGMA_AZ_DEG,
             range_quantum_m: CAT048_RANGE_QUANTUM_M,
             alt_quantum_ft: PLACEHOLDER_ALT_QUANTUM_FT,
-            period_ns: (row.period_s * 1e9).round() as i64,
+            period_ns: period_to_ns(row.period_s),
             epoch_ns: 0,
             sensor: u16::try_from(sensor).map_err(|_| RadarInputError::TooManySites {
                 sites: rows.len(),

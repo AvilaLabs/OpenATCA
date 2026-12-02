@@ -689,6 +689,8 @@ fn every_limit_of_the_site_table_and_a_row_is_exact() {
     assert!(parse_sites(named("ABCDEFGHI").as_bytes()).is_err());
     // The period reaches the tracker in whole nanoseconds, and a range count is 1/256 NM.
     assert_eq!(sites().period_ns(0), 12_000_000_000);
+    assert_eq!(period_to_ns(12.0), 12_000_000_000);
+    assert_eq!(period_to_ns(4.8), 4_800_000_000);
     assert_eq!(CAT048_RANGE_QUANTUM_M * 256.0, 1852.0);
     // The row line limit: a garbage line of exactly the limit is a bad row, one byte more is too
     // long.

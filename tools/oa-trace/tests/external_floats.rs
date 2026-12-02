@@ -71,6 +71,11 @@ const ALLOW: &[Allow] = &[
         reason: "successor-f32 rounding of a checked nonnegative i64 timestamp delta divided by 1e9; the delta is bounded before this conversion and cannot approach infinity",
     },
     Allow {
+        file: "tools/oa-regional-session/src/radar_input.rs",
+        needle: "text.parse::<f64>().ok().filter(|v| v.is_finite())",
+        reason: "the site table's numeric fields pass through finite(), which rejects NaN and infinities before returning them; each is then range-checked by the table parser",
+    },
+    Allow {
         file: "tools/oa-regional-session/src/msaw_provider/config.rs",
         needle: ".parse()",
         reason: "configuration numeric values pass through finite(), which rejects NaN and infinities before returning them",
