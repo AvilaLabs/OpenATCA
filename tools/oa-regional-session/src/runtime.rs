@@ -297,6 +297,14 @@ pub struct RegionalRuntime {
     /// frame to frame until another is selected, the operator deselects, input is lost or the
     /// flight is gone. Display only: no command is ever targeted from it.
     ownership_flight: Option<OwnershipFlight>,
+    /// Input rows that failed to parse and were set aside: line number and error kind only, never
+    /// the row text. Bounded; rows beyond the bound are counted in `rejected_rows_unlisted`.
+    rejected_rows: Vec<RejectedRow>,
+    rejected_rows_unlisted: u64,
+    /// The next frame's strip line for rows set aside since the last frame: the first, and how
+    /// many in all.
+    pending_row_first: Option<String>,
+    pending_row_count: u64,
 }
 
 /// The flight the ownership line follows: its gufi, the identity the data block shows it by, and
@@ -458,6 +466,10 @@ impl RegionalRuntime {
                 &self.console_text,
                 self.console_text.capacity(),
             )?,
+            rejected_rows: self.rejected_rows.clone(),
+            rejected_rows_unlisted: self.rejected_rows_unlisted,
+            pending_row_first: self.pending_row_first.clone(),
+            pending_row_count: self.pending_row_count,
             profile: self.profile,
             cutoff_budget: self.cutoff_budget,
             selected_mode: self.selected_mode,
@@ -1357,11 +1369,108 @@ fn refused_item_line(event: &crate::input::NormalizedEvent, reasons: u16) -> Str
 /// The strip line for the items set aside this frame: the first one by name and reason, and how
 /// many more. `None` when nothing was refused, so a clean frame draws exactly what it always did.
 fn refused_input_notice(lines: &[String]) -> Option<String> {
-    let first = lines.first()?;
-    Some(match lines.len() {
-        1 => format!("REFUSED {first}"),
+    refused_input_notice_with_rows(lines, None, 0)
+}
+
+/// As [`refused_input_notice`], with the rows set aside before the frame ahead of its items.
+fn refused_input_notice_with_rows(
+    lines: &[String],
+    row_first: Option<&String>,
+    row_count: u64,
+) -> Option<String> {
+    let first = row_first.or(lines.first())?;
+    let total = row_count.saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX));
+    Some(match total {
+        0 | 1 => format!("REFUSED {first}"),
         more => format!("REFUSED {first} +{}", more - 1),
     })
+}
+
+/// Most unparsed rows kept by line and kind; the rest are counted only.
+pub const MAX_REJECTED_ROWS: usize = 128;
+/// Marks a quarantine item identity as an input row (by line number), not a batch item.
+const ROW_ITEM_FLAG: u64 = 1 << 63;
+
+/// One input row that did not parse: where it was and why, never its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RejectedRow {
+    pub line: u64,
+    pub kind: crate::input::InputError,
+}
+
+fn route_rejected_row(runtime: &mut RegionalRuntime, item: u64) -> Result<(), String> {
+    let outcome = InputOutcome {
+        identity: InputIdentity {
+            source: InputSource::FlightData,
+            source_instance: runtime.session_namespace,
+            item_id: ROW_ITEM_FLAG | item.max(1),
+        },
+        refusal_reasons: ReasonFlags(REASON_INPUT_INVALID),
+        clock_domain_id: QUARANTINE_CLOCK_DOMAIN_ID,
+        started_at_ns: 0,
+        completed_at_ns: 0,
+        elapsed_limit_ns: u64::MAX,
+        work_units: 1,
+        work_limit: MAX_RUNTIME_ITEM_WORK,
+    };
+    match route_input(&mut runtime.quarantine_queue, outcome)
+        .map_err(|error| format!("quarantine core invariant: {error:?}"))?
+    {
+        Disposition::Queued(_) | Disposition::ManualHandlingRequired(_) => Ok(()),
+        Disposition::Accepted => Err("refused input row unexpectedly accepted".into()),
+    }
+}
+
+/// Sets aside one input row that failed to parse (bad field, unknown keyword, over-length text):
+/// quarantined as INPUT INVALID, counted by reason, shown on the next frame's strip, and the
+/// session goes on. Only the line number and error kind are kept. The caller still stops for a
+/// broken log (header, encoding, ordering, sequence): this is for a row whose content is invalid.
+pub fn regional_refuse_row(
+    runtime: &mut RegionalRuntime,
+    line: u64,
+    kind: crate::input::InputError,
+) -> Result<(), String> {
+    if runtime.failed {
+        return Err("session failed; reconstruct from the admitted input prefix".into());
+    }
+    route_rejected_row(runtime, line)?;
+    if runtime.rejected_rows.len() < MAX_REJECTED_ROWS {
+        runtime.rejected_rows.push(RejectedRow { line, kind });
+    } else {
+        runtime.rejected_rows_unlisted = runtime.rejected_rows_unlisted.saturating_add(1);
+    }
+    if runtime.pending_row_first.is_none() {
+        runtime.pending_row_first = Some(format!("LINE {line} INPUT INVALID"));
+    }
+    runtime.pending_row_count = runtime.pending_row_count.saturating_add(1);
+    Ok(())
+}
+
+/// Counts `rows` more unparsed rows whose line numbers the caller no longer holds.
+pub fn regional_refuse_unlisted_rows(
+    runtime: &mut RegionalRuntime,
+    rows: u64,
+) -> Result<(), String> {
+    if runtime.failed {
+        return Err("session failed; reconstruct from the admitted input prefix".into());
+    }
+    for _ in 0..rows {
+        route_rejected_row(runtime, 1)?;
+    }
+    runtime.rejected_rows_unlisted = runtime.rejected_rows_unlisted.saturating_add(rows);
+    if rows > 0 {
+        if runtime.pending_row_first.is_none() {
+            runtime.pending_row_first = Some("LINE ? INPUT INVALID".to_owned());
+        }
+        runtime.pending_row_count = runtime.pending_row_count.saturating_add(rows);
+    }
+    Ok(())
+}
+
+/// The rows set aside so far (line and error kind) and how many more were counted without a row.
+#[must_use]
+pub fn regional_rejected_rows(runtime: &RegionalRuntime) -> (&[RejectedRow], u64) {
+    (&runtime.rejected_rows, runtime.rejected_rows_unlisted)
 }
 
 fn quarantine_runtime_item(
@@ -2263,6 +2372,10 @@ fn regional_new_with_source_identity_and_checkpoint(
         failed: false,
         session_namespace,
         quarantine_queue: oa_quarantine::queue_new_with_audit_checkpoint(audit_checkpoint),
+        rejected_rows: Vec::new(),
+        rejected_rows_unlisted: 0,
+        pending_row_first: None,
+        pending_row_count: 0,
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         views: Vec::with_capacity(profile.max_flights),
@@ -2719,8 +2832,14 @@ fn execute(
     runtime.cutoff_events = prepared_batch.events;
     surveillance::set_refused_input_notice(
         &mut runtime.surveillance,
-        refused_input_notice(&refused_lines),
+        refused_input_notice_with_rows(
+            &refused_lines,
+            runtime.pending_row_first.as_ref(),
+            runtime.pending_row_count,
+        ),
     );
+    runtime.pending_row_first = None;
+    runtime.pending_row_count = 0;
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.

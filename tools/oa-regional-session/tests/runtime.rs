@@ -2039,3 +2039,59 @@ fn quarantine_table_is_bounded_and_overflow_is_counted_not_fatal() {
     assert!(refused > 0);
     assert_eq!(stats.queued, 128.min(refused));
 }
+
+// REQ: OA-REG-018
+#[test]
+fn unparsed_rows_are_counted_bounded_and_never_stop_the_session() {
+    use oa_regional_session::runtime::{
+        regional_refuse_row, regional_refuse_unlisted_rows, regional_rejected_rows,
+        MAX_REJECTED_ROWS,
+    };
+    let mut clean = runtime();
+    let mut dirty = runtime();
+    confirmed(&mut clean);
+    confirmed(&mut dirty);
+    for line in 2..202_u64 {
+        regional_refuse_row(
+            &mut dirty,
+            line,
+            oa_regional_session::InputError::InvalidLabel,
+        )
+        .unwrap();
+    }
+    regional_refuse_unlisted_rows(&mut dirty, 5).unwrap();
+    let healthy = regional_step(&mut clean, &traffic_step(3, Vec::new())).unwrap();
+    let frame = regional_step(&mut dirty, &traffic_step(3, Vec::new())).unwrap();
+    assert_eq!(
+        healthy_flights_digest(&healthy),
+        healthy_flights_digest(&frame)
+    );
+    let stats = frame.quarantine.source_stats[0];
+    assert_eq!(stats.queued, 128);
+    assert_eq!(stats.queue_full_manual_events, 200 + 5 - 128);
+    assert_eq!(stats.reason_counts[0], 205);
+    let (rows, unlisted) = regional_rejected_rows(&dirty);
+    assert_eq!(rows.len(), MAX_REJECTED_ROWS);
+    assert_eq!(unlisted, 72 + 5);
+    assert_eq!(rows[0].line, 2);
+    assert_ne!(
+        healthy.surveillance.frame_sha256,
+        frame.surveillance.frame_sha256
+    );
+    assert!(
+        frame
+            .surveillance
+            .warnings
+            .iter()
+            .any(|w| w == "REFUSED LINE 2 INPUT INVALID +204"),
+        "{:?}",
+        frame.surveillance.warnings
+    );
+    // The line lasts one frame.
+    let next = regional_step(&mut dirty, &traffic_step(4, Vec::new())).unwrap();
+    let healthy_next = regional_step(&mut clean, &traffic_step(4, Vec::new())).unwrap();
+    assert_eq!(
+        healthy_next.surveillance.frame_sha256,
+        next.surveillance.frame_sha256
+    );
+}

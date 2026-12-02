@@ -1355,6 +1355,10 @@ impl SessionBatchSource<'_> {
 }
 
 struct SessionAdmission<'a> {
+    /// Rows that did not parse, with the count of batches closed before each; the run sets them
+    /// aside instead of stopping.
+    rejected_rows: Vec<(crate::runtime::RejectedRow, usize)>,
+    rejected_unlisted: u64,
     batches: SessionBatchSource<'a>,
     frame_count: usize,
     admitted_event_total: u64,
@@ -1622,6 +1626,8 @@ fn admit_session_input<'a>(
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
     }
+    let mut rejected_rows = Vec::new();
+    let mut rejected_unlisted = 0_u64;
     let (batches, frame_count, admitted_event_total, warmup_event_total, first_receipt_ns) =
         if let Some(window) = request.options.recorded_hour {
             let counts =
@@ -1639,8 +1645,32 @@ fn admit_session_input<'a>(
             let mut cursor = session_cursor_new_with_budget(profile.max_total_events, budget)
                 .map_err(|error| format!("session profile event capacity: {error:?}"))?;
             let mut batches = Vec::new();
-            for row in text.lines().skip(1).filter(|line| !line.is_empty()) {
-                let event = parse_event_line(row).map_err(|error| format!("input: {error:?}"))?;
+            for (index, row) in text.lines().enumerate().skip(1) {
+                if row.is_empty() {
+                    continue;
+                }
+                // A row whose content is invalid is set aside, line and kind only. The header,
+                // the encoding, and the order and sequence of the rows that do parse are the
+                // log's own structure: a break in those below still stops the run.
+                let event = match parse_event_line(row) {
+                    Ok(event) => event,
+                    // A sealed-window time or a source time after receipt breaks the log's own
+                    // time guards, like an ordering break: the run stops.
+                    Err(
+                        kind @ (crate::input::InputError::SealedTimestamp
+                        | crate::input::InputError::SourceAfterReceipt),
+                    ) => return Err(format!("input: {kind:?}")),
+                    Err(kind) => {
+                        if rejected_rows.len() < crate::runtime::MAX_REJECTED_ROWS {
+                            let line = u64::try_from(index + 1).unwrap_or(u64::MAX);
+                            rejected_rows
+                                .push((crate::runtime::RejectedRow { line, kind }, batches.len()));
+                        } else {
+                            rejected_unlisted += 1;
+                        }
+                        continue;
+                    }
+                };
                 if let Some(batch) = push_event(&mut cursor, event)
                     .map_err(|error| format!("input order: {error:?}"))?
                 {
@@ -1667,6 +1697,8 @@ fn admit_session_input<'a>(
             )
         };
     Ok(SessionAdmission {
+        rejected_rows,
+        rejected_unlisted,
         batches,
         frame_count,
         admitted_event_total,
@@ -1975,10 +2007,21 @@ fn render_session_frames<'runtime, 'input, 'data>(
     if options.recorded_hour.is_some() {
         crate::runtime::regional_enable_ca_onsets(context.runtime)?;
     }
+    crate::runtime::regional_refuse_unlisted_rows(context.runtime, admission.rejected_unlisted)?;
+    let mut rejected = admission.rejected_rows.into_iter().peekable();
+    let mut closed = 0_usize;
     loop {
         let batch = context.batches.next_batch()?;
         let Some(batch) = batch else { break };
+        while let Some((row, _)) = rejected.next_if(|(_, before)| *before <= closed) {
+            crate::runtime::regional_refuse_row(context.runtime, row.line, row.kind)?;
+        }
+        closed += 1;
         render_session_batch(&mut context, batch)?;
+    }
+    // Rows after the last batch closed belong to no later frame; count them for the report.
+    for (row, _) in rejected {
+        crate::runtime::regional_refuse_row(context.runtime, row.line, row.kind)?;
     }
     write_recorded_hour_outputs(&mut context)?;
     if let Some(radar) = context.radar.take() {

@@ -341,6 +341,30 @@ pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
 
 /// Parse recorded input and preserve original row order/sequence evidence before any device access.
 pub fn parse_recording(bytes: &[u8]) -> Result<Vec<RecordedBatch>, String> {
+    parse_recording_with(bytes, None)
+}
+
+/// Rows of a recording that did not parse, set aside by line (with the count of receipt groups
+/// closed before each) instead of stopping the run.
+#[derive(Debug, Default)]
+pub struct SetAsideRows {
+    pub rows: Vec<(crate::runtime::RejectedRow, usize)>,
+    pub unlisted: u64,
+}
+
+/// As [`parse_recording`], but a row whose content does not parse is set aside in `aside`. The
+/// header, encoding, size and the order of the rows that do parse still stop the run.
+pub fn parse_recording_set_aside(
+    bytes: &[u8],
+    aside: &mut SetAsideRows,
+) -> Result<Vec<RecordedBatch>, String> {
+    parse_recording_with(bytes, Some(aside))
+}
+
+fn parse_recording_with(
+    bytes: &[u8],
+    mut aside: Option<&mut SetAsideRows>,
+) -> Result<Vec<RecordedBatch>, String> {
     if bytes.len() > MAX_RECORDING_BYTES {
         return Err("recording exceeds 16 MiB".into());
     }
@@ -352,15 +376,39 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<RecordedBatch>, String> {
     let mut pending: Vec<RecordedEvent> = Vec::with_capacity(crate::MAX_EVENTS_PER_RECEIPT);
     let mut batches = Vec::with_capacity(MAX_FRAMES);
     let mut ordinal = 0u64;
-    for line in text.lines().skip(1).filter(|line| !line.is_empty()) {
-        if line.len() > MAX_EVENT_LINE_BYTES {
+    for (index, line) in text.lines().enumerate().skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > MAX_EVENT_LINE_BYTES && aside.is_none() {
             return Err("recording event row exceeds input line limit".into());
         }
         ordinal = ordinal.checked_add(1).ok_or("recording ordinal overflow")?;
         if ordinal > crate::MAX_SESSION_EVENTS as u64 {
             return Err("recording exceeds 100,000 normalized events".into());
         }
-        let event = crate::parse_event_line(line).map_err(|e| format!("input: {e:?}"))?;
+        let event = match crate::parse_event_line(line) {
+            Ok(event) => event,
+            Err(
+                kind @ (crate::input::InputError::SealedTimestamp
+                | crate::input::InputError::SourceAfterReceipt),
+            ) => return Err(format!("input: {kind:?}")),
+            Err(kind) => match aside.as_deref_mut() {
+                Some(aside) => {
+                    if aside.rows.len() < crate::runtime::MAX_REJECTED_ROWS {
+                        let line = u64::try_from(index + 1).unwrap_or(u64::MAX);
+                        aside
+                            .rows
+                            .push((crate::runtime::RejectedRow { line, kind }, batches.len()));
+                    } else {
+                        aside.unlisted += 1;
+                    }
+                    ordinal -= 1;
+                    continue;
+                }
+                None => return Err(format!("input: {kind:?}")),
+            },
+        };
         let recorded = RecordedEvent {
             original_sequence: event.sequence,
             event,
@@ -636,6 +684,8 @@ struct SessionRunner {
     processor_report: String,
     batches: Vec<RecordedBatch>,
     next_batch: usize,
+    /// Rows of the recording that did not parse, fed to the session as their frames come up.
+    set_aside: SetAsideRows,
     next_sequence: [u64; 5],
     next_action: u64,
     selected: Option<SelectedTarget>,
@@ -761,6 +811,19 @@ impl SessionRunner {
             &mut self.next_sequence,
             &mut self.journal,
         )?;
+        crate::runtime::regional_refuse_unlisted_rows(
+            &mut self.runtime,
+            core::mem::take(&mut self.set_aside.unlisted),
+        )?;
+        while self
+            .set_aside
+            .rows
+            .first()
+            .is_some_and(|(_, before)| *before <= self.next_batch)
+        {
+            let (row, _) = self.set_aside.rows.remove(0);
+            crate::runtime::regional_refuse_row(&mut self.runtime, row.line, row.kind)?;
+        }
         let Some(mut frame) = crate::runtime::regional_step_optional(&mut self.runtime, &batch)?
         else {
             self.next_batch += 1;
@@ -1445,6 +1508,7 @@ fn init_runner(
             processor_report,
             batches,
             next_batch: 0,
+            set_aside: SetAsideRows::default(),
             next_sequence: [0; 5],
             next_action: 0,
             selected: None,
@@ -1576,11 +1640,13 @@ pub fn run_script_session(
 ) -> Result<(), String> {
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
-    let batches = parse_recording(&input_bytes)?;
+    let mut set_aside = SetAsideRows::default();
+    let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
     let (mut runner, model_sha, executable_sha) = init_runner(output, model_source, batches)?;
+    runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
             let quit = runner.action(action, clock_stamp(runner.wall_start)?)?;
@@ -1774,8 +1840,10 @@ pub fn run_device_session(
     }
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
-    let batches = parse_recording(&input_bytes)?;
+    let mut set_aside = SetAsideRows::default();
+    let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
     let (mut runner, model_sha, executable_sha) = init_runner(output, model_source, batches)?;
+    runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
     // Include every post-acquisition initialization path in explicit cleanup; Drop is only
@@ -2267,6 +2335,41 @@ mod entry_console_tests {
     fn the_size_limits_on_the_files_the_operator_reads_are_these() {
         assert_eq!(MAX_SNAPSHOT_BYTES, 67_108_864);
         assert_eq!(MAX_EXECUTABLE_BYTES, 268_435_456);
+    }
+
+    // REQ: OA-REG-018
+    #[test]
+    fn a_recording_row_that_does_not_parse_is_set_aside_by_line_and_the_rest_parses_alike() {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let mut lines = source.lines();
+        let header = lines.next().unwrap();
+        let mut dirty = format!("{header}\nbad row\nv1\t{}\n", "9".repeat(900));
+        for line in lines {
+            dirty.push_str(line);
+            dirty.push('\n');
+        }
+        // Strict parsing still refuses the recording.
+        assert!(parse_recording(dirty.as_bytes()).is_err());
+        let mut aside = SetAsideRows::default();
+        let batches = parse_recording_set_aside(dirty.as_bytes(), &mut aside).unwrap();
+        assert_eq!(batches, parse_recording(source.as_bytes()).unwrap());
+        let lines: Vec<u64> = aside.rows.iter().map(|(row, _)| row.line).collect();
+        assert_eq!(lines, [2, 3]);
+        assert_eq!(aside.unlisted, 0);
+        // A sealed time is the log's own guard: the run still stops.
+        let stamp = oa_sealed::sealed_windows().first().unwrap().from_ns;
+        let sealed = format!(
+            "{header}\nv1\t{stamp}\t{stamp}\t1\tSURVEILLANCE\t{:032x}\tABC123\tZAU1\tGROUND_UNKNOWN\n",
+            0
+        );
+        assert!(
+            parse_recording_set_aside(sealed.as_bytes(), &mut SetAsideRows::default())
+                .unwrap_err()
+                .contains("SealedTimestamp")
+        );
     }
 
     fn stamp(monotonic_us: u64) -> ClockStamp {

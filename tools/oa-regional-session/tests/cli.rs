@@ -729,3 +729,68 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
     assert!(oa_regional_session::cli::verify_session_settings(&output).is_err());
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+// A row that does not parse (over-length route text, a bad field, an unknown keyword) is set aside
+// by line number and the run goes on; the other flights' pictures match a run without it. The
+// log's own structure (header, order) still stops a run.
+// REQ: OA-REG-018
+#[test]
+fn unparseable_rows_are_set_aside_and_the_run_continues() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("oa-regional-badrow-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).expect("isolated directory");
+    let clean_text = include_str!("../examples/synthetic-session.tsv");
+    let mut lines = clean_text.lines();
+    let header = lines.next().expect("header");
+    let long_route = format!(
+        "v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\tABC123\tZAU1\tFILED_ROUTE\tPLAN90100001\tDEST01\t{}",
+        "X".repeat(300)
+    );
+    let mut dirty = format!("{header}\n{long_route}\nbad\nv1\tnonsense\n");
+    for line in lines {
+        dirty.push_str(line);
+        dirty.push('\n');
+    }
+    let clean = root.join("clean.tsv");
+    let dirty_path = root.join("dirty.tsv");
+    fs::write(&clean, clean_text).expect("clean input");
+    fs::write(&dirty_path, &dirty).expect("dirty input");
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable).expect("install binary");
+    for (name, input) in [("clean-out", &clean), ("dirty-out", &dirty_path)] {
+        let result = Command::new(&executable)
+            .args(["run", "--synthetic-model", "--input"])
+            .arg(input)
+            .arg("--out")
+            .arg(root.join(name))
+            .output_retrying()
+            .expect("CLI");
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let first = fs::read_to_string(root.join("dirty-out/frame-0001.txt")).expect("first frame");
+    assert!(first.contains("REFUSED LINE 2 INPUT INVALID +2"), "{first}");
+    let mut compared = 0;
+    for entry in fs::read_dir(root.join("clean-out")).expect("frames") {
+        let name = entry.expect("entry").file_name();
+        let name = name.to_string_lossy().into_owned();
+        if name.ends_with(".ppm") && name != "frame-0001.ppm" {
+            assert_eq!(
+                fs::read(root.join("clean-out").join(&name)).expect("clean"),
+                fs::read(root.join("dirty-out").join(&name)).expect("dirty"),
+                "{name}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 0);
+    fs::remove_dir_all(root).expect("cleanup");
+}
