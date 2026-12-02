@@ -292,6 +292,42 @@ struct Segment {
     dvz: f64,
 }
 
+/// True when `value` is within `limit` of zero. A NaN is not.
+fn within(value: f64, limit: f64) -> bool {
+    value.abs() <= limit
+}
+
+/// The relative position (metres) and velocity (metres per second) the probe accepts.
+fn projection_in_range(rx: f64, ry: f64, vx: f64, vy: f64) -> bool {
+    within(rx, 1_000_000.0) && within(ry, 1_000_000.0) && within(vx, 4_000.0) && within(vy, 4_000.0)
+}
+
+/// The vertical separation at both knots (feet) and its rate (feet per second) the probe accepts.
+fn vertical_in_range(dz: f64, dz_end: f64, dvz: f64) -> bool {
+    within(dz, 1_000_000.0) && within(dz_end, 1_000_000.0) && within(dvz, 2_000.0)
+}
+
+/// True when a closest approach is usable: both misses finite and not negative.
+fn miss_valid(horizontal_m: f64, vertical_ft: f64) -> bool {
+    horizontal_m.is_finite() && vertical_ft.is_finite() && horizontal_m >= 0.0 && vertical_ft >= 0.0
+}
+
+/// The offset in the segment, milliseconds, of the first strict loss, `None` when it falls after
+/// the segment's end (the next segment holds it), or the refusal when it cannot be represented.
+fn loss_offset_ms(
+    loss: &crate::solve::Span,
+    duration_ms: i64,
+) -> Result<Option<i64>, ProbeRefusal> {
+    if loss.now {
+        return Ok(Some(0));
+    }
+    match first_inside_ms(0, loss.lo) {
+        Some(value) if value <= duration_ms => Ok(Some(value)),
+        Some(_) => Ok(None),
+        None => Err(ProbeRefusal::InvalidTimeAxis),
+    }
+}
+
 /// Solve segment `index` (the three geodesic inverse problems) and check what it needs. The
 /// refusals and their order are the probe's.
 fn solve_segment(
@@ -350,18 +386,13 @@ fn solve_segment(
     let (avx, avy) = (ax1 / duration_s, ay1 / duration_s);
     let (bvx, bvy) = ((bx1 - bx0) / duration_s, (by1 - by0) / duration_s);
     let (vx, vy) = (bvx - avx, bvy - avy);
-    if ![rx, ry, vx, vy].iter().all(|v| v.is_finite())
-        || rx.abs() > 1_000_000.0
-        || ry.abs() > 1_000_000.0
-        || vx.abs() > 4_000.0
-        || vy.abs() > 4_000.0
-    {
+    if !projection_in_range(rx, ry, vx, vy) {
         return Err(ProbeRefusal::ProjectionOutOfBounds);
     }
     let dz = f64::from(ba0) - f64::from(aa0);
     let dz_end = f64::from(ba1) - f64::from(aa1);
     let dvz = (dz_end - dz) / duration_s;
-    if dz.abs() > 1_000_000.0 || dz_end.abs() > 1_000_000.0 || dvz.abs() > 2_000.0 {
+    if !vertical_in_range(dz, dz_end, dvz) {
         return Err(ProbeRefusal::ProjectionOutOfBounds);
     }
     Ok(Segment {
@@ -398,20 +429,12 @@ fn fold_segment(
     if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, PROBE_HORIZONTAL_M, duration_s) {
         if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
             if let Some(loss) = meet(&horizontal, &vertical) {
-                let loss_offset_ms = if loss.now {
-                    Some(0)
-                } else {
-                    match first_inside_ms(0, loss.lo) {
-                        Some(value) if value <= duration_ms => Some(value),
-                        Some(_) => None,
-                        None => return Err(ProbeRefusal::InvalidTimeAxis),
-                    }
-                };
-                if let Some(loss_offset_ms) = loss_offset_ms {
-                    let Some(loss_ms) = time0.checked_add(loss_offset_ms) else {
+                if let Some(offset_ms) = loss_offset_ms(&loss, duration_ms)? {
+                    let Some(loss_ms) = time0.checked_add(offset_ms) else {
                         return Err(ProbeRefusal::InvalidTimeAxis);
                     };
-                    if out.first_loss_ms == NO_PROBE_TIME_MS || loss_ms < out.first_loss_ms {
+                    // Segments run in time order, so the first loss found is the earliest.
+                    if out.first_loss_ms == NO_PROBE_TIME_MS {
                         out.first_loss_ms = loss_ms;
                     }
                 }
@@ -421,7 +444,7 @@ fn fold_segment(
     let tc = closest_time(rx, ry, vx, vy, duration_s);
     let hm = horizontal_miss(rx, ry, vx, vy, duration_s);
     let vm = vertical_miss(dz, dvz, duration_s);
-    if !hm.is_finite() || !vm.is_finite() || hm < 0.0 || vm < 0.0 {
+    if !miss_valid(hm, vm) {
         return Err(ProbeRefusal::ProjectionOutOfBounds);
     }
     if hm < *best_cpa_m {
@@ -459,29 +482,37 @@ impl Known {
     }
 }
 
-/// The result, and how many segments were skipped.
-fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (ProbeResult, usize) {
-    let unavailable = |refusal| (result(a, b, ProbeStatus::Unavailable, refusal), 0);
-    let segments = count - 1;
-    let mut floors = [None::<SegmentFloor>; PROBE_MAX_SAMPLES - 1];
-    // The segment with the smallest floor is the likeliest closest approach: solve it first, so
-    // every other segment can be tested against a real miss.
+/// The segment with the smallest horizontal floor, the first of equal ones.
+fn lowest_floor(floors: &[Option<SegmentFloor>]) -> Option<usize> {
     let mut lowest: Option<(usize, f64)> = None;
-    for (index, slot) in floors.iter_mut().enumerate().take(segments) {
-        *slot = segment_floor(a, b, index);
-        if let Some(floor) = slot {
+    for (index, floor) in floors.iter().enumerate() {
+        if let Some(floor) = floor {
             if lowest.is_none_or(|(_, low)| floor.horizontal_m < low) {
                 lowest = Some((index, floor.horizontal_m));
             }
         }
     }
+    lowest.map(|(index, _)| index)
+}
+
+/// The result, and how many segments were skipped.
+fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (ProbeResult, usize) {
+    let unavailable = |refusal| (result(a, b, ProbeStatus::Unavailable, refusal), 0);
+    let segments = count - 1;
+    let mut floors = [None::<SegmentFloor>; PROBE_MAX_SAMPLES];
+    for (index, slot) in floors.iter_mut().enumerate().take(segments) {
+        *slot = segment_floor(a, b, index);
+    }
+    // The segment with the smallest floor is the likeliest closest approach: solve it first, so
+    // every other segment can be tested against a real miss.
+    let lowest = lowest_floor(floors.get(..segments).unwrap_or_default());
     let mut known = Known {
         miss_m: f64::INFINITY,
         // No segment: past every index.
         index: PROBE_MAX_SAMPLES,
     };
     // A refusal in the seed is ignored here and found in its turn, in segment order.
-    let seed = lowest.and_then(|(index, _)| {
+    let seed = lowest.and_then(|index| {
         let segment = solve_segment(a, b, index).ok()?;
         let miss = horizontal_miss(
             segment.rx,
@@ -891,5 +922,310 @@ mod tests {
         assert_eq!(out, probe_pair_unskipped(&a, &bad));
         assert_eq!(out.refusal, ProbeRefusal::ProjectionOutOfBounds);
         assert_eq!(out.examined_segments, 0);
+    }
+
+    /// A pair's trajectory from a function of the sample index: (lat, lon, altitude) at each of
+    /// the 41 samples, 30 s apart.
+    fn flown(address: u32, gufi_byte: u8, at: impl Fn(i32) -> (i32, i32, i32)) -> ProbeTrajectory {
+        let mut out = trajectory(address, gufi_byte, [0; 4], [0; 4]);
+        for sample in 0..41 {
+            let (lat, lon, altitude) = at(i32::try_from(sample).unwrap());
+            out.lat_e7[sample] = lat;
+            out.lon_e7[sample] = lon;
+            out.altitude_ft[sample] = altitude;
+        }
+        out
+    }
+
+    /// Pairs whose two flights move in both axes and change altitude; each is A and B.
+    fn moving_pairs() -> [(ProbeTrajectory, ProbeTrajectory); 4] {
+        let north_east = |k: i32| (400_000_000 + 20_000 * k, -900_000_000 + 25_000 * k, 10_000);
+        let beside = |dlat: i32, dlon: i32, climb: i32| {
+            move |k: i32| {
+                let (lat, lon, altitude) = north_east(k);
+                (lat + dlat, lon + dlon, altitude + climb)
+            }
+        };
+        // B meets A near sample 25, 400 m off and 50 ft above, closing from every side.
+        let converge = |k: i32| {
+            let (lat, lon, altitude) = north_east(k);
+            (
+                lat + (25 - k) * 30_000 + 36_000,
+                lon - (25 - k) * 40_000 + 12_000,
+                altitude + (k - 25) * 20 + 50,
+            )
+        };
+        // B starts 3 km east of A at the same height and flies away north-east, faster.
+        let leaving = |k: i32| {
+            let (lat, lon, altitude) = north_east(k);
+            (lat + 5_000 * k, lon + 3_000 * k + 30_000, altitude + 30 * k)
+        };
+        // B flies the same ground track 1 km south of A and climbs through A's height.
+        let climbing = |k: i32| {
+            let (lat, lon, altitude) = north_east(k);
+            (lat - 9_000, lon, altitude - 3_000 + 150 * k)
+        };
+        [
+            (flown(1, 1, north_east), flown(2, 2, converge)),
+            (flown(1, 1, north_east), flown(2, 2, leaving)),
+            (flown(1, 1, north_east), flown(2, 2, climbing)),
+            (
+                flown(1, 1, north_east),
+                flown(2, 2, beside(900_000, 900_000, 0)),
+            ),
+        ]
+    }
+
+    // The values the probe returns for pairs that move in both axes and change altitude: a loss
+    // in a later segment, a loss already present at the start, a vertical closure, and a pair
+    // that stays clear. Each number is what the solver gives; a wrong coordinate, scale, index or
+    // sign moves them.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn values_for_pairs_that_move_in_every_axis() {
+        let expected = [
+            (
+                ProbeStatus::Loss,
+                1_180_944,
+                1_762_952,
+                357.592_808_606_206_3,
+                58.634_849_981_73,
+            ),
+            (
+                ProbeStatus::Loss,
+                1_000_000,
+                1_000_000,
+                256.181_570_863_069_6,
+                0.0,
+            ),
+            (
+                ProbeStatus::Loss,
+                1_400_001,
+                1_000_000,
+                99.931_161_153_716_7,
+                3_000.0,
+            ),
+            (
+                ProbeStatus::Clear,
+                NO_PROBE_TIME_MS,
+                2_200_000,
+                12_598.304_387_708_547,
+                0.0,
+            ),
+        ];
+        for ((a, b), (status, loss, cpa, miss, vertical)) in moving_pairs().iter().zip(expected) {
+            let (out, _) = probe_pair_counting_skips(a, b);
+            assert_eq!(out, probe_pair_unskipped(a, b));
+            assert_eq!(
+                (out.status, out.first_loss_ms, out.cpa_ms),
+                (status, loss, cpa)
+            );
+            assert!((out.cpa_horizontal_m - miss).abs() < 1e-6, "{out:?}");
+            assert!((out.cpa_vertical_ft - vertical).abs() < 1e-6, "{out:?}");
+            assert_eq!(out.examined_segments, 40);
+        }
+    }
+
+    // A limit is inclusive: a value exactly at it is inside, one ulp over is not, a NaN never is.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn range_checks_hold_at_their_limits() {
+        let over = |limit: f64| f64::from_bits(limit.to_bits() + 1);
+        for (value, limit) in [
+            (1_000_000.0, 1_000_000.0),
+            (4_000.0, 4_000.0),
+            (2_000.0, 2_000.0),
+        ] {
+            assert!(within(value, limit) && within(-value, limit));
+            assert!(!within(over(value), limit) && !within(-over(value), limit));
+        }
+        assert!(!within(f64::NAN, 1.0) && !within(f64::INFINITY, 1.0));
+        let (r, v) = (1_000_000.0, 4_000.0);
+        assert!(projection_in_range(r, -r, v, -v));
+        for (rx, ry, vx, vy) in [
+            (over(r), 0.0, 0.0, 0.0),
+            (0.0, over(r), 0.0, 0.0),
+            (0.0, 0.0, over(v), 0.0),
+            (0.0, 0.0, 0.0, over(v)),
+            (f64::NAN, 0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, f64::INFINITY),
+        ] {
+            assert!(!projection_in_range(rx, ry, vx, vy), "{rx} {ry} {vx} {vy}");
+        }
+        assert!(vertical_in_range(1_000_000.0, -1_000_000.0, -2_000.0));
+        for (dz, dz_end, dvz) in [
+            (over(1_000_000.0), 0.0, 0.0),
+            (0.0, over(1_000_000.0), 0.0),
+            (0.0, 0.0, over(2_000.0)),
+        ] {
+            assert!(!vertical_in_range(dz, dz_end, dvz));
+        }
+    }
+
+    // Each vertical limit refuses a pair alone at one foot over, and a pair exactly at it is solved.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn a_pair_at_each_vertical_limit_is_solved_and_one_foot_over_is_refused() {
+        let level = |k: i32| (400_000_000, -900_000_000 + 1_000 * k, 10_000);
+        let a = flown(1, 1, level);
+        // B 10 km east of A, higher by `offset(k)` feet at sample k.
+        let pair = |offset: &dyn Fn(i32) -> i32| {
+            flown(2, 2, |k| {
+                let (lat, lon, altitude) = level(k);
+                (lat, lon + 1_000_000, altitude + offset(k))
+            })
+        };
+        let refusal = |b: &ProbeTrajectory| probe_pair(&a, b).refusal;
+        let over = ProbeRefusal::ProjectionOutOfBounds;
+        // Exactly 1,000,000 ft above A throughout: inside.
+        assert_eq!(refusal(&pair(&|_| 1_000_000)), ProbeRefusal::None);
+        assert_eq!(refusal(&pair(&|_| -1_000_000)), ProbeRefusal::None);
+        // The first sample alone over, then back in range at a legal rate; and the last alone.
+        assert_eq!(
+            refusal(&pair(&|k| if k == 0 { 1_000_001 } else { 970_000 })),
+            over
+        );
+        assert_eq!(
+            refusal(&pair(&|k| if k == 0 { -1_000_001 } else { -970_000 })),
+            over
+        );
+        assert_eq!(
+            refusal(&pair(&|k| if k == 40 { 1_000_001 } else { 970_000 })),
+            over
+        );
+        assert_eq!(
+            refusal(&pair(&|k| if k == 40 { -1_000_001 } else { -970_000 })),
+            over
+        );
+        // The rate alone: 60,000 ft in a 30 s segment is exactly 2,000 ft/s, one foot more is not.
+        assert_eq!(
+            refusal(&pair(&|k| if k == 1 { 60_000 } else { 0 })),
+            ProbeRefusal::None
+        );
+        assert_eq!(
+            refusal(&pair(&|k| if k == 1 { -60_000 } else { 0 })),
+            ProbeRefusal::None
+        );
+        assert_eq!(refusal(&pair(&|k| if k == 1 { 60_001 } else { 0 })), over);
+        assert_eq!(refusal(&pair(&|k| if k == 1 { -60_001 } else { 0 })), over);
+        // A steady climb at exactly 2,000 ft/s for sixteen segments is inside.
+        assert_eq!(refusal(&pair(&|k| 60_000 * k.min(16))), ProbeRefusal::None);
+    }
+
+    // Either flight alone being invalid refuses the pair, whichever it is.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn either_flight_alone_makes_a_pair_unavailable() {
+        let good = |address, byte| trajectory(address, byte, [0; 4], [10_000; 4]);
+        let spoil: [(fn(&mut ProbeTrajectory), ProbeRefusal); 4] = [
+            (|t| t.centre = [0; 4], ProbeRefusal::InvalidIdentity),
+            (
+                |t| t.reserved_sample_count[3] = 1,
+                ProbeRefusal::InvalidTimeAxis,
+            ),
+            (|t| t.lat_e7[7] = 910_000_000, ProbeRefusal::InvalidPosition),
+            (
+                |t| t.altitude_ft[7] = i32::MIN,
+                ProbeRefusal::UnknownAltitude,
+            ),
+        ];
+        for (change, refusal) in spoil {
+            let (mut first, second) = (good(1, 1), good(2, 2));
+            assert_eq!(probe_pair(&first, &second).refusal, ProbeRefusal::None);
+            change(&mut first);
+            assert_eq!(probe_pair(&first, &second).refusal, refusal);
+            let (first, mut second) = (good(1, 1), good(2, 2));
+            change(&mut second);
+            assert_eq!(probe_pair(&first, &second).refusal, refusal);
+        }
+    }
+
+    // The closest approach known is the smaller miss; equal misses keep the earlier segment.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn the_known_miss_keeps_the_smallest_and_the_earliest_of_equals() {
+        let known = |miss_m, index| Known { miss_m, index };
+        let noted = |start: Known, miss_m, index| {
+            let mut k = start;
+            k.note(miss_m, index);
+            (k.miss_m, k.index)
+        };
+        assert_eq!(noted(known(10.0, 5), 9.0, 7), (9.0, 7));
+        assert_eq!(noted(known(10.0, 5), 11.0, 2), (10.0, 5));
+        assert_eq!(noted(known(10.0, 5), 10.0, 2), (10.0, 2));
+        assert_eq!(noted(known(10.0, 5), 10.0, 5), (10.0, 5));
+        assert_eq!(noted(known(10.0, 5), 10.0, 7), (10.0, 5));
+        assert_eq!(
+            noted(known(f64::INFINITY, PROBE_MAX_SAMPLES), 3.0, 0),
+            (3.0, 0)
+        );
+        let k = known(10.0, 5);
+        assert!(k.beats(10.5, 0) && k.beats(10.5, 9));
+        assert!(!k.beats(9.5, 0) && !k.beats(9.5, 9));
+        assert!(k.beats(10.0, 6) && !k.beats(10.0, 5) && !k.beats(10.0, 4));
+    }
+
+    // The seed is the segment with the smallest floor, the first of equals; none when no segment
+    // has a floor.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn the_seed_segment_is_the_first_smallest_floor() {
+        let floor = |horizontal_m| {
+            Some(SegmentFloor {
+                horizontal_m,
+                vertical_ft: 0.0,
+            })
+        };
+        assert_eq!(lowest_floor(&[]), None);
+        assert_eq!(lowest_floor(&[None, None]), None);
+        assert_eq!(lowest_floor(&[floor(5.0), floor(3.0), floor(4.0)]), Some(1));
+        assert_eq!(
+            lowest_floor(&[None, floor(3.0), floor(3.0), floor(4.0)]),
+            Some(1)
+        );
+        assert_eq!(lowest_floor(&[floor(3.0), floor(3.0)]), Some(0));
+        assert_eq!(lowest_floor(&[floor(2.0), floor(3.0), None]), Some(0));
+    }
+
+    // A loss starting after a segment's last millisecond belongs to the next segment; one that
+    // starts inside it, or at the knot, is offset by its first strict millisecond.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn a_loss_offset_is_the_first_strict_millisecond_inside_the_segment() {
+        let span = |lo: f64, now: bool| crate::solve::Span {
+            lo,
+            hi: lo + 1.0,
+            now,
+        };
+        assert_eq!(loss_offset_ms(&span(9.0, true), 30_000), Ok(Some(0)));
+        assert_eq!(loss_offset_ms(&span(0.0, false), 30_000), Ok(Some(1)));
+        assert_eq!(
+            loss_offset_ms(&span(29.998, false), 30_000),
+            Ok(Some(29_999))
+        );
+        assert_eq!(
+            loss_offset_ms(&span(29.999, false), 30_000),
+            Ok(Some(30_000))
+        );
+        assert_eq!(loss_offset_ms(&span(30.0, false), 30_000), Ok(None));
+        assert_eq!(
+            loss_offset_ms(&span(f64::NAN, false), 30_000),
+            Err(ProbeRefusal::InvalidTimeAxis)
+        );
+        assert_eq!(
+            loss_offset_ms(&span(-1.0, false), 30_000),
+            Err(ProbeRefusal::InvalidTimeAxis)
+        );
+    }
+
+    // A closest approach with a NaN, infinite or negative miss in either axis is refused.
+    // REQ: OA-ENC-023, OA-REG-063
+    #[test]
+    fn a_miss_must_be_finite_and_not_negative_in_both_axes() {
+        assert!(miss_valid(0.0, 0.0) && miss_valid(5.0, 7.0));
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            assert!(!miss_valid(bad, 1.0), "{bad}");
+            assert!(!miss_valid(1.0, bad), "{bad}");
+        }
     }
 }

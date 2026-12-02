@@ -109,9 +109,10 @@ impl ProbeGrid {
             for row in low_row..=high_row {
                 for column in low_column..=high_column {
                     let cell = row * CELLS_PER_ROW + column;
+                    // Flight 0 is never a later partner, so its entries are passed over.
                     let start = self
                         .entries
-                        .partition_point(|&packed| packed < entry(cell, 0));
+                        .partition_point(|&packed| packed < entry(cell, 1));
                     for &packed in self.entries.get(start..).unwrap_or(&[]) {
                         if packed >> 32 != u64::try_from(cell).unwrap_or(0) {
                             break;
@@ -133,8 +134,9 @@ impl ProbeGrid {
         for &wide in &self.wide {
             let wide = wide as usize;
             for other in 0..boxes.len() {
+                // Itself, or an off-grid flight below it, which has already paired with it.
                 let other_wide = self.is_wide.get(other).copied().unwrap_or(true);
-                if other == wide || (other_wide && other < wide) {
+                if other_wide && other <= wide {
                     continue;
                 }
                 emit(wide, other, &mut admitted);

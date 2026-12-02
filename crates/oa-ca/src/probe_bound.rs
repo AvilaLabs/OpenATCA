@@ -312,16 +312,16 @@ mod tests {
     /// A latitude and longitude difference, fixed-point degrees, whose distance ceiling is exactly
     /// `limit_um` micrometres: the limits are integers, so each can be hit exactly.
     fn exactly(limit_um: i64) -> (i32, i32) {
-        for dlon in 0..MAX_UM_PER_E7_LAT {
+        let found = (0..MAX_UM_PER_E7_LAT).find_map(|dlon| {
             let rest = limit_um - dlon * MAX_UM_PER_E7_LON;
-            if rest >= 0 && rest % MAX_UM_PER_E7_LAT == 0 {
-                return (
+            (rest >= 0 && rest % MAX_UM_PER_E7_LAT == 0).then(|| {
+                (
                     i32::try_from(rest / MAX_UM_PER_E7_LAT).unwrap(),
                     dlon as i32,
-                );
-            }
-        }
-        panic!("no difference reaches {limit_um}");
+                )
+            })
+        });
+        found.unwrap()
     }
 
     // The distance ceiling is the sum of the two differences at the largest metres per degree.

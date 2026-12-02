@@ -1820,4 +1820,25 @@ mod banner_tests {
         assert!(list.texts.x.is_empty());
         assert!(!list.faulted);
     }
+
+    // The reserved header is as wide as the widest line the banner can show, the 96-character
+    // degraded net line at x=8, size=8 with the renderer's padding, and no narrower: it is the
+    // maximum itself, and no probe line passes it.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_reserved_header_is_as_wide_as_the_widest_banner_line() {
+        let plan = crate::core::status_strip::regional_status_plan().unwrap();
+        let width = reserved_header_maximum_width(&plan).unwrap();
+        assert_eq!(width, 6 + 96 * 8 + 4);
+        let widest = ProbeBanner {
+            pairs_not_evaluated: u32::MAX,
+            sua_not_loaded: u32::MAX,
+        };
+        let row = plan.row(StatusStripRow::Safety(0)).unwrap();
+        let mut text = text_new();
+        for line in [probe_degraded_line, probe_sua_line] {
+            assert!(line(&mut text, &widest));
+            assert!(reserved_text_right(row, &text).unwrap() < width);
+        }
+    }
 }
