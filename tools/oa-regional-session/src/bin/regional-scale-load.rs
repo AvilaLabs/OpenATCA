@@ -115,6 +115,7 @@ fn main() -> ExitCode {
             snaps: args.clip.snaps.clone(),
             out: args.clip.out.clone(),
             progress: args.progress,
+            memory: args.memory,
         };
         return match run_clip_report(&config, clip) {
             Ok(text) => {
