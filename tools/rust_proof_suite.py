@@ -532,7 +532,7 @@ def source_harnesses(repo: Path) -> dict[tuple[str, str], list[str]]:
         last_code = ""
         for line_no, line in enumerate(lines, start=1):
             if line.strip().startswith("#[kani::proof"):
-                fn = re.search(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", "".join(lines[line_no - 1:line_no + 8]))
+                fn = re.search(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", "".join(lines[line_no - 1:line_no + 12]))
                 if fn is None:
                     raise SelectionError(f"{path.relative_to(repo)}:{line_no}: no fn after #[kani::proof]")
                 name = "::".join(module + [mod for mod, _ in stack] + [fn.group(1)])
