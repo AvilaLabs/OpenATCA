@@ -275,17 +275,20 @@ fn a_track_outside_the_azimuth_sector_of_the_radars_plots_is_left_out() {
         tracks_at_sector(f, 0, at, 150_000.0, plot_sector(plots), v);
         v.iter().map(|t| t.key).collect::<Vec<u32>>()
     };
-    // Plots to the north keep all three; plots to the south leave out the two far tracks, and
-    // the track 1 km out (nearer than its own reach) stays; a half-turn wide sector is no filter.
+    // Plots to the north keep all three; plots to the south leave out the track 100 km out, and
+    // the tracks 1 km and 20 km out (nearer than their own reach) stay; a half-turn wide sector is no filter.
     assert_eq!(kept(&[plot_at_az(0.0)], &f, &mut v).len(), 3);
     assert_eq!(
         kept(&[plot_at_az(358.0), plot_at_az(3.0)], &f, &mut v).len(),
         3
     );
-    assert_eq!(kept(&[plot_at_az(180.0)], &f, &mut v), [0xA0_0000]);
+    assert_eq!(
+        kept(&[plot_at_az(180.0)], &f, &mut v),
+        [0xA0_0000, 0xA0_0001]
+    );
     assert_eq!(
         kept(&[plot_at_az(90.0), plot_at_az(180.0)], &f, &mut v),
-        [0xA0_0000]
+        [0xA0_0000, 0xA0_0001]
     );
     assert_eq!(
         kept(&[plot_at_az(0.0), plot_at_az(170.0)], &f, &mut v).len(),
