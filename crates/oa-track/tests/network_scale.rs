@@ -436,9 +436,7 @@ fn memory_and_time_per_rotation_on_the_real_hour() {
 /// no noise: each radar's candidate reaches its third hit in the bucket of 34 s, the first
 /// radar's confirmation is not seen by the second's (candidates are per radar, and the bucket's
 /// association ran before either confirmed), and the aircraft gets two tracks.
-// REQ: OA-TRK-291, OA-TRK-419
-#[test]
-fn two_units_confirming_in_one_bucket_keep_one_track_of_one_aircraft() {
+fn tracks_of_one_aircraft_seen_by_two_units(second_offset_ns: i64) -> Vec<(u32, i64)> {
     let w = world(16, 8);
     // Sites 7 and 8 are neighbours in units 0 and 1.
     let (a, b) = (7usize, 8usize);
@@ -470,11 +468,26 @@ fn two_units_confirming_in_one_bucket_keep_one_track_of_one_aircraft() {
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
     for k in 0..4i64 {
         plots[a].push(plot_at(a, (10 + 12 * k) * NS));
-        plots[b].push(plot_at(b, (10 + 12 * k) * NS + NS / 10));
+        plots[b].push(plot_at(b, (10 + 12 * k) * NS + second_offset_ns));
     }
     let mut f = network_fusion(&w.sites, true, 4096);
     let mut out = big_output();
     drive(&mut f, &w, &plots, 60, &mut out);
-    let live = tracker_live(fusion_tracker(&f));
+    tracker_live(fusion_tracker(&f))
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn a_second_unit_confirming_in_the_same_bucket_makes_a_duplicate_track() {
+    let live = tracks_of_one_aircraft_seen_by_two_units(NS / 10);
+    assert_eq!(live.len(), 1, "tracks of one aircraft: {live:?}");
+}
+
+/// The same aircraft with the second radar two seconds later: its third plot falls in a later
+/// bucket, is associated with the first radar's track, and no duplicate is made.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn a_second_unit_confirming_a_bucket_later_makes_no_duplicate_track() {
+    let live = tracks_of_one_aircraft_seen_by_two_units(2 * NS);
     assert_eq!(live.len(), 1, "tracks of one aircraft: {live:?}");
 }
