@@ -304,7 +304,12 @@ pub fn corridor_runway_elev_at(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 mod tests {
     use super::*;
     use crate::calc::geom_tests::{config, random_corridor, Rng};

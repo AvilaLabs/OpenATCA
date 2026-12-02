@@ -823,7 +823,12 @@ mod proofs {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 pub(crate) mod geom_tests {
     use super::*;
     use alloc::boxed::Box;
