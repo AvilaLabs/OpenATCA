@@ -1052,6 +1052,12 @@ fn reserved_text_right(row: StatusStripPlacement, text: &TextBuf) -> Result<u32,
     u32::try_from(bounds.x1).map_err(|_| DisplayError::BadView("safety row right edge is invalid"))
 }
 
+/// The probe banner at its widest: both lines at the largest count.
+const WIDEST_PROBE: ProbeBanner = ProbeBanner {
+    pairs_not_evaluated: u32::MAX,
+    sua_not_loaded: u32::MAX,
+};
+
 /// Conservative reserved-row formatter envelope, not an observed producer-output maximum.
 /// Candidate field combinations are measured with the same renderer row formatter.
 pub(crate) fn reserved_header_maximum_width(
@@ -1194,15 +1200,10 @@ pub(crate) fn reserved_header_maximum_width(
         })?,
     );
     measure(&text)?;
-    let widest_probe = ProbeBanner {
-        pairs_not_evaluated: u32::MAX,
-        sua_not_loaded: u32::MAX,
-    };
-    if probe_degraded_line(&mut text, &widest_probe) {
-        measure(&text)?;
-    }
-    if probe_sua_line(&mut text, &widest_probe) {
-        measure(&text)?;
+    for line in [probe_degraded_line, probe_sua_line] {
+        if line(&mut text, &WIDEST_PROBE) {
+            measure(&text)?;
+        }
     }
     more_states_line(
         &mut text,
