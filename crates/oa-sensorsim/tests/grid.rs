@@ -1,5 +1,11 @@
 //! The generated site grid (RADAR_IN_PRODUCT_SPEC.md R1): exact small grid, seed determinism,
 //! SAC/SIC uniqueness, bounds and the two-fold coverage of the polygon at FL100 and above.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::collections::HashSet;
 
