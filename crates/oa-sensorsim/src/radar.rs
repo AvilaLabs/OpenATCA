@@ -756,7 +756,11 @@ fn garble_rows(
         .filter(|(_, r)| r.kind == KIND_TRUE)
         .map(|(i, r)| (r.scan, r.az_deg, r.range_m, i))
         .collect();
-    ord.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.3.cmp(&b.3)));
+    ord.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(oa_math::cmp_canon_f64(a.1, b.1))
+            .then(a.3.cmp(&b.3))
+    });
     let mut neighbours = vec![0u32; rows.len()];
     let mut lo = 0;
     while lo < ord.len() {

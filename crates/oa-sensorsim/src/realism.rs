@@ -318,7 +318,7 @@ mod tests {
         pd: 1.0,
     };
 
-    // REQ: OA-SIM-034
+    // REQ: OA-SIM-052
     #[test]
     fn the_mirror_of_a_target_on_the_axis_is_straight_behind_the_surface() {
         let (r, az) = mirror_ghost(&REFLECTOR, 6_000.0, 90.0).unwrap();
@@ -326,7 +326,7 @@ mod tests {
         assert!((az - 90.0).abs() < 1e-9, "{az}");
     }
 
-    // REQ: OA-SIM-034
+    // REQ: OA-SIM-052
     #[test]
     fn the_mirror_of_an_off_axis_target_is_exact_and_the_surface_width_is_a_boundary() {
         // Target 5 km north of the radar: image at (20 km east, 5 km north); the line to it
@@ -349,7 +349,7 @@ mod tests {
         assert!(mirror_ghost(&wider, 5_000.0, 0.0).is_some());
     }
 
-    // REQ: OA-SIM-034
+    // REQ: OA-SIM-052
     #[test]
     fn a_target_at_or_beyond_the_surface_has_no_image() {
         assert!(mirror_ghost(&REFLECTOR, 10_000.0, 90.0).is_none());
@@ -357,7 +357,7 @@ mod tests {
         assert!(mirror_ghost(&REFLECTOR, 9_999.999, 90.0).is_some());
     }
 
-    // REQ: OA-SIM-033
+    // REQ: OA-SIM-051
     #[test]
     fn the_fade_chain_has_the_stated_stationary_and_run_parameters() {
         let f = Fade {
@@ -370,7 +370,7 @@ mod tests {
         assert!((p_gb / (p_gb + 0.25) - 0.1).abs() < 1e-12);
     }
 
-    // REQ: OA-SIM-033
+    // REQ: OA-SIM-051
     #[test]
     fn the_range_factor_is_one_at_the_knee_and_the_edge_value_at_the_coverage_range() {
         let p = PdRange {
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(pd_range_factor(&p, 120_000.0, 100_000.0), 0.5);
     }
 
-    // REQ: OA-SIM-035
+    // REQ: OA-SIM-053
     #[test]
     fn the_cone_and_the_terrain_are_blind_only_past_their_limits() {
         let cone = Realism {
@@ -412,7 +412,7 @@ mod tests {
         assert!(!blind(&Realism::OFF, 89.9, 10.0));
     }
 
-    // REQ: OA-SIM-036
+    // REQ: OA-SIM-054
     #[test]
     fn the_garble_chance_rises_with_neighbours() {
         let g = Garble {

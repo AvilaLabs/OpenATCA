@@ -145,7 +145,7 @@ const FADE: Fade = Fade {
     pd: 0.9,
 };
 
-// REQ: OA-SIM-033
+// REQ: OA-SIM-051
 #[test]
 fn fades_keep_the_long_run_pd_and_come_in_runs_of_the_stated_mean() {
     let truth = field(20_000.0);
@@ -206,7 +206,7 @@ fn elevation_of(t: &Truth, s: &RadarSite, addr: u32) -> f64 {
     elevation_deg(s.height_m, h, theta, s.earth_k)
 }
 
-// REQ: OA-SIM-035
+// REQ: OA-SIM-053
 #[test]
 fn elevation_is_ninety_overhead_zero_level_and_curves_below_the_flat_angle() {
     assert_eq!(elevation_deg(30.0, 10_030.0, 0.0, 4.0 / 3.0), 90.0);
@@ -217,7 +217,7 @@ fn elevation_is_ninety_overhead_zero_level_and_curves_below_the_flat_angle() {
     assert!((44.9..45.0).contains(&e), "{e}");
 }
 
-// REQ: OA-SIM-035
+// REQ: OA-SIM-053
 #[test]
 fn the_cone_of_silence_hides_a_target_only_above_its_elevation_limit() {
     // One aircraft 10 km out at 10 000 ft, about 15 degrees up; one 3 km out at 30 000 ft, about
@@ -263,7 +263,7 @@ fn the_cone_of_silence_hides_a_target_only_above_its_elevation_limit() {
 
 static NORTH_BLOCKED: [f64; 4] = [30.0, 0.0, 0.0, 0.0];
 
-// REQ: OA-SIM-035
+// REQ: OA-SIM-053
 #[test]
 fn a_terrain_horizon_hides_targets_in_its_sector_below_the_horizon() {
     let mut r = Reports::default();
@@ -284,7 +284,7 @@ fn a_terrain_horizon_hides_targets_in_its_sector_below_the_horizon() {
     assert_eq!(st.blind, 21);
 }
 
-// REQ: OA-SIM-033
+// REQ: OA-SIM-051
 #[test]
 fn detection_falls_along_the_stated_range_curve() {
     // Coverage 150 km, knee at 50% (75 km), 40% left at the edge. Aircraft at 60 and 70 km (before
@@ -348,7 +348,7 @@ const REFLECTOR: Reflector = Reflector {
     pd: 1.0,
 };
 
-// REQ: OA-SIM-034
+// REQ: OA-SIM-052
 #[test]
 fn a_ghost_is_at_the_mirror_of_the_real_plot_with_its_own_time_and_a_not_real_label() {
     // Radar 41, -88. Aircraft 5 km north (low, so its slant range is its ground range plus a
@@ -418,7 +418,7 @@ fn a_ghost_is_at_the_mirror_of_the_real_plot_with_its_own_time_and_a_not_real_la
     }
 }
 
-// REQ: OA-SIM-034
+// REQ: OA-SIM-052
 #[test]
 fn a_ghost_needs_the_reflector_geometry_and_its_own_detection() {
     // The aircraft 12 km north has its image 20 km east and 12 km north; the line to it crosses
@@ -483,7 +483,7 @@ fn garbled_of(p: &Plots, addr: u32) -> usize {
         .count()
 }
 
-// REQ: OA-SIM-036
+// REQ: OA-SIM-054
 #[test]
 fn the_garble_rate_rises_with_the_number_of_overlapping_neighbours() {
     let truth = garble_field(2_000.0);
@@ -508,7 +508,7 @@ fn the_garble_rate_rises_with_the_number_of_overlapping_neighbours() {
     assert!(trio as f64 / (3 * n) as f64 > pair as f64 / (2 * n) as f64);
 }
 
-// REQ: OA-SIM-036
+// REQ: OA-SIM-054
 #[test]
 fn the_overlap_window_includes_exactly_its_edge_in_range_and_in_azimuth() {
     let mut r = Reports::default();
@@ -545,7 +545,7 @@ fn the_overlap_window_includes_exactly_its_edge_in_range_and_in_azimuth() {
     assert_eq!(count(below(dr), below(daz)), 0);
 }
 
-// REQ: OA-SIM-036
+// REQ: OA-SIM-054
 #[test]
 fn a_garbled_plot_has_its_codes_corrupted_and_the_flag_set_in_cat048() {
     let truth = garble_field(300.0);
@@ -597,7 +597,7 @@ fn a_garbled_plot_has_its_codes_corrupted_and_the_flag_set_in_cat048() {
     }
 }
 
-// REQ: OA-SIM-036
+// REQ: OA-SIM-054
 #[test]
 fn overlapping_replies_across_north_are_neighbours() {
     let mut r = Reports::default();
@@ -613,7 +613,7 @@ fn overlapping_replies_across_north_are_neighbours() {
     assert_eq!((0..plots_len(&p)).filter(|&i| p.garbled[i]).count(), 0);
 }
 
-// REQ: OA-SIM-036
+// REQ: OA-SIM-054
 #[test]
 fn the_base_rate_garbles_an_isolated_plot() {
     let truth = garble_field(300.0);
@@ -641,7 +641,7 @@ fn xy(p: &Plots, i: usize) -> (f64, f64) {
     (p.range_m[i] * a.sin(), p.range_m[i] * a.cos())
 }
 
-// REQ: OA-SIM-037
+// REQ: OA-SIM-055
 #[test]
 fn ground_clutter_sits_in_fixed_clusters_near_the_site() {
     let truth = cluster_scene();
@@ -688,7 +688,7 @@ fn ground_clutter_sits_in_fixed_clusters_near_the_site() {
     }
 }
 
-// REQ: OA-SIM-037
+// REQ: OA-SIM-055
 #[test]
 fn a_weather_cell_drifts_with_the_wind() {
     let truth = cluster_scene();
@@ -719,7 +719,7 @@ fn a_weather_cell_drifts_with_the_wind() {
     }
 }
 
-// REQ: OA-SIM-037
+// REQ: OA-SIM-055
 #[test]
 fn anomalous_propagation_patches_come_and_go_at_long_range() {
     let truth = cluster_scene();
@@ -769,7 +769,7 @@ fn bits(p: &Plots, i: usize) -> (u64, u64) {
     (p.range_m[i].to_bits(), p.az_deg[i].to_bits())
 }
 
-// REQ: OA-SIM-038
+// REQ: OA-SIM-056
 #[test]
 fn two_sites_misalign_the_same_aircraft_by_exactly_the_difference_of_their_biases() {
     let truth = field(300.0);
@@ -791,7 +791,7 @@ fn two_sites_misalign_the_same_aircraft_by_exactly_the_difference_of_their_biase
     }
 }
 
-// REQ: OA-SIM-038
+// REQ: OA-SIM-056
 #[test]
 fn registration_drift_grows_linearly_from_the_epoch_and_zero_drift_changes_nothing() {
     let truth = field(600.0);
@@ -829,7 +829,7 @@ fn registration_drift_grows_linearly_from_the_epoch_and_zero_drift_changes_nothi
     assert_eq!(pz, pn);
 }
 
-// REQ: OA-SIM-039
+// REQ: OA-SIM-057
 #[test]
 fn timing_jitter_moves_only_the_time_with_the_stated_sigma() {
     let truth = field(20_000.0);
@@ -867,7 +867,7 @@ fn timing_jitter_moves_only_the_time_with_the_stated_sigma() {
     assert!(jit.time_ns.windows(2).all(|w| w[0] <= w[1]));
 }
 
-// REQ: OA-SIM-040
+// REQ: OA-SIM-058
 #[test]
 fn every_false_ghost_and_clutter_plot_is_labelled_not_real() {
     let truth = field(2_000.0);
@@ -916,7 +916,7 @@ fn every_false_ghost_and_clutter_plot_is_labelled_not_real() {
     assert_eq!(by_kind, [3224, 645, 630, 1598, 2037]);
 }
 
-// REQ: OA-SIM-041
+// REQ: OA-SIM-059
 #[test]
 fn the_realistic_profile_is_named_documented_and_the_sourced_profiles_are_off() {
     assert_eq!(profile_by_name("realistic_mssr"), Some(REALISTIC_MSSR));
@@ -967,7 +967,7 @@ fn with_fade(mean_len_scans: f64, pd: f64) -> Realism {
     }
 }
 
-// REQ: OA-SIM-042
+// REQ: OA-SIM-060
 #[test]
 fn invalid_fade_and_range_curve_values_are_refused_by_name() {
     refuses(with_fade(0.99, 0.9), "fade length");
@@ -990,7 +990,7 @@ fn invalid_fade_and_range_curve_values_are_refused_by_name() {
     accepts(curve(0.999, 1.0));
 }
 
-// REQ: OA-SIM-042
+// REQ: OA-SIM-060
 #[test]
 fn invalid_blind_spot_values_are_refused_by_name() {
     let cone = |e| Realism {
@@ -1011,7 +1011,7 @@ fn invalid_blind_spot_values_are_refused_by_name() {
     accepts(terrain(&[0.0, -2.0]));
 }
 
-// REQ: OA-SIM-042
+// REQ: OA-SIM-060
 #[test]
 fn invalid_clutter_values_are_refused_by_name() {
     let g = GroundClutter {
@@ -1141,7 +1141,7 @@ fn invalid_clutter_values_are_refused_by_name() {
     accepts(ap(AnomalousProp { p_active: 1.0, ..a }));
 }
 
-// REQ: OA-SIM-042
+// REQ: OA-SIM-060
 #[test]
 fn invalid_reflector_garble_drift_and_jitter_values_are_refused_by_name() {
     let r = Reflector {
@@ -1299,7 +1299,7 @@ fn summary(truth: &Truth, profile: RadarProfile) -> ([usize; 5], [usize; 5], usi
     (kinds, hist, garbled)
 }
 
-// REQ: OA-SIM-043
+// REQ: OA-SIM-061
 #[test]
 fn the_old_profile_and_the_realistic_one_on_the_same_clip() {
     let truth = comparison_clip();

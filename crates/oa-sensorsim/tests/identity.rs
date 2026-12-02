@@ -84,7 +84,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-// REQ: OA-SIM-032
+// REQ: OA-SIM-050
 #[test]
 fn existing_profiles_keep_their_cat048_bytes() {
     let (truth, _) = build_truth(&clip(), &DEFAULT_CONFIG).unwrap();
