@@ -4211,9 +4211,6 @@ fn tag_row(list: &DisplayList, group: &BlockGroup) -> Result<Option<usize>, Stri
 fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
     let (start, end) = block_group_text_span(group)?;
     let rows = end.saturating_sub(start);
-    if rows < 3 {
-        return Ok(None);
-    }
     let altitude_row = text_at(list, start + 1);
     if is_tag_line(altitude_row) {
         return Ok(None);
@@ -11131,6 +11128,24 @@ mod tests {
         assert_eq!(block_rows(&list), ["UAL1", "270", "LQ", "", ""]);
         let (start, _) = block_group_text_span(&group).expect("span");
         assert_eq!(block_bounds(&list, start, start + 3), Ok(reduced.bounds));
+    }
+
+    // Mutation killed: refuse to shorten the smallest block that has something to drop, or keep the
+    // tag row's place for a block with no tags.
+    // The rows are `UAL1`, `270`, `Z98 420`: with no tag and no Mode A line, only line 3 goes.
+    // REQ: OA-REG-019, OA-DSP-085
+    #[test]
+    fn a_three_row_block_with_no_tags_shortens_to_two_rows() {
+        let mut target = block_target(0);
+        target.ident = oa_display::core::traffic::NO_IDENT;
+        target.ident_age_s = u32::MAX;
+        target.ident_state = oa_display::core::traffic::IDENT_UNKNOWN;
+        let (list, _, groups) = drawn_block(target, TrafficBlockDetail::Full);
+        assert_eq!(block_rows(&list), ["UAL1", "270", "Z98 420"]);
+        let reduced = reduced_block(&list, &groups[0])
+            .expect("measurable block")
+            .expect("line 3 can be dropped");
+        assert_eq!((reduced.kept, reduced.altitude_len), (2, 3));
     }
 
     // Mutation killed: shorten a block that has no speed or Mode A line to drop, which would lose
