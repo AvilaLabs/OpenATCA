@@ -20,6 +20,8 @@ pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;
 pub mod input;
+pub mod input_log;
+mod input_log_codec;
 mod map;
 pub mod memory_guard;
 pub mod msaw_bridge;
