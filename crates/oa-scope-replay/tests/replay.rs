@@ -808,7 +808,7 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN: &str = "c379bc67e0a2f6ed138815216a72b0e5e66840f243dcaf4cda4c254dc4cc81f1";
+const GOLDEN: &str = "7a3513c5285e667f34450712cb5a7e286b1e8092689e649f10df6e929fc5f76e";
 
 // REQ: OA-DSP-072
 #[test]
@@ -3738,4 +3738,32 @@ fn a_negative_time_or_an_old_time_below_the_boundary_is_refused() {
     assert!(trail(oa_display::traffic::MAX_TRAIL - 1).is_ok());
     assert!(trail(oa_display::traffic::MAX_TRAIL).is_ok());
     assert!(trail(oa_display::traffic::MAX_TRAIL + 1).is_err());
+}
+
+// A coasting track is listed with the whole seconds since its newest measurement; a track that is
+// not coasting, or whose row has ended, is not; an unknown measurement time is listed as unknown.
+// REQ: OA-DSP-091
+#[test]
+fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
+    let list = |store: &RowStore, t_ns: i64| {
+        let mut out = Vec::new();
+        coast_entries_at(
+            store,
+            &Callsigns::default(),
+            t_ns,
+            &DEFAULT_CONVERT,
+            &mut out,
+        );
+        out.iter().map(|e| (e.addr, e.age_s)).collect::<Vec<_>>()
+    };
+    let coasting = aged_store(Some(T0 - 12 * S), O_COAST | O_TICK);
+    assert_eq!(list(&coasting, T0), [(1, Some(12))]);
+    // Two seconds later the same measurement is two seconds older.
+    assert_eq!(list(&coasting, T0 + 2 * S), [(1, Some(14))]);
+    // Past the stale time the track has ended and is no longer listed.
+    assert!(list(&coasting, T0 + 4 * S).is_empty());
+    // Not coasting: not listed.
+    assert!(list(&aged_store(Some(T0), O_TICK), T0).is_empty());
+    // No measurement time: listed, the age unknown.
+    assert_eq!(list(&aged_store(None, O_COAST | O_TICK), T0), [(1, None)]);
 }

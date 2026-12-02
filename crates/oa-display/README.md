@@ -27,6 +27,7 @@ class.
 | `raster`  | core  | integer software rasterizer into an XRGB8888 buffer, frame hash    |
 | `scene`   | core  | airspace model to display list (boundaries, airways, fixes, rings)  |
 | `traffic` | core  | live targets to display list: symbols, leader, trail, data block    |
+| `coast_list` | core | the coast list: tracks that lost surveillance, by callsign and age |
 | `safety`  | core  | net-state banner, inhibition areas, feed states, picture frozen     |
 | `text`    | core  | fixed-size stack text buffer: the data block text, no allocation    |
 | `interaction` | core | operator target selection, bounded typed-intent queue and status text |
@@ -153,6 +154,14 @@ counted by reason in `TrafficStats`, and `traffic_loss` sums what is lost. Targe
 counted in `TrafficStats::off_screen`. Traffic is on layers 7 to 10, above the map and below the
 legend strip. [`oa-scope-replay`](../oa-scope-replay/README.md) runs the tracker over a recording
 and draws it with this crate.
+
+## Coast list
+
+`coast_list::build_coast_list` draws the tracks that have lost surveillance in a list at a fixed place
+(8 px from the left edge, 8 px under the legend strip): the heading `COAST n` always, then at most
+8 rows of callsign (the address in hex when there is none or two are in conflict) and `m:ss` since the
+last update, youngest first, and `+n MORE` for the rest. A track stays listed 5 minutes (a GUESS for
+ERAM; the STARS figure); an unknown age is listed as `--:--`. The data block keeps its `CST` tag.
 
 ## Controller interaction
 

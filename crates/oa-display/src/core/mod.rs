@@ -4,6 +4,7 @@
 //! the crate root, so `oa_display::traffic` is `oa_display::core::traffic`.
 
 pub mod alert_markers;
+pub mod coast_list;
 pub mod font;
 pub mod interaction;
 pub mod list;

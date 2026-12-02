@@ -25,6 +25,7 @@
 //! ([`NO_ALT`], [`NO_U16`], [`NO_REACQ`]) are unreachable from real data. A time difference that
 //! does not fit an `i64` is larger than any window, and is treated as such.
 
+use oa_display::core::coast_list::CoastEntry;
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
     map_position, position_valid, targets_push, MapPos, Target, TargetSet, IDENT_CONFLICT,
@@ -630,6 +631,48 @@ fn target_of(
         vrate_fpm: row.vrate_fpm,
         trail_len,
         meas_age_s,
+    }
+}
+
+/// The coast list at `t_ns`: every track shown as coasting (the tracker's newest row for it, not
+/// ended, carries the coast flag), with the whole seconds since its newest measurement. The age is
+/// that of the measurement, never of the predicted state, as for the `OLD` tag; it is `None` when
+/// the row has no measurement time. Tracks off the map are listed too: a track that lost
+/// surveillance is on the list wherever it is. `out` is cleared and filled in address order.
+pub fn coast_entries_at(
+    store: &RowStore,
+    calls: &Callsigns,
+    t_ns: i64,
+    cfg: &ConvertConfig,
+    out: &mut Vec<CoastEntry>,
+) {
+    out.clear();
+    for (&addr, v) in &store.by_addr {
+        let Some(row) = newest(v, t_ns).and_then(|i| row_at(v, i)) else {
+            continue;
+        };
+        if row.flags & RF_COAST == 0
+            || t_ns
+                .checked_sub(row.t_ns)
+                .is_none_or(|age| age > cfg.stale_ns)
+        {
+            continue;
+        }
+        let call = callsign_at(calls, addr, t_ns);
+        let age_s = (row.meas_lag_ms != MEAS_LAG_UNKNOWN)
+            .then(|| {
+                t_ns.checked_sub(row.t_ns)
+                    .filter(|&a| a >= 0)?
+                    .checked_add(i64::from(row.meas_lag_ms) * 1_000_000)
+            })
+            .flatten()
+            .map(|a| u32::try_from(a / NS_PER_S).unwrap_or(u32::MAX));
+        out.push(CoastEntry {
+            callsign: call.callsign,
+            addr,
+            callsign_conflict: call.conflict,
+            age_s,
+        });
     }
 }
 

@@ -8,9 +8,11 @@ use crate::core::raw::{
     raw_targets_at_with_after_gap, RawInputError, RawObservationColumns, RawStats,
 };
 use crate::core::rows::{
-    convert_check, targets_at, Callsigns, ConvertConfig, ConvertStats, RowStore, RowsError,
+    coast_entries_at, convert_check, targets_at, Callsigns, ConvertConfig, ConvertStats, RowStore,
+    RowsError,
 };
 use oa_airspace::core::model::Model;
+use oa_display::core::coast_list::{build_coast_list, coast_caps, CoastEntry, CoastListStats};
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
 use oa_display::core::list::{
     list_clear, list_new, push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_CENTRE,
@@ -129,6 +131,8 @@ pub struct Replay {
     pub set: TargetSet,
     /// Where the last build put each target's data block.
     pub spans: BlockSpans,
+    /// The tracks coasting at the last [`replay_prepare`], for the coast list.
+    pub coast: Vec<CoastEntry>,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -150,6 +154,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         list: oa_display::core::list::list_checkpoint(&source.list)?,
         set: oa_display::core::traffic::targets_checkpoint(&source.set)?,
         spans: block_spans_new(source.cfg.max_targets),
+        coast: Vec::with_capacity(source.coast.capacity()),
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -192,6 +197,8 @@ pub struct FrameInfo {
     /// Exact safety-layer presentation accounting when the caller supplied safety telemetry.
     /// `None` means no safety layer was composed; it is not a zero-valued healthy result.
     pub safety_stats: Option<SafetyStats>,
+    /// What the coast list drew.
+    pub coast: CoastListStats,
 }
 
 /// Allocates every table for the model and the configuration.
@@ -245,7 +252,7 @@ pub fn replay_new_with_top_inset(
                 &caps_add(&safety_caps(), &ownership_caps())?,
             )?,
         )?,
-        &stamp,
+        &caps_add(&stamp, &coast_caps())?,
     )?;
     let index = scene_index(&model);
     let scratch = scratch_for(&model, &view)?;
@@ -256,6 +263,7 @@ pub fn replay_new_with_top_inset(
         list: list_new(caps)?,
         set: targets_new(cfg.max_targets)?,
         spans: block_spans_new(cfg.max_targets),
+        coast: Vec::with_capacity(cfg.max_targets),
         view,
         model,
         index,
@@ -431,6 +439,7 @@ pub(crate) fn replay_build_raw_with_after_gap(
                 stamp_clipped: text_clipped(&status) || text_clipped(&banner),
                 ownership_clipped: false,
                 safety_stats: None,
+                coast: CoastListStats::default(),
             },
             raw,
         ))
@@ -471,6 +480,7 @@ pub fn replay_prepare(
     t_ns: i64,
 ) -> ConvertStats {
     targets_clear(&mut r.set);
+    coast_entries_at(store, calls, t_ns, &r.cfg.convert, &mut r.coast);
     targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set)
 }
 
@@ -532,6 +542,7 @@ pub fn replay_build_prepared(
     } else {
         None
     };
+    let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast)?;
     let ownership_clipped = if let Some(status) = ownership {
         if ownership_status_fits(&r.view.proj, status)? {
             build_ownership_status(&mut r.list, &r.view.proj, status)?;
@@ -579,6 +590,7 @@ pub fn replay_build_prepared(
         stamp_clipped: text_clipped(&tb),
         ownership_clipped,
         safety_stats,
+        coast,
     })
 }
 
