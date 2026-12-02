@@ -3939,8 +3939,8 @@ fn note_seen(f: &mut Fusion, key: u32, radar: u16, t_ns: i64) {
         e.last_ns = e.last_ns.max(t_ns);
         let n = usize::from(e.n);
         if e.n != SEEN_OVER && !e.radars.iter().take(n).any(|&r| r == radar) {
-            if n < SEEN_MAX {
-                e.radars[n] = radar;
+            if let Some(slot) = e.radars.get_mut(n) {
+                *slot = radar;
                 e.n += 1;
             } else {
                 e.n = SEEN_OVER;
