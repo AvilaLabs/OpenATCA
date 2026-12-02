@@ -902,3 +902,22 @@ fn the_small_run_without_the_hold_for_comparison() {
     let text = report(300, 120, &audit, &run);
     assert_run(300, &audit, &run, &text);
 }
+
+/// The report and every duplicate of the larger runs, for reading: always fails, to print.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "report-only run of 5,000 and 10,500 targets with the hold on: always fails to print"]
+fn report_and_duplicates_of_the_large_runs() {
+    let mut all = String::new();
+    for (n, run_s) in [(5_000, 120), (10_500, 180)] {
+        let w = world(SITES, COLS);
+        let ts = build_targets(n, 0xC0FFEE);
+        let audit = coverage_audit(&w, &ts, run_s);
+        let mut feed = build_feed(&w, &ts, run_s);
+        let run = run_world(&w, &ts, &mut feed, run_s, &[run_s], true, true);
+        all += &report(n, run_s, &audit, &run);
+        let (dups, text) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
+        all += &format!("{dups} radar flights with more than one key\n{text}");
+    }
+    panic!("{all}");
+}
