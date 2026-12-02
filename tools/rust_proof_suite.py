@@ -595,6 +595,86 @@ def _terminate_group(process: subprocess.Popen[Any], grace: float = 3.0) -> None
     process.wait()
 
 
+# The hosted runner has 16 GiB and the largest proofs peak at about 15 GiB. When the machine runs
+# out of memory the kernel may take the runner agent instead of the prover, the job is reported as
+# "lost communication" and every log is gone. Make the prover the first victim, and record how low
+# MemAvailable goes so that a guard threshold can later be chosen from data.
+POLL_SECONDS = 2.0
+
+
+def _prefer_oom_victim() -> None:
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:
+        pass
+
+
+def parse_mem_available_mib(meminfo: str) -> int | None:
+    """MemAvailable in whole MiB from /proc/meminfo text, or None when absent or malformed."""
+    for line in meminfo.splitlines():
+        if line.startswith("MemAvailable:"):
+            try:
+                return int(line.split()[1]) // 1024
+            except (ValueError, IndexError):
+                return None
+    return None
+
+
+def _mem_available_mib() -> int | None:
+    try:
+        return parse_mem_available_mib(Path("/proc/meminfo").read_text(encoding="ascii"))
+    except OSError:
+        return None
+
+
+def _resource_line(target_root: Path) -> str:
+    try:
+        free = shutil.disk_usage(target_root if target_root.exists() else target_root.parent).free
+        disk = f"disk_free_gib={free / 2**30:.1f}"
+    except OSError:
+        disk = "disk_free_gib=?"
+    return f"mem_available_mib={_mem_available_mib()} {disk}"
+
+
+def format_start_line(position: int, total: int, proof: dict[str, Any], resources: str) -> str:
+    return (
+        f"START {position}/{total} {proof['id']} (registered {proof['ci_seconds']}s, "
+        f"{proof['memory_mib']} MiB) {resources}"
+    )
+
+
+def format_end_line(
+    position: int, total: int, outcome: dict[str, Any], resources: str,
+) -> str:
+    peak = (outcome["resource_measurement"].get("measurement") or {}).get("maximum_rss_kib")
+    return (
+        f"END {position}/{total} {outcome['id']} {outcome['status']} "
+        f"{outcome['elapsed_seconds']:.0f}s peak_rss_mib={None if peak is None else peak // 1024} "
+        f"min_mem_available_mib={outcome['min_mem_available_mib']} {resources}"
+    )
+
+
+def _wait_sampling_memory(
+    process: subprocess.Popen[Any], timeout: float,
+) -> tuple[int, bool, int | None]:
+    """Wait for `process`; returns (rc, timed_out, minimum MemAvailable MiB seen while waiting)."""
+    deadline = time.monotonic() + timeout
+    lowest: int | None = None
+    while True:
+        try:
+            rc = process.wait(timeout=min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+            return rc, False, lowest
+        except subprocess.TimeoutExpired:
+            pass
+        available = _mem_available_mib()
+        if available is not None and (lowest is None or available < lowest):
+            lowest = available
+        if time.monotonic() >= deadline:
+            _terminate_group(process)
+            return 124, True, lowest
+
+
 def _failure_diagnostics(
     run_record: dict[str, Any] | None, rc: int, timed_out: bool, run_record_path: Path,
 ) -> list[str]:
@@ -743,20 +823,18 @@ def _run_one_proof(
             "-o", str(raw_resource_path), "--", *cmd,
         ]
     timed_out = False
+    min_available: int | None = None
     try:
         with stdout_path.open("w", encoding="utf-8") as stdout, stderr_path.open(
             "w", encoding="utf-8"
         ) as stderr:
             process = subprocess.Popen(
                 measured_cmd, cwd=repo, env=os.environ.copy(), stdout=stdout, stderr=stderr,
-                start_new_session=True,
+                start_new_session=True, preexec_fn=_prefer_oom_victim,
             )
-            try:
-                rc = process.wait(timeout=proof["external_timeout_seconds"] + 30)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _terminate_group(process)
-                rc = 124
+            rc, timed_out, min_available = _wait_sampling_memory(
+                process, proof["external_timeout_seconds"] + 30,
+            )
     except OSError as exc:
         rc = 127
         stderr_path.write_text(f"failed to start runner: {exc}\n", encoding="utf-8")
@@ -792,6 +870,7 @@ def _run_one_proof(
         "diagnostics": diagnostics,
         "exit_code": rc,
         "timed_out": timed_out,
+        "min_mem_available_mib": min_available,
         "elapsed_seconds": time.monotonic() - started,
         "command": cmd,
         "command_sha256": _canonical_sha256(cmd),
@@ -901,9 +980,17 @@ def run_suite(
 
     started_utc = dt.datetime.now(dt.timezone.utc).isoformat()
     outcomes = []
-    for proof in selected:
+    for position, proof in enumerate(selected, 1):
+        print(
+            format_start_line(position, len(selected), proof, _resource_line(target_dir)),
+            flush=True,
+        )
         outcome = _run_one_proof(proof, repo, out, target_dir, runner, source_snapshot_sha256)
         outcomes.append(outcome)
+        print(
+            format_end_line(position, len(selected), outcome, _resource_line(target_dir)),
+            flush=True,
+        )
         summary = {"proof": proof["id"], "status": outcome["status"]}
         if outcome["diagnostics"]:
             summary["diagnostics"] = outcome["diagnostics"]

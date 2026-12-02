@@ -13,6 +13,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
+import rust_proof_suite
 from rust_proof_suite import GNU_TIME_COMMAND, run_suite
 
 
@@ -130,6 +131,8 @@ class ProofResourceEvidenceTests(unittest.TestCase):
         self.assertGreaterEqual(resource["measurement"]["elapsed_seconds"], 0)
         self.assertIn("largest individual waited child", resource["measurement"]["measurement_scope"])
         self.assertTrue(resource["tool"]["binary_sha256"])
+        self.assertIn("min_mem_available_mib", proof)
+        self.assertIsNone(proof["min_mem_available_mib"])  # exits before the first 2 s sample
 
     def test_resource_peak_includes_waited_descendant_allocation(self) -> None:
         """Kills a direct-runner-only peak interpretation by allocating in a waited child."""
@@ -173,6 +176,40 @@ class ProofResourceEvidenceTests(unittest.TestCase):
                     diagnostic.startswith("per-proof peak/time measurement unavailable")
                     for diagnostic in proof["diagnostics"]
                 ))
+
+
+class WaitSamplingTests(unittest.TestCase):
+    def test_minimum_available_memory_is_tracked_across_samples(self) -> None:
+        process = mock.Mock()
+        process.wait.side_effect = [
+            subprocess.TimeoutExpired("p", 2), subprocess.TimeoutExpired("p", 2),
+            subprocess.TimeoutExpired("p", 2), 0,
+        ]
+        with mock.patch.object(rust_proof_suite, "_mem_available_mib", side_effect=[900, 300, 700]):
+            self.assertEqual(rust_proof_suite._wait_sampling_memory(process, 100.0), (0, False, 300))
+
+    def test_unreadable_meminfo_leaves_minimum_unset(self) -> None:
+        process = mock.Mock()
+        process.wait.side_effect = [subprocess.TimeoutExpired("p", 2), 5]
+        with mock.patch.object(rust_proof_suite, "_mem_available_mib", return_value=None):
+            self.assertEqual(rust_proof_suite._wait_sampling_memory(process, 100.0), (5, False, None))
+
+    def test_timeout_terminates_the_group_and_reports_124(self) -> None:
+        process = mock.Mock()
+        process.wait.side_effect = subprocess.TimeoutExpired("p", 0)
+        with mock.patch.object(rust_proof_suite, "_mem_available_mib", return_value=800), \
+                mock.patch.object(rust_proof_suite, "_terminate_group") as terminate:
+            self.assertEqual(rust_proof_suite._wait_sampling_memory(process, 0.0), (124, True, 800))
+        terminate.assert_called_once_with(process)
+
+    def test_wait_is_capped_at_the_poll_interval_and_the_remaining_time(self) -> None:
+        process = mock.Mock()
+        process.wait.return_value = 0
+        rust_proof_suite._wait_sampling_memory(process, 100.0)
+        self.assertEqual(process.wait.call_args.kwargs["timeout"], rust_proof_suite.POLL_SECONDS)
+        process.wait.reset_mock()
+        rust_proof_suite._wait_sampling_memory(process, 0.5)
+        self.assertLessEqual(process.wait.call_args.kwargs["timeout"], 0.5)
 
 
 if __name__ == "__main__":

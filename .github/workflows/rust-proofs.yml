@@ -61,6 +61,25 @@ jobs:
             pull_request) echo "changed_from=$PR_BASE" >> "$GITHUB_OUTPUT" ;;
             *) echo "changed_from=" >> "$GITHUB_OUTPUT" ;;
           esac
+      - name: Add swap so a large proof pages instead of starving the runner agent
+        shell: bash
+        run: |
+          # The largest proofs peak near 15 GiB on a 16 GiB runner; without swap the kernel may
+          # take the runner agent ("lost communication") instead of the prover.
+          swapon --show
+          have_mib=$(swapon --noheadings --raw --bytes --show=SIZE | awk '{s+=$1} END {print int(s/1048576)}')
+          want_mib=8192
+          if [ "${have_mib:-0}" -lt "$want_mib" ]; then
+            add_mib=$((want_mib - ${have_mib:-0}))
+            sudo fallocate -l "${add_mib}M" /mnt/kani.swap
+            sudo chmod 600 /mnt/kani.swap
+            sudo mkswap /mnt/kani.swap
+            sudo swapon /mnt/kani.swap
+          fi
+          free -m
+          df -h / "$RUNNER_TEMP"
+          nproc
+          swapon --show
       - name: Run registered proof suite sequentially
         env:
           CHANGED_FROM: ${{ steps.pick.outputs.changed_from }}

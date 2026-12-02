@@ -17,8 +17,8 @@ from unittest import mock
 
 from rust_proof_suite import (
     NIGHTLY_OVER_SECONDS, SelectionError, affected_packages, balance_shards, changed_files,
-    has_unowned_package_root_changes, load_registry, main, package_directories_at,
-    package_graph, proof_target_path, registry_packages_missing, registry_source_errors, run_suite,
+    format_end_line, format_start_line, has_unowned_package_root_changes, load_registry, main, package_directories_at,
+    package_graph, parse_mem_available_mib, proof_target_path, registry_packages_missing, registry_source_errors, run_suite,
     select_proofs, source_harnesses, validate_registry,
 )
 from kani_validation import LOOP_UNWIND_PRESETS
@@ -26,6 +26,10 @@ from kani_validation import LOOP_UNWIND_PRESETS
 
 REPO = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = REPO / "tools" / "rust_proofs.json"
+MOCK_OUTCOME = {
+    "id": "mock", "status": "PASS", "diagnostics": [], "elapsed_seconds": 0.0,
+    "resource_measurement": {}, "min_mem_available_mib": None,
+}
 
 
 @dataclass(frozen=True)
@@ -1045,7 +1049,7 @@ class SelectionHardeningTests(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             runner = mock.patch(
                 "rust_proof_suite._run_one_proof",
-                return_value={"status": "PASS", "diagnostics": []},
+                return_value=MOCK_OUTCOME,
             )
             with runner as execute, redirect_stdout(stdout), redirect_stderr(stderr):
                 result = run_suite(
@@ -1106,7 +1110,7 @@ class SelectionHardeningTests(unittest.TestCase):
             self.assertEqual(len(load_registry(registry)[0]["proofs"]), 2)
             runner = mock.patch(
                 "rust_proof_suite._run_one_proof",
-                return_value={"status": "PASS", "diagnostics": []},
+                return_value=MOCK_OUTCOME,
             )
             stdout = io.StringIO()
             with runner as execute, redirect_stdout(stdout):
@@ -1199,6 +1203,53 @@ class ShardBalanceTests(unittest.TestCase):
         self.assertNotIn("proof_ids:", text)
         self.assertNotIn("--proof-ids", text)
         self.assertNotIn("python3 tools/rust_proof_suite.py\n          --fail-fast", text)
+
+
+MEMINFO = (
+    "MemTotal:       16384000 kB\n"
+    "MemFree:          200000 kB\n"
+    "MemAvailable:    1572864 kB\n"
+    "Buffers:            1000 kB\n"
+)
+
+
+class ProgressLineTests(unittest.TestCase):
+    def test_meminfo_available_is_whole_mebibytes(self):
+        self.assertEqual(parse_mem_available_mib(MEMINFO), 1536)
+        self.assertEqual(parse_mem_available_mib("MemAvailable: 2047 kB\n"), 1)
+        self.assertEqual(parse_mem_available_mib("MemAvailable: 1024 kB\n"), 1)
+        self.assertEqual(parse_mem_available_mib("MemAvailable: 1023 kB\n"), 0)
+
+    def test_meminfo_without_or_with_bad_available_is_none(self):
+        self.assertIsNone(parse_mem_available_mib("MemTotal: 1 kB\n"))
+        self.assertIsNone(parse_mem_available_mib(""))
+        self.assertIsNone(parse_mem_available_mib("MemAvailable: lots kB\n"))
+        self.assertIsNone(parse_mem_available_mib("MemAvailable:\n"))
+
+    def test_start_line_format(self):
+        proof = {"id": "big-proof", "ci_seconds": 1200, "memory_mib": 16384}
+        self.assertEqual(
+            format_start_line(2, 7, proof, "mem_available_mib=900 disk_free_gib=55.5"),
+            "START 2/7 big-proof (registered 1200s, 16384 MiB) mem_available_mib=900 disk_free_gib=55.5",
+        )
+
+    def test_end_line_format_with_and_without_peak(self):
+        outcome = {
+            "id": "big-proof", "status": "PASS", "elapsed_seconds": 1234.6,
+            "resource_measurement": {"measurement": {"maximum_rss_kib": 15 * 1024 * 1024 + 1023}},
+            "min_mem_available_mib": 310,
+        }
+        self.assertEqual(
+            format_end_line(2, 7, outcome, "mem_available_mib=900 disk_free_gib=54.0"),
+            "END 2/7 big-proof PASS 1235s peak_rss_mib=15360 min_mem_available_mib=310 "
+            "mem_available_mib=900 disk_free_gib=54.0",
+        )
+        outcome.update(status="FAIL", resource_measurement={"status": "unavailable"},
+                       min_mem_available_mib=None)
+        self.assertEqual(
+            format_end_line(1, 1, outcome, "r"),
+            "END 1/1 big-proof FAIL 1235s peak_rss_mib=None min_mem_available_mib=None r",
+        )
 
 
 if __name__ == "__main__":
