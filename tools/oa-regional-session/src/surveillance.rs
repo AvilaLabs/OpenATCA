@@ -1328,6 +1328,22 @@ fn new_regional_scope(
     if profile.fixes_to_view_range {
         scope.view.fix_max_nm = scope.view.proj.range_nm;
     }
+    if !profile.render_scope {
+        // The analysis-only profile never draws (`render_or_project` returns before the scope is
+        // touched), so its display list holds nothing; the map and traffic reservation of the
+        // replay (about 29 MiB at 12,288 tracks) is not made.
+        scope.list = oa_display::list::list_new(oa_display::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        })
+        .map_err(err)?;
+        return Ok(scope);
+    }
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
     let interaction_caps = oa_display::list::ListCaps {
         // One current conflict connector and one label per retained active alert, and the dashes
@@ -11803,6 +11819,40 @@ mod tests {
         assert_eq!(
             tracker_config_for_profile(DEFAULT_SURVEILLANCE_PROFILE).log_capacity,
             MAX_DRAIN_ROWS
+        );
+    }
+    // The display list is reserved only for a profile that draws: an analysis-only session holds
+    // none (every column empty and unreserved), and one that draws keeps its map, traffic and
+    // alert reservation. Mutation killed: reserving the list when the scope is not drawn.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_display_list_is_reserved_only_when_the_scope_is_drawn() {
+        let session = |render_scope: bool| {
+            let profile = SurveillanceProfile {
+                render_scope,
+                ..DEFAULT_SURVEILLANCE_PROFILE
+            };
+            surveillance_new_with_profile(test_model(), test_config(100.0), profile)
+                .expect("session")
+        };
+        let off = session(false);
+        let caps = off.scope.list.caps;
+        assert_eq!(
+            (
+                caps.lines,
+                caps.rects,
+                caps.circles,
+                caps.polylines,
+                caps.poly_vertices
+            ),
+            (0, 0, 0, 0, 0)
+        );
+        assert_eq!((caps.texts, caps.text_bytes), (0, 0));
+        assert_eq!(off.scope.list.texts.x.capacity(), 0);
+        assert_eq!(off.scope.list.lines.x0.capacity(), 0);
+        let on = session(true).scope.list.caps;
+        assert!(
+            on.lines > 0 && on.rects > 0 && on.circles > 0 && on.texts > 0 && on.text_bytes > 0
         );
     }
 }
