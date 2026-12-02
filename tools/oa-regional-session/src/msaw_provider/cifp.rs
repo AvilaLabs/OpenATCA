@@ -190,6 +190,15 @@ fn bearing_deg(a: &Position, b: &Position) -> f64 {
     oa_math::rem_euclid(oa_math::atan2(y, x).to_degrees(), 360.0)
 }
 
+/// The opposite direction of a course in `0..360`, degrees.
+fn reverse_deg(course: f64) -> f64 {
+    if course >= 180.0 {
+        course - 180.0
+    } else {
+        course + 180.0
+    }
+}
+
 /// The great-circle distance between two points, metres (mean radius, as the core's scale).
 fn distance_m(a: &Position, b: &Position) -> f64 {
     let (la1, la2) = (a.lat.to_radians(), b.lat.to_radians());
@@ -400,12 +409,7 @@ fn finals(ix: &Index<'_>, airport: &str, r: &Runway, designator: &str) -> Finals
                 .iter()
                 .skip(from)
                 .filter_map(|l| l.vertical_angle_deg)
-                .filter(|a| {
-                    a.is_finite()
-                        && *a < 0.0
-                        && -*a >= MIN_PATH_ANGLE_DEG
-                        && -*a <= MAX_PATH_ANGLE_DEG
-                })
+                .filter(|a| (MIN_PATH_ANGLE_DEG..=MAX_PATH_ANGLE_DEG).contains(&-*a))
             {
                 out.angle_deg = Some(out.angle_deg.map_or(-a, |b| b.min(-a)));
             }
@@ -499,7 +503,7 @@ impl Maker<'_> {
                 kind: CK_APPROACH,
                 thr_lat_e7: e7(r.threshold.lat),
                 thr_lon_e7: e7(r.threshold.lon),
-                out_bearing_deg: oa_math::rem_euclid(course + 180.0, 360.0),
+                out_bearing_deg: reverse_deg(course),
                 length_m: faf_nm * NM_M,
                 near_half_width_m: half,
                 far_half_width_m: half,
@@ -584,7 +588,7 @@ impl Maker<'_> {
             let width_ft = r.width_ft.map_or(DEFAULT_RUNWAY_WIDTH_FT, f64::from);
             let half_m = width_ft * FT_M / 2.0 + RUNWAY_MARGIN_NM * NM_M;
             let (lat, lon) = (r.threshold.lat, r.threshold.lon);
-            let (slat, slon) = moved(lat, lon, course + 180.0, RUNWAY_OVERLAP_M);
+            let (slat, slon) = moved(lat, lon, reverse_deg(course), RUNWAY_OVERLAP_M);
             self.push(
                 Corridor {
                     kind: CK_RUNWAY,
@@ -818,11 +822,14 @@ pub(crate) mod records {
 
     /// One leg from `airport kind ident route_type transition seq fix description alt_desc alt1
     /// angle`: `kind` is `F` for an approach, `D` for a SID or `E` for a STAR, `seq` three digits,
-    /// `fix` the identifier of a terminal waypoint of the airport, `description` columns 40-43,
+    /// `fix` the identifier of a terminal waypoint of the airport (`ID:EA` names an enroute
+    /// waypoint, `ID:PN` a terminal NDB, `ID:DB` an NDB and `ID:D_` a VOR), `description` columns 40-43,
     /// `alt_desc` column 83, `alt1` columns 85-89 and `angle` columns 103-106 (`-300`); each may be
     /// `-` for blank.
     pub fn leg(spec: &str) -> String {
         let f = fields(spec, 11);
+        let (fix, codes) = f[6].split_once(':').unwrap_or((&f[6], "PC"));
+        let codes = codes.replace('_', " ");
         let mut fields = vec![
             (5, "P"),
             (7, &*f[0]),
@@ -839,8 +846,28 @@ pub(crate) mod records {
             (85, &*f[9]),
             (103, &*f[10]),
         ];
-        if !f[6].is_empty() {
-            fields.extend([(30, &*f[6]), (35, "K5"), (37, "PC")]);
+        if !fix.is_empty() {
+            fields.extend([(30, fix), (35, "K5"), (37, &codes)]);
+        }
+        rec(&fields)
+    }
+
+    /// A fix a leg can name, from `kind airport ident lat lon`: `EA` an enroute waypoint, `PN` a
+    /// terminal NDB of the airport, `DB` an NDB and `D_` a VOR.
+    pub fn fix(spec: &str) -> String {
+        let f = fields(spec, 5);
+        let mut fields = vec![
+            (5, &f[0][..1]),
+            (22, "0"),
+            (33, &*f[3]),
+            (42, &*f[4]),
+            (87, "NAR"),
+        ];
+        match f[0].as_str() {
+            "EA" => fields.extend([(6, "A"), (7, "ENRT"), (14, &*f[2]), (20, "K5")]),
+            "PN" => fields.extend([(6, "N"), (7, &*f[1]), (11, "K5"), (14, &*f[2]), (20, "K5")]),
+            "DB" => fields.extend([(6, "B"), (14, &*f[2]), (20, "K5")]),
+            _ => fields.extend([(14, &*f[2]), (20, "K5")]),
         }
         rec(&fields)
     }
@@ -866,7 +893,7 @@ mod tests {
         clippy::panic,
         clippy::float_cmp
     )]
-    use super::records::{airport, file, leg, runway, waypoint};
+    use super::records::{airport, file, fix, leg, runway, waypoint};
     use super::*;
     use crate::msaw_provider::floors::AirportArea;
 
@@ -1435,5 +1462,184 @@ mod tests {
         );
         assert_eq!(l(Some(D::At), Some(Altitude::Ground), None), None);
         assert_eq!(l(Some(D::At), None, None), None);
+    }
+
+    /// A file of one airport `KANG` (runway 36 at 40.0 N, its opposite end 18 at 40.1 N) with the
+    /// approach legs given, each as a spec of `leg`.
+    fn kang(approach_legs: &[&str]) -> Cifp {
+        let mut v = vec![
+            airport("KANG", 'Y', "N40030000", "W090000000", "00100"),
+            runway("KANG 36 05000 - N40000000 W090000000 00100 50 100"),
+            runway("KANG 18 05000 - N40060000 W090000000 00100 50 100"),
+        ];
+        v.extend(approach_legs.iter().map(|l| leg(l)));
+        parse(&v)
+    }
+
+    fn kang_corridors(c: &Cifp) -> CifpBuild {
+        let named = names(&["KANG"]);
+        build(c, &params(&named, &|_| true)).unwrap()
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn the_final_angle_is_the_lowest_one_from_the_fix_on_in_the_usable_range() {
+        let angle_of = |angle: &str| {
+            let b = kang_corridors(&kang(&[
+                "KANG F I36 I - 010 NOWHR E__F @ 02500 -",
+                &format!("KANG F I36 I - 020 - - - - {angle}"),
+            ]));
+            let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
+            (c.path_angle_deg, b.counts.default_path_angle)
+        };
+        // The range is 2 to 6 degrees, both ends in; anything else is a step-down or a fault.
+        assert_eq!(angle_of("-200"), (2.0, 0));
+        assert_eq!(angle_of("-600"), (6.0, 0));
+        assert_eq!(angle_of("-300"), (3.0, 0));
+        for out in ["-199", "-601", "+300", "+000", "-000", "-"] {
+            assert_eq!(angle_of(out), (3.0, 1), "{out}");
+        }
+        // Several approaches to one end and a step-down before the fix: the lowest of the final
+        // legs counts, the step-down (2.5, in range) before the fix does not.
+        let b = kang_corridors(&kang(&[
+            "KANG F I36 I - 005 - - - - -250",
+            "KANG F I36 I - 010 NOWHR E__F @ 02500 -",
+            "KANG F I36 I - 020 - - - - -300",
+            "KANG F R36 I - 010 NOWHR E__F @ 02600 -",
+            "KANG F R36 I - 020 - - - - -350",
+            "KANG F L36 I - 010 NOWHR E__F @ 02700 -",
+            "KANG F L36 I - 020 - - - - -280",
+        ]));
+        let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
+        assert_eq!(c.path_angle_deg, 2.8);
+        assert_eq!(b.counts.default_path_angle, 0);
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn the_approach_bearing_is_the_reverse_of_the_landing_course() {
+        for (course, want) in [
+            (0.0, 180.0),
+            (179.5, 359.5),
+            (180.0, 0.0),
+            (359.0, 179.0),
+            (270.5, 90.5),
+        ] {
+            assert_eq!(reverse_deg(course), want, "{course}");
+        }
+        // Landing north on 18's opposite (36) the course is 0 and the approach lies toward 180;
+        // landing south on 18 the course is exactly 180 and the approach lies toward 0.
+        let b = kang_corridors(&kang(&[
+            "KANG F I36 I - 010 NOWHR E__F @ 02500 -",
+            "KANG F I18 I - 010 NOWHR E__F @ 02500 -",
+        ]));
+        let at = |lat: f64| {
+            b.corridors
+                .iter()
+                .find(|c| c.kind == CK_APPROACH && c.thr_lat_e7 == e7(lat))
+                .unwrap()
+        };
+        assert_eq!(at(40.0).out_bearing_deg, 180.0);
+        assert_eq!(at(40.1).out_bearing_deg, 0.0);
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_tie_in_fix_altitude_keeps_the_first_approach_and_its_distance() {
+        let mut v = lines();
+        // I09 now publishes 2,600 ft too: the same as L09, which comes after it.
+        for l in &mut v {
+            if l.contains("FI09") && l.contains("03000") {
+                l.replace_range(84..89, "02600");
+            }
+        }
+        let named = names(&["KTST"]);
+        let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+        let c = b
+            .corridors
+            .iter()
+            .find(|c| c.kind == CK_APPROACH && c.thr_lon_e7 == e7(-87.6))
+            .unwrap();
+        // I09's fix is 5.25 NM out (so 5 NM is taken); L09's would be 3.0 NM.
+        assert_eq!((c.length_m, c.faf_alt_ft), (5.0 * 1852.0, 2600));
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn the_strip_and_departure_of_an_east_west_runway_are_placed_along_its_course() {
+        let b = built(&["KTST"]);
+        let thr = (41.45, -87.6);
+        let (_, course) = dist_bearing(thr, (41.45, -87.55));
+        let along = |from: (f64, f64), deg: f64, m: f64| {
+            let r = deg.to_radians();
+            (
+                from.0 + m * r.cos() / MPD,
+                from.1 + m * r.sin() / (MPD * from.0.to_radians().cos()),
+            )
+        };
+        let find = |kind: u8| {
+            b.corridors
+                .iter()
+                .find(|c| c.kind == kind && near(c.out_bearing_deg, course, 1e-6))
+                .unwrap()
+        };
+        let want = along(thr, course + 180.0, 1852.0);
+        let strip = find(CK_RUNWAY);
+        assert!(near(f64::from(strip.thr_lat_e7), want.0 * 1e7, 1.0));
+        assert!(near(f64::from(strip.thr_lon_e7), want.1 * 1e7, 1.0));
+        let want = along(thr, course, 5000.0 * 0.3048);
+        let dep = find(CK_DEPARTURE);
+        assert!(near(f64::from(dep.thr_lat_e7), want.0 * 1e7, 1.0));
+        assert!(near(f64::from(dep.thr_lon_e7), want.1 * 1e7, 1.0));
+        // Runway 27's approach lies back toward the east of its threshold.
+        let (_, course27) = dist_bearing((41.45, -87.55), thr);
+        let a27 = b
+            .corridors
+            .iter()
+            .find(|c| c.kind == CK_APPROACH && c.thr_lon_e7 == e7(-87.55))
+            .unwrap();
+        assert!(near(a27.out_bearing_deg, course27 - 180.0, 1e-6));
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_fix_of_every_kind_a_leg_can_name_is_placed_from_its_own_table() {
+        let mut v = vec![airport("KXYZ", 'Y', "N40000000", "W090000000", "00100")];
+        // Four runways with no opposite end, each approached to a fix 0.05 degree (3.0 NM) north
+        // of its threshold, of one of the four kinds: enroute waypoint, terminal NDB, NDB, VOR.
+        for (rw, bearing, lon, id, kind) in [
+            ("04", "0400", "W090000000", "EAFIX", "EA"),
+            ("09", "0900", "W089000000", "PNFX", "PN"),
+            ("13", "1300", "W088000000", "DBFX", "DB"),
+            ("22", "2200", "W087000000", "VORX", "D_"),
+        ] {
+            v.push(runway(&format!(
+                "KXYZ {rw} 05000 {bearing} N40000000 {lon} 00100 50 100"
+            )));
+            v.push(fix(&format!("{kind} KXYZ {id} N40030000 {lon}")));
+            let code = kind.trim_end_matches('_');
+            let code = if code.len() == 1 {
+                format!("{code}_")
+            } else {
+                code.to_string()
+            };
+            v.push(leg(&format!(
+                "KXYZ F I{rw} I - 010 {id}:{code} E__F @ 02500 -"
+            )));
+        }
+        let named = names(&["KXYZ"]);
+        let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+        assert_eq!(b.counts.approach_corridors, 4);
+        assert_eq!(
+            (
+                b.counts.default_fix_unplaced,
+                b.counts.default_fix_out_of_range
+            ),
+            (0, 0)
+        );
+        let want = 0.05 * MPD;
+        for c in b.corridors.iter().filter(|c| c.kind == CK_APPROACH) {
+            assert!(near(c.length_m, want, 1.0), "{}", c.length_m);
+        }
     }
 }
