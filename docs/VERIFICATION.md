@@ -117,6 +117,25 @@ groups above; each (group, structure) pair has exactly one harness that runs tha
 that structure's check; all 24 are in the registry; and the three checks together cover every
 field of `TrackSnap` once.
 
+**Late-replay projections.** The OA-TRK-335 late-replay rollback is proved as a conjunction of
+projections of one concrete scenario (`run_late_replay_case`), for an append and an overflow case.
+The scenario alone peaks near 3.5 GiB, so a projection that compares a whole filter or the output
+row did not fit 6 GiB. The two filter projections and the output projection are each split in two,
+and the conjunction is unchanged:
+
+| Old proof | Old assertion | New harnesses |
+|---|---|---|
+| `late-{append,overflow}-current-filter-projection` | the current filter equals its value before the update, bit for bit | `-current-filter-horizontal-projection` (both models' state, covariance and weight), `-current-filter-rest-projection` (vertical filter, trigonometry, every scalar) |
+| `late-{append,overflow}-anchor-filter-projection` | the anchor filter equals its value before the update, bit for bit | `-anchor-filter-horizontal-projection`, `-anchor-filter-rest-projection` |
+| `late-{append,overflow}-output-projection` | the output's column lengths, overflow count and capacity are as before, one row is held, and it is the sentinel bit for bit | `-output-lens-projection` (lengths, overflow, capacity, one row held), `-output-row-projection` (one row held, equal to the sentinel) |
+
+The horizontal and rest halves of a filter are the two functions `filter_bits_same_horizontal`
+and `filter_bits_same_rest`, whose conjunction is `filter_bits_same`; no field is in neither. The
+ring, metadata, stats and reachability projections are unchanged, and the combined proofs
+(`late-*-combined`, disabled) still call the whole `assert_late_*_projection` set. The test
+`test_late_rollback_conjunction_has_every_component_and_reachability_case` checks that each mode
+has exactly the nine projections and the reachability proof, with the same stubs and loop bounds.
+
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
 

@@ -246,9 +246,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 13312,
       "tier": "push",
-      "ci_seconds": 108,
+      "ci_seconds": 104,
       "ci_seconds_source": "ci"
     },
     {
@@ -866,13 +866,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 16384,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 149,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-anchor-filter-rest-projection",
@@ -896,13 +896,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 142,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-current-filter-horizontal-projection",
@@ -925,13 +925,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 145,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-current-filter-rest-projection",
@@ -954,13 +954,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 141,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-metadata-projection",
@@ -984,12 +984,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 124,
+      "tier": "push",
+      "ci_seconds": 103,
       "ci_seconds_source": "ci"
     },
     {
@@ -1014,13 +1014,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "tier": "push",
+      "ci_seconds": 108,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-output-row-projection",
@@ -1043,13 +1043,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 13312,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 127,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-append-ring-projection",
@@ -1073,12 +1073,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 14336,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 161,
+      "tier": "push",
+      "ci_seconds": 112,
       "ci_seconds_source": "ci"
     },
     {
@@ -1103,12 +1103,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 11264,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 147,
+      "tier": "push",
+      "ci_seconds": 109,
       "ci_seconds_source": "ci"
     },
     {
@@ -1133,13 +1133,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 138,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-anchor-filter-rest-projection",
@@ -1163,13 +1163,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 133,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-current-filter-horizontal-projection",
@@ -1192,13 +1192,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 134,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-current-filter-rest-projection",
@@ -1221,13 +1221,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 15360,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "ci_seconds": 130,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-metadata-projection",
@@ -1251,12 +1251,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 9216,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "push",
-      "ci_seconds": 118,
+      "ci_seconds": 93,
       "ci_seconds_source": "ci"
     },
     {
@@ -1281,13 +1281,13 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "tier": "push",
+      "ci_seconds": 99,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-output-row-projection",
@@ -1314,9 +1314,9 @@
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
+      "tier": "push",
+      "ci_seconds": 115,
+      "ci_seconds_source": "ci"
     },
     {
       "id": "late-overflow-ring-projection",
@@ -1340,12 +1340,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 13312,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 158,
+      "tier": "push",
+      "ci_seconds": 99,
       "ci_seconds_source": "ci"
     },
     {
@@ -1370,12 +1370,12 @@
       "cfgs": [],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "nightly",
-      "ci_seconds": 143,
+      "tier": "push",
+      "ci_seconds": 102,
       "ci_seconds_source": "ci"
     },
     {
@@ -1404,12 +1404,12 @@
       ],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "push",
-      "ci_seconds": 113,
+      "ci_seconds": 82,
       "ci_seconds_source": "ci"
     },
     {
@@ -1438,12 +1438,12 @@
       ],
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
-      "memory_mib": 12288,
+      "memory_mib": 10240,
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "push",
-      "ci_seconds": 86,
+      "ci_seconds": 94,
       "ci_seconds_source": "ci"
     },
     {
