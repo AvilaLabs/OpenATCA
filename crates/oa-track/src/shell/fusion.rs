@@ -88,9 +88,9 @@ use crate::fusion_params::{
     MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
     NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
     RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
-    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
-    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
+    REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M,
+    REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS,
+    REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -1897,6 +1897,9 @@ const SNAP_SIGMA_PLUS_M: f64 = 50.0;
 const SNAP_MAX_VRATE_MPS: f64 = CAND_MAX_VRATE_FPS * FT_M;
 /// Margin on the cut-off, metres, for the single precision of the forecast row. GUESS: 100 m.
 const SNAP_MARGIN_M: f64 = 100.0;
+/// The most a track's height can differ from a plot's, metres (a plot without altitude is
+/// placed at the radar's height): slant ranges that agree leave ground ranges this far apart.
+const SNAP_SECTOR_HEIGHT_M: f64 = 20_000.0;
 
 /// One live track at the start of the bucket, with its slant range and azimuth from the radar.
 #[derive(Debug, Clone, Copy)]
@@ -1922,11 +1925,66 @@ fn tracks_at(f: &Fusion, radar: usize, at_ns: i64, v: &mut Vec<TrackAt>) -> (u64
 /// the snapshot time, moved by the most it can travel to `at_ns` (the speed bound of OA-TRK-416 and
 /// the vertical bound), is farther than `plot_reach_m` plus its widest window. The tracks kept are
 /// forecast exactly as before and in the same order.
+#[cfg(test)]
 fn tracks_at_within(
     f: &Fusion,
     radar: usize,
     at_ns: i64,
     plot_reach_m: f64,
+    v: &mut Vec<TrackAt>,
+) -> (u64, u64) {
+    tracks_at_sector(f, radar, at_ns, plot_reach_m, None, v)
+}
+
+/// The azimuth sector the plots of one radar in a bucket lie in, widened by the most the
+/// registration correction can turn them, for [`tracks_at_sector`].
+#[derive(Debug, Clone, Copy)]
+struct PlotSector {
+    /// East and north parts of the unit vector of the sector's middle.
+    mid: [f64; 2],
+    /// Cosine and sine of the sector's half width plus the registration turn.
+    cos_half: f64,
+    sin_half: f64,
+}
+
+/// The sector of `plots` (all of one radar); `None` when it is not narrower than a quarter turn
+/// either side, or a plot's azimuth is not a number.
+fn plot_sector(plots: &[RadarPlot]) -> Option<PlotSector> {
+    let first = plots.first()?;
+    let (mut lo, mut hi) = (0.0f64, 0.0f64);
+    for p in plots {
+        let d = crate::core::coarse::az_diff(p.az_deg, first.az_deg);
+        if d.is_nan() {
+            return None;
+        }
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    let half = 0.5 * (hi - lo) + REG_LIMIT_AZ_DEG;
+    if half >= 80.0 {
+        return None;
+    }
+    let mid = (first.az_deg + 0.5 * (hi + lo)).to_radians();
+    let half = half.to_radians();
+    Some(PlotSector {
+        mid: [oa_math::sin(mid), oa_math::cos(mid)],
+        cos_half: oa_math::cos(half),
+        sin_half: oa_math::sin(half),
+    })
+}
+
+/// [`tracks_at_within`] also leaving out the tracks that lie outside `sector` of the radar: a
+/// track passes a plot's coarse window only if its cross-range to the plot is within the window
+/// width, so a track whose place at the snapshot time, moved by the most it can travel, is
+/// farther than that from every plot (seen from the radar, outside the sector widened by the
+/// angle a distance `d` subtends at its ground range `g`, `asin(d / g)`) is not a candidate of
+/// any plot. A track nearer the radar than `d` is never left out.
+fn tracks_at_sector(
+    f: &Fusion,
+    radar: usize,
+    at_ns: i64,
+    plot_reach_m: f64,
+    sector: Option<PlotSector>,
     v: &mut Vec<TrackAt>,
 ) -> (u64, u64) {
     v.clear();
@@ -1962,6 +2020,26 @@ fn tracks_at_within(
                 let window = COARSE_M + 8.0 * (SNAP_SIGMA_FACTOR * sigma + SNAP_SIGMA_PLUS_M);
                 if slant - travel_m - window - SNAP_MARGIN_M > plot_reach_m {
                     continue;
+                }
+                if let Some(sec) = &sector {
+                    // The horizontal distance a candidate can lie from a plot: the travel, the
+                    // window in range and in cross-range, and the margin.
+                    let reach = travel_m
+                        + 2.0 * window
+                        + REG_LIMIT_RANGE_M
+                        + SNAP_SECTOR_HEIGHT_M
+                        + SNAP_MARGIN_M;
+                    let e = d[0] * g.east[0] + d[1] * g.east[1] + d[2] * g.east[2];
+                    let n = d[0] * g.north[0] + d[1] * g.north[1] + d[2] * g.north[2];
+                    let ground = oa_ieee::sqrt(e * e + n * n);
+                    let x = reach / (0.9 * ground);
+                    if x < 1.0 && ground > 0.0 {
+                        let cos_off = (e * sec.mid[0] + n * sec.mid[1]) / ground;
+                        let cos_edge = sec.cos_half * oa_ieee::sqrt(1.0 - x * x) - sec.sin_half * x;
+                        if cos_off < cos_edge - 1.0e-9 {
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -2218,8 +2296,9 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         NO_BIAS
     };
     let plot_reach_m = plot_reach(&plots);
+    let sector = plot_sector(&plots);
     let (track_refused, prediction_refused) =
-        tracks_at_within(f, radar, t0, plot_reach_m, &mut tracks);
+        tracks_at_sector(f, radar, t0, plot_reach_m, sector, &mut tracks);
     f.stats.scratch_full += track_refused;
     f.stats.prediction_refused += prediction_refused;
     f.stats.tracks_at_sum += tracks.len() as u64;

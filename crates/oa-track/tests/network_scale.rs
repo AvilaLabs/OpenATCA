@@ -396,6 +396,20 @@ fn measure_real(n_sites: usize, seconds: i64) {
         })
         .map_or(f64::NAN, |kib| kib / 1024.0);
     let st = fusion_stats(&f);
+    {
+        // A hash of every counter (not the timings): equal across two builds means the same run.
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // `tracks_at_sum` counts the tracks forecast, which the prefilters are meant to lower.
+        let mut same = *st;
+        same.tracks_at_sum = 0;
+        format!("{same:?}").hash(&mut h);
+        if let Some(dir) = std::env::var_os("OPENATCA_R4_DUMP") {
+            let name = format!("{}/stats-{n_sites}.txt", dir.to_string_lossy());
+            std::fs::write(name, format!("{same:#?}")).unwrap();
+        }
+        println!("R4A stats hash {:016x}", h.finish());
+    }
     println!(
         "R4A {n_sites} sites {} units, {seconds} s of the hour, {} plots in: reserved {owned} B ({:.1} MiB), \
          peak RSS {rss_mib:.0} MiB, {:.3} s per 12 s rotation, worst 1 s call {:.1} ms, CPU {:.3} s per rotation, worst CPU call {:.1} ms, live tracks {}, \

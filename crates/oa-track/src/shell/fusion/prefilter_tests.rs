@@ -249,3 +249,56 @@ fn the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit() {
     assert_eq!(plot_reach(&[near, p, near]), 5_000.0 + REG_LIMIT_RANGE_M);
     assert_eq!(plot_reach(&[]), REG_LIMIT_RANGE_M);
 }
+
+fn plot_at_az(az_deg: f64) -> RadarPlot {
+    RadarPlot {
+        time_ns: 6 * NS_PER_S,
+        range_m: 50_000.0,
+        az_deg,
+        alt_ft: 20_000,
+        addr: NO_ADDR,
+        label: 0,
+        mode_a: NONE_CODE,
+    }
+}
+
+// REQ: OA-TRK-420
+#[test]
+fn a_track_outside_the_azimuth_sector_of_the_radars_plots_is_left_out() {
+    // Tracks due north of site 0, 20 km and 100 km out, and one 1 km out.
+    let mut f = fusion_with_tracks(&[1_000.0, 20_000.0, 100_000.0], false);
+    snapshot_tracks(&mut f);
+    assert_eq!(f.snap.len(), 3);
+    let mut v = Vec::with_capacity(8);
+    let at = f.snap_ns + NS_PER_S;
+    let kept = |plots: &[RadarPlot], f: &Fusion, v: &mut Vec<TrackAt>| {
+        tracks_at_sector(f, 0, at, 150_000.0, plot_sector(plots), v);
+        v.iter().map(|t| t.key).collect::<Vec<u32>>()
+    };
+    // Plots to the north keep all three; plots to the south leave out the two far tracks, and
+    // the track 1 km out (nearer than its own reach) stays; a half-turn wide sector is no filter.
+    assert_eq!(kept(&[plot_at_az(0.0)], &f, &mut v).len(), 3);
+    assert_eq!(
+        kept(&[plot_at_az(358.0), plot_at_az(3.0)], &f, &mut v).len(),
+        3
+    );
+    assert_eq!(kept(&[plot_at_az(180.0)], &f, &mut v), [0xA0_0000]);
+    assert_eq!(
+        kept(&[plot_at_az(90.0), plot_at_az(180.0)], &f, &mut v),
+        [0xA0_0000]
+    );
+    assert_eq!(
+        kept(&[plot_at_az(0.0), plot_at_az(170.0)], &f, &mut v).len(),
+        3
+    );
+    assert!(plot_sector(&[plot_at_az(0.0), plot_at_az(170.0)]).is_none());
+    assert!(plot_sector(&[]).is_none());
+    // Just outside the sector's widened edge at 100 km (the angle the reach subtends there) the
+    // track goes; just inside it stays.
+    let mut near_edge = |deg: f64| kept(&[plot_at_az(deg)], &f, &mut v).contains(&0xA0_0002);
+    assert!(near_edge(2.0 + 1.0));
+    assert!(!near_edge(60.0));
+    // The reference switch and a failed snapshot leave every track.
+    f.prefilter_off = true;
+    assert_eq!(kept(&[plot_at_az(180.0)], &f, &mut v).len(), 3);
+}
