@@ -6373,6 +6373,34 @@ mod tests {
         }
     }
 
+    // Kills moving the declared-outage boundary: the live-track list is kept for a gap over a
+    // minute and only then, and the gap is the later frame minus the earlier one.
+    // REQ: OA-REG-018
+    #[test]
+    fn a_declared_outage_gap_keeps_the_live_list_only_beyond_a_minute() -> Result<(), String> {
+        for (gap_s, kept) in [(59_i64, false), (60, false), (61, true), (120, true)] {
+            let mut s = new_surveillance();
+            surveillance_begin(&mut s, 10 * SECOND_NS)?;
+            surveillance_event(&mut s, &track_feed_state(10 * SECOND_NS, false, 1))?;
+            surveillance_finish(&mut s, None)?;
+            assert!(s.outage_tracks.is_none());
+            let next = (10 + gap_s) * SECOND_NS;
+            assert_eq!(surveillance_begin_refusal(&s, next), Ok(()));
+            surveillance_begin(&mut s, next)?;
+            assert_eq!(s.outage_tracks.is_some(), kept, "gap {gap_s} s");
+        }
+        // A gap over a minute with no declared outage is refused, one of exactly a minute is not.
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, 10 * SECOND_NS)?;
+        surveillance_finish(&mut s, None)?;
+        assert_eq!(surveillance_begin_refusal(&s, 70 * SECOND_NS), Ok(()));
+        assert_eq!(
+            surveillance_begin_refusal(&s, 71 * SECOND_NS).unwrap_err(),
+            "frame gap must be positive and at most 60 seconds"
+        );
+        Ok(())
+    }
+
     // Kills defaulting ground to airborne, timestamp-only ordering, and clearing ground on
     // tracker refilter. A source-newer
     // ordinary POS clears GROUND, while an older late replay cannot roll the order back.
