@@ -479,6 +479,12 @@ FAA value.
   chart. Each frame publishes the chart's name, digest and sector count, or that there is none,
   with the cycle's below-chart and chart-absent counts. A track below the chart and above the
   alert floor is listed and counted, never alerted (OA-MSAW-057).
+- **OA-MSAW-091** A clearance area is refused when it is loaded if any coordinate or radius is not
+  finite, a box has its south above its north or its west east of its east, a circle has a negative
+  radius, or a polygon has fewer than three vertices. A refused area is left out and counted, never
+  repaired, and never reaches a lookup, so no area can make a lookup panic. A session with any
+  refused area shows terrain warning degraded, input missing, with the number refused, on every
+  frame for the rest of the session.
 
 ## M5 — Terrain and obstacles
 

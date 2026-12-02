@@ -1871,7 +1871,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         f
     }
 
-    // REQ: OA-MSAW-058
+    // REQ: OA-MSAW-091
     #[test]
     fn each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept() {
         let nan = f64::NAN;

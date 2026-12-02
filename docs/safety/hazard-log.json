@@ -559,6 +559,7 @@
     "OA-MSAW-083",
     "OA-MSAW-084",
     "OA-MSAW-090",
+    "OA-MSAW-091",
     "OA-MVA-001",
     "OA-MVA-002",
     "OA-MVA-003",
@@ -9708,6 +9709,7 @@
         "OA-MSAW-054",
         "OA-MSAW-057",
         "OA-MSAW-090",
+        "OA-MSAW-091",
         "OA-MSAW-058",
         "OA-MSAW-059",
         "OA-MSAW-060",
@@ -10021,6 +10023,16 @@
           "requirement_id": "OA-MSAW-090",
           "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
           "test_name": "the_loaded_chart_is_published_with_its_name_digest_and_sector_count"
+        },
+        {
+          "requirement_id": "OA-MSAW-091",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept"
+        },
+        {
+          "requirement_id": "OA-MSAW-091",
+          "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+          "test_name": "a_refused_clearance_area_degrades_msaw_for_the_whole_session_and_none_does_not"
         }
       ],
       "proof_refs": [
@@ -15898,6 +15910,12 @@
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
       "rationale": "A chart that is wrong, damaged or swapped would corrupt the below-chart evidence; the session refuses it by digest and ring checks, and the chart never changes an alert."
+    },
+    {
+      "id": "OA-MSAW-091",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "A malformed clearance area could crash the terrain lookups or silently change a floor; it is refused at load, counted, and the net shows degraded for the session."
     },
     {
       "id": "OA-MVA-001",

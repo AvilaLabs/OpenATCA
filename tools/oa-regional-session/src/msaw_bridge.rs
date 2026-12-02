@@ -2692,7 +2692,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    // REQ: OA-MSAW-058
+    // REQ: OA-MSAW-091
     #[test]
     fn a_refused_clearance_area_degrades_msaw_for_the_whole_session_and_none_does_not() {
         let day = (EFFECTIVE_DAY + 1) * DAY_NS;
