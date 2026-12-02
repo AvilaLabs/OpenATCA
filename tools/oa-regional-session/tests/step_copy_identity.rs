@@ -21,17 +21,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SESSION: &str = include_str!("../examples/synthetic-session.tsv");
 const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 
-// Recorded from origin/main c929299 (the step still copied the runtime).
-const DEFAULT_FRAMES: &str = "57897f3cdca6bda2e931b93b9d69bf8f5bb01be39019c2f8a58f9f49b7dbff7f";
+// Recorded from origin/main c929299 (the step still copied the runtime). The frame digests of the
+// fixtures with controller entries were re-recorded when each entry's dispatch gained its preview,
+// result and audit sequence (OA-UI-021, OA-UI-025, OA-UI-026); the rasters are unchanged.
+const DEFAULT_FRAMES: &str = "620ff9d21ebc58b1a55a188e2f7c31042519f9f55668f833238e31f913e7d3d1";
 const DEFAULT_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const PEAK_FRAMES: &str = "57897f3cdca6bda2e931b93b9d69bf8f5bb01be39019c2f8a58f9f49b7dbff7f";
+const PEAK_FRAMES: &str = "620ff9d21ebc58b1a55a188e2f7c31042519f9f55668f833238e31f913e7d3d1";
 const PEAK_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const HOUR_FRAMES: &str = "7e70f1a93c8727097c2d2b5769c475372f34ee6e69e3c937e91e340a564cec66";
+const HOUR_FRAMES: &str = "97a127b758ad7347322cf52bc83f24ef5148dc014d4cdb5d3db1d7be5a443848";
 const HOUR_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
 const MSAW_FRAMES: &str = "31bf1b44661feea18e27eef8cf1f7e613577d9e2791543dac526641c92d5a1e4";
 const MSAW_PIXELS: &str = "daea84cdbe0931adaa96a128db3cbcb571087572a22cb7673ef9ce3fedcbba03";
 const CLI_SESSION_FRAME_LINES: &str =
-    "a1cd2968d3d9b91bd6274f5cb25000b857861750fff443f2367d765ce23adc3f";
+    "dd8f5afafe4ca43faaf4ad97bb73d4f5b8f674b215284a3ebc833d9c7f2a254e";
 const CLI_MSAW_FRAME_LINES: &str =
     "7c1c231cf6214e307bade95bf32997fc36803adebd68847cb27dcd7a6b38ede6";
 
