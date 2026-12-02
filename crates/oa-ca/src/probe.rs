@@ -1117,7 +1117,8 @@ mod tests {
     #[test]
     fn either_flight_alone_makes_a_pair_unavailable() {
         let good = |address, byte| trajectory(address, byte, [0; 4], [10_000; 4]);
-        let spoil: [(fn(&mut ProbeTrajectory), ProbeRefusal); 4] = [
+        type Spoil = fn(&mut ProbeTrajectory);
+        let spoil: [(Spoil, ProbeRefusal); 4] = [
             (|t| t.centre = [0; 4], ProbeRefusal::InvalidIdentity),
             (
                 |t| t.reserved_sample_count[3] = 1,

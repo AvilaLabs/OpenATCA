@@ -521,14 +521,16 @@ pub fn probe_active_pair(
     b: &t::TrajectoryIssueInput<'_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
-    let sampled_a = sample_into(
+    // A flight that cannot be sampled leaves its trajectory seeded and empty, which the probe
+    // refuses as it refuses any empty pair.
+    sample_into(
         a,
         &mut scratch.offsets_a,
         &mut scratch.samples_a,
         &mut scratch.sampled_a,
         &mut scratch.legs_a,
     );
-    let sampled_b = sample_into(
+    sample_into(
         b,
         &mut scratch.offsets_b,
         &mut scratch.samples_b,
@@ -548,11 +550,6 @@ pub fn probe_active_pair(
         trajectory_a,
         trajectory_b,
     } = scratch;
-    if !(sampled_a && sampled_b) {
-        seed_trajectory(a, trajectory_a);
-        seed_trajectory(b, trajectory_b);
-        return probe_pair(trajectory_a, trajectory_b);
-    }
     probe_sampled(
         SampledFlight {
             input: a,
@@ -1442,4 +1439,22 @@ mod tests {
         refusal: Refusal::None,
         reserved: [0; 2],
     };
+
+    // The leg lengths a flight hands the predictor are the first `count` it computed, none when
+    // none were, and none when the count is more than the table holds.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_leg_slice_is_the_computed_lengths_and_no_more() {
+        let mut legs = EMPTY_ROUTE_LEGS;
+        assert!(legs.as_slice().is_empty());
+        for (slot, value) in legs.lengths.iter_mut().zip(1..) {
+            *slot = f64::from(value);
+        }
+        legs.count = 3;
+        assert_eq!(legs.as_slice(), &[1.0, 2.0, 3.0]);
+        legs.count = t::MAX_ROUTE_POINTS;
+        assert_eq!(legs.as_slice().len(), t::MAX_ROUTE_POINTS);
+        legs.count = t::MAX_ROUTE_POINTS + 1;
+        assert!(legs.as_slice().is_empty());
+    }
 }
