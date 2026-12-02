@@ -331,13 +331,13 @@ fn count_limits(input: &Input<'_>, near_miss: u32, room: usize) -> Result<(), Re
 fn build_rings<'a>(input: &Input<'a>) -> Vec<Work<'a>> {
     let mut order: Vec<&Sector<'a>> = input.sectors.iter().collect();
     order.sort_by_key(|s| s.id);
-    let mut rings = vec![Work {
+    let mut rings = Vec::from([Work {
         owner: Owner::Boundary,
         pts: input.boundary.ring,
         floor_ft: input.boundary.floor_ft,
         ceiling_ft: input.boundary.ceiling_ft,
         ccw: true,
-    }];
+    }]);
     for s in order {
         for (i, v) in s.volumes.iter().enumerate() {
             rings.push(Work {
