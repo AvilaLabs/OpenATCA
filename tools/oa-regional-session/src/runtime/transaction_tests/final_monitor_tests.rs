@@ -857,6 +857,12 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
             let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
             text.replace_range(i..to, "gw: X");
         }
+        // The first-report counters are new frame fields, not a change of any recorded output:
+        // the digest is taken without them.
+        while let Some(i) = text.find("first_reports_shown: ") {
+            let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
+            text.replace_range(i..to, "");
+        }
         digest.update(text.as_bytes()).expect("short message");
     }
     oa_sha256::to_hex(&digest.finalize())
@@ -873,6 +879,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // frame text.
 // Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
 // output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
+// Re-recorded for the first-report symbols: 92 of the 300 frames draw a symbol, so their frame hashes
+// move (the 300th does not); with the symbols off the digest is the old b849f23b...; with them on,
+// every track, alert, receipt and counter of all 300 frames is identical and only the hashes differ
+// (checked by dumping both runs). The digest is taken without the three new first-report counters.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -884,6 +894,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "b849f23b4db3f09051999277a2d044b7dd53b0ef2106cb75bc5d27173c49ccaf"
+        "3642b5875b9f685149e80c43a4a314fb699d85ce255147f7df784b8f38d7ea75"
     );
 }
