@@ -1781,6 +1781,48 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         q
     }
 
+    /// The cells of a point in the cell of coverage (`a`, `b`), at its centre.
+    fn cover_point(a: i32, b: i32) -> (i32, i32) {
+        (
+            ((f64::from(a) + 0.5) * COVER_CELL_DEG * 1e7) as i32,
+            ((f64::from(b) + 0.5) * COVER_CELL_DEG * 1e7) as i32,
+        )
+    }
+
+    // REQ: OA-MSAW-044
+    #[test]
+    fn the_covered_cells_are_the_cells_of_obstacles_and_the_gaps_a_ring_encloses() {
+        // No obstacle: no cell. One: its own cell, whatever the sign.
+        assert!(cover_cells(std::iter::empty()).is_empty());
+        for cell in [(20, 20), (0, 0), (-3, 7)] {
+            let got = cover_cells(std::iter::once(cover_point(cell.0, cell.1)));
+            assert_eq!(got, CellSet::from_iter([cell]));
+        }
+        // A row, however long, encloses nothing: the empty cells between are open to the edge.
+        let row = (0..5).filter(|b| *b != 2).map(|b| cover_point(10, b));
+        assert_eq!(
+            cover_cells(row),
+            CellSet::from_iter([(10, 0), (10, 1), (10, 3), (10, 4)])
+        );
+        // A closed ring of cells encloses its 3 by 3 inside, which is covered.
+        let ring: Vec<(i32, i32)> = (0..5)
+            .flat_map(|a| (0..5).map(move |b| (a, b)))
+            .filter(|&(a, b)| a == 0 || a == 4 || b == 0 || b == 4)
+            .collect();
+        assert_eq!(ring.len(), 16);
+        let got = cover_cells(ring.iter().map(|&(a, b)| cover_point(a, b)));
+        let all: CellSet<(i32, i32)> = (0..5).flat_map(|a| (0..5).map(move |b| (a, b))).collect();
+        assert_eq!(got, all);
+        // A ring with a gap in its wall is open: the inside is not covered.
+        let open = ring
+            .iter()
+            .filter(|&&c| c != (0, 2))
+            .map(|&(a, b)| cover_point(a, b));
+        let got = cover_cells(open);
+        assert_eq!(got.len(), 15);
+        assert!(!got.contains(&(2, 2)));
+    }
+
     /// Timing of the obstacle cell lookups: `cargo test --release obstacle_cell_timing -- --ignored --nocapture`.
     #[test]
     #[ignore]

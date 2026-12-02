@@ -10,10 +10,12 @@ use std::hash::{BuildHasher, Hash, Hasher};
 /// answers every lookup as it does with any hasher; only its iteration order differs. The hasher
 /// is unkeyed, so keys chosen to collide could slow a lookup, never change its answer; the keys
 /// are bounded grid cells.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct CellHasher(u64);
 
 const CELL_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+/// The state of a hasher that has taken no word: not zero, so that a zero word changes it.
+const CELL_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
 impl CellHasher {
     fn add(&mut self, word: u64) {
@@ -51,7 +53,7 @@ pub(crate) struct CellHash;
 impl BuildHasher for CellHash {
     type Hasher = CellHasher;
     fn build_hasher(&self) -> CellHasher {
-        CellHasher(0)
+        CellHasher(CELL_SEED)
     }
 }
 
@@ -185,12 +187,14 @@ mod tests {
     #[test]
     fn every_integer_width_and_byte_string_changes_the_hash() {
         let h = |f: &dyn Fn(&mut CellHasher)| {
-            let mut x = CellHasher(0);
+            let mut x = CellHash.build_hasher();
             f(&mut x);
             x.finish()
         };
-        let empty = h(&|_| {});
-        assert_eq!(empty, 0);
+        // The exact hashes: the seed, one word, and a key of two words.
+        assert_eq!(h(&|_| {}), 0x2545_F491_6A29_298C);
+        assert_eq!(h(&|x| x.write_u32(1)), 0x46D1_BD6B_1112_9524);
+        assert_eq!(CellHash.hash_one((3i32, -4i32)), 0xB421_E13E_915E_48C9);
         let (a, b) = (h(&|x| x.write_u32(1)), h(&|x| x.write_u32(2)));
         assert!(a != 0 && b != 0 && a != b);
         let (a, b) = (h(&|x| x.write_u64(1)), h(&|x| x.write_u64(2)));
@@ -202,7 +206,7 @@ mod tests {
         let (a, b) = (h(&|x| x.write(b"ab")), h(&|x| x.write(b"ba")));
         assert!(a != 0 && b != 0 && a != b);
         assert_eq!(h(&|x| x.write(b"ab")), h(&|x| x.write(b"ab")));
-        assert_ne!(h(&|x| x.write(b"")), h(&|x| x.write(b"\x01")));
+        assert_ne!(h(&|x| x.write(b"")), h(&|x| x.write(b"\0")));
         // Words are folded in order, and the same word is the same on every width of the word.
         assert_ne!(
             h(&|x| {
