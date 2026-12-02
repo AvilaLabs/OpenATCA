@@ -75,6 +75,13 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
                 .expect("a digit ends");
         text.replace_range(i..to, "gw: X");
     }
+    // The first-report counters are a new frame field, not a change of any recorded output.
+    if let Some(i) = text.find("first_reports: FirstReportStats") {
+        let to = i + text[i..]
+            .find("ground_transitions_applied: ")
+            .expect("the next field follows");
+        text.replace_range(i..to, "");
+    }
     text
 }
 
