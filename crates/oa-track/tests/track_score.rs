@@ -9,13 +9,13 @@
 )]
 
 use oa_geo::aeqd::{frame_new, unproject, Frame};
-use oa_track::esassp::TruthIdent;
+use oa_track::esassp::{Esassp, TruthIdent};
 use oa_track::track_score::{
     percentiles, score_tracks, score_tracks_ident, Scorecard, TruthPoint, DEFAULT_PARAMS,
 };
 use oa_track::{
     output_new, output_push, OutRow, TrackOutput, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
-    RADAR_KEY_BASE,
+    O_TICK, RADAR_KEY_BASE,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -865,4 +865,261 @@ fn esassp_own_targets_reuse_the_scorecards_swaps_and_duplicates() {
     assert!(dup
         .render("dup")
         .ends_with("duplicate tracks 1 (target 0) FAIL"));
+}
+
+/// Flights path(1..), each tracked exactly with updates every 6 s except at `skip_s[k]`.
+fn tracked_with_skips(skips: &[&[i64]], to_s: i64) -> (Vec<Path>, TrackOutput) {
+    let ps: Vec<Path> = (0..skips.len())
+        .map(|k| path(k as u32 + 1, 20_000.0 * k as f64, 0, to_s))
+        .collect();
+    let mut o = out();
+    for (k, skip) in skips.iter().enumerate() {
+        follow_updates(&mut o, k as u32 + 1, &ps[k], skip);
+    }
+    (ps, o)
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_gap_of_exactly_three_periods_is_not_long_and_each_longer_one_is() {
+    // Truth 0..=120 every 6 s (21 periods) for three flights; the long-gap limit is 3 periods =
+    // 18 s. Flight A misses 60 and 66: 18 updated, 54 then 72 is 18 s, not long. B misses 60 to 72:
+    // 54 then 78 is 24 s, long. C misses 60 to 78: 54 then 84 is 30 s, long. Positions with a
+    // predecessor: A 19 - 1 = 18, B 18 - 1 = 17, C 17 - 1 = 16.
+    let (ps, o) = tracked_with_skips(&[&[60, 66], &[60, 66, 72], &[60, 66, 72, 78]], 120);
+    let e = score(&ps, &o).esassp;
+    assert_eq!((e.gap_positions, e.gap_long), (51, 2));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_update_probability_of_exactly_97_percent_meets_the_limit_and_96_does_not() {
+    // 100 scoring times (0 to 594 s). Flight A updated at 97 of them: 0.97 meets the limit.
+    // Flight B at 96: it does not.
+    let (ps, o) = tracked_with_skips(&[&[60, 300, 498], &[60, 300, 498, 534]], 594);
+    let e = score(&ps, &o).esassp;
+    assert_eq!(e.pu_flights, 2);
+    assert!((e.pu_min - 0.96).abs() < 1e-12, "{}", e.pu_min);
+    assert_eq!(e.pu_meeting, 0.5);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_period_with_only_tick_rows_is_not_updated() {
+    // One flight, 21 scoring times, a row every second. Rows from 55 s to 72 s are fixed-rate
+    // ticks: the periods (54, 60], (60, 66] and (66, 72] have no other row, so 18 of 21 are
+    // updated and 78 follows 54, 24 s = 4 periods.
+    let ps = [path(1, 0.0, 0, 120)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    for r in 0..o.t_ns.len() {
+        if (55..=72).contains(&((o.t_ns[r] - T0) / NS)) {
+            o.flags[r] |= O_TICK;
+        }
+    }
+    let e = score(&ps, &o).esassp;
+    assert!((e.pu_min - 18.0 / 21.0).abs() < 1e-12, "{}", e.pu_min);
+    assert_eq!((e.gap_positions, e.gap_long), (17, 1));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_flight_never_tracked_has_no_position_rms_but_counts_for_update() {
+    let ps = [path(1, 0.0, 0, 60), path(2, 20_000.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 60, (100.0, 0.0, 0.0));
+    let e = score(&ps, &o).esassp;
+    assert_eq!(e.rms_flights, 1);
+    assert!(near(e.rms_p50, 100.0) && near(e.rms_max, 100.0));
+    assert_eq!(e.pu_flights, 2);
+    assert_eq!(e.pu_min, 0.0);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_false_tracks_use_the_true_distance_east_and_north_and_three_reports_are_enough() {
+    // One flight, tracked exactly. False tracks that never claim it, at fixed offsets from it:
+    // 12 km east and 9 km north is 15 km (8.1 NM: within 9 NM, not within 7 NM); 5 km and 6 km
+    // east (2.7 and 3.2 NM: both); 5 km east with three reports (counted, not short); 5 km east
+    // with two reports (short); 30 km north (away).
+    let ps = [path(1, 0.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 60, EXACT);
+    follow(&mut o, 100, &ps[0], 0, 60, (12_000.0, 9_000.0, 0.0));
+    follow(&mut o, 101, &ps[0], 0, 60, (5_000.0, 0.0, 0.0));
+    follow(&mut o, 102, &ps[0], 0, 60, (6_000.0, 0.0, 0.0));
+    follow_with(&mut o, 103, &ps[0], (0, 12, 6), (5_000.0, 0.0, 0.0), true);
+    follow_with(&mut o, 104, &ps[0], (0, 6, 6), (5_000.0, 0.0, 0.0), true);
+    follow(&mut o, 105, &ps[0], 0, 60, (0.0, 30_000.0, 0.0));
+    let c = score(&ps, &o);
+    assert_eq!(c.false_tracks, 6);
+    let e = c.esassp;
+    assert_eq!(
+        (
+            e.false_near_3nm,
+            e.false_near_5nm,
+            e.false_away,
+            e.false_short
+        ),
+        (4, 3, 1, 1)
+    );
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_identity_code_is_compared_only_when_track_and_truth_both_have_one() {
+    let ps = [path(1, 0.0, 0, 60)];
+    // The track shows a code, the truth has none.
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 60, EXACT);
+    set_ident(&mut o, 1, |_| 0o1111);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, NO_ADDR)], &o);
+    assert_eq!(c.esassp.id_compared, 0);
+    // The truth has a code, the track none.
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, 0o2222, NO_ADDR)], &o);
+    assert_eq!(c.esassp.id_compared, 0);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_the_first_radar_handle_key_has_no_address_and_the_key_below_it_has() {
+    let ps = [path(1, 0.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, RADAR_KEY_BASE, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 9)], &o);
+    assert_eq!(c.esassp.id_compared, 0);
+    let key = RADAR_KEY_BASE - 1;
+    let mut o = out();
+    follow(&mut o, key, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, key)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 0));
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 9)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 11));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_an_identity_sample_without_a_code_or_with_the_same_code_is_no_change() {
+    // Truth codes 1111, none, 2222, 2222: no pair is a change (a code appearing from none, or
+    // vanishing, or repeating).
+    let ps = [path(1, 0.0, 0, 120)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    let ids = [
+        ident(1, 0, 0o1111, NO_ADDR),
+        ident(1, 30, NO_IDENT, NO_ADDR),
+        ident(1, 60, 0o2222, NO_ADDR),
+        ident(1, 90, 0o2222, NO_ADDR),
+    ];
+    let c = score_id(&ps, &ids, &o);
+    assert_eq!((c.esassp.idchg, c.esassp.idchg_unshown), (0, 0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_code_shown_only_from_the_next_change_on_does_not_answer_the_earlier_change() {
+    // Truth 1111, 2222 from 60 s, 3333 from 120 s. The track shows 2222 only from 120 s (the time
+    // of the next change) and 3333 from 132 s. The first change was never shown in its own span
+    // [60, 120); the second is shown at 132 s, 12 s late.
+    let ps = [path(1, 0.0, 0, 150)];
+    let ids = [
+        ident(1, 0, 0o1111, NO_ADDR),
+        ident(1, 60, 0o2222, NO_ADDR),
+        ident(1, 120, 0o3333, NO_ADDR),
+    ];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 150, EXACT);
+    set_ident(&mut o, 1, |t| match t {
+        ..=119 => 0o1111,
+        120..=131 => 0o2222,
+        _ => 0o3333,
+    });
+    let e = score_id(&ps, &ids, &o).esassp;
+    assert_eq!((e.idchg, e.idchg_unshown), (2, 1));
+    assert_eq!((e.idchg_p95, e.idchg_max), (12.0, 12.0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_the_delay_counts_from_the_change_and_ignores_rows_before_it() {
+    // Truth 1111, then 2222 from 60 s. The track already shows 2222 from 54 s: the first row at
+    // or after the change shows it, so the delay is 0, not minus 6 and not 1.
+    let ps = [path(1, 0.0, 0, 120)];
+    let ids = [ident(1, 0, 0o1111, NO_ADDR), ident(1, 60, 0o2222, NO_ADDR)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    set_ident(&mut o, 1, |t| if t >= 54 { 0o2222 } else { 0o1111 });
+    let e = score_id(&ps, &ids, &o).esassp;
+    assert_eq!((e.idchg, e.idchg_unshown), (1, 0));
+    assert_eq!((e.idchg_p95, e.idchg_max), (0.0, 0.0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_zero_span_has_an_infinite_rate_and_a_rate_is_per_hour() {
+    let text = Esassp::default().render(0, 0);
+    assert!(
+        text.contains("0 within 9 NM (inf/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (inf/h, limit 2/h at 5 NM) PASS"),
+        "{text}"
+    );
+    let e = Esassp {
+        false_near_3nm: 1,
+        false_near_5nm: 1,
+        ..Esassp::default()
+    };
+    let text = e.render(0, 0);
+    assert!(
+        text.contains("1 within 9 NM (inf/h, limit 1/h at 3 NM) FAIL, 1 within 7 NM (inf/h, limit 2/h at 5 NM) FAIL"),
+        "{text}"
+    );
+    // Half an hour: 3 in 0.5 h is 6/h, 1 is 2/h, the limit itself.
+    let e = Esassp {
+        hours: 0.5,
+        false_near_3nm: 3,
+        false_near_5nm: 1,
+        ..Esassp::default()
+    };
+    let text = e.render(0, 0);
+    assert!(
+        text.contains("3 within 9 NM (6.00/h, limit 1/h at 3 NM) FAIL, 1 within 7 NM (2.00/h, limit 2/h at 5 NM) PASS"),
+        "{text}"
+    );
+    // One hour: 1 is 1/h, the 3 NM limit itself; 3 is over the 5 NM limit.
+    let e = Esassp {
+        hours: 1.0,
+        false_near_3nm: 1,
+        false_near_5nm: 3,
+        ..Esassp::default()
+    };
+    let text = e.render(0, 0);
+    assert!(
+        text.contains("1 within 9 NM (1.00/h, limit 1/h at 3 NM) PASS, 3 within 7 NM (3.00/h, limit 2/h at 5 NM) FAIL"),
+        "{text}"
+    );
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_identity_delay_verdicts_need_every_change_shown_and_the_max_within_the_limit() {
+    let verdicts = |unshown: u64, max: f64| {
+        let e = Esassp {
+            idchg: 2,
+            idchg_unshown: unshown,
+            idchg_max: max,
+            ..Esassp::default()
+        };
+        e.render(0, 0)
+    };
+    for (unshown, max, want) in [
+        (1, 10.0, "(limit 15 s at 3 NM FAIL, 24 s at 5 NM FAIL)"),
+        (0, 15.0, "(limit 15 s at 3 NM PASS, 24 s at 5 NM PASS)"),
+        (0, 15.5, "(limit 15 s at 3 NM FAIL, 24 s at 5 NM PASS)"),
+        (0, 24.0, "(limit 15 s at 3 NM FAIL, 24 s at 5 NM PASS)"),
+        (0, 24.5, "(limit 15 s at 3 NM FAIL, 24 s at 5 NM FAIL)"),
+    ] {
+        let text = verdicts(unshown, max);
+        assert!(text.contains(want), "{unshown} {max}: {text}");
+    }
 }
