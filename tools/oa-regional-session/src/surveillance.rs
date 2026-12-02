@@ -10603,7 +10603,7 @@ mod tests {
     }
 
     // A recorded span that points at rows which are not data-block text is an error, not a block.
-    // REQ: OA-REG-019, OA-DSP-078
+    // REQ: OA-REG-019, OA-DSP-100
     #[test]
     fn a_span_over_rows_that_are_not_block_text_is_refused() {
         let projection = block_projection();
@@ -10623,7 +10623,7 @@ mod tests {
     // Random scenes of targets on a grid whose cells are one block pitch (14 px) tall: many
     // stacked pairs and triples with every mix of row counts. Every displayed target gets exactly
     // its own rows, at its own position, and the layout pass never refuses the frame.
-    // REQ: OA-REG-019, OA-DSP-078
+    // REQ: OA-REG-019, OA-DSP-100
     #[test]
     fn random_stacked_columns_give_every_target_its_own_rows() {
         let projection = block_projection();
@@ -10785,7 +10785,7 @@ mod tests {
     // would. Real traffic (whole-US hour, second 254) drew this and the layout pass refused the
     // frame, which failed the session: the upper block took the lower block's rows and the lower
     // found none.
-    // REQ: OA-REG-019, OA-DSP-078
+    // REQ: OA-REG-019, OA-DSP-100
     #[test]
     fn stacked_blocks_one_pitch_apart_each_keep_their_own_rows() {
         let projection = block_projection();

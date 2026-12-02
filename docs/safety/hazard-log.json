@@ -276,6 +276,7 @@
     "OA-DSP-097",
     "OA-DSP-098",
     "OA-DSP-099",
+    "OA-DSP-100",
     "OA-E1-002",
     "OA-ENC-023",
     "OA-FEED-001",
@@ -6026,6 +6027,7 @@
         "OA-DSP-085",
         "OA-DSP-098",
         "OA-DSP-099",
+        "OA-DSP-100",
         "OA-DSP-041",
         "OA-DSP-042",
         "OA-DSP-043",
@@ -6735,6 +6737,26 @@
           "requirement_id": "OA-DSP-099",
           "file": "crates/oa-scope-replay/tests/replay.rs",
           "test_name": "an_unknown_measurement_age_is_marked_and_never_read_as_fresh"
+        },
+        {
+          "requirement_id": "OA-DSP-100",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "block_spans_record_each_targets_own_text_rows"
+        },
+        {
+          "requirement_id": "OA-DSP-100",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "stacked_blocks_one_pitch_apart_each_keep_their_own_rows"
+        },
+        {
+          "requirement_id": "OA-DSP-100",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "random_stacked_columns_give_every_target_its_own_rows"
+        },
+        {
+          "requirement_id": "OA-DSP-100",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_span_over_rows_that_are_not_block_text_is_refused"
         }
       ],
       "proof_refs": []
@@ -14178,6 +14200,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "A track built on old surveillance must not be taken for a fresh one; OLD nn gives the age of the newest measurement and OLD? says it is unknown, never fresh."
+    },
+    {
+      "id": "OA-DSP-100",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A data block matched to the wrong target misleads the controller, and a refused frame ended the session on real traffic; rows recorded per target while drawing cannot be swapped by spacing."
     },
     {
       "id": "OA-E1-002",

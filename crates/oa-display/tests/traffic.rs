@@ -2105,7 +2105,7 @@ fn the_old_flag_needs_an_age_from_the_boundary_to_the_largest() {
 
 // The rows of each target's data block, by position in the set: the first text row and the count,
 // none for a target off the map, and rows in drawing order.
-// REQ: OA-DSP-078
+// REQ: OA-DSP-100
 #[test]
 fn block_spans_record_each_targets_own_text_rows() {
     let mut first = plain(ORD.0, ORD.1);
