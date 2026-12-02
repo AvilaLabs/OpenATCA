@@ -60,7 +60,11 @@ jobs:
           cd /opt/openatca-build/src
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export TZ=UTC LC_ALL=C
-          export RUSTFLAGS="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup"
+          # The system ld differs between the images (binutils 2.38 and 2.42 merge and order strings
+          # differently), so link with the lld that ships inside the pinned toolchain.
+          gcc_ld="$(rustc +1.89.0 --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld"
+          test -x "$gcc_ld/ld.lld"
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup -C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld"
           echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME checkout=$GITHUB_WORKSPACE/$CHECKOUT"
           cargo +1.89.0 build --workspace --release --locked --offline --bins --target "$TARGET"
           out="$RUNNER_TEMP/repro-out"
@@ -84,6 +88,9 @@ jobs:
           retention-days: 7
   compare:
     name: compare (${{ matrix.target }})
+    # The glibc target links the image's own crt files and libc_nonshared (and records the image's
+    # gcc in .comment), so it differs across images; it is reported, the static musl build gates.
+    continue-on-error: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
     needs: build
     if: ${{ !cancelled() }}
     strategy:
