@@ -14,6 +14,8 @@ workspace = true
 oa-adsb = { path = "../oa-adsb" }
 # Pure category and jump-rule model; the shell decoder remains in oa-adsb.
 oa-adsb-model = { path = "../oa-adsb-model" }
+# CAT048 target reports are walked here (shell), then converted to radar plots (core).
+oa-asterix = { path = "../oa-asterix" }
 oa-track-core = { path = "../oa-track-core" }
 oa-geo = { path = "../oa-geo" }
 oa-ieee = { path = "../oa-ieee" }

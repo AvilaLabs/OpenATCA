@@ -3,6 +3,7 @@
 //! modules are re-exported at the crate root, so `oa_track::radar` is `oa_track::core::radar`.
 
 pub mod assoc;
+pub mod cat048;
 pub mod coarse;
 pub(crate) mod coarse_polar;
 pub mod fixed_map;

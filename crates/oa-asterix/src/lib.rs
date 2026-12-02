@@ -52,7 +52,7 @@ pub mod wire;
 
 pub use block::{
     decode_block, decode_block_at, decode_block_at_with, decode_block_with, decode_stream,
-    encode_block, encode_block_with, Block,
+    encode_block, encode_block_with, visit_cat048_block, Block, BlockSummary,
 };
 pub use common::{
     e7_to_raw, ms_to_time128, raw_to_e7, time128_to_ms, Ident, Mode3a, RawItem, RawPosition,

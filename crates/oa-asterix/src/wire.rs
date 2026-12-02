@@ -278,14 +278,18 @@ pub(crate) fn compound_join(parts: &[(usize, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// The FRNs set in an FSPEC and the offset just past it.
+/// Limit: FRNs set in one FSPEC (the longest UAP has 49 slots).
+pub(crate) const MAX_FRNS: usize = 64;
+
+/// The FRNs set in an FSPEC, in `frns[..n]`, and the offset just past it: `(n, offset)`.
 fn parse_fspec(
     buf: &[u8],
     start: usize,
     uap: &Uap,
-) -> Result<(Vec<u8>, usize), (ErrorKind, usize)> {
+    frns: &mut [u8; MAX_FRNS],
+) -> Result<(usize, usize), (ErrorKind, usize)> {
     let max_octets = uap.slots.len() / 7;
-    let mut frns = Vec::new();
+    let mut n = 0usize;
     let mut at = start;
     let mut octets = 0usize;
     loop {
@@ -301,8 +305,12 @@ fn parse_fspec(
                 Some(Slot::Unused) | None => {
                     return Err((ErrorKind::UnknownUapSlot { frn }, at));
                 }
-                Some(_) => frns.push(frn),
+                Some(_) => match frns.get_mut(n) {
+                    Some(slot) => *slot = frn,
+                    None => return Err((ErrorKind::FspecTooLong, at)),
+                },
             }
+            n += 1;
         }
         octets += 1;
         at += 1;
@@ -316,10 +324,10 @@ fn parse_fspec(
             return Err((ErrorKind::FspecTooLong, at - 1));
         }
     }
-    if frns.is_empty() {
+    if n == 0 {
         return Err((ErrorKind::EmptyFspec, start));
     }
-    Ok((frns, at))
+    Ok((n, at))
 }
 
 fn err(cat: u8, record: u32, item: u16, sub: u8, offset: usize, kind: ErrorKind) -> AsterixError {
@@ -341,18 +349,22 @@ fn item_id(slot: &Slot) -> u16 {
     }
 }
 
-/// Splits one record that starts at `start` in `buf` (which ends where the block ends).
-/// `base` is added to offsets in errors.
-fn parse_record(
+/// Splits one record that starts at `start` in `buf` (which ends where the block ends) into
+/// `spans[..n]`. Returns `(n, end of the record)`. `base` is added to offsets in errors. No
+/// allocation.
+pub(crate) fn walk_record(
     buf: &[u8],
     start: usize,
     uap: &Uap,
     index: u32,
     base: usize,
-) -> Result<(RawRecord, usize), AsterixError> {
+    spans: &mut [Span; MAX_FRNS],
+) -> Result<(usize, usize), AsterixError> {
     let cat = uap.cat;
-    let (frns, mut at) =
-        parse_fspec(buf, start, uap).map_err(|(k, o)| err(cat, index, NO_ITEM, 0, base + o, k))?;
+    let mut frns = [0u8; MAX_FRNS];
+    let (n, mut at) = parse_fspec(buf, start, uap, &mut frns)
+        .map_err(|(k, o)| err(cat, index, NO_ITEM, 0, base + o, k))?;
+    let frns = frns.get(..n).unwrap_or(&[]);
     for m in uap.mandatory {
         if !frns.contains(m) {
             return Err(err(
@@ -365,8 +377,7 @@ fn parse_record(
             ));
         }
     }
-    let mut spans = Vec::with_capacity(frns.len());
-    for frn in frns {
+    for (i, &frn) in frns.iter().enumerate() {
         let Some(slot) = slot_of(uap, frn) else {
             return Err(err(
                 cat,
@@ -397,28 +408,31 @@ fn parse_record(
         };
         let end = walk_field(buf, at, field)
             .map_err(|f| err(cat, index, item_id(slot), f.sub, base + f.at, f.kind))?;
-        spans.push(Span {
-            frn,
-            start: at,
-            end,
-        });
+        if let Some(s) = spans.get_mut(i) {
+            *s = Span {
+                frn,
+                start: at,
+                end,
+            };
+        }
         at = end;
     }
-    Ok((RawRecord { spans }, at))
+    Ok((n, at))
 }
 
-/// Parses one data block at the start of `buf`. `base` is the offset of `buf[0]` in the
-/// caller's stream; offsets in errors include it. The bytes after LEN are not looked at.
-pub fn parse_block(buf: &[u8], base: usize) -> Result<RawBlock, AsterixError> {
-    parse_block_with(buf, base, Cat021Edition::Ed27)
-}
-
-/// [`parse_block`] with CAT021 read as edition `ed`.
-pub fn parse_block_with(
+/// Walks the framing of one data block at the start of `buf` and calls `each(body, uap, spans,
+/// index)` for every record, in order, with the record's items in FRN order. Returns the
+/// category, LEN and number of records. A refusal stops the walk; records before it have
+/// already been passed to `each`. No allocation. `base` is added to offsets in errors.
+pub(crate) fn walk_block<F>(
     buf: &[u8],
     base: usize,
     ed: Cat021Edition,
-) -> Result<RawBlock, AsterixError> {
+    mut each: F,
+) -> Result<(u8, usize, usize), AsterixError>
+where
+    F: FnMut(&[u8], &Uap, &[Span], u32) -> Result<(), AsterixError>,
+{
     let (Some(&cat), Some(&l0), Some(&l1)) = (buf.first(), buf.get(1), buf.get(2)) else {
         return Err(err(
             buf.first().copied().unwrap_or(0),
@@ -471,11 +485,16 @@ pub fn parse_block_with(
             ErrorKind::EmptyBlock,
         ));
     }
-    let mut records = Vec::new();
+    let mut spans = [Span {
+        frn: 0,
+        start: 0,
+        end: 0,
+    }; MAX_FRNS];
+    let mut count = 0usize;
     let mut at = BLOCK_HEADER_LEN;
     while at < len {
-        let index = u32::try_from(records.len()).unwrap_or(u32::MAX);
-        if records.len() >= MAX_RECORDS_PER_BLOCK {
+        let index = u32::try_from(count).unwrap_or(u32::MAX);
+        if count >= MAX_RECORDS_PER_BLOCK {
             return Err(err(
                 cat,
                 index,
@@ -485,10 +504,33 @@ pub fn parse_block_with(
                 ErrorKind::TooManyRecords,
             ));
         }
-        let (rec, next) = parse_record(body, at, uap, index, base)?;
-        records.push(rec);
+        let (n, next) = walk_record(body, at, uap, index, base, &mut spans)?;
+        each(body, uap, spans.get(..n).unwrap_or(&[]), index)?;
+        count += 1;
         at = next;
     }
+    Ok((cat, len, count))
+}
+
+/// Parses one data block at the start of `buf`. `base` is the offset of `buf[0]` in the
+/// caller's stream; offsets in errors include it. The bytes after LEN are not looked at.
+pub fn parse_block(buf: &[u8], base: usize) -> Result<RawBlock, AsterixError> {
+    parse_block_with(buf, base, Cat021Edition::Ed27)
+}
+
+/// [`parse_block`] with CAT021 read as edition `ed`.
+pub fn parse_block_with(
+    buf: &[u8],
+    base: usize,
+    ed: Cat021Edition,
+) -> Result<RawBlock, AsterixError> {
+    let mut records = Vec::new();
+    let (cat, len, _) = walk_block(buf, base, ed, |_, _, spans, _| {
+        records.push(RawRecord {
+            spans: spans.to_vec(),
+        });
+        Ok(())
+    })?;
     Ok(RawBlock { cat, len, records })
 }
 

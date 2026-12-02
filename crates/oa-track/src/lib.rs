@@ -35,7 +35,7 @@ pub use crate::core::{
     assoc, coarse, fixed_map, fusion_params, output_hash, params, radar, registration, scoring,
     track_score, types,
 };
-pub use crate::shell::{adsb, footprint, fusion, synth_truth};
+pub use crate::shell::{adsb, cat048, footprint, fusion, synth_truth};
 pub use oa_track_core::types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_checkpoint, log_new,
     output_checkpoint, output_clear, output_len, output_new, output_push, to_e7, Measurement,

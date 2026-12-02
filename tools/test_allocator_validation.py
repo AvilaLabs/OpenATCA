@@ -37,6 +37,7 @@ def result(injected=False):
             "ca_cycle_shared_probe_degraded_overload",
             "sua_probe_schedule_and_capacity_refusal",
             "runway_final_monitor_arv_degraded_capacity",
+            "radar_cat048_plots_refusals_malformed",
         ],
         "route_ids": [
             'safety_banner_clamp', 'safety_banner_draw', 'safety_build_error',
@@ -130,7 +131,7 @@ def result(injected=False):
             'route_airway_expansion',
             'route_procedure_transition',
             'route_atomic_refusal',
-            'ca_cycle', 'ca_shared_probe', 'sua_probe', 'final_monitor_update', 'arv_evaluate',
+            'ca_cycle', 'ca_shared_probe', 'sua_probe', 'final_monitor_update', 'arv_evaluate', 'radar_cat048_walk', 'radar_cat048_plots', 'radar_cat048_record',
         ],
         "controls": {"alloc": 2, "zeroed": 1, "realloc": 1, "overflow": False},
         "tracker": {
@@ -233,6 +234,10 @@ def result(injected=False):
                       "overflow": False, "normal": 1, "degraded": 1, "overload": 1, "injected": injected},
         "runway_final_arv": {"alloc": 1 if injected else 0, "zeroed": 0, "realloc": 0,
                              "overflow": False, "normal": 2, "degraded": 1, "overload": 1, "injected": injected},
+        "radar_cat048": {"alloc": 1 if injected else 0, "zeroed": 0, "realloc": 0,
+                         "overflow": False, "calls": 11, "plots": 19, "refused": 50,
+                         "output_full": 1, "malformed_blocks": 1, "other_category_records": 10,
+                         "codes_dropped": 18, "injected": injected},
     }
 
 

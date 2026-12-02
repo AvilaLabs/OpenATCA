@@ -158,6 +158,74 @@ fn fixed(b: &[u8], n: usize) -> Result<u32, ErrorKind> {
     Ok(v)
 }
 
+/// The fields of one CAT048 record the tracker's plot adapter reads, without the heap: the
+/// items [`Cat048`] holds as plain values, and nothing else. Every other item is checked for
+/// well-formedness exactly as [`crate::decode_block`] checks it and then left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// A7.2: transient, one per record on the stack
+pub struct Cat048View {
+    /// I048/010.
+    pub source: SourceId,
+    /// I048/140, 1/128 s since midnight.
+    pub time_of_day: Option<u32>,
+    /// I048/040.
+    pub polar: Option<Polar>,
+    /// I048/070.
+    pub mode3a: Option<Mode3a>,
+    /// I048/090.
+    pub flight_level: Option<FlightLevel048>,
+    /// I048/220, 24 bits.
+    pub address: Option<u32>,
+}
+
+/// [`decode_item`] without allocation, for the items whose bytes can still be refused after the
+/// walk has framed them: the same refusal for the same bytes, and only the fields of
+/// [`Cat048View`] kept. Every other item is a fixed, extended or repetitive item whose bytes
+/// the walk has already fully checked, or the compound I048/130, whose primary subfield is one
+/// octet and so cannot be non-minimal.
+pub(crate) fn view_item(v: &mut Cat048View, frn: u8, b: &[u8]) -> Result<(), ErrorKind> {
+    match frn {
+        1 => {
+            v.source = SourceId {
+                sac: first(b)?,
+                sic: *b.get(1).ok_or(ErrorKind::Truncated)?,
+            }
+        }
+        2 => v.time_of_day = Some(fixed(b, 3)?),
+        4 => {
+            let w = fixed(b, 4)?;
+            v.polar = Some(Polar {
+                rho: (w >> 16) as u16,
+                theta: (w & 0xFFFF) as u16,
+            });
+        }
+        5 => {
+            let w = fixed(b, 2)?;
+            v.mode3a = Some(Mode3a {
+                not_validated: w >> 15 & 1 == 1,
+                garbled: w >> 14 & 1 == 1,
+                l_or_change: w >> 13 & 1 == 1,
+                code: (w & 0xFFF) as u16,
+            });
+        }
+        6 => {
+            let w = fixed(b, 2)?;
+            v.flight_level = Some(FlightLevel048 {
+                not_validated: w >> 15 & 1 == 1,
+                garbled: w >> 14 & 1 == 1,
+                raw: sext(w & 0x3FFF, 14) as i16,
+            });
+        }
+        8 => v.address = Some(fixed(b, 3)?),
+        // Six zero octets are "no identification", kept raw; any other code must be valid.
+        9 => {
+            decode_ident_opt(b)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Decodes the item `bytes` of FRN `frn` into `rec`; `Ok(false)` if the FRN is not typed here.
 pub(crate) fn decode_item(rec: &mut Cat048, frn: u8, b: &[u8]) -> Result<bool, ErrorKind> {
     match frn {

@@ -26,9 +26,9 @@ class FuzzShardTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(shard.FuzzShardError):
                 shard.cargo_fuzz_listing(payload, declared)
 
-    def test_five_shards_cover_all_23_targets_exactly_once_and_balance(self):
+    def test_five_shards_cover_all_24_targets_exactly_once_and_balance(self):
         targets = shard.cargo_bin_inventory(REPO / "fuzz" / "Cargo.toml")
-        self.assertEqual(len(targets), 23)
+        self.assertEqual(len(targets), 24)
         shards = [shard.targets_for_shard(targets, i) for i in range(5)]
         flattened = [target for group in shards for target in group]
         self.assertEqual(sorted(flattened), targets)

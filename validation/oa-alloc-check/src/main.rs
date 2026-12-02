@@ -6,11 +6,13 @@ mod allocator;
 mod display_window;
 mod nam_window;
 mod pending_windows;
+mod radar_window;
 mod route_window;
 mod safety_window;
 use display_window::{display_window, DisplayEvidence};
 use nam_window::{nam_session_window, NamEvidence};
 use pending_windows::{adsb_pending_window, plot_pending_window, PendingWindowEvidence};
+use radar_window::{radar_window, RadarEvidence};
 use route_window::{route_converter_window, RouteEvidence};
 use safety_window::{safety_window, SafetyEvidence};
 
@@ -148,6 +150,7 @@ struct AllocationEvidence<'a> {
     display_frame: &'a DisplayEvidence,
     safety: &'a SafetyEvidence,
     route_conversion: &'a RouteEvidence,
+    radar: &'a RadarEvidence,
     ca: &'a advanced_windows::WindowEvidence,
     sua: &'a advanced_windows::WindowEvidence,
     runway: &'a advanced_windows::WindowEvidence,
@@ -172,6 +175,7 @@ fn emit_evidence(
         display_frame,
         safety,
         route_conversion,
+        radar,
         ca,
         sua,
         runway,
@@ -377,8 +381,8 @@ fn emit_evidence(
         safety.banner_hidden,
         safety.error_builds,
     );
-    json=json.replace("\"safety_state_inhibit_display\"", "\"safety_state_inhibit_display\",\"airspace_route_direct_airway_procedure_atomic_refusal\",\"ca_cycle_shared_probe_degraded_overload\",\"sua_probe_schedule_and_capacity_refusal\",\"runway_final_monitor_arv_degraded_capacity\"");
-    json=json.replace("\"tracker_update\"]", "\"tracker_update\",\"route_direct_fix_identity\",\"route_airway_expansion\",\"route_procedure_transition\",\"route_atomic_refusal\",\"ca_cycle\",\"ca_shared_probe\",\"sua_probe\",\"final_monitor_update\",\"arv_evaluate\"]");
+    json=json.replace("\"safety_state_inhibit_display\"", "\"safety_state_inhibit_display\",\"airspace_route_direct_airway_procedure_atomic_refusal\",\"ca_cycle_shared_probe_degraded_overload\",\"sua_probe_schedule_and_capacity_refusal\",\"runway_final_monitor_arv_degraded_capacity\",\"radar_cat048_plots_refusals_malformed\"");
+    json=json.replace("\"tracker_update\"]", "\"tracker_update\",\"route_direct_fix_identity\",\"route_airway_expansion\",\"route_procedure_transition\",\"route_atomic_refusal\",\"ca_cycle\",\"ca_shared_probe\",\"sua_probe\",\"final_monitor_update\",\"arv_evaluate\",\"radar_cat048_walk\",\"radar_cat048_plots\",\"radar_cat048_record\"]");
     let _ = json.pop();
     json.push_str(&format!(
         ",\"route_conversion\":{{\"overflow\":{},\"alloc\":{},\"zeroed\":{},\"realloc\":{},\"iterations\":{},\"direct_points\":{},\"airway_points\":{},\"procedure_points\":{},\"connected_links\":{},\"refusals\":{},\"atomic_empty\":{},\"recoveries\":{},\"work_used\":{},\"work_limit\":{},\"injection_check_passed\":{}}},\"ca_cycle_probe\":{{\"overflow\":{},\"alloc\":{},\"zeroed\":{},\"realloc\":{},\"normal\":{},\"degraded\":{},\"overload\":{},\"injected\":{}}},\"sua_probe\":{{\"overflow\":{},\"alloc\":{},\"zeroed\":{},\"realloc\":{},\"normal\":{},\"degraded\":{},\"overload\":{},\"injected\":{}}},\"runway_final_arv\":{{\"overflow\":{},\"alloc\":{},\"zeroed\":{},\"realloc\":{},\"normal\":{},\"degraded\":{},\"overload\":{},\"injected\":{}}}}}",
@@ -403,6 +407,22 @@ fn emit_evidence(
         sua.normal, sua.degraded, sua.overload, sua.injected,
         runway.counts.overflow, runway.counts.alloc, runway.counts.zeroed, runway.counts.realloc,
         runway.normal, runway.degraded, runway.overload, runway.injected,
+    ));
+    let _ = json.pop();
+    json.push_str(&format!(
+        ",\"radar_cat048\":{{\"overflow\":{},\"alloc\":{},\"zeroed\":{},\"realloc\":{},\"calls\":{},\"plots\":{},\"refused\":{},\"output_full\":{},\"malformed_blocks\":{},\"other_category_records\":{},\"codes_dropped\":{},\"injected\":{}}}}}",
+        radar.counts.overflow,
+        radar.counts.alloc,
+        radar.counts.zeroed,
+        radar.counts.realloc,
+        radar.calls,
+        radar.plots,
+        radar.refused,
+        radar.output_full,
+        radar.malformed_blocks,
+        radar.other_category_records,
+        radar.codes_dropped,
+        radar.injected,
     ));
     println!("{}", json);
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -1110,6 +1130,10 @@ fn main() {
         Ok(evidence) => evidence,
         Err(message) => fail(message),
     };
+    let radar = match radar_window(inject) {
+        Ok(evidence) => evidence,
+        Err(message) => fail(message),
+    };
     let ca = match advanced_windows::ca_window(inject) {
         Ok(evidence) => evidence,
         Err(message) => fail(message),
@@ -1137,6 +1161,7 @@ fn main() {
         display_frame: &display_frame,
         safety: &safety,
         route_conversion: &route_conversion,
+        radar: &radar,
         ca: &ca,
         sua: &sua,
         runway: &runway,
@@ -1310,6 +1335,13 @@ fn main() {
         || route_conversion.recoveries != 1
         || route_conversion.work_used == 0
         || route_conversion.work_used > route_conversion.work_limit
+        || radar.calls != 11
+        || radar.plots != 19
+        || radar.refused != 50
+        || radar.output_full != 1
+        || radar.malformed_blocks != 1
+        || radar.other_category_records != 10
+        || radar.codes_dropped != 18
         || ca.normal == 0
         || ca.degraded == 0
         || ca.overload == 0
@@ -1339,7 +1371,11 @@ fn main() {
         emit_evidence("FAIL_M3_INJECTION_NOT_OBSERVED", inject, &evidence);
         std::process::exit(1);
     }
-    if ca.injected != inject || sua.injected != inject || runway.injected != inject {
+    if ca.injected != inject
+        || sua.injected != inject
+        || runway.injected != inject
+        || radar.injected != inject
+    {
         emit_evidence("FAIL_M3_INJECTION_MODE_MISMATCH", inject, &evidence);
         fail("advanced window injection observations do not match the requested mode");
     }
@@ -1355,6 +1391,7 @@ fn main() {
         || !counts_zero(display_frame.counts)
         || !counts_zero(safety.counts)
         || !counts_zero(route_conversion.counts)
+        || !counts_zero(radar.counts)
         || !counts_zero(ca.counts)
         || !counts_zero(sua.counts)
         || !counts_zero(runway.counts)

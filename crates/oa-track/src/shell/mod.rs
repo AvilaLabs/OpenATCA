@@ -3,6 +3,7 @@
 //! its header; the modules are re-exported at the crate root.
 
 pub mod adsb;
+pub mod cat048;
 pub mod footprint;
 pub mod fusion;
 pub mod synth_truth;

@@ -57,6 +57,10 @@ name = "oa-arinc424"
 version = "0.0.1"
 
 [[package]]
+name = "oa-asterix"
+version = "0.0.1"
+
+[[package]]
 name = "oa-ca"
 version = "0.0.1"
 dependencies = [
@@ -202,6 +206,7 @@ version = "0.0.1"
 dependencies = [
  "oa-adsb",
  "oa-adsb-model",
+ "oa-asterix",
  "oa-geo",
  "oa-ieee",
  "oa-math",

@@ -170,6 +170,7 @@ dependencies = [
  "oa-tfms",
  "oa-tiff",
  "oa-time-window",
+ "oa-track",
  "oa-xml",
  "oa-zip",
 ]
@@ -292,6 +293,46 @@ name = "oa-time-window"
 version = "0.0.1"
 dependencies = [
  "oa-math",
+]
+
+[[package]]
+name = "oa-track"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb",
+ "oa-adsb-model",
+ "oa-asterix",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+ "oa-sha256",
+ "oa-track-core",
+ "oa-truth",
+]
+
+[[package]]
+name = "oa-track-core"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb-model",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+]
+
+[[package]]
+name = "oa-truth"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb",
+ "oa-adsb-model",
+ "oa-feed",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-time-window",
 ]
 
 [[package]]

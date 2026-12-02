@@ -106,6 +106,7 @@ error is the correct outcome for bad input and is not a finding. Where a decoder
 | `xml` | `oa_xml::Parser::parse`, then namespace resolution of every element | default limits |
 | `tbfm` | `oa_tbfm::decode_bytes` and `decode_doc_prefix`, then `row_at` | |
 | `tfms` | `oa_tfms::decode_bytes` and `decode_doc_prefix`, then `flight_at` | |
+| `radar-cat048` | `oa_track::cat048::cat048_to_plots` | four header bytes (the one site's SAC and SIC, a window choice, the clock's hour), then raw CAT048 bytes; every record must be a plot or counted under one refusal, and every plot must pass the tracker's own check |
 | `fixm` | `oa_fixm::Decoder::decode` and `decode_prefix` | SFDPS messages |
 | `stdds` | `oa_stdds::parse_message` with no window and with the sealed window | TAIS and ASDE-X messages |
 | `tar` | `oa_tar::TarReader` `next_entry` / `read_entry_to_vec` | |
@@ -158,9 +159,10 @@ external input.
 | nasr | synthetic files (committed): a structure file, a structure plus data file, fixes (valid and hostile), STAR base, and the STAR and DP families as three files; locally, chunks of every parsed NASR file (header plus 1-40 rows), the STAR and DP triples, the airway pairs, every structure file and structure-plus-data pairs |
 | notam | synthetic messages (committed), built from the made-up fixture of the `oa-notam` tests, and `seal-*` ones with the issue and cancel times at the window edges; there is no local real NOTAM corpus |
 | stdds | synthetic TAIS and ASDE-X messages (committed, `fuzz/seeds/stdds`), built from the made-up fixtures of the `oa-stdds` tests with record and report times at the window edges |
+| radar-cat048 | synthetic blocks (committed, `fuzz/seeds/radar-cat048`), built by hand from the CAT048 layout: every item the adapter reads, garbled and not-validated codes, the altitude limits, the midnight wrap in both directions, and each refusal at its edge (unknown source, window, range, altitude, time of day past a day, missing time, missing position, truncated and short blocks); no local real corpus |
 | mva | synthetic charts (committed): two squares, one with a hole; a FUS5 chart; a sub-area chart; an unclosed ring; locally, the FAA chart files in `raw/mva` and `raw/mva-zjx` |
 
-The committed seeds of `asterix`, `adsb-trace`, `awc`, `fixm`, `j2k`, `json`, `tbfm` and `tfms`
+The committed seeds of `asterix`, `adsb-trace`, `awc`, `radar-cat048` (also `refused-*`: records read, none made a plot), `fixm`, `j2k`, `json`, `tbfm` and `tfms`
 are named `ok-*` (must be accepted), `bad-*` (must be refused with an error; `awc` prefixes both
 with `metar-`) and,
 for `adsb-trace`, `rowbad-*` (the trace is accepted, at least one row is refused and counted); each

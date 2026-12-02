@@ -615,15 +615,15 @@ jobs:
       matrix:
         include:
           - shard: 0
-            targets: adsb-payload,csv,j2k,notam,tiff
+            targets: adsb-payload,csv,j2k,notam,tfms
           - shard: 1
-            targets: adsb-trace,feed-frame,json,stdds,xml
+            targets: adsb-trace,feed-frame,json,radar-cat048,tiff
           - shard: 2
-            targets: arinc424,fixm,mva,tar,zip
+            targets: arinc424,fixm,mva,stdds,xml
           - shard: 3
-            targets: asterix,grib2,nam,tbfm
+            targets: asterix,grib2,nam,tar,zip
           - shard: 4
-            targets: awc,gzip,nasr,tfms
+            targets: awc,gzip,nasr,tbfm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Configure synthetic test data root

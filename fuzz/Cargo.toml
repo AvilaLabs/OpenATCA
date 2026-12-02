@@ -37,6 +37,7 @@ oa-sealed = { path = "../crates/oa-sealed" }
 oa-time-window = { path = "../crates/oa-time-window" }
 oa-mva = { path = "../crates/oa-mva" }
 oa-nam = { path = "../crates/oa-nam" }
+oa-track = { path = "../crates/oa-track" }
 
 [profile.release]
 debug = 1
@@ -199,6 +200,13 @@ bench = false
 [[bin]]
 name = "nam"
 path = "fuzz_targets/nam.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radar-cat048"
+path = "fuzz_targets/radar_cat048.rs"
 test = false
 doc = false
 bench = false

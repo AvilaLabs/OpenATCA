@@ -39,7 +39,7 @@ HARNESS_DEPS = {
     "oa-safety": "../../crates/oa-safety",
     "oa-ca": "../../crates/oa-ca", "oa-runway": "../../crates/oa-runway",
 }
-HELPER_MODULES = ("pending_windows.rs", "nam_window.rs", "display_window.rs", "safety_window.rs", "route_window.rs", "advanced_windows.rs")
+HELPER_MODULES = ("pending_windows.rs", "nam_window.rs", "display_window.rs", "safety_window.rs", "route_window.rs", "advanced_windows.rs", "radar_window.rs")
 FIXTURE_IDS = {
     "tracker_update_ooo_refusal_capacity_advance_flush",
     "tracker_default_4096_capacity_recovery",
@@ -59,6 +59,7 @@ FIXTURE_IDS = {
     "ca_cycle_shared_probe_degraded_overload",
     "sua_probe_schedule_and_capacity_refusal",
     "runway_final_monitor_arv_degraded_capacity",
+    "radar_cat048_plots_refusals_malformed",
 }
 TRACKER_FIELDS = {
     "applied": 4, "refiltered": 1, "refused": 1, "capacity_refused": 1,
@@ -192,6 +193,9 @@ ROUTE_LEDGER = {
     "sua_probe": ("crates/oa-airspace/src/core/conflict_probe.rs", "sua_probe.normal"),
     "final_monitor_update": ("crates/oa-runway/src/final_monitor.rs", "runway_final_arv.normal"),
     "arv_evaluate": ("crates/oa-runway/src/arv.rs", "runway_final_arv.normal"),
+    "radar_cat048_walk": ("crates/oa-asterix/src/block.rs", "radar_cat048.calls"),
+    "radar_cat048_plots": ("crates/oa-track/src/shell/cat048.rs", "radar_cat048.plots"),
+    "radar_cat048_record": ("crates/oa-track/src/core/cat048.rs", "radar_cat048.refused"),
 }
 
 ROUTE_SYMBOLS = {
@@ -286,6 +290,8 @@ ROUTE_SYMBOLS = {
     "route_atomic_refusal": "convert_route",
     "ca_cycle": "ca_cycle", "ca_shared_probe": "probe_pair",
     "sua_probe": "probe_sua", "final_monitor_update": "update", "arv_evaluate": "evaluate",
+    "radar_cat048_walk": "visit_cat048_block", "radar_cat048_plots": "cat048_to_plots",
+    "radar_cat048_record": "record_to_plot",
 }
 
 
@@ -1066,7 +1072,7 @@ def evaluate_allocator_result(text: str, expect_injected: bool = False) -> list[
     required_keys = {"status", "injection_requested", "fixture_ids", "route_ids", "controls",
                      "tracker", "default_capacity", "output_log", "clock_gate",
                      "bucket_capacity", "adsb_pending", "plot_pending", "fusion", "nam_session",
-                     "display_frame", "safety", "route_conversion", "ca_cycle_probe", "sua_probe", "runway_final_arv"}
+                     "display_frame", "safety", "route_conversion", "ca_cycle_probe", "sua_probe", "runway_final_arv", "radar_cat048"}
     if set(result) != required_keys:
         errors.append("result must contain exactly the required allocator evidence fields")
     expected_status = "FAIL_M3_ALLOCATION" if expect_injected else "PASS_M3_EXERCISED"
@@ -1160,6 +1166,8 @@ def evaluate_allocator_result(text: str, expect_injected: bool = False) -> list[
         "ca_cycle_probe": {"normal": 1, "degraded": 1, "overload": 1},
         "sua_probe": {"normal": 1, "degraded": 1, "overload": 1},
         "runway_final_arv": {"normal": 1, "degraded": 1, "overload": 1},
+        "radar_cat048": {"calls": 11, "plots": 19, "refused": 50, "output_full": 1,
+                         "malformed_blocks": 1, "other_category_records": 10, "codes_dropped": 18},
         "default_capacity": {"occupied": 4096, "confirmed": 4096, "refused": 1, "recovered": 1,
                              "history_refiltered": 1, "history_replayed": 1, "late_ring": 1},
         "output_log": {"output_overflow": 1, "output_rows_after_reuse": 1,
@@ -1210,7 +1218,7 @@ def evaluate_allocator_result(text: str, expect_injected: bool = False) -> list[
     for group, minima in extra_fields.items():
         evidence = result.get(group)
         required = set(minima) | {"overflow", "alloc", "zeroed", "realloc"}
-        if group in {"ca_cycle_probe", "sua_probe", "runway_final_arv"}:
+        if group in {"ca_cycle_probe", "sua_probe", "runway_final_arv", "radar_cat048"}:
             required.add("injected")
         if group == "nam_session":
             required |= {"final_inactive"}
@@ -1223,7 +1231,7 @@ def evaluate_allocator_result(text: str, expect_injected: bool = False) -> list[
             evidence = {}
         if evidence.get("overflow") is not False:
             errors.append(f"{group}.overflow must be false")
-        if group in {"ca_cycle_probe", "sua_probe", "runway_final_arv"} and evidence.get("injected") is not expect_injected:
+        if group in {"ca_cycle_probe", "sua_probe", "runway_final_arv", "radar_cat048"} and evidence.get("injected") is not expect_injected:
             errors.append(f"{group}.injected must match injection_requested")
         for counter in control_names:
             value = evidence.get(counter)
@@ -1244,6 +1252,8 @@ def evaluate_allocator_result(text: str, expect_injected: bool = False) -> list[
                              "procedure_points": 2, "connected_links": 4, "refusals": 1,
                              "atomic_empty": True, "recoveries": 1, "work_limit": ROUTE_CONVERSION_WORK_LIMIT,
                              "injection_check_passed": True},
+        "radar_cat048": {"calls": 11, "plots": 19, "refused": 50, "output_full": 1,
+                         "malformed_blocks": 1, "other_category_records": 10, "codes_dropped": 18},
         "default_capacity": {"occupied": 4096, "confirmed": 4096, "refused": 1,
                              "history_refiltered": 1, "history_replayed": 1, "late_ring": 1},
         "output_log": {"log_overflow": 1, "log_rows": 1},

@@ -9,8 +9,8 @@ use crate::common::{ItemError, Items, RawItem};
 use crate::error::{AsterixError, ErrorKind, NO_ITEM, NO_OFFSET, NO_RECORD};
 use crate::uap::{uap_for_edition, Cat021Edition, Uap};
 use crate::wire::{
-    assemble_record, check_compound_minimal, check_item, item_number, parse_block_with, RawBlock,
-    BLOCK_HEADER_LEN, MAX_BLOCK_LEN, MAX_RECORDS_PER_BLOCK,
+    assemble_record, check_compound_minimal, check_item, item_number, parse_block_with, walk_block,
+    RawBlock, BLOCK_HEADER_LEN, MAX_BLOCK_LEN, MAX_RECORDS_PER_BLOCK,
 };
 
 /// A decoded data block: the category and its records.
@@ -143,6 +143,55 @@ pub fn decode_block_with(buf: &[u8], ed: Cat021Edition) -> Result<(Block, usize)
 /// Decodes the data block at the start of `buf` and returns it with the octets it occupied.
 pub fn decode_block(buf: &[u8]) -> Result<(Block, usize), AsterixError> {
     decode_block_at(buf, 0)
+}
+
+/// What [`visit_cat048_block`] found. Plain data (A1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived
+pub enum BlockSummary {
+    /// A CAT048 block of `records` records, `len` octets.
+    Cat048 { len: usize, records: usize },
+    /// A block of another category the decoder knows (021 or 062): its framing is valid, its
+    /// `records` are counted and its items are not decoded.
+    Other { cat: u8, len: usize, records: usize },
+}
+
+/// Decodes the CAT048 data block at the start of `buf` without allocating: `visit` is called
+/// with each record's [`cat048::Cat048View`] in order. The refusals, their order and their
+/// offsets are those of [`decode_block_at`] (a block refused for an item's content passes its
+/// records before the refusal to `visit`; the caller discards them). A block of another known category is walked
+/// for its framing and counted, not typed. `base` is the offset of `buf[0]` in the caller's
+/// stream.
+pub fn visit_cat048_block<F>(
+    buf: &[u8],
+    base: usize,
+    mut visit: F,
+) -> Result<BlockSummary, AsterixError>
+where
+    F: FnMut(&cat048::Cat048View),
+{
+    // Framing of the whole block first, as `decode_block_at` does, so that a framing refusal
+    // late in the block is reported before a typing refusal early in it.
+    walk_block(buf, base, Cat021Edition::Ed27, |_, _, _, _| Ok(()))?;
+    let (cat, len, records) =
+        walk_block(buf, base, Cat021Edition::Ed27, |body, uap, spans, ri| {
+            if uap.cat != 48 {
+                return Ok(());
+            }
+            let mut view = cat048::Cat048View::default();
+            for s in spans {
+                let bytes = body.get(s.start..s.end).unwrap_or(&[]);
+                cat048::view_item(&mut view, s.frn, bytes)
+                    .map_err(|k| at(48, ri as usize, s.frn, uap, base + s.start, k))?;
+            }
+            visit(&view);
+            Ok(())
+        })?;
+    Ok(if cat == 48 {
+        BlockSummary::Cat048 { len, records }
+    } else {
+        BlockSummary::Other { cat, len, records }
+    })
 }
 
 /// Decodes a buffer holding any number of consecutive data blocks (nothing between, nothing

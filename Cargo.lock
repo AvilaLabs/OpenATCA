@@ -516,6 +516,7 @@ version = "0.0.1"
 dependencies = [
  "oa-adsb",
  "oa-adsb-model",
+ "oa-asterix",
  "oa-geo",
  "oa-ieee",
  "oa-math",
