@@ -1,5 +1,5 @@
 //! Time-synchronous segment boxes: a second, exact prefilter behind the whole-horizon box test
-//! (shell, A8; OA-REG-063).
+//! (shell, A8; OA-REG-064).
 //!
 //! The probe compares two flights on one shared timeline, so two flights whose whole-horizon boxes
 //! overlap can still be nowhere near each other at the same time (crossing paths flown minutes
@@ -195,7 +195,7 @@ mod tests {
 
     // A sample on a segment's boundary closes that segment and opens the next; one inside belongs
     // to its segment alone; an unknown altitude makes that segment's band unbounded.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_segment_box_holds_every_sample_inside_it_and_both_its_ends() {
         let walk = trajectory(
@@ -236,7 +236,7 @@ mod tests {
 
     // A trajectory that does not cover the whole horizon, or has a sample outside it, has no
     // boxes and is never cleared.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_trajectory_that_does_not_cover_the_horizon_has_no_segment_boxes() {
         let full = trajectory(|_| (0, 0, 10_000), &[]);
@@ -258,7 +258,7 @@ mod tests {
 
     // Paths that cross but are never in the same place at the same time are cleared; the same paths
     // flown together are not.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn paths_crossed_at_different_times_are_cleared_and_at_the_same_time_are_not() {
         // One flies east along the equator, one flies north along longitude 0.5 degrees.
@@ -297,7 +297,7 @@ mod tests {
 
     // Disjoint altitude bands clear a pair in every segment even when the paths coincide; an
     // unknown altitude never does; and the reach is inclusive at its edge.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn altitude_bands_and_the_reach_edge_decide_each_segment() {
         let low = trajectory(|_| (0, 0, 10_000), &[]);

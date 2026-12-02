@@ -2854,7 +2854,7 @@ mod tests {
     // prefilter says clear, the full probe says clear too. Near-tangent pairs just outside and just
     // inside the reach, both hemispheres, and the antimeridian are drawn. Reports the looseness:
     // pairs the prefilter passed that the probe then found clear.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear() {
         let rounds: u32 = 100_000;
@@ -2980,7 +2980,7 @@ mod tests {
     // floats to the bit, equals the result of solving every segment, on the property test's
     // 100,000 pairs and 40,000 pairs that start further apart. Reports how often a segment is
     // skipped, so the test is known to exercise skipping.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn skipping_segments_never_changes_the_probes_result() {
         fn same(a: &ProbeResult, b: &ProbeResult) -> bool {
@@ -3044,7 +3044,7 @@ mod tests {
 
     // Paths that overlap in the plane but are never together are counted as prefiltered by segment
     // boxes, not probed and not deferred, and the cycle stays complete.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn pairs_clear_at_every_shared_instant_are_prefiltered_not_deferred() {
         let points = [point(200_000_000)];
@@ -3211,7 +3211,7 @@ mod tests {
 
     // A flight no bucket can hold is paired with every other flight, counted on the cycle, and its
     // pairs are still tested and still evaluated.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn an_off_grid_flight_is_counted_and_still_paired() {
         let points = [point(200_000_000)];

@@ -1002,6 +1002,9 @@ impl core::fmt::Debug for RegionalFrame {
             console_text,
             quarantine,
             final_monitor,
+            // The probe's aircraft list is published beside the evidence text, not in it, so
+            // the text and the digests over it stay those of a frame without a probe cycle.
+            conflict_probe: _,
         } = self;
         let mut out = f.debug_struct("RegionalFrame");
         out.field("sequence", sequence)

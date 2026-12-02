@@ -232,7 +232,7 @@ mod tests {
 
     // The bound of a pair 0.1 degree of latitude apart is exact: the gap at the smallest metres per
     // degree, less the margin, over the stretch; and the vertical miss is exact.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn the_horizontal_bound_is_the_gap_less_the_margin_over_the_stretch() {
         let floor = at_lat(1_000_000).unwrap();
@@ -248,7 +248,7 @@ mod tests {
 
     // Longitude gaps use 110 km per degree times the floor of the cosine at the largest latitude;
     // each step of that floor changes at its own latitude.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn the_longitude_gap_uses_the_cosine_floor_of_the_largest_latitude() {
         let at = |lat: i32| {
@@ -274,7 +274,7 @@ mod tests {
 
     // A segment is bounded only inside the envelope the probe's own checks need: each limit is
     // tested at, just below and just above its edge.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_segment_outside_the_envelope_is_not_bounded() {
         // Poles and the antimeridian, either sign, at either flight.
@@ -325,7 +325,7 @@ mod tests {
     }
 
     // The distance ceiling is the sum of the two differences at the largest metres per degree.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn the_distance_ceiling_is_the_sum_of_the_latitude_and_longitude_differences() {
         assert_eq!(
@@ -348,7 +348,7 @@ mod tests {
 
     // Each distance limit at, just below and just above: 100 km a leg and 400 km from the first
     // flight's first knot to either knot of the second. The limit itself is inside.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_long_leg_or_a_far_pair_is_not_bounded() {
         let (dlat, dlon) = exactly(MAX_LEG_UM);
@@ -398,7 +398,7 @@ mod tests {
     // The relative-speed bound: a tenth over the second flight's leg plus the first's, per
     // millisecond, at most 3,500 m/s; a gap of one millisecond or less shows it, and the limit
     // itself is inside.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_fast_segment_is_not_bounded_and_a_zero_or_reversed_gap_never_is() {
         let with_gap = |gap_ms: i64, a_move: (i32, i32), b_move: (i32, i32)| {
@@ -445,7 +445,7 @@ mod tests {
 
     // The probe's vertical refusals are never skipped: 1,000,000 ft of relative altitude and
     // 2,000 ft/s of relative rate are the last bounded values.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_segment_the_probe_would_refuse_vertically_is_not_bounded() {
         let altitudes = |dz: i32, dz_end: i32| {
@@ -475,7 +475,7 @@ mod tests {
     }
 
     // A time the probe's own arithmetic could overflow is solved, not skipped.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_time_near_the_end_of_the_range_is_not_bounded() {
         let near = |time0: i64| {
@@ -494,7 +494,7 @@ mod tests {
 
     // `cannot_lose` is true only past the horizontal minimum or the vertical minimum, with the
     // vertical margin; each term decides in its own case.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_loss_is_ruled_out_only_past_a_minimum() {
         let floor = |horizontal_m: f64, vertical_ft: f64| SegmentFloor {
@@ -511,7 +511,7 @@ mod tests {
     }
 
     // An index past the trajectory is never bounded.
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn a_segment_past_the_samples_is_not_bounded() {
         let a = trajectory(|_| (0, 0, 10_000));

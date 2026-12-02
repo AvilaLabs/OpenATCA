@@ -879,7 +879,7 @@ mod tests {
     // Segments that cannot hold a loss or beat the closest approach are skipped, and nothing the
     // probe returns changes: not the closest approach (the first of equal ones), not the loss, not
     // the count of segments examined.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn skipped_segments_leave_every_value_as_solving_them_gives() {
         let a = trajectory(1, 1, [0; 4], [10_000; 4]);
@@ -980,7 +980,7 @@ mod tests {
     // in a later segment, a loss already present at the start, a vertical closure, and a pair
     // that stays clear. Each number is what the solver gives; a wrong coordinate, scale, index or
     // sign moves them.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn values_for_pairs_that_move_in_every_axis() {
         let expected = [
@@ -1027,7 +1027,7 @@ mod tests {
     }
 
     // A limit is inclusive: a value exactly at it is inside, one ulp over is not, a NaN never is.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn range_checks_hold_at_their_limits() {
         let over = |limit: f64| f64::from_bits(limit.to_bits() + 1);
@@ -1063,7 +1063,7 @@ mod tests {
     }
 
     // Each vertical limit refuses a pair alone at one foot over, and a pair exactly at it is solved.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn a_pair_at_each_vertical_limit_is_solved_and_one_foot_over_is_refused() {
         let level = |k: i32| (400_000_000, -900_000_000 + 1_000 * k, 10_000);
@@ -1113,7 +1113,7 @@ mod tests {
     }
 
     // Either flight alone being invalid refuses the pair, whichever it is.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn either_flight_alone_makes_a_pair_unavailable() {
         let good = |address, byte| trajectory(address, byte, [0; 4], [10_000; 4]);
@@ -1142,7 +1142,7 @@ mod tests {
     }
 
     // The closest approach known is the smaller miss; equal misses keep the earlier segment.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn the_known_miss_keeps_the_smallest_and_the_earliest_of_equals() {
         let known = |miss_m, index| Known { miss_m, index };
@@ -1168,7 +1168,7 @@ mod tests {
 
     // The seed is the segment with the smallest floor, the first of equals; none when no segment
     // has a floor.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn the_seed_segment_is_the_first_smallest_floor() {
         let floor = |horizontal_m| {
@@ -1190,7 +1190,7 @@ mod tests {
 
     // A loss starting after a segment's last millisecond belongs to the next segment; one that
     // starts inside it, or at the knot, is offset by its first strict millisecond.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn a_loss_offset_is_the_first_strict_millisecond_inside_the_segment() {
         let span = |lo: f64, now: bool| crate::solve::Span {
@@ -1220,7 +1220,7 @@ mod tests {
     }
 
     // A closest approach with a NaN, infinite or negative miss in either axis is refused.
-    // REQ: OA-ENC-023, OA-REG-063
+    // REQ: OA-ENC-023, OA-REG-064
     #[test]
     fn a_miss_must_be_finite_and_not_negative_in_both_axes() {
         assert!(miss_valid(0.0, 0.0) && miss_valid(5.0, 7.0));

@@ -703,7 +703,7 @@
     "OA-REG-040",
     "OA-REG-060",
     "OA-REG-061",
-    "OA-REG-063",
+    "OA-REG-064",
     "OA-RPL-027",
     "OA-RPL-028",
     "OA-RPL-029",
@@ -5211,7 +5211,7 @@
         "OA-CA-060",
         "OA-RWY-030",
         "OA-REG-060",
-        "OA-REG-063"
+        "OA-REG-064"
       ],
       "source_refs": [
         {
@@ -5276,7 +5276,7 @@
         },
         {
           "document": "docs/requirements/regional-session.md",
-          "locator": "OA-REG-060 and OA-REG-063"
+          "locator": "OA-REG-060 and OA-REG-064"
         }
       ],
       "verification_refs": [
@@ -5606,12 +5606,12 @@
           "test_name": "an_unloaded_special_use_volume_reaches_the_safety_banner_text"
         },
         {
-          "requirement_id": "OA-REG-063",
+          "requirement_id": "OA-REG-064",
           "file": "tools/oa-regional-session/src/probe_cycle.rs",
           "test_name": "the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear"
         },
         {
-          "requirement_id": "OA-REG-063",
+          "requirement_id": "OA-REG-064",
           "file": "tools/oa-regional-session/src/probe_cycle.rs",
           "test_name": "skipping_segments_never_changes_the_probes_result"
         }
@@ -17452,7 +17452,7 @@
       "rationale": "Engineering safety candidate: a probe cycle that runs over its work, or leaves a pair out without saying so, could report a pair clear that was never evaluated. The cycle does bounded work set from the measured worst pair with a twofold margin, evaluates pairs closest first, lists a pair it did not evaluate as not evaluated and shows the count on the safety banner. Synthetic tests and development timings establish this only, not operational hardware cost."
     },
     {
-      "id": "OA-REG-063",
+      "id": "OA-REG-064",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
       "rationale": "Engineering safety candidate: a prefilter or a skipped segment that wrongly leaves out a pair the full probe would report in loss would hide a conflict. Each prefilter reach is derived from the probe's separation with a stated margin, a flight that defeats a prefilter is probed in full, and skipping never changes a reported value. Generated pairs (100,000 for the prefilter, 140,000 for skipping) found no difference; this is evidence for the bounded policy, not a proof."

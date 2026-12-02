@@ -6,9 +6,9 @@
 use oa_airspace::core::conflict_probe::{self, SuaTrajectoryKnots};
 pub use oa_airspace::core::conflict_probe::{SuaProbeResult, SuaRefusal, SuaStatus};
 use oa_airspace::core::geom::Area;
-use oa_ca::probe::{
-    probe_pair, probe_pair_counting_skips, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS,
-};
+#[cfg(test)]
+use oa_ca::probe::probe_pair;
+use oa_ca::probe::{probe_pair_counting_skips, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
 use oa_flight::trajectory as t;
 
 pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 102_008;
