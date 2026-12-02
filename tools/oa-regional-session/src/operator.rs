@@ -3025,6 +3025,14 @@ mod entry_console_tests {
         assert_eq!(MAX_ENTRY_AUDIT_BYTES, 128 * 1024 * 1024);
     }
 
+    // The run hashes its own executable, which a debug test build makes large, and reads a snapshot.
+    // REQ: OA-REG-008
+    #[test]
+    fn the_executable_may_be_256_mebibytes_and_a_snapshot_64() {
+        assert_eq!(MAX_EXECUTABLE_BYTES, 256 * 1024 * 1024);
+        assert_eq!(MAX_SNAPSHOT_BYTES, 64 * 1024 * 1024);
+    }
+
     fn selected(address: u32, seed: u8, generation: u32) -> SelectedTarget {
         let identity = FlightIdentity {
             gufi: [seed; 16],

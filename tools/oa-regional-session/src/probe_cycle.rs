@@ -2477,6 +2477,13 @@ mod tests {
         points
     }
 
+    // One core-second over the seven microseconds a solve costs at twice the margin.
+    // REQ: OA-REG-060
+    #[test]
+    fn the_cycle_ceiling_is_one_core_second_over_the_doubled_solve_cost() {
+        assert_eq!(MAX_PROBE_SOLVES_PER_CYCLE, 71_428);
+    }
+
     // Per-pair and per-flight cost; run with `--ignored --nocapture`. Not a requirement test: the
     // numbers derive MAX_PROBE_SOLVES_PER_CYCLE.
     #[test]
