@@ -447,7 +447,7 @@ pub struct FusionStats {
     /// verdicts. A7.2: cold diagnostic records in a fixed-size array.
     pub association_radar: RadarStatsArray<RadarAssociationStats, MAX_NETWORK_RADARS>,
     /// Configured physical sources and eight-source work units in the selected profile.
-    pub network_radars: u8,
+    pub network_radars: u16,
     pub network_units: u8,
     /// Aggregate ceilings for this profile: unit ceiling multiplied by its bounded unit count.
     pub network_bucket_tests_limit: u64,
@@ -455,8 +455,8 @@ pub struct FusionStats {
     pub network_init_work_limit: u64,
     /// Per-source published registration-history ceiling for this profile.
     pub network_reg_history_per_source_limit: u32,
-    /// Aggregate fixed slots for the per-source `(track, source)` freshness maps. At 64 sources
-    /// this is 8,388,608 slots; the byte meter multiplies each vector capacity by its exact Rust
+    /// Aggregate fixed slots for the per-source `(track, source)` freshness maps. At the 544-source ceiling
+    /// this is 71,303,168 slots; the byte meter multiplies each vector capacity by its exact Rust
     /// element size instead of hard-coding a platform-dependent layout.
     pub network_plot_scan_slots: u64,
     /// Exact bytes reserved by the Fusion shell and its vector storage; tracker-owned heap buffers
@@ -532,7 +532,7 @@ pub struct AssignLog {
     /// The plot's scoring label.
     pub label: Vec<u32>,
     /// Source ordinal in the configured site list.
-    pub radar: Vec<u8>,
+    pub radar: Vec<u16>,
     /// Unchanged physical source ID from `RadarSite::sensor`.
     pub physical_sensor_id: Vec<u16>,
     /// [`HOW_HARD`], [`HOW_ASSOC`] or [`HOW_INIT`].
@@ -565,7 +565,7 @@ pub struct AssocForensics {
     pub plot_addr: Vec<u32>,
     pub label: Vec<u32>,
     pub plot_mode_a: Vec<u16>,
-    pub radar: Vec<u8>,
+    pub radar: Vec<u16>,
     /// Unchanged physical source ID corresponding to the source ordinal.
     pub physical_sensor_id: Vec<u16>,
     pub action: Vec<u8>,
@@ -631,7 +631,7 @@ struct ForensicRow {
     plot_addr: u32,
     label: u32,
     mode_a: u16,
-    radar: u8,
+    radar: u16,
     action: u8,
     selected_key: u32,
     selected_cost: f64,
@@ -674,7 +674,7 @@ fn assign_log_new() -> AssignLog {
 pub struct RadarTrackRec {
     pub key: u32,
     /// Ordinal in the configured site list.
-    pub radar: u8,
+    pub radar: u16,
     /// Unchanged physical source ID from `RadarSite::sensor`.
     pub physical_sensor_id: u16,
     /// Time of the first plot, Unix ns.
@@ -694,7 +694,7 @@ struct KeyInfo {
 /// A track in formation. A7.2: cold struct (a handful alive).
 #[derive(Debug, Clone, Copy)]
 struct Cand {
-    radar: u8,
+    radar: u16,
     /// Mode S address, or [`NO_ADDR`] for an anonymous candidate.
     addr: u32,
     n: u8,
@@ -715,7 +715,7 @@ struct HoldRun {
 /// A pending plot with its radar.
 #[derive(Debug, Clone, Copy)]
 struct PendPlot {
-    radar: u8,
+    radar: u16,
     plot: RadarPlot,
 }
 
@@ -830,7 +830,7 @@ pub struct Fusion {
     init_wide_max: usize,
     /// Per (key, radar): consecutive plots of that radar held for ambiguity since the track last
     /// took one of its plots (a small map: entries exist only while a run is going).
-    hold_run: FixedMap<(u32, u8), HoldRun>,
+    hold_run: FixedMap<(u32, u16), HoldRun>,
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
@@ -839,7 +839,7 @@ pub struct Fusion {
     /// periods set the track's expected interval are those with a plot this recent.
     /// Plot freshness maps; network profile keeps one unchanged-capacity map per physical source,
     /// while legacy keeps its original single global map.
-    plot_scan: Vec<FixedMap<(u32, u8), i64>>,
+    plot_scan: Vec<FixedMap<(u32, u16), i64>>,
     /// The earliest bucket of any pending input; `i64::MAX` with none (so a call that finds
     /// nothing ready is constant time, not a scan of a long queue).
     pend_min_bucket: i64,
@@ -866,7 +866,8 @@ pub struct Fusion {
     polar_work_max: usize,
     /// Initiation allowance shared across the radars of the current bucket.
     init_work_left: usize,
-    init_capped_mask: u64,
+    /// One bit per source ordinal: sources whose initiation was capped in this bucket.
+    init_capped_mask: Vec<u64>,
     #[cfg(test)]
     init_work_max: usize,
     /// Tracks on one association's wide list at most (a field so a test can lower it).
@@ -896,7 +897,7 @@ pub fn fusion_new(cfg: &FusionConfig, sites: &[RadarSite]) -> Result<Fusion, Fus
     fusion_new_profile(cfg, sites, false)
 }
 
-/// A fusion layer for an explicitly bounded network of up to eight eight-source work units.
+/// A fusion layer for an explicitly bounded network of up to [`MAX_RADAR_NETWORK_UNITS`] eight-source work units.
 /// The ordinary [`fusion_new`] constructor remains limited to one legacy eight-source unit.
 /// Physical sensor IDs stay in `RadarSite::sensor`; plot submission for this profile can use
 /// [`fusion_plots_for_sensor`] rather than a local unit index.
@@ -962,7 +963,7 @@ fn fusion_new_profile(
         REG_HISTORY_MAX
     };
     let network_radars =
-        u8::try_from(sites.len()).map_err(|_| FusionError::BadConfig("radar count width"))?;
+        u16::try_from(sites.len()).map_err(|_| FusionError::BadConfig("radar count width"))?;
     let network_units =
         u8::try_from(work_units).map_err(|_| FusionError::BadConfig("work-unit count width"))?;
     let network_reg_history_per_source_limit = u32::try_from(reg_history_max)
@@ -1050,7 +1051,7 @@ fn fusion_new_profile(
         bucket_tests_max: MAX_BUCKET_TESTS,
         polar_work_max: MAX_BUCKET_POLAR_WORK,
         init_work_left: MAX_INIT_WORK,
-        init_capped_mask: 0,
+        init_capped_mask: vec![0; sites.len().div_ceil(64)],
         #[cfg(test)]
         init_work_max: MAX_INIT_WORK,
         wide_max: WIDE_TRACKS_MAX,
@@ -1116,9 +1117,9 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<u32>(&mut total, f.init_near.capacity());
     let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
-    add::<Option<((u32, u8), HoldRun)>>(&mut total, hold_slots);
-    add::<FixedMap<(u32, u8), i64>>(&mut total, f.plot_scan.capacity());
-    add::<Option<((u32, u8), i64)>>(
+    add::<Option<((u32, u16), HoldRun)>>(&mut total, hold_slots);
+    add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
+    add::<Option<((u32, u16), i64)>>(
         &mut total,
         f.plot_scan.iter().map(FixedMap::slot_count).sum(),
     );
@@ -1135,6 +1136,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
         add::<u64>(&mut total, keys.1);
         add::<u32>(&mut total, order.1);
     }
+    add::<u64>(&mut total, f.init_capped_mask.capacity());
     add::<u32>(&mut total, f.cand_buf.capacity());
     add::<u128>(&mut total, f.cand_rank_buf.capacity());
     let (keyinfo_addr, keyinfo_slots) = fixed_map_buffer(&f.keyinfo);
@@ -1150,7 +1152,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<i64>(&mut total, f.log.t_ns.capacity());
     add::<u32>(&mut total, f.log.key.capacity());
     add::<u32>(&mut total, f.log.label.capacity());
-    add::<u8>(&mut total, f.log.radar.capacity());
+    add::<u16>(&mut total, f.log.radar.capacity());
     add::<u16>(&mut total, f.log.physical_sensor_id.capacity());
     add::<u8>(&mut total, f.log.how.capacity());
     add::<i64>(&mut total, f.forensics.t_ns.capacity());
@@ -1161,7 +1163,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<u32>(&mut total, f.forensics.plot_addr.capacity());
     add::<u32>(&mut total, f.forensics.label.capacity());
     add::<u16>(&mut total, f.forensics.plot_mode_a.capacity());
-    add::<u8>(&mut total, f.forensics.radar.capacity());
+    add::<u16>(&mut total, f.forensics.radar.capacity());
     add::<u16>(&mut total, f.forensics.physical_sensor_id.capacity());
     add::<u8>(&mut total, f.forensics.action.capacity());
     add::<u32>(&mut total, f.forensics.selected_key.capacity());
@@ -1413,7 +1415,7 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
 
 /// Offers one radar's plots. Plots refused by validation are counted and dropped.
 pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
-    let Ok(r) = u8::try_from(radar) else { return };
+    let Ok(r) = u16::try_from(radar) else { return };
     if radar >= f.sites.len() {
         return;
     }
@@ -1800,7 +1802,7 @@ fn pair_cost(
 /// need. A7.2: transient.
 struct RadarAssoc {
     radar: usize,
-    r8: u8,
+    r8: u16,
     g: RadarGeom,
     s: RadarSite,
     bias: Bias,
@@ -1895,7 +1897,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         mut wide,
     } = std::mem::take(f.workspaces.get_mut(radar % MAX_RADARS)?);
     // A source ordinal is below MAX_NETWORK_RADARS; its physical ID remains in the site.
-    let r8 = u8::try_from(radar).unwrap_or(u8::MAX);
+    let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
     let blank = Measurement {
         toa_ns: 0,
         pos_cov_m2: [1.0, 0.0, 1.0],
@@ -3151,14 +3153,14 @@ fn refuse_association_source(f: &mut Fusion, radar: usize) {
 
 /// Records a run of `run` held plots of `radar` on `key`, in the bucket being processed. In a full
 /// table the entry touched longest ago goes (the lowest key among those), counted.
-fn hold_note(f: &mut Fusion, key: u32, radar: u8, run: u8) {
+fn hold_note(f: &mut Fusion, key: u32, radar: u16, run: u8) {
     let at = (key, radar);
     if !f.hold_run.contains_key(&at) && f.hold_run.len() >= f.hold_run_max {
         // The oldest bucket, the lowest key among equals: the order the table once iterated in.
         let oldest = f
             .hold_run
             .iter()
-            .fold(None::<((u32, u8), i64)>, |best, (k, h)| match best {
+            .fold(None::<((u32, u16), i64)>, |best, (k, h)| match best {
                 Some((bk, b)) if (b, bk) <= (h.bucket, *k) => best,
                 _ => Some((*k, h.bucket)),
             });
@@ -3185,7 +3187,7 @@ fn add_gnn(a: &mut GnnStats, b: &GnnStats) {
     a.largest = a.largest.max(b.largest);
 }
 
-fn log_assign(f: &mut Fusion, t_ns: i64, key: u32, label: u32, radar: u8, how: u8) {
+fn log_assign(f: &mut Fusion, t_ns: i64, key: u32, label: u32, radar: u16, how: u8) {
     if !f.cfg.log_assign {
         return;
     }
@@ -3371,7 +3373,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         }
     }
     f.stats.buckets += 1;
-    f.init_capped_mask = 0;
+    f.init_capped_mask.fill(0);
     prune_plot_scan(f, plots.first().map_or(0, |p| p.plot.time_ns));
     associate_bucket(f);
     // Events in time order.
@@ -3423,7 +3425,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 continue;
             };
             tracker_update(&mut f.tracker, &dj.m, out);
-            log_assign(f, p.time_ns, dj.key, p.label, e.radar as u8, dj.how);
+            log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
             refresh_expected(f, dj.key, p.time_ns);
         }
@@ -3493,7 +3495,7 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     if scan_of(f, radar, t_ns).is_none() {
         return;
     }
-    let r8 = u8::try_from(radar).unwrap_or(u8::MAX);
+    let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
     let map_index = if f.network_profile { radar } else { 0 };
     let Some(scan_map) = f.plot_scan.get_mut(map_index) else {
         f.stats.plot_scan_full = f.stats.plot_scan_full.saturating_add(1);
@@ -3512,7 +3514,7 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
 fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
     let mut best = i64::MAX;
     for (r, s) in f.sites.iter().enumerate() {
-        let r8 = u8::try_from(r).unwrap_or(u8::MAX);
+        let r8 = u16::try_from(r).unwrap_or(u16::MAX);
         let map_index = if f.network_profile { r } else { 0 };
         let near = f
             .plot_scan
@@ -4347,11 +4349,12 @@ fn charge_init_work(f: &mut Fusion, units: usize) -> bool {
 }
 
 fn mark_init_capped(f: &mut Fusion, radar: usize) {
-    let Some(bit) = 1u64.checked_shl(radar as u32) else {
+    let Some(word) = f.init_capped_mask.get_mut(radar / 64) else {
         return;
     };
-    if f.init_capped_mask & bit == 0 {
-        f.init_capped_mask |= bit;
+    let bit = 1u64 << (radar % 64);
+    if *word & bit == 0 {
+        *word |= bit;
         f.stats.init_capped += 1;
     }
 }
@@ -4422,7 +4425,7 @@ fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, labe
         return;
     }
     let mut c = Cand {
-        radar: radar as u8,
+        radar: radar as u16,
         addr,
         n: 0,
         first_scan: scan,
@@ -4493,7 +4496,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
                 plot_addr: c.addr,
                 label,
                 mode_a: NONE_CODE,
-                radar: radar as u8,
+                radar: radar as u16,
                 action: FORENSIC_INIT,
                 selected_key: key,
                 selected_cost: FORENSIC_NO_COST,
@@ -4511,7 +4514,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
                 capped: false,
             }
         );
-        log_assign(f, m.toa_ns, key, label, radar as u8, HOW_INIT);
+        log_assign(f, m.toa_ns, key, label, radar as u16, HOW_INIT);
         note_plot_scan(f, key, radar, m.toa_ns);
     }
     refresh_expected(
@@ -4530,7 +4533,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     } else {
         f.tracks.push(RadarTrackRec {
             key,
-            radar: radar as u8,
+            radar: radar as u16,
             physical_sensor_id: f.sites.get(radar).map_or(u16::MAX, |site| site.sensor),
             first_ns: first,
             confirm_ns: last,
@@ -5881,13 +5884,13 @@ mod tests {
         f.done_bucket = 7;
         hold_note(&mut f, 0x05, 0, 1);
         assert_eq!(f.stats.hold_evicted, 1);
-        let mut keys: Vec<(u32, u8)> = f.hold_run.iter().map(|(k, _)| *k).collect();
+        let mut keys: Vec<(u32, u16)> = f.hold_run.iter().map(|(k, _)| *k).collect();
         keys.sort_unstable();
         assert_eq!(keys, vec![(0x05, 0), (0x20, 1), (0x30, 0)]);
         // The next to go is the one in bucket 4 that is left.
         f.done_bucket = 8;
         hold_note(&mut f, 0x06, 0, 1);
-        let mut keys: Vec<(u32, u8)> = f.hold_run.iter().map(|(k, _)| *k).collect();
+        let mut keys: Vec<(u32, u16)> = f.hold_run.iter().map(|(k, _)| *k).collect();
         keys.sort_unstable();
         assert_eq!(keys, vec![(0x05, 0), (0x06, 0), (0x30, 0)]);
         assert_eq!(f.stats.hold_evicted, 2);
@@ -7061,7 +7064,10 @@ mod tests {
             ))
         ));
         let mut fusion = fusion_new_network(&cfg, &sites).unwrap();
-        assert_eq!(fusion_stats(&fusion).network_radars, (MAX_RADARS + 1) as u8);
+        assert_eq!(
+            fusion_stats(&fusion).network_radars,
+            (MAX_RADARS + 1) as u16
+        );
         assert_eq!(fusion_stats(&fusion).network_units, 2);
         assert_eq!(
             fusion_stats(&fusion).network_plot_scan_slots,
@@ -7128,7 +7134,7 @@ mod tests {
         );
     }
 
-    // B2 stress source: 10,240 plots spread across all 64 physical source IDs in one bucket.
+    // B2 stress source: 87,040 plots spread across all 544 physical source IDs in one bucket.
     #[test]
     fn network_profile_accounts_for_more_than_ten_thousand_combined_source_plots() {
         let sites: Vec<RadarSite> = (1..=MAX_NETWORK_RADARS as u16)
@@ -8157,7 +8163,7 @@ mod tests {
         let recs: Vec<_> = fusion_radar_tracks(&f).to_vec();
         assert_eq!(recs.len(), 2, "{:?}", fusion_stats(&f));
         let last = |r: u8| {
-            let k = recs.iter().find(|x| x.radar == r).unwrap().key;
+            let k = recs.iter().find(|x| x.radar == u16::from(r)).unwrap().key;
             let t = (0..out.t_ns.len())
                 .filter(|&i| out.addr[i] == k && out.flags[i] & crate::types::O_TICK == 0)
                 .map(|i| out.t_ns[i])

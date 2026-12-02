@@ -144,3 +144,16 @@ fn random_operations_agree_with_a_model_and_the_layout_is_fixed() {
     // The slot order is a function of the operations alone: the same twice.
     assert_eq!(run(7), run(7));
 }
+
+// REQ: OA-TRK-292
+#[test]
+fn a_source_ordinal_past_a_byte_is_a_distinct_key() {
+    // The network profile keys (track, source) with a 16-bit source ordinal (up to 543 sources):
+    // ordinals 1 and 257 must not collide as they would if truncated to a byte.
+    let mut m: FixedMap<(u32, u16), u32> = FixedMap::new(16);
+    assert!(m.insert((7, 1), 10));
+    assert!(m.insert((7, 257), 20));
+    assert_eq!(m.get(&(7, 1)), Some(&10));
+    assert_eq!(m.get(&(7, 257)), Some(&20));
+    assert_eq!(m.len(), 2);
+}

@@ -26,6 +26,13 @@ impl TableKey for (u32, u8) {
     }
 }
 
+/// A (track key, source ordinal) pair for the network profile, whose ordinals exceed a byte.
+impl TableKey for (u32, u16) {
+    fn bits(self) -> u64 {
+        u64::from(self.0) | u64::from(self.1) << 32
+    }
+}
+
 /// The splitmix64 finalizer: a bijection on 64 bits with good avalanche.
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
