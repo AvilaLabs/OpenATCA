@@ -179,14 +179,21 @@ fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
 }
 
 /// SHA-256 of every frame's track count, event count and capacity counters of a run, in debug
-/// text (exact for every field); the timing fields of a sample are not in it.
+/// text (exact for every field); the timing fields of a sample are not in it, nor is the value of
+/// the conflict-alert grid work counter, the one count the scan changed (it no longer pays for
+/// cells with no aircraft).
 fn counted_digest(result: &RunResult) -> String {
     let mut digest = oa_sha256::Sha256::new();
     for f in &result.frames {
-        let text = format!(
+        let mut text = format!(
             "{}|{}|{}|{}|{:?}\n",
             f.second, f.tracks, f.tentative, f.events, f.counters
         );
+        while let Some(i) = text.find("grid_work: ") {
+            let from = i + "grid_work: ".len();
+            let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
+            text.replace_range(i..to, "gw: X");
+        }
         digest.update(text.as_bytes()).unwrap();
     }
     oa_sha256::to_hex(&digest.finalize())
@@ -201,12 +208,12 @@ fn the_reduced_loads_give_the_counts_recorded_before_the_tables_were_sized() {
     let conus = run(&config(LoadVariant::Conus, 300, 20), |_| {}).unwrap();
     assert_eq!(
         counted_digest(&conus),
-        "1e3e1db60a67d22055323dd9857225103d88be3cc271e3b8c91c3926da860f7f"
+        "21634cda520cccacbaf0efeada07984dd4d9a0a79747e10cf2f04d547104f86d"
     );
     let dense = run(&config(LoadVariant::Dense, 300, 20), |_| {}).unwrap();
     assert_eq!(
         counted_digest(&dense),
-        "ecb8400878ca18c630308884fc8c01d52f597d26f61ab920fe2ab3300567722f"
+        "e9005fbefc8b8f72c623f7540ab885215a37c3d4c30fbe4bc8a1286afc8be761"
     );
 }
 

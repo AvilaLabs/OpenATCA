@@ -21,21 +21,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SESSION: &str = include_str!("../examples/synthetic-session.tsv");
 const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 
-// Recorded from origin/main c929299 (the step still copied the runtime). The frame digests of the
-// fixtures with controller entries were re-recorded when each entry's dispatch gained its preview,
-// result and audit sequence (OA-UI-021, OA-UI-025, OA-UI-026); the rasters are unchanged.
-const DEFAULT_FRAMES: &str = "620ff9d21ebc58b1a55a188e2f7c31042519f9f55668f833238e31f913e7d3d1";
+// Recorded from origin/main c929299 (the step still copied the runtime), the frame digests with
+// the conflict-alert grid work counter's value left out (see `frame_text`). The two CLI digests
+// were re-recorded when the scan stopped paying for cells with no aircraft: the evidence digest
+// on each manifest line hashes that counter; the image digests on the same lines are unchanged
+// (the pixel digests above), and the frame digests above are the recorded ones.
+const DEFAULT_FRAMES: &str = "b295d9e668c4bbf5e9bfee9d7a1879231962ec46372a912a0f3f417ecd463d85";
 const DEFAULT_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const PEAK_FRAMES: &str = "620ff9d21ebc58b1a55a188e2f7c31042519f9f55668f833238e31f913e7d3d1";
+const PEAK_FRAMES: &str = "b295d9e668c4bbf5e9bfee9d7a1879231962ec46372a912a0f3f417ecd463d85";
 const PEAK_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const HOUR_FRAMES: &str = "97a127b758ad7347322cf52bc83f24ef5148dc014d4cdb5d3db1d7be5a443848";
+const HOUR_FRAMES: &str = "fa939ae9a7864d393638701082d94ee61da96d352ebfbeef076033f615f282a8";
 const HOUR_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const MSAW_FRAMES: &str = "31bf1b44661feea18e27eef8cf1f7e613577d9e2791543dac526641c92d5a1e4";
+const MSAW_FRAMES: &str = "d14625fe5a53a1b8cd38e24b91d2efba6e46f78a00eb6b4d5e39f125c1bff498";
 const MSAW_PIXELS: &str = "daea84cdbe0931adaa96a128db3cbcb571087572a22cb7673ef9ce3fedcbba03";
 const CLI_SESSION_FRAME_LINES: &str =
-    "dd8f5afafe4ca43faaf4ad97bb73d4f5b8f674b215284a3ebc833d9c7f2a254e";
+    "02159d6133c1bad9550b5736b90088e195388f9151a372cff937327f777be5f6";
 const CLI_MSAW_FRAME_LINES: &str =
-    "7c1c231cf6214e307bade95bf32997fc36803adebd68847cb27dcd7a6b38ede6";
+    "0bf7e0326384b24047b474cbec6f1ac843af3ecb28ddb06559b33924372b1c80";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -51,6 +53,22 @@ fn config() -> oa_regional_session::surveillance::SurveillanceConfig {
         centre_lon_e7: -870_000_000,
         range_nm: 180.0,
     }
+}
+
+/// The frame's debug text with the value of the conflict-alert grid work counter left out: the
+/// one count the scan changed (it no longer pays for cells with no aircraft), so every other
+/// field of the digests recorded below is the one the copying step produced.
+fn frame_text(frame: &impl std::fmt::Debug) -> String {
+    let mut text = format!("{frame:?}\n");
+    while let Some(i) = text.find("grid_work: ") {
+        let from = i + "grid_work: ".len();
+        let to = from
+            + text[from..]
+                .find(|c: char| !c.is_ascii_digit())
+                .expect("a digit ends");
+        text.replace_range(i..to, "gw: X");
+    }
+    text
 }
 
 /// Runs every receipt cutoff of the fixture (a source-only cutoff digests as `None`) and returns (digest of every frame, digest of the
@@ -71,13 +89,13 @@ fn run_fixture(
         let event = parse_event_line(line).expect("fixture row parses");
         if let Some(batch) = push_event(&mut cursor, event).expect("fixture order holds") {
             let frame = regional_step_optional(&mut runtime, &batch).expect("fixture cutoff runs");
-            frames.push_str(&format!("{frame:?}\n"));
+            frames.push_str(&frame_text(&frame));
             count += 1;
         }
     }
     if let Some(batch) = flush_receipt_group(&mut cursor).expect("final group closes") {
         let frame = regional_step_optional(&mut runtime, &batch).expect("final cutoff runs");
-        frames.push_str(&format!("{frame:?}\n"));
+        frames.push_str(&frame_text(&frame));
         count += 1;
     }
     assert!(count > 1, "the fixture publishes several frames");

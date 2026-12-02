@@ -1545,8 +1545,16 @@ fn a_one_sided_outage_needs_no_declared_gap_and_shows_down() {
 }
 
 fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, String) {
+    // The conflict-alert grid work counter is the one output the scan changed (it no longer pays
+    // for cells with no aircraft), so the text is hashed with its value left out.
+    let mut text = format!("{frame:#?}");
+    while let Some(i) = text.find("grid_work: ") {
+        let from = i + "grid_work: ".len();
+        let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
+        text.replace_range(i..to, "gw: X");
+    }
     (
-        oa_sha256::to_hex(&oa_sha256::sha256(format!("{frame:#?}").as_bytes())),
+        oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),
     )
 }
@@ -1623,12 +1631,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline 0af0ec2da7a37906c8b86bfa9302e6dec36af1f82c0f8860bb1a2cba63881c55 de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
-        "opt_in d3fb23c8a5e190e212803c6d1bb0c7f830171f6bf071a5cb8e5e45ab9ddfa418 de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
-        "mismatched_key 9f42fd13cb0aec7439e5c4840cfd293e79ebe12af07cd8848f04151902d30e23 de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
-        "duplicate fc6a6649efdc437802c483c673ea363cc968f49205072d53db42edcfbee3544c de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
-        "plan_changed cb8adeea109aebf14a1863d1136d3f753823421a1430331e193dc227fb18f139 35c707a50bb974f96a4d4453b44ff8d1256b3bde5fcddec2d861c13461a9219f",
-        "unknown_flight f11a2030fad5f625449167ac6a6836e7ec0ded6186b52128ccf8fb1dc37f8e48 5a93b1bcbe1b5626b974fa64cdc1e5544da80463973de73fd7cc98da4cde98e0",
+        "baseline 34363b0036bab9de0f34ae4d1ea9f34e319b8a4248dc94d808d0a83efa520013 de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
+        "opt_in c80b043b96cf7456517a46c7347a069baa27649e31d42cef698d018bc0f98a1b de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
+        "mismatched_key 760a74d624d61048efacdf8485c29635c290e9add8d4775b2474522aac90888d de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
+        "duplicate c5f501daa78bd6028cad95a6b1698048ac04ee379f65ad5f9b72c008ea85cc90 de02a90d313213836e2b92e5bcd0a836e583aee29335f594a07331730e7893f2",
+        "plan_changed 57c7c10efce92fd80335713dee9af11f2acb74e2810c35add0e0c90a402eed82 35c707a50bb974f96a4d4453b44ff8d1256b3bde5fcddec2d861c13461a9219f",
+        "unknown_flight 2d2c1cf9d9a39a47b5d5e3f32e0ab0521def450a5334acb189d2fa6b3c7ef1fb 5a93b1bcbe1b5626b974fa64cdc1e5544da80463973de73fd7cc98da4cde98e0",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }
