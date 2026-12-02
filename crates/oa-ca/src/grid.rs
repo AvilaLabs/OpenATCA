@@ -288,14 +288,13 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
             // tracks of a cell by number).
             let mut at = lo;
             while at <= hi {
-                let wrap = at
-                    .div_euclid(nl)
+                let wrap = i64::div_euclid(at, nl)
                     .saturating_add(1)
                     .saturating_mul(nl)
                     .saturating_sub(1);
                 let end = wrap.min(hi);
-                let c_lo = first + at.rem_euclid(nl) as u64;
-                let c_hi = first + end.rem_euclid(nl) as u64;
+                let c_lo = first + i64::rem_euclid(at, nl) as u64;
+                let c_hi = first + i64::rem_euclid(end, nl) as u64;
                 if work >= budget {
                     stats.tracks_unscanned = (n - i) as u64;
                     break 'tracks;
