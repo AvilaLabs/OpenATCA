@@ -14,7 +14,7 @@
 //! decision of this test (GUESS). Every expected value is derived from the known truth.
 //!
 //! The small run is `#[ignore]`d until the duplicate radar tracks it shows are fixed (see
-//! `network_scale.rs`, `a_second_unit_confirming_in_the_same_bucket_makes_a_duplicate_track`); the
+//! `network_scale.rs`, `a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track`); the
 //! full run is `#[ignore]`d for its size. Run them in release mode with
 //! `cargo test --release -p oa-track --test network_capacity -- --ignored --nocapture`, or by
 //! dispatching `lane.yml` with `ignored` set.

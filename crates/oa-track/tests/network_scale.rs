@@ -20,7 +20,7 @@ use network_world::*;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
     fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
-    fusion_tracker_config, fusion_tracker_stats,
+    fusion_tracker_config, fusion_tracker_stats, FusionStats,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
@@ -28,7 +28,7 @@ use oa_track::fusion_params::{
     NETWORK_RADAR_PLOTS_MAX,
 };
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
-use oa_track::{output_new, tracker_live, DEFAULT_CONFIG, NO_ADDR};
+use oa_track::{output_new, tracker_live, TrackOutput, DEFAULT_CONFIG, NO_ADDR};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -432,63 +432,248 @@ fn memory_and_time_per_rotation_on_the_real_hour() {
     }
 }
 
-/// One aircraft, plots from two radars of two work units whose scans fall in the same second,
-/// no noise: each radar's candidate reaches its third hit in the bucket of 34 s, the first
-/// radar's confirmation is not seen by the second's (candidates are per radar, and the bucket's
-/// association ran before either confirmed), and the aircraft gets two tracks.
-fn tracks_of_one_aircraft_seen_by_two_units(second_offset_ns: i64) -> Vec<(u32, i64)> {
-    let w = world(16, 8);
-    // Sites 7 and 8 are neighbours in units 0 and 1.
-    let (a, b) = (7usize, 8usize);
-    assert_ne!(unit_of(a), unit_of(b));
-    let fl = Flight {
-        x0: (w.xy[a].0 + w.xy[b].0) / 2.0,
-        y0: w.xy[a].1 + 40_000.0,
+/// An aircraft for the two-unit tests: radar `a` (site 7, unit 0) and radar `b` (site 8, unit 1)
+/// each see it or not, with their own Mode A code, and `b` sees it at its own height.
+#[derive(Clone, Copy)]
+struct Craft {
+    fl: Flight,
+    seen_a: bool,
+    seen_b: bool,
+    code_a: u16,
+    code_b: u16,
+    alt_b_ft: i32,
+}
+
+fn craft(fl: Flight) -> Craft {
+    Craft {
+        fl,
+        seen_a: true,
+        seen_b: true,
+        code_a: NONE_CODE,
+        code_b: NONE_CODE,
+        alt_b_ft: fl.alt_ft,
+    }
+}
+
+/// A flight over the middle of sites 7 and 8, 40 km north of them, at 60 m/s east, 20,000 ft.
+fn mid_flight(w: &World, north_m: f64) -> Flight {
+    Flight {
+        x0: (w.xy[7].0 + w.xy[8].0) / 2.0,
+        y0: w.xy[7].1 + 40_000.0 + north_m,
         vx: 60.0,
         vy: 0.0,
         alt_ft: 20_000,
         t0_s: 0.0,
-        t1_s: 60.0,
-    };
-    let h = f64::from(fl.alt_ft) * FT_M;
-    let plot_at = |si: usize, t_ns: i64| {
-        let (x, y) = fl.at(t_ns as f64 / 1e9);
-        let (lat, lon) = oa_geo::aeqd::unproject(&w.frame, x, y).unwrap();
-        let (rho, az) = polar_of(&radar_geom(&w.sites[si]), lat, lon, h);
-        RadarPlot {
-            time_ns: t_ns,
-            range_m: rho,
-            az_deg: az,
-            alt_ft: fl.alt_ft,
-            addr: NO_ADDR,
-            label: 0,
-            mode_a: NONE_CODE,
-        }
-    };
+        t1_s: 100.0,
+    }
+}
+
+struct TwoUnitRun {
+    live: Vec<(u32, i64)>,
+    stats: FusionStats,
+    out: TrackOutput,
+}
+
+/// Noiseless plots of `fl` from site `si` at `t_ns`.
+fn plot_at(
+    w: &World,
+    si: usize,
+    fl: &Flight,
+    t_ns: i64,
+    alt_ft: i32,
+    code: u16,
+    label: u32,
+) -> RadarPlot {
+    let (x, y) = fl.at(t_ns as f64 / 1e9);
+    let (lat, lon) = oa_geo::aeqd::unproject(&w.frame, x, y).unwrap();
+    let h = f64::from(alt_ft) * FT_M;
+    let (rho, az) = polar_of(&radar_geom(&w.sites[si]), lat, lon, h);
+    RadarPlot {
+        time_ns: t_ns,
+        range_m: rho,
+        az_deg: az,
+        alt_ft,
+        addr: NO_ADDR,
+        label,
+        mode_a: code,
+    }
+}
+
+/// The aircraft seen by sites 7 and 8 (units 0 and 1) every 12 s from 10 s, site 8 `b_offset_ns`
+/// later, and nothing else, run to `t_end_s`.
+fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun {
+    let w = world(16, 8);
+    let (a, b) = (7usize, 8usize);
+    assert_ne!(unit_of(a), unit_of(b));
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
     for k in 0..4i64 {
-        plots[a].push(plot_at(a, (10 + 12 * k) * NS));
-        plots[b].push(plot_at(b, (10 + 12 * k) * NS + second_offset_ns));
+        for (i, c) in crafts.iter().enumerate() {
+            let t = (10 + 12 * k) * NS + i as i64 * 10_000_000;
+            if c.seen_a {
+                plots[a].push(plot_at(&w, a, &c.fl, t, c.fl.alt_ft, c.code_a, i as u32));
+            }
+            if c.seen_b {
+                let tb = t + b_offset_ns;
+                plots[b].push(plot_at(&w, b, &c.fl, tb, c.alt_b_ft, c.code_b, i as u32));
+            }
+        }
     }
     let mut f = network_fusion(&w.sites, true, 4096);
     let mut out = big_output();
-    drive(&mut f, &w, &plots, 60, &mut out);
-    tracker_live(fusion_tracker(&f))
+    drive(&mut f, &w, &plots, t_end_s, &mut out);
+    TwoUnitRun {
+        live: tracker_live(fusion_tracker(&f)),
+        stats: *fusion_stats(&f),
+        out,
+    }
 }
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "known defect: two units confirming in one bucket make two tracks of one aircraft; un-ignore with the fix"]
-fn a_second_unit_confirming_in_the_same_bucket_makes_a_duplicate_track() {
-    let live = tracks_of_one_aircraft_seen_by_two_units(NS / 10);
-    assert_eq!(live.len(), 1, "tracks of one aircraft: {live:?}");
+fn a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track() {
+    let w = world(16, 8);
+    let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], NS / 10, 60);
+    assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
+    assert_eq!(r.stats.init_held_same_bucket, 1, "{:?}", r.stats);
+    assert_eq!(r.stats.init_held_confirmed, 0, "{:?}", r.stats);
 }
 
 /// The same aircraft with the second radar two seconds later: its third plot falls in a later
-/// bucket, is associated with the first radar's track, and no duplicate is made.
+/// bucket, is associated with the first radar's track, and no duplicate is made (and nothing is
+/// held, there being no track of that bucket).
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
 fn a_second_unit_confirming_a_bucket_later_makes_no_duplicate_track() {
-    let live = tracks_of_one_aircraft_seen_by_two_units(2 * NS);
-    assert_eq!(live.len(), 1, "tracks of one aircraft: {live:?}");
+    let w = world(16, 8);
+    let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], 2 * NS, 60);
+    assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
+    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
+}
+
+/// Two real aircraft 3 km apart at one height, anonymous, radar A seeing only the first and radar
+/// B only the second, both confirming in the bucket of 34 s: both have tracks at 47 s, one scan of
+/// radar B (46.1 s) after the confirmation.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn two_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
+    let w = world(16, 8);
+    let mut first = craft(mid_flight(&w, 0.0));
+    first.seen_b = false;
+    let mut second = craft(mid_flight(&w, 3_000.0));
+    second.seen_a = false;
+    let r = two_unit_run(&[first, second], NS / 10, 47);
+    assert_eq!(
+        r.live.len(),
+        2,
+        "tracks at 47 s: {:?} {:?}",
+        r.live,
+        r.stats
+    );
+}
+
+/// The same pair with both radars seeing both: exactly two tracks.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn two_close_aircraft_each_seen_by_both_radars_make_exactly_two_tracks() {
+    let w = world(16, 8);
+    let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
+    let r = two_unit_run(&crafts, NS / 10, 60);
+    assert_eq!(
+        r.live.len(),
+        2,
+        "tracks at 60 s: {:?} {:?}",
+        r.live,
+        r.stats
+    );
+}
+
+/// The same aircraft, but its two radars report different discrete Mode A codes: not agreement,
+/// so nothing is held (the duplicate stays; that is the rule's price).
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn different_discrete_codes_are_not_held() {
+    let w = world(16, 8);
+    let mut c = craft(mid_flight(&w, 0.0));
+    (c.code_a, c.code_b) = (0o1234, 0o4321);
+    let r = two_unit_run(&[c], NS / 10, 60);
+    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
+    assert_eq!(r.live.len(), 2, "{:?}", r.live);
+}
+
+/// Equal discrete codes, or general codes (last two digits zero) that differ, change nothing: held.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn equal_or_general_codes_do_not_stop_a_hold() {
+    let w = world(16, 8);
+    for (a, b) in [(0o1234, 0o1234), (0o1200, 0o7000), (0o1234, NONE_CODE)] {
+        let mut c = craft(mid_flight(&w, 0.0));
+        (c.code_a, c.code_b) = (a, b);
+        let r = two_unit_run(&[c], NS / 10, 60);
+        assert_eq!(
+            r.stats.init_held_same_bucket, 1,
+            "{a:o} {b:o}: {:?}",
+            r.stats
+        );
+        assert_eq!(r.live.len(), 1, "{a:o} {b:o}: {:?}", r.live);
+    }
+}
+
+/// Radar B sees the aircraft 3,000 ft higher than radar A: heights disagree, nothing is held.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn different_known_heights_are_not_held() {
+    let w = world(16, 8);
+    let mut c = craft(mid_flight(&w, 0.0));
+    c.alt_b_ft = c.fl.alt_ft + 3_000;
+    let r = two_unit_run(&[c], NS / 10, 60);
+    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
+}
+
+/// Two aircraft at one height crossing at one point at 34 s on opposite headings, A seeing one and
+/// B the other: their earlier hits are far apart, so nothing is held and both have tracks.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn opposite_headings_crossing_at_one_point_are_not_held() {
+    let w = world(16, 8);
+    let mut east = craft(mid_flight(&w, 0.0));
+    east.seen_b = false;
+    east.fl.x0 -= 60.0 * 34.0;
+    let mut west = craft(mid_flight(&w, 0.0));
+    west.seen_a = false;
+    west.fl.vx = -60.0;
+    west.fl.x0 += 60.0 * 34.1;
+    let r = two_unit_run(&[east, west], NS / 10, 47);
+    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
+    assert_eq!(r.live.len(), 2, "{:?}", r.live);
+}
+
+/// Two radar-B aircraft 300 m and 600 m from the one A sees: both agree with A's track; only the
+/// nearer is held (one to one), the other confirms.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn a_track_holds_one_candidate_of_a_radar() {
+    let w = world(16, 8);
+    let mut first = craft(mid_flight(&w, 0.0));
+    first.seen_b = false;
+    let mut near = craft(mid_flight(&w, 300.0));
+    near.seen_a = false;
+    let mut far = craft(mid_flight(&w, 600.0));
+    far.seen_a = false;
+    let r = two_unit_run(&[first, near, far], NS / 10, 36);
+    assert_eq!(r.stats.init_held_same_bucket, 1, "{:?}", r.stats);
+}
+
+/// The run is a pure function of its input: twice gives equal rows, tracks and counters.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn the_hold_replays_identically() {
+    let w = world(16, 8);
+    let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
+    let (x, y) = (
+        two_unit_run(&crafts, NS / 10, 60),
+        two_unit_run(&crafts, NS / 10, 60),
+    );
+    assert_eq!(x.live, y.live);
+    assert_eq!(x.stats, y.stats);
+    assert_eq!(x.out, y.out);
 }
