@@ -1307,10 +1307,8 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<RegState>(&mut total, f.reg.capacity());
     add::<Vec<RegSample>>(&mut total, f.reg_hist.capacity());
     add::<i64>(&mut total, f.reg_pub_ns.capacity());
-    add::<u64>(
-        &mut total,
-        f.reg_total.capacity() + f.reg_drained.capacity(),
-    );
+    add::<u64>(&mut total, f.reg_total.capacity());
+    add::<u64>(&mut total, f.reg_drained.capacity());
     add::<Measurement>(&mut total, f.pend_adsb.capacity());
     add::<PendPlot>(&mut total, f.pend_plots.capacity());
     add::<(u32, Measurement)>(&mut total, f.sort_a.capacity());
