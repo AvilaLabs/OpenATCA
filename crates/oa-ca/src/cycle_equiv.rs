@@ -923,7 +923,8 @@ fn the_partial_sort_compares_less_than_a_whole_sort_and_exactly_as_a_selection_t
     use crate::cycle::order_first;
     let mut g = Lcg(17);
     let items: Vec<u32> = (0..500).map(|_| g.below(100_000) as u32).collect();
-    let counted = |f: &dyn Fn(&mut Vec<u32>, &mut dyn FnMut(&u32, &u32) -> core::cmp::Ordering)| {
+    type Cmp<'a> = dyn FnMut(&u32, &u32) -> core::cmp::Ordering + 'a;
+    let counted = |f: &dyn Fn(&mut Vec<u32>, &mut Cmp)| {
         let mut v = items.clone();
         let mut calls = 0u32;
         f(&mut v, &mut |a, b| {
