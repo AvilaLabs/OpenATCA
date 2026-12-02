@@ -6882,3 +6882,118 @@ mod memory_guard_tests {
         assert_eq!(count, 5);
     }
 }
+
+#[cfg(test)]
+mod quick_look_detail_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::flight::{EffectiveClearance, SharedAltitude};
+    use oa_display::core::traffic::TrafficBlockDetail;
+
+    fn view() -> SharedFlightView {
+        let none = SharedAltitude {
+            form: oa_flight::ALT_NONE,
+            reserved_form: [0; 3],
+            a_ft: 0,
+            b_ft: 0,
+        };
+        SharedFlightView {
+            gufi: 1,
+            address: 0xABC101,
+            centre: *b"ZME\0",
+            plan_id: *b"PLAN00000001",
+            plan_state: oa_flight::ST_ACTIVE,
+            reserved_after_plan_state: [0; 3],
+            plan_stamp: oa_flight::Stamp::default(),
+            assigned: none,
+            reserved_after_assigned: [0; 4],
+            assigned_stamp: oa_flight::Stamp::default(),
+            interim: none,
+            reserved_after_interim: [0; 4],
+            interim_stamp: oa_flight::Stamp::default(),
+            effective_clearance: EffectiveClearance {
+                kind: oa_flight::ALT_NONE,
+                reserved_before_altitude: [0; 3],
+                altitude_ft: 0,
+                supported_as_single_level: false,
+                reserved_after_supported: [0; 3],
+            },
+            callsign: *b"AAL123\0\0",
+            departure: [0; 12],
+            arrival: [0; 12],
+            reserved_before_identity_stamp: [0; 4],
+            identity_stamp: oa_flight::Stamp::default(),
+            address_stamp: oa_flight::Stamp::default(),
+            owner_unit: *b"ZME\0\x31\x34\0\0",
+            owner_stamp: oa_flight::Stamp::default(),
+            handoff_state: oa_flight::HO_NONE,
+            handoff_from: [0; 8],
+            handoff_to: [0; 8],
+            handoff_accepted_by: [0; 8],
+            reserved_before_handoff_stamp: [0; 7],
+            handoff_stamp: oa_flight::Stamp::default(),
+            doubt: 0,
+            reserved_tail: [0; 7],
+        }
+    }
+
+    fn track() -> crate::surveillance::ObservedTrack {
+        crate::surveillance::ObservedTrack {
+            state_ns: 0,
+            newest_source_ns: 0,
+            address: 0xABC101,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft: 31_000,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        }
+    }
+
+    fn found() -> FlightViewResult {
+        FlightViewResult {
+            status: FlightViewStatus::Found,
+            claimants: 1,
+            views_written: 1,
+        }
+    }
+
+    // REQ: OA-DSP-033
+    #[test]
+    fn a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look() {
+        let zme = *b"ZME\0";
+        let detail = |view: Option<SharedFlightView>, corroborated, look| {
+            traffic_detail_for_current_view(&track(), found(), view, zme, corroborated, look)
+        };
+        // Without quick look, another centre's flight shows the altitude only.
+        assert_eq!(
+            detail(Some(view()), true, false),
+            TrafficBlockDetail::AltitudeOnly
+        );
+        assert_eq!(detail(Some(view()), true, true), TrafficBlockDetail::Full);
+        // Quick look never overrides identity: an uncorroborated or absent view stays reduced.
+        assert_eq!(
+            detail(Some(view()), false, true),
+            TrafficBlockDetail::AltitudeOnly
+        );
+        assert_eq!(detail(None, true, true), TrafficBlockDetail::AltitudeOnly);
+        // Not found stays reduced too.
+        let missing = FlightViewResult {
+            status: FlightViewStatus::UnknownFlight,
+            claimants: 0,
+            views_written: 0,
+        };
+        assert_eq!(
+            traffic_detail_for_current_view(&track(), missing, Some(view()), zme, true, true),
+            TrafficBlockDetail::AltitudeOnly
+        );
+        // The owner the look is matched against is the view's own.
+        assert!(oa_display::core::ctl_tools::owner_matches(
+            view().owner_unit,
+            *b"ZME14\0\0\0"
+        ));
+    }
+}

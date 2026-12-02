@@ -256,3 +256,112 @@ fn the_history_trail_length_is_the_controllers_up_to_ten() {
         traffic_caps(1, &room).unwrap().rects >= traffic_caps(1, &DEFAULT_STYLE).unwrap().rects
     );
 }
+
+fn ctl_boxes(l: &DisplayList) -> Vec<oa_display::font::TextBounds> {
+    (0..l.texts.x.len())
+        .filter(|&i| l.texts.layer[i] == LAYER_CTL)
+        .map(|i| ctl_text_bounds(l, i).unwrap())
+        .collect()
+}
+
+fn meet(a: &oa_display::font::TextBounds, b: &oa_display::font::TextBounds) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+fn assert_disjoint(boxes: &[oa_display::font::TextBounds]) {
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            assert!(!meet(a, b), "{a:?} meets {b:?}");
+        }
+    }
+}
+
+// REQ: OA-DSP-033
+#[test]
+fn readouts_of_one_pair_never_overprint() {
+    let (a, b) = pair();
+    let mut t = CtlTools::default();
+    ctl_apply(
+        &mut t,
+        CtlCommand::Line(Anchor::Target(0xA1), Anchor::Target(0xB2)),
+    )
+    .unwrap();
+    ctl_apply(&mut t, CtlCommand::Sep(0xA1, 0xB2)).unwrap();
+    let (l, st) = frame(&set_of(&[a, b]), &t);
+    let boxes = ctl_boxes(&l);
+    assert_eq!(boxes.len(), 2);
+    assert_disjoint(&boxes);
+    assert_eq!(st.crowded, 0);
+}
+
+// REQ: OA-DSP-033
+#[test]
+fn four_lines_and_four_readouts_through_one_point_never_overlap() {
+    // Eight targets and their mirror images about the origin: every line's midpoint is the origin.
+    let mut ts = Vec::new();
+    let mut t = CtlTools::default();
+    for k in 0..4u32 {
+        let az = 20.0 + 40.0 * f64::from(k);
+        ts.push(target(0x100 + k, offset(ORD, az, 12.0), 3000, 0));
+        ts.push(target(0x200 + k, offset(ORD, az + 180.0, 12.0), 3000, 0));
+        ctl_apply(
+            &mut t,
+            CtlCommand::Line(Anchor::Target(0x100 + k), Anchor::Target(0x200 + k)),
+        )
+        .unwrap();
+        ctl_apply(&mut t, CtlCommand::Sep(0x100 + k, 0x200 + k)).unwrap();
+    }
+    let (l, st) = frame(&set_of(&ts), &t);
+    let boxes = ctl_boxes(&l);
+    assert_eq!(boxes.len(), 8);
+    assert_disjoint(&boxes);
+    assert_eq!((st.lines, st.seps, st.crowded), (4, 4, 0));
+}
+
+// REQ: OA-DSP-033
+#[test]
+fn readouts_keep_clear_of_data_blocks_and_a_blocked_one_is_counted() {
+    let (mut a, mut b) = pair();
+    a.callsign = *b"AAL1\0\0\0\0";
+    a.alt_ft = 31_000;
+    b.callsign = *b"UAL2\0\0\0\0";
+    b.alt_ft = 28_000;
+    let set = set_of(&[a, b]);
+    let mut t = CtlTools::default();
+    ctl_apply(
+        &mut t,
+        CtlCommand::Line(Anchor::Target(0xA1), Anchor::Target(0xB2)),
+    )
+    .unwrap();
+    ctl_apply(&mut t, CtlCommand::Sep(0xA1, 0xB2)).unwrap();
+    let (l, st) = frame(&set, &t);
+    assert_eq!(st.crowded, 0);
+    let mine = ctl_boxes(&l);
+    for i in 0..l.texts.x.len() {
+        if l.texts.layer[i] != LAYER_CTL {
+            let o = ctl_text_bounds(&l, i).unwrap();
+            assert!(mine.iter().all(|m| !meet(m, &o)), "readout meets row {i}");
+        }
+    }
+    // A text that covers every place a readout could go: drawn anyway, and counted.
+    let p = proj();
+    let mut caps = caps_add(&traffic_caps(2, &DEFAULT_STYLE).unwrap(), &ctl_caps()).unwrap();
+    caps.texts += 1;
+    caps.text_bytes += 300;
+    let mut l = list_new(caps).unwrap();
+    build_traffic(&mut l, &p, &wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let mid = project(&p, offset(ORD, 90.0, 5.0).0, offset(ORD, 90.0, 5.0).1).unwrap();
+    push_text(
+        &mut l,
+        (mid.0, mid.1 - 150 * 16),
+        255,
+        ALIGN_CENTRE,
+        pal::TEXT,
+        12,
+        &"W".repeat(300),
+    )
+    .unwrap();
+    let st = append_ctl_tools(&mut l, &p, &targets_columns(&set), &t).unwrap();
+    assert_eq!(st.crowded, 2);
+    assert_eq!(texts_on_layer(&l).len(), 2);
+}

@@ -25,8 +25,9 @@
 //! and their current distance) and shown to `60:00+` at most. Targets without a ground speed or
 //! track read `MIN NO VEL`. This is an aid. It never reads or changes an alert.
 
+use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::list::{
-    push_circle, push_line, push_text, DisplayError, DisplayList, ListCaps, ALIGN_LEFT,
+    push_circle, push_line, push_text, DisplayError, DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -117,6 +118,8 @@ pub struct CtlStats {
     pub seps: u32,
     /// Tools whose target is not on the scope this frame, or whose geometry did not project.
     pub lost: u32,
+    /// Readouts that could not be placed clear of other text and are drawn on top of it.
+    pub crowded: u32,
 }
 
 /// The list capacity the tools need; add it to the traffic caps when building a list.
@@ -127,8 +130,8 @@ pub const fn ctl_caps() -> ListCaps {
         circles: MAX_HALOS,
         polylines: 0,
         poly_vertices: 0,
-        texts: MAX_LINES + MAX_SEPS,
-        text_bytes: (MAX_LINES + MAX_SEPS) * READOUT_BYTES,
+        texts: MAX_READOUTS,
+        text_bytes: MAX_READOUTS * READOUT_BYTES,
     }
 }
 
@@ -391,33 +394,140 @@ impl Frame<'_> {
     }
 }
 
-/// A line and its readout, from the screen positions of both ends. The text sits at the midpoint,
-/// to the right of the line.
+/// The readouts of one frame, kept until every line is drawn so each can be placed clear of the
+/// others and of the text already on the list.
+struct Readouts {
+    n: usize,
+    mid: [(i32, i32); MAX_READOUTS],
+    text: [TextBuf; MAX_READOUTS],
+}
+
+/// One readout per line and per separation.
+const MAX_READOUTS: usize = MAX_LINES + MAX_SEPS;
+/// Rows tried on each side of the midpoint, nearest first: 0, -1, +1, -2, +2, ...
+const ROW_STEPS: i32 = 9;
+/// More than the 16 px a readout's box is high, so neighbouring rows never meet.
+const ROW_PITCH_PX: i32 = 18;
+const SIDE_GAP_PX: i32 = 6;
+
+/// A line, from the screen positions of both ends; its readout waits in `out`.
 fn draw_line_text(
     l: &mut DisplayList,
+    out: &mut Readouts,
     s0: (i32, i32),
     s1: (i32, i32),
-    text: &TextBuf,
+    text: TextBuf,
 ) -> Result<(), DisplayError> {
     push_line(l, s0, s1, palette::TARGET, LAYER_CTL)?;
     let mid = (
         (s0.0 / 2).saturating_add(s1.0 / 2),
         (s0.1 / 2).saturating_add(s1.1 / 2),
     );
-    push_text(
-        l,
-        (mid.0.saturating_add(6 * 16), mid.1.saturating_sub(5 * 16)),
-        TEXT_SIZE,
-        ALIGN_LEFT,
-        palette::TEXT,
-        LAYER_CTL,
-        text_str(text),
-    )
+    if let (Some(m), Some(t)) = (out.mid.get_mut(out.n), out.text.get_mut(out.n)) {
+        *m = mid;
+        *t = text;
+        out.n += 1;
+    }
+    Ok(())
+}
+
+fn row_offset(k: i32) -> i32 {
+    // 0, -1, +1, -2, +2, ...
+    let r = (k + 1) / 2;
+    if k % 2 == 1 {
+        -r
+    } else {
+        r
+    }
+}
+
+fn bounds_of(anchor: (i32, i32), align: u8, chars: usize) -> TextBounds {
+    text_block_bounds_px(anchor, TEXT_SIZE, align, chars, 1, u32::from(TEXT_SIZE))
+}
+
+/// Pixel box of text row `i` of the list.
+pub fn ctl_text_bounds(l: &DisplayList, i: usize) -> Option<TextBounds> {
+    let (x, y) = (l.texts.x.get(i)?, l.texts.y.get(i)?);
+    let (size, align) = (*l.texts.size.get(i)?, *l.texts.align.get(i)?);
+    let chars = usize::try_from(*l.texts.len.get(i)?).ok()?;
+    Some(text_block_bounds_px(
+        (*x, *y),
+        size,
+        align,
+        chars,
+        1,
+        u32::from(size),
+    ))
+}
+
+fn boxes_meet(a: &TextBounds, b: &TextBounds) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+/// Places every readout beside its line's midpoint at the nearest of ROW_STEPS rows on each side
+/// that meets no readout already placed and none of the first `existing` text rows of the list
+/// (the data blocks and labels). One that cannot be placed clear is drawn at the midpoint anyway,
+/// and counted.
+fn place_readouts(
+    l: &mut DisplayList,
+    out: &Readouts,
+    existing: usize,
+) -> Result<u32, DisplayError> {
+    let mut placed = [TextBounds {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    }; MAX_READOUTS];
+    let mut crowded = 0u32;
+    for i in 0..out.n {
+        let (Some(&mid), Some(text)) = (out.mid.get(i), out.text.get(i)) else {
+            continue;
+        };
+        let s = text_str(text);
+        let mut chosen: Option<((i32, i32), u8, TextBounds)> = None;
+        'search: for side in [ALIGN_LEFT, ALIGN_RIGHT] {
+            for k in 0..ROW_STEPS {
+                let dx = if side == ALIGN_LEFT {
+                    SIDE_GAP_PX
+                } else {
+                    -SIDE_GAP_PX
+                };
+                let at = (
+                    mid.0.saturating_add(dx * 16),
+                    mid.1
+                        .saturating_add((row_offset(k) * ROW_PITCH_PX - 5) * 16),
+                );
+                let bb = bounds_of(at, side, s.len());
+                let clear = placed.iter().take(i).all(|p| !boxes_meet(&bb, p))
+                    && (0..existing)
+                        .all(|r| ctl_text_bounds(l, r).is_none_or(|o| !boxes_meet(&bb, &o)));
+                if clear {
+                    chosen = Some((at, side, bb));
+                    break 'search;
+                }
+            }
+        }
+        let (at, side, bb) = chosen.unwrap_or_else(|| {
+            crowded += 1;
+            let at = (
+                mid.0.saturating_add(SIDE_GAP_PX * 16),
+                mid.1.saturating_sub(5 * 16),
+            );
+            (at, ALIGN_LEFT, bounds_of(at, ALIGN_LEFT, s.len()))
+        });
+        if let Some(p) = placed.get_mut(i) {
+            *p = bb;
+        }
+        push_text(l, at, TEXT_SIZE, side, palette::TEXT, LAYER_CTL, s)?;
+    }
+    Ok(crowded)
 }
 
 fn draw_rbl(
     f: &Frame<'_>,
     l: &mut DisplayList,
+    out: &mut Readouts,
     a: Anchor,
     b: Anchor,
 ) -> Result<bool, DisplayError> {
@@ -429,7 +539,7 @@ fn draw_rbl(
     else {
         return Ok(false);
     };
-    draw_line_text(l, sa, sb, &rbl_text(m, az))?;
+    draw_line_text(l, out, sa, sb, rbl_text(m, az))?;
     Ok(true)
 }
 
@@ -461,14 +571,20 @@ fn draw_halo(
     Ok(true)
 }
 
-fn draw_sep(f: &Frame<'_>, l: &mut DisplayList, a: u32, b: u32) -> Result<bool, DisplayError> {
+fn draw_sep(
+    f: &Frame<'_>,
+    l: &mut DisplayList,
+    out: &mut Readouts,
+    a: u32,
+    b: u32,
+) -> Result<bool, DisplayError> {
     let (Some(ka), Some(kb)) = (f.kin(a), f.kin(b)) else {
         return Ok(false);
     };
     let (Some(sa), Some(sb)) = (f.screen((ka.0, ka.1)), f.screen((kb.0, kb.1))) else {
         return Ok(false);
     };
-    draw_line_text(l, sa, sb, &sep_text(min_separation(f.ell, ka, kb)))?;
+    draw_line_text(l, out, sa, sb, sep_text(min_separation(f.ell, ka, kb)))?;
     Ok(true)
 }
 
@@ -480,6 +596,12 @@ pub fn append_ctl_tools(
     t: &CtlTools,
 ) -> Result<CtlStats, DisplayError> {
     let mut st = CtlStats::default();
+    let existing = l.texts.x.len();
+    let mut out = Readouts {
+        n: 0,
+        mid: [(0, 0); MAX_READOUTS],
+        text: core::array::from_fn(|_| text_new()),
+    };
     let ell = oa_geo::wgs84();
     let f = Frame {
         proj,
@@ -487,7 +609,7 @@ pub fn append_ctl_tools(
         cols,
     };
     for &(a, b) in &t.lines {
-        if draw_rbl(&f, l, a, b)? {
+        if draw_rbl(&f, l, &mut out, a, b)? {
             st.lines += 1;
         } else {
             st.lost += 1;
@@ -501,12 +623,13 @@ pub fn append_ctl_tools(
         }
     }
     for &(a, b) in &t.seps {
-        if draw_sep(&f, l, a, b)? {
+        if draw_sep(&f, l, &mut out, a, b)? {
             st.seps += 1;
         } else {
             st.lost += 1;
         }
     }
+    st.crowded = place_readouts(l, &out, existing)?;
     Ok(st)
 }
 
