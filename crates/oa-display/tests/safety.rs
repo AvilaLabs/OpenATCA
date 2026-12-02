@@ -1784,3 +1784,52 @@ fn the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_sta
     assert_eq!(MAX_BANNER_LINES, 20);
     assert_eq!(safety_caps().texts, 64 + 20 + 1);
 }
+
+// REQ: OA-DSP-027
+#[test]
+fn the_conflict_alert_status_line_says_what_the_net_and_the_alert_count_say() {
+    let (mut st, inh, _) = well();
+    let draw = |st: &StateTable, alerts: u64| {
+        let mut l = list_new(safety_caps()).unwrap();
+        build_ca_status(&mut l, st, &inh, NOW, alerts, (160, 320), ALIGN_RIGHT).unwrap();
+        l
+    };
+    // Running with no alert: plain text. With one: the alert colour. Placed as asked.
+    let l = draw(&st, 0);
+    assert_eq!(texts(&l), ["CA ACTIVE, 0 ALERTS"]);
+    assert_eq!(l.texts.colour, [pal::TEXT]);
+    assert_eq!((l.texts.x[0], l.texts.y[0]), (160, 320));
+    assert_eq!(l.texts.align, [ALIGN_RIGHT]);
+    assert_eq!(l.texts.size, [CA_STATUS_SIZE]);
+    assert_eq!(l.texts.layer, [LAYER_BANNER]);
+    let l = draw(&st, 3);
+    assert_eq!(texts(&l), ["CA ACTIVE, 3 ALERTS"]);
+    assert_eq!(l.texts.colour, [pal::ALERT]);
+    // A net that is not running says so, in the alert colour, whatever the count.
+    state_report(
+        &mut st,
+        NetId::ConflictAlert,
+        NetReport::Degraded {
+            reason: Reason::SuppressionLogFull,
+            area: Area::Polygon(0),
+            count: 1,
+        },
+        NOW,
+        NOW,
+    )
+    .unwrap();
+    let l = draw(&st, 0);
+    assert_eq!(texts(&l), ["CA DEGRADED, 0 ALERTS"]);
+    assert_eq!(l.texts.colour, [pal::ALERT]);
+    state_report(
+        &mut st,
+        NetId::ConflictAlert,
+        NetReport::Unavailable {
+            reason: Reason::SurveillanceLost,
+        },
+        NOW,
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(texts(&draw(&st, 2)), ["CA UNAVAILABLE, 2 ALERTS"]);
+}

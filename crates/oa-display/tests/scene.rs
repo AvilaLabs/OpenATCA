@@ -2303,3 +2303,33 @@ fn a_sealed_snapshot_path_is_refused_by_the_guard_before_its_size_is_read() {
         .to_string();
     assert!(e.contains("OA-SEAL-001"), "{e}");
 }
+
+// REQ: OA-DSP-007
+#[test]
+fn the_legend_names_source_cycles_only_when_the_model_has_one() {
+    let title = |nasr: u32, cifp: u32| {
+        let mut m = model(Tail::None);
+        m.meta.nasr_effective = nasr;
+        m.meta.cifp_cycle = cifp;
+        let (l, _, _) = build(&m, 50.0, |_| {});
+        texts(&l)
+            .into_iter()
+            .find(|t| t.starts_with("ZAU"))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(title(0, 0), "ZAU  NORTH UP  RANGE 50 NM  RINGS 20 NM");
+    assert_eq!(
+        title(20_261_029, 2611),
+        "ZAU NASR 20261029 CIFP 2611  NORTH UP  RANGE 50 NM  RINGS 20 NM"
+    );
+    // One cycle alone is still a source: it is named, with the other as 0.
+    assert_eq!(
+        title(20_261_029, 0),
+        "ZAU NASR 20261029 CIFP 0  NORTH UP  RANGE 50 NM  RINGS 20 NM"
+    );
+    assert_eq!(
+        title(0, 2611),
+        "ZAU NASR 0 CIFP 2611  NORTH UP  RANGE 50 NM  RINGS 20 NM"
+    );
+}

@@ -9,24 +9,34 @@
 )]
 
 use oa_airspace::model::{empty_model, Meta};
+use oa_ca::{AIRBORNE, F_COAST, F_UNCERTAIN};
 use oa_display::project::projection_new;
 use oa_display::traffic::{
     targets_columns, targets_new, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
 };
 use oa_scope_replay::adapt::{meas_index, row_columns_with_meas, ColumnBuf};
-use oa_scope_replay::ca::{replay_ca_frame, replay_ca_new, replay_ca_open};
+use oa_scope_replay::ca::{ca_track_of, replay_ca_frame, replay_ca_new, replay_ca_open};
 use oa_scope_replay::frame::{replay_build, replay_new, Replay, ReplayConfig};
 use oa_scope_replay::rows::{targets_at, Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
 use oa_track::{
     output_new, Measurement, TrackOutput, M_HAS_VEL, NO_IDENT, O_COAST, O_HAS_ALT, O_TICK,
+    O_UNCERTAIN,
 };
 
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
 const S: i64 = 1_000_000_000;
 const T0: i64 = 1_794_772_800 * S;
 
-fn push(o: &mut TrackOutput, t_ns: i64, addr: u32, pos: (i32, i32), vel: (f32, f32), flags: u16) {
+fn push_at(
+    o: &mut TrackOutput,
+    t_ns: i64,
+    addr: u32,
+    pos: (i32, i32),
+    vel: (f32, f32),
+    alt_ft: f32,
+    flags: u16,
+) {
     o.t_ns.push(t_ns);
     o.addr.push(addr);
     o.ident.push(u16::MAX);
@@ -39,13 +49,17 @@ fn push(o: &mut TrackOutput, t_ns: i64, addr: u32, pos: (i32, i32), vel: (f32, f
     o.pos_cov_m2.push([100.0, 0.0, 100.0]);
     o.vel_cov_m2s2.push([1.0, 0.0, 1.0]);
     o.turn_rate_rps.push(0.0);
-    o.alt_ft.push(10_000.0);
+    o.alt_ft.push(alt_ft);
     o.alt_var_ft2.push(100.0);
     o.vrate_fpm.push(0.0);
     o.vrate_var_fps2.push(1.0);
     o.mu_h.push([1.0, 0.0]);
     o.mu_v.push([1.0, 0.0]);
     o.flags.push(flags | O_HAS_ALT);
+}
+
+fn push(o: &mut TrackOutput, t_ns: i64, addr: u32, pos: (i32, i32), vel: (f32, f32), flags: u16) {
+    push_at(o, t_ns, addr, pos, vel, 10_000.0, flags);
 }
 
 fn meas(addr: u32, toa_ns: i64) -> Measurement {
@@ -128,8 +142,9 @@ fn a_track_updated_a_moment_ago_has_no_old_tag_and_one_coasting_past_30_s_has() 
 #[test]
 fn a_row_with_no_measurement_of_its_address_still_reads_age_unknown() {
     let mut o = output_new(8);
-    push(&mut o, T0, 1, ORD, (100.0, 0.0), O_TICK);
-    let store = store_with_meas(&o, &[meas(2, T0)]);
+    // Address 2 has no measurement of its own; address 1, just before it, has one.
+    push(&mut o, T0, 2, ORD, (100.0, 0.0), O_TICK);
+    let store = store_with_meas(&o, &[meas(1, T0)]);
     let (flags, _) = shown_at(&store, T0);
     assert_ne!(flags & T_MEASUREMENT_AGE_UNKNOWN, 0);
 }
@@ -169,23 +184,39 @@ fn texts(r: &Replay) -> Vec<String> {
         .collect()
 }
 
-/// Two aircraft 10 km apart on one parallel at one altitude, a (m/s east) each.
-fn pair_store(east_a: f32, east_b: f32) -> RowStore {
+/// One aircraft of a scene: where it is at the first second (metres east and north of the
+/// centre), its velocity in m/s and its altitude.
+#[derive(Clone, Copy)]
+struct Ac {
+    east_m: f64,
+    north_m: f64,
+    ve: f32,
+    vn: f32,
+    alt_ft: f32,
+}
+
+/// Rows of `a` and `b` for 0 to 20 s, one a second.
+fn scene_store(a: Ac, b: Ac) -> RowStore {
+    // 1e-7 degree is 1.112 cm of latitude and 0.827 cm of longitude here.
+    let pos = |p: &Ac, k: f64| {
+        (
+            ORD.0 + ((p.north_m + f64::from(p.vn) * k) / 0.011_12) as i32,
+            ORD.1 + ((p.east_m + f64::from(p.ve) * k) / 0.008_27) as i32,
+        )
+    };
     let mut o = output_new(64);
     for k in 0..=20i64 {
-        let t = T0 + k * S;
-        let (da, db) = (f64::from(east_a) * k as f64, f64::from(east_b) * k as f64);
-        // 1 degree of longitude is about 82.7 km here: 1e-7 degree is 8.27 mm.
-        let e7 = |m: f64| (m / 0.00827) as i32;
-        push(&mut o, t, 1, (ORD.0, ORD.1 + e7(da)), (east_a, 0.0), O_TICK);
-        push(
-            &mut o,
-            t,
-            2,
-            (ORD.0, ORD.1 + e7(10_000.0 + db)),
-            (east_b, 0.0),
-            O_TICK,
-        );
+        for (addr, p) in [(1, &a), (2, &b)] {
+            push_at(
+                &mut o,
+                T0 + k * S,
+                addr,
+                pos(p, k as f64),
+                (p.ve, p.vn),
+                p.alt_ft,
+                O_TICK,
+            );
+        }
     }
     let measurements: Vec<Measurement> = (0..=20)
         .flat_map(|k| [meas(1, T0 + k * S), meas(2, T0 + k * S)])
@@ -193,8 +224,20 @@ fn pair_store(east_a: f32, east_b: f32) -> RowStore {
     store_with_meas(&o, &measurements)
 }
 
-fn alert_line(east_a: f32, east_b: f32) -> (u64, String, usize) {
-    let store = pair_store(east_a, east_b);
+const fn ac(east_m: f64, north_m: f64, ve: f32, vn: f32, alt_ft: f32) -> Ac {
+    Ac {
+        east_m,
+        north_m,
+        ve,
+        vn,
+        alt_ft,
+    }
+}
+
+/// Alerts open, the status line, its place, and the alerts in the state, after frames at 10, 11
+/// and 12 s.
+fn run_scene(a: Ac, b: Ac) -> (u64, String, (i32, i32, u8), usize) {
+    let store = scene_store(a, b);
     let mut r = replay();
     let mut ca = replay_ca_new(8, 600 * S).unwrap();
     let mut open = 0;
@@ -203,31 +246,165 @@ fn alert_line(east_a: f32, east_b: f32) -> (u64, String, usize) {
         replay_build(&mut r, &store, &Callsigns::default(), T0 + k * S, "T").unwrap();
         open = replay_ca_frame(&mut r, &mut ca, T0 + k * S).unwrap();
     }
-    let line = texts(&r)
-        .into_iter()
-        .find(|t| t.starts_with("CA "))
-        .expect("the status line is drawn every frame");
-    (open, line, replay_ca_open(&ca).len())
+    assert_eq!(ca.cycles, 3);
+    let at = texts(&r).iter().position(|t| t.starts_with("CA ")).unwrap();
+    let place = (
+        r.list.texts.x[at],
+        r.list.texts.y[at],
+        r.list.texts.align[at],
+    );
+    (
+        open,
+        texts(&r)[at].clone(),
+        place,
+        replay_ca_open(&ca).len(),
+    )
+}
+
+fn alerts(a: Ac, b: Ac) -> u64 {
+    run_scene(a, b).0
 }
 
 // REQ: OA-DSP-027
 #[test]
 fn a_converging_pair_draws_the_conflict_alert() {
     // A flies east at 200 m/s, B flies west at 200 m/s, 10 km ahead: they meet in 25 s.
-    let (open, line, in_state) = alert_line(200.0, -200.0);
-    assert_eq!(open, 1);
-    assert_eq!(in_state, 1);
+    let (open, line, place, in_state) = run_scene(
+        ac(0.0, 0.0, 200.0, 0.0, 10_000.0),
+        ac(10_000.0, 0.0, -200.0, 0.0, 10_000.0),
+    );
+    assert_eq!((open, in_state), (1, 1));
     assert_eq!(line, "CA ACTIVE, 1 ALERTS");
+    // At the right of the legend strip: 10 px from the right edge, 20 px down.
+    assert_eq!(
+        place,
+        ((800 - 10) * 16, 20 * 16, oa_display::list::ALIGN_RIGHT)
+    );
 }
 
 // REQ: OA-DSP-027
 #[test]
 fn a_diverging_pair_draws_no_alert() {
-    // A flies west and B east: the gap only grows.
-    let (open, line, in_state) = alert_line(-200.0, 200.0);
-    assert_eq!(open, 0);
-    assert_eq!(in_state, 0);
+    let (open, line, _, in_state) = run_scene(
+        ac(0.0, 0.0, -200.0, 0.0, 10_000.0),
+        ac(10_000.0, 0.0, 200.0, 0.0, 10_000.0),
+    );
+    assert_eq!((open, in_state), (0, 0));
     assert_eq!(line, "CA ACTIVE, 0 ALERTS");
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn the_velocity_given_to_conflict_alert_is_the_aircrafts_own_in_both_axes() {
+    // A flies north and B flies east, both reaching one point in 20 s: a conflict.
+    let meet = (
+        ac(0.0, 0.0, 0.0, 200.0, 10_000.0),
+        ac(-4_000.0, 4_000.0, 200.0, 0.0, 10_000.0),
+    );
+    assert_eq!(alerts(meet.0, meet.1), 1);
+    // B starts three times as far back: it reaches the point after A has left.
+    assert_eq!(
+        alerts(meet.0, ac(-12_000.0, 4_000.0, 200.0, 0.0, 10_000.0)),
+        0
+    );
+    // B three times as far back but three times as fast meets A at the same moment.
+    assert_eq!(
+        alerts(meet.0, ac(-12_000.0, 4_000.0, 600.0, 0.0, 10_000.0)),
+        1
+    );
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn the_horizontal_and_vertical_limits_are_three_nautical_miles_and_a_thousand_feet() {
+    let head_on = |miss_m: f64, alt_b: f32| {
+        alerts(
+            ac(0.0, 0.0, 200.0, 0.0, 10_000.0),
+            ac(10_000.0, miss_m, -200.0, 0.0, alt_b),
+        )
+    };
+    // Three nautical miles is 5,556 m: a pass at 5,000 m is a conflict, one at 6,500 m is not.
+    assert_eq!(head_on(5_000.0, 10_000.0), 1);
+    assert_eq!(head_on(6_500.0, 10_000.0), 0);
+    // 500 ft apart is a conflict, 2,000 ft apart is not.
+    assert_eq!(head_on(0.0, 10_500.0), 1);
+    assert_eq!(head_on(0.0, 12_000.0), 0);
+    // Low aircraft are inside the volume: it reaches below sea level.
+    let low = alerts(
+        ac(0.0, 0.0, 200.0, 0.0, 500.0),
+        ac(10_000.0, 0.0, -200.0, 0.0, 500.0),
+    );
+    assert_eq!(low, 1);
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn a_target_without_a_ground_speed_is_left_out_and_counted() {
+    // Both at rest: no track, so no ground speed to give.
+    let store = scene_store(
+        ac(0.0, 0.0, 0.0, 0.0, 10_000.0),
+        ac(100.0, 0.0, 0.0, 0.0, 10_000.0),
+    );
+    let mut r = replay();
+    let mut ca = replay_ca_new(8, 600 * S).unwrap();
+    replay_build(&mut r, &store, &Callsigns::default(), T0 + 10 * S, "T").unwrap();
+    let n = targets_columns(&r.set).addr.len() as u64;
+    assert_eq!(n, 2);
+    let open = replay_ca_frame(&mut r, &mut ca, T0 + 10 * S).unwrap();
+    assert_eq!((open, ca.left_out), (0, 2));
+    replay_build(&mut r, &store, &Callsigns::default(), T0 + 11 * S, "T").unwrap();
+    replay_ca_frame(&mut r, &mut ca, T0 + 11 * S).unwrap();
+    assert_eq!(ca.left_out, 4);
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn a_track_carries_its_position_velocity_altitude_rate_and_doubts() {
+    let mut o = output_new(8);
+    push(
+        &mut o,
+        T0,
+        1,
+        ORD,
+        (100.0, 50.0),
+        O_TICK | O_COAST | O_UNCERTAIN,
+    );
+    push_at(&mut o, T0, 2, ORD, (100.0, 50.0), 0.0, O_TICK);
+    let last = o.flags.len() - 1;
+    o.flags[last] &= !O_HAS_ALT;
+    let store = store_with_meas(&o, &[meas(1, T0), meas(2, T0)]);
+    let mut set = targets_new(4).unwrap();
+    let proj = projection_new(ORD.0, ORD.1, 30.0, 800, 600, 0).unwrap();
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj,
+        &mut set,
+    );
+    let c = targets_columns(&set);
+    let by_addr = |a: u32| c.addr.iter().position(|&x| x == a).unwrap();
+    let t1 = ca_track_of(&c, by_addr(1)).unwrap();
+    assert_eq!(t1.addr, 1);
+    assert!((t1.lat_deg - f64::from(ORD.0) * 1e-7).abs() < 1e-9);
+    assert!((t1.lon_deg - f64::from(ORD.1) * 1e-7).abs() < 1e-9);
+    assert!((t1.vel_east_mps - 100.0).abs() < 0.5, "{}", t1.vel_east_mps);
+    assert!(
+        (t1.vel_north_mps - 50.0).abs() < 0.5,
+        "{}",
+        t1.vel_north_mps
+    );
+    assert_eq!((t1.alt_ft, t1.vrate_fpm), (10_000.0, 0.0));
+    assert!(t1.r95_m > 0.0);
+    assert_eq!(t1.flags, F_COAST | F_UNCERTAIN);
+    assert_eq!(t1.ground, AIRBORNE);
+    // A track with neither: no flags, and an altitude and rate that are not numbers.
+    let t2 = ca_track_of(&c, by_addr(2)).unwrap();
+    assert_eq!(t2.flags, 0);
+    assert!(t2.alt_ft.is_nan() && t2.vrate_fpm.is_nan());
+    // Past the last target: nothing.
+    assert!(ca_track_of(&c, 2).is_none());
 }
 
 fn legend_head(nasr: u32, cifp: u32) -> String {
@@ -266,5 +443,100 @@ fn a_model_with_no_source_cycles_claims_no_nasr_or_cifp_in_the_legend() {
     assert!(legend_head(0, 0).starts_with("SYNTHETIC  NORTH UP  RANGE 30"));
     assert!(
         legend_head(20_261_029, 2611).starts_with("SYNTHETIC NASR 20261029 CIFP 2611  NORTH UP")
+    );
+}
+
+/// A clip of two aircraft 40 km apart flying at each other at 250 kt, one report a second for
+/// 200 s, and a snapshot of an empty model.
+fn head_on_inputs(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use oa_adsb::{encode_payload, reports_push, Reports, Row, ROW_EMPTY};
+    let model = empty_model(Meta {
+        nasr_effective: 0,
+        cifp_cycle: 0,
+        artcc: "SYNTHETIC".into(),
+        buffer_m: 0,
+        nasr_sha256: [0; 32],
+        cifp_sha256: [0; 32],
+    });
+    std::fs::create_dir_all(dir).unwrap();
+    let snap = dir.join("m.snap");
+    std::fs::write(&snap, oa_airspace::snapshot::encode(&model).unwrap()).unwrap();
+    let mut file = Vec::new();
+    for sec in 0..200i64 {
+        let mut r = Reports::default();
+        // 250 kt is 15,550 of 1e-7 degree of longitude a second here.
+        for (addr, start, step) in [
+            (0xF00001u32, -2_400_000, 15_550),
+            (0xF00002, 2_400_000, -15_550),
+        ] {
+            let mut row: Row = ROW_EMPTY;
+            row.time_ns = T0 + sec * S;
+            row.icao = addr;
+            row.lat_e7 = ORD.0 + (addr & 3) as i32 * 1_000;
+            row.lon_e7 = ORD.1 + start + (sec as i32) * step;
+            row.baro_alt_ft = 30_000;
+            row.gs_dkt = 2_500;
+            row.track_ddeg = if step > 0 { 900 } else { 2_700 };
+            row.nic = 8;
+            row.nac_p = 10;
+            row.nac_v = 2;
+            row.sil = 3;
+            row.version = 2;
+            reports_push(&mut r, &row);
+        }
+        let mut payload = Vec::new();
+        encode_payload(&mut payload, &r, 0, 2).unwrap();
+        let mut buf = vec![0u8; payload.len() + 256];
+        let n =
+            oa_feed::encode_frame(&mut buf, 1, 0, sec as u64, T0 + sec * S, 0, &payload).unwrap();
+        file.extend_from_slice(&buf[..n]);
+    }
+    let oaf = dir.join("clip.oaf");
+    std::fs::write(&oaf, file).unwrap();
+    (snap, oaf)
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn the_command_runs_conflict_alert_and_reports_the_frames_with_an_alert() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-ca");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (snap, oaf) = head_on_inputs(&dir);
+    let out = dir.join("out");
+    let args: Vec<String> = [
+        "--snapshot",
+        snap.to_str().unwrap(),
+        "--adsb",
+        oaf.to_str().unwrap(),
+        "--centre",
+        "41.9786,-87.9048",
+        "--range-nm",
+        "30",
+        "--size",
+        "640x480",
+        "--start",
+        "1794772840",
+        "--duration-s",
+        "120",
+        "--step-s",
+        "20",
+        "--warmup-s",
+        "30",
+        "--out-dir",
+        out.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let mut said = Vec::new();
+    oa_scope_replay::cli::run(&args, &mut said).unwrap();
+    let said = String::from_utf8(said).unwrap();
+    // They meet near 155 s and the look-ahead is a minute: the alert opens near 75 s, so the
+    // frames at 40 and 60 s have none and those at 80, 100, 120 and 140 s have one.
+    assert!(
+        said.contains(
+            "ca       6 frames run; 4 frames with an alert open, at most 1 open at once; 0 target-frames left out"
+        ),
+        "{said}"
     );
 }

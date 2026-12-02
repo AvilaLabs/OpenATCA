@@ -12,12 +12,12 @@ use crate::frame::{Replay, ReplayError};
 use oa_ca::{
     alert_log_clear, alert_log_new, ca_cycle, ca_new, ca_open_len, event_log_clear, event_log_new,
     Alert, AlertLog, Area, CaConfig, CaState, CaTrack, EventLog, Volume, AIRBORNE, F_COAST,
-    F_UNCERTAIN, GROUND_UNKNOWN, MAX_VOLUMES, ON_GROUND,
+    F_UNCERTAIN, MAX_VOLUMES,
 };
 use oa_display::core::list::ALIGN_RIGHT;
 use oa_display::core::safety::build_ca_status;
 use oa_display::traffic::{
-    targets_columns, NO_ALT, NO_U16, NO_VRATE, T_COAST, T_GROUND_UNKNOWN, T_ON_GROUND, T_UNCERTAIN,
+    targets_columns, TargetColumns, NO_ALT, NO_U16, NO_VRATE, T_COAST, T_UNCERTAIN,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_table_new, StateTable};
@@ -90,6 +90,41 @@ pub fn replay_ca_open(ca: &ReplayCa) -> &[Alert] {
     oa_ca::ca_open(&ca.state)
 }
 
+/// The conflict-alert track of target `i` of `c`: its position, the velocity from its ground speed
+/// and track, its altitude and rate where it has them, and whether it coasts or is uncertain.
+/// `None` for a target without a ground speed or track. The replay's targets carry no ground
+/// state, so every track is airborne.
+pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
+    let (gs, trk) = (*c.gs_dkt.get(i)?, *c.track_ddeg.get(i)?);
+    if gs == NO_U16 || trk == NO_U16 {
+        return None;
+    }
+    let (alt, vr, fl) = (*c.alt_ft.get(i)?, *c.vrate_fpm.get(i)?, *c.flags.get(i)?);
+    let speed = f64::from(gs) / 10.0 * KT_MPS;
+    let course = (f64::from(trk) / 10.0).to_radians();
+    Some(CaTrack {
+        lat_deg: f64::from(*c.lat_e7.get(i)?) * 1e-7,
+        lon_deg: f64::from(*c.lon_e7.get(i)?) * 1e-7,
+        addr: *c.addr.get(i)?,
+        vel_east_mps: (speed * course.sin()) as f32,
+        vel_north_mps: (speed * course.cos()) as f32,
+        r95_m: c.r95_m.get(i).copied().unwrap_or(f32::NAN),
+        alt_ft: if alt == NO_ALT { f32::NAN } else { alt as f32 },
+        vrate_fpm: if vr == NO_VRATE {
+            f32::NAN
+        } else {
+            f32::from(vr)
+        },
+        flags: (if fl & T_COAST != 0 { F_COAST } else { 0 })
+            | (if fl & T_UNCERTAIN != 0 {
+                F_UNCERTAIN
+            } else {
+                0
+            }),
+        ground: AIRBORNE,
+    })
+}
+
 /// Runs conflict alert over the targets of the frame `r` has just built at `t_ns`, and draws the
 /// status line. Call once per frame, after the frame is built and before it is rasterized, with
 /// `t_ns` rising. Returns the number of open alerts.
@@ -97,52 +132,10 @@ pub fn replay_ca_frame(r: &mut Replay, ca: &mut ReplayCa, t_ns: i64) -> Result<u
     ca.rows.clear();
     let c = targets_columns(&r.set);
     for i in 0..c.addr.len() {
-        let (Some(&gs), Some(&trk)) = (c.gs_dkt.get(i), c.track_ddeg.get(i)) else {
-            continue;
-        };
-        if gs == NO_U16 || trk == NO_U16 {
-            ca.left_out += 1;
-            continue;
+        match ca_track_of(&c, i) {
+            Some(t) => ca.rows.push(t),
+            None => ca.left_out += 1,
         }
-        let (Some(&lat), Some(&lon), Some(&addr), Some(&alt), Some(&vr), Some(&fl)) = (
-            c.lat_e7.get(i),
-            c.lon_e7.get(i),
-            c.addr.get(i),
-            c.alt_ft.get(i),
-            c.vrate_fpm.get(i),
-            c.flags.get(i),
-        ) else {
-            continue;
-        };
-        let speed = f64::from(gs) / 10.0 * KT_MPS;
-        let course = (f64::from(trk) / 10.0).to_radians();
-        ca.rows.push(CaTrack {
-            lat_deg: f64::from(lat) * 1e-7,
-            lon_deg: f64::from(lon) * 1e-7,
-            addr,
-            vel_east_mps: (speed * course.sin()) as f32,
-            vel_north_mps: (speed * course.cos()) as f32,
-            r95_m: c.r95_m.get(i).copied().unwrap_or(f32::NAN),
-            alt_ft: if alt == NO_ALT { f32::NAN } else { alt as f32 },
-            vrate_fpm: if vr == NO_VRATE {
-                f32::NAN
-            } else {
-                f32::from(vr)
-            },
-            flags: (if fl & T_COAST != 0 { F_COAST } else { 0 })
-                | (if fl & T_UNCERTAIN != 0 {
-                    F_UNCERTAIN
-                } else {
-                    0
-                }),
-            ground: if fl & T_ON_GROUND != 0 {
-                ON_GROUND
-            } else if fl & T_GROUND_UNKNOWN != 0 {
-                GROUND_UNKNOWN
-            } else {
-                AIRBORNE
-            },
-        });
     }
     alert_log_clear(&mut ca.closed);
     event_log_clear(&mut ca.events);
