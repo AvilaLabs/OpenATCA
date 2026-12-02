@@ -15,6 +15,7 @@ mod checkpoint;
 pub mod cli;
 pub mod commands;
 pub mod conflict_probe;
+pub mod entry_audit;
 pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;

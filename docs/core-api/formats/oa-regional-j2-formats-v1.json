@@ -494,6 +494,7 @@
       "settings.tsv",
       "manifest.tsv",
       "operator.tsv",
+      "entry-audit.log (only when an entry was recorded)",
       "frame-NNNN.txt",
       "frame-NNNN.ppm",
       "COMPLETE"
@@ -534,7 +535,8 @@
         "executable_sha256",
         "settings=settings.tsv plus digest",
         "operator_journal=operator.tsv plus digest",
-        "script_sha256"
+        "script_sha256",
+        "entry_audit=entry-audit.log plus digest, present only when an entry was recorded; follows script_sha256 and precedes the frame rows"
       ],
       "frame_row_fields": [
         "tag=frame",
@@ -554,7 +556,7 @@
       "encoding": "UTF-8 LF-terminated records without a header; tab-delimited, no quoting layer",
       "max_bytes": 16777216,
       "record_grammar": [
-        "record = RESEQUENCE | LOCAL | ACTION | ACTOR | QUIT | OVERLAY | SELECT | QUEUE | REFUSAL | CONSOLE | CLEAR_SELECTION | INPUT_LOSS | ACTION_REJECTED | INPUT_RESYNC_INITIAL | VT_RELEASE | VT_CLEAR_SELECTION | VT_REACQUIRE | INPUT_RESYNC | INPUT_IGNORED | INPUT_DISCARDED;",
+        "record = RESEQUENCE | LOCAL | ACTION | ACTOR | QUIT | OVERLAY | SELECT | QUEUE | REFUSAL | CONSOLE | CLEAR_SELECTION | INPUT_LOSS | ACTION_REJECTED | INPUT_RESYNC_INITIAL | VT_RELEASE | VT_CLEAR_SELECTION | VT_REACQUIRE | INPUT_RESYNC | INPUT_IGNORED | INPUT_DISCARDED | PREVIEW | UNDO | TAKE_PENDING | TAKE_EXPIRED | TAKE_CANCEL | RESULT;",
         "RESEQUENCE = tag, ordinal, source, original-sequence, assigned-sequence, receipt_ns;",
         "LOCAL = tag, ordinal, \"FLIGHT\", \"0\", assigned-sequence, receipt_ns;",
         "ACTION = tag, ordinal, wall_ms, monotonic_ns, cutoff_ns, Action-Debug;",
@@ -574,7 +576,13 @@
         "VT_REACQUIRE = tag, inactive-discard-count, discarded-record-count, relative-motion-lost, input-snapshot-sha256, cutoff_ns, wall_ms, monotonic_ns;",
         "INPUT_RESYNC = tag, discarded-record-count, relative-motion-lost, input-snapshot-sha256, cutoff_ns, wall_ms, monotonic_ns; or tag, discarded-record-count, relative-motion-lost, cutoff_ns, wall_ms, monotonic_ns;",
         "INPUT_IGNORED = tag, next-action-ordinal, event-kind, event-code;",
-        "INPUT_DISCARDED = tag, next-action-ordinal, discarded-record-count;"
+        "INPUT_DISCARDED = tag, next-action-ordinal, discarded-record-count;",
+        "PREVIEW = tag, ordinal, preview-text;",
+        "UNDO = tag, ordinal, wall_ms, monotonic_ns;",
+        "TAKE_PENDING = tag, ordinal, address_hex-or-decimal, unit_id, actor_id, wall_ms, monotonic_ns;",
+        "TAKE_EXPIRED = tag, ordinal, address_hex8, unit_id, audit-sequence-or-dash-or-NOT-RECORDED-reason, wall_ms, monotonic_ns;",
+        "TAKE_CANCEL = tag, ordinal, reason;",
+        "RESULT = tag, ordinal, frame_cutoff_ns, audit-sequence-or-dash, preview-and-result-text;"
       ],
       "value_scope": "Action-Debug and Intent-Debug are Rust Debug diagnostics scoped to the exact producer build; wall_ms is Unix wall-clock milliseconds and monotonic_ns is process-relative monotonic nanoseconds where emitted."
     },

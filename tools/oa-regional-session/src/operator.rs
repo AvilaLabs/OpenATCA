@@ -11,7 +11,9 @@ use crate::runtime::{
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
 use oa_airspace::core::model::Model;
-use oa_display::interaction::{FlightIdentity, Intent, TargetView};
+use oa_display::interaction::{
+    FlightIdentity, Intent, PendingTake, TakeConfirm, TargetView, ENTRY_MESSAGES,
+};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,6 +24,12 @@ pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPT_ACTIONS: usize = 4096;
 pub const MAX_ACTION_BYTES: usize = 128;
 pub const MAX_OPERATOR_QUEUE: usize = 8;
+/// How long an entry's own result stays on the console row, in recorded nanoseconds.
+const RESULT_SHOW_NS: i64 = 5_000_000_000;
+const MAX_RESULTS_SHOWN: usize = 3;
+/// The audit chain of controller entries, written beside the journal.
+pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
+const MAX_ENTRY_AUDIT_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES: usize = 128 * 1024 * 1024;
@@ -42,6 +50,12 @@ pub enum Action {
     Select(u32),
     Actor(u32),
     Intent(Intent),
+    /// Show what an entry would do without sending it.
+    Preview(Intent),
+    /// Reverse the last accepted entry (LS-603).
+    Undo,
+    /// The second keystroke that confirms a pending take.
+    Enter,
     Quit,
 }
 
@@ -245,6 +259,12 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
         ["QUIT"] => Ok(Action::Quit),
+        ["UNDO"] => Ok(Action::Undo),
+        ["ENTER"] => Ok(Action::Enter),
+        ["PREVIEW", entry @ ..] => match parse_action(&entry.join(" "))? {
+            Action::Intent(intent) => Ok(Action::Preview(intent)),
+            _ => Err("PREVIEW requires an entry to preview".into()),
+        },
         ["SELECT", address] => {
             let address = address.strip_prefix("0x").unwrap_or(address);
             let parsed =
@@ -575,6 +595,10 @@ struct ClockStamp {
     monotonic_ns: u64,
 }
 
+fn micros(stamp: ClockStamp) -> u64 {
+    stamp.monotonic_ns / 1000
+}
+
 fn clock_stamp(start: Instant) -> Result<ClockStamp, String> {
     let wall_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -616,6 +640,10 @@ struct SessionRunner {
     selected: Option<SelectedTarget>,
     actor: Option<u32>,
     queue: Vec<PendingCommand>,
+    /// The flight of the last accepted entry, so `UNDO` can name it without a new selection.
+    last_entry: Option<PendingCommand>,
+    /// Results of recent entries with the recorded time they were shown at; shown for 5 s.
+    recent_results: Vec<(i64, String)>,
     current_frame: Option<RegionalFrame>,
     journal: OperatorJournal,
     frame_manifest: Vec<String>,
@@ -654,6 +682,13 @@ impl SessionRunner {
             )?;
             return Ok(false);
         }
+        if action != Action::Enter {
+            if let Some(take) =
+                crate::runtime::regional_take_expire(&mut self.runtime, micros(stamp))
+            {
+                self.take_expired(take, ordinal, stamp)?;
+            }
+        }
         match action {
             Action::Next => self.advance(ordinal)?,
             Action::Select(address) => self.select(address, ordinal)?,
@@ -669,6 +704,9 @@ impl SessionRunner {
                 self.update_overlay(&format!("ACTOR {unit}"), ordinal, stamp)?;
             }
             Action::Intent(intent) => self.queue_intent(intent, ordinal, stamp)?,
+            Action::Preview(intent) => self.preview_entry(intent, ordinal, stamp)?,
+            Action::Undo => self.undo(ordinal, stamp)?,
+            Action::Enter => self.enter(ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -694,6 +732,12 @@ impl SessionRunner {
             self.refusal(ordinal, "no recorded receipt group remains")?;
             return Ok(());
         };
+        if crate::runtime::regional_take_cancel(&mut self.runtime) {
+            operator_journal_push(
+                &mut self.journal,
+                format!("TAKE_CANCEL\t{ordinal}\tnext frame\n"),
+            )?;
+        }
         let mut batch_full_refused = 0usize;
         let queued = if recorded.events.len().saturating_add(self.queue.len())
             > crate::MAX_EVENTS_PER_RECEIPT
@@ -727,6 +771,11 @@ impl SessionRunner {
         if frame.controller_dispatches.len() > crate::MAX_EVENTS_PER_RECEIPT {
             return Err("command outcome presentation exceeds receipt work budget".into());
         }
+        self.note_results(
+            &queued,
+            &frame.controller_dispatches,
+            frame.surveillance.time_ns,
+        )?;
         let selection_note = if frame.controller_dispatches.is_empty() && batch_full_refused == 0 {
             "SELECT then issue command".to_owned()
         } else {
@@ -751,6 +800,7 @@ impl SessionRunner {
                 .ok_or("command refusal count overflow")?;
             format!("COMMANDS ACCEPTED {accepted} REFUSED {refused}; SELECT AGAIN")
         };
+        let selection_note = self.with_results(selection_note);
         self.clear_runtime_selection(&format!("FRAME:{}", frame.sequence))?;
         self.reserve_presentation_update()?;
         let digest = crate::runtime::regional_console_overlay(&mut self.runtime, &selection_note)?;
@@ -836,17 +886,30 @@ impl SessionRunner {
         ordinal: u64,
         stamp: ClockStamp,
     ) -> Result<(), String> {
+        // A take changes ownership without the owner's offer: it waits for a second entry.
+        if let Intent::TakeHandoff(unit) = intent {
+            return self.arm_take(unit, ordinal, stamp);
+        }
+        self.queue_checked(intent, ordinal, stamp)
+    }
+
+    /// The actor and selection an entry needs, or the reason it is not sendable (journaled and
+    /// shown on the console row).
+    fn sendable(&mut self, ordinal: u64) -> Result<Option<(u32, SelectedTarget)>, String> {
         let Some(actor) = self.actor else {
-            self.refusal(ordinal, "set ACTOR 1 or ACTOR 2 first")?;
-            return Ok(());
+            self.refusal(ordinal, "NOT SENDABLE: set ACTOR 1 or ACTOR 2 first")?;
+            return Ok(None);
         };
         let Some(selected) = self.selected else {
-            self.refusal(ordinal, "SELECT one bound current flight before commanding")?;
-            return Ok(());
+            self.refusal(
+                ordinal,
+                "NOT SENDABLE: SELECT one bound current flight before commanding",
+            )?;
+            return Ok(None);
         };
         if self.queue.len() >= MAX_OPERATOR_QUEUE {
-            self.refusal(ordinal, "local command queue is full (8)")?;
-            return Ok(());
+            self.refusal(ordinal, "NOT SENDABLE: local command queue is full (8)")?;
+            return Ok(None);
         }
         let current_matches = self.current_frame.as_ref().is_some_and(|frame| {
             frame.sequence == u64::from(selected.view_sequence)
@@ -861,9 +924,72 @@ impl SessionRunner {
         if !current_matches {
             self.selected = None;
             self.clear_runtime_selection("STALE_COMMAND_REFUSAL")?;
-            self.refusal(ordinal, "selected view is stale; SELECT again")?;
-            return Ok(());
+            self.refusal(
+                ordinal,
+                "NOT SENDABLE: selected view is stale; SELECT again",
+            )?;
+            return Ok(None);
         }
+        Ok(Some((actor, selected)))
+    }
+
+    /// What the entry will do, from the current flight view; an entry whose preview cannot be
+    /// built is refused as not sendable and the reason is shown.
+    fn preview(
+        &mut self,
+        selected: SelectedTarget,
+        intent: Intent,
+        ordinal: u64,
+    ) -> Result<Option<String>, String> {
+        let cutoff_ms = self
+            .current_frame
+            .as_ref()
+            .map_or(0, |frame| frame.surveillance.time_ns / 1_000_000);
+        match crate::runtime::regional_entry_preview(
+            &mut self.runtime,
+            selected.view.address,
+            cutoff_ms,
+            intent,
+        ) {
+            Ok(text) => Ok(Some(text)),
+            Err(reason) => {
+                self.refusal(ordinal, &format!("NOT SENDABLE: {reason}"))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn preview_entry(
+        &mut self,
+        intent: Intent,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some((_, selected)) = self.sendable(ordinal)? else {
+            return Ok(());
+        };
+        let Some(text) = self.preview(selected, intent, ordinal)? else {
+            return Ok(());
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!("PREVIEW\t{ordinal}\t{}\n", text.replace(['\t', '\n'], " ")),
+        )?;
+        self.update_overlay(&format!("PREVIEW {text}"), ordinal, stamp)
+    }
+
+    fn queue_checked(
+        &mut self,
+        intent: Intent,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some((actor, selected)) = self.sendable(ordinal)? else {
+            return Ok(());
+        };
+        let Some(preview) = self.preview(selected, intent, ordinal)? else {
+            return Ok(());
+        };
         let command = make_command(selected, actor, intent, ordinal)?;
         operator_journal_push(
             &mut self.journal,
@@ -881,8 +1007,183 @@ impl SessionRunner {
             ),
         )?;
         self.queue.push(command);
-        self.update_overlay(&format!("QUEUED {}", self.queue.len()), ordinal, stamp)?;
+        self.update_overlay(
+            &format!("QUEUED {}: {preview}", self.queue.len()),
+            ordinal,
+            stamp,
+        )?;
         Ok(())
+    }
+
+    fn arm_take(&mut self, unit: u32, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        let intent = Intent::TakeHandoff(unit);
+        let Some((actor, selected)) = self.sendable(ordinal)? else {
+            return Ok(());
+        };
+        let Some(preview) = self.preview(selected, intent, ordinal)? else {
+            return Ok(());
+        };
+        crate::runtime::regional_take_arm(
+            &mut self.runtime,
+            selected.identity,
+            selected.view.generation,
+            unit,
+            micros(stamp),
+        );
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "TAKE_PENDING\t{ordinal}\t{}\t{unit}\t{actor}\t{}\t{}\n",
+                selected.view.address, stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(
+            &format!("{preview}; {}", ENTRY_MESSAGES.take_pending),
+            ordinal,
+            stamp,
+        )
+    }
+
+    /// The second entry of a take: sends it when it comes within the window for the same flight.
+    fn enter(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        match crate::runtime::regional_take_confirm(&mut self.runtime, micros(stamp)) {
+            TakeConfirm::NoPending => self.refusal(ordinal, "NO TAKE PENDING"),
+            TakeConfirm::Expired(take) => self.take_expired(take, ordinal, stamp),
+            TakeConfirm::Confirmed(take) => {
+                let same = self.selected.is_some_and(|selected| {
+                    selected.identity == take.identity
+                        && selected.view.generation == take.generation
+                });
+                if !same {
+                    return self.refusal(ordinal, "TAKE REFUSED: SELECTION CHANGED");
+                }
+                self.queue_checked(Intent::TakeHandoff(take.unit), ordinal, stamp)
+            }
+        }
+    }
+
+    /// A take that waited out its window: journaled, recorded on the entry chain and shown.
+    fn take_expired(
+        &mut self,
+        take: PendingTake,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let time_ns = self.current_frame.as_ref().map_or(0, |frame| {
+            u64::try_from(frame.surveillance.time_ns).unwrap_or(0)
+        });
+        let record = crate::entry_audit::EntryRecord {
+            actor_unit: take.unit,
+            identity: take.identity,
+            intent: Intent::TakeHandoff(take.unit),
+            prior: None,
+            new_value: None,
+            result: crate::entry_audit::EntryResult::Expired,
+            time_ns,
+            wall_ms: stamp.wall_ms,
+            monotonic_ns: stamp.monotonic_ns,
+        };
+        let recorded = match crate::runtime::regional_record_entry(&mut self.runtime, &record) {
+            Ok(sequence) => sequence.map_or_else(|| "-".to_owned(), |s| s.to_string()),
+            Err(reason) => format!("NOT RECORDED {}", reason.replace(['\t', '\n'], " ")),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "TAKE_EXPIRED\t{ordinal}\t{:08x}\t{}\t{recorded}\t{}\t{}\n",
+                take.identity.aircraft_address, take.unit, stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(ENTRY_MESSAGES.take_expired, ordinal, stamp)
+    }
+
+    /// `UNDO`: select the flight of the last accepted entry and queue the reverse. The bridge
+    /// decides it (actor, window, intervening change) against the live flight state.
+    fn undo(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "UNDO\t{ordinal}\t{}\t{}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        let Some(last) = self.last_entry else {
+            return self.refusal(ordinal, ENTRY_MESSAGES.undo_nothing);
+        };
+        self.select(last.identity.aircraft_address, ordinal)?;
+        if self.selected.is_none_or(|s| s.identity != last.identity) {
+            return self.refusal(ordinal, ENTRY_MESSAGES.undo_changed);
+        }
+        self.queue_checked(Intent::UndoLast, ordinal, stamp)
+    }
+
+    /// Keep each entry's result for 5 recorded seconds and remember the last accepted entry.
+    fn note_results(
+        &mut self,
+        queued: &[PendingCommand],
+        dispatches: &[crate::commands::Dispatch],
+        frame_ns: i64,
+    ) -> Result<(), String> {
+        self.recent_results.retain(|(shown_ns, _)| {
+            frame_ns
+                .checked_sub(*shown_ns)
+                .is_some_and(|age| (0..RESULT_SHOW_NS).contains(&age))
+        });
+        let mut waiting = queued.iter().peekable();
+        for dispatch in dispatches {
+            let Some(command) = waiting.next_if(|c| c.request == dispatch.request) else {
+                continue;
+            };
+            let text = if dispatch.preview.is_empty() {
+                dispatch.result.clone()
+            } else {
+                format!("{} {}", dispatch.preview, dispatch.result)
+            };
+            operator_journal_push(
+                &mut self.journal,
+                format!(
+                    "RESULT\t{}\t{frame_ns}\t{}\t{}\n",
+                    command.ordinal,
+                    dispatch
+                        .audit_sequence
+                        .map_or_else(|| "-".to_owned(), |s| s.to_string()),
+                    text.replace(['\t', '\n'], " ")
+                ),
+            )?;
+            if dispatch.result == ENTRY_MESSAGES.undone {
+                self.last_entry = None;
+            } else if dispatch.result == ENTRY_MESSAGES.accepted {
+                self.last_entry = Some(*command);
+            }
+            self.recent_results.push((frame_ns, text));
+        }
+        Ok(())
+    }
+
+    /// The console row: the frame note, then the entries' own results still inside their 5 s.
+    fn with_results(&self, note: String) -> String {
+        let shown: Vec<&str> = self
+            .recent_results
+            .iter()
+            .rev()
+            .take(MAX_RESULTS_SHOWN)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        let line = if shown.is_empty() {
+            note
+        } else {
+            format!("{note} | {}", shown.join(" | "))
+        };
+        line.chars()
+            .take(MAX_ACTION_BYTES)
+            .map(|c| {
+                if c.is_ascii_graphic() || c == ' ' {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .collect()
     }
 
     fn refusal(&mut self, ordinal: u64, reason: &str) -> Result<(), String> {
@@ -960,6 +1261,7 @@ impl SessionRunner {
     fn input_lost(&mut self, ordinal: u64, kind: &str, stamp: ClockStamp) -> Result<(), String> {
         let discarded = self.queue.len();
         self.queue.clear();
+        crate::runtime::regional_take_cancel(&mut self.runtime);
         self.input_loss_unresolved = true;
         self.selected = None;
         self.actor = None;
@@ -1112,6 +1414,16 @@ fn init_runner(
     let settings_sha256 = oa_sha256::sha256(settings.as_bytes());
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
+    let mut runtime = runtime;
+    // Every entry is recorded here before it takes effect; the file exists once one is recorded.
+    crate::runtime::regional_set_entry_audit(
+        &mut runtime,
+        crate::alert_control::AlertControlAudit {
+            audit_log: output.join(ENTRY_AUDIT_FILE),
+            checkpoint: oa_audit_core::genesis(),
+            registry: crate::entry_audit::local_unit_registry()?,
+        },
+    );
     Ok((
         SessionRunner {
             runtime,
@@ -1124,6 +1436,8 @@ fn init_runner(
             selected: None,
             actor: None,
             queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
+            last_entry: None,
+            recent_results: Vec::new(),
             current_frame: None,
             journal: operator_journal_new(),
             frame_manifest: Vec::with_capacity(MAX_FRAMES),
@@ -1159,6 +1473,14 @@ fn close_output(
         oa_sha256::to_hex(&oa_sha256::sha256(operator_journal_bytes(&runner.journal))),
         oa_sha256::to_hex(&oa_sha256::sha256(runner.processor_report.as_bytes())),
         oa_sha256::to_hex(&script_sha));
+    let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
+    if audit_path.exists() {
+        let audit_bytes = crate::cli::read_guarded(&audit_path, MAX_ENTRY_AUDIT_BYTES)?;
+        manifest.push_str(&format!(
+            "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(&audit_bytes))
+        ));
+    }
     for row in &runner.frame_manifest {
         manifest.push_str(row);
     }
@@ -1395,7 +1717,13 @@ fn submit_line(
     stamp: ClockStamp,
 ) -> Result<bool, String> {
     let command = core::mem::take(line);
-    let action = match parse_action(&command) {
+    // An empty line is the bare Enter key: the second entry that confirms a pending take.
+    let parsed = if command.trim().is_empty() {
+        Ok(Action::Enter)
+    } else {
+        parse_action(&command)
+    };
+    let action = match parsed {
         Ok(action) => action,
         Err(reason) => {
             runner.reject_input(&reason, stamp)?;
@@ -1903,5 +2231,196 @@ mod native_state_tests {
         assert!(!device_actions_enabled(
             oa_display_present::KmsLifecycle::ReleasePending
         ));
+    }
+}
+
+#[cfg(test)]
+mod entry_console_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    const SECOND_US: u64 = 1_000_000;
+
+    fn stamp(monotonic_us: u64) -> ClockStamp {
+        ClockStamp {
+            wall_ms: 1_000,
+            monotonic_ns: monotonic_us * 1000,
+        }
+    }
+
+    /// The synthetic session without its recorded controller entries, so every entry is typed.
+    fn runner(name: &str) -> (SessionRunner, PathBuf) {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let output =
+            std::env::temp_dir().join(format!("oa-operator-entry-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&output);
+        let batches = parse_recording(recording.as_bytes()).unwrap();
+        let (runner, _, _) =
+            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
+        (runner, output)
+    }
+
+    fn journal(runner: &SessionRunner) -> String {
+        String::from_utf8(operator_journal_bytes(&runner.journal).to_vec()).unwrap()
+    }
+
+    fn run(runner: &mut SessionRunner, at_us: u64, line: &str) {
+        let action = parse_action(line).unwrap();
+        assert!(!runner.action(action, stamp(at_us)).unwrap());
+    }
+
+    fn rows(journal: &str, kind: &str) -> Vec<String> {
+        journal
+            .lines()
+            .filter(|line| line.starts_with(&format!("{kind}\t")))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    // REQ: OA-UI-021
+    #[test]
+    fn preview_and_undo_are_console_entries() {
+        assert_eq!(
+            parse_action("PREVIEW ASSIGNED 31000"),
+            Ok(Action::Preview(Intent::SetAssignedAltitude(31_000)))
+        );
+        assert_eq!(parse_action("UNDO"), Ok(Action::Undo));
+        assert_eq!(parse_action("ENTER"), Ok(Action::Enter));
+        assert!(parse_action("PREVIEW").is_err());
+        assert!(parse_action("PREVIEW NEXT").is_err());
+        assert!(parse_action("UNDO now").is_err());
+    }
+
+    fn chain_results(runner: &SessionRunner, output: &Path) -> Vec<String> {
+        let mut texts = Vec::new();
+        let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        oa_audit_log::shell::read_records(&output.join(ENTRY_AUDIT_FILE), checkpoint, &mut |r| {
+            texts.push(
+                String::from_utf8_lossy(&r.event.details[..usize::from(r.event.details_len)])
+                    .into_owned(),
+            );
+        })
+        .unwrap();
+        texts
+            .iter()
+            .filter_map(|text| text.lines().find_map(|l| l.strip_prefix("result\t")))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    // REQ: OA-UI-021, OA-UI-023, OA-UI-025, OA-UI-026
+    #[test]
+    fn console_previews_sends_and_undoes_an_entry() {
+        let (mut runner, output) = runner("undo");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        // An entry typed before anything is selected is not sendable, and says why.
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "ASSIGNED 31000");
+        assert!(journal(&runner).contains("NOT SENDABLE: SELECT one bound current flight"));
+        assert!(runner.queue.is_empty());
+        run(&mut runner, 0, "SELECT ABC101");
+
+        // The preview is shown, not sent.
+        run(&mut runner, 0, "PREVIEW ASSIGNED 31000");
+        assert!(runner.queue.is_empty());
+        assert_eq!(
+            rows(&journal(&runner), "PREVIEW"),
+            ["PREVIEW\t6\tABC101 ALT 120 -> 310"]
+        );
+        run(&mut runner, 0, "ASSIGNED 31000");
+        assert!(journal(&runner).contains("QUEUED 1: ABC101 ALT 120 -> 310"));
+        run(&mut runner, 0, "NEXT");
+        assert!(runner
+            .recent_results
+            .iter()
+            .any(|(_, text)| text == "ABC101 ALT 120 -> 310 ACCEPTED"));
+        assert!(runner
+            .with_results("NOTE".into())
+            .contains("ALT 120 -> 310 ACCEPTED"));
+
+        // UNDO names the last entry's flight without a new selection and reverses it.
+        run(&mut runner, 0, "UNDO");
+        run(&mut runner, 0, "NEXT");
+        assert!(runner
+            .recent_results
+            .iter()
+            .any(|(_, text)| text == "ABC101 UNDO LAST ENTRY UNDONE"));
+        assert!(runner.last_entry.is_none(), "an entry is undone once");
+        assert_eq!(rows(&journal(&runner), "UNDO").len(), 1);
+        run(&mut runner, 0, "UNDO");
+        assert!(journal(&runner).contains("UNDO REFUSED: NOTHING TO UNDO"));
+
+        assert_eq!(chain_results(&runner, &output), ["ACCEPTED", "UNDONE"]);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-UI-022, OA-UI-026
+    #[test]
+    fn console_take_needs_a_second_entry_and_expires_after_five_seconds() {
+        let (mut runner, output) = runner("take");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "HO_OFFER 2");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 2");
+
+        // The first entry arms the take and sends nothing; ENTER at 5 s finds it expired.
+        let queued_before = rows(&journal(&runner), "QUEUE").len();
+        run(&mut runner, 10 * SECOND_US, "HO_TAKE 2");
+        assert_eq!(rows(&journal(&runner), "QUEUE").len(), queued_before);
+        assert_eq!(rows(&journal(&runner), "TAKE_PENDING").len(), 1);
+        assert!(journal(&runner).contains("ABC101 TAKE FROM SECTOR1; TAKE PENDING"));
+        assert!(runner.queue.is_empty());
+        run(&mut runner, 15 * SECOND_US, "ENTER");
+        assert_eq!(rows(&journal(&runner), "TAKE_EXPIRED").len(), 1);
+        assert!(journal(&runner).contains("TAKE EXPIRED"));
+        assert!(runner.queue.is_empty(), "an expired take is never sent");
+        run(&mut runner, 16 * SECOND_US, "ENTER");
+        assert!(journal(&runner).contains("NO TAKE PENDING"));
+
+        // A second entry just inside the window sends it; it takes effect at the next frame.
+        run(&mut runner, 20 * SECOND_US, "HO_TAKE 2");
+        run(&mut runner, 20 * SECOND_US + 4_999_999, "ENTER");
+        assert_eq!(runner.queue.len(), 1);
+        run(&mut runner, 26 * SECOND_US, "NEXT");
+        assert!(runner
+            .recent_results
+            .iter()
+            .any(|(_, text)| text == "ABC101 TAKE FROM SECTOR1 ACCEPTED"));
+        assert!(runner.last_entry.is_some());
+
+        // The offer, the expired take and the accepted take are all on the chain.
+        assert_eq!(
+            chain_results(&runner, &output),
+            ["ACCEPTED", "EXPIRED", "ACCEPTED"]
+        );
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-UI-025
+    #[test]
+    fn a_result_stays_on_the_console_row_for_five_recorded_seconds() {
+        let (mut runner, output) = runner("results");
+        runner.recent_results = vec![(1_000_000_000, "ABC101 ALT 120 -> 310 ACCEPTED".into())];
+        runner.note_results(&[], &[], 5_999_999_999).unwrap();
+        assert!(runner
+            .with_results("NOTE".into())
+            .ends_with("| ABC101 ALT 120 -> 310 ACCEPTED"));
+        runner.note_results(&[], &[], 6_000_000_000).unwrap();
+        assert_eq!(runner.with_results("NOTE".into()), "NOTE");
+        let _ = fs::remove_dir_all(output);
     }
 }

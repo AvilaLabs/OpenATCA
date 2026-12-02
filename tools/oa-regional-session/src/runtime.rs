@@ -268,6 +268,8 @@ pub struct RegionalRuntime {
     session_namespace: u16,
     quarantine_queue: QuarantineQueue,
     interaction: oa_display::interaction::InteractionState,
+    /// Chain every controller entry is recorded on before it takes effect; none records nothing.
+    entry_audit: Option<crate::alert_control::AlertControlAudit>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     next_generation: u32,
@@ -310,6 +312,13 @@ impl RegionalRuntime {
             session_namespace: self.session_namespace,
             quarantine_queue: self.quarantine_queue,
             interaction: self.interaction.clone(),
+            entry_audit: self.entry_audit.as_ref().map(|audit| {
+                crate::alert_control::AlertControlAudit {
+                    audit_log: audit.audit_log.clone(),
+                    checkpoint: audit.checkpoint,
+                    registry: audit.registry,
+                }
+            }),
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             next_generation: self.next_generation,
@@ -2000,6 +2009,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         session_namespace,
         quarantine_queue: oa_quarantine::queue_new_with_audit_checkpoint(audit_checkpoint),
         interaction: oa_display::interaction::interaction_new(),
+        entry_audit: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         next_generation: 0,
@@ -2275,12 +2285,16 @@ fn execute(
         if !eligible {
             order_result.map_err(|error| format!("flight adapter preflight: {error:?}"))?;
             if let crate::input::EventKind::Operator(request) = event.kind {
-                let dispatch = commands::dispatch(
+                let dispatch = commands::dispatch_audited(
                     &mut runtime.flights,
                     &mut runtime.interaction,
-                    &runtime.views,
-                    &runtime.observed,
-                    u32::try_from(runtime.frame_sequence).map_err(|_| "view sequence exhausted")?,
+                    runtime.entry_audit.as_mut(),
+                    commands::ControllerFrame {
+                        views: &runtime.views,
+                        observed: &runtime.observed,
+                        view_sequence: u32::try_from(runtime.frame_sequence)
+                            .map_err(|_| "view sequence exhausted")?,
+                    },
                     event,
                     request,
                 );
@@ -2893,7 +2907,11 @@ fn apply_cutoff(
             frame.cutoff_audit = executed.audit;
             Ok(Some(frame))
         }
-        None => Ok(None),
+        None => {
+            // Entries recorded in this cutoff stay on the chain; keep the position it reached.
+            runtime.entry_audit = staged.entry_audit;
+            Ok(None)
+        }
     }
 }
 
@@ -2940,6 +2958,91 @@ pub fn regional_frame_spec(
         return Err("no publishable frame geometry after session failure".into());
     }
     surveillance::surveillance_frame_spec(&runtime.surveillance)
+}
+
+/// Records every controller entry on `audit` before it takes effect (LS-603). Without it entries
+/// are applied with the console journal as their only record.
+pub fn regional_set_entry_audit(
+    runtime: &mut RegionalRuntime,
+    audit: crate::alert_control::AlertControlAudit,
+) {
+    runtime.entry_audit = Some(audit);
+}
+
+/// Where the entry chain stands: the position the session expects its log to be at.
+pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_core::Checkpoint> {
+    runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)
+}
+
+/// Appends one entry that never reached the bridge (an expired take) to the entry chain. Returns
+/// the record's sequence, or `None` when the session keeps no entry chain.
+pub fn regional_record_entry(
+    runtime: &mut RegionalRuntime,
+    record: &crate::entry_audit::EntryRecord<'_>,
+) -> Result<Option<u64>, String> {
+    match runtime.entry_audit.as_mut() {
+        Some(audit) => crate::entry_audit::append_entry(audit, record).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What the entry would do to the flight at `address`, from the authoritative view at `cutoff_ms`.
+/// Display only: the bridge's own checks still decide the entry.
+pub fn regional_entry_preview(
+    runtime: &mut RegionalRuntime,
+    address: u32,
+    cutoff_ms: i64,
+    intent: oa_display::interaction::Intent,
+) -> Result<String, String> {
+    commands::entry_preview_text(
+        &mut runtime.flights,
+        address,
+        runtime.centre,
+        cutoff_ms,
+        intent,
+    )
+}
+
+/// Holds a take until a second entry confirms it (see `oa_display::interaction::take_arm`).
+pub fn regional_take_arm(
+    runtime: &mut RegionalRuntime,
+    identity: oa_display::interaction::FlightIdentity,
+    generation: u32,
+    unit: u32,
+    now_micros: u64,
+) {
+    oa_display::interaction::take_arm(
+        &mut runtime.interaction,
+        identity,
+        generation,
+        unit,
+        now_micros,
+    );
+}
+
+/// Consumes the pending take for its confirming entry.
+pub fn regional_take_confirm(
+    runtime: &mut RegionalRuntime,
+    now_micros: u64,
+) -> oa_display::interaction::TakeConfirm {
+    oa_display::interaction::take_confirm(&mut runtime.interaction, now_micros)
+}
+
+/// Drops a pending take that waited out its window, returning it so the expiry can be recorded.
+pub fn regional_take_expire(
+    runtime: &mut RegionalRuntime,
+    now_micros: u64,
+) -> Option<oa_display::interaction::PendingTake> {
+    let pending = oa_display::interaction::take_pending(&runtime.interaction)?;
+    oa_display::interaction::take_expire(&mut runtime.interaction, now_micros).then_some(pending)
+}
+
+/// Forgets a pending take without sending it (the selection it belonged to is gone); true when
+/// one was pending.
+pub fn regional_take_cancel(runtime: &mut RegionalRuntime) -> bool {
+    let pending = oa_display::interaction::take_pending(&runtime.interaction).is_some();
+    oa_display::interaction::take_cancel(&mut runtime.interaction);
+    pending
 }
 
 /// Explicit current-view selection. Ordinary refusal clears selection and is rendered; it

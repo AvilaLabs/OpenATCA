@@ -88,7 +88,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 - **OA-AUDIT-002** The registry allows `monitor` to verify records, `operate` to release quarantine
   items and submit vulnerability intake, and `configure` to issue adaptations, certify, flip or
   roll back migration output, and disposition vulnerability findings. `operate` and `configure`
-  may perform runway assignment and alert-acknowledgement actions. Higher roles may perform
+  may perform runway assignment, alert-acknowledgement and controller-entry actions. Higher roles may perform
   lower-level actions; a lower role is refused before
   the action commit. Principal IDs, role claims and timestamps are caller inputs; this registry
   provides no login, credential check, authenticated origin or authority validation.

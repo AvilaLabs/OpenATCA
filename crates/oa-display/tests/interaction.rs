@@ -412,6 +412,7 @@ fn all_typed_intents_round_trip_and_replay_produces_identical_state() {
         Intent::AcceptHandoff(43),
         Intent::TakeHandoff(44),
         Intent::CancelHandoff(45),
+        Intent::UndoLast,
     ];
     let mut first = interaction_new();
     let mut second = interaction_new();
@@ -706,4 +707,212 @@ fn insufficient_or_damaged_text_capacity_refuses_before_list_mutation() {
         ))
     ));
     assert_eq!(damaged, before);
+}
+
+fn preview(callsign: &str, prior: Prior, unit_name: &str, intent: Intent) -> String {
+    let line = entry_preview(
+        &PreviewInput {
+            callsign,
+            prior,
+            unit_name,
+        },
+        intent,
+    );
+    oa_display::text::text_str(&line).to_owned()
+}
+
+// REQ: OA-UI-021
+#[test]
+fn preview_text_names_what_each_entry_will_do() {
+    let alt = Prior::Altitude(24_000);
+    assert_eq!(
+        preview("AAL123", alt, "", Intent::SetAssignedAltitude(31_000)),
+        "AAL123 ALT 240 -> 310"
+    );
+    assert_eq!(
+        preview("AAL123", alt, "", Intent::ClearAssignedAltitude),
+        "AAL123 ALT 240 -> NONE"
+    );
+    assert_eq!(
+        preview(
+            "AAL123",
+            Prior::None,
+            "",
+            Intent::SetInterimAltitude(10_000)
+        ),
+        "AAL123 INT NONE -> 100"
+    );
+    assert_eq!(
+        preview(
+            "AAL123",
+            Prior::Altitude(9_550),
+            "",
+            Intent::ClearInterimAltitude
+        ),
+        "AAL123 INT 9550FT -> NONE"
+    );
+    assert_eq!(
+        preview("AAL123", Prior::None, "SECTOR2", Intent::OfferHandoff(2)),
+        "AAL123 HO -> SECTOR2"
+    );
+    assert_eq!(
+        preview(
+            "AAL123",
+            Prior::Unit(1),
+            "SECTOR1",
+            Intent::AcceptHandoff(2)
+        ),
+        "AAL123 ACCEPT FROM SECTOR1"
+    );
+    assert_eq!(
+        preview("AAL123", Prior::Unit(1), "SECTOR1", Intent::TakeHandoff(2)),
+        "AAL123 TAKE FROM SECTOR1"
+    );
+    assert_eq!(
+        preview("AAL123", Prior::Unit(2), "", Intent::CancelHandoff(1)),
+        "AAL123 HO CANCEL"
+    );
+}
+
+// REQ: OA-UI-022
+#[test]
+fn a_take_needs_its_second_entry_and_expires_at_five_seconds_exactly() {
+    let key = identity(0xabc123, 1);
+    let mut state = interaction_new();
+    assert_eq!(take_confirm(&mut state, 0), TakeConfirm::NoPending);
+
+    take_arm(&mut state, key, 4, 2, 1_000_000);
+    assert_eq!(take_pending(&state).map(|take| take.unit), Some(2));
+    assert!(!take_expire(
+        &mut state,
+        1_000_000 + TAKE_CONFIRM_MICROS - 1
+    ));
+    match take_confirm(&mut state, 1_000_000 + TAKE_CONFIRM_MICROS - 1) {
+        TakeConfirm::Confirmed(take) => {
+            assert_eq!((take.identity, take.generation, take.unit), (key, 4, 2));
+        }
+        other => panic!("take inside its window must confirm, got {other:?}"),
+    }
+    assert_eq!(take_pending(&state), None, "a confirmed take is spent");
+
+    take_arm(&mut state, key, 4, 2, 1_000_000);
+    assert!(take_expire(&mut state, 1_000_000 + TAKE_CONFIRM_MICROS));
+    assert_eq!(take_pending(&state), None);
+
+    take_arm(&mut state, key, 4, 2, 1_000_000);
+    assert!(matches!(
+        take_confirm(&mut state, 1_000_000 + TAKE_CONFIRM_MICROS),
+        TakeConfirm::Expired(take) if take.identity == key
+    ));
+    assert_eq!(take_confirm(&mut state, 1_000_000), TakeConfirm::NoPending);
+
+    take_arm(&mut state, key, 4, 2, 1_000_000);
+    take_cancel(&mut state);
+    assert_eq!(take_pending(&state), None);
+}
+
+// REQ: OA-UI-022
+#[test]
+fn other_intents_never_wait_for_a_second_entry() {
+    let key = identity(0xabc123, 1);
+    let views = [view(key, 4)];
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &views, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Applied
+    );
+    for (sequence, intent) in [
+        Intent::SetAssignedAltitude(31_000),
+        Intent::OfferHandoff(2),
+        Intent::CancelHandoff(1),
+        Intent::UndoLast,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sequence = u32::try_from(sequence + 1).unwrap();
+        assert_eq!(
+            enqueue_intent(&mut state, &views, 1, sequence, 1, intent),
+            InteractionResult::Applied
+        );
+        assert_eq!(take_pending(&state), None);
+        assert_eq!(next_intent(&state).unwrap().intent, intent);
+        complete_oldest(&mut state, sequence, CommandOutcome::Refused);
+    }
+}
+
+// REQ: OA-UI-027
+#[test]
+fn the_prior_value_is_stored_with_the_entry_and_kept_for_undo() {
+    let key = identity(0xabc123, 1);
+    let views = [view(key, 4)];
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &views, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Applied
+    );
+    assert_eq!(
+        set_oldest_prior(&mut state, 1, Prior::Altitude(1)),
+        InteractionResult::Refused(Refusal::NoPendingCommand)
+    );
+    assert_eq!(
+        enqueue_intent(
+            &mut state,
+            &views,
+            1,
+            1,
+            7_000_000,
+            Intent::SetAssignedAltitude(31_000)
+        ),
+        InteractionResult::Applied
+    );
+    assert_eq!(next_intent(&state).unwrap().prior, Prior::None);
+    assert_eq!(
+        set_oldest_prior(&mut state, 9, Prior::Altitude(24_000)),
+        InteractionResult::Refused(Refusal::CommandSequenceMismatch)
+    );
+    assert_eq!(
+        set_oldest_prior(&mut state, 1, Prior::Altitude(24_000)),
+        InteractionResult::Applied
+    );
+    assert_eq!(next_intent(&state).unwrap().prior, Prior::Altitude(24_000));
+
+    assert_eq!(
+        undo_record(&state),
+        None,
+        "nothing is undoable until accepted"
+    );
+    assert_eq!(
+        complete_oldest(&mut state, 1, CommandOutcome::Accepted),
+        InteractionResult::Applied
+    );
+    note_undo_context(&mut state, 1, 1, 99);
+    let record = undo_record(&state).unwrap();
+    assert_eq!(record.identity, key);
+    assert_eq!(record.intent, Intent::SetAssignedAltitude(31_000));
+    assert_eq!(record.prior, Prior::Altitude(24_000));
+    assert_eq!((record.actor_unit, record.evidence), (1, 99));
+    assert_eq!(record.time_micros, 7_000_000);
+
+    // A refused entry leaves the record; a later accepted entry replaces it; an accepted undo
+    // spends it.
+    assert_eq!(
+        enqueue_intent(
+            &mut state,
+            &views,
+            1,
+            2,
+            8_000_000,
+            Intent::ClearAssignedAltitude
+        ),
+        InteractionResult::Applied
+    );
+    complete_oldest(&mut state, 2, CommandOutcome::Refused);
+    assert_eq!(undo_record(&state).unwrap().input_sequence, 1);
+    assert_eq!(
+        enqueue_intent(&mut state, &views, 1, 3, 9_000_000, Intent::UndoLast),
+        InteractionResult::Applied
+    );
+    complete_oldest(&mut state, 3, CommandOutcome::Accepted);
+    assert_eq!(undo_record(&state), None);
 }

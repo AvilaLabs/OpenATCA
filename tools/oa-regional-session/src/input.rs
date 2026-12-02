@@ -723,6 +723,7 @@ fn parse_event_kind(
                 ("UNASSIGNED", 14) => Intent::ClearAssignedAltitude,
                 ("INTERIM", 15) => Intent::SetInterimAltitude(parse_i32(part(parts, 14)?)?),
                 ("CLEAR_INTERIM", 14) => Intent::ClearInterimAltitude,
+                ("UNDO", 14) => Intent::UndoLast,
                 ("HO_OFFER", 15) => Intent::OfferHandoff(
                     part(parts, 14)?
                         .parse()

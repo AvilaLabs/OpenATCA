@@ -6,7 +6,7 @@ use crate::core::font::{text_block_bounds_px, text_width_units, TextBounds, CAP_
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
 use crate::core::project::Projection;
-use crate::core::text::{text_new, text_push_hex, text_push_str, text_str};
+use crate::core::text::{text_new, text_push_dec, text_push_hex, text_push_str, text_str};
 
 /// Maximum current target rows inspected by one interaction operation (C7). Sizing: one row per
 /// track, so it must reach the largest offline track capacity (12,288, 1.23 times the 10,000
@@ -75,8 +75,62 @@ pub enum Intent {
     AcceptHandoff(u32),
     TakeHandoff(u32),
     CancelHandoff(u32),
+    /// Reverse the actor's last accepted entry (LS-603); the bridge builds the reverse request.
+    UndoLast,
 }
 const _: () = assert!(core::mem::size_of::<Intent>() == 8);
+
+/// The value an entry replaced, captured by the bridge from the flight view just before the entry
+/// is applied. `None` means the field held nothing; `Other` is a form no typed intent can restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C, u8)]
+pub enum Prior {
+    None,
+    Altitude(i32),
+    Unit(u32),
+    Other,
+}
+const _: () = assert!(core::mem::size_of::<Prior>() == 8);
+
+/// Window in which a pending take (forced handoff) can be confirmed by a second entry.
+pub const TAKE_CONFIRM_MICROS: u64 = 5_000_000;
+/// Window in which the actor's last accepted entry can be undone.
+pub const UNDO_WINDOW_MICROS: u64 = 10_000_000;
+
+// moves to core/messages.rs with the status message build
+/// Result and refusal strings an entry can show on the console row (STATUS_MESSAGES_SPEC point 4).
+pub struct EntryMessages {
+    pub accepted: &'static str,
+    pub refused_prefix: &'static str,
+    pub take_pending: &'static str,
+    pub take_expired: &'static str,
+    pub undo_nothing: &'static str,
+    pub undo_not_yours: &'static str,
+    pub undo_too_late: &'static str,
+    pub undo_handoff_back: &'static str,
+    pub undo_changed: &'static str,
+    pub undo_cannot_restore: &'static str,
+    pub undone: &'static str,
+    pub not_sendable_prefix: &'static str,
+    pub principal_unauthenticated: &'static str,
+}
+
+// moves to core/messages.rs with the status message build
+pub const ENTRY_MESSAGES: EntryMessages = EntryMessages {
+    accepted: "ACCEPTED",
+    refused_prefix: "REFUSED: ",
+    take_pending: "TAKE PENDING: ENTER TO CONFIRM",
+    take_expired: "TAKE EXPIRED",
+    undo_nothing: "UNDO REFUSED: NOTHING TO UNDO",
+    undo_not_yours: "UNDO REFUSED: NOT YOUR ENTRY",
+    undo_too_late: "UNDO REFUSED: TOO LATE",
+    undo_handoff_back: "UNDO REFUSED: HANDOFF BACK INSTEAD",
+    undo_changed: "UNDO REFUSED: CHANGED SINCE",
+    undo_cannot_restore: "UNDO REFUSED: CANNOT RESTORE",
+    undone: "UNDONE",
+    not_sendable_prefix: "NOT SENDABLE: ",
+    principal_unauthenticated: "PRINCIPAL UNAUTHENTICATED",
+};
 
 /// Named operator and evidence failures. Rejections are returned synchronously and retained in
 /// the status shown for the selected target (E5/E6).
@@ -131,8 +185,47 @@ pub struct QueuedIntent {
     /// Issue-time monotonic timestamp supplied by the regional runner (microseconds).
     pub source_time_micros: u64,
     pub intent: Intent,
+    /// The value this entry replaces; `Prior::None` until the bridge captures it.
+    pub prior: Prior,
 }
-const _: () = assert!(core::mem::size_of::<QueuedIntent>() == 64);
+const _: () = assert!(core::mem::size_of::<QueuedIntent>() == 72);
+
+/// The actor's last accepted entry, kept so `UndoLast` can reverse it (LS-603). `evidence` is the
+/// bridge's fingerprint of the changed field after the entry; a later change to the field alters it.
+// A3 exception: one plain row, owned by InteractionState, never in a per-track array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct UndoRecord {
+    pub identity: FlightIdentity,
+    pub intent: Intent,
+    pub prior: Prior,
+    pub actor_unit: u32,
+    pub input_sequence: u32,
+    /// Issue-time monotonic timestamp of the entry (microseconds).
+    pub time_micros: u64,
+    pub evidence: u64,
+}
+const _: () = assert!(core::mem::size_of::<UndoRecord>() == 80);
+
+/// A take waiting for its confirming second entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct PendingTake {
+    pub identity: FlightIdentity,
+    pub generation: u32,
+    pub unit: u32,
+    pub since_micros: u64,
+}
+const _: () = assert!(core::mem::size_of::<PendingTake>() == 56);
+
+/// What the confirming entry of a take found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeConfirm {
+    Confirmed(PendingTake),
+    /// The take waited out its window; it was dropped and is returned for the record.
+    Expired(PendingTake),
+    NoPending,
+}
 
 /// Fixed controller interaction state. The queue is 32 rows (small enough that fixed-array SoA
 /// columns are clear and bounded); each column's exact per-row size is asserted at definition.
@@ -158,13 +251,18 @@ pub struct InteractionState {
     queue_generation: [u32; COMMAND_CAPACITY],
     queue_time_micros: [u64; COMMAND_CAPACITY],
     queue_intent: [Intent; COMMAND_CAPACITY],
+    queue_prior: [Prior; COMMAND_CAPACITY],
     queue_len: u8,
+    undo: Option<UndoRecord>,
+    take: Option<PendingTake>,
 }
-// A7.1: 2,144 bytes includes the accepted-command clock anchor for monotonic timestamp evidence.
-const _: () = assert!(core::mem::size_of::<InteractionState>() == 2144);
+// A7.1: 2,544 bytes: the accepted-command clock anchor for monotonic timestamp evidence (2,144),
+// the 32-row prior-value column (256), the last accepted entry for undo (80) and a pending take (64).
+const _: () = assert!(core::mem::size_of::<InteractionState>() == 2544);
 const _: () =
     assert!(core::mem::size_of::<[FlightIdentity; COMMAND_CAPACITY]>() == 36 * COMMAND_CAPACITY);
 const _: () = assert!(core::mem::size_of::<[Intent; COMMAND_CAPACITY]>() == 8 * COMMAND_CAPACITY);
+const _: () = assert!(core::mem::size_of::<[Prior; COMMAND_CAPACITY]>() == 8 * COMMAND_CAPACITY);
 
 /// Empty operator state. Construction is fixed-size and performs no allocation.
 pub const fn interaction_new() -> InteractionState {
@@ -193,7 +291,10 @@ pub const fn interaction_new() -> InteractionState {
         queue_generation: [0; COMMAND_CAPACITY],
         queue_time_micros: [0; COMMAND_CAPACITY],
         queue_intent: [Intent::ClearAssignedAltitude; COMMAND_CAPACITY],
+        queue_prior: [Prior::None; COMMAND_CAPACITY],
         queue_len: 0,
+        undo: None,
+        take: None,
     }
 }
 
@@ -412,12 +513,16 @@ pub fn enqueue_intent(
     let Some(intent_slot) = state.queue_intent.get_mut(slot) else {
         return InteractionResult::Refused(Refusal::QueueFull);
     };
+    let Some(prior_slot) = state.queue_prior.get_mut(slot) else {
+        return InteractionResult::Refused(Refusal::QueueFull);
+    };
     *identity_slot = identity;
     *view_slot = view_sequence;
     *input_slot = input_sequence;
     *generation_slot = view.generation;
     *time_slot = source_time_micros;
     *intent_slot = intent;
+    *prior_slot = Prior::None;
     state.queue_len += 1;
     state.last_input_sequence = input_sequence;
     state.has_input_sequence = true;
@@ -438,6 +543,7 @@ pub fn next_intent(state: &InteractionState) -> Option<QueuedIntent> {
         target_generation: *state.queue_generation.first()?,
         source_time_micros: *state.queue_time_micros.first()?,
         intent: *state.queue_intent.first()?,
+        prior: *state.queue_prior.first()?,
     })
     .filter(|_| state.queue_len > 0)
 }
@@ -458,17 +564,208 @@ pub fn complete_oldest(
     }
     let n = usize::from(state.queue_len);
     let completed = state.queue_input_sequence.first().copied().unwrap_or(0);
+    if outcome == CommandOutcome::Accepted {
+        if let Some(head) = next_intent(state) {
+            // An accepted undo spends the record: an entry is undone once.
+            state.undo = (head.intent != Intent::UndoLast).then_some(UndoRecord {
+                identity: head.identity,
+                intent: head.intent,
+                prior: head.prior,
+                actor_unit: 0,
+                input_sequence: head.input_sequence,
+                time_micros: head.source_time_micros,
+                evidence: 0,
+            });
+        }
+    }
     state.queue_identity.copy_within(1..n, 0);
     state.queue_view_sequence.copy_within(1..n, 0);
     state.queue_input_sequence.copy_within(1..n, 0);
     state.queue_generation.copy_within(1..n, 0);
     state.queue_time_micros.copy_within(1..n, 0);
     state.queue_intent.copy_within(1..n, 0);
+    state.queue_prior.copy_within(1..n, 0);
     state.queue_len -= 1;
     state.last_completed_sequence = completed;
     state.last_outcome = outcome;
     state.last_refusal = 0;
     InteractionResult::Applied
+}
+
+/// Record the value the oldest pending entry replaces. The bridge captures it from the flight
+/// view just before applying the entry; a wrong sequence changes nothing.
+pub fn set_oldest_prior(
+    state: &mut InteractionState,
+    input_sequence: u32,
+    prior: Prior,
+) -> InteractionResult {
+    if state.queue_len == 0 {
+        return refuse(state, Refusal::NoPendingCommand);
+    }
+    if state.queue_input_sequence.first().copied() != Some(input_sequence) {
+        return refuse(state, Refusal::CommandSequenceMismatch);
+    }
+    if let Some(slot) = state.queue_prior.first_mut() {
+        *slot = prior;
+    }
+    InteractionResult::Applied
+}
+
+/// The actor's last accepted entry, if it can still be undone.
+pub fn undo_record(state: &InteractionState) -> Option<UndoRecord> {
+    state.undo
+}
+
+/// Attach the actor and the changed field's fingerprint to the record the last accepted entry left.
+pub fn note_undo_context(
+    state: &mut InteractionState,
+    input_sequence: u32,
+    actor_unit: u32,
+    evidence: u64,
+) {
+    if let Some(record) = state
+        .undo
+        .as_mut()
+        .filter(|r| r.input_sequence == input_sequence)
+    {
+        record.actor_unit = actor_unit;
+        record.evidence = evidence;
+    }
+}
+
+/// Spend the undo record without an accepted undo (for example a flight left the view).
+pub fn clear_undo(state: &mut InteractionState) {
+    state.undo = None;
+}
+
+/// Hold a take until a second entry confirms it. A new take replaces any older one.
+pub fn take_arm(
+    state: &mut InteractionState,
+    identity: FlightIdentity,
+    generation: u32,
+    unit: u32,
+    now_micros: u64,
+) {
+    state.take = Some(PendingTake {
+        identity,
+        generation,
+        unit,
+        since_micros: now_micros,
+    });
+}
+
+/// The take waiting for confirmation, if any.
+pub fn take_pending(state: &InteractionState) -> Option<PendingTake> {
+    state.take
+}
+
+fn take_live(take: &PendingTake, now_micros: u64) -> bool {
+    now_micros
+        .checked_sub(take.since_micros)
+        .is_some_and(|age| age < TAKE_CONFIRM_MICROS)
+}
+
+/// Drop a pending take that has waited the full window; true when one expired.
+pub fn take_expire(state: &mut InteractionState, now_micros: u64) -> bool {
+    match state.take {
+        Some(take) if !take_live(&take, now_micros) => {
+            state.take = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Take the confirming entry: the pending take is consumed whatever the answer.
+pub fn take_confirm(state: &mut InteractionState, now_micros: u64) -> TakeConfirm {
+    match state.take.take() {
+        None => TakeConfirm::NoPending,
+        Some(take) if take_live(&take, now_micros) => TakeConfirm::Confirmed(take),
+        Some(take) => TakeConfirm::Expired(take),
+    }
+}
+
+/// Forget a pending take without sending it.
+pub fn take_cancel(state: &mut InteractionState) {
+    state.take = None;
+}
+
+/// What the flight view shows for the entry preview (LS-603). The caller builds it from the
+/// current authoritative view; `unit_name` is the unit the entry names or takes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewInput<'a> {
+    pub callsign: &'a str,
+    pub prior: Prior,
+    pub unit_name: &'a str,
+}
+
+fn push_altitude(line: &mut crate::core::text::TextBuf, prior: Prior) {
+    match prior {
+        Prior::Altitude(feet) => {
+            if feet < 0 {
+                text_push_str(line, "-");
+            }
+            let magnitude = u64::from(feet.unsigned_abs());
+            if magnitude % 100 == 0 {
+                text_push_dec(line, magnitude / 100, 1);
+            } else {
+                text_push_dec(line, magnitude, 1);
+                text_push_str(line, "FT");
+            }
+        }
+        Prior::None => text_push_str(line, "NONE"),
+        Prior::Unit(_) | Prior::Other => text_push_str(line, "?"),
+    }
+}
+
+fn push_altitude_change(
+    line: &mut crate::core::text::TextBuf,
+    label: &str,
+    prior: Prior,
+    next: Prior,
+) {
+    text_push_str(line, label);
+    text_push_str(line, " ");
+    push_altitude(line, prior);
+    text_push_str(line, " -> ");
+    push_altitude(line, next);
+}
+
+/// Display-only description of what an entry will do, for the console row before it is sent.
+/// The existing preflight and the bridge still decide the entry.
+pub fn entry_preview(input: &PreviewInput<'_>, intent: Intent) -> crate::core::text::TextBuf {
+    let mut line = text_new();
+    text_push_str(&mut line, input.callsign);
+    text_push_str(&mut line, " ");
+    match intent {
+        Intent::SetAssignedAltitude(feet) => {
+            push_altitude_change(&mut line, "ALT", input.prior, Prior::Altitude(feet));
+        }
+        Intent::ClearAssignedAltitude => {
+            push_altitude_change(&mut line, "ALT", input.prior, Prior::None);
+        }
+        Intent::SetInterimAltitude(feet) => {
+            push_altitude_change(&mut line, "INT", input.prior, Prior::Altitude(feet));
+        }
+        Intent::ClearInterimAltitude => {
+            push_altitude_change(&mut line, "INT", input.prior, Prior::None);
+        }
+        Intent::OfferHandoff(_) => {
+            text_push_str(&mut line, "HO -> ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::AcceptHandoff(_) => {
+            text_push_str(&mut line, "ACCEPT FROM ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::TakeHandoff(_) => {
+            text_push_str(&mut line, "TAKE FROM ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::CancelHandoff(_) => text_push_str(&mut line, "HO CANCEL"),
+        Intent::UndoLast => text_push_str(&mut line, "UNDO LAST ENTRY"),
+    }
+    line
 }
 
 /// Verify the queued head still names the same visible full identity before bridge dispatch.

@@ -66,7 +66,8 @@ fn verify_closed_bundle(output: &std::path::Path) {
         match fields.as_slice() {
             ["settings", name, digest]
             | ["operator_journal", name, digest]
-            | ["processor_report", name, digest] => {
+            | ["processor_report", name, digest]
+            | ["entry_audit", name, digest] => {
                 let bytes = fs::read(output.join(*name)).unwrap();
                 assert_eq!(*digest, oa_sha256::to_hex(&oa_sha256::sha256(&bytes)));
                 listed.insert((*name).to_owned());
