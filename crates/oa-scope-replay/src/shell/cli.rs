@@ -51,7 +51,8 @@
 //! resume an exact completed PPM prefix with `--resume-raw-publication` and a verified prior
 //! witness; it recomputes from the beginning and stores no process or tracker checkpoint.
 
-use crate::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
+use crate::adapt::{callsigns_from_reports, meas_index, row_columns_with_meas, ColumnBuf};
+use crate::ca::{replay_ca_frame, replay_ca_new};
 use crate::frame::{replay_build, replay_new, replay_raster, ReplayConfig, ReplayError};
 use crate::publication::{OutputLock, MAX_DIRECTORY_ENTRIES, MAX_FRAME_BYTES};
 use crate::rows::{
@@ -724,9 +725,14 @@ pub fn track_window_counted(
     let mut scratch = output_new(cfg.out_capacity);
     let mut store = RowStore::default();
     let mut colbuf = ColumnBuf::default();
+    let meas_at = meas_index(&meas);
     let mut keep = |store: &mut RowStore, out: &oa_track::TrackOutput| -> Result<(), CliError> {
-        let st = store_add(store, &row_columns(out, &mut colbuf), keep_from_ns)
-            .map_err(|e| failed("tracker rows", e))?;
+        let st = store_add(
+            store,
+            &row_columns_with_meas(out, &mut colbuf, &meas_at),
+            keep_from_ns,
+        )
+        .map_err(|e| failed("tracker rows", e))?;
         store_stats_add(&mut sum.store, &st);
         Ok(())
     };
@@ -1063,6 +1069,11 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         convert: a.convert,
     };
     let mut r = replay_new(model, &cfg)?;
+    // The net's last report may stand for ten steps before the line reads unavailable.
+    let mut ca = replay_ca_new(a.max_targets.max(1), a.step_ns.saturating_mul(10))
+        .map_err(|e| failed("conflict alert", e))?;
+    let mut ca_most_open = 0u64;
+    let mut ca_frames_open = 0u64;
     let mut output_lock = if a.overwrite {
         OutputLock::acquire_for_overwrite(&a.out_dir, a.frames)
     } else {
@@ -1085,6 +1096,9 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         let stamp = stamp_of(t_ns);
         let t1 = Instant::now();
         let info = replay_build(&mut r, &store, &calls, t_ns, &stamp)?;
+        let open = replay_ca_frame(&mut r, &mut ca, t_ns)?;
+        ca_most_open = ca_most_open.max(open);
+        ca_frames_open += u64::from(open > 0);
         let t2 = Instant::now();
         replay_raster(&mut r)?;
         let t3 = Instant::now();
@@ -1201,6 +1215,11 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         tot.cs_conflict,
         tot.r95_unknown,
         tot.alt_display_clamped
+    );
+    let _ = writeln!(
+        out,
+        "ca       {} frames run; {} frames with an alert open, at most {} open at once; {} target-frames left out for want of a ground speed or track",
+        ca.cycles, ca_frames_open, ca_most_open, ca.left_out
     );
     let _ = writeln!(
         out,

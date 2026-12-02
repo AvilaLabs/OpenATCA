@@ -3,6 +3,7 @@
 //! its class in its header; the modules are re-exported at the crate root.
 
 pub mod adapt;
+pub mod ca;
 pub mod cli;
 pub mod publication;
 pub mod store;

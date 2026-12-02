@@ -215,12 +215,28 @@ pub const GLYPHS: &[Glyph] = &[
         strokes: &[[2, 1, 2, 2], [2, 4, 2, 5]],
     },
     Glyph {
+        ch: ';',
+        strokes: &[[2, 1, 2, 2], [2, 4, 2, 6], [2, 6, 1, 7]],
+    },
+    Glyph {
         ch: '<',
         strokes: &[[4, 1, 0, 3], [0, 3, 4, 5]],
     },
     Glyph {
         ch: '>',
         strokes: &[[0, 1, 4, 3], [4, 3, 0, 5]],
+    },
+    Glyph {
+        ch: '?',
+        strokes: &[
+            [0, 1, 1, 0],
+            [1, 0, 3, 0],
+            [3, 0, 4, 1],
+            [4, 1, 4, 2],
+            [4, 2, 2, 3],
+            [2, 3, 2, 4],
+            [2, 5, 2, 6],
+        ],
     },
     Glyph {
         ch: 'A',
@@ -406,6 +422,10 @@ pub const GLYPHS: &[Glyph] = &[
         strokes: &[[0, 0, 4, 0], [4, 0, 0, 6], [0, 6, 4, 6]],
     },
     Glyph {
+        ch: '|',
+        strokes: &[[2, 0, 2, 7]],
+    },
+    Glyph {
         ch: '\u{2191}',
         strokes: &[[2, 0, 2, 6], [2, 0, 0, 2], [2, 0, 4, 2]],
     },
@@ -554,7 +574,7 @@ mod tests {
     fn the_font_has_every_required_character_in_search_order() {
         for ch in ('A'..='Z')
             .chain('0'..='9')
-            .chain(" .,/-+:()*#<>\u{2191}\u{2193}".chars())
+            .chain(" .,/-+:;?|()*#<>\u{2191}\u{2193}".chars())
         {
             assert!(
                 GLYPHS.binary_search_by(|g| g.ch.cmp(&ch)).is_ok(),
@@ -653,6 +673,110 @@ mod tests {
                     b.ch
                 );
             }
+        }
+    }
+
+    /// The text literals of the display's core sources that are drawn: those with no lowercase
+    /// letter once `{...}` placeholders are removed (error messages and notes are sentences).
+    fn drawn_literals(src: &str) -> Vec<String> {
+        let src = src.split("#[cfg(test)]").next().unwrap_or("");
+        let c: Vec<char> = src.chars().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < c.len() {
+            match c[i] {
+                '/' if c.get(i + 1) == Some(&'/') => {
+                    while i < c.len() && c[i] != '\n' {
+                        i += 1;
+                    }
+                }
+                '\'' => {
+                    // A char literal is skipped; a lifetime has no closing quote and is not.
+                    if c.get(i + 1) == Some(&'\\') {
+                        i += 2;
+                        while i < c.len() && c[i] != '\'' {
+                            i += 1;
+                        }
+                    } else if c.get(i + 2) == Some(&'\'') {
+                        i += 2;
+                    }
+                    i += 1;
+                }
+                '"' => {
+                    let mut lit = String::new();
+                    i += 1;
+                    while i < c.len() && c[i] != '"' {
+                        if c[i] == '\\' {
+                            i += 1;
+                            if c.get(i) == Some(&'u') {
+                                let end =
+                                    (i..c.len()).find(|&j| c[j] == '}').unwrap_or(c.len() - 1);
+                                let hex: String = c[i + 2..end].iter().collect();
+                                if let Some(ch) =
+                                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                                {
+                                    lit.push(ch);
+                                }
+                                i = end;
+                            } else {
+                                lit.push(' ');
+                            }
+                        } else {
+                            lit.push(c[i]);
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                    let mut bare = String::new();
+                    let mut depth = 0;
+                    for ch in lit.chars() {
+                        match ch {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ if depth == 0 => bare.push(ch),
+                            _ => {}
+                        }
+                    }
+                    if !bare.chars().any(|ch| ch.is_ascii_lowercase()) {
+                        out.push(bare);
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        out
+    }
+
+    // REQ: OA-DSP-007
+    #[test]
+    fn every_character_the_display_draws_has_a_glyph() {
+        let sources = [
+            include_str!("alert_markers.rs"),
+            include_str!("interaction.rs"),
+            include_str!("ownership.rs"),
+            include_str!("safety.rs"),
+            include_str!("scene.rs"),
+            include_str!("status_strip.rs"),
+            include_str!("text.rs"),
+            include_str!("traffic.rs"),
+        ];
+        let mut drawn = 0;
+        for src in sources {
+            for lit in drawn_literals(src) {
+                for ch in lit.chars().filter(|c| !c.is_whitespace()) {
+                    drawn += 1;
+                    assert!(
+                        GLYPHS.binary_search_by(|g| g.ch.cmp(&ch)).is_ok(),
+                        "no glyph for {ch:?} in the drawn text {lit:?}"
+                    );
+                }
+            }
+        }
+        // The scan found text (a guard against it reading nothing), including the characters
+        // that were once missing.
+        assert!(drawn > 500, "{drawn}");
+        for ch in ['?', '|', ';'] {
+            assert_ne!(strokes_of(ch), MISSING, "{ch:?}");
         }
     }
 }

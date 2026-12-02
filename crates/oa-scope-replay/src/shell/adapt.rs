@@ -149,6 +149,36 @@ pub struct ColumnBuf {
     r95_m: Vec<f64>,
     vrate_fpm: Vec<i16>,
     flags: Vec<u8>,
+    meas_ns: Vec<i64>,
+}
+
+/// The time of every measurement given to the tracker, by address then time, so a tracker row can
+/// be given the time of the newest measurement of its address at or before the row. Plain data.
+// A7.2: cold struct, size guard waived (one per run).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeasIndex {
+    by_addr_time: Vec<(u32, i64)>,
+}
+
+/// The index of `meas`. Measurements the tracker later refuses are in it too: the newest
+/// measurement heard, not the newest used, so a refused one can only make a track look younger
+/// than the tracker's own view, never older.
+pub fn meas_index(meas: &[oa_track::Measurement]) -> MeasIndex {
+    let mut by_addr_time: Vec<(u32, i64)> = meas.iter().map(|m| (m.addr, m.toa_ns)).collect();
+    by_addr_time.sort_unstable();
+    MeasIndex { by_addr_time }
+}
+
+/// The time of the newest measurement of `addr` at or before `t_ns`; 0 (unknown, OA-DSP-099) when
+/// there is none.
+pub fn meas_time_of(index: &MeasIndex, addr: u32, t_ns: i64) -> i64 {
+    let at = index
+        .by_addr_time
+        .partition_point(|&(a, t)| (a, t) <= (addr, t_ns));
+    match at.checked_sub(1).and_then(|i| index.by_addr_time.get(i)) {
+        Some(&(a, t)) if a == addr => t,
+        _ => 0,
+    }
 }
 
 /// The `RF_*` bits of the tracker's `O_*` bits.
@@ -192,6 +222,33 @@ pub fn row_vrate_fpm(o: u16, vrate_fpm: f32, var_fps2: f32) -> i16 {
 /// The columns of a tracker output the display needs, as slices; the radius and flag columns are
 /// filled into `buf`.
 pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColumns<'a> {
+    row_columns_inner(out, buf, None)
+}
+
+/// As [`row_columns`], with each row's measurement time taken from `index`, so a row shows
+/// `OLD nn` only when its newest measurement really is that old.
+pub fn row_columns_with_meas<'a>(
+    out: &'a TrackOutput,
+    buf: &'a mut ColumnBuf,
+    index: &MeasIndex,
+) -> RowColumns<'a> {
+    row_columns_inner(out, buf, Some(index))
+}
+
+fn row_columns_inner<'a>(
+    out: &'a TrackOutput,
+    buf: &'a mut ColumnBuf,
+    index: Option<&MeasIndex>,
+) -> RowColumns<'a> {
+    buf.meas_ns.clear();
+    if let Some(index) = index {
+        buf.meas_ns.extend(
+            out.addr
+                .iter()
+                .zip(&out.t_ns)
+                .map(|(&a, &t)| meas_time_of(index, a, t)),
+        );
+    }
     buf.r95_m.clear();
     buf.r95_m.extend(out.pos_cov_m2.iter().map(r95_m_of));
     buf.vrate_fpm.clear();
@@ -218,8 +275,8 @@ pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColum
         alt_ft: &out.alt_ft,
         vrate_fpm: &buf.vrate_fpm,
         flags: &buf.flags,
-        // The tracker's output carries no measurement time; a caller that has one sets it.
-        meas_ns: None,
+        // The tracker's output carries no measurement time; a caller that has one passes an index.
+        meas_ns: index.map(|_| buf.meas_ns.as_slice()),
     }
 }
 

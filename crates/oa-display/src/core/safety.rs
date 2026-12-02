@@ -1317,6 +1317,52 @@ pub fn build_safety(
     build_safety_with_header_placement(l, proj, s, false)
 }
 
+/// The layer and text size of the conflict-alert status line.
+pub const CA_STATUS_SIZE: u8 = 12;
+
+/// Draws the conflict-alert status line, `CA ACTIVE, <n> ALERTS` and the alert colour when the
+/// net is running and `n` is not zero, or the net's own state (`CA DEGRADED`, `CA INHIBITED`,
+/// `CA UNAVAILABLE`) in the alert colour. `at` is the anchor, 1/16 pixel, and `align` one of the
+/// `ALIGN_*` values. The demonstration engine and the replay draw the same line through this
+/// function. Appends to the list; draws one text.
+pub fn build_ca_status(
+    l: &mut DisplayList,
+    states: &StateTable,
+    inhibits: &InhibitTable,
+    now_ns: i64,
+    alerts: u64,
+    at: (i32, i32),
+    align: u8,
+) -> Result<(), DisplayError> {
+    let status = oa_safety::net::net_status(states, inhibits, NetId::ConflictAlert, now_ns);
+    let mut line = text_new();
+    let (label, colour) = match status.state {
+        NetState::Running => (
+            "CA ACTIVE, ",
+            if alerts == 0 {
+                palette::TEXT
+            } else {
+                palette::ALERT
+            },
+        ),
+        NetState::Degraded { .. } => ("CA DEGRADED, ", palette::ALERT),
+        NetState::Inhibited => ("CA INHIBITED, ", palette::ALERT),
+        NetState::Unavailable { .. } => ("CA UNAVAILABLE, ", palette::ALERT),
+    };
+    text_push_str(&mut line, label);
+    text_push_dec(&mut line, alerts, 1);
+    text_push_str(&mut line, " ALERTS");
+    push_text(
+        l,
+        at,
+        CA_STATUS_SIZE,
+        align,
+        colour,
+        LAYER_BANNER,
+        text_str(&line),
+    )
+}
+
 /// Appends safety indications in a caller-reserved band above the traffic area.
 ///
 /// The caller must reserve the complete renderer-planned header band. If it does not, this

@@ -1322,37 +1322,15 @@ fn draw_demo_safety_status(
     now_ns: i64,
     alerts: u64,
 ) -> Result<(), DisplayError> {
-    use oa_display::core::{
-        palette,
-        text::{text_new, text_push_dec, text_push_str, text_str},
-    };
-    use oa_safety::net::{net_status, NetId, NetState};
-    let status = net_status(states, inhibits, NetId::ConflictAlert, now_ns);
-    let mut line = text_new();
-    let (label, colour) = match status.state {
-        NetState::Running => (
-            "CA ACTIVE, ",
-            if alerts == 0 {
-                palette::TEXT
-            } else {
-                palette::ALERT
-            },
-        ),
-        NetState::Degraded { .. } => ("CA DEGRADED, ", palette::ALERT),
-        NetState::Inhibited => ("CA INHIBITED, ", palette::ALERT),
-        NetState::Unavailable { .. } => ("CA UNAVAILABLE, ", palette::ALERT),
-    };
-    text_push_str(&mut line, label);
-    text_push_dec(&mut line, alerts, 1);
-    text_push_str(&mut line, " ALERTS");
-    push_text(
+    use oa_display::core::palette;
+    oa_display::core::safety::build_ca_status(
         list,
+        states,
+        inhibits,
+        now_ns,
+        alerts,
         (8 * 16, 50 * 16),
-        12,
         ALIGN_LEFT,
-        colour,
-        15,
-        text_str(&line),
     )?;
     for (n, text) in [
         "MSAW NOT CONFIGURED IN THIS PREVIEW",

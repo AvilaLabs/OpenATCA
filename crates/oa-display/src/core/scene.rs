@@ -1833,12 +1833,17 @@ fn legend(
     )?;
 
     let mut t = label();
-    write!(
-        t,
-        "{} NASR {} CIFP {}  NORTH UP  RANGE ",
-        m.meta.artcc, m.meta.nasr_effective, m.meta.cifp_cycle
-    )
-    .map_err(legend_format_full)?;
+    // A model with no source cycles (both zero: synthetic data) claims none.
+    if m.meta.nasr_effective == 0 && m.meta.cifp_cycle == 0 {
+        write!(t, "{}  NORTH UP  RANGE ", m.meta.artcc).map_err(legend_format_full)?;
+    } else {
+        write!(
+            t,
+            "{} NASR {} CIFP {}  NORTH UP  RANGE ",
+            m.meta.artcc, m.meta.nasr_effective, m.meta.cifp_cycle
+        )
+        .map_err(legend_format_full)?;
+    }
     put_nm(&mut t, p.range_nm).map_err(legend_format_full)?;
     write!(t, " NM").map_err(legend_format_full)?;
     if v.layers.rings {

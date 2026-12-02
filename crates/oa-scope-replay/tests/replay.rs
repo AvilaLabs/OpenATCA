@@ -804,7 +804,7 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // The hash changed when the block gained the vertical trend: target 2 (no altitude, so no known
 // rate) now draws "---? 12" where it drew "--- 12"; targets 1 and 3 have a known level rate and
 // draw "110 23" and "020 06" as before.
-const GOLDEN: &str = "92a8a1349c9ebd1a82443e3d245d15abbd12f6a08116cf32468b93ffb8881a1e";
+const GOLDEN: &str = "c8d7b920398a718e3d052c375a64c3fcf87fe4fb921b29cc04dfdf339112b996";
 
 // REQ: OA-DSP-072
 #[test]
