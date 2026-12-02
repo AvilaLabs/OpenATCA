@@ -11798,6 +11798,20 @@ mod tests {
         assert!(collect_block_groups(&list, &projection, &columns, &[], &past).is_err());
     }
 
+    /// The policy of an airborne target with no assigned altitude and no owner.
+    fn airborne_policy(target: &Target, detail: TrafficBlockDetail) -> TrafficBlockPolicy {
+        TrafficBlockPolicy {
+            address: target.addr,
+            detail,
+            flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
+            ground: TrafficGround::Airborne,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }
+    }
+
     // Random scenes of targets on a grid whose cells are one block pitch (14 px) tall: many
     // stacked pairs and triples with every mix of row counts. Every displayed target gets exactly
     // its own rows, at its own position, and the layout pass never refuses the frame.
@@ -11872,17 +11886,7 @@ mod tests {
                     ..block_target(flags)
                 };
                 targets_push(&mut set, &target).expect("well-formed target");
-                policy.push(TrafficBlockPolicy {
-                    address: target.addr,
-                    detail,
-                    flight_callsign: (detail == TrafficBlockDetail::Full)
-                        .then_some(target.callsign),
-                    ground: TrafficGround::Airborne,
-                    flight_plan_in_doubt: false,
-                    assigned_ft: None,
-                    interim_ft: None,
-                    owner_unit: None,
-                });
+                policy.push(airborne_policy(&target, detail));
             }
             let mut list = list_new(traffic_caps(cells.len(), &DEFAULT_STYLE).expect("capacity"))
                 .expect("bounded list");
