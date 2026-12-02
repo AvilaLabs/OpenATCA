@@ -224,12 +224,17 @@ fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Reco
     encode(&record, &mut bytes)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
-    // The directory entry is new only when this append created the file (count 0 means the
-    // verified length is zero); a later append writes into an entry that is already durable.
-    if expected.count == 0 {
+    if creates_directory_entry(expected) {
         directory.sync_all()?;
     }
     Ok(record)
+}
+
+/// Whether an append may have created the log's directory entry, so the directory must be synced:
+/// only at count 0, where the verified length is zero. A later append writes into an entry that an
+/// earlier append already made durable.
+fn creates_directory_entry(expected: Checkpoint) -> bool {
+    expected.count == 0
 }
 
 /// Check the length and the last record of an append descriptor against the trusted checkpoint.
@@ -268,16 +273,10 @@ fn verify_tail(file: &mut File, expected: Checkpoint) -> Result<(), LogError> {
     file.read_exact(&mut bytes)?;
     let sequence = expected.count;
     let broken = |error| LogError::BrokenRecord { sequence, error };
+    // `decode` re-encodes the record, which refuses one whose digest is not the chain hash of its own
+    // sequence, previous digest and event; what is left is that it sits at the expected position.
     let record = decode(&bytes).map_err(broken)?;
-    let rehashed = chain(
-        Checkpoint {
-            count: sequence.saturating_sub(1),
-            tail: record.previous,
-        },
-        record.event,
-    )
-    .map_err(broken)?;
-    if record.sequence != rehashed.sequence || record.digest != rehashed.digest {
+    if record.sequence != sequence {
         return Err(broken(AuditError::InvalidChain));
     }
     if record.digest != expected.tail {
@@ -889,6 +888,73 @@ mod tests {
         ));
         assert_eq!(std::fs::read(&file).unwrap(), data);
         let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_valid_record_out_of_place_at_the_end_is_refused_as_broken() {
+        let (file, checkpoint, data) = three_record_log("tail-out-of-place");
+        let mut bytes = data.clone();
+        // Record 2 is a well-formed record, but not the one that belongs at position 3.
+        let (head, last) = bytes.split_at_mut(RECORD_BYTES * 2);
+        last.copy_from_slice(&head[RECORD_BYTES..RECORD_BYTES * 2]);
+        std::fs::write(&file, &bytes).unwrap();
+        let result = append(&file, checkpoint, numbered_event(9));
+        assert!(
+            matches!(
+                result,
+                Err(LogError::BrokenRecord {
+                    sequence: 3,
+                    error: AuditError::InvalidChain
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn the_record_limit_refuses_only_a_count_above_it() {
+        let file = path("record-limit");
+        let at = |count| Checkpoint {
+            count,
+            tail: [0; 32],
+        };
+        for (count, limited) in [
+            (MAX_RECORDS, false),
+            (MAX_RECORDS + 1, true),
+            (MAX_RECORDS + 2, true),
+        ] {
+            let _ = std::fs::remove_file(&file);
+            let result = append(&file, at(count), numbered_event(1));
+            assert_eq!(
+                matches!(result, Err(LogError::Audit(AuditError::LogLimitReached))),
+                limited,
+                "count {count}: {result:?}"
+            );
+            if !limited {
+                // At the limit the length check runs: the empty log is short of the checkpoint.
+                assert!(
+                    matches!(result, Err(LogError::Truncated { sequence: 1 })),
+                    "{result:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-003
+    #[test]
+    fn only_the_append_at_count_zero_syncs_the_directory() {
+        let at = |count| Checkpoint {
+            count,
+            tail: [0; 32],
+        };
+        assert!(creates_directory_entry(at(0)));
+        assert!(!creates_directory_entry(at(1)));
+        assert!(!creates_directory_entry(at(2)));
     }
 
     // REQ: OA-AUDIT-004
