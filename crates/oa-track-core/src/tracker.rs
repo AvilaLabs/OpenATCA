@@ -4443,8 +4443,27 @@ mod tests {
     // REQ: OA-TRK-331
     #[test]
     fn numerical_failure_after_partial_late_replay_rolls_back_track_stats_and_rows() {
+        late_replay_numerical_failure_rolls_back(true);
+    }
+
+    // The same failure with room in the output table, so the replay appends rows before the
+    // refusal and the rollback must remove them.
+    // REQ: OA-TRK-331
+    #[test]
+    fn numerical_failure_after_partial_late_replay_removes_appended_rows() {
+        late_replay_numerical_failure_rolls_back(false);
+    }
+
+    /// Bit-for-bit text of a value: floats print their sign and exact digits.
+    fn bits_text<T: core::fmt::Debug>(v: &T) -> String {
+        format!("{v:?}")
+    }
+
+    fn late_replay_numerical_failure_rolls_back(output_full: bool) {
         let (mut t, mut out, slot) = full_ring_tracker();
-        out.capacity = out.t_ns.len();
+        if output_full {
+            out.capacity = out.t_ns.len();
+        }
         let mut late = at(1, 0, 100.0);
         late.toa_ns += S / 2;
         late.category = 0xA6;
@@ -4496,15 +4515,267 @@ mod tests {
             cand: 0xA6,
             cand_n: 2,
         };
+        // The same history without the refusing report (the ring is the full one), with the same
+        // output table: the late replay emits rows. With room they are appended; with the table
+        // full they are counted as overflow. So the refusal below comes after output was made.
+        {
+            let (mut t2, mut out2, _) = full_ring_tracker();
+            if output_full {
+                out2.capacity = out2.t_ns.len();
+            }
+            let rows = out2.t_ns.len();
+            let overflow = out2.overflow;
+            tracker_update(&mut t2, &late, &mut out2);
+            assert_eq!(t2.stats.numerical_refused, 0);
+            if output_full {
+                assert_eq!(out2.t_ns.len(), rows);
+                assert!(out2.overflow > overflow);
+            } else {
+                assert!(out2.t_ns.len() > rows);
+            }
+        }
         let before = history_snap(&t, slot);
         let before_stats = t.stats;
         let before_out = out.clone();
+        // The whole filters (current including its mark, anchor), the remaining per-track
+        // columns and the whole output table, as text, so signs of zero and NaN are compared.
+        let before_cur = bits_text(&col(&t.cur, slot, blank_filter()));
+        let before_anchor = bits_text(&col(&t.anchor, slot, blank_filter()));
+        let before_cols = (
+            col(&t.disagree_until_ns, slot, 0),
+            col(&t.expected_ns, slot, 0),
+        );
+        let before_out_text = bits_text(&out);
 
         tracker_update(&mut t, &late, &mut out);
 
         assert_eq!(history_snap(&t, slot), before);
         assert_same_output_bits(&out, &before_out);
         assert_only_numerical_refusal(&t, before_stats);
+        assert_eq!(bits_text(&col(&t.cur, slot, blank_filter())), before_cur);
+        assert_eq!(
+            bits_text(&col(&t.anchor, slot, blank_filter())),
+            before_anchor
+        );
+        assert_eq!(
+            (
+                col(&t.disagree_until_ns, slot, 0),
+                col(&t.expected_ns, slot, 0)
+            ),
+            before_cols
+        );
+        assert_eq!(bits_text(&out), before_out_text);
+    }
+
+    /// Every field of a pool snapshot, as text (the struct is destructured whole, so a field
+    /// added later does not compile until it is compared here). Integers print exactly; filters
+    /// and reports print every float with its sign and exact digits.
+    fn snap_fields_text(s: &TrackSnap) -> Vec<String> {
+        let TrackSnap {
+            cur,
+            anchor,
+            ring,
+            first_ns,
+            confirmed_ns,
+            last_ns,
+            cat,
+            updates,
+            state,
+            hits,
+            ring_len,
+            ring_head,
+        } = s;
+        vec![
+            format!("cur {cur:?}"),
+            format!("anchor {anchor:?}"),
+            format!("ring {ring:?}"),
+            format!("first_ns {first_ns}"),
+            format!("confirmed_ns {confirmed_ns}"),
+            format!("last_ns {last_ns}"),
+            format!("cat {} {} {}", cat.trusted, cat.cand, cat.cand_n),
+            format!("updates {updates}"),
+            format!("state {state}"),
+            format!("hits {hits}"),
+            format!("ring_len {ring_len}"),
+            format!("ring_head {ring_head}"),
+        ]
+    }
+
+    /// The track's own columns, as text: the capture of the whole track, the columns written
+    /// from outside the update path, the newest-update bound and the move's columns. The
+    /// current filter's run of refusals is left out (a refused report is counted in it).
+    fn track_columns_text(t: &Tracker, slot: usize) -> Vec<String> {
+        let start = slot * RING_DEPTH;
+        let mut cur = col(&t.cur, slot, blank_filter());
+        (cur.rej_h, cur.rej_v, cur.rej_c, cur.rej_t_ns) = (0, 0, 0, 0);
+        (cur.rej_lat_e7, cur.rej_lon_e7) = (0, 0);
+        vec![
+            format!("cur {cur:?}"),
+            format!("anchor {:?}", col(&t.anchor, slot, blank_filter())),
+            format!("ring {:?}", &t.ring_m[start..start + RING_DEPTH]),
+            format!("first_ns {}", col(&t.first_ns, slot, 0)),
+            format!("confirmed_ns {}", col(&t.confirmed_ns, slot, 0)),
+            format!("last_ns {}", col(&t.last_ns, slot, 0)),
+            format!("disagree_until_ns {}", col(&t.disagree_until_ns, slot, 0)),
+            format!("expected_ns {}", col(&t.expected_ns, slot, 0)),
+            format!("cat {:?}", col(&t.cat, slot, CategoryState::default())),
+            format!("updates {}", col(&t.updates, slot, 0)),
+            format!("state {}", col(&t.state, slot, FREE)),
+            format!("hits {}", col(&t.hits, slot, 0)),
+            format!("ring_len {}", col(&t.ring_len, slot, 0)),
+            format!("ring_head {}", col(&t.ring_head, slot, 0)),
+            format!("newest_update_ns {}", t.newest_update_ns),
+            format!("mv_on {}", col(&t.mv_on, slot, 0)),
+            format!("mv_snap {}", col(&t.mv_snap, slot, NO_SNAP)),
+            format!("mv_start_ns {}", col(&t.mv_start_ns, slot, 0)),
+            format!("mv_first_ns {}", col(&t.mv_first_ns, slot, 0)),
+            format!("mv_first_sens {}", col(&t.mv_first_sens, slot, 0)),
+            format!(
+                "mv_live {} hold_on {} free {}",
+                t.mv_live,
+                t.hold_on,
+                t.snap_free.len()
+            ),
+        ]
+    }
+
+    /// A seeded generator (splitmix64) for the sweep below: std only, fixed seed.
+    struct Sweep(u64);
+
+    impl Sweep {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        /// A value in `lo..hi`.
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + (self.next() % (hi - lo) as u64) as i64
+        }
+    }
+
+    // A report that is not applied to a track with a live move decides nothing: the move's
+    // snapshot in the pool is unchanged in every field, bit for bit, and so are the track's own
+    // columns (but for the current filter's run of refusals), and only the refusal's counters
+    // change. The entry point is the one the retired proofs called, `update_in_order_held`;
+    // the report and the track's history vary per case, and the refusals are the gate's (a far
+    // report: undecided, too soon, a vote) and the numerical one (a rollback tried on a snapshot
+    // whose filter cannot be predicted from, and a confirmation on a moved filter that cannot).
+    // REQ: OA-TRK-354
+    #[test]
+    fn a_report_that_is_not_applied_leaves_the_whole_pool_snapshot_and_the_track_unchanged() {
+        const CASES: u64 = 24_000;
+        let c = TrackerConfig {
+            tick_ns: 100_000 * S,
+            resync_consistent_k: 0,
+            ..cfg(1, 0)
+        };
+        let mut rng = Sweep(0x354_0A7C_0000_0001);
+        let (mut votes, mut rejected, mut numerical, mut compared) = (0u64, 0u64, 0u64, 0u64);
+        for case in 0..CASES {
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(16);
+            // A history of seeded length, then a forged far report that starts a move.
+            for k in 0..=rng.range(14, 26) {
+                tracker_update(
+                    &mut t,
+                    &at(k, 0, 100.0 + rng.range(0, 400) as f32),
+                    &mut out,
+                );
+            }
+            let forged_ms = 40_000 + rng.range(0, 8_000);
+            let forged_d = 200_000 + rng.range(0, 150_000) as i32;
+            tracker_update(&mut t, &north(forged_ms, forged_d), &mut out);
+            let Some(slot) = lookup(&t, ADDR) else {
+                continue;
+            };
+            if !move_active(&t, slot) {
+                continue;
+            }
+            // Zero to two more reports on the moved track, each too soon to decide.
+            let mut now_ms = forged_ms;
+            for _ in 0..rng.range(0, 3) {
+                now_ms += rng.range(50, 200);
+                tracker_update(&mut t, &north(now_ms, forged_d), &mut out);
+            }
+            if !move_active(&t, slot) {
+                continue;
+            }
+            let ix = move_snap_ix(&t, slot).unwrap();
+            let kind = rng.range(0, 5);
+            // The report: from half a second after the move to inside its window.
+            let dt_ms = rng.range(60, 9_000);
+            let mut m = match kind {
+                // Far from both paths: the gate refuses it, whatever it would decide.
+                0 => north(now_ms + dt_ms, 800_000 + rng.range(0, 3_000_000) as i32),
+                // Near the old path, with no vote before it, or one a long time before.
+                1 | 2 => north(now_ms + dt_ms, rng.range(-1_500, 1_500) as i32),
+                // Near the moved path.
+                _ => north(now_ms + dt_ms, forged_d + rng.range(-1_500, 1_500) as i32),
+            };
+            m.sensor = 1 + rng.range(0, 3) as u16;
+            m.category = rng.range(0, 256) as u8;
+            if kind == 2 {
+                // A second report on the old path: a vote earlier, and a snapshot whose filter
+                // cannot be predicted from, so the rollback is tried and refused.
+                t.mv_old_vote_ns[slot] = m.toa_ns - rng.range(600, 3_000) * (S / 1_000);
+                for model in &mut t.snaps[ix].cur.h.m {
+                    model.p[2][2] = -1.0e6;
+                }
+            } else if kind == 4 {
+                // A report on the moved path that the moved filter cannot take.
+                for model in &mut t.cur[slot].h.m {
+                    model.p[2][2] = -1.0e6;
+                }
+            }
+            let before_snap = snap_fields_text(&t.snaps[ix]);
+            let before_cols = track_columns_text(&t, slot);
+            let before_stats = t.stats;
+            let before_vote = t.mv_old_vote_ns[slot];
+            let rows = out.t_ns.len();
+
+            update_in_order_held(&mut t, slot, &m, &mut out);
+
+            let (b, a) = (&before_stats, &t.stats);
+            let (v, r, n) = (
+                a.moves_old_path_votes - b.moves_old_path_votes,
+                a.moves_decision_rejected - b.moves_decision_rejected,
+                a.numerical_refused - b.numerical_refused,
+            );
+            votes += v;
+            rejected += r;
+            numerical += n;
+            // Not applied: no row, the move stands, and nothing but the refusal is counted.
+            if a.applied != b.applied || out.t_ns.len() != rows || !move_active(&t, slot) {
+                // A report the track takes (a vote it applies, or a wait) is not this claim.
+                continue;
+            }
+            compared += 1;
+            assert_eq!(move_snap_ix(&t, slot), Some(ix), "case {case} kind {kind}");
+            assert_eq!(
+                snap_fields_text(&t.snaps[ix]),
+                before_snap,
+                "case {case} kind {kind}"
+            );
+            assert_eq!(
+                track_columns_text(&t, slot),
+                before_cols,
+                "case {case} kind {kind}"
+            );
+            let mut expected = before_stats;
+            expected.jump_rejected = a.jump_rejected;
+            expected.numerical_refused = a.numerical_refused;
+            expected.moves_decision_rejected = a.moves_decision_rejected;
+            expected.moves_old_path_votes = a.moves_old_path_votes;
+            assert_eq!(*a, expected, "case {case} kind {kind}");
+            assert!(r + v <= 1 && (v == 0 || t.mv_old_vote_ns[slot] == m.toa_ns));
+            assert!(v == 1 || t.mv_old_vote_ns[slot] == before_vote);
+        }
+        // The sweep reaches the cases it names.
+        assert!(compared >= 20_000, "{compared} cases compared");
+        assert!(votes > 1_000 && rejected > 1_000 && numerical > 1_000);
     }
 
     /// A stationary report at `t_ns` (since the start of the test clock), `dlat_e7` north.

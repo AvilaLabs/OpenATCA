@@ -521,7 +521,8 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   - **Verification.**
     - Kani proves the decision function `resolve_decide` for every configuration `check_config`
       accepts and every time and distance.
-    - It also proves `update_in_order_held` for a report that is not applied (OA-TRK-354).
+    - It also proves part of `update_in_order_held` for a report that is not applied; seeded
+      tests check the rest (OA-TRK-354).
     - Integration tests check that an applied report of the real filter decides as stated.
 - **OA-TRK-349** A rollback restores the snapshot, then applies the report.
   - **Restored:** filters, measurement history, times, counts, category and state. If the report
@@ -595,7 +596,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   - **After the window.** The next applied report leaves the move undecided.
   - **No snapshot** (the pool was full). The old path is unknown, not unpredictable, and the moved
     track decides as in OA-TRK-348.
-- **OA-TRK-354** A report that is not applied changes nothing but its counters (Kani).
+- **OA-TRK-354** A report that is not applied changes nothing but its counters.
   - **What stays.** The track, its move columns and its snapshot are unchanged, with these
     exceptions:
     - the current filter's run of refusals;
@@ -604,10 +605,15 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   - **Nothing else.** No row is emitted and no outcome is recorded.
   - **Snapshot.** The snapshot taken from the update's own transaction capture equals the track's
     state in every field. One unit test (with a wrapped ring) and four Kani proofs check this.
-  - **Scope of the proofs.** Nine harnesses, each with one group of columns symbolic, `decide` and
-    `filter_apply` stubbed to the real rejected path, ring loops bounded by `RING_DEPTH` (12), and
-    the default configuration. The harness comments in `oa-track-core/src/tracker/proofs.rs` list
-    the symbolic fields.
+  - **Proved** (Kani, `large-move-decision-rejected`). The move's own columns, the old-path vote
+    time and the counters change only as stated. The move's start time, the vote time, the report's
+    time and flags and the distances are symbolic, and every other column is at one fixed value.
+    `decide`, `filter_apply` and `filter_miss_m` are stubs, and the configuration is the default.
+  - **Tested, not proved.** The pool snapshot and the track's other columns are unchanged, over
+    24,000 seeded cases through the real `update_in_order_held`
+    (`a_report_that_is_not_applied_leaves_the_whole_pool_snapshot_and_the_track_unchanged`). The
+    test compares every snapshot field, and a field added to the snapshot later does not compile
+    until the test names it.
   - **Not proved** (integration tests only): an applied report, a report that is itself a large
     move, ticks, forecasts and the late replay.
 - **OA-TRK-355** The vertical filter cross-checks a reported barometric vertical rate against

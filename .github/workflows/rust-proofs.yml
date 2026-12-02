@@ -20,7 +20,7 @@ permissions:
 jobs:
   kani:
     runs-on: ubuntu-24.04
-    # A push or pull request runs every registered proof for packages reached by the change.
+    # A push or pull request runs the push-tier proofs for packages reached by the change.
     # Scheduled/manual full runs cover the full registry.
     timeout-minutes: 120
     strategy:

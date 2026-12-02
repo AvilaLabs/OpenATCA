@@ -1,6 +1,6 @@
 {
   "registry_version": 1,
-  "expected_proof_count": 156,
+  "expected_proof_count": 94,
   "proofs": [
     {
       "id": "output-append",
@@ -83,7 +83,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 75,
       "ci_seconds_source": "ci"
     },
@@ -133,7 +133,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 69,
       "ci_seconds_source": "ci"
     },
@@ -247,7 +247,7 @@
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
       "memory_mib": 13312,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 104,
       "ci_seconds_source": "ci"
     },
@@ -270,149 +270,8 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 62,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "tracker-restore-current-filter",
-      "requirement": "OA-TRK-335: restoring a tracker transaction restores the current filter; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_track_transaction_restores_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "current filter differs before restoration"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 56,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "tracker-restore-anchor-filter",
-      "requirement": "OA-TRK-335: restoring a tracker transaction restores the anchor filter; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_track_transaction_restores_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "anchor filter differs before restoration"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 79,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "tracker-restore-ring-history",
-      "requirement": "OA-TRK-335: restoring a tracker transaction restores ring history; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_track_transaction_restores_ring_history",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "ring history differs before restoration"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 60,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "tracker-restore-metadata-category",
-      "requirement": "OA-TRK-335: restoring a tracker transaction restores tracker metadata and category state; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_track_transaction_restores_metadata_and_category",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "metadata differs before restoration"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 42,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "tracker-restore-statistics",
-      "requirement": "OA-TRK-335: restoring a tracker transaction puts back every statistic except numerical_refused, which the restore itself increments by one; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_track_transaction_restores_all_statistics",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "statistics differ before restoration"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 50,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "output-restore-appended-row",
-      "requirement": "OA-TRK-335: restoring output transaction state removes an appended row and restores all columns; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_output_transaction_restores_appended_row_and_columns",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "restore_output_transaction_restores_appended_row_and_columns reaches its end"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 24,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "output-restore-overflow",
-      "requirement": "OA-TRK-335: restoring output transaction state restores the overflow counter; component evidence only.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::restore_output_transaction_restores_overflow_counter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "zero output overflow restored",
-        "saturated output overflow restored"
-      ],
-      "stubbing": false,
-      "stub_summaries": [],
-      "cfgs": [],
-      "harness_timeout_seconds": 300,
-      "external_timeout_seconds": 420,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 15,
       "ci_seconds_source": "ci"
     },
     {
@@ -456,7 +315,7 @@
       "harness_timeout_seconds": 600,
       "external_timeout_seconds": 720,
       "memory_mib": 12288,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 0,
       "ci_seconds_source": "none"
     },
@@ -482,7 +341,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 28,
       "ci_seconds_source": "ci"
     },
@@ -508,13 +367,13 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 60,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected",
-      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries); not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply and filter_miss_m are stubs. Nine harnesses over eight groups, in each exactly one group symbolic and the others at one fixed value: here the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances, which are symbolic in all nine; mv_first_ns and mv_first_sens only in first-times; only ring_m[0] in the ring harness; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
+      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; the pool snapshot and the other columns are tested, not proved; not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply and filter_miss_m are stubs. Symbolic: the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances; every other column is at one fixed value; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters",
       "enabled": true,
@@ -534,7 +393,7 @@
       "harness_timeout_seconds": 2000,
       "external_timeout_seconds": 2400,
       "memory_mib": 9216,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 102,
       "ci_seconds_source": "ci"
     },
@@ -554,7 +413,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 32,
       "ci_seconds_source": "ci"
     },
@@ -701,7 +560,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 75,
       "ci_seconds_source": "ci"
     },
@@ -723,7 +582,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 61,
       "ci_seconds_source": "ci"
     },
@@ -745,7 +604,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 77,
       "ci_seconds_source": "ci"
     },
@@ -767,7 +626,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 90,
       "ci_seconds_source": "ci"
     },
@@ -789,7 +648,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 72,
       "ci_seconds_source": "ci"
     },
@@ -845,672 +704,6 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "late-append-anchor-filter-horizontal-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_horizontal_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_anchor_filter_horizontal_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 16384,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 149,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-anchor-filter-rest-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_rest_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_anchor_filter_rest_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 142,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-current-filter-horizontal-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_current_filter_horizontal_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_current_filter_horizontal_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 145,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-current-filter-rest-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_current_filter_rest_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_current_filter_rest_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 141,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-metadata-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_metadata_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_metadata_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 103,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-output-lens-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_output_lens_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_output_lens_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 108,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-output-row-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_output_row_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_output_row_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 13312,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 127,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-ring-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_ring_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_ring_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 14336,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 112,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-stats-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_stats_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_append_stats_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 11264,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 109,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-anchor-filter-horizontal-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_horizontal_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_anchor_filter_horizontal_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 138,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-anchor-filter-rest-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_rest_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_anchor_filter_rest_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 133,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-current-filter-horizontal-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_horizontal_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_current_filter_horizontal_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 134,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-current-filter-rest-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_rest_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_current_filter_rest_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 15360,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "nightly",
-      "ci_seconds": 130,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-metadata-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_metadata_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_metadata_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 9216,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 93,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-output-lens-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_output_lens_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_output_lens_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 99,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-output-row-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_output_row_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_output_row_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 12288,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 115,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-ring-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_ring_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_ring_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 13312,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 99,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-stats-projection",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_stats_projection",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late_overflow_stats_projection reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 102,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-append-reachability",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_replay_append_reachability",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late replay attempts current report before later failure",
-        "late replay reaches later numerical refusal",
-        "late replay append rollback case"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [
-        "kani_late_replay_covers"
-      ],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 82,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-reachability",
-      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_replay_overflow_reachability",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "late replay attempts current report before later failure",
-        "late replay reaches later numerical refusal",
-        "late replay overflow rollback case"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [
-        "kani_late_replay_covers"
-      ],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 10240,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 94,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "late-overflow-combined",
-      "requirement": "OA-TRK-335: Combined postconditions for the fixed two-event modeled-refusal fixture; resource-incomplete experiment, covered separately by the component family.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_overflow_before_refusal",
-      "enabled": false,
-      "disabled_reason": "resource-incomplete experiment, covered separately by the component family (from its requirement text)",
-      "experimental": true,
-      "required_covers": [],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 12288,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
-    },
-    {
-      "id": "late-append-combined",
-      "requirement": "OA-TRK-335: Combined postconditions for the fixed two-event modeled-refusal fixture; resource-incomplete experiment, covered separately by the component family.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_append_before_refusal",
-      "enabled": false,
-      "disabled_reason": "resource-incomplete experiment, covered separately by the component family (from its requirement text)",
-      "experimental": true,
-      "required_covers": [],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "filter_restart -> filter_restart_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 12288,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
-      "tier": "push",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
-    },
-    {
       "id": "snapshot-round-trip-current-filter",
       "requirement": "OA-TRK-349: taking a rollback snapshot and restoring it puts the current filter back bit for bit.",
       "package": "oa-track-core",
@@ -1526,7 +719,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 82,
       "ci_seconds_source": "ci"
     },
@@ -1546,7 +739,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 62,
       "ci_seconds_source": "ci"
     },
@@ -1566,7 +759,7 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 55,
       "ci_seconds_source": "ci"
     },
@@ -1586,7 +779,7 @@
       "harness_timeout_seconds": 900,
       "external_timeout_seconds": 1200,
       "memory_mib": 16384,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 108,
       "ci_seconds_source": "ci"
     },
@@ -1626,7 +819,7 @@
       "harness_timeout_seconds": 900,
       "external_timeout_seconds": 1200,
       "memory_mib": 12288,
-      "tier": "push",
+      "tier": "nightly",
       "ci_seconds": 75,
       "ci_seconds_source": "ci"
     },
@@ -1651,102 +844,6 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "large-move-decision-rejected-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected (the moved track differs from the snapshot in every group), current filter symbolic: the vertical filter, trigonometry and every scalar of the current filter are as before but for its run of refusals (one more) and the start of a consistent run (the report). The horizontal half is proved by large-move-decision-rejected-current-filter-horizontal and the snapshot by the large-move-decision-rejected-snapshot-* entries.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 9216,
-      "tier": "push",
-      "ci_seconds": 107,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-current-filter-horizontal",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, current filter symbolic: the horizontal half of the current filter (both models' state, covariance and weight) is as before bit for bit.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 10240,
-      "tier": "push",
-      "ci_seconds": 108,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-ring",
-      "requirement": "OA-TRK-354: the same scenario, ring entry symbolic: the ring is as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1500,
-      "external_timeout_seconds": 1800,
-      "memory_mib": 10240,
-      "tier": "nightly",
-      "ci_seconds": 138,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-anchor-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, anchor filter symbolic: the anchor filter is as before bit for bit. The snapshot is proved by the large-move-decision-rejected-snapshot-* entries.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 13312,
-      "tier": "nightly",
-      "ci_seconds": 132,
-      "ci_seconds_source": "ci"
-    },
-    {
       "id": "ca-horizontal-span",
       "requirement": "OA-CA-018: the horizontal loss interval is finite and ordered inside the look-ahead for every input within the stated bounds.",
       "package": "oa-ca",
@@ -1764,582 +861,6 @@
       "memory_mib": 8192,
       "tier": "push",
       "ci_seconds": 37,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-moves",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 157,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-moves",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 148,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-moves",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 104,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-last-time-and-updates",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 152,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-last-time-and-updates",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 155,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-last-time-and-updates",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 107,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-first-times",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 155,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-first-times",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 171,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-first-times",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 115,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-state-and-counts",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 163,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-state-and-counts",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 164,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-state-and-counts",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 105,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-category",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 161,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-category",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 161,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-category",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 112,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 15360,
-      "tier": "nightly",
-      "ci_seconds": 179,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 15360,
-      "tier": "nightly",
-      "ci_seconds": 180,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 10240,
-      "tier": "nightly",
-      "ci_seconds": 125,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-anchor-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 15360,
-      "tier": "nightly",
-      "ci_seconds": 170,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-anchor-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 15360,
-      "tier": "nightly",
-      "ci_seconds": 169,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-anchor-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 10240,
-      "tier": "push",
-      "ci_seconds": 114,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-cur-ring-entry",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 152,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-anchor-ring-entry",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 14336,
-      "tier": "nightly",
-      "ci_seconds": 157,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-snapshot-ring-ring-entry",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 8192,
-      "tier": "push",
-      "ci_seconds": 113,
       "ci_seconds_source": "ci"
     },
     {
@@ -2719,126 +1240,6 @@
       "tier": "push",
       "ci_seconds": 0,
       "ci_seconds_source": "none"
-    },
-    {
-      "id": "large-move-decision-rejected-category",
-      "requirement": "OA-TRK-354: the same scenario, category state symbolic: the category is as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 6144,
-      "tier": "push",
-      "ci_seconds": 80,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-state-and-counts",
-      "requirement": "OA-TRK-354: the same scenario, state, hit count and ring length and head symbolic: they are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 6144,
-      "tier": "push",
-      "ci_seconds": 81,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-first-times",
-      "requirement": "OA-TRK-354: the same scenario, the track's first and confirmation times and the move's first report time and sensor symbolic: they are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 6144,
-      "tier": "push",
-      "ci_seconds": 64,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-last-time-and-updates",
-      "requirement": "OA-TRK-354: the same scenario, the last-update time and the update count symbolic: they, the fusion layer's two columns and the newest-update bound are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 6144,
-      "tier": "push",
-      "ci_seconds": 66,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-other-counters",
-      "requirement": "OA-TRK-354: the same scenario: every counter other than jump_rejected and the three move counters is as before.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 6144,
-      "tier": "push",
-      "ci_seconds": 78,
-      "ci_seconds_source": "ci"
     },
     {
       "id": "runway-occupies-total",

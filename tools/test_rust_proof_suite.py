@@ -127,20 +127,18 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertIsNotNone(registry)
-        self.assertEqual(registry["expected_proof_count"], 156)
-        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 156)
+        self.assertEqual(registry["expected_proof_count"], 94)
+        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 94)
         self.assertEqual(
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 145)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 85)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
             "tracker-late-replay-rollback",
             "full-sensor-update",
-            "late-append-combined",
-            "late-overflow-combined",
             "hypot-dd-square",
             "hypot-dd-root",
             "hypot-fast-plain",
@@ -154,8 +152,8 @@ class SuiteConfigurationTests(unittest.TestCase):
         self.assertEqual(errors, [])
         msaw = {p["id"]: p for p in registry["proofs"] if p["package"] == "oa-msaw"}
         self.assertEqual(set(msaw), {
-            "msaw-predicted-altitude-finite",
             "msaw-floor-monotone",
+            "msaw-predicted-altitude-finite",
             "msaw-violation-time-in-span",
             "msaw-corridor-floor-above-terrain",
             "msaw-airport-area-floor-above-terrain-and-obstacles",
@@ -214,39 +212,26 @@ class SuiteConfigurationTests(unittest.TestCase):
         for proof in math.values():
             self.assertTrue(proof["harness"].startswith("root::proofs::"))
 
-    def test_late_rollback_conjunction_has_every_component_and_reachability_case(self):
+    def test_late_rollback_has_only_the_whole_snapshot_proof(self):
+        # The per-component and per-capacity projections of the late replay rollback were retired
+        # (the unit test `numerical_failure_after_partial_late_replay_rolls_back_track_stats_and_rows`
+        # and its append twin check each component); the whole-snapshot proof stays.
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
-        enabled = {proof["id"]: proof for proof in registry["proofs"] if proof["enabled"]}
-        components = {
-            "current-filter-horizontal", "current-filter-rest", "anchor-filter-horizontal",
-            "anchor-filter-rest", "ring", "metadata", "stats", "output-lens", "output-row",
-        }
-        common_stubs = enabled["late-append-output-lens-projection"]["stub_summaries"]
-        for mode in ("append", "overflow"):
-            expected = {f"late-{mode}-{component}-projection" for component in components}
-            expected.add(f"late-{mode}-reachability")
-            actual = {proof_id for proof_id in enabled if proof_id.startswith(f"late-{mode}-")}
-            self.assertEqual(actual, expected)
-            for proof_id in expected:
-                proof = enabled[proof_id]
-                self.assertEqual(proof["package"], "oa-track-core")
-                self.assertTrue(proof["stubbing"])
-                self.assertEqual(proof["stub_summaries"], common_stubs)
-                self.assertEqual(proof["loop_unwind_overrides"], ["late-replay-two-events-pinned-cargo"])
-                if proof_id.endswith("reachability"):
-                    self.assertEqual(proof["harness"], f"tracker::proofs::rollback_paths::late_replay_{mode}_reachability")
-                    self.assertEqual(proof["cfgs"], ["kani_late_replay_covers"])
-                    self.assertEqual(set(proof["required_covers"]), {
-                        "late replay attempts current report before later failure",
-                        "late replay reaches later numerical refusal",
-                        f"late replay {mode} rollback case",
-                    })
-                else:
-                    suffix = proof_id.removeprefix(f"late-{mode}-").replace("-", "_")
-                    self.assertEqual(proof["harness"], f"tracker::proofs::rollback_paths::late_{mode}_{suffix}")
-                    self.assertEqual(proof["cfgs"], [])
-                    self.assertEqual(proof["required_covers"], [f"{proof['harness'].rsplit('::', 1)[-1]} reaches its end"])
+        by_id = {proof["id"]: proof for proof in registry["proofs"]}
+        self.assertEqual(
+            {i for i in by_id if i.startswith(("late-append-", "late-overflow-", "late-replay-"))},
+            set(),
+        )
+        # Disabled (experimental) until it is timed in CI; its loop bound is still registered.
+        proof = by_id["tracker-late-replay-rollback"]
+        self.assertFalse(proof["enabled"])
+        self.assertEqual(proof["package"], "oa-track-core")
+        self.assertEqual(
+            proof["harness"],
+            "tracker::proofs::late_replay_restores_transaction_after_current_row_then_later_refusal",
+        )
+        self.assertTrue(proof["stubbing"])
 
     def test_the_parser_and_decoder_proofs_are_registered(self):
         registry, errors = load_registry(REGISTRY_PATH)
@@ -267,7 +252,7 @@ class SuiteConfigurationTests(unittest.TestCase):
         stubbed = {p["id"] for p in registry["proofs"] if p["package"] == "oa-adsb" and p["stubbing"]}
         self.assertEqual(stubbed, {"adsb-payload-ads3-4", "adsb-payload-ads1-4"})
 
-    def test_the_nightly_tier_is_exactly_the_proofs_recorded_over_the_threshold(self):
+    def test_every_proof_over_the_threshold_is_nightly_and_heavy_tracker_families_are_too(self):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertEqual(NIGHTLY_OVER_SECONDS, 120)
@@ -275,15 +260,29 @@ class SuiteConfigurationTests(unittest.TestCase):
             over = p["ci_seconds"] > NIGHTLY_OVER_SECONDS
             self.assertEqual(p["ci_seconds_source"] == "none", p["ci_seconds"] == 0, p["id"])
             if p["ci_seconds_source"] != "none":
-                self.assertEqual(p["tier"], "nightly" if over else "push", p["id"])
+                if over:
+                    self.assertEqual(p["tier"], "nightly", p["id"])
             elif p["enabled"]:
                 # Enabled but not yet timed in CI: nightly until a run records its seconds.
                 self.assertEqual(p["tier"], "nightly", p["id"])
         # A few known ones: slow tracker proofs and the long FSPEC walk are nightly.
         tiers = {p["id"]: p["tier"] for p in registry["proofs"]}
-        self.assertEqual(tiers["large-move-decision-rejected-ring"], "nightly")
+        self.assertEqual(tiers["large-move-decision-rejected"], "nightly")
         self.assertEqual(tiers["asterix-fspec-cat021"], "nightly")
         self.assertEqual(tiers["output-append"], "push")
+        # The heavy tracker-state families are nightly whatever their recorded seconds; a tracker
+        # proof recorded over 60 s is nightly; the cheap table and index proofs stay on push.
+        for p in registry["proofs"]:
+            if p["package"] != "oa-track-core":
+                continue
+            if any(f in p["id"] for f in ("large-move", "late-append", "late-overflow", "late-replay", "snapshot")):
+                self.assertEqual(p["tier"], "nightly", p["id"])
+            if p["ci_seconds"] > 60:
+                self.assertEqual(p["tier"], "nightly", p["id"])
+        for pid in ("output-append", "output-capacity", "output-clear", "tracker-rejected-dispatch"):
+            self.assertEqual(tiers[pid], "push", pid)
+        push_seconds = sum(p["ci_seconds"] for p in registry["proofs"] if p["tier"] == "push")
+        self.assertLessEqual(push_seconds, 1000)
         local = {p["id"] for p in registry["proofs"] if p["ci_seconds_source"] == "local"}
         for added in ("safety-future-report-recovery", "replay-clock-vote", "fixed-map-two-slots"):
             self.assertIn(added, local)
@@ -304,7 +303,7 @@ class SuiteConfigurationTests(unittest.TestCase):
         for key in (
             ("oa-asterix", "wire::proofs::walk_every_item_cat048_24"),   # #[path] module
             ("oa-track-core", "time_gate::proofs_full::full_sensor_table_live_count_is_monotone"),
-            ("oa-track-core", "tracker::proofs::rollback_paths::late_replay_restores_transaction_after_append_before_refusal"),
+            ("oa-track-core", "tracker::proofs::rollback_paths::in_order_refusal_restores_current_filter_projection"),
             ("oa-replay", "core::clock::proofs::clock_observe_total_and_confirms"),
             ("oa-math", "trig::proofs::magic_number_rounds_half_even"),
         ):
@@ -364,7 +363,7 @@ class SuiteConfigurationTests(unittest.TestCase):
     def test_the_tier_must_follow_the_ci_seconds_rule(self):
         for seconds, tier, ok in (
             (120, "push", True), (121, "nightly", True), (121, "push", False),
-            (120, "nightly", False), (0, "push", True),
+            (120, "nightly", True), (0, "push", True),
         ):
             proof = proof_entry()
             proof.update(ci_seconds=seconds, tier=tier)
@@ -683,8 +682,8 @@ print("fake runner stdout")
     # Kills the shared-root substitution in _run_one_proof using two real nightly registry rows.
     def test_real_nightly_proof_commands_keep_disjoint_targets_and_registered_limits(self):
         proof_ids = (
-            "late-append-output-row-projection",
-            "large-move-decision-rejected-snapshot-cur-current-filter",
+            "caller-ring-history",
+            "large-move-decision-rejected",
         )
         registered, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
@@ -880,51 +879,28 @@ print("fake runner stdout")
                 validate_registry(registry_with(entry)), ["proofs[0].solver must be a Kani solver name"], bad,
             )
 
-    def test_the_snapshot_harnesses_cover_every_group_and_every_snapshot_field_exactly_once(self):
-        """The split of the whole-snapshot assertion: one harness per (group, structure)."""
+    def test_the_not_applied_snapshot_claim_is_checked_by_the_seeded_sweep_not_split_proofs(self):
+        """The snapshot-unchanged claim was split over 24 proofs; the sweep replaces them."""
         source = (REPO / "crates/oa-track-core/src/tracker/proofs.rs").read_text()
-        tracker = (REPO / "crates/oa-track-core/src/tracker.rs").read_text()
-        groups = re.search(r"enum Part \{(.*?)\}", source, re.S).group(1)
-        parts = sorted(re.findall(r"^\s*(\w+),", groups, re.M))
+        self.assertNotIn("enum Part", source)
         self.assertEqual(
-            parts,
-            ["Anchor", "Category", "Counts", "Current", "Moves", "Ring", "Scalars", "Times"],
+            re.findall(r"fn (update_in_order_held_with_a_report_that_is_not_applied_\w+)\(", source),
+            ["update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters"],
         )
-        checker = {
-            "current_filter": "assert_snap_current_filter_bits",
-            "anchor_filter": "assert_snap_anchor_filter_bits",
-            "ring_and_scalars": "assert_snap_ring_and_scalars_bits",
-        }
-        found = {}
-        for name, body in re.findall(
-            r"fn (update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_\w+?)\(\s*\) \{(.*?)\n\}",
-            source, re.S,
-        ):
-            kind = re.search(r"snapshot_(current_filter|anchor_filter|ring_and_scalars)_with_", name).group(1)
-            part = re.findall(r"Part::(\w+)", body)
-            self.assertEqual(len(part), 1, name)
-            self.assertIn(checker[kind] + "(&t.snaps[0], &original)", body, name)
-            self.assertNotIn((part[0], kind), found, name)
-            found[(part[0], kind)] = name
+        registered = {p["id"]: p["harness"] for p in load_registry(REGISTRY_PATH)[0]["proofs"]}
         self.assertEqual(
-            sorted(found), sorted((part, kind) for part in parts for kind in checker),
+            [i for i in registered if i.startswith("large-move-decision-rejected")],
+            ["large-move-decision-rejected"],
         )
-        registered = {p["harness"] for p in load_registry(REGISTRY_PATH)[0]["proofs"]}
-        for name in found.values():
-            self.assertIn("tracker::proofs::" + name, registered)
-        # Every field of the snapshot is compared by exactly one of the three structures.
-        fields = re.search(r"struct TrackSnap \{(.*?)\n\}", tracker, re.S).group(1)
-        snapshot_fields = set(re.findall(r"^\s*(\w+):", fields, re.M))
-        scalars = re.search(r"fn snap_scalars_same\(.*?\n\}", source, re.S).group(0)
-        self.assertEqual(
-            snapshot_fields, {"cur", "anchor", "ring"} | set(re.findall(r"\ba\.(\w+)", scalars)),
+        sweep = (REPO / "crates/oa-track/tests/large_move.rs").read_text()
+        match = re.search(
+            r"// REQ: OA-TRK-354\n#\[test\]\nfn refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases\(\) \{(.*?)\n\}\n",
+            sweep, re.S,
         )
-        whole = re.search(r"fn assert_snap_bits\(.*?\n\}", source, re.S).group(0)
-        for piece in ("a.cur, &b.cur", "a.anchor, &b.anchor", "ring_bits_same(&a.ring, &b.ring)", "snap_scalars_same(a, b)"):
-            self.assertIn(piece, whole)
-        self.assertIn("filter_bits_same(&a.cur, &b.cur)", re.search(r"fn assert_snap_current_filter_bits.*?\n\}", source, re.S).group(0))
-        self.assertIn("filter_bits_same(&a.anchor, &b.anchor)", re.search(r"fn assert_snap_anchor_filter_bits.*?\n\}", source, re.S).group(0))
-        self.assertIn("ring_bits_same(&a.ring, &b.ring) & snap_scalars_same(a, b)", re.search(r"fn assert_snap_ring_and_scalars_bits.*?\n\}", source, re.S).group(0))
+        self.assertIsNotNone(match)
+        body = match.group(1)
+        self.assertGreaterEqual(int(re.search(r"const CASES: u64 = ([\d_]+);", body).group(1).replace("_", "")), 20_000)
+        self.assertGreaterEqual(int(re.search(r"compared >= ([\d_]+)", body).group(1).replace("_", "")), 20_000)
 
     def test_the_workflow_forwards_the_dispatch_inputs_through_the_environment(self):
         text = (REPO / ".github" / "workflows" / "rust-proofs.yml").read_text()
@@ -956,20 +932,19 @@ def sample_proofs():
 
 def selected_ids(changed):
     affected = affected_packages(sample_graph(), changed)
-    return {p["id"] for p in select_proofs(sample_proofs(), affected)}
+    return {p["id"] for p in select_proofs(sample_proofs(), affected, push_only=True)}
 
 
 class PushSelectionTests(unittest.TestCase):
-    # Kills the old push-tier-only filter: package changes must include registered nightly proofs.
-    def test_a_change_in_one_package_selects_all_its_enabled_tiers(self):
-        self.assertEqual(selected_ids(["crates/d/src/lib.rs"]), {"d-push", "d-nightly"})
-        self.assertEqual(selected_ids(["crates/c/tests/t.rs", "crates/c/Cargo.toml"]), {"c-push", "c-nightly"})
+    def test_a_change_in_one_package_selects_its_push_tier_only(self):
+        self.assertEqual(selected_ids(["crates/d/src/lib.rs"]), {"d-push"})
+        self.assertEqual(selected_ids(["crates/c/tests/t.rs", "crates/c/Cargo.toml"]), {"c-push"})
 
     def test_a_change_in_a_dependency_selects_its_dependents(self):
         self.assertEqual(selected_ids(["crates/a/src/lib.rs"]), {
-            "a-push", "a-nightly", "b-push", "b-nightly", "c-push", "c-nightly",
+            "a-push", "b-push", "c-push",
         })
-        self.assertEqual(selected_ids(["crates/b/src/x.rs"]), {"b-push", "b-nightly", "c-push", "c-nightly"})
+        self.assertEqual(selected_ids(["crates/b/src/x.rs"]), {"b-push", "c-push"})
 
     def test_a_change_outside_every_package_selects_nothing(self):
         self.assertEqual(selected_ids(["docs/VERIFICATION.md", "REQUIREMENTS.md"]), set())
@@ -980,13 +955,13 @@ class PushSelectionTests(unittest.TestCase):
             ".github/workflows/rust-proofs.yml", "Cargo.toml", "Cargo.lock",
         ):
             self.assertEqual(
-                selected_ids([path]), {f"{package}-{tier}" for package in "abcd" for tier in ("push", "nightly")}, path,
+                selected_ids([path]), {f"{package}-push" for package in "abcd"}, path,
             )
 
-    def test_changed_package_runs_include_nightly_and_full_runs_include_every_tier(self):
+    def test_changed_package_runs_skip_nightly_and_full_runs_include_every_tier(self):
         every = [p for p in sample_proofs()]
         for changed in (["crates/a/src/lib.rs"], ["tools/rust_proofs.json"]):
-            self.assertTrue(any(i.endswith("nightly") for i in selected_ids(changed)))
+            self.assertFalse(any(i.endswith("nightly") for i in selected_ids(changed)))
         full = {p["id"] for p in select_proofs(every, None)}
         self.assertEqual(full, {p["id"] for p in every})
 

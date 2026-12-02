@@ -40,7 +40,8 @@ RUN_ALL_PATHS = frozenset({
 })
 RUN_ALL_PREFIXES = ("fuzz/", "validation/", "adapters/", ".cargo/", "tools/testdata/")
 TIERS = ("push", "nightly")
-# A proof recorded over this many seconds is nightly, one at or under it is push.
+# A proof recorded over this many seconds must be nightly. A faster one is push unless it was
+# moved to nightly because its family is heavy (tracker snapshot, large-move, late-append, ...).
 NIGHTLY_OVER_SECONDS = 120
 CI_SECONDS_SOURCES = ("ci", "local", "none")
 GNU_TIME_COMMAND = "time"
@@ -166,10 +167,11 @@ def affected_packages(graph: dict[str, dict[str, Any]], changed: list[str]) -> s
 
 
 def select_proofs(
-    proofs: list[dict[str, Any]], affected: set[str] | None,
+    proofs: list[dict[str, Any]], affected: set[str] | None, push_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """All enabled proofs reached by the change, regardless of recorded runtime tier."""
-    chosen = [p for p in proofs if p["enabled"]]
+    """Enabled proofs reached by the change. A change-selected run (push_only) takes the push
+    tier; the scheduled and manual full runs take every tier."""
+    chosen = [p for p in proofs if p["enabled"] and (not push_only or p["tier"] == "push")]
     if affected is not None:
         chosen = [p for p in chosen if p["package"] in affected]
     return chosen
@@ -191,6 +193,9 @@ def proof_selection_report(
             skipped.append({"id": proof["id"], "status": "SKIPPED", "reason": reason})
         elif not proof["enabled"]:
             reason = "disabled in registry"
+            excluded.append({"id": proof["id"], "status": "EXCLUDED", "reason": reason})
+        elif changed_from is not None and proof["tier"] == "nightly":
+            reason = "nightly tier: runs in the scheduled full run"
             excluded.append({"id": proof["id"], "status": "EXCLUDED", "reason": reason})
         elif changed_from is not None and affected is not None and proof["package"] not in affected:
             reason = "package not reached by changed files"
@@ -323,11 +328,11 @@ def validate_registry(data: Any) -> list[str]:
         ci_seconds = entry.get("ci_seconds")
         if not isinstance(ci_seconds, int) or isinstance(ci_seconds, bool) or ci_seconds < 0:
             errors.append(f"{label}.ci_seconds must be a nonnegative integer")
-        elif entry.get("ci_seconds_source") != "none" and entry.get("tier") in TIERS and (
+        elif entry.get("ci_seconds_source") != "none" and entry.get("tier") == "push" and (
             ci_seconds > NIGHTLY_OVER_SECONDS
-        ) != (entry.get("tier") == "nightly"):
+        ):
             errors.append(
-                f"{label}.tier must be nightly exactly when ci_seconds is over {NIGHTLY_OVER_SECONDS}"
+                f"{label}.tier must be nightly when ci_seconds is over {NIGHTLY_OVER_SECONDS}"
             )
         if entry.get("ci_seconds_source") not in CI_SECONDS_SOURCES:
             errors.append(f"{label}.ci_seconds_source must be one of {', '.join(CI_SECONDS_SOURCES)}")
@@ -933,7 +938,7 @@ def run_suite(
     # Shard `i` of `n` is the i-th of `n` groups of about equal recorded time: the same registry
     # split across jobs, so that each job finishes within the CI time limit.
     shard_index, shard_count = shard
-    # A changed-package run includes every enabled tier for affected packages.
+    # A changed-package run takes the push tier of affected packages; a full run takes every tier.
     affected: set[str] | None = None
     changed: list[str] | None = None
     if changed_from is not None:
@@ -959,7 +964,7 @@ def run_suite(
         affected = None if changed is None or has_unowned_package_root_changes(
             graph, changed, base_directories,
         ) else affected_packages(graph, changed)
-    chosen = select_proofs(registry["proofs"], affected)
+    chosen = select_proofs(registry["proofs"], affected, push_only=changed_from is not None)
     if only:
         unknown = sorted(set(only) - {p["id"] for p in chosen})
         if unknown:

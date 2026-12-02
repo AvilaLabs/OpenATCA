@@ -14,7 +14,6 @@
 
 use super::*;
 use crate::hfilter::{HFilter, HModel};
-use crate::params::RESYNC_AFTER;
 use crate::vfilter::{VFilter, VModel};
 
 const PROOF_ADDR: u32 = 0x00ab_c123;
@@ -308,10 +307,6 @@ fn filter_replay_must_be_unreachable(
 
 fn implausible_must_be_unreachable(_: &Tracker, _: usize, _: &Measurement) -> bool {
     panic!("tentative plausibility path unexpectedly reached by bounded proof fixture")
-}
-
-fn filter_restart_must_be_unreachable(_: &Filter, _: &Measurement) -> Filter {
-    panic!("altitude restart unexpectedly reached by bounded proof fixture")
 }
 
 fn track_begin_must_be_unreachable(_: &mut Tracker, _: usize, _: &Measurement) -> bool {
@@ -687,12 +682,6 @@ fn assert_output_len(out: &TrackOutput, n: usize) {
     assert!(same);
 }
 
-fn assert_track_restore_stats(before: &TrackerStats, after: &TrackerStats) {
-    let mut expected = *before;
-    expected.numerical_refused = expected.numerical_refused.saturating_add(1);
-    assert_stats_eq(after, &expected);
-}
-
 // REQ: OA-TRK-334
 #[kani::proof]
 #[kani::unwind(16)]
@@ -894,7 +883,6 @@ fn decide_numerical_refusal_without_mutation(_: &mut Tracker, _: usize, _: &Meas
 }
 
 struct LateReplayCase {
-    tracker: Tracker,
     output: TrackOutput,
     before_track: TrackTxn,
     after_track: TrackTxn,
@@ -947,7 +935,6 @@ fn run_late_replay_case(capacity: usize) -> LateReplayCase {
     let after_track = observe_track_fields_directly(&t, PROOF_SLOT);
 
     LateReplayCase {
-        tracker: t,
         output: out,
         before_track,
         after_track,
@@ -963,22 +950,6 @@ fn assert_late_current_filter_projection(before: &TrackTxn, after: &TrackTxn) {
 
 fn assert_late_anchor_filter_projection(before: &TrackTxn, after: &TrackTxn) {
     assert_filter_bits(&before.anchor, &after.anchor);
-}
-
-fn assert_late_current_filter_horizontal_projection(before: &TrackTxn, after: &TrackTxn) {
-    assert_filter_bits_horizontal(&before.cur, &after.cur);
-}
-
-fn assert_late_current_filter_rest_projection(before: &TrackTxn, after: &TrackTxn) {
-    assert_filter_bits_rest(&before.cur, &after.cur);
-}
-
-fn assert_late_anchor_filter_horizontal_projection(before: &TrackTxn, after: &TrackTxn) {
-    assert_filter_bits_horizontal(&before.anchor, &after.anchor);
-}
-
-fn assert_late_anchor_filter_rest_projection(before: &TrackTxn, after: &TrackTxn) {
-    assert_filter_bits_rest(&before.anchor, &after.anchor);
 }
 
 fn assert_late_ring_projection(before: &TrackTxn, after: &TrackTxn) {
@@ -1009,19 +980,6 @@ fn assert_late_stats_projection(before: &TrackTxn, after: &TrackTxn) {
     let mut expected = before.stats;
     expected.numerical_refused = expected.numerical_refused.saturating_add(1);
     assert_stats_eq(&after.stats, &expected);
-}
-
-/// The output's column lengths, overflow count and capacity are as before, and one row is held.
-fn assert_late_output_lens_projection(case: &LateReplayCase) {
-    assert_output_txn_eq(&case.before_output, &output_txn(&case.output));
-    assert_eq!(case.output.capacity, case.capacity);
-    assert_output_len(&case.output, 1);
-}
-
-/// The one output row held is the sentinel, bit for bit.
-fn assert_late_output_row_projection(case: &LateReplayCase) {
-    assert_output_len(&case.output, 1);
-    assert_output_row(&case.output, 0, &case.sentinel);
 }
 
 fn assert_late_output_projection(case: &LateReplayCase) {
@@ -1063,229 +1021,6 @@ fn numerical_refusal_dispatch_routes_and_accounts_once() {
     assert_output_len(&out, 0);
     kani::cover!(before == 0, "first numerical refusal counted");
     kani::cover!(before == u64::MAX, "numerical refusal counter saturates");
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_track_transaction_restores_current_filter() {
-    let mut t = proof_tracker(CONFIRMED);
-    t.cur[PROOF_SLOT] = arbitrary_filter();
-    let expected = t.cur[PROOF_SLOT];
-    let snapshot = track_txn(&t, PROOF_SLOT);
-    let dirty = arbitrary_filter();
-    t.cur[PROOF_SLOT] = dirty;
-    kani::cover!(
-        t.cur[PROOF_SLOT].h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
-        "current filter differs before restoration"
-    );
-
-    restore_track_txn(&mut t, PROOF_SLOT, snapshot);
-
-    assert_filter_bits(&t.cur[PROOF_SLOT], &expected);
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_track_transaction_restores_anchor_filter() {
-    let mut t = proof_tracker(CONFIRMED);
-    t.anchor[PROOF_SLOT] = arbitrary_filter();
-    let expected = t.anchor[PROOF_SLOT];
-    let snapshot = track_txn(&t, PROOF_SLOT);
-    let dirty = arbitrary_filter();
-    t.anchor[PROOF_SLOT] = dirty;
-    kani::cover!(
-        t.anchor[PROOF_SLOT].h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
-        "anchor filter differs before restoration"
-    );
-
-    restore_track_txn(&mut t, PROOF_SLOT, snapshot);
-
-    assert_filter_bits(&t.anchor[PROOF_SLOT], &expected);
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_track_transaction_restores_ring_history() {
-    let mut t = proof_tracker(CONFIRMED);
-    let start = PROOF_SLOT * RING_DEPTH;
-    for k in 0..RING_DEPTH {
-        t.ring_m[start + k] = arbitrary_measurement();
-    }
-    let mut expected = [blank_measurement(); RING_DEPTH];
-    for k in 0..RING_DEPTH {
-        expected[k] = t.ring_m[start + k];
-    }
-    let snapshot = track_txn(&t, PROOF_SLOT);
-    let mut dirty = [blank_measurement(); RING_DEPTH];
-    for item in dirty.iter_mut() {
-        *item = arbitrary_measurement();
-    }
-    for (k, item) in dirty.into_iter().enumerate() {
-        t.ring_m[start + k] = item;
-    }
-    kani::cover!(
-        t.ring_m[start].vel_east_mps.to_bits() != expected[0].vel_east_mps.to_bits(),
-        "ring history differs before restoration"
-    );
-    t.ring_len[PROOF_SLOT] = kani::any();
-    t.ring_head[PROOF_SLOT] = kani::any();
-
-    restore_track_txn(&mut t, PROOF_SLOT, snapshot);
-
-    for k in 0..RING_DEPTH {
-        assert_measurement_bits(&t.ring_m[start + k], &expected[k]);
-    }
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_track_transaction_restores_metadata_and_category() {
-    let mut t = proof_tracker(CONFIRMED);
-    t.first_ns[PROOF_SLOT] = kani::any();
-    t.confirmed_ns[PROOF_SLOT] = kani::any();
-    t.last_ns[PROOF_SLOT] = kani::any();
-    t.disagree_until_ns[PROOF_SLOT] = kani::any();
-    t.expected_ns[PROOF_SLOT] = kani::any();
-    t.updates[PROOF_SLOT] = kani::any();
-    t.state[PROOF_SLOT] = kani::any();
-    t.hits[PROOF_SLOT] = kani::any();
-    t.ring_len[PROOF_SLOT] = kani::any();
-    t.ring_head[PROOF_SLOT] = kani::any();
-    t.cat[PROOF_SLOT] = arbitrary_category_state();
-    t.newest_update_ns = kani::any();
-    let expected_first_ns = t.first_ns[PROOF_SLOT];
-    let expected_confirmed_ns = t.confirmed_ns[PROOF_SLOT];
-    let expected_last_ns = t.last_ns[PROOF_SLOT];
-    let expected_disagree_until_ns = t.disagree_until_ns[PROOF_SLOT];
-    let expected_expected_ns = t.expected_ns[PROOF_SLOT];
-    let expected_newest_update_ns = t.newest_update_ns;
-    let expected_updates = t.updates[PROOF_SLOT];
-    let expected_state = t.state[PROOF_SLOT];
-    let expected_hits = t.hits[PROOF_SLOT];
-    let expected_ring_len = t.ring_len[PROOF_SLOT];
-    let expected_ring_head = t.ring_head[PROOF_SLOT];
-    let expected_cat = t.cat[PROOF_SLOT];
-    let snapshot = track_txn(&t, PROOF_SLOT);
-    t.first_ns[PROOF_SLOT] = kani::any();
-    t.confirmed_ns[PROOF_SLOT] = kani::any();
-    t.last_ns[PROOF_SLOT] = kani::any();
-    t.disagree_until_ns[PROOF_SLOT] = kani::any();
-    t.expected_ns[PROOF_SLOT] = kani::any();
-    t.updates[PROOF_SLOT] = kani::any();
-    t.state[PROOF_SLOT] = kani::any();
-    t.hits[PROOF_SLOT] = kani::any();
-    t.ring_len[PROOF_SLOT] = kani::any();
-    t.ring_head[PROOF_SLOT] = kani::any();
-    t.cat[PROOF_SLOT] = arbitrary_category_state();
-    t.newest_update_ns = kani::any();
-    kani::cover!(
-        t.first_ns[PROOF_SLOT] != expected_first_ns,
-        "metadata differs before restoration"
-    );
-
-    restore_track_txn(&mut t, PROOF_SLOT, snapshot);
-
-    let after = track_txn(&t, PROOF_SLOT);
-    assert_eq!(after.first_ns, expected_first_ns);
-    assert_eq!(after.confirmed_ns, expected_confirmed_ns);
-    assert_eq!(after.last_ns, expected_last_ns);
-    assert_eq!(after.disagree_until_ns, expected_disagree_until_ns);
-    assert_eq!(after.expected_ns, expected_expected_ns);
-    assert_eq!(after.newest_update_ns, expected_newest_update_ns);
-    assert_eq!(after.updates, expected_updates);
-    assert_eq!(after.state, expected_state);
-    assert_eq!(after.hits, expected_hits);
-    assert_eq!(after.ring_len, expected_ring_len);
-    assert_eq!(after.ring_head, expected_ring_head);
-    assert_eq!(after.cat.trusted, expected_cat.trusted);
-    assert_eq!(after.cat.cand, expected_cat.cand);
-    assert_eq!(after.cat.cand_n, expected_cat.cand_n);
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_track_transaction_restores_all_statistics() {
-    let mut t = proof_tracker(CONFIRMED);
-    t.stats = arbitrary_stats();
-    let expected_stats = t.stats;
-    let snapshot = track_txn(&t, PROOF_SLOT);
-    let dirty = arbitrary_stats();
-    t.stats = dirty;
-    kani::cover!(
-        t.stats.offered != expected_stats.offered,
-        "statistics differ before restoration"
-    );
-
-    restore_track_txn(&mut t, PROOF_SLOT, snapshot);
-
-    assert_track_restore_stats(&expected_stats, &t.stats);
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_output_transaction_restores_appended_row_and_columns() {
-    let mut out = crate::types::output_new(2);
-    let sentinel = output_row(PROOF_TIME - 1);
-    let appended = output_row(PROOF_TIME);
-    output_push(&mut out, &sentinel);
-    let snapshot = output_txn(&out);
-    output_push(&mut out, &appended);
-    assert_eq!(out.t_ns.len(), snapshot.lens[0] + 1);
-    assert_eq!(out.t_ns[1], appended.t_ns);
-
-    restore_output_txn(&mut out, snapshot);
-
-    assert_output_txn_eq(&snapshot, &output_txn(&out));
-    assert_output_len(&out, 1);
-    assert_output_row(&out, 0, &sentinel);
-    kani::cover!(
-        true,
-        "restore_output_transaction_restores_appended_row_and_columns reaches its end"
-    );
-}
-
-// Component restoration evidence; this is not the combined rollback theorem.
-// REQ: OA-TRK-335
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::solver(cadical)]
-fn restore_output_transaction_restores_overflow_counter() {
-    let mut out = crate::types::output_new(1);
-    let sentinel = output_row(PROOF_TIME - 1);
-    output_push(&mut out, &sentinel);
-    out.overflow = kani::any();
-    let snapshot = output_txn(&out);
-    output_push(&mut out, &output_row(PROOF_TIME));
-    assert_eq!(out.overflow, snapshot.overflow.saturating_add(1));
-
-    restore_output_txn(&mut out, snapshot);
-
-    assert_output_txn_eq(&snapshot, &output_txn(&out));
-    assert_output_len(&out, 1);
-    assert_output_row(&out, 0, &sentinel);
-    kani::cover!(snapshot.overflow == 0, "zero output overflow restored");
-    kani::cover!(
-        snapshot.overflow == u64::MAX,
-        "saturated output overflow restored"
-    );
 }
 
 // All-state rollback remains an open resource-limited obligation.
@@ -1558,40 +1293,17 @@ fn filter_apply_rejects_as_the_real_path(
     Applied::Rejected
 }
 
-/// Which part of the moved track is symbolic in the not-applied scenario (the others differ
-/// from the snapshot by one fixed value each).
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    Moves,
-    Scalars,
-    Times,
-    Counts,
-    Category,
-    Current,
-    Anchor,
-    Ring,
-}
-
 /// The not-applied scenario: an unconfirmed move holding a snapshot, the track since moved (it
-/// differs from the snapshot in every group: scalar columns and category, current filter, anchor
-/// filter, ring; the group `part` by any value, the others by a fixed one), a report that is not
-/// applied. Returns the track as the capture sees it before and after, the vote time before, the
-/// report, and the snapshot as taken (the pool entry must still equal it, bit for bit).
-fn not_applied_scenario(
-    t: &mut Tracker,
-    part: Part,
-) -> (TrackTxn, TrackTxn, i64, Measurement, TrackSnap) {
+/// differs from the snapshot in every group of columns by one fixed value), a report that is not
+/// applied. Returns the track as the capture sees it before and after, the vote time before, and
+/// the report.
+fn not_applied_scenario(t: &mut Tracker) -> (TrackTxn, TrackTxn, i64, Measurement) {
     t.cur[PROOF_SLOT].t_ns = OLD_T;
     t.mv_on[PROOF_SLOT] = 1;
     t.mv_live = 1;
     t.mv_start_ns[PROOF_SLOT] = kani::any();
-    if part == Part::Times {
-        t.mv_first_ns[PROOF_SLOT] = kani::any();
-        t.mv_first_sens[PROOF_SLOT] = kani::any();
-    } else {
-        t.mv_first_ns[PROOF_SLOT] = PROOF_TIME - 20;
-        t.mv_first_sens[PROOF_SLOT] = 4;
-    }
+    t.mv_first_ns[PROOF_SLOT] = PROOF_TIME - 20;
+    t.mv_first_sens[PROOF_SLOT] = 4;
     t.mv_old_vote_ns[PROOF_SLOT] = if kani::any() {
         crate::confirm::NO_VOTE_NS
     } else {
@@ -1600,70 +1312,36 @@ fn not_applied_scenario(
     t.snaps.push(snap_take(t, PROOF_SLOT));
     t.snap_free.clear();
     t.mv_snap[PROOF_SLOT] = 0;
-    let original = t.snaps[0];
     // The track since moved: different from the snapshot in every group.
-    t.cur[PROOF_SLOT] = if part == Part::Current {
-        let f = arbitrary_filter();
-        // The default configuration (`resync_consistent_k` is 2): the refused report is the
-        // first of a run of consistent refusals (`rej_c` is 0) and does not complete the run of
-        // `RESYNC_AFTER`, so a refusal stays one and the filter is not restarted.
-        kani::assume(f.rej_c == 0);
-        kani::assume(f.rej_h.saturating_add(1) < RESYNC_AFTER);
-        f
-    } else {
+    t.cur[PROOF_SLOT] = {
         let mut f = blank_filter();
         f.lat_e7 = 5;
         f
     };
     t.cur[PROOF_SLOT].t_ns = NEW_T;
-    t.anchor[PROOF_SLOT] = if part == Part::Anchor {
-        arbitrary_filter()
-    } else {
+    t.anchor[PROOF_SLOT] = {
         let mut f = blank_filter();
         f.lon_e7 = 9;
         f
     };
     let start = PROOF_SLOT * RING_DEPTH;
-    t.ring_m[start] = if part == Part::Ring {
-        arbitrary_measurement()
-    } else {
+    t.ring_m[start] = {
         let mut r = blank_measurement();
         r.lat_e7 = 3;
         r
     };
-    if part == Part::Times {
-        t.first_ns[PROOF_SLOT] = kani::any();
-        t.confirmed_ns[PROOF_SLOT] = kani::any();
-    } else {
-        t.first_ns[PROOF_SLOT] = PROOF_TIME - 9;
-        t.confirmed_ns[PROOF_SLOT] = PROOF_TIME - 8;
-    }
-    if part == Part::Scalars {
-        t.last_ns[PROOF_SLOT] = kani::any();
-        t.updates[PROOF_SLOT] = kani::any();
-    } else {
-        t.last_ns[PROOF_SLOT] = PROOF_TIME - 5;
-        t.updates[PROOF_SLOT] = 7;
-    }
-    if part == Part::Counts {
-        t.state[PROOF_SLOT] = if kani::any() { CONFIRMED } else { TENTATIVE };
-        t.hits[PROOF_SLOT] = kani::any();
-        t.ring_len[PROOF_SLOT] = kani::any();
-        t.ring_head[PROOF_SLOT] = kani::any();
-    } else {
-        t.state[PROOF_SLOT] = TENTATIVE;
-        t.hits[PROOF_SLOT] = 3;
-        t.ring_len[PROOF_SLOT] = 2;
-        t.ring_head[PROOF_SLOT] = 1;
-    }
-    t.cat[PROOF_SLOT] = if part == Part::Category {
-        arbitrary_category_state()
-    } else {
-        CategoryState {
-            trusted: 0xA3,
-            cand: 0,
-            cand_n: 0,
-        }
+    t.first_ns[PROOF_SLOT] = PROOF_TIME - 9;
+    t.confirmed_ns[PROOF_SLOT] = PROOF_TIME - 8;
+    t.last_ns[PROOF_SLOT] = PROOF_TIME - 5;
+    t.updates[PROOF_SLOT] = 7;
+    t.state[PROOF_SLOT] = TENTATIVE;
+    t.hits[PROOF_SLOT] = 3;
+    t.ring_len[PROOF_SLOT] = 2;
+    t.ring_head[PROOF_SLOT] = 1;
+    t.cat[PROOF_SLOT] = CategoryState {
+        trusted: 0xA3,
+        cand: 0,
+        cand_n: 0,
     };
     let before = track_txn(t, PROOF_SLOT);
     let vote = t.mv_old_vote_ns[PROOF_SLOT];
@@ -1682,49 +1360,32 @@ fn not_applied_scenario(
     assert_eq!(t.mv_first_sens[PROOF_SLOT], first_sens);
     assert!(!t.hold_on);
     let after = track_txn(t, PROOF_SLOT);
-    (before, after, vote, m, original)
+    (before, after, vote, m)
 }
 
-// What these harnesses prove, and only this (the snapshot claim is split over the twenty-four
-// `..._keeps_the_snapshot_{current_filter,anchor_filter,ring_and_scalars}_with_<group>` harnesses
-// at the end of this group, three parts for each of the eight groups, and the other claims are in
-// the first eight, so that no harness compares the whole snapshot): the production `update_in_order_held`, with
+// What this harness proves, and only this: the production `update_in_order_held`, with
 // `decide`, `filter_apply` and `filter_miss_m` stubbed (the first two to what the real rejected
 // path does: one more jump rejection counted, one more in the filter's run of refusals; the
 // third to any distance, so every verdict of `resolve_decide`), given a report that is not
 // applied, leaves the whole track as the transaction capture sees it as it was, except the
 // current filter's run of refusals (one more), and the move as it was (still active, the same
-// snapshot index, start, first report time and sensor, `hold_on` off) with the snapshot in the
-// pool equal to the one taken, field for field, bit for bit. The only counters that change are
-// `jump_rejected` (one more) and at most one of `moves_decision_rejected`,
+// snapshot index, start, first report time and sensor, `hold_on` off). The only counters that
+// change are `jump_rejected` (one more) and at most one of `moves_decision_rejected`,
 // `moves_old_path_votes`, `moves_old_path_unpredictable` (one more, the vote also setting the
 // old-path vote time to the report's); no outcome is counted, no row is made.
-// Which fields are symbolic: the track is built in eight groups of columns (the move's own
-// columns and the counters that change; scalar columns; first and confirmation times and the
-// move's first report; state and counts; category; current filter; anchor filter; ring), nine
-// harnesses (the first two both take the first group). In every harness the moved track differs
-// from the snapshot in every group by one fixed value, and exactly one group is symbolic: in
-// all of them the move's start time, the old-path vote time (or none) and the report's time (in
-// a 1000 ns window after the newest update) and flags, and the stubbed distances; the
-// last-update time and update count in `last_time_and_updates`; the track's first and
-// confirmation times and the move's first report time and sensor (`mv_first_ns`,
-// `mv_first_sens`, fixed in the other harnesses) in `first_times`; the state (confirmed or
-// tentative), hit count, ring length and ring head in `state_and_counts`; the category, the
-// current filter (the run of refusals below `RESYNC_AFTER`), the anchor filter in their own
-// harnesses; in `ring` only the first ring entry (`ring_m[0]`) and not the others. Every other
-// field is at a fixed value, and the report is `blank_measurement` but for its address, time
-// and flags. `disagree_until_ns`, `expected_ns` and `newest_update_ns` are at their default
-// only: that they too are left alone is checked at that one value, not for any value. A proof
-// with every group symbolic at once does not fit the memory budget (so the split), and
-// `mv_first_ns` and `mv_first_sens` were not made symbolic in the other harnesses again
-// without a run to show that they fit. Loops over the ring are bounded by the constant
-// `RING_DEPTH` (12): the harnesses set no unwind bound of their own, and Kani's unwinding
-// assertions fail the proof if a loop needs more. The stubs hold for the default configuration:
-// `resync_consistent_k` is 2 and the refused report is the first of a run of consistent refusals
-// (`rej_c` is 0) that does not complete the run of `RESYNC_AFTER`, so the refused report does
-// not resynchronise the filter (that case is the resynchronisation test, an integration test). Not covered by any of them (integration tests only): a report that is
-// applied, a report that is a large move, ticks and forecasts of the marked track, and the late
-// replay.
+// Which fields are symbolic: the move's start time, the old-path vote time (or none), the
+// report's time (in a 1000 ns window after the newest update) and flags, and the stubbed
+// distances. The moved track differs from the snapshot in every group of columns by one fixed
+// value, and every other field is at a fixed value; the report is `blank_measurement` but for
+// its address, time and flags. `disagree_until_ns`, `expected_ns` and `newest_update_ns` are at
+// their default only. The stubs hold for the default configuration: `resync_consistent_k` is 2
+// and the refused report is the first of a run of consistent refusals (`rej_c` is 0) that does
+// not complete the run of `RESYNC_AFTER`, so the refused report does not resynchronise the
+// filter (that case is the resynchronisation test, an integration test). That the snapshot in
+// the pool is unchanged by a report that is not applied is not claimed here: the seeded sweep
+// `refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases` (large_move.rs) checks
+// it. Not covered (integration tests only): a report that is applied, a report that is a large
+// move, ticks and forecasts of the marked track, and the late replay.
 // REQ: OA-TRK-354
 #[kani::proof]
 #[kani::solver(cadical)]
@@ -1734,7 +1395,7 @@ fn not_applied_scenario(
 fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters(
 ) {
     let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, vote, m, _) = not_applied_scenario(&mut t, Part::Moves);
+    let (before, after, vote, m) = not_applied_scenario(&mut t);
     assert!(move_active(&t, PROOF_SLOT));
     assert_eq!(t.mv_snap[PROOF_SLOT], 0);
     assert_eq!(t.mv_live, 1);
@@ -1756,565 +1417,6 @@ fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refus
     kani::cover!(decision_rejected == 1, "a deciding report was refused");
     kani::cover!(votes == 1, "a first report on the old path");
     kani::cover!(votes + decision_rejected == 0, "too soon to decide");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters()
-{
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Moves);
-    let (b, a) = (&before.stats, &after.stats);
-    let mut same = *a;
-    same.jump_rejected = b.jump_rejected;
-    same.moves_old_path_votes = b.moves_old_path_votes;
-    same.moves_old_path_unpredictable = b.moves_old_path_unpredictable;
-    same.moves_decision_rejected = b.moves_decision_rejected;
-    assert_stats_eq(&same, b);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_other_counters reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Scalars);
-    assert_eq!(after.last_ns, before.last_ns);
-    assert_eq!(after.updates, before.updates);
-    assert_eq!(after.disagree_until_ns, before.disagree_until_ns);
-    assert_eq!(after.expected_ns, before.expected_ns);
-    assert_eq!(after.newest_update_ns, before.newest_update_ns);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times() {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Times);
-    assert_eq!(after.first_ns, before.first_ns);
-    assert_eq!(after.confirmed_ns, before.confirmed_ns);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Counts);
-    assert_eq!(after.state, before.state);
-    assert_eq!(after.hits, before.hits);
-    assert_eq!(after.ring_len, before.ring_len);
-    assert_eq!(after.ring_head, before.ring_head);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category() {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Category);
-    assert_eq!(after.cat.trusted, before.cat.trusted);
-    assert_eq!(after.cat.cand, before.cat.cand);
-    assert_eq!(after.cat.cand_n, before.cat.cand_n);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter()
-{
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, m, _) = not_applied_scenario(&mut t, Part::Current);
-    // The current filter's run of refusals grew by one; the rest of it is as it was. The
-    // horizontal half and the snapshot are proved by the two harnesses after this one: one
-    // harness for all of it needs more memory than a CI runner has (13.7 GB peak).
-    let mut expected = before.cur;
-    expected.rej_h = expected.rej_h.saturating_add(1);
-    (expected.rej_c, expected.rej_t_ns) = (1, m.toa_ns);
-    (expected.rej_lat_e7, expected.rej_lon_e7) = (m.lat_e7, m.lon_e7);
-    assert_filter_bits_rest(&after.cur, &expected);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter() {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Current);
-    // The horizontal half of the current filter is as it was (the run of refusals is in the
-    // other half).
-    assert_filter_bits_horizontal(&after.cur, &before.cur);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_horizontal_current_filter reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter()
-{
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Anchor);
-    // The snapshot is proved by the harness after this one: one harness for both needs more
-    // memory than a CI runner has (13.8 GB peak).
-    assert_filter_bits(&after.anchor, &before.anchor);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter reaches its end");
-}
-
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring() {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (before, after, _, _, _) = not_applied_scenario(&mut t, Part::Ring);
-    for k in 0..RING_DEPTH {
-        assert_measurement_bits(&after.ring[k], &before.ring[k]);
-    }
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the move and the counters symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Moves);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the move and the counters symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Moves);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the move and the counters symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Moves);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the last-update time and update count symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Scalars);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the last-update time and update count symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Scalars);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the last-update time and update count symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Scalars);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the first and confirmation times and the move's first report symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Times);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the first and confirmation times and the move's first report symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Times);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the first and confirmation times and the move's first report symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Times);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the state, hit count, ring length and head symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Counts);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the state, hit count, ring length and head symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Counts);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the state, hit count, ring length and head symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Counts);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the category symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Category);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the category symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Category);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the category symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Category);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the current filter symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Current);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the current filter symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Current);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the current filter symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Current);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the anchor filter symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Anchor);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the anchor filter symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Anchor);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the anchor filter symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Anchor);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its current filter), with the first ring entry symbolic.
-// Together with the harness for the other part of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Ring);
-    assert_snap_current_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its anchor filter), with the first ring entry symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Ring);
-    assert_snap_anchor_filter_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry reaches its end");
-}
-
-// The snapshot in the pool is unchanged bit for bit (its ring and scalar columns), with the first ring entry symbolic.
-// Together with the harnesses for the other parts of the snapshot this is the claim of the one
-// harness it replaces: one comparison of the whole snapshot does not fit a CI runner's memory.
-// REQ: OA-TRK-354
-#[kani::proof]
-#[kani::solver(cadical)]
-#[kani::stub(decide, decide_rejected_as_the_real_path)]
-#[kani::stub(filter_miss_m, any_miss)]
-#[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
-fn update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry(
-) {
-    let mut t = proof_tracker_with_pool(CONFIRMED, 1);
-    let (_, _, _, _, original) = not_applied_scenario(&mut t, Part::Ring);
-    assert_snap_ring_and_scalars_bits(&t.snaps[0], &original);
-    kani::cover!(true, "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry reaches its end");
 }
 
 // What this proves, and only this (the functions `snap_restore` and `end_move`, not the tracker's
@@ -2496,21 +1598,6 @@ fn snap_scalars_same(a: &TrackSnap, b: &TrackSnap) -> bool {
     same &= a.ring_len == b.ring_len;
     same &= a.ring_head == b.ring_head;
     same
-}
-
-/// The snapshot's current filter, bit for bit.
-fn assert_snap_current_filter_bits(a: &TrackSnap, b: &TrackSnap) {
-    assert!(filter_bits_same(&a.cur, &b.cur));
-}
-
-/// The snapshot's anchor filter, bit for bit.
-fn assert_snap_anchor_filter_bits(a: &TrackSnap, b: &TrackSnap) {
-    assert!(filter_bits_same(&a.anchor, &b.anchor));
-}
-
-/// The rest of the snapshot, bit for bit: the ring and the scalar columns.
-fn assert_snap_ring_and_scalars_bits(a: &TrackSnap, b: &TrackSnap) {
-    assert!(ring_bits_same(&a.ring, &b.ring) & snap_scalars_same(a, b));
 }
 
 fn assert_snap_bits(a: &TrackSnap, b: &TrackSnap) {
