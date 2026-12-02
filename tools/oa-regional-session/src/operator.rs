@@ -2376,9 +2376,11 @@ mod entry_console_tests {
     fn an_offer_refused_as_stale_shows_as_stale_while_the_owner_stays() {
         // The next receipt is 6 s after the 8 s one, so an entry typed before it has aged out.
         let row = |seconds: u64, sequence: u64| {
-            format!("v1\t{seconds}000000000\t{seconds}000000000\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000001\tABC101\tZAU1\tPOS\t410000000\t-869900000\t10000\t100000\t0\t0\tCALLSIGN\tABC101\n")
+            format!("v1\t{seconds}000000000\t{seconds}000000000\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000001\tABC101\tZAU1\tPOS\t410000000\t-869900000\t10000\t100000\t0\t0\tCALLSIGN\tABC101\nv1\t{seconds}000000000\t{seconds}000000000\t{}\tSURVEILLANCE\t00000000000000000000000000000002\tABC102\tZAU1\tPOS\t410000000\t-869800000\t10000\t-100000\t0\t0\tCALLSIGN\tABC102\n", sequence + 1)
         };
-        let rows = row(14, 13) + &row(15, 14) + &row(16, 15);
+        // ABC102 is named by its flight record from 14 s, so it can be selected too.
+        let identity = "v1\t14000000000\t14000000000\t10\tFLIGHT\t00000000000000000000000000000002\tABC102\tZAU1\tFLIGHT\tIDENTITY\tABC102\tKAAA\tKBBB\n";
+        let rows = row(14, 13) + identity + &row(15, 15) + &row(16, 17);
         let (mut runner, output) = runner_with_rows("stale", 8_000_000_000, &rows);
         for _ in 0..6 {
             run(&mut runner, 0, "NEXT");
@@ -2399,6 +2401,9 @@ mod entry_console_tests {
             &runner,
             "FLIGHT ABC101 OWNER SECTOR1 | STALE OFFER TO SECTOR2",
         );
+        // It names the flight it was made for, no other.
+        run(&mut runner, 0, "SELECT ABC102");
+        line_is(&runner, "FLIGHT ABC102 OWNER SECTOR1 | CURRENT");
 
         // The refusal belongs to its own frame: the next frame leaves nothing of it.
         run(&mut runner, 0, "NEXT");
@@ -2425,6 +2430,29 @@ mod entry_console_tests {
         runner.input_lost(77, "EVDEV", stamp(SECOND_US)).unwrap();
         assert!(runner.selected.is_none());
         no_line(&runner);
+        assert_eq!(rows(&journal(&runner), "CLEAR_SELECTION").len(), 3);
+        assert_eq!(
+            rows(&journal(&runner), "CLEAR_SELECTION")
+                .iter()
+                .filter(|row| row.starts_with("CLEAR_SELECTION\tINPUT_LOSS\t"))
+                .count(),
+            1
+        );
+        // Input lost again with nothing selected clears nothing more.
+        runner
+            .input_lost(78, "EVDEV", stamp(2 * SECOND_US))
+            .unwrap();
+        assert_eq!(rows(&journal(&runner), "CLEAR_SELECTION").len(), 3);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn input_lost_before_any_frame_has_no_selection_to_clear() {
+        let (mut runner, output) = runner("ownership-lost-early");
+        runner.input_lost(1, "EVDEV", stamp(0)).unwrap();
+        assert!(rows(&journal(&runner), "CLEAR_SELECTION").is_empty());
+        assert_eq!(rows(&journal(&runner), "INPUT_LOSS").len(), 1);
         let _ = fs::remove_dir_all(output);
     }
 

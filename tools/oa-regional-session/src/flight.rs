@@ -1268,7 +1268,8 @@ pub fn flight_ownership_status(
     let flight = flight_get(&driver.table, &key)?;
     if flight.owner == [0; 8]
         || flight.callsign == [0; 8]
-        || flight.doubt & (DOUBT_OWNER | DOUBT_HANDOFF) != 0
+        || flight.doubt & DOUBT_OWNER != 0
+        || flight.doubt & DOUBT_HANDOFF != 0
     {
         return None;
     }
