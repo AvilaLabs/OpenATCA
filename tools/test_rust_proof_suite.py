@@ -877,6 +877,52 @@ print("fake runner stdout")
                 validate_registry(registry_with(entry)), ["proofs[0].solver must be a Kani solver name"], bad,
             )
 
+    def test_the_snapshot_harnesses_cover_every_group_and_every_snapshot_field_exactly_once(self):
+        """The split of the whole-snapshot assertion: one harness per (group, structure)."""
+        source = (REPO / "crates/oa-track-core/src/tracker/proofs.rs").read_text()
+        tracker = (REPO / "crates/oa-track-core/src/tracker.rs").read_text()
+        groups = re.search(r"enum Part \{(.*?)\}", source, re.S).group(1)
+        parts = sorted(re.findall(r"^\s*(\w+),", groups, re.M))
+        self.assertEqual(
+            parts,
+            ["Anchor", "Category", "Counts", "Current", "Moves", "Ring", "Scalars", "Times"],
+        )
+        checker = {
+            "current_filter": "assert_snap_current_filter_bits",
+            "anchor_filter": "assert_snap_anchor_filter_bits",
+            "ring_and_scalars": "assert_snap_ring_and_scalars_bits",
+        }
+        found = {}
+        for name, body in re.findall(
+            r"fn (update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_\w+?)\(\s*\) \{(.*?)\n\}",
+            source, re.S,
+        ):
+            kind = re.search(r"snapshot_(current_filter|anchor_filter|ring_and_scalars)_with_", name).group(1)
+            part = re.findall(r"Part::(\w+)", body)
+            self.assertEqual(len(part), 1, name)
+            self.assertIn(checker[kind] + "(&t.snaps[0], &original)", body, name)
+            self.assertNotIn((part[0], kind), found, name)
+            found[(part[0], kind)] = name
+        self.assertEqual(
+            sorted(found), sorted((part, kind) for part in parts for kind in checker),
+        )
+        registered = {p["harness"] for p in load_registry(REGISTRY_PATH)[0]["proofs"]}
+        for name in found.values():
+            self.assertIn("tracker::proofs::" + name, registered)
+        # Every field of the snapshot is compared by exactly one of the three structures.
+        fields = re.search(r"struct TrackSnap \{(.*?)\n\}", tracker, re.S).group(1)
+        snapshot_fields = set(re.findall(r"^\s*(\w+):", fields, re.M))
+        scalars = re.search(r"fn snap_scalars_same\(.*?\n\}", source, re.S).group(0)
+        self.assertEqual(
+            snapshot_fields, {"cur", "anchor", "ring"} | set(re.findall(r"\ba\.(\w+)", scalars)),
+        )
+        whole = re.search(r"fn assert_snap_bits\(.*?\n\}", source, re.S).group(0)
+        for piece in ("a.cur, &b.cur", "a.anchor, &b.anchor", "ring_bits_same(&a.ring, &b.ring)", "snap_scalars_same(a, b)"):
+            self.assertIn(piece, whole)
+        self.assertIn("filter_bits_same(&a.cur, &b.cur)", re.search(r"fn assert_snap_current_filter_bits.*?\n\}", source, re.S).group(0))
+        self.assertIn("filter_bits_same(&a.anchor, &b.anchor)", re.search(r"fn assert_snap_anchor_filter_bits.*?\n\}", source, re.S).group(0))
+        self.assertIn("ring_bits_same(&a.ring, &b.ring) & snap_scalars_same(a, b)", re.search(r"fn assert_snap_ring_and_scalars_bits.*?\n\}", source, re.S).group(0))
+
     def test_the_workflow_forwards_the_dispatch_inputs_through_the_environment(self):
         text = (REPO / ".github" / "workflows" / "rust-proofs.yml").read_text()
         self.assertIn("PROOFS: ${{ inputs.proofs }}", text)

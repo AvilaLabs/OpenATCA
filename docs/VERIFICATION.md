@@ -75,6 +75,48 @@ stubs. A bound is part of the result: a proof says nothing about a longer input.
 function with a contract, and it is sound only where that function is proved or tested against the
 contract separately.
 
+**Splitting a proof to fit the runner.** A CI runner has 16 GiB. The large-move rejected proofs
+(OA-TRK-354) peaked near it, because each ended by comparing the whole pool snapshot bit for bit
+(two filters, the 12-entry ring and the scalar columns), and a bit-for-bit comparison of one
+structure costs several GiB however few of its inputs are symbolic. Two changes brought every one
+under 6 GiB with the same claim:
+- The bit-equality helpers assert one accumulated boolean per structure instead of one assertion
+  per field. Every field is still compared bit for bit.
+- The whole-snapshot assertion moved into three harnesses per symbolic group: the current filter
+  (`cur`), the anchor filter (`anchor`) and the ring with the scalar columns (`ring`). The
+  conjunction of the three is the old assertion (`assert_snap_bits`).
+
+The scenario has eight groups, one of them symbolic in each harness (`Part` in `proofs.rs`): the
+move and counters, the last-update time and update count, the first and confirmation times, the
+state and counts, the category, the current filter, the anchor filter, and the first ring entry.
+The old proofs took exactly these eight, and so do the new ones; no group was added, dropped or
+narrowed. Each new harness runs the same scenario with the same stubs, and ends in the one
+comparison of its structure.
+
+| Old proof (group) | Old snapshot assertion | New harnesses, whose conjunction implies it |
+|---|---|---|
+| `large-move-decision-rejected` (moves) | snapshot unchanged: current filter, anchor filter, ring, scalars | `large-move-decision-rejected-snapshot-{cur,anchor,ring}-moves` |
+| `-last-time-and-updates` | same | `-snapshot-{cur,anchor,ring}-last-time-and-updates` |
+| `-first-times` | same | `-snapshot-{cur,anchor,ring}-first-times` |
+| `-state-and-counts` | same | `-snapshot-{cur,anchor,ring}-state-and-counts` |
+| `-category` | same | `-snapshot-{cur,anchor,ring}-category` |
+| `-current-filter-snapshot` (current filter) | same, whole snapshot | `-snapshot-{cur,anchor,ring}-current-filter` |
+| `-anchor-filter-snapshot` (anchor filter) | same, whole snapshot | `-snapshot-{cur,anchor,ring}-anchor-filter` |
+| `-ring` (first ring entry) | ring as before, then the same snapshot assertion | `-snapshot-{cur,anchor,ring}-ring-entry`; the ring claim stays in `-ring` |
+
+Each old proof keeps its own non-snapshot claim in its own harness (the counters, times, filter or
+ring after the update); only the snapshot assertion moved. `large-move-decision-rejected-other-counters`,
+`-current-filter`, `-current-filter-horizontal` and `-anchor-filter` never asserted the snapshot
+and are unchanged in claim. The `cur` harness compares `TrackSnap.cur`; `anchor` compares
+`TrackSnap.anchor`; `ring` compares `TrackSnap.ring` and every scalar field (`first_ns`,
+`confirmed_ns`, `last_ns`, `cat`, `updates`, `state`, `hits`, `ring_len`, `ring_head`).
+
+Checked by `test_the_snapshot_harnesses_cover_every_group_and_every_snapshot_field_exactly_once`
+in `tools/test_rust_proof_suite.py`, on every CI run: the `Part` selector has exactly the eight
+groups above; each (group, structure) pair has exactly one harness that runs that group and calls
+that structure's check; all 24 are in the registry; and the three checks together cover every
+field of `TrackSnap` once.
+
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
 
