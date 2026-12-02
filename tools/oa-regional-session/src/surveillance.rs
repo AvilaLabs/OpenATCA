@@ -12454,7 +12454,7 @@ mod tests {
     }
     // The frame's scratch buffers are emptied for the next frame as a new set is: no rows, no
     // overflow count, the same room.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-061, OA-REG-064
     #[test]
     fn the_frame_scratch_is_cleared_to_a_new_ones_state_and_keeps_its_room() {
         let mut scratch = FrameScratch::new(4);

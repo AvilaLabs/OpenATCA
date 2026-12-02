@@ -220,7 +220,7 @@ fn counted_digest(result: &RunResult) -> String {
 // Recorded on origin/main c0fb688 and unchanged at c929299, before the candidate, alert, output and log tables were sized
 // from the profile: the same loads on the scale profile give the same counts in every frame (the
 // conflict-alert work and its open and closed alerts included in the dense load).
-// REQ: OA-REG-061
+// REQ: OA-REG-061, OA-REG-064
 #[test]
 fn the_reduced_loads_give_the_counts_recorded_before_the_tables_were_sized() {
     let conus = run(&config(LoadVariant::Conus, 300, 20), |_| {}).unwrap();

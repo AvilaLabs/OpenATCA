@@ -1652,7 +1652,7 @@ fn a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight() 
 // A table writes a slot when the slot is first issued; the oracle is the table as it was built,
 // every slot written free at construction (the lazy table padded out to its capacity). Both take
 // the same operations and must agree on every digest, count, flight and audit.
-// REQ: OA-FLT-013
+// REQ: OA-FLT-013, OA-REG-064
 #[test]
 fn a_table_that_writes_slots_as_issued_equals_one_written_whole() {
     for seed in 1..=300u64 {
@@ -1705,7 +1705,7 @@ fn a_table_that_writes_slots_as_issued_equals_one_written_whole() {
 // The audit holds a table whose slots are not all written to the same account as one whose are: a
 // slot not yet written is free and on the free stack once, and the written part never passes the
 // capacity.
-// REQ: OA-FLT-013
+// REQ: OA-FLT-013, OA-REG-064
 #[test]
 fn the_audit_refuses_an_unwritten_slot_that_is_not_free_and_a_table_longer_than_its_capacity() {
     let mut t = table();

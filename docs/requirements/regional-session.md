@@ -112,6 +112,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   readable. The ceiling is read from the process's own cgroup `memory.max`; `max`, a missing or
   unreadable file, and text that is not a number all read as unknown. Writing pages changes no
   table's length or contents.
+- **OA-REG-064** Memory is written as it is used, never ahead of it, and every table is sized from
+  measured peaks.
+  - **Written on use.** The tracker's rollback snapshot pool and the flight table write an entry
+    the first time it is issued, not at start. They issue the same entries in the same order, with
+    the same refusals, digests and audits, as tables written whole.
+  - **Sizes.** The scale profile's candidate-pair table holds the smaller of the pairs one cycle can
+    find and 1,048,576. A full table keeps the nearest pairs and counts the rest as dropped. Its
+    open-alert table holds 32,768. Both are more than 4 times the peaks of the densest measured
+    10,000-aircraft load.
+  - **Reused buffers.** The step's event buffer and the frame's snapshot, alert and terrain rows
+    are kept by the runtime between steps and emptied before reuse, with the same capacities and
+    refusals as new ones.
+  - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
+    65,344 KiB on the GitHub runner, with the scale output and every recorded frame digest
+    unchanged.
 
 ## Recorded-day streaming (oa-regional-session)
 

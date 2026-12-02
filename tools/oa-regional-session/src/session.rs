@@ -655,7 +655,7 @@ mod profile_limit_tests {
     // A step's event buffer is kept and reused: a buffer the size of the budget is emptied and
     // handed on without a new allocation, a smaller or empty one is grown to it, and the group
     // still refuses the event past the budget (OA-REG-018, buffer sizing as OA-REG-061).
-    // REQ: OA-REG-018
+    // REQ: OA-REG-018, OA-REG-064
     #[test]
     fn a_kept_cutoff_buffer_is_reused_emptied_and_still_bounded() -> Result<(), String> {
         let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)

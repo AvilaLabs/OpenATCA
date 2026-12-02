@@ -6232,7 +6232,7 @@ mod memory_guard_tests {
         assert_eq!(reserved_bytes(&mut runtime), reserved);
     }
 
-    // REQ: OA-REG-063
+    // REQ: OA-REG-063, OA-REG-064
     #[test]
     fn the_scale_profiles_reserved_tables_follow_the_measured_peaks() {
         let reserved = |profile: RegionalRunProfile| {

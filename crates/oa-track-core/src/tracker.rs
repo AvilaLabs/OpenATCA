@@ -3189,7 +3189,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-TRK-042
+    // REQ: OA-TRK-042, OA-REG-064
     #[test]
     fn the_lazily_written_snapshot_pool_issues_the_entries_the_eager_pool_did() {
         for n in [0usize, 1, 3, 64] {
