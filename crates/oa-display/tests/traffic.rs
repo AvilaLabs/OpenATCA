@@ -2234,7 +2234,11 @@ fn draw_marked(alerts: &[BlockAlertMark], flash: Flash) -> (DisplayList, Traffic
         &DEFAULT_STYLE,
         None,
         &mut spans,
-        &BlockMarks { alerts, flash },
+        &BlockMarks {
+            alerts,
+            flash,
+            assigned: &[],
+        },
     )
     .unwrap();
     (l, st, spans)
@@ -2373,7 +2377,8 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         &mut spans,
         &BlockMarks {
             alerts: &bad,
-            flash: Flash::Static
+            flash: Flash::Static,
+            assigned: &[],
         },
     )
     .is_err());
@@ -2398,6 +2403,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         &BlockMarks {
             alerts: &good,
             flash: Flash::Static,
+            assigned: &[],
         },
     )
     .unwrap();
@@ -2480,4 +2486,150 @@ fn a_groundspeed_beyond_three_digits_is_marked_and_counted() {
     assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
     t.gs_dkt = 4_864;
     assert_eq!(draw(&[t], &DEFAULT_STYLE).1.gs_display_clamped, 0);
+}
+
+fn line_of(alt_ft: i32, vrate: i16, assigned: Option<(i32, Option<i32>)>) -> String {
+    let a = assigned.map(|(assigned_ft, interim_ft)| AssignedAltitude {
+        address: 1,
+        assigned_ft,
+        interim_ft,
+    });
+    let mut b = text_new();
+    altitude_line_text(&mut b, alt_ft, vrate, a.as_ref());
+    text_str(&b).to_string()
+}
+
+// REQ: OA-DSP-086
+#[test]
+fn without_an_assigned_altitude_the_line_is_the_altitude_and_the_trend() {
+    for (alt_ft, vrate) in [
+        (35_000, 0),
+        (28_000, 1_500),
+        (38_000, -1_500),
+        (4_000, NO_VRATE),
+    ] {
+        let mut b = text_new();
+        alt_text(&mut b, alt_ft);
+        trend_text(&mut b, vrate);
+        assert_eq!(line_of(alt_ft, vrate, None), text_str(&b));
+    }
+    // No Mode C and nothing assigned: the dashes of today, not an `X`.
+    assert_eq!(line_of(NO_ALT, NO_VRATE, None), "---?");
+}
+
+// REQ: OA-DSP-086
+#[test]
+fn an_assigned_altitude_gives_the_eram_forms() {
+    let (up, down) = ("\u{2191}", "\u{2193}");
+    let at = Some((35_000, None));
+    // At the level: the reported altitude is dropped, and stays dropped inside the band.
+    assert_eq!(line_of(35_000, 0, at), "350C");
+    assert_eq!(line_of(34_800, 0, at), "350C");
+    assert_eq!(line_of(35_200, 300, at), "350C");
+    assert_eq!(line_of(35_200, -1_500, at), "350C", "still in the band");
+    assert_eq!(line_of(34_799, 0, at), format!("350{up}347"));
+    assert_eq!(line_of(35_201, 0, at), format!("350{down}352"));
+    // Climbing to 350 from 280, descending to 350 from 380; an unknown rate is approaching.
+    assert_eq!(line_of(28_000, 1_800, at), format!("350{up}280"));
+    assert_eq!(line_of(38_000, -1_800, at), format!("350{down}380"));
+    assert_eq!(line_of(28_000, NO_VRATE, at), format!("350{up}280"));
+    assert_eq!(line_of(38_000, NO_VRATE, at), format!("350{down}380"));
+    assert_eq!(line_of(38_000, 0, at), format!("350{down}380"));
+    // Passed through the level and going on: `+` above and climbing, `-` below and descending.
+    let at = Some((23_000, None));
+    assert_eq!(line_of(25_300, 1_500, at), "230+253");
+    assert_eq!(line_of(25_300, 500, at), "230+253");
+    assert_eq!(line_of(25_300, 499, at), format!("230{down}253"));
+    assert_eq!(line_of(20_700, -1_500, at), "230-207");
+    assert_eq!(line_of(20_700, -500, at), "230-207");
+    assert_eq!(line_of(20_700, -499, at), format!("230{up}207"));
+    // An interim altitude, with the reported one.
+    let interim = Some((35_000, Some(10_000)));
+    assert_eq!(line_of(25_300, 1_500, interim), "100T253");
+    assert_eq!(line_of(10_000, 0, interim), "100T100");
+    // No Mode C with an altitude assigned: `X`.
+    assert_eq!(line_of(NO_ALT, NO_VRATE, at), "X");
+    assert_eq!(line_of(NO_ALT, 0, interim), "X");
+    // Beyond three digits is marked, as everywhere.
+    assert_eq!(
+        line_of(120_000, 0, Some((35_000, None))),
+        format!("350{down}999+")
+    );
+}
+
+// REQ: OA-DSP-086
+#[test]
+fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line() {
+    let mut a = measured(1);
+    a.callsign = callsign("AAL1");
+    a.alt_ft = 28_000;
+    a.vrate_fpm = 1_800;
+    let mut b = measured(2);
+    b.callsign = callsign("UAL2");
+    b.alt_ft = 28_000;
+    b.lat_e7 += 100_000;
+    let mut set = targets_new(2).unwrap();
+    for t in [a, b] {
+        targets_push(&mut set, &t).unwrap();
+    }
+    let assigned = [AssignedAltitude {
+        address: 1,
+        assigned_ft: 35_000,
+        interim_ft: None,
+    }];
+    let mut spans = block_spans_new(2);
+    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            alerts: &[],
+            flash: Flash::Static,
+            assigned: &assigned,
+        },
+    )
+    .unwrap();
+    let rows = block_lines(&l);
+    assert_eq!(rows[0], "AAL1");
+    assert_eq!(rows[1], "350\u{2191}280", "the assigned form");
+    let ub = rows.iter().position(|r| r == "UAL2").unwrap();
+    assert_eq!(
+        rows[ub + 1],
+        "280",
+        "no assignment: reported altitude and trend"
+    );
+    // The same rows as a build with no marks, apart from that line.
+    let mut plain_list = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic(
+        &mut plain_list,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+    )
+    .unwrap();
+    assert_eq!(block_lines(&plain_list)[2..], rows[2..]);
+    // Unsorted assignments are refused.
+    let bad = [assigned[0], assigned[0]];
+    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    assert!(build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            alerts: &[],
+            flash: Flash::Static,
+            assigned: &bad,
+        },
+    )
+    .is_err());
 }

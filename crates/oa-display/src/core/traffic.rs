@@ -797,12 +797,35 @@ pub fn flash_at(t_ns: i64) -> Flash {
     }
 }
 
-/// Alert tags for one frame. `alerts` is strictly increasing by address and need not cover every
-/// target.
+/// The altitude cleared for one aircraft, from flight data. With it the altitude line takes the
+/// ERAM forms of [`altitude_line_text`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignedAltitude {
+    pub address: u32,
+    /// The assigned altitude, feet.
+    pub assigned_ft: i32,
+    /// An interim altitude, feet, when one is assigned.
+    pub interim_ft: Option<i32>,
+}
+
+/// What a frame adds to the data blocks, by aircraft address. Each slice is strictly increasing by
+/// address and need not cover every target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockMarks<'a> {
+    /// Alert tags (`CA`, `LA`).
     pub alerts: &'a [BlockAlertMark],
+    /// How an unacknowledged tag is drawn in this frame.
     pub flash: Flash,
+    /// Assigned altitudes, for the altitude line.
+    pub assigned: &'a [AssignedAltitude],
+}
+
+/// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
+#[derive(Clone, Copy)]
+struct BlockExtras<'a> {
+    alert: Option<&'a BlockAlertMark>,
+    flash: Flash,
+    assigned: Option<&'a AssignedAltitude>,
 }
 
 /// What a traffic build drew and left out, by reason (E6). A7.2: cold struct, size guard waived
@@ -986,6 +1009,73 @@ pub fn trend_text(b: &mut TextBuf, vrate_fpm: i16) {
     } else if vrate_fpm <= -TREND_FPM {
         text_push_arrow(b, false);
     }
+}
+
+/// A reported altitude within this many feet of the assigned one is at it (`350C`). GUESS: the
+/// secondary sources give no figure; 200 ft is the usual Mode C tolerance for being level.
+pub const AT_ASSIGNED_FT: i32 = 200;
+
+/// Writes the altitude line of the block into `b` and returns how many of its altitudes were
+/// beyond what three digits show ([`alt_text`]).
+///
+/// With no assigned altitude it is the reported altitude and the trend, as [`alt_text`] and
+/// [`trend_text`] write them. With one, it follows ERAM, hundreds of feet throughout:
+///
+/// | line      | meaning                                                              |
+/// |-----------|----------------------------------------------------------------------|
+/// | `350C`    | at the assigned altitude (within [`AT_ASSIGNED_FT`]); the reported one is dropped |
+/// | `350↑280` | below it and not leaving it downward: assigned, direction, reported   |
+/// | `350↓380` | above it and not leaving it upward                                    |
+/// | `230+253` | has passed through it and is going on up: assigned, `+`, reported     |
+/// | `230-253` | has passed through it and is going on down                            |
+/// | `100T253` | an interim altitude, `T`, the reported altitude                       |
+/// | `X`       | no Mode C: there is no reported altitude to compare                   |
+///
+/// Passed through is a climb or descent of [`TREND_FPM`] or more away from the assigned altitude;
+/// an unknown rate is read as approaching, never as having passed.
+pub fn altitude_line_text(
+    b: &mut TextBuf,
+    alt_ft: i32,
+    vrate_fpm: i16,
+    assigned: Option<&AssignedAltitude>,
+) -> u32 {
+    let Some(assigned) = assigned else {
+        let clamped = alt_text(b, alt_ft);
+        trend_text(b, vrate_fpm);
+        return u32::from(clamped);
+    };
+    if alt_ft == NO_ALT {
+        text_push_char(b, b'X');
+        return 0;
+    }
+    let mut clamps = 0u32;
+    let mut put = |b: &mut TextBuf, ft: i32| clamps += u32::from(alt_text(b, ft));
+    if let Some(interim) = assigned.interim_ft {
+        put(b, interim);
+        text_push_char(b, b'T');
+        put(b, alt_ft);
+        return clamps;
+    }
+    let off = i64::from(alt_ft) - i64::from(assigned.assigned_ft);
+    put(b, assigned.assigned_ft);
+    if off.abs() <= i64::from(AT_ASSIGNED_FT) {
+        text_push_char(b, b'C');
+        return clamps;
+    }
+    let known = vrate_fpm != NO_VRATE;
+    if off > 0 {
+        if known && vrate_fpm >= TREND_FPM {
+            text_push_char(b, b'+');
+        } else {
+            text_push_arrow(b, false);
+        }
+    } else if known && vrate_fpm <= -TREND_FPM {
+        text_push_char(b, b'-');
+    } else {
+        text_push_arrow(b, true);
+    }
+    put(b, alt_ft);
+    clamps
 }
 
 /// Writes the ground speed as the data block shows it into `b`: whole knots to the nearest, three
@@ -1511,13 +1601,13 @@ fn draw_data_block(
     detail: TrafficBlockDetail,
     reacquired: bool,
     no_circle: bool,
-    alert: (Option<&BlockAlertMark>, Flash),
+    extras: BlockExtras<'_>,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     let mut at = add(center, px(BLOCK_DX), px(BLOCK_DY));
     let mut text = text_new();
     // The alert tags are the first row of the block, a line above it, at every detail level.
-    alert_tags_text(&mut text, alert.0, alert.1);
+    alert_tags_text(&mut text, extras.alert, extras.flash);
     if !text_is_empty(&text) {
         push_text(
             list,
@@ -1546,10 +1636,8 @@ fn draw_data_block(
         block_line(list, &mut at, &text, stats)?;
         text_clear(&mut text);
     }
-    if alt_text(&mut text, target.alt) {
-        stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(1);
-    }
-    trend_text(&mut text, target.vrate);
+    let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
+    stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
     block_line(list, &mut at, &text, stats)?;
     text_clear(&mut text);
     // Line 3 of a full block: the computer ID and the ground speed.
@@ -1745,6 +1833,17 @@ fn build_traffic_inner(
                 "alert marks are not strictly address-sorted",
             ));
         }
+        if marks.assigned.len() > MAX_TARGETS
+            || marks.assigned.windows(2).any(|pair| {
+                pair.first()
+                    .zip(pair.get(1))
+                    .is_some_and(|(left, right)| left.address >= right.address)
+            })
+        {
+            return Err(DisplayError::BadView(
+                "assigned altitudes are not strictly address-sorted",
+            ));
+        }
     }
     if let Some(spans) = spans.as_deref_mut() {
         spans.first.clear();
@@ -1836,14 +1935,22 @@ fn build_traffic_inner(
             }
         }
         let block_first = l.texts.x.len();
-        let mark = marks.and_then(|m| {
-            m.alerts
-                .binary_search_by_key(&t.addr, |entry| entry.address)
-                .ok()
-                .and_then(|index| m.alerts.get(index))
-        });
-        let flash = marks.map_or(Flash::Static, |m| m.flash);
-        draw_data_block(l, c, t, detail, reacq, no_circle, (mark, flash), &mut stats)?;
+        let extras = BlockExtras {
+            alert: marks.and_then(|m| {
+                m.alerts
+                    .binary_search_by_key(&t.addr, |entry| entry.address)
+                    .ok()
+                    .and_then(|index| m.alerts.get(index))
+            }),
+            flash: marks.map_or(Flash::Static, |m| m.flash),
+            assigned: marks.and_then(|m| {
+                m.assigned
+                    .binary_search_by_key(&t.addr, |entry| entry.address)
+                    .ok()
+                    .and_then(|index| m.assigned.get(index))
+            }),
+        };
+        draw_data_block(l, c, t, detail, reacq, no_circle, extras, &mut stats)?;
         if let Some(spans) = spans.as_deref_mut() {
             if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
                 *first = u32::try_from(block_first).unwrap_or(u32::MAX);
