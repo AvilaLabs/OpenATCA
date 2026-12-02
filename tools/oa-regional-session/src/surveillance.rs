@@ -3328,6 +3328,40 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
+/// The scope frame of the observed tracks: the targets of `store`, the safety layer, the
+/// ownership line and the `ALT` tags of the frame's altitude deviations.
+fn build_scope(
+    s: &mut Surveillance,
+    store: &RowStore,
+    context: &ScopeRenderContext<'_>,
+    newest_track: i64,
+) -> Result<oa_scope_replay::frame::FrameInfo, String> {
+    let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    let marks = (!context.altitude_marks.is_empty()).then(|| BlockMarks {
+        alerts: context.altitude_marks,
+        flash: Flash::Static,
+        ..BlockMarks::default()
+    });
+    replay_build_prepared(
+        &mut s.scope,
+        &convert,
+        context.time_ns,
+        "REGIONAL RESEARCH",
+        Some(&ReplaySafety {
+            states: &s.states,
+            inhibits: &s.inhibits,
+            feeds: context.feeds,
+            newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
+            frozen_limit_ns: s.profile.frozen_limit_ns,
+            use_reserved_status_header: true,
+            traffic_block_policies: context.traffic_block_policies,
+        }),
+        context.ownership,
+        marks.as_ref(),
+    )
+    .map_err(err)
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -3356,30 +3390,7 @@ fn render_scope_frame(
         }
     }
     let newest_track = tracker_newest_update_ns(&s.tracker);
-    let convert = replay_prepare(&mut s.scope, &store, &Callsigns::default(), context.time_ns);
-    let marks = (!context.altitude_marks.is_empty()).then(|| BlockMarks {
-        alerts: context.altitude_marks,
-        flash: Flash::Static,
-        ..BlockMarks::default()
-    });
-    let info = replay_build_prepared(
-        &mut s.scope,
-        &convert,
-        context.time_ns,
-        "REGIONAL RESEARCH",
-        Some(&ReplaySafety {
-            states: &s.states,
-            inhibits: &s.inhibits,
-            feeds: context.feeds,
-            newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
-            frozen_limit_ns: s.profile.frozen_limit_ns,
-            use_reserved_status_header: true,
-            traffic_block_policies: context.traffic_block_policies,
-        }),
-        context.ownership,
-        marks.as_ref(),
-    )
-    .map_err(err)?;
+    let info = build_scope(s, &store, &context, newest_track)?;
     let safety_stats = info
         .safety_stats
         .ok_or("regional scope omitted safety-layer accounting")?;
