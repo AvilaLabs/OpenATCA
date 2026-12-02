@@ -443,6 +443,35 @@ pub fn regional_msaw_synthetic_for_profile(
     regional_msaw_synthetic_with_limits(max_rows, max_rows, max_rows, max_cycles)
 }
 
+/// The open-alert allowance a profile composes for terrain warning: one marker row per alert, so
+/// a drawn scope holds at most [`oa_display::core::alert_markers::MAX_ALERT_MARKERS`] and an
+/// analysis-only profile one per track. A pure function of the profile (`runtime.rs` checks the
+/// same bound at attachment).
+pub fn regional_msaw_open_allowance(max_tracks: usize, render_scope: bool) -> usize {
+    if render_scope {
+        max_tracks.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
+    } else {
+        max_tracks
+    }
+}
+
+/// [`regional_msaw_synthetic_for_profile`] with the open-alert table sized to `open_allowance`
+/// (never above `max_rows`) instead of one alert per row. An alert past the table is refused by
+/// the core, counted in `open_table_refused` and read as degraded, never dropped silently, so a
+/// drawn scope at full track capacity can attach terrain warning.
+pub fn regional_msaw_synthetic_for_allowance(
+    max_rows: usize,
+    open_allowance: usize,
+    max_cycles: usize,
+) -> Result<RegionalMsaw, String> {
+    regional_msaw_synthetic_with_limits(
+        max_rows,
+        max_rows,
+        open_allowance.min(max_rows),
+        max_cycles,
+    )
+}
+
 fn regional_msaw_synthetic_with_limits(
     max_rows: usize,
     max_tracks: usize,
@@ -903,6 +932,90 @@ mod tests {
         assert_eq!(later.open[0].warning_ns, Some(42_000_000_000));
         assert_eq!(later.planned_points, later.completed_floor_samples);
         assert!(later.synthetic);
+    }
+
+    fn synthetic_violators(count: usize) -> Vec<MsawTrack> {
+        (0..count)
+            .map(|index| {
+                let mut row = track(1500.0, -600.0);
+                row.addr = 0xabc101 + u32::try_from(index).unwrap();
+                row
+            })
+            .collect()
+    }
+
+    fn allowance_cycle(rows: usize, allowance: usize, violators: usize) -> RegionalMsawFrame {
+        let mut service = regional_msaw_synthetic_for_allowance(rows, allowance, 8).unwrap();
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        regional_msaw_cycle(
+            &mut service,
+            2_000_000_000,
+            &synthetic_violators(violators),
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap()
+    }
+
+    // Mutation killed: sizing the table to the rows, not the allowance, lets a drawn scope attach
+    // a table its marker rows cannot show; a table past the allowance must refuse and say so.
+    // REQ: OA-REG-011, OA-DSP-078
+    #[test]
+    fn allowance_sized_table_holds_exactly_the_allowance_below_at_and_above() {
+        let service = regional_msaw_synthetic_for_allowance(32, 4, 8).unwrap();
+        assert_eq!(regional_msaw_alert_limit(&service), 4);
+        assert_eq!(regional_msaw_row_limit(&service), 32);
+        for violators in [3, 4] {
+            let frame = allowance_cycle(32, 4, violators);
+            assert_eq!(frame.open.len(), violators);
+            assert_eq!(frame.open_table_refused, 0);
+            assert_eq!(frame.report, NetReport::Running);
+        }
+        let above = allowance_cycle(32, 4, 5);
+        assert_eq!(above.open.len(), 4);
+        assert_eq!(above.open_table_refused, 1);
+        assert_eq!(above.open_table_refused_caution, 1);
+        assert_eq!(above.open_table_refused_warning, 0);
+        assert_eq!(above.stats.unwrap().alerts_dropped, 0);
+        assert_eq!(
+            above.report,
+            NetReport::Degraded {
+                reason: Reason::BudgetExceeded,
+                area: Area::Whole,
+                count: 1,
+            }
+        );
+        let many = allowance_cycle(32, 4, 20);
+        assert_eq!(many.open.len(), 4);
+        assert_eq!(many.open_table_refused, 16);
+    }
+
+    // Mutation killed: an allowance above the row capacity must not grow the table past the rows.
+    // REQ: OA-REG-011
+    #[test]
+    fn allowance_never_exceeds_the_row_capacity() {
+        let service = regional_msaw_synthetic_for_allowance(8, 9, 8).unwrap();
+        assert_eq!(regional_msaw_alert_limit(&service), 8);
+        let service = regional_msaw_synthetic_for_allowance(8, 8, 8).unwrap();
+        assert_eq!(regional_msaw_alert_limit(&service), 8);
+        let service = regional_msaw_synthetic_for_allowance(8, 7, 8).unwrap();
+        assert_eq!(regional_msaw_alert_limit(&service), 7);
+        let profile = regional_msaw_synthetic_for_profile(8, 8).unwrap();
+        assert_eq!(regional_msaw_alert_limit(&profile), 8);
+    }
+
+    // REQ: OA-REG-011
+    #[test]
+    fn open_allowance_is_the_marker_rows_of_a_drawn_scope_and_the_tracks_otherwise() {
+        let markers = oa_display::core::alert_markers::MAX_ALERT_MARKERS;
+        assert_eq!(markers, 128);
+        assert_eq!(regional_msaw_open_allowance(12_288, true), markers);
+        assert_eq!(regional_msaw_open_allowance(markers + 1, true), markers);
+        assert_eq!(regional_msaw_open_allowance(markers, true), markers);
+        assert_eq!(regional_msaw_open_allowance(markers - 1, true), markers - 1);
+        assert_eq!(regional_msaw_open_allowance(12_288, false), 12_288);
+        assert_eq!(regional_msaw_open_allowance(5, false), 5);
     }
 
     // REQ: OA-REG-011

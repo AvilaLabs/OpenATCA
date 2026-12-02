@@ -163,7 +163,7 @@ fn centre_for(variant: LoadVariant) -> SurveillanceConfig {
     }
 }
 
-fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
+pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
     let s = &frame.surveillance;
     let ca = &s.ca_stats;
     let tracker = &s.tracker_stats;
