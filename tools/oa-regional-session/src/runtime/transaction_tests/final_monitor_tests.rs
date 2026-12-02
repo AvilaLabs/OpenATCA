@@ -867,6 +867,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // every safety output. Re-recorded with the OLD measurement-age row (OA-DSP-099): tracks, alerts and
 // receipts are unchanged; only the pixels and the count of data blocks not placed differ, because a
 // stale target's block gains a row. Mutation killed: any change of a track, alert, receipt or frame hash.
+// Re-recorded for the ICAO confirmation window and the speed and restart rules: the 300th frame
+// shows 7 aircraft that the plain window never confirmed and every other track is byte-identical
+// (checked by dumping both runs); the digest also takes the three new tracker counters in the
+// frame text.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -874,10 +878,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "9560d355018a2af570320fe91e967ca0f4f7db803b484c9918dbc7c5284a2773"
+        "1e3f7d5f955db25d2710888d1f498cf0024b25f2a6c297765c1393316e175f0c"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "95e6043de9457f545dc3ca1ca0c0da24681d9c5801a5ce4ea740929ea23767ca"
+        "d0fde6a1382277aa9246e09792f5edc8d991008024ba1e01406932fef55fa378"
     );
 }
