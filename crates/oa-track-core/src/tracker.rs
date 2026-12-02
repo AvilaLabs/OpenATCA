@@ -379,6 +379,8 @@ pub fn tracker_visit_reserved(t: &mut Tracker, visit: &mut ReservedVisitor<'_>) 
 
 #[cfg(test)]
 mod reserved_tests {
+    #![allow(clippy::expect_used)]
+
     /// Every column `log_new` reserves is offered by `tracker_visit_reserved`.
     #[test]
     fn every_log_column_is_visited() {

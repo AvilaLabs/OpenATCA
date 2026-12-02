@@ -512,6 +512,8 @@ mod checkpoint_tests {
 
 #[cfg(test)]
 mod reserved_tests {
+    #![allow(clippy::expect_used)]
+
     /// Every table `ca_new` reserves with `table(..)` is offered by `ca_visit_reserved`.
     #[test]
     fn every_reserved_table_is_visited() {
