@@ -7,7 +7,9 @@ use std::hash::{BuildHasher, Hash, Hasher};
 /// positions on a grid, not from a peer, so the keyed SipHash of the standard map buys nothing and
 /// costs a third of a lookup. Each word is folded in with a multiply, and the end mixes the high
 /// bits down (hashbrown takes both ends of the hash). Equal keys give equal hashes, so a map
-/// answers every lookup as it does with any hasher; only its iteration order differs.
+/// answers every lookup as it does with any hasher; only its iteration order differs. The hasher
+/// is unkeyed, so keys chosen to collide could slow a lookup, never change its answer; the keys
+/// are bounded grid cells.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CellHasher(u64);
 

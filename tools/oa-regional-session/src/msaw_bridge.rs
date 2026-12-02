@@ -145,6 +145,9 @@ pub struct RegionalMsaw {
     /// Obstacle lines refused while reading the DOF files: those obstacles are missing from the
     /// floor, so MSAW is degraded for the whole session when this is above zero.
     dof_rejected_lines: u64,
+    /// Clearance areas refused as malformed when the floors were built: missing from the floor, so
+    /// MSAW is degraded for the whole session when this is above zero.
+    gtm_areas_refused: u64,
     /// The currency date of each DOF file, to be held against the date of every cycle.
     dof_currencies: Vec<oa_dof::Currency>,
     /// The chart the session loaded, or `None` when it runs with no chart.
@@ -196,6 +199,7 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
         failed: service.failed,
         admitted_cutoff_ms: service.admitted_cutoff_ms,
         dof_rejected_lines: service.dof_rejected_lines,
+        gtm_areas_refused: service.gtm_areas_refused,
         dof_currencies: crate::checkpoint::clone_vec(
             &service.dof_currencies,
             service.dof_currencies.capacity(),
@@ -356,6 +360,7 @@ fn assemble(
         failed: false,
         admitted_cutoff_ms: 0,
         dof_rejected_lines: 0,
+        gtm_areas_refused: 0,
         dof_currencies: Vec::new(),
         chart: None,
     })
@@ -372,6 +377,7 @@ pub fn regional_msaw_new_for_profile(
 ) -> Result<RegionalMsaw, String> {
     let admitted_cutoff_ms = data.provenance.cutoff_ms;
     let dof_rejected_lines = data.provenance.dof_rejected_lines;
+    let gtm_areas_refused = data.provenance.gtm_areas_refused;
     let dof_currencies = data.provenance.dof_currencies.clone();
     let chart = data.provenance.chart.clone();
     let mut service = assemble(
@@ -385,6 +391,7 @@ pub fn regional_msaw_new_for_profile(
     )?;
     service.admitted_cutoff_ms = admitted_cutoff_ms;
     service.dof_rejected_lines = dof_rejected_lines;
+    service.gtm_areas_refused = gtm_areas_refused;
     service.dof_currencies = dof_currencies;
     service.chart = chart;
     Ok(service)
@@ -569,6 +576,24 @@ fn latch_obstacle_data_reasons(service: &RegionalMsaw, time_ns: i64, states: &mu
     state_latch(states, NetId::Msaw, Reason::ObstacleOutOfDate, out_of_date);
 }
 
+/// The clearance-area shortfall as the count a net reason carries: the areas refused as malformed,
+/// saturated to what a count can show.
+pub(crate) fn area_shortfall(refused: u64) -> u32 {
+    u32::try_from(refused).unwrap_or(u32::MAX)
+}
+
+/// Holds a refused clearance area on the MSAW net for the rest of the session, as an adaptation
+/// input that was refused: the area is missing from the floor, which under-protects. Zero is not
+/// in force.
+fn latch_area_reasons(service: &RegionalMsaw, states: &mut StateTable) {
+    state_latch(
+        states,
+        NetId::Msaw,
+        Reason::InputMissing,
+        area_shortfall(service.gtm_areas_refused),
+    );
+}
+
 fn evaluate_cycle(
     service: &mut RegionalMsaw,
     time_ns: i64,
@@ -674,6 +699,7 @@ fn evaluate_cycle(
     );
     let report = weather_degraded(cycle.report, doubt);
     latch_obstacle_data_reasons(service, time_ns, states);
+    latch_area_reasons(service, states);
     let terrain_tiles = service
         .floors
         .as_ref()
@@ -2561,6 +2587,14 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
     /// The service of the development configuration over DOF files with the given contents, and
     /// the number of obstacle lines the loader says it refused.
     fn provider_with_dofs(files: &[Vec<u8>]) -> (RegionalMsaw, PathBuf, u64) {
+        provider_with_dofs_and_areas(files, 0)
+    }
+
+    /// [`provider_with_dofs`] where the loader reported `refused_areas` clearance areas refused.
+    fn provider_with_dofs_and_areas(
+        files: &[Vec<u8>],
+        refused_areas: u64,
+    ) -> (RegionalMsaw, PathBuf, u64) {
         use crate::msaw_provider::regional::{
             load_regional_data, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
         };
@@ -2581,7 +2615,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             std::fs::write(&path, bytes).unwrap();
             dof_files.push(path);
         }
-        let data = load_regional_data(
+        let mut data = load_regional_data(
             &RegionalDataPaths {
                 config,
                 terrain_dir: Some(root.join("tiles")),
@@ -2594,6 +2628,8 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         )
         .unwrap();
         let rejected = data.provenance.dof_rejected_lines;
+        assert_eq!(data.provenance.gtm_areas_refused, 0);
+        data.provenance.gtm_areas_refused = refused_areas;
         (regional_msaw_new(data, 4).unwrap(), root, rejected)
     }
 
@@ -2654,6 +2690,51 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         let status = msaw_status_at(&mut service, &mut states, day);
         assert_eq!(status.state, degraded(Reason::ObstacleRejected, 5));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn a_refused_clearance_area_degrades_msaw_for_the_whole_session_and_none_does_not() {
+        let day = (EFFECTIVE_DAY + 1) * DAY_NS;
+        let files = [dof_text("09/27/26", 1, 0)];
+        // None refused: the net runs.
+        let (mut service, root, _) = provider_with_dofs_and_areas(&files, 0);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, oa_safety::net::NetState::Running);
+        assert!(status.also.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+        // One refused: degraded, naming the one area, on every cycle.
+        let (mut service, root, _) = provider_with_dofs_and_areas(&files, 1);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        for k in 0..3 {
+            let status = msaw_status_at(&mut service, &mut states, day + k * 1_000_000_000);
+            assert_eq!(status.state, degraded(Reason::InputMissing, 1), "cycle {k}");
+        }
+        // The count carries through a checkpoint copy of the service.
+        let copy = checkpoint_clone(&service).unwrap();
+        assert_eq!(copy.gtm_areas_refused, 1);
+        std::fs::remove_dir_all(root).unwrap();
+        // Several refused: the count is shown. Beside refused obstacle lines both show.
+        let files = [dof_text("09/27/26", 1, 2)];
+        let (mut service, root, _) = provider_with_dofs_and_areas(&files, 3);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, degraded(Reason::InputMissing, 3));
+        assert_eq!(status.also.count(Reason::ObstacleRejected), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_area_shortfall_saturates_to_a_count() {
+        let max = u64::from(u32::MAX);
+        assert_eq!(area_shortfall(0), 0);
+        assert_eq!(area_shortfall(1), 1);
+        assert_eq!(area_shortfall(max - 1), u32::MAX - 1);
+        assert_eq!(area_shortfall(max), u32::MAX);
+        assert_eq!(area_shortfall(max + 1), u32::MAX);
+        assert_eq!(area_shortfall(u64::MAX), u32::MAX);
     }
 
     // REQ: OA-DOF-013
