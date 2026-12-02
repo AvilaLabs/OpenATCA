@@ -9,8 +9,14 @@
 )]
 
 use oa_geo::aeqd::{frame_new, unproject, Frame};
-use oa_track::track_score::{percentiles, score_tracks, Scorecard, TruthPoint, DEFAULT_PARAMS};
-use oa_track::{output_new, output_push, OutRow, TrackOutput, NO_IDENT, NO_IDENT_NS, O_HAS_ALT};
+use oa_track::esassp::TruthIdent;
+use oa_track::track_score::{
+    percentiles, score_tracks, score_tracks_ident, Scorecard, TruthPoint, DEFAULT_PARAMS,
+};
+use oa_track::{
+    output_new, output_push, OutRow, TrackOutput, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
+    RADAR_KEY_BASE,
+};
 
 const NS: i64 = 1_000_000_000;
 const T0: i64 = 1_800_000_000 * NS;
@@ -587,4 +593,276 @@ fn the_gates_include_their_own_value() {
     assert_eq!(at(d, 500.0), 1);
     assert_eq!(at(d * (1.0 - 1e-9), 500.0), 0);
     assert_eq!(at(d, 499.0), 0);
+}
+
+// ESASSP block (OA-TRK-422). Scoring step 6 s, so the expected update period is 6 s.
+
+/// Sets the Mode A code of every row of `key` to `code(t_s)`.
+fn set_ident(o: &mut TrackOutput, key: u32, code: impl Fn(i64) -> u16) {
+    for r in 0..o.addr.len() {
+        if o.addr[r] == key {
+            o.ident[r] = code((o.t_ns[r] - T0) / NS);
+        }
+    }
+}
+
+fn ident(id: u32, t_s: i64, mode_a: u16, addr: u32) -> TruthIdent {
+    TruthIdent {
+        id,
+        t_ns: T0 + t_s * NS,
+        mode_a,
+        addr,
+    }
+}
+
+fn score_id(paths: &[Path], idents: &[TruthIdent], out: &TrackOutput) -> Scorecard {
+    score_tracks_ident(&truth_of(paths), idents, out, &DEFAULT_PARAMS)
+}
+
+/// Rows every 6 s, so each is the update of its scoring time, except the times in `skip_s`.
+fn follow_updates(o: &mut TrackOutput, key: u32, p: &Path, skip_s: &[i64]) {
+    for t in (p.from_s..=p.to_s).step_by(6) {
+        if !skip_s.contains(&t) {
+            follow_with(o, key, p, (t, t, 6), EXACT, true);
+        }
+    }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.5
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_position_rms_is_per_flight_and_counted_against_each_limit() {
+    // Three parallel flights tracked 100, 250 and 400 m east of the truth at every scoring time:
+    // per-flight RMS 100, 250, 400 m. At most 300 m: 2 of 3; 500 m: 3 of 3; 210 m: 1 of 3;
+    // 350 m: 2 of 3. Nearest rank over three: p50 = 2nd = 250, p95 = 3rd = 400.
+    let ps = [
+        path(1, 0.0, 0, 60),
+        path(2, 20_000.0, 0, 60),
+        path(3, 40_000.0, 0, 60),
+    ];
+    let mut o = out();
+    for (k, de) in [(1u32, 100.0), (2, 250.0), (3, 400.0)] {
+        follow(&mut o, k, &ps[k as usize - 1], 0, 60, (de, 0.0, 0.0));
+    }
+    let e = score(&ps, &o).esassp;
+    assert_eq!(e.rms_flights, 3);
+    assert!(near(e.rms_p50, 250.0) && near(e.rms_p95, 400.0) && near(e.rms_max, 400.0));
+    assert_eq!(e.rms_within, [2.0 / 3.0, 1.0, 1.0 / 3.0, 2.0 / 3.0]);
+    let text = score(&ps, &o).render("rms");
+    assert!(
+        text.contains("within 300 m (3 NM, limit all flights): 66.7% FAIL"),
+        "{text}"
+    );
+    assert!(
+        text.contains("within 500 m (5 NM, limit all flights): 100.0% PASS"),
+        "{text}"
+    );
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_probability_of_update_and_long_gaps() {
+    // Flight A: truth 0..=120 every 6 s (21 periods), updates at every period but 60 and 66:
+    // 19/21 updated; 18 positions follow another, the longest gap 18 s = 3 periods, not over 3.
+    // Flight B: updates missing at 60, 66, 72: 18/21 updated; 17 positions with a predecessor, and
+    // the one at 78 follows 54, 24 s = 4 periods: 1 long gap. Flight C: complete, 21/21.
+    let ps = [
+        path(1, 0.0, 0, 120),
+        path(2, 20_000.0, 0, 120),
+        path(3, 40_000.0, 0, 120),
+    ];
+    let mut o = out();
+    follow_updates(&mut o, 1, &ps[0], &[60, 66]);
+    follow_updates(&mut o, 2, &ps[1], &[60, 66, 72]);
+    follow_updates(&mut o, 3, &ps[2], &[]);
+    let e = score(&ps, &o).esassp;
+    assert_eq!(e.period_s, 6.0);
+    assert_eq!(e.pu_flights, 3);
+    assert!((e.pu_min - 18.0 / 21.0).abs() < 1e-12);
+    assert!((e.pu_meeting - 1.0 / 3.0).abs() < 1e-12);
+    // Positions with a predecessor: A 18, B 17, C 20.
+    assert_eq!((e.gap_positions, e.gap_long), (55, 1));
+    let text = score(&ps, &o).render("pu");
+    assert!(
+        text.contains("1 of 55 positions follow a gap over 3 periods = 1.818% (limit 0.5%) FAIL"),
+        "{text}"
+    );
+    assert!(
+        text.contains("33.3% of flights at or above 97% (limit all flights) FAIL"),
+        "{text}"
+    );
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_a_complete_flight_passes_update_and_gaps() {
+    let ps = [path(1, 0.0, 0, 120)];
+    let mut o = out();
+    follow_updates(&mut o, 1, &ps[0], &[]);
+    let e = score(&ps, &o).esassp;
+    assert_eq!((e.pu_min, e.pu_meeting), (1.0, 1.0));
+    assert_eq!((e.gap_positions, e.gap_long), (20, 0));
+    let text = score(&ps, &o).render("ok");
+    assert!(text.contains("0.000% (limit 0.5%) PASS"), "{text}");
+    assert!(
+        text.contains("identity change delay (R13): none observed"),
+        "{text}"
+    );
+    assert!(text.contains("incorrect identity: not measured"), "{text}");
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_a_hole_in_the_truth_is_not_a_gap() {
+    // Truth 0..=30 and 120..=150: the track follows both stretches. No position follows the
+    // hole, so no long gap.
+    let a = path(1, 0.0, 0, 30);
+    let b = Path {
+        from_s: 120,
+        to_s: 150,
+        ..a
+    };
+    let mut truth = truth_of(&[a]);
+    truth.extend(truth_of(&[b]));
+    let mut o = out();
+    follow_updates(&mut o, 1, &a, &[]);
+    follow_updates(&mut o, 1, &b, &[]);
+    let c = score_tracks(&truth, &o, &DEFAULT_PARAMS);
+    assert_eq!((c.esassp.gap_positions, c.esassp.gap_long), (10, 0));
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_false_tracks_are_split_near_and_away_and_rated_per_hour() {
+    // One flight for exactly one hour, tracked exactly. Four extra tracks alive 0..=60 and never
+    // within the claim gate of it: 5 km off (2.7 NM, near at 3 NM and 5 NM), 14 km off (7.6 NM,
+    // near at 3 NM only), 30 km off (16 NM, away), and one 5 km off with two reports (short).
+    let ps = [path(1, 0.0, 0, 3600)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 3600, EXACT);
+    follow(&mut o, 100, &ps[0], 0, 60, (0.0, 5_000.0, 0.0));
+    follow(&mut o, 101, &ps[0], 0, 60, (0.0, 14_000.0, 0.0));
+    follow(&mut o, 102, &ps[0], 0, 60, (0.0, 30_000.0, 0.0));
+    follow_with(&mut o, 103, &ps[0], (0, 6, 6), (0.0, 5_000.0, 0.0), true);
+    let c = score(&ps, &o);
+    let e = c.esassp;
+    assert_eq!(c.false_tracks, 4);
+    assert_eq!(e.hours, 1.0);
+    assert_eq!(
+        (
+            e.false_near_3nm,
+            e.false_near_5nm,
+            e.false_away,
+            e.false_short
+        ),
+        (2, 1, 1, 1)
+    );
+    let text = c.render("false");
+    assert!(
+        text.contains("within 9 NM (2.00/h, limit 1/h at 3 NM) FAIL"),
+        "{text}"
+    );
+    assert!(
+        text.contains("within 7 NM (1.00/h, limit 2/h at 5 NM) PASS"),
+        "{text}"
+    );
+    assert!(
+        text.contains("away from any 1; with fewer reports 1"),
+        "{text}"
+    );
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_identity_rate_and_change_delay() {
+    // Truth code 0o1234 then 0o4321 from t = 60 s; the track shows the new code from 66 s, so
+    // the update at 60 s is wrong (1 of 21 scoring times) and the change delay is 66 - 60 = 6 s.
+    let ps = [path(1, 0.0, 0, 120)];
+    let ids = [ident(1, 0, 0o1234, 1), ident(1, 60, 0o4321, 1)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    set_ident(&mut o, 1, |t| if t >= 66 { 0o4321 } else { 0o1234 });
+    let c = score_id(&ps, &ids, &o);
+    let e = c.esassp;
+    assert_eq!((e.id_compared, e.id_wrong), (21, 1));
+    assert_eq!((e.idchg, e.idchg_unshown), (1, 0));
+    assert_eq!((e.idchg_p95, e.idchg_max), (6.0, 6.0));
+    let text = c.render("id");
+    assert!(
+        text.contains("1 of 21 updates = 4.7619% (limit 0.01%) FAIL"),
+        "{text}"
+    );
+    assert!(text.contains("1 changes, 0 never shown, p95 6.0 max 6.0 s (limit 15 s at 3 NM PASS, 24 s at 5 NM PASS)"), "{text}");
+    println!("{text}");
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_identity_change_delay_limits_and_unshown_changes() {
+    let ps = [path(1, 0.0, 0, 120)];
+    let ids = [ident(1, 0, 0o1234, 1), ident(1, 60, 0o4321, 1)];
+    // Shown at 80 s: 20 s, over 15 s and within 24 s.
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    set_ident(&mut o, 1, |t| if t >= 80 { 0o4321 } else { 0o1234 });
+    let text = score_id(&ps, &ids, &o).render("slow");
+    assert!(
+        text.contains("max 20.0 s (limit 15 s at 3 NM FAIL, 24 s at 5 NM PASS)"),
+        "{text}"
+    );
+    // Never shown.
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    set_ident(&mut o, 1, |_| 0o1234);
+    let c = score_id(&ps, &ids, &o);
+    assert_eq!((c.esassp.idchg, c.esassp.idchg_unshown), (1, 1));
+    assert!(c.render("never").contains("1 never shown"));
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_address_is_compared_only_for_an_aircraft_address_key() {
+    let ps = [path(1, 0.0, 0, 60)];
+    // A key that is an address, truth address another: every update wrong (11 scoring times).
+    let mut o = out();
+    follow(&mut o, 7, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 9)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 11));
+    // The matching address: compared, none wrong.
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 7)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 0));
+    // A radar handle has no address to compare, and no code here: nothing compared.
+    let mut o = out();
+    follow(&mut o, RADAR_KEY_BASE + 1, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 9)], &o);
+    assert_eq!(c.esassp.id_compared, 0);
+    // A radar handle with a wrong code is wrong; a track with no code and a truth code is not.
+    set_ident(&mut o, RADAR_KEY_BASE + 1, |_| 0o1111);
+    let c = score_id(&ps, &[ident(1, 0, 0o2222, NO_ADDR)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 11));
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn esassp_own_targets_reuse_the_scorecards_swaps_and_duplicates() {
+    let ps = [path(1, 0.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 60, EXACT);
+    let clean = score(&ps, &o);
+    let text = clean.render("own");
+    assert!(
+        text.ends_with(
+            "own targets: identity swaps 0 (target 0) PASS, duplicate tracks 0 (target 0) PASS"
+        ),
+        "{text}"
+    );
+    follow(&mut o, 2, &ps[0], 0, 60, (30.0, 0.0, 0.0));
+    let dup = score(&ps, &o);
+    assert_eq!(dup.duplicate_tracks, 1);
+    assert!(dup
+        .render("dup")
+        .ends_with("duplicate tracks 1 (target 0) FAIL"));
 }

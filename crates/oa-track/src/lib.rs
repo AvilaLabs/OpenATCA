@@ -32,8 +32,8 @@ pub mod shell;
 
 pub use crate::core::output_hash::{output_hash_into, OUTPUT_HASH_TAG};
 pub use crate::core::{
-    assoc, coarse, fixed_map, fusion_params, output_hash, params, radar, registration, scoring,
-    track_score, types,
+    assoc, coarse, esassp, fixed_map, fusion_params, output_hash, params, radar, registration,
+    scoring, track_score, types,
 };
 pub use crate::shell::{adsb, cat048, footprint, fusion, synth_truth};
 pub use oa_track_core::types::{

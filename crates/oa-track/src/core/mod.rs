@@ -6,6 +6,7 @@ pub mod assoc;
 pub mod cat048;
 pub mod coarse;
 pub(crate) mod coarse_polar;
+pub mod esassp;
 pub mod fixed_map;
 pub mod fusion_params;
 pub mod output_hash;

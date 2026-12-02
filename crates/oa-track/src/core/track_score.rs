@@ -58,6 +58,7 @@
 //!   that follow one another (the track replaced after a drop) are not duplicates; only those
 //!   alive together are.
 
+use crate::core::esassp::{esassp_of, Esassp, GridPt, Inputs, TruthIdent, VICINITY_3NM_M};
 use crate::core::params::NS_PER_S;
 use crate::core::types::{TrackOutput, O_HAS_ALT};
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
@@ -164,6 +165,8 @@ pub struct Scorecard {
     pub duplicate_tracks: u64,
     pub aircraft_with_duplicate: u64,
     pub duplicates_per_aircraft: f64,
+    /// The ESASSP metrics, after the fields above.
+    pub esassp: Esassp,
 }
 
 impl Scorecard {
@@ -194,7 +197,8 @@ impl Scorecard {
             self.duplicate_tracks,
             self.aircraft_with_duplicate,
             self.duplicates_per_aircraft,
-        )
+        ) + "\n"
+            + &self.esassp.render(self.swaps, self.duplicate_tracks)
     }
 }
 
@@ -212,6 +216,17 @@ struct Claim {
     key: u32,
     dist_m: f64,
     dalt_ft: f64,
+}
+
+/// What the claims leave behind for the metrics, by track key.
+#[derive(Default)]
+struct Notes {
+    /// Alive at some scoring time; true once it has claimed.
+    alive_seen: BTreeMap<u32, bool>,
+    /// The aircraft it claimed, in time order.
+    hist: BTreeMap<u32, Vec<u32>>,
+    /// Closest approach to any truth aircraft while alive and unclaiming, metres.
+    near: BTreeMap<u32, f64>,
 }
 
 /// Per-aircraft running state.
@@ -317,9 +332,13 @@ fn claims_at(
     group: &[TruthPoint],
     t: i64,
     p: &ScoreParams,
-    alive_seen: &mut BTreeMap<u32, bool>,
-    hist: &mut BTreeMap<u32, Vec<u32>>,
+    notes: &mut Notes,
 ) -> Vec<Claim> {
+    let Notes {
+        alive_seen,
+        hist,
+        near,
+    } = notes;
     let frames: Vec<Frame> = group
         .iter()
         .map(|g| frame_new(g.lat_deg, g.lon_deg))
@@ -368,6 +387,17 @@ fn claims_at(
             if let Some(g) = group.get(gi) {
                 hist.entry(key).or_default().push(g.id);
             }
+        } else {
+            // No claim: its closest truth aircraft within the ESASSP vicinity (R20).
+            let mut m = f64::INFINITY;
+            for &(_, gi) in lat_window(&by_lat, s.lat_deg, VICINITY_3NM_M) {
+                if let Some(f) = frames.get(gi) {
+                    let (e, n) = project(f, s.lat_deg, s.lon_deg);
+                    m = m.min(oa_ieee::sqrt(e * e + n * n));
+                }
+            }
+            let slot = near.entry(key).or_insert(f64::INFINITY);
+            *slot = slot.min(m);
         }
     }
     claims
@@ -376,20 +406,31 @@ fn claims_at(
 /// Scores the track rows of `out` against `truth` under `p`; see the module docs for every
 /// definition. `truth` may be in any order.
 pub fn score_tracks(truth: &[TruthPoint], out: &TrackOutput, p: &ScoreParams) -> Scorecard {
+    score_tracks_ident(truth, &[], out, p)
+}
+
+/// [`score_tracks`] with the truth identities, which the identity metrics of the ESASSP block
+/// need; with none they report nothing compared.
+pub fn score_tracks_ident(
+    truth: &[TruthPoint],
+    idents: &[TruthIdent],
+    out: &TrackOutput,
+    p: &ScoreParams,
+) -> Scorecard {
     let mut pts: Vec<TruthPoint> = truth.to_vec();
     pts.sort_by(|a, b| a.t_ns.cmp(&b.t_ns).then(a.id.cmp(&b.id)));
     let keys = rows_by_key(out);
     let drop_ns = i64::from(p.drop_scans).saturating_mul(p.scan_ns);
     let mut ac: BTreeMap<u32, Aircraft> = BTreeMap::new();
-    let mut alive_seen: BTreeMap<u32, bool> = BTreeMap::new();
-    let mut hist: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut notes = Notes::default();
+    let mut grid: Vec<GridPt> = Vec::new();
     let (mut horiz, mut vert) = (Vec::new(), Vec::new());
     let mut drops = 0u64;
     for group in pts.chunk_by(|a, b| a.t_ns == b.t_ns) {
         let Some(t) = group.first().map(|g| g.t_ns) else {
             continue;
         };
-        let mut claims = claims_at(out, &keys, group, t, p, &mut alive_seen, &mut hist);
+        let mut claims = claims_at(out, &keys, group, t, p, &mut notes);
         claims.sort_by(|a, b| {
             a.truth
                 .cmp(&b.truth)
@@ -403,6 +444,7 @@ pub fn score_tracks(truth: &[TruthPoint], out: &TrackOutput, p: &ScoreParams) ->
         }
         for (gi, g) in group.iter().enumerate() {
             let a = ac.entry(g.id).or_default();
+            let mut seg_start = !a.seen;
             if !a.seen {
                 a.seen = true;
                 a.first_t = t;
@@ -414,9 +456,14 @@ pub fn score_tracks(truth: &[TruthPoint], out: &TrackOutput, p: &ScoreParams) ->
                     drops += 1;
                 }
                 a.last_tracked_t = None;
+                seg_start = true;
             }
             a.last_t = t;
+            let (mut gkey, mut gdist) = (None, f64::NAN);
             if let Some(&(ci, count)) = primary.get(&gi) {
+                if let Some(c) = claims.get(ci) {
+                    (gkey, gdist) = (Some(c.key), c.dist_m);
+                }
                 if let Some(c) = claims.get(ci) {
                     horiz.push(c.dist_m);
                     vert.push(c.dalt_ft);
@@ -430,8 +477,20 @@ pub fn score_tracks(truth: &[TruthPoint], out: &TrackOutput, p: &ScoreParams) ->
                 a.first_tracked_t.get_or_insert(t);
                 a.max_dups = a.max_dups.max(count.saturating_sub(1));
             }
+            grid.push(GridPt {
+                id: g.id,
+                t_ns: t,
+                key: gkey,
+                dist_m: gdist,
+                seg_start,
+            });
         }
     }
+    let Notes {
+        alive_seen,
+        hist,
+        near,
+    } = notes;
     let mut card = Scorecard::default();
     let mut first_track = Vec::new();
     for a in ac.values() {
@@ -462,5 +521,23 @@ pub fn score_tracks(truth: &[TruthPoint], out: &TrackOutput, p: &ScoreParams) ->
     if card.tracked > 0 {
         card.duplicates_per_aircraft = card.duplicate_tracks as f64 / card.tracked as f64;
     }
+    let false_tracks: Vec<(u32, f64)> = alive_seen
+        .iter()
+        .filter(|&(_, &claimed)| !claimed)
+        .map(|(&k, _)| (k, near.get(&k).copied().unwrap_or(f64::INFINITY)))
+        .collect();
+    let span_ns = match (pts.first(), pts.last()) {
+        (Some(a), Some(b)) => b.t_ns.saturating_sub(a.t_ns),
+        _ => 0,
+    };
+    card.esassp = esassp_of(&Inputs {
+        grid: &grid,
+        out,
+        keys: &keys,
+        idents,
+        step_ns: p.step_ns,
+        false_tracks: &false_tracks,
+        span_ns,
+    });
     card
 }
