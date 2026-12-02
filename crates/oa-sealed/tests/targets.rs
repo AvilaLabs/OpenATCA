@@ -343,8 +343,9 @@ const ALLOW: &str = "seal-allow:";
 // Exactly25 annotated sites disappear; no retained read or allowance changes.
 // Train 65 removes 29 reviewed sites: oa-bench 11, oa-track-tools 14,
 // oa-legacy-traj 1 and oa-msaw-run 3; retained allowances and scanner are unchanged.
-// Memory report: two /proc reads (page table, status) in the scale tool.
-const ALLOW_COUNT: usize = 124;
+// Backlog stack: recorded-clip runner +2 and its sealed-read cleanup -1 (clip-tool-2), memory
+// report two /proc reads (page table, status) +2 (mem-measure-3); net +3.
+const ALLOW_COUNT: usize = 127;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.
