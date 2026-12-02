@@ -448,6 +448,11 @@ pub struct TrackOutput {
     pub capacity: usize,
     /// Rows lost because the table was full.
     pub overflow: u64,
+    /// When set, a row stamped before this time (Unix ns) is not stored: the consumer reads no
+    /// older row, so it takes no room and is not an overflow. It is counted in `skipped`.
+    pub keep_from_ns: Option<i64>,
+    /// Rows not stored because they were older than `keep_from_ns`.
+    pub skipped: u64,
     /// Time of the state, Unix ns.
     pub t_ns: Vec<i64>,
     pub addr: Vec<u32>,
@@ -492,6 +497,8 @@ pub fn output_checkpoint(source: &TrackOutput) -> Option<TrackOutput> {
     Some(TrackOutput {
         capacity: source.capacity,
         overflow: source.overflow,
+        keep_from_ns: source.keep_from_ns,
+        skipped: source.skipped,
         t_ns: crate::checkpoint_vec(&source.t_ns, source.capacity)?,
         addr: crate::checkpoint_vec(&source.addr, source.capacity)?,
         ident: crate::checkpoint_vec(&source.ident, source.capacity)?,
@@ -547,6 +554,8 @@ pub fn output_new(capacity: usize) -> TrackOutput {
     TrackOutput {
         capacity,
         overflow: 0,
+        keep_from_ns: None,
+        skipped: 0,
         t_ns: Vec::with_capacity(capacity),
         addr: Vec::with_capacity(capacity),
         ident: Vec::with_capacity(capacity),
@@ -605,6 +614,10 @@ pub fn output_clear(o: &mut TrackOutput) {
 /// the column lengths have remained aligned through `output_new`, `output_push` and
 /// [`output_clear`].
 pub fn output_push(o: &mut TrackOutput, r: &OutRow) {
+    if o.keep_from_ns.is_some_and(|from| r.t_ns < from) {
+        o.skipped = o.skipped.saturating_add(1);
+        return;
+    }
     if o.t_ns.len() >= o.capacity {
         o.overflow = o.overflow.saturating_add(1);
         return;
@@ -905,6 +918,37 @@ mod checkpoint_tests {
         assert_eq!(checkpoint, expected);
         output_push(&mut checkpoint, &next);
         assert_eq!(checkpoint, source);
+    }
+
+    // A row older than the keep time takes no room and is counted apart from overflow; a row at
+    // the keep time or later is stored. The checkpoint carries both fields.
+    // Mutation: `<` to `<=` or `>` on the keep test; skipped counting overflow; the fields
+    // dropped from output_checkpoint.
+    #[test]
+    fn output_push_skips_rows_older_than_the_keep_time_without_overflow() {
+        let mut out = output_new(1);
+        out.keep_from_ns = Some(1_000);
+        output_push(&mut out, &output_row(999, 0x10));
+        assert_eq!((out.t_ns.len(), out.overflow, out.skipped), (0, 0, 1));
+        output_push(&mut out, &output_row(1_000, 0x11));
+        assert_eq!(
+            (out.t_ns.clone(), out.overflow, out.skipped),
+            (vec![1_000], 0, 1)
+        );
+        // Full: an older row is still skipped, not an overflow; a kept row overflows.
+        output_push(&mut out, &output_row(0, 0x12));
+        assert_eq!((out.t_ns.len(), out.overflow, out.skipped), (1, 0, 2));
+        output_push(&mut out, &output_row(1_001, 0x13));
+        assert_eq!((out.t_ns.len(), out.overflow, out.skipped), (1, 1, 2));
+        let copy = output_checkpoint(&out).expect("checkpoint");
+        assert_eq!((copy.keep_from_ns, copy.skipped), (Some(1_000), 2));
+        // No keep time: every row is stored, however old.
+        let mut all = output_new(2);
+        output_push(&mut all, &output_row(i64::MIN, 0x14));
+        assert_eq!(
+            (all.t_ns.len(), all.skipped, all.keep_from_ns),
+            (1, 0, None)
+        );
     }
 
     // Mutation: return None/default from log_checkpoint.

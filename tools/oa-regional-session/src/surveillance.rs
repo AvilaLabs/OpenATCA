@@ -148,6 +148,16 @@ pub const fn gap_drain_rows(max_tracks: usize) -> usize {
     max_tracks * GAP_TICK_ROWS + MAX_OFFLINE_RECEIPT_ROWS
 }
 
+/// Tracker output rows a frame holds at `max_tracks`: the rows stamped at the frame's own time,
+/// which are the one tick of every live track (`max_tracks`) and the update rows of the cutoff
+/// ([`MAX_OFFLINE_RECEIPT_ROWS`]). Older rows are not stored (`TrackOutput::keep_from_ns`), so a
+/// 60 s receipt gap no longer needs [`gap_drain_rows`]. At 12,288 tracks: 12,288 + 8,192 =
+/// 20,480 (it was 745,472). A frame with more such rows overflows the table, counted, and is
+/// refused as before.
+pub const fn frame_drain_rows(max_tracks: usize) -> usize {
+    max_tracks + MAX_OFFLINE_RECEIPT_ROWS
+}
+
 /// Entries the tracker's log of ended tracks needs between two readings. The session empties it
 /// every frame (`account_frame_loss`), so it holds one frame's ends: every track that was live
 /// at the start (`max_tracks`) plus every track the frame's events can start (one per update row,
@@ -405,6 +415,10 @@ pub struct Surveillance {
     /// lost a row would leave them.
     #[cfg(test)]
     test_hidden_rows: Vec<u32>,
+    /// Test oracle: keep every tracker output row of a frame, as the table did before it dropped
+    /// the rows older than the frame (see `surveillance_begin`).
+    #[cfg(test)]
+    test_keep_all_rows: bool,
     /// Test fault injection: the least number of data blocks the frame reports not placed.
     #[cfg(test)]
     test_force_data_blocks: usize,
@@ -739,6 +753,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
+        #[cfg(test)]
+        test_keep_all_rows: source.test_keep_all_rows,
         #[cfg(test)]
         test_force_data_blocks: source.test_force_data_blocks,
     })
@@ -1522,6 +1538,8 @@ pub fn surveillance_new_with_profile_and_ca(
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
+        test_keep_all_rows: false,
+        #[cfg(test)]
         test_force_data_blocks: 0,
         previous_ns: None,
         frames: 0,
@@ -1949,6 +1967,15 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
         }
     }
     output_clear(&mut s.drain);
+    // The frame reads only the rows stamped at its own time (`prepare_current_frame_rows`), so
+    // the table keeps no older row: a long receipt gap's tick rows pass through it, counted in
+    // `skipped`, and the table holds one tick of the tracks and the cutoff's update rows
+    // ([`frame_drain_rows`]), not the whole gap ([`gap_drain_rows`]).
+    s.drain.keep_from_ns = Some(time_ns);
+    #[cfg(test)]
+    if s.test_keep_all_rows {
+        s.drain.keep_from_ns = None;
+    }
     s.ground_transitions_applied = 0;
     s.ground_transitions_unmatched = 0;
     s.ground_transitions_stale = 0;
@@ -12967,7 +12994,18 @@ mod tests {
     /// full 60 s, with `reports` of each aircraft in it. The output rows of that frame, or the
     /// refusal.
     fn rows_of_the_gap_frame(max_drain_rows: usize, reports: u32) -> Result<usize, String> {
+        gap_frame(max_drain_rows, reports, true).map(|(rows, _)| rows)
+    }
+
+    /// [`rows_of_the_gap_frame`] with the table keeping every row (`keep_all`, the oracle: the
+    /// table as it was) or only the rows of the frame's own time, and the frame's own text.
+    fn gap_frame(
+        max_drain_rows: usize,
+        reports: u32,
+        keep_all: bool,
+    ) -> Result<(usize, String), String> {
         let mut s = gap_session(4, max_drain_rows);
+        s.test_keep_all_rows = keep_all;
         let all: Vec<(u32, u32)> = (0..4).map(|k| (k, 1)).collect();
         for t_s in 1..=3 {
             loss_frame(&mut s, t_s, &all);
@@ -12988,8 +13026,8 @@ mod tests {
                 surveillance_event(&mut s, &event)?;
             }
         }
-        surveillance_finish(&mut s, None)?;
-        Ok(s.drain.t_ns.len())
+        let frame = surveillance_finish(&mut s, None)?;
+        Ok((s.drain.t_ns.len(), format!("{frame:?}")))
     }
 
     // Derivation: a gap of 60 s drains a tick row a second from each of 4 live tracks, 60 * 4 =
@@ -13011,6 +13049,27 @@ mod tests {
             assert!(rows <= gap_drain_rows(4));
         }
         assert_eq!(GAP_TICK_ROWS, 60);
+    }
+
+    // The table keeps only the rows of the frame's own time: of a 60 s gap with no report, the 4
+    // tick rows at the cutoff; with one report of each aircraft, those and the 4 update rows. The
+    // frame is the same text as when the table kept all the gap's rows (240, and 244 with the
+    // updates), a table of exactly the kept rows takes it, and 8 is the least table the session's
+    // ordinary frames take (4 tick rows and 4 update rows each).
+    // Mutation killed: the keep time one nanosecond off, `<` to `<=` in the push.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_sixty_second_gap_needs_only_the_rows_of_its_own_time_and_gives_the_same_frame() {
+        for (reports, kept_all, rows) in [(0u32, 240usize, 4usize), (1, 244, 8)] {
+            let (all, oracle) = gap_frame(4096, reports, true).expect("oracle frame");
+            assert_eq!(all, kept_all);
+            let (held, text) = gap_frame(4096, reports, false).expect("frame");
+            assert_eq!(held, rows, "reports {reports}");
+            assert_eq!(text, oracle, "reports {reports}");
+            assert_eq!(gap_frame(8, reports, false).map(|r| r.1), Ok(oracle));
+        }
+        assert_eq!(frame_drain_rows(4), 4 + MAX_OFFLINE_RECEIPT_ROWS);
+        assert_eq!(frame_drain_rows(12_288), 20_480);
     }
 
     // Derivation: the tracker's log of ended tracks is emptied after each frame's reading. Three
@@ -13048,6 +13107,7 @@ mod tests {
     fn the_tracker_log_capacity_is_one_frames_ends_and_never_above_the_output_table() {
         for (tracks, drain, want) in [
             (12_288usize, 745_472usize, 20_480usize),
+            (12_288, 20_480, 20_480),
             (32, 4_096, 4_096),
             (4_096, 262_144, 12_288),
             (10, 8_202, 8_202),
@@ -13062,7 +13122,7 @@ mod tests {
         }
         let profile = crate::runtime::RegionalRunProfile::scale_tracks().surveillance;
         assert_eq!(tracker_config_for_profile(profile).log_capacity, 20_480);
-        assert_eq!(tracker_config_for_profile(profile).out_capacity, 745_472);
+        assert_eq!(tracker_config_for_profile(profile).out_capacity, 20_480);
         assert_eq!(
             tracker_config_for_profile(DEFAULT_SURVEILLANCE_PROFILE).log_capacity,
             MAX_DRAIN_ROWS

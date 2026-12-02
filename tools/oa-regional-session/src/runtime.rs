@@ -555,8 +555,9 @@ impl RegionalRunProfile {
     /// ([`surveillance::required_candidate_capacity`]: 16 MiB, 5.2 times the densest measured load;
     /// it was 8,388,608 pairs of 16 B, 128 MiB, and before that all 75,491,328 pairs, 1.2 GiB), the open alerts
     /// and the closed-alert log ([`surveillance::SCALE_OPEN_ALERTS`]: 32,768, 4.6 times the
-    /// densest measured load; it was 196,608) and the output table to hold a 60 s gap of
-    /// the tracks ([`surveillance::gap_drain_rows`]: 745,472). The flight table stays at 8,192 plans: a track needs no
+    /// densest measured load; it was 196,608) and the output table to hold one frame's rows of
+    /// the tracks at the frame's time ([`surveillance::frame_drain_rows`]: 20,480; the tracker's
+    /// older rows of a 60 s gap are not stored, where all of them took 745,472). The flight table stays at 8,192 plans: a track needs no
     /// flight plan. Receipt cutoffs take the dense-cutoff ceiling of 8,192 events, above the
     /// 3,500 reports a second 10,000 aircraft at 1 to 5 s intervals produce on average.
     pub const fn scale_tracks() -> Self {
@@ -568,7 +569,7 @@ impl RegionalRunProfile {
         );
         profile.surveillance.max_open_alerts = surveillance::SCALE_OPEN_ALERTS;
         profile.surveillance.max_drain_rows =
-            surveillance::gap_drain_rows(surveillance::MAX_OFFLINE_TRACKS);
+            surveillance::frame_drain_rows(surveillance::MAX_OFFLINE_TRACKS);
         profile.max_events_per_receipt = RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
         profile
     }

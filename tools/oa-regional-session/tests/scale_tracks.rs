@@ -16,9 +16,10 @@ use oa_regional_session::runtime::{
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
 use oa_regional_session::surveillance::{
-    candidate_capacity, gap_drain_rows, open_alert_capacity, required_candidate_capacity,
-    ObservedTrack, SurveillanceConfig, CANDIDATE_TABLE_CEILING, MAX_OFFLINE_CANDIDATE_PAIRS,
-    MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS, OPEN_ALERTS_PER_TRACK, SCALE_OPEN_ALERTS,
+    candidate_capacity, frame_drain_rows, gap_drain_rows, open_alert_capacity,
+    required_candidate_capacity, ObservedTrack, SurveillanceConfig, CANDIDATE_TABLE_CEILING,
+    MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS, OPEN_ALERTS_PER_TRACK,
+    SCALE_OPEN_ALERTS,
 };
 
 // The capacities the gate needs, checked when this file compiles.
@@ -92,10 +93,11 @@ fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
     assert_eq!(profile.max_ca_work_per_frame, 8_388_608);
     assert_eq!(profile.max_candidate_pairs, 1_048_576);
     assert_eq!(profile.max_open_alerts, 32_768);
-    assert_eq!(profile.max_drain_rows, 745_472);
+    assert_eq!(profile.max_drain_rows, 20_480);
     assert!(profile.max_candidate_pairs >= 4 * 202_169);
     assert!(profile.max_open_alerts >= 4 * 7_186);
-    assert!(profile.max_drain_rows > 50 * 14_100);
+    // One frame's rows: a tick of every track and a cutoff's updates, 10,000 + 8,192 at the least.
+    assert!(profile.max_drain_rows >= frame_drain_rows(10_000));
     assert_eq!(profile.max_candidate_pairs, CANDIDATE_TABLE_CEILING);
     assert_eq!(profile.max_open_alerts, SCALE_OPEN_ALERTS);
     // A profile must hold the pairs one cycle can find, never more than the ceiling.
@@ -131,6 +133,10 @@ fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
     assert_eq!(gap_drain_rows(10_000), 608_192);
     assert_eq!(gap_drain_rows(0), 8_192);
     assert_eq!(gap_drain_rows(MAX_OFFLINE_TRACKS), 745_472);
+    // The scale profile's table holds one frame's rows, not a gap's.
+    assert_eq!(frame_drain_rows(MAX_OFFLINE_TRACKS), 20_480);
+    assert_eq!(frame_drain_rows(0), 8_192);
+    assert_eq!(frame_drain_rows(10_000), 18_192);
     // The small profiles keep their own capacities.
     let small = oa_regional_session::surveillance::DEFAULT_SURVEILLANCE_PROFILE;
     assert_eq!(
@@ -292,20 +298,21 @@ fn small_gap_config() -> RunConfig {
 
 // REQ: OA-REG-061
 #[test]
-fn a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken() {
-    // 300 aircraft over a 30 s gap emit about 9,000 tick rows. A table of 4,096 cannot hold
-    // them: the cutoff is refused with its reason, never half applied.
+fn a_gap_of_any_length_is_taken_on_a_table_of_one_cutoff() {
+    // The table holds the rows at the cutoff's own time, not the rows of the gap before it: a
+    // 30 s gap of 300 aircraft gives about 9,000 tick rows, and a table of exactly the tracks
+    // (one tick row each at the cutoff) takes it. Every aircraft is still tracked (coasting, not
+    // dropped: the tracker drops one only after 60 s without an update).
     let mut small = RegionalRunProfile::scale_tracks();
-    small.surveillance.max_tracks = 512;
-    small.surveillance.max_drain_rows = 4_096;
-    let refused = gap_probe(&small_gap_config(), small, 30).unwrap();
-    assert_eq!(refused.tracks_before, 300);
-    assert_eq!(refused.refusal.as_deref(), Some("tracker output lost work"));
-    // The same gap on the scale profile's table is taken, and every aircraft is still tracked
-    // (coasting, not dropped: the tracker drops one only after 60 s without an update).
-    let taken = gap_probe(&small_gap_config(), RegionalRunProfile::scale_tracks(), 30).unwrap();
+    small.surveillance.max_tracks = 300;
+    small.surveillance.max_drain_rows = 300;
+    let taken = gap_probe(&small_gap_config(), small, 30).unwrap();
     assert_eq!(taken.refusal, None);
+    assert_eq!(taken.tracks_before, 300);
     assert_eq!(taken.tracks_after, 300);
+    let scale = gap_probe(&small_gap_config(), RegionalRunProfile::scale_tracks(), 30).unwrap();
+    assert_eq!(scale.refusal, None);
+    assert_eq!(scale.tracks_after, 300);
 }
 
 // REQ: OA-REG-061
@@ -367,17 +374,19 @@ fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
 
 // REQ: OA-REG-061
 #[test]
-#[ignore = "full scale: a minute in the test profile; also shows why the output table was raised"]
-fn a_sixty_second_gap_at_ten_thousand_tracks_is_taken_only_on_the_scale_profile() {
+#[ignore = "full scale: a minute in the test profile"]
+fn a_sixty_second_gap_at_ten_thousand_tracks_is_taken_on_the_cutoff_sized_table() {
     let mut cfg = config(LoadVariant::Conus, 10_000, 0);
     cfg.warmup_s = 30;
     let taken = gap_probe(&cfg, RegionalRunProfile::scale_tracks(), 60).unwrap();
     assert_eq!(taken.refusal, None);
     assert_eq!(taken.tracks_before, 10_000);
-    let mut old = RegionalRunProfile::scale_tracks();
-    old.surveillance.max_drain_rows = 262_144;
-    let refused = gap_probe(&cfg, old, 60).unwrap();
-    assert_eq!(refused.refusal.as_deref(), Some("tracker output lost work"));
+    // The table of the tracks alone takes the same gap: its tick rows are not stored.
+    let mut small = RegionalRunProfile::scale_tracks();
+    small.surveillance.max_drain_rows = MAX_OFFLINE_TRACKS;
+    let held = gap_probe(&cfg, small, 60).unwrap();
+    assert_eq!(held.refusal, None);
+    assert_eq!(held.tracks_after, taken.tracks_after);
 }
 
 fn evidence(count: usize) -> Vec<FlightEvidence> {
