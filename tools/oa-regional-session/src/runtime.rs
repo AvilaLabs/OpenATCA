@@ -390,7 +390,46 @@ pub struct PhaseCandidateTotals {
 }
 
 impl RegionalRuntime {
-    fn checkpoint_clone(&self) -> Result<Self, String> {
+    /// Reads the size of every structure the runtime holds, for the scale tool's memory report.
+    /// Read only; nothing in the runtime uses it.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        use crate::scale_memory::RUNTIME;
+        crate::flight::memory_rows(&self.flights, rows);
+        crate::surveillance::memory_rows(&self.surveillance, rows);
+        let r = &self.routes;
+        rows.vec(RUNTIME, "route store: revisions", &r.revisions);
+        rows.vec(RUNTIME, "route store: refusal fences", &r.route_refusals);
+        rows.vec(
+            RUNTIME,
+            "route store: history expiries",
+            &r.history_expiries,
+        );
+        rows.vec(RUNTIME, "route store: cursors", &r.cursors);
+        rows.vec(
+            RUNTIME,
+            "route store: cursor text hashes",
+            &r.cursor_text_hashes,
+        );
+        rows.vec(RUNTIME, "runtime.views (target views)", &self.views);
+        rows.vec(RUNTIME, "runtime.observed", &self.observed);
+        rows.vec(RUNTIME, "runtime.known_flights", &self.known_flights);
+        rows.string(RUNTIME, "runtime.console_text", &self.console_text);
+        rows.fixed(
+            RUNTIME,
+            "runtime.quarantine_queue (inline array)",
+            &self.quarantine_queue,
+        );
+    }
+
+    /// The airspace model the runtime holds and the one its scope replay holds.
+    pub(crate) fn memory_models(&self) -> (&Model, &Model) {
+        (
+            &self.model,
+            crate::surveillance::scope_model(&self.surveillance),
+        )
+    }
+
+    pub(crate) fn checkpoint_clone(&self) -> Result<Self, String> {
         Ok(Self {
             model: self.model.clone(),
             adaptation_sha256: self.adaptation_sha256,

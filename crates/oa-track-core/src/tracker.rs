@@ -393,6 +393,88 @@ pub fn tracker_counts(t: &Tracker) -> (usize, usize) {
     c
 }
 
+/// Read-only views of every buffer the tracker reserved except its log ([`tracker_log`]), for the
+/// memory report of the scale tool: the tool counts each buffer's capacity, length and element
+/// size. The per-track columns are `high` slots deep in use, the key index `active` entries.
+/// Allocation-free; nothing in the tracker reads it. A7.2: cold struct (built on demand).
+pub struct TrackerBuffers<'a> {
+    /// One past the highest slot ever used.
+    pub high: usize,
+    /// Tracks now.
+    pub active: usize,
+    /// Far-ahead measurements held.
+    pub held_n: usize,
+    pub held: &'a Vec<Measurement>,
+    pub key: &'a Vec<u32>,
+    pub ident: &'a Vec<u16>,
+    pub ident_ns: &'a Vec<i64>,
+    pub ident_conflict: &'a Vec<u8>,
+    pub state: &'a Vec<u8>,
+    pub first_ns: &'a Vec<i64>,
+    pub confirmed_ns: &'a Vec<i64>,
+    pub last_ns: &'a Vec<i64>,
+    pub disagree_until_ns: &'a Vec<i64>,
+    pub expected_ns: &'a Vec<i64>,
+    pub updates: &'a Vec<u32>,
+    pub hits: &'a Vec<u8>,
+    pub cur: &'a Vec<Filter>,
+    pub ring_len: &'a Vec<u8>,
+    pub ring_head: &'a Vec<u8>,
+    pub cat: &'a Vec<CategoryState>,
+    pub anchor: &'a Vec<Filter>,
+    pub ring_m: &'a Vec<Measurement>,
+    pub mv_on: &'a Vec<u8>,
+    pub mv_start_ns: &'a Vec<i64>,
+    pub mv_first_ns: &'a Vec<i64>,
+    pub mv_first_sens: &'a Vec<u16>,
+    pub mv_old_vote_ns: &'a Vec<i64>,
+    pub mv_resync_until_ns: &'a Vec<i64>,
+    pub mv_snap: &'a Vec<u32>,
+    pub snaps: &'a Vec<TrackSnap>,
+    pub snap_free: &'a Vec<u32>,
+    pub free: &'a Vec<u32>,
+    pub index: &'a Vec<u32>,
+}
+
+/// The buffers of the tracker, read only.
+pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
+    TrackerBuffers {
+        high: t.high,
+        active: t.active,
+        held_n: t.held_n,
+        held: &t.held,
+        key: &t.key,
+        ident: &t.ident,
+        ident_ns: &t.ident_ns,
+        ident_conflict: &t.ident_conflict,
+        state: &t.state,
+        first_ns: &t.first_ns,
+        confirmed_ns: &t.confirmed_ns,
+        last_ns: &t.last_ns,
+        disagree_until_ns: &t.disagree_until_ns,
+        expected_ns: &t.expected_ns,
+        updates: &t.updates,
+        hits: &t.hits,
+        cur: &t.cur,
+        ring_len: &t.ring_len,
+        ring_head: &t.ring_head,
+        cat: &t.cat,
+        anchor: &t.anchor,
+        ring_m: &t.ring_m,
+        mv_on: &t.mv_on,
+        mv_start_ns: &t.mv_start_ns,
+        mv_first_ns: &t.mv_first_ns,
+        mv_first_sens: &t.mv_first_sens,
+        mv_old_vote_ns: &t.mv_old_vote_ns,
+        mv_resync_until_ns: &t.mv_resync_until_ns,
+        mv_snap: &t.mv_snap,
+        snaps: &t.snaps,
+        snap_free: &t.snap_free,
+        free: &t.free,
+        index: &t.index,
+    }
+}
+
 /// Capacities of the tracker's buffers in stable field order. This fixed array does not allocate,
 /// inspect pointer identity, or detect same-capacity reallocation. Complete allocation evidence
 /// is provided by the separate counting-allocator gate. Test-only because allocator-selected
@@ -1179,7 +1261,7 @@ const NO_SNAP: u32 = u32::MAX;
 /// periods): a rollback must not undo what a radar said in between.
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct TrackSnap {
+pub struct TrackSnap {
     cur: Filter,
     anchor: Filter,
     ring: [Measurement; RING_DEPTH],

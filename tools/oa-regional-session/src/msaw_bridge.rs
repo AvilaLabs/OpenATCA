@@ -171,6 +171,22 @@ pub struct RegionalMsaw {
     cifp: Option<regional::CifpIdentity>,
 }
 
+/// The sizes of the MSAW service's buffers, for the scale tool's memory report. The floors (hash
+/// maps of terrain and obstacle cells) are not counted.
+pub(crate) fn memory_rows(service: &RegionalMsaw, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    let b = oa_msaw::msaw_buffers(&service.state);
+    rows.vec(RUNTIME, "MSAW corridor index", b.corridors);
+    rows.vec(RUNTIME, "MSAW planned tracks", b.plan);
+    rows.vec(RUNTIME, "MSAW sample points", b.points);
+    rows.vec(RUNTIME, "MSAW accepted rows", b.scratch);
+    rows.vec(RUNTIME, "MSAW open alerts", b.open);
+    rows.vec(RUNTIME, "MSAW closed-alert log", &service.alerts.items);
+    rows.vec(RUNTIME, "MSAW skip log", &service.skips.items);
+    rows.vec(RUNTIME, "MSAW bridge rows", &service.rows);
+    rows.vec(RUNTIME, "MSAW bridge floor samples", &service.samples);
+}
+
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
     Ok(RegionalMsaw {
         state: oa_msaw::msaw_checkpoint(&service.state)

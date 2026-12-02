@@ -173,6 +173,11 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
     })
 }
 
+/// The airspace model the replay holds, read only: the scale tool's memory report walks it.
+pub fn replay_model(r: &Replay) -> &Model {
+    &r.model
+}
+
 /// Health telemetry supplied by the scope producer as of the frame time. The historical replay
 /// command uses [`replay_build`] because its clip provides traffic observations only.
 #[derive(Clone, Copy, Debug)]

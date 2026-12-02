@@ -39,6 +39,27 @@ pub struct MsawState {
     pub(crate) lost_input: u64,
 }
 
+/// Read-only views of the buffers of the net's state, for the memory report of the scale tool.
+/// Allocation-free; nothing in the state reads it. A7.2: cold struct (built on demand).
+pub struct MsawBuffers<'a> {
+    pub corridors: &'a Vec<(i32, i32, u16)>,
+    pub plan: &'a Vec<MsawTrack>,
+    pub points: &'a Vec<SamplePoint>,
+    pub scratch: &'a Vec<MsawTrack>,
+    pub open: &'a Vec<Alert>,
+}
+
+/// The buffers of the net's state, read only.
+pub fn msaw_buffers(st: &MsawState) -> MsawBuffers<'_> {
+    MsawBuffers {
+        corridors: st.cidx.entries(),
+        plan: &st.plan,
+        points: &st.points,
+        scratch: &st.scratch,
+        open: &st.open,
+    }
+}
+
 /// Copies one in-progress cycle for a caller-owned transaction while preserving every
 /// preallocated table capacity. `None` means the checkpoint allocation was refused.
 pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {

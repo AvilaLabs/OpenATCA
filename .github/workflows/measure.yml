@@ -16,6 +16,10 @@ on:
         description: Also measure with the scope drawn (--render)
         type: boolean
         default: false
+      memory_report:
+        description: Also run the head side with --memory --stages and attach the per-structure report
+        required: false
+        default: 'false'
 permissions:
   contents: read
 jobs:
@@ -78,3 +82,23 @@ jobs:
           wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/scale-render.err" | awk '{print $NF}')
           printf '%s (render): peak resident %s KiB (%s MiB), wall %s\n' "$SIDE" "$hwm" "$((hwm / 1024))" "$wall" | tee -a "$GITHUB_STEP_SUMMARY"
           tail -n 20 "$RUNNER_TEMP/scale-render.out"
+      - name: Per-structure memory report and stage times, head side
+        if: ${{ matrix.side == 'head' && inputs.memory_report == 'true' }}
+        run: |
+          set -euo pipefail
+          target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 --memory --stages \
+            > "$RUNNER_TEMP/memory.tsv" 2> "$RUNNER_TEMP/memory.err"
+          {
+            echo '### Per-structure memory report (head)'
+            echo '```'
+            cat "$RUNNER_TEMP/memory.tsv"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/memory.tsv" memory-report.tsv
+      - name: Attach the memory report
+        if: ${{ matrix.side == 'head' && inputs.memory_report == 'true' }}
+        # Pinned to the commit the CI workflow uses.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: memory-report
+          path: memory-report.tsv

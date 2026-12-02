@@ -354,6 +354,47 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
     })
 }
 
+/// Read-only views of every buffer of the conflict-alert state, for the memory report of the scale
+/// tool. Allocation-free; nothing in the state reads it. A7.2: cold struct (built on demand).
+pub struct CaBuffers<'a> {
+    pub lon_cells: &'a Vec<u32>,
+    pub first_cell: &'a Vec<u32>,
+    pub cos_edge: &'a Vec<f64>,
+    pub scratch: &'a Vec<CaTrack>,
+    pub obs: &'a Vec<CaTrack>,
+    pub cos_lat: &'a Vec<f64>,
+    pub tan_lat: &'a Vec<f64>,
+    pub unit: &'a Vec<[f64; 3]>,
+    pub speed: &'a Vec<f64>,
+    pub frames: &'a Vec<Option<Frame>>,
+    pub keys: &'a Vec<u64>,
+    pub cands: &'a Vec<Cand>,
+    pub open: &'a Vec<Alert>,
+    pub alt_prev: &'a Vec<AltRec>,
+    pub alt_next: &'a Vec<AltRec>,
+}
+
+/// The buffers of the conflict-alert state, read only.
+pub fn ca_buffers(st: &CaState) -> CaBuffers<'_> {
+    CaBuffers {
+        lon_cells: &st.lon_cells,
+        first_cell: &st.first_cell,
+        cos_edge: &st.cos_edge,
+        scratch: &st.scratch,
+        obs: &st.obs,
+        cos_lat: &st.cos_lat,
+        tan_lat: &st.tan_lat,
+        unit: &st.unit,
+        speed: &st.speed,
+        frames: &st.frames,
+        keys: &st.keys,
+        cands: &st.cands,
+        open: &st.open,
+        alt_prev: &st.alt_prev,
+        alt_next: &st.alt_next,
+    }
+}
+
 /// Alerts open now.
 pub fn ca_open_len(st: &CaState) -> usize {
     st.open.len()

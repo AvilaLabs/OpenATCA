@@ -432,6 +432,236 @@ pub struct CaRunSettings {
     pub preset_sha256: Option<[u8; 32]>,
 }
 
+/// The airspace model the surveillance's scope replay holds (a second copy of the runtime's).
+pub(crate) fn scope_model(s: &Surveillance) -> &Model {
+    oa_scope_replay::frame::replay_model(&s.scope)
+}
+
+/// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
+/// only; nothing in the session uses it. Not counted, because they are private to their crates:
+/// the scope's target set, scene index and scratch.
+pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    tracker_memory_rows(s, rows);
+    let c = oa_ca::ca_buffers(&s.ca);
+    rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
+    rows.vec(RUNTIME, "CA grid cell tables", c.first_cell);
+    rows.vec(RUNTIME, "CA grid cell tables", c.cos_edge);
+    rows.vec(RUNTIME, "CA per-track tables", c.scratch);
+    rows.vec(RUNTIME, "CA per-track tables", c.obs);
+    rows.vec(RUNTIME, "CA per-track tables", c.cos_lat);
+    rows.vec(RUNTIME, "CA per-track tables", c.tan_lat);
+    rows.vec(RUNTIME, "CA per-track tables", c.unit);
+    rows.vec(RUNTIME, "CA per-track tables", c.speed);
+    rows.vec(RUNTIME, "CA per-track tables", c.frames);
+    rows.vec(RUNTIME, "CA per-track tables", c.keys);
+    rows.vec(RUNTIME, "CA candidate pairs", c.cands);
+    rows.vec(RUNTIME, "CA open alerts", c.open);
+    rows.vec(RUNTIME, "CA altitude records", c.alt_prev);
+    rows.vec(RUNTIME, "CA altitude records", c.alt_next);
+    rows.vec(
+        RUNTIME,
+        "closed-alert log (AlertLog.items)",
+        &s.alerts.items,
+    );
+    rows.vec(RUNTIME, "altitude-loss event log", &s.events.items);
+    rows.fixed(RUNTIME, "CA state table (StateTable, inline)", &s.states);
+    rows.fixed(RUNTIME, "inhibit table (boxed)", &*s.inhibits);
+    rows.fixed(RUNTIME, "ended alert controls (boxed)", &*s.ended_controls);
+    let replay = &s.scope;
+    rows.vec(RUNTIME, "scope raster pixels (Replay.buf)", &replay.buf);
+    list_rows(&replay.list, rows);
+    rows.lower_bound(
+        RUNTIME,
+        "baro_seen map",
+        core::mem::size_of::<u32>() + core::mem::size_of::<BaroEvidence>(),
+        s.baro_seen.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "track_callsigns map",
+        core::mem::size_of::<u32>() + core::mem::size_of::<TrackCallsignEvidence>(),
+        s.track_callsigns.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "ground_transitions map",
+        core::mem::size_of::<u32>() + core::mem::size_of::<GroundCausality>(),
+        s.ground_transitions.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.vec(RUNTIME, "traffic_blocks", &s.traffic_blocks);
+    rows.vec(RUNTIME, "symbol_only_targets", &s.symbol_only_targets);
+    rows.vec(RUNTIME, "notice_lost_tracks", &s.notice_lost_tracks);
+    if let Some(live) = &s.outage_tracks {
+        rows.vec(RUNTIME, "outage_tracks", live);
+    }
+    if let Some(msaw) = &s.msaw {
+        crate::msaw_bridge::memory_rows(msaw, rows);
+    }
+}
+
+/// The tracker's buffers, its log of ended tracks and the drain table.
+fn tracker_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    let b = oa_track::tracker_buffers(&s.tracker);
+    // The pool's use is sampled at a frame's end; the tracker counts its own peak, exactly.
+    let peak_moves = usize::try_from(oa_track::tracker_stats(&s.tracker).moves_peak_active)
+        .unwrap_or(usize::MAX);
+    let pool_taken = b
+        .snaps
+        .len()
+        .saturating_sub(b.snap_free.len())
+        .max(peak_moves);
+    // The per-track columns count the slots ever used, which never fall.
+    let slots = b.high;
+    rows.col(RUNTIME, "tracker held run buffer", b.held, b.held_n);
+    rows.col(RUNTIME, "tracker per-track columns", b.key, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.ident, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.ident_ns, slots);
+    rows.col(
+        RUNTIME,
+        "tracker per-track columns",
+        b.ident_conflict,
+        slots,
+    );
+    rows.col(RUNTIME, "tracker per-track columns", b.state, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.first_ns, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.confirmed_ns, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.last_ns, slots);
+    rows.col(
+        RUNTIME,
+        "tracker per-track columns",
+        b.disagree_until_ns,
+        slots,
+    );
+    rows.col(RUNTIME, "tracker per-track columns", b.expected_ns, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.updates, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.hits, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.ring_len, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.ring_head, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.mv_on, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.mv_start_ns, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.mv_first_ns, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.mv_first_sens, slots);
+    rows.col(
+        RUNTIME,
+        "tracker per-track columns",
+        b.mv_old_vote_ns,
+        slots,
+    );
+    rows.col(
+        RUNTIME,
+        "tracker per-track columns",
+        b.mv_resync_until_ns,
+        slots,
+    );
+    rows.col(RUNTIME, "tracker per-track columns", b.mv_snap, slots);
+    rows.col(RUNTIME, "tracker per-track columns", b.cat, slots);
+    rows.col(RUNTIME, "tracker filter state (cur)", b.cur, slots);
+    rows.col(RUNTIME, "tracker filter state (anchor)", b.anchor, slots);
+    rows.col(
+        RUNTIME,
+        "tracker measurement ring",
+        b.ring_m,
+        slots.saturating_mul(oa_track::params::RING_DEPTH),
+    );
+    rows.col(
+        RUNTIME,
+        "tracker snapshot pool (snaps)",
+        b.snaps,
+        pool_taken,
+    );
+    rows.col(
+        RUNTIME,
+        "tracker snapshot pool (free stack)",
+        b.snap_free,
+        pool_taken,
+    );
+    rows.col(
+        RUNTIME,
+        "tracker free-slot stack",
+        b.free,
+        b.key.len().saturating_sub(b.free.len()),
+    );
+    rows.col(RUNTIME, "tracker key index", b.index, b.active);
+    let log = oa_track::tracker_log(&s.tracker);
+    let name = "tracker log of ended tracks";
+    rows.vec(RUNTIME, name, &log.addr);
+    rows.vec(RUNTIME, name, &log.first_ns);
+    rows.vec(RUNTIME, name, &log.confirmed_ns);
+    rows.vec(RUNTIME, name, &log.last_ns);
+    rows.vec(RUNTIME, name, &log.updates);
+    rows.vec(RUNTIME, name, &log.reason);
+    let d = &s.drain;
+    let name = "tracker drain rows (TrackOutput)";
+    rows.vec(RUNTIME, name, &d.t_ns);
+    rows.vec(RUNTIME, name, &d.addr);
+    rows.vec(RUNTIME, name, &d.ident);
+    rows.vec(RUNTIME, name, &d.ident_ns);
+    rows.vec(RUNTIME, name, &d.ident_conflict);
+    rows.vec(RUNTIME, name, &d.lat_e7);
+    rows.vec(RUNTIME, name, &d.lon_e7);
+    rows.vec(RUNTIME, name, &d.vel_east_mps);
+    rows.vec(RUNTIME, name, &d.vel_north_mps);
+    rows.vec(RUNTIME, name, &d.pos_cov_m2);
+    rows.vec(RUNTIME, name, &d.vel_cov_m2s2);
+    rows.vec(RUNTIME, name, &d.turn_rate_rps);
+    rows.vec(RUNTIME, name, &d.alt_ft);
+    rows.vec(RUNTIME, name, &d.alt_var_ft2);
+    rows.vec(RUNTIME, name, &d.vrate_fpm);
+    rows.vec(RUNTIME, name, &d.vrate_var_fps2);
+    rows.vec(RUNTIME, name, &d.mu_h);
+    rows.vec(RUNTIME, name, &d.mu_v);
+    rows.vec(RUNTIME, name, &d.flags);
+}
+
+/// The columns of a display list.
+fn list_rows(l: &oa_display::core::list::DisplayList, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    let name = "scope display list: lines";
+    rows.vec(RUNTIME, name, &l.lines.x0);
+    rows.vec(RUNTIME, name, &l.lines.y0);
+    rows.vec(RUNTIME, name, &l.lines.x1);
+    rows.vec(RUNTIME, name, &l.lines.y1);
+    rows.vec(RUNTIME, name, &l.lines.colour);
+    rows.vec(RUNTIME, name, &l.lines.layer);
+    rows.vec(RUNTIME, name, &l.lines.width);
+    let name = "scope display list: rects";
+    rows.vec(RUNTIME, name, &l.rects.x0);
+    rows.vec(RUNTIME, name, &l.rects.y0);
+    rows.vec(RUNTIME, name, &l.rects.x1);
+    rows.vec(RUNTIME, name, &l.rects.y1);
+    rows.vec(RUNTIME, name, &l.rects.colour);
+    rows.vec(RUNTIME, name, &l.rects.layer);
+    let name = "scope display list: circles";
+    rows.vec(RUNTIME, name, &l.circles.x);
+    rows.vec(RUNTIME, name, &l.circles.y);
+    rows.vec(RUNTIME, name, &l.circles.r);
+    rows.vec(RUNTIME, name, &l.circles.colour);
+    rows.vec(RUNTIME, name, &l.circles.layer);
+    let name = "scope display list: polylines";
+    rows.vec(RUNTIME, name, &l.polylines.start);
+    rows.vec(RUNTIME, name, &l.polylines.len);
+    rows.vec(RUNTIME, name, &l.polylines.colour);
+    rows.vec(RUNTIME, name, &l.polylines.layer);
+    rows.vec(RUNTIME, name, &l.polylines.width);
+    rows.vec(RUNTIME, name, &l.poly_x);
+    rows.vec(RUNTIME, name, &l.poly_y);
+    let name = "scope display list: texts";
+    rows.vec(RUNTIME, name, &l.texts.x);
+    rows.vec(RUNTIME, name, &l.texts.y);
+    rows.vec(RUNTIME, name, &l.texts.size);
+    rows.vec(RUNTIME, name, &l.texts.align);
+    rows.vec(RUNTIME, name, &l.texts.start);
+    rows.vec(RUNTIME, name, &l.texts.len);
+    rows.vec(RUNTIME, name, &l.texts.colour);
+    rows.vec(RUNTIME, name, &l.texts.layer);
+    rows.string(RUNTIME, name, &l.text);
+}
+
 pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
     let mut alerts = source.alerts.clone();
     alerts.items =

@@ -59,6 +59,11 @@ impl CorridorIndex {
         self.entries.is_empty()
     }
 
+    /// The entries, read only: for the memory report of the scale tool.
+    pub fn entries(&self) -> &Vec<(i32, i32, u16)> {
+        &self.entries
+    }
+
     pub fn checkpoint(&self) -> Option<Self> {
         let mut entries = Vec::new();
         entries.try_reserve_exact(self.entries.len()).ok()?;

@@ -12,6 +12,7 @@ use crate::runtime::{
     RegionalRunProfile, RegionalRuntime,
 };
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad, CLUSTER_LAT_E7, CLUSTER_LON_E7};
+use crate::scale_memory::{MemoryReport, MemorySampler};
 use crate::session::ReceiptBatch;
 use crate::surveillance::SurveillanceConfig;
 use std::time::Instant;
@@ -284,7 +285,37 @@ impl CaReference {
 /// Runs the load through the real runtime and measures every frame. `sink` sees each sample as
 /// it is taken (the tool prints progress from it).
 pub fn run(config: &RunConfig, sink: impl FnMut(&FrameSample)) -> Result<RunResult, String> {
-    run_profile(config, profile_for(config.render), sink)
+    run_profile(config, profile_for(config.render), sink, None, &mut |_| {})
+}
+
+/// As [`run`], reading the size of every structure after each frame (the per-structure memory
+/// report). The frames it computes are the frames [`run`] computes.
+pub fn run_with_report(
+    config: &RunConfig,
+    sink: impl FnMut(&FrameSample),
+) -> Result<(RunResult, MemoryReport), String> {
+    let (result, report) = run_observed(config, true, sink, |_| {})?;
+    let report = report.ok_or("memory report missing")?;
+    Ok((result, report))
+}
+
+/// As [`run`], with the memory report on or off and `observe` shown every frame as it is computed
+/// (a test compares the frames of a run with the report on and off).
+pub fn run_observed(
+    config: &RunConfig,
+    memory: bool,
+    sink: impl FnMut(&FrameSample),
+    mut observe: impl FnMut(&RegionalFrame),
+) -> Result<(RunResult, Option<MemoryReport>), String> {
+    let mut sampler = memory.then(MemorySampler::new);
+    let result = run_profile(
+        config,
+        profile_for(config.render),
+        sink,
+        sampler.as_mut(),
+        &mut observe,
+    )?;
+    Ok((result, sampler.map(MemorySampler::finish)))
 }
 
 /// As [`run`], on a profile whose track table holds `max_tracks`: the way to run a load past a
@@ -292,7 +323,7 @@ pub fn run(config: &RunConfig, sink: impl FnMut(&FrameSample)) -> Result<RunResu
 pub fn run_with_capacity(config: &RunConfig, max_tracks: usize) -> Result<RunResult, String> {
     let mut profile = profile_for(config.render);
     profile.surveillance.max_tracks = max_tracks;
-    run_profile(config, profile, |_| {})
+    run_profile(config, profile, |_| {}, None, &mut |_| {})
 }
 
 /// A runtime of the scale test's synthetic adaptation under `view`, with the synthetic terrain
@@ -402,11 +433,16 @@ fn run_profile(
     config: &RunConfig,
     profile: RegionalRunProfile,
     mut sink: impl FnMut(&FrameSample),
+    mut memory: Option<&mut MemorySampler>,
+    observe: &mut dyn FnMut(&RegionalFrame),
 ) -> Result<RunResult, String> {
     let load_start = load_average();
     let started = Instant::now();
     let (load, mut runtime) = start(config, profile)?;
     let setup_s = started.elapsed().as_secs_f64();
+    if let Some(sampler) = memory.as_deref_mut() {
+        sampler.stage("after the runtime is built");
+    }
     let total = config.warmup_s + config.seconds;
     let mut frames = Vec::with_capacity(total as usize);
     let mut reference = if config.ca_reference {
@@ -423,8 +459,23 @@ fn run_profile(
         if let Some(text) = frame.surveillance.warnings.first() {
             last_warning.clone_from(text);
         }
+        if let Some(sampler) = memory.as_deref_mut() {
+            sampler.sample(&runtime, &frame);
+        }
+        if let Some(sampler) = memory.as_deref_mut() {
+            if second == 1 {
+                sampler.stage("after the first frame");
+            }
+            if second == config.warmup_s {
+                sampler.stage("end of warm-up");
+            }
+        }
+        observe(&frame);
         sink(&sample);
         frames.push(sample);
+    }
+    if let Some(sampler) = memory {
+        sampler.clone_probe(&runtime)?;
     }
     Ok(RunResult {
         config: *config,

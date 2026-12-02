@@ -1,17 +1,18 @@
 //! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
 //!
 //! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
-//! [--seed N] [--render] [--msaw] [--clip FILE ...]` runs a deterministic synthetic ADS-B load through the real
+//! [--seed N] [--render] [--msaw] [--memory] [--stages] [--clip FILE ...]` runs a deterministic synthetic ADS-B load through the real
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
 
 use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
-use oa_regional_session::scale_run::{report, run, RunConfig};
+use oa_regional_session::scale_run::{report, run, run_with_report, RunConfig};
+use oa_regional_session::scale_stages::stage_table;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--stages] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -24,6 +25,8 @@ struct Args {
     ca_reference: bool,
     progress: bool,
     clip: ClipArgs,
+    memory: bool,
+    stages: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -45,6 +48,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         ca_reference: false,
         progress: false,
         clip: ClipArgs::default(),
+        memory: false,
+        stages: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -64,6 +69,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--msaw" => out.msaw = true,
             "--ca-reference" => out.ca_reference = true,
             "--progress" => out.progress = true,
+            "--memory" => out.memory = true,
+            "--stages" => {
+                out.stages = true;
+                out.ca_reference = true;
+            }
             other => {
                 if !out.clip.accept(other, &mut args)? {
                     return Err(USAGE.to_string());
@@ -131,7 +141,7 @@ fn main() -> ExitCode {
             ca_reference: args.ca_reference,
         };
         let progress = args.progress;
-        let result = run(&config, |sample| {
+        let show = |sample: &oa_regional_session::scale_run::FrameSample| {
             if progress {
                 eprintln!(
                     "second {} tracks {} step {:.0} ms rss {} MiB",
@@ -141,9 +151,22 @@ fn main() -> ExitCode {
                     sample.peak_rss_kib / 1024
                 );
             }
-        });
+        };
+        let result = if args.memory {
+            run_with_report(&config, show).map(|(result, memory)| (result, Some(memory)))
+        } else {
+            run(&config, show).map(|result| (result, None))
+        };
         match result {
-            Ok(result) => println!("{}", report(&result)),
+            Ok((result, memory)) => {
+                println!("{}", report(&result));
+                if args.stages {
+                    println!("{}", stage_table(&result));
+                }
+                if let Some(memory) = memory {
+                    println!("{}", memory.to_tsv());
+                }
+            }
             Err(message) => {
                 eprintln!("run failed: {message}");
                 return ExitCode::from(1);
