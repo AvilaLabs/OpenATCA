@@ -3283,6 +3283,25 @@ fn altitude_deviation_marks(
     marks
 }
 
+/// A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
+/// the reason, rather than left to run to its end unseen.
+fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_ns: i64) {
+    let lost = crate::alert_control::end_pairs_without_alert(
+        &mut s.inhibits,
+        ca_open(&s.ca),
+        |address| tracks.iter().any(|t| t.address == address),
+        time_ns,
+    );
+    if !lost.is_empty() {
+        crate::alert_control::housekeeping_ended(
+            &mut s.inhibits,
+            &mut s.ended_controls,
+            time_ns,
+            &lost,
+        );
+    }
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_>,
@@ -3350,22 +3369,7 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
-    // A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
-    // the reason, rather than left to run to its end unseen.
-    let lost = crate::alert_control::end_pairs_without_alert(
-        &mut s.inhibits,
-        ca_open(&s.ca),
-        |address| context.tracks.iter().any(|t| t.address == address),
-        context.time_ns,
-    );
-    if !lost.is_empty() {
-        crate::alert_control::housekeeping_ended(
-            &mut s.inhibits,
-            &mut s.ended_controls,
-            context.time_ns,
-            &lost,
-        );
-    }
+    end_pairs_without_alert(s, context.tracks, context.time_ns);
     if let Some(ledger) = s.ca_onsets.as_mut() {
         ledger.observe(
             context.time_ns,
