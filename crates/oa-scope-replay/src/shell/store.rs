@@ -219,13 +219,14 @@ pub fn store_add_with(
 }
 
 /// `col` reordered by `order` (the old index of each new position); false, with `col` unchanged,
-/// when an index is out of range (cannot happen: the order is built from the same length).
+/// when `col` is not as long as `order` or an index is out of range (cannot happen: the order is
+/// built from the time column, and every column has its length).
 fn gather<T: Copy>(col: &mut Vec<T>, order: &[(i64, u32)]) -> bool {
     let new: Vec<T> = order
         .iter()
         .filter_map(|k| col.get(k.1 as usize).copied())
         .collect();
-    if new.len() != col.len() {
+    if col.len() != order.len() || new.len() != order.len() {
         return false;
     }
     *col = new;
@@ -347,4 +348,114 @@ pub fn callsigns_build_with(
         at = end;
     }
     Ok((out, st))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::core::rows::AddrRows;
+
+    /// Rows of one address in time order 3, 1, 2, every column carrying the row's own number.
+    fn unsorted() -> AddrRows {
+        let by = |v: [i64; 3]| v.to_vec();
+        AddrRows {
+            t_ns: by([3, 1, 2]),
+            ident: vec![13, 11, 12],
+            ident_ns: by([23, 21, 22]),
+            meas_lag_ms: vec![33, 31, 32],
+            ident_conflict: vec![3, 1, 2],
+            lat_e7: vec![43, 41, 42],
+            lon_e7: vec![53, 51, 52],
+            alt_ft: vec![63, 61, 62],
+            r95_m: vec![73.0, 71.0, 72.0],
+            gs_dkt: vec![83, 81, 82],
+            track_ddeg: vec![93, 91, 92],
+            vrate_fpm: vec![103, 101, 102],
+            flags: vec![113, 111, 112],
+            reacq_t: by([9, 5, 7]),
+        }
+    }
+
+    fn store_of(rows: AddrRows) -> RowStore {
+        let mut s = RowStore::default();
+        s.by_addr.insert(1, rows);
+        s
+    }
+
+    // REQ: OA-DSP-099
+    #[test]
+    fn finishing_puts_every_column_in_time_order_together() {
+        let mut s = store_of(unsorted());
+        assert_eq!(store_finish(&mut s), 0);
+        let v = &s.by_addr[&1];
+        assert_eq!(v.t_ns, [1, 2, 3]);
+        assert_eq!(v.ident, [11, 12, 13]);
+        assert_eq!(v.ident_ns, [21, 22, 23]);
+        assert_eq!(v.meas_lag_ms, [31, 32, 33]);
+        assert_eq!(v.ident_conflict, [1, 2, 3]);
+        assert_eq!(v.lat_e7, [41, 42, 43]);
+        assert_eq!(v.lon_e7, [51, 52, 53]);
+        assert_eq!(v.alt_ft, [61, 62, 63]);
+        assert_eq!(v.r95_m, [71.0, 72.0, 73.0]);
+        assert_eq!(v.gs_dkt, [81, 82, 83]);
+        assert_eq!(v.track_ddeg, [91, 92, 93]);
+        assert_eq!(v.vrate_fpm, [101, 102, 103]);
+        assert_eq!(v.flags, [111, 112, 113]);
+        assert_eq!(v.reacq_t, [5, 7, 9]);
+    }
+
+    // REQ: OA-DSP-099
+    #[test]
+    fn a_column_that_cannot_be_ordered_is_counted_for_its_address() {
+        // Each column, short by one row, fails its address (and only that one).
+        type Cut = fn(&mut AddrRows);
+        let cuts: [Cut; 12] = [
+            |v| {
+                v.ident.pop();
+            },
+            |v| {
+                v.ident_ns.pop();
+            },
+            |v| {
+                v.meas_lag_ms.pop();
+            },
+            |v| {
+                v.ident_conflict.pop();
+            },
+            |v| {
+                v.lat_e7.pop();
+            },
+            |v| {
+                v.lon_e7.pop();
+            },
+            |v| {
+                v.alt_ft.pop();
+            },
+            |v| {
+                v.r95_m.pop();
+            },
+            |v| {
+                v.gs_dkt.pop();
+            },
+            |v| {
+                v.track_ddeg.pop();
+            },
+            |v| {
+                v.vrate_fpm.pop();
+            },
+            |v| {
+                v.flags.pop();
+            },
+        ];
+        for (k, cut) in cuts.iter().enumerate() {
+            let mut bad = unsorted();
+            cut(&mut bad);
+            let mut s = store_of(bad);
+            s.by_addr.insert(2, unsorted());
+            assert_eq!(store_finish(&mut s), 1, "column {k}");
+            assert_eq!(s.by_addr[&2].t_ns, [1, 2, 3], "column {k}");
+        }
+    }
 }

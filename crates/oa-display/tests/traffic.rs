@@ -2007,3 +2007,66 @@ fn a_contradictory_measurement_age_is_refused() {
     assert!(targets_push(&mut set, &ok).is_ok());
     assert_eq!(targets_columns(&set).meas_age_s, vec![MEAS_AGE_99_PLUS]);
 }
+
+fn accepted(t: &Target) -> bool {
+    targets_push(&mut targets_new(4).unwrap(), t).is_ok()
+}
+
+// Each flag set is pinned bit by bit: a flag in it is recognised, one outside it is not.
+// REQ: OA-DSP-099
+#[test]
+fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
+    let mut t = measured(1);
+    // The known set: bits 0 to 8 and 10, 11 (a target alone never carries 9).
+    let known = [
+        T_COAST,
+        T_UNCERTAIN,
+        T_CS_CONFLICT,
+        T_RADAR_DISAGREES,
+        T_MOVE_UNCONFIRMED,
+        T_IDENTITY_UNCONFIRMED,
+        T_LOW_QUALITY,
+        T_ON_GROUND,
+        T_GROUND_UNKNOWN,
+        T_MEASUREMENT_OLD,
+        T_MEASUREMENT_AGE_UNKNOWN,
+    ];
+    for bit in 0..16 {
+        t.flags = 1 << bit;
+        assert_eq!(accepted(&t), known.contains(&(1 << bit)), "bit {bit}");
+    }
+    // Every known flag at once except the contradictory pair.
+    t.flags = known.iter().fold(0, |a, f| a | f) & !T_MEASUREMENT_AGE_UNKNOWN;
+    assert!(accepted(&t));
+    // The doubt set: every flag but the callsign conflict, the policy's `FP?` included.
+    assert_eq!(DOUBT_FLAGS, 0x0FFB);
+    for bit in 0..16 {
+        assert_eq!(
+            doubt_tags_present(1 << bit),
+            (1u16 << bit) & 0x0FFB != 0,
+            "bit {bit}"
+        );
+        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x0FFB != 0);
+    }
+    let mut b = text_new();
+    doubt_tags_text(&mut b, !0, MEAS_OLD_S, false);
+    assert_eq!(
+        text_str(&b),
+        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND?"
+    );
+}
+
+// The age word after `OLD` is whole seconds 30 to 99 or `99+`, and nothing else.
+// REQ: OA-DSP-099
+#[test]
+fn only_a_real_old_age_follows_old_in_a_tag_line() {
+    for ok in ["30", "31", "39", "40", "59", "60", "98", "99", "99+"] {
+        assert!(is_tag_line(&format!("OLD {ok}")), "{ok}");
+    }
+    for bad in [
+        "", "0", "3", "9", "00", "05", "29", "20", "100", "300", "3a", "a3", "-3", "+3", "9+",
+        "99++", "98+", "30+", "99 ", "3 ",
+    ] {
+        assert!(!is_tag_line(&format!("OLD {bad}")), "{bad:?}");
+    }
+}

@@ -165,18 +165,15 @@ pub const MEAS_OLD_S: u16 = 30;
 /// [`Target::meas_age_s`] when the age is 100 s or more: the tag reads `99+`.
 pub const MEAS_AGE_99_PLUS: u16 = 100;
 /// Every flag bit a target may carry; a target with another bit is refused.
-/// The nine flags are the bits 1 to 256 with none missing, so the known set is every bit below
-/// the one after the highest; the two measurement-age flags are the bits above the policy-only
-/// `FP?` bit.
-const FLAGS_KNOWN: u16 =
-    ((T_GROUND_UNKNOWN << 1) - 1) | T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN;
+/// Bits 1 to 256 (the nine flags, none missing) and the two measurement-age flags, 1024 and 2048;
+/// not bit 512 (`FP?`, the policy's). Written as one number: the flags are disjoint bits, so a
+/// computed union could not be told from a different operator on it. A test pins every bit.
+const FLAGS_KNOWN: u16 = 0x0DFF;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
-/// The ten flags are the bits 1 to 512 with none missing, so every bit below the one after the
-/// highest; the two measurement-age flags come on top.
-pub const DOUBT_FLAGS: u16 = (((T_FLIGHT_PLAN_DOUBT << 1) - 1) & !T_CS_CONFLICT)
-    | T_MEASUREMENT_OLD
-    | T_MEASUREMENT_AGE_UNKNOWN;
+/// Every flag bit but the callsign conflict (4): bits 1, 2, 8 to 512 and the two measurement-age
+/// flags. One number for the same reason as [`FLAGS_KNOWN`]; a test pins every bit.
+pub const DOUBT_FLAGS: u16 = 0x0FFB;
 
 /// Largest leader, minutes.
 pub const MAX_LEADER_MIN: f64 = 30.0;
@@ -501,9 +498,7 @@ fn malformed(t: &Target) -> Option<&'static str> {
     if t.flags & !FLAGS_KNOWN != 0 {
         return Some("unknown flag bits");
     }
-    if t.flags & (T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN)
-        == (T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN)
-    {
+    if t.flags & T_MEASUREMENT_OLD != 0 && t.flags & T_MEASUREMENT_AGE_UNKNOWN != 0 {
         return Some("measurement age both old and unknown");
     }
     if t.meas_age_s > MEAS_AGE_99_PLUS {
@@ -944,7 +939,11 @@ const TAG_WORDS: [&str; 13] = [
 
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
 fn is_old_age_word(word: &str) -> bool {
-    word == "99+" || (word.len() == 2 && word.bytes().all(|c| c.is_ascii_digit()))
+    match word.as_bytes() {
+        [b'9', b'9', b'+'] => true,
+        [b'3'..=b'9', units] => units.is_ascii_digit(),
+        _ => false,
+    }
 }
 
 /// True when `line` is a tag line: one or more tags of [`tags_text`] and nothing else. A placer
