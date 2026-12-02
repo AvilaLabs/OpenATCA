@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       clippy:
-        description: Also run clippy on the same packages with warnings denied
+        description: Also run clippy on the same packages (the workspace's deny-level lints fail it; warn-level lints are reported, as CI's baseline gate decides those)
         type: boolean
         default: true
 permissions:
@@ -72,4 +72,4 @@ jobs:
           set -euo pipefail
           pkgs=()
           for c in $CRATES; do pkgs+=(-p "$c"); done
-          cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}" -- -D warnings
+          cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}"
