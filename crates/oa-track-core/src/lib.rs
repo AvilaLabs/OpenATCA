@@ -46,11 +46,10 @@ pub use tracker::{
     check_advance_time, measurement_check, r95_m_of, tracker_advance, tracker_altitude_forecast,
     tracker_checkpoint, tracker_config, tracker_counts, tracker_flush, tracker_forecast,
     tracker_has_key, tracker_is_confirmed, tracker_live, tracker_live_iter, tracker_log,
-    tracker_log_clear, tracker_moves_active, tracker_new, tracker_newest_update_ns,
-    tracker_note_radar_disagreement, tracker_predict, tracker_predict_checked,
-    tracker_predict_for_association, tracker_set_expected_interval, tracker_snapshot_at,
-    tracker_stats, tracker_update, tracker_visit_reserved, AltitudeForecast, ReservedVisitor,
-    Tracker,
+    tracker_log_clear, tracker_log_tables_mut, tracker_moves_active, tracker_new,
+    tracker_newest_update_ns, tracker_note_radar_disagreement, tracker_predict,
+    tracker_predict_checked, tracker_predict_for_association, tracker_set_expected_interval,
+    tracker_snapshot_at, tracker_stats, tracker_update, AltitudeForecast, Tracker,
 };
 pub use types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_new, output_clear,

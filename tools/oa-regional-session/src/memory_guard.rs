@@ -95,52 +95,10 @@ impl<T> Prefault for Vec<T> {
     }
 }
 
-/// A `Vec` owned by another crate, which hands over its slot size, capacity and length and a
-/// writer for one spare slot, so that crate needs no dependency on this one.
-pub struct ForeignVec<'a> {
-    pub size: usize,
-    pub capacity: usize,
-    pub len: usize,
-    pub set: &'a mut dyn FnMut(usize),
-}
-
-impl Prefault for ForeignVec<'_> {
-    fn reserved_bytes(&self) -> usize {
-        self.capacity.saturating_mul(self.size)
-    }
-
-    fn prefault(&mut self) -> TableReport {
-        let writes = touch_slots(
-            self.size,
-            self.capacity.saturating_sub(self.len),
-            &mut *self.set,
-        );
-        report(self.size, self.capacity, self.len, writes)
-    }
-}
-
 /// Owner of preallocated tables: lists each one, by name, to the visitor. The memory report of
 /// the scale tool reads the same list.
 pub trait ReservedTables {
     fn visit_tables(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn Prefault));
-}
-
-/// Adapts the visitor of a crate that cannot depend on this one (conflict alert, tracker) to
-/// this module's: each table it offers becomes a [`ForeignVec`].
-pub fn foreign_visitor<'a>(
-    visit: &'a mut dyn FnMut(&'static str, &mut dyn Prefault),
-) -> impl FnMut(&'static str, usize, usize, usize, &mut dyn FnMut(usize)) + 'a {
-    move |name, size, capacity, len, set| {
-        visit(
-            name,
-            &mut ForeignVec {
-                size,
-                capacity,
-                len,
-                set,
-            },
-        );
-    }
 }
 
 /// The path of this process's cgroup (version 2) from the text of `/proc/self/cgroup`.
@@ -157,9 +115,11 @@ pub fn parse_memory_max(text: &str) -> Option<u64> {
 
 /// The memory ceiling of this process's cgroup (`MemoryMax=` of its unit), when it has one.
 pub fn cgroup_ceiling_bytes() -> Option<u64> {
+    // seal-allow: a /proc file naming this process's own cgroup; it holds no sealed data.
     let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let path = parse_cgroup_path(&cgroups)?;
     let file = format!("/sys/fs/cgroup{path}/memory.max");
+    // seal-allow: the cgroup's own memory.max control file; it holds no sealed data.
     parse_memory_max(&std::fs::read_to_string(file).ok()?)
 }
 
@@ -415,23 +375,5 @@ mod tests {
         assert_eq!(parse_memory_max("5368709120\n"), Some(5_368_709_120));
         assert_eq!(parse_memory_max("max\n"), None);
         assert_eq!(parse_memory_max(""), None);
-    }
-
-    #[test]
-    fn foreign_tables_count_and_write_like_vecs() {
-        let backing: Vec<u64> = Vec::with_capacity(600);
-        let (cap, len) = (backing.capacity(), backing.len());
-        let mut written = Vec::new();
-        let mut set = |i: usize| written.push(i);
-        let mut table = ForeignVec {
-            size: 8,
-            capacity: cap,
-            len,
-            set: &mut set,
-        };
-        let r = table.prefault();
-        assert_eq!(table.reserved_bytes(), 600 * 8);
-        assert_eq!((r.spare_bytes, r.pages, r.writes), (4800, 2, 3));
-        assert_eq!(written, vec![0, 512, 599]);
     }
 }

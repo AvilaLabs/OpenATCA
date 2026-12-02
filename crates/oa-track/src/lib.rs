@@ -46,8 +46,8 @@ pub use oa_track_core::types::{
 pub use oa_track_core::{
     measurement_check, r95_m_of, tracker_advance, tracker_checkpoint, tracker_config,
     tracker_counts, tracker_flush, tracker_forecast, tracker_live, tracker_live_iter, tracker_log,
-    tracker_log_clear, tracker_moves_active, tracker_new, tracker_newest_update_ns,
-    tracker_note_radar_disagreement, tracker_predict, tracker_predict_checked,
-    tracker_set_expected_interval, tracker_snapshot_at, tracker_stats, tracker_update,
-    tracker_visit_reserved, Filter, HFilter, HModel, ReservedVisitor, Tracker, VFilter, VModel,
+    tracker_log_clear, tracker_log_tables_mut, tracker_moves_active, tracker_new,
+    tracker_newest_update_ns, tracker_note_radar_disagreement, tracker_predict,
+    tracker_predict_checked, tracker_set_expected_interval, tracker_snapshot_at, tracker_stats,
+    tracker_update, Filter, HFilter, HModel, Tracker, VFilter, VModel,
 };

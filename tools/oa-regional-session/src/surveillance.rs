@@ -1106,14 +1106,28 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         &mut self,
         visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
     ) {
-        oa_ca::ca_visit_reserved(
-            &mut self.ca,
-            &mut crate::memory_guard::foreign_visitor(&mut *visit),
-        );
-        oa_track::tracker_visit_reserved(
-            &mut self.tracker,
-            &mut crate::memory_guard::foreign_visitor(&mut *visit),
-        );
+        let tables = oa_ca::ca_tables_mut(&mut self.ca);
+        visit("ca.scratch", tables.scratch);
+        visit("ca.obs", tables.obs);
+        visit("ca.cos_lat", tables.cos_lat);
+        visit("ca.tan_lat", tables.tan_lat);
+        visit("ca.unit", tables.unit);
+        visit("ca.speed", tables.speed);
+        visit("ca.frames", tables.frames);
+        visit("ca.origin_vel", tables.origin_vel);
+        visit("ca.keys", tables.keys);
+        visit("ca.cands", tables.cands);
+        visit("ca.sort_keys", tables.sort_keys);
+        visit("ca.open", tables.open);
+        visit("ca.alt_prev", tables.alt_prev);
+        visit("ca.alt_next", tables.alt_next);
+        let log = oa_track::tracker_log_tables_mut(&mut self.tracker);
+        visit("tracker.log.addr", &mut log.addr);
+        visit("tracker.log.first_ns", &mut log.first_ns);
+        visit("tracker.log.confirmed_ns", &mut log.confirmed_ns);
+        visit("tracker.log.last_ns", &mut log.last_ns);
+        visit("tracker.log.updates", &mut log.updates);
+        visit("tracker.log.reason", &mut log.reason);
         visit("alerts.items", &mut self.alerts.items);
         visit("events.items", &mut self.events.items);
         visit("drain.t_ns", &mut self.drain.t_ns);
@@ -12485,13 +12499,49 @@ mod reserved_tables_tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("visitor");
         for owner in [
-            "&mut self.ca,",
-            "&mut self.tracker,",
+            "oa_ca::ca_tables_mut(&mut self.ca)",
+            "oa_track::tracker_log_tables_mut(&mut self.tracker)",
             "&mut self.alerts.items",
             "&mut self.events.items",
         ] {
             assert!(visitor.contains(owner), "{owner} is not visited");
         }
+        // Every conflict-alert table the constructor reserves is visited from the lent set.
+        let ca_source = include_str!("../../../crates/oa-ca/src/state.rs");
+        let ca_body = ca_source
+            .split("pub fn ca_new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("ca_new body");
+        let mut ca_tables = 0;
+        for line in ca_body.lines() {
+            if let Some((name, _)) = line.trim().split_once(": table(") {
+                ca_tables += 1;
+                assert!(
+                    visitor.contains(&format!("visit(\"ca.{name}\", tables.{name})")),
+                    "ca.{name} is not visited"
+                );
+            }
+        }
+        assert_eq!(ca_tables, 14);
+        // Every column of the ended-track log.
+        let types_source = include_str!("../../../crates/oa-track-core/src/types.rs");
+        let log_body = types_source
+            .split("pub fn log_new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("log_new body");
+        let mut log_columns = 0;
+        for line in log_body.lines() {
+            if let Some((name, _)) = line.trim().split_once(": Vec::with_capacity(") {
+                log_columns += 1;
+                assert!(
+                    visitor.contains(&format!("visit(\"tracker.log.{name}\", &mut log.{name})")),
+                    "tracker.log.{name} is not visited"
+                );
+            }
+        }
+        assert_eq!(log_columns, 6);
         let types = include_str!("../../../crates/oa-track-core/src/types.rs");
         let body = types
             .split("pub fn output_new(")

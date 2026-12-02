@@ -1,7 +1,6 @@
 //! The state of conflict alert: the tables, all allocated when it is made. Core (pure).
 
 use alloc::vec::Vec;
-use core::mem::{size_of, MaybeUninit};
 use oa_geo::aeqd::Frame;
 
 use crate::grid::{grid_tables, M_PER_DEG_LOW};
@@ -29,7 +28,7 @@ fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
 /// are in address order, so ties break by address): the order of the candidate table that keeps
 /// the nearest. The order of evaluation is the cycle's own (`time_to_reach` first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Cand {
+pub struct Cand {
     /// Squared flat-earth separation, whole square metres.
     pub(crate) d2: u64,
     pub(crate) i: u32,
@@ -40,7 +39,7 @@ const _: () = assert!(core::mem::size_of::<Cand>() == 16);
 
 /// A track's altitude at the last cycle, to see it lost.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AltRec {
+pub struct AltRec {
     pub(crate) addr: u32,
     /// NaN when the track had none.
     pub(crate) alt_ft: f32,
@@ -277,37 +276,44 @@ fn table<T>(n: usize) -> Result<Vec<T>, &'static str> {
     Ok(v)
 }
 
-/// What a start-time memory check is told about one reserved table: its name, slot size,
-/// capacity and length, and a writer that zeroes one spare slot by index (never an element in
-/// use). The caller decides which pages to write; this crate only offers the slots.
-pub type ReservedVisitor<'a> =
-    dyn FnMut(&'static str, usize, usize, usize, &mut dyn FnMut(usize)) + 'a;
-
-fn visit_table<T>(name: &'static str, v: &mut Vec<T>, visit: &mut ReservedVisitor<'_>) {
-    let (size, capacity, len) = (size_of::<T>(), v.capacity(), v.len());
-    visit(name, size, capacity, len, &mut |i| {
-        if let Some(slot) = v.spare_capacity_mut().get_mut(i) {
-            *slot = MaybeUninit::zeroed();
-        }
-    });
+/// The tables [`ca_new`] reserves, for the shell's start-time memory check (every page written
+/// once before traffic, so a shortfall shows at start). The shell must not change a table's
+/// length or contents through these.
+pub struct CaTables<'a> {
+    pub scratch: &'a mut Vec<CaTrack>,
+    pub obs: &'a mut Vec<CaTrack>,
+    pub cos_lat: &'a mut Vec<f64>,
+    pub tan_lat: &'a mut Vec<f64>,
+    pub unit: &'a mut Vec<[f64; 3]>,
+    pub speed: &'a mut Vec<f64>,
+    pub frames: &'a mut Vec<Option<Frame>>,
+    pub origin_vel: &'a mut Vec<Option<Option<(f64, f64)>>>,
+    pub keys: &'a mut Vec<u64>,
+    pub cands: &'a mut Vec<Cand>,
+    pub sort_keys: &'a mut Vec<(f64, Cand)>,
+    pub open: &'a mut Vec<Alert>,
+    pub alt_prev: &'a mut Vec<AltRec>,
+    pub alt_next: &'a mut Vec<AltRec>,
 }
 
-/// Offers every table reserved at construction (the `table()` calls of [`ca_new`]) to `visit`.
-pub fn ca_visit_reserved(st: &mut CaState, visit: &mut ReservedVisitor<'_>) {
-    visit_table("ca.scratch", &mut st.scratch, visit);
-    visit_table("ca.obs", &mut st.obs, visit);
-    visit_table("ca.cos_lat", &mut st.cos_lat, visit);
-    visit_table("ca.tan_lat", &mut st.tan_lat, visit);
-    visit_table("ca.unit", &mut st.unit, visit);
-    visit_table("ca.speed", &mut st.speed, visit);
-    visit_table("ca.frames", &mut st.frames, visit);
-    visit_table("ca.origin_vel", &mut st.origin_vel, visit);
-    visit_table("ca.keys", &mut st.keys, visit);
-    visit_table("ca.cands", &mut st.cands, visit);
-    visit_table("ca.sort_keys", &mut st.sort_keys, visit);
-    visit_table("ca.open", &mut st.open, visit);
-    visit_table("ca.alt_prev", &mut st.alt_prev, visit);
-    visit_table("ca.alt_next", &mut st.alt_next, visit);
+/// Every table [`ca_new`] reserves with `table(..)`.
+pub fn ca_tables_mut(st: &mut CaState) -> CaTables<'_> {
+    CaTables {
+        scratch: &mut st.scratch,
+        obs: &mut st.obs,
+        cos_lat: &mut st.cos_lat,
+        tan_lat: &mut st.tan_lat,
+        unit: &mut st.unit,
+        speed: &mut st.speed,
+        frames: &mut st.frames,
+        origin_vel: &mut st.origin_vel,
+        keys: &mut st.keys,
+        cands: &mut st.cands,
+        sort_keys: &mut st.sort_keys,
+        open: &mut st.open,
+        alt_prev: &mut st.alt_prev,
+        alt_next: &mut st.alt_next,
+    }
 }
 
 /// Conflict alert with every table allocated for `cfg`.
@@ -511,35 +517,34 @@ mod checkpoint_tests {
 }
 
 #[cfg(test)]
-mod reserved_tests {
+mod tables_tests {
     #![allow(clippy::expect_used)]
 
-    /// Every table `ca_new` reserves with `table(..)` is offered by `ca_visit_reserved`.
+    /// Every table `ca_new` reserves with `table(..)` is a field of `CaTables` and is lent by
+    /// `ca_tables_mut`.
     #[test]
-    fn every_reserved_table_is_visited() {
+    fn every_reserved_table_is_lent() {
         let source = include_str!("state.rs");
         let body = source
             .split("pub fn ca_new(")
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("ca_new body");
-        let visitor = source
-            .split("pub fn ca_visit_reserved(")
+        let lender = source
+            .split("pub fn ca_tables_mut(")
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
-            .expect("visitor body");
+            .expect("lender body");
         let mut fields = 0;
         for line in body.lines() {
-            let line = line.trim();
-            if let Some((name, _)) = line.split_once(": table(") {
+            if let Some((name, _)) = line.trim().split_once(": table(") {
                 fields += 1;
                 assert!(
-                    visitor.contains(&alloc::format!("&mut st.{name},")),
-                    "table {name} is reserved but not visited"
+                    lender.contains(&format!("{name}: &mut st.{name},")),
+                    "table {name} is reserved but not lent"
                 );
             }
         }
-        // 14 tables with a spare capacity; `sort_keys` is the one sized by its own bound.
         assert_eq!(fields, 14);
     }
 }
