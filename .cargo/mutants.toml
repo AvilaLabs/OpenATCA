@@ -31,9 +31,9 @@ exclude_re = [
   # A track whose slant range less its bounds is exactly the plots' reach (a float equality of
   # sums of metres) is not reachable: `>` and `>=` leave the same tracks out.
   '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace > with >= in (tracks_at_within|tracks_at_sector)$',
-  # The list of radars that noted a key only saves visiting the rest: the test build checks every
-  # answer against the visit of all radars, so the guards that fall back to it change no output.
-  '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace match guard (f\.seen_lossy|e\.n == SEEN_OVER) with true in refresh_expected$',
+  # The test build checks each expected interval against every note ever made, unless a note
+  # was refused; the guard on that check is not part of the output.
+  '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace == with != in refresh_expected$',
   # A point exactly on the sector's edge (a float equality of two cosines) is not reachable: `<` and
   # `<=` leave the same points in.
   '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace < with <= in outside_sector$',

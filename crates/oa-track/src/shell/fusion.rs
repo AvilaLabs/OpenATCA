@@ -724,18 +724,34 @@ struct CandList {
     list: Vec<Cand>,
     radars: Vec<u16>,
     addrs: Vec<u32>,
+    /// The place of the next record of the same radar ([`NOTE_NIL`] at the end), kept with the
+    /// records: each radar's candidates are a chain in list order from `head`.
+    next: Vec<u32>,
+    head: Vec<u32>,
+    tail: Vec<u32>,
+    /// Candidates alive, per radar.
+    live: Vec<u32>,
     /// Records marked leaving and not yet removed.
     gone: usize,
 }
 
 impl CandList {
-    fn with_capacity(n: usize) -> Self {
+    /// A list of up to `n` candidates of `radars` sources.
+    fn with_capacity(n: usize, radars: usize) -> Self {
         Self {
             list: Vec::with_capacity(n),
             radars: Vec::with_capacity(n),
             addrs: Vec::with_capacity(n),
+            next: Vec::with_capacity(n),
+            head: vec![NOTE_NIL; radars],
+            tail: vec![NOTE_NIL; radars],
+            live: vec![0; radars],
             gone: 0,
         }
+    }
+    /// Candidates alive of `radar`.
+    fn len_of(&self, radar: usize) -> usize {
+        self.live.get(radar).map_or(0, |&n| n as usize)
     }
     /// Candidates alive.
     fn len(&self) -> usize {
@@ -765,26 +781,73 @@ impl CandList {
         }
     }
     fn push(&mut self, c: Cand) {
+        let at = u32::try_from(self.list.len()).unwrap_or(NOTE_NIL);
+        self.link(usize::from(c.radar), at);
         self.radars.push(c.radar);
         self.addrs.push(c.addr);
+        self.next.push(NOTE_NIL);
         self.list.push(c);
+    }
+    /// Puts the record at `at` last in its radar's chain.
+    fn link(&mut self, radar: usize, at: u32) {
+        let (Some(tail), Some(head), Some(live)) = (
+            self.tail.get_mut(radar),
+            self.head.get_mut(radar),
+            self.live.get_mut(radar),
+        ) else {
+            return;
+        };
+        if *tail == NOTE_NIL {
+            *head = at;
+        } else if let Some(n) = self.next.get_mut(*tail as usize) {
+            *n = at;
+        }
+        *tail = at;
+        *live += 1;
     }
     /// The first candidate of `radar` with `addr`.
     fn position(&self, radar: usize, addr: u32) -> Option<usize> {
-        let r = u16::try_from(radar).ok()?;
-        self.radars
-            .iter()
-            .zip(&self.addrs)
-            .position(|(&cr, &ca)| cr == r && ca == addr)
+        let at = self
+            .places_of(radar)
+            .find(|&i| self.addrs.get(i) == Some(&addr));
+        // The test build checks the chain against a pass over the whole list.
+        #[cfg(test)]
+        {
+            let r = u16::try_from(radar).ok();
+            let want = r.and_then(|r| {
+                self.radars
+                    .iter()
+                    .zip(&self.addrs)
+                    .position(|(&cr, &ca)| cr == r && ca == addr)
+            });
+            assert_eq!(at, want);
+        }
+        at
     }
     /// The places of `radar`'s candidates, in order.
     fn places_of(&self, radar: usize) -> impl Iterator<Item = usize> + '_ {
-        let r = u16::try_from(radar).unwrap_or(u16::MAX);
-        self.radars
-            .iter()
-            .enumerate()
-            .filter(move |(_, &cr)| cr == r)
-            .map(|(i, _)| i)
+        let walk = ChainIter {
+            list: self,
+            at: self.head.get(radar).copied().unwrap_or(NOTE_NIL),
+        };
+        #[cfg(test)]
+        {
+            let r = u16::try_from(radar).unwrap_or(u16::MAX);
+            let want: Vec<usize> = self
+                .radars
+                .iter()
+                .enumerate()
+                .filter(|(_, &cr)| cr == r)
+                .map(|(i, _)| i)
+                .collect();
+            let got: Vec<usize> = ChainIter {
+                list: self,
+                at: self.head.get(radar).copied().unwrap_or(NOTE_NIL),
+            }
+            .collect();
+            assert_eq!(got, want);
+        }
+        walk
     }
     /// Moves the record at `from` down to `to` (as a compaction does).
     fn move_down(&mut self, from: usize, to: usize) {
@@ -811,6 +874,9 @@ impl CandList {
     fn mark_gone(&mut self, i: usize) {
         if let Some(r) = self.radars.get_mut(i) {
             if *r != GONE_RADAR {
+                if let Some(n) = self.live.get_mut(usize::from(*r)) {
+                    *n = n.saturating_sub(1);
+                }
                 *r = GONE_RADAR;
                 self.gone += 1;
             }
@@ -829,7 +895,37 @@ impl CandList {
         self.list.truncate(kept);
         self.radars.truncate(kept);
         self.addrs.truncate(kept);
+        self.next.truncate(kept);
+        self.next.fill(NOTE_NIL);
+        self.head.fill(NOTE_NIL);
+        self.tail.fill(NOTE_NIL);
+        self.live.fill(0);
+        for at in 0..kept {
+            if let (Some(&r), Ok(at)) = (self.radars.get(at), u32::try_from(at)) {
+                self.link(usize::from(r), at);
+            }
+        }
         self.gone = 0;
+    }
+}
+
+/// The places of one radar's live candidates, in order, along its chain.
+struct ChainIter<'a> {
+    list: &'a CandList,
+    at: u32,
+}
+
+impl Iterator for ChainIter<'_> {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        while let Some(&n) = self.list.next.get(self.at as usize) {
+            let i = self.at as usize;
+            self.at = n;
+            if self.list.radars.get(i) != Some(&GONE_RADAR) {
+                return Some(i);
+            }
+        }
+        None
     }
 }
 
@@ -1261,7 +1357,7 @@ fn fusion_new_profile(
         #[cfg(test)]
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
-        cands: CandList::with_capacity(MAX_CANDIDATES),
+        cands: CandList::with_capacity(MAX_CANDIDATES, sites.len()),
         next_serial: 0,
         stats,
         network_profile,
@@ -1357,6 +1453,10 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<Cand>(&mut total, f.cands.list.capacity());
     add::<u16>(&mut total, f.cands.radars.capacity());
     add::<u32>(&mut total, f.cands.addrs.capacity());
+    add::<u32>(&mut total, f.cands.next.capacity());
+    add::<u32>(&mut total, f.cands.head.capacity());
+    add::<u32>(&mut total, f.cands.tail.capacity());
+    add::<u32>(&mut total, f.cands.live.capacity());
     add::<RadarTrackRec>(&mut total, f.tracks.capacity());
     add::<RegSample>(&mut total, f.reg_hist.iter().map(Vec::capacity).sum());
     let refs = f.reg.len().saturating_mul(f.cfg.reg_ref_slots);
@@ -1517,6 +1617,10 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
         of(&f.cands.list),
         of(&f.cands.radars),
         of(&f.cands.addrs),
+        of(&f.cands.next),
+        of(&f.cands.head),
+        of(&f.cands.tail),
+        of(&f.cands.live),
         of(&f.tracks),
         fixed_map_buffer(&f.hold_run),
         point_grid_buffer(&f.init_grid),
@@ -4423,7 +4527,7 @@ fn initiate_candidates(
     // the age at which the check below would have removed it after the previous bucket.
     // Reserve the complete pruning pass before mutation. If it cannot fit, leave every
     // candidate untouched and defer the unassigned plots for this radar.
-    let prune_work = f.cands.len().saturating_mul(2);
+    let prune_work = f.cands.len_of(radar).saturating_mul(2);
     if f.init_work_left < prune_work {
         f.stats.init_plots_refused += free.len() as u64;
         mark_init_capped(f, radar);
@@ -4480,7 +4584,7 @@ fn initiate_candidates(
                 f.stats.plots_refused += 1;
                 continue;
             };
-            let visits = f.cands.len();
+            let visits = f.cands.len_of(radar);
             if !charge_init_work(f, visits) {
                 f.stats.init_plots_refused += 1;
                 mark_init_capped(f, radar);
@@ -4504,7 +4608,7 @@ fn initiate_candidates(
         }
     }
     // Anonymous plots against anonymous candidates of this radar: exact assignment.
-    let visits = f.cands.len();
+    let visits = f.cands.len_of(radar);
     if !charge_init_work(f, visits) {
         f.stats.init_plots_refused += anon.len() as u64;
         mark_init_capped(f, radar);
@@ -4886,7 +4990,7 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
         .map_or(Some(0), |p| scan_of(f, radar, p.time_ns));
     // Reserve one read and at most one survivor write per candidate. Stable compaction avoids
     // shifting the entire suffix for every retirement, and preserves confirmation/key order.
-    let retire_len = f.cands.len();
+    let retire_len = f.cands.len_of(radar);
     if !charge_init_work(f, retire_len.saturating_mul(2)) {
         mark_init_capped(f, radar);
         return;
@@ -5390,7 +5494,7 @@ mod tests {
             meas: [adsb_fix(0xA00001, 0); 4],
             label: [0; 4],
         };
-        let mut l = CandList::with_capacity(4);
+        let mut l = CandList::with_capacity(4, 4);
         for r in [1, 2, 3] {
             l.push(cand(r));
         }
@@ -5401,7 +5505,7 @@ mod tests {
         l.make_room(2);
         assert_eq!((l.list.len(), l.len()), (2, 2));
         // Nothing gone: nothing to remove however full.
-        let mut full = CandList::with_capacity(2);
+        let mut full = CandList::with_capacity(2, 4);
         full.push(cand(1));
         full.push(cand(2));
         full.make_room(5);
@@ -7958,6 +8062,67 @@ mod tests {
 
     // REQ: OA-TRK-421
     #[test]
+    fn a_note_is_stale_exactly_past_three_periods_and_only_then_taken_over() {
+        let sites: Vec<RadarSite> = (1..=3u16)
+            .map(|sensor| RadarSite {
+                sensor,
+                period_ns: 4 * NS_PER_S,
+                ..SITE
+            })
+            .collect();
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        let t = 100 * NS_PER_S;
+        f.note_cells_max = 1;
+        note_plot_scan(&mut f, 7, 0, t);
+        // The pool is full. At exactly three periods the note is still fresh: no room.
+        note_plot_scan(&mut f, 7, 1, t + 12 * NS_PER_S);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert_eq!(notes_of(&f, 7), vec![(0, t)]);
+        // A nanosecond more and the radar takes the cell over.
+        note_plot_scan(&mut f, 7, 1, t + 12 * NS_PER_S + 1);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert_eq!(notes_of(&f, 7), vec![(1, t + 12 * NS_PER_S + 1)]);
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
+    fn the_notes_are_pruned_for_room_only_once_the_pool_is_full_not_when_it_merely_has_no_free_cell(
+    ) {
+        const NOW: i64 = 1_000_000_000_000;
+        let mut f = make_fusion(|_| {});
+        let half = f.notes.slot_count() / 2;
+        // Half the key table of old keys, in a pool with room to spare and no freed cell.
+        fill_plot_scan(&mut f, &[0], half);
+        assert!(f.note_cells.len() < f.note_cells_max && f.note_free == NOTE_NIL);
+        note_plot_scan(&mut f, 1_000_000, 0, NOW);
+        assert!(f.notes.get(&0).is_some(), "pruned with room to spare");
+        // With the pool full the old keys go, and the new note is kept.
+        f.note_cells_max = f.note_cells.len();
+        note_plot_scan(&mut f, 1_000_001, 0, NOW);
+        assert!(f.notes.get(&0).is_none());
+        assert_eq!(notes_of(&f, 1_000_001), vec![(0, NOW)]);
+        assert_eq!(f.stats.plot_scan_full, 0);
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
+    fn a_note_the_key_table_cannot_hold_gives_its_cell_back_and_is_counted() {
+        let mut f = make_fusion(|_| {});
+        f.note_cells_max = 200_000;
+        let slots = f.notes.slot_count();
+        fill_plot_scan(&mut f, &[], slots);
+        assert_eq!(f.notes.len(), slots);
+        let used = f.note_used;
+        note_plot_scan(&mut f, 9_999_999, 0, 10 * NS_PER_S);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert_eq!(f.note_used, used);
+        assert_ne!(f.note_free, NOTE_NIL);
+        assert!(f.notes.get(&9_999_999).is_none());
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
     fn the_candidate_list_keeps_its_packed_radars_and_addresses_with_its_records() {
         let cand = |radar: u16, addr: u32, first_scan: i64| Cand {
             radar,
@@ -7968,7 +8133,7 @@ mod tests {
             meas: [adsb_fix(0xA00001, 0); 4],
             label: [0; 4],
         };
-        let mut l = CandList::with_capacity(8);
+        let mut l = CandList::with_capacity(8, 4);
         for (r, a, t) in [
             (1, NO_ADDR, 0),
             (2, 5, 0),
@@ -7979,6 +8144,8 @@ mod tests {
             l.push(cand(r, a, t));
         }
         assert_eq!(l.places_of(1).collect::<Vec<_>>(), [0, 2, 4]);
+        assert_eq!((l.len_of(0), l.len_of(1), l.len_of(2)), (0, 3, 2));
+        assert_eq!(l.len_of(9), 0);
         assert_eq!(l.position(1, NO_ADDR), Some(0));
         assert_eq!(l.position(2, NO_ADDR), Some(3));
         assert_eq!(l.position(2, 7), None);
@@ -7987,6 +8154,7 @@ mod tests {
         l.mark_gone(0);
         l.mark_gone(0);
         assert_eq!(l.len(), 4);
+        assert_eq!((l.len_of(1), l.len_of(2)), (2, 2));
         assert_eq!(l.places_of(1).collect::<Vec<_>>(), [2, 4]);
         assert_eq!(l.position(1, NO_ADDR), Some(4));
         assert_eq!(l.first().map(|c| (c.radar, c.addr)), Some((2, 5)));
@@ -7994,12 +8162,18 @@ mod tests {
         assert_eq!(l.len(), 4);
         assert_eq!(l.list.len(), 4);
         assert_eq!(l.places_of(1).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!((l.len_of(1), l.len_of(2)), (2, 2));
+        // The chains follow a push after the compaction.
+        l.push(cand(1, 9, 6));
+        assert_eq!(l.places_of(1).collect::<Vec<_>>(), [1, 3, 4]);
+        assert_eq!(l.places_of(2).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(l.position(1, 9), Some(4));
         for i in 0..l.len() {
             let c = l.get(i).unwrap();
             assert_eq!((l.radars[i], l.addrs[i]), (c.radar, c.addr));
         }
         // A full list makes room by compacting before it takes a record.
-        let mut full = CandList::with_capacity(2);
+        let mut full = CandList::with_capacity(2, 4);
         full.push(cand(1, 1, 0));
         full.push(cand(1, 2, 0));
         full.mark_gone(0);
@@ -9799,6 +9973,10 @@ mod tests {
             of(&f.cands.list),
             of(&f.cands.radars),
             of(&f.cands.addrs),
+            of(&f.cands.next),
+            of(&f.cands.head),
+            of(&f.cands.tail),
+            of(&f.cands.live),
             of(&f.tracks),
         ]);
         want.push((
