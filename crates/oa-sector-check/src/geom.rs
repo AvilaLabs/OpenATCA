@@ -85,10 +85,10 @@ pub(crate) fn strictly_inside(a: Point, b: Point, p: Point) -> bool {
 
 /// Whether the segments `a` to `b` and `c` to `d` cross at one point inside both of them.
 pub(crate) fn proper_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let o1 = orient(a, b, c).signum();
-    let o2 = orient(a, b, d).signum();
-    let o3 = orient(c, d, a).signum();
-    let o4 = orient(c, d, b).signum();
+    let o1 = i128::signum(orient(a, b, c));
+    let o2 = i128::signum(orient(a, b, d));
+    let o3 = i128::signum(orient(c, d, a));
+    let o4 = i128::signum(orient(c, d, b));
     o1 * o2 < 0 && o3 * o4 < 0
 }
 
