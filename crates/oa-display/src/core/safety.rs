@@ -1432,7 +1432,7 @@ mod banner_tests {
     use crate::core::raster::{frame_len, rasterize, FrameSpec};
     use crate::core::traffic::{
         build_traffic, caps_add, targets_new, targets_push, traffic_caps, Target, TrafficStyle,
-        IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
+        DEFAULT_STYLE, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
     };
     use oa_safety::inhibit::inhibits_new;
     use oa_safety::net::state_table_new;
@@ -1595,9 +1595,10 @@ mod banner_tests {
         let proj = projection_new(410_000_000, -870_000_000, 100.0, 800, 600, inset)
             .expect("synthetic projection is valid");
         let style = TrafficStyle {
-            leader_min: 0.0,
+            vector_min: 0.0,
             trail_n: 0,
             reacquired_s: 0,
+            ..DEFAULT_STYLE
         };
         let mut targets = targets_new(5).expect("target capacity is valid");
         for (index, x_px) in [20, 40, 60, 80, 100].into_iter().enumerate() {

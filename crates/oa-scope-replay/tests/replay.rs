@@ -807,7 +807,8 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // It changed again when the HIDDEN row went behind `--diagnostics`: the frame is the controller
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
-const GOLDEN: &str = "2a3c263cbcbed0e29e955db5d15253cd3cbf17ba478b52ae40e697275829d2b1";
+// And again when the velocity vector went off by default and each block got its leader line.
+const GOLDEN: &str = "c379bc67e0a2f6ed138815216a72b0e5e66840f243dcaf4cda4c254dc4cc81f1";
 
 // REQ: OA-DSP-072
 #[test]
@@ -1253,6 +1254,40 @@ fn the_command_writes_one_ppm_a_step_and_a_hashes_file_that_repeats() {
 
 // REQ: OA-DSP-044
 #[test]
+fn the_vector_leader_and_diagnostics_flags_reach_the_frames() {
+    let dir = tmp("replay-cli-style");
+    let (snap, oaf) = write_inputs(&dir);
+    let hashes = |name: &str, extra: &[&str]| {
+        let out = dir.join(name);
+        let _ = std::fs::remove_dir_all(&out);
+        cli::run(&cli_args(&snap, &oaf, &out, extra), &mut Vec::new()).unwrap();
+        std::fs::read_to_string(out.join("hashes.txt")).unwrap()
+    };
+    let base = hashes("base", &["--hashes-only"]);
+    assert_eq!(
+        hashes("base2", &["--hashes-only"]),
+        base,
+        "the same run twice"
+    );
+    // Each control changes the picture: the vector (off by default), the fixed leader, the
+    // readouts of the legend.
+    for flags in [
+        &["--vector-min", "2"][..],
+        &["--leader-dir", "NW", "--hashes-only"][..],
+        &["--leader-len", "3", "--leader-dir", "E", "--hashes-only"][..],
+        &["--diagnostics", "--hashes-only"][..],
+    ] {
+        let mut flags = flags.to_vec();
+        flags.push("--hashes-only");
+        assert_ne!(hashes("flagged", &flags), base, "{flags:?}");
+    }
+    // Naming the direction fixes it: the run is the same every time.
+    let named = ["--leader-dir", "E", "--hashes-only"];
+    assert_eq!(hashes("named", &named), hashes("named2", &named));
+}
+
+// REQ: OA-DSP-044
+#[test]
 fn bad_arguments_are_usage_errors_and_a_window_without_reports_fails_plainly() {
     let dir = tmp("replay-cli-bad");
     let (snap, oaf) = write_inputs(&dir);
@@ -1287,11 +1322,60 @@ fn bad_arguments_are_usage_errors_and_a_window_without_reports_fails_plainly() {
         Err(cli::CliError::Usage(_))
     ));
     let mut extra = ok.clone();
-    extra.extend(args(&["--leader-min", "31"]));
+    extra.extend(args(&["--vector-min", "31"]));
     assert!(matches!(
         cli::run(&extra, &mut Vec::new()),
         Err(cli::CliError::Usage(_))
     ));
+    // The velocity vector is its own control: off by default, then 1, 2, 4 or 8 minutes.
+    let parsed = cli::parse_args(&ok).unwrap();
+    assert_eq!(parsed.style.vector_min, 0.0);
+    assert!(
+        parsed.declutter,
+        "the leader direction is chosen unless it is given"
+    );
+    for (minutes, good) in [
+        ("0", true),
+        ("1", true),
+        ("2", true),
+        ("4", true),
+        ("8", true),
+        ("3", false),
+        ("16", false),
+        ("-1", false),
+    ] {
+        let mut extra = ok.clone();
+        extra.extend(args(&["--vector-min", minutes]));
+        assert_eq!(
+            cli::parse_args(&extra).is_ok(),
+            good,
+            "--vector-min {minutes}"
+        );
+    }
+    let mut extra = ok.clone();
+    extra.extend(args(&["--leader-dir", "NW", "--leader-len", "2"]));
+    let parsed = cli::parse_args(&extra).unwrap();
+    assert_eq!(
+        (
+            parsed.style.leader_dir,
+            parsed.style.leader_len,
+            parsed.declutter
+        ),
+        (oa_display::traffic::LeaderDir::NW, 2, false),
+        "a given direction fixes it and turns the declutter off"
+    );
+    for bad in [
+        ["--leader-dir", "UP"],
+        ["--leader-len", "4"],
+        ["--leader-len", "x"],
+    ] {
+        let mut extra = ok.clone();
+        extra.extend(args(&bad));
+        assert!(
+            matches!(cli::parse_args(&extra), Err(cli::CliError::Usage(_))),
+            "{bad:?}"
+        );
+    }
     assert!(!cli::parse_args(&ok).unwrap().diagnostics);
     let mut extra = ok.clone();
     extra.extend(args(&["--diagnostics"]));

@@ -5,7 +5,7 @@
 //! ```text
 //! oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-nm <n>
 //!     --size <WxH> --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> --duration-s <n> --step-s <n>
-//!     --out-dir <dir> [--leader-min <n>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
+//!     --out-dir <dir> [--vector-min <n>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
 //!     [--max-targets <n>] [--warmup-s <n>] [--hashes-only] [--overwrite] [--allow-loss]
 //!     [--raw-only --raw-receipt recorded|archive-reconstructed]
 //!     [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]
@@ -67,7 +67,10 @@ use oa_adsb::{decode_payload_lenient, reports_clear, reports_len, Reports};
 use oa_display::cli::{parse_centre, parse_size};
 use oa_display::project::{MAX_RANGE_NM, MIN_RANGE_NM};
 use oa_display::raster::frame_digest;
-use oa_display::traffic::{TrafficStyle, DEFAULT_STYLE, MAX_LEADER_MIN, MAX_TARGETS, MAX_TRAIL};
+use oa_display::traffic::{
+    declutter_leaders, declutter_scratch_new, BlockLeader, BlockMarks, LeaderDir, TrafficStyle,
+    DEFAULT_STYLE, MAX_LEADER_LEN, MAX_TARGETS, MAX_TRAIL,
+};
 use oa_sha256::to_hex;
 use oa_track::adsb::{adsb_measurements, AdsbStats, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
@@ -105,6 +108,9 @@ pub const REMOVE_NAMES: [&str; 13] = [
     "ambiguous_same_time_altitude",
 ];
 
+/// The velocity vector lengths, minutes: its own control, off by default.
+const VECTOR_MINUTES: [f64; 5] = [0.0, 1.0, 2.0, 4.0, 8.0];
+
 /// Most frames one run writes.
 pub const MAX_FRAMES: u64 = 10_000;
 /// Shortest step, ns (0.1 s).
@@ -125,7 +131,8 @@ const DRAIN_ROWS: usize = 1 << 15;
 
 const USAGE: &str = "usage: oa-scope-replay --snapshot <file> --adsb <clip.oaf> \
 --centre <lat,lon> --range-nm <n> --size <WxH> --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> \
---duration-s <n> --step-s <n> --out-dir <dir> [--leader-min <n>] [--trail-n <n>] \
+--duration-s <n> --step-s <n> --out-dir <dir> [--vector-min <0|1|2|4|8>] \
+[--leader-dir <N|NE|E|SE|S|SW|W|NW|C>] [--leader-len <0-3>] [--trail-n <n>] \
 [--trail-step-s <n>] [--reacq-s <n>] [--max-targets <n>] [--warmup-s <n>] [--hashes-only] \
 [--overwrite] [--allow-loss] [--diagnostics] [--raw-only --raw-receipt recorded|archive-reconstructed]
 [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]";
@@ -177,6 +184,9 @@ pub struct ReplayArgs {
     pub frames: u64,
     pub out_dir: PathBuf,
     pub style: TrafficStyle,
+    /// Choose each block's leader direction so blocks do not cover one another (the default);
+    /// off when `--leader-dir` fixes it.
+    pub declutter: bool,
     pub convert: ConvertConfig,
     pub max_targets: usize,
     pub warmup_ns: i64,
@@ -320,7 +330,8 @@ fn parse_count(flag: &str, text: &str, max: u64) -> Result<u64, CliError> {
 pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     let (mut snapshot, mut adsb, mut centre, mut range, mut size) = (None, None, None, None, None);
     let (mut start, mut duration, mut step, mut out_dir) = (None, None, None, None);
-    let (mut leader, mut trail_n, mut trail_step, mut reacq) = (None, None, None, None);
+    let (mut vector, mut trail_n, mut trail_step, mut reacq) = (None, None, None, None);
+    let (mut leader_dir, mut leader_len) = (None, None);
     let (mut max_targets, mut warmup) = (None, None);
     let (mut hashes_only, mut overwrite, mut allow_loss, mut raw_only, mut resume_raw_publication) =
         (false, false, false, false, false);
@@ -355,18 +366,33 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
             "--duration-s" => set_once(&mut duration, flag, parse_seconds(flag, value()?)?)?,
             "--step-s" => set_once(&mut step, flag, parse_seconds(flag, value()?)?)?,
             "--out-dir" => set_once(&mut out_dir, flag, PathBuf::from(value()?))?,
-            "--leader-min" => {
+            "--vector-min" => {
                 let text = value()?;
                 match parse_finite(text) {
-                    Some(v) if (0.0..=MAX_LEADER_MIN).contains(&v) => {
-                        set_once(&mut leader, flag, v)?;
+                    Some(v) if VECTOR_MINUTES.contains(&v) => {
+                        set_once(&mut vector, flag, v)?;
                     }
                     _ => {
                         return Err(CliError::Usage(format!(
-                            "--leader-min {text:?} is not a number from 0 to {MAX_LEADER_MIN}"
+                            "--vector-min {text:?} is not 0 (off), 1, 2, 4 or 8"
                         )))
                     }
                 }
+            }
+            "--leader-dir" => {
+                let text = value()?;
+                match LeaderDir::parse(text) {
+                    Some(d) => set_once(&mut leader_dir, flag, d)?,
+                    None => {
+                        return Err(CliError::Usage(format!(
+                            "--leader-dir {text:?} is not N, NE, E, SE, S, SW, W, NW or C"
+                        )))
+                    }
+                }
+            }
+            "--leader-len" => {
+                let n = parse_count(flag, value()?, u64::from(MAX_LEADER_LEN))?;
+                set_once(&mut leader_len, flag, n as u8)?;
             }
             "--trail-n" => {
                 let n = parse_count(flag, value()?, MAX_TRAIL as u64)?;
@@ -498,9 +524,11 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         ));
     }
     let style = TrafficStyle {
-        leader_min: leader.unwrap_or(DEFAULT_STYLE.leader_min),
+        vector_min: vector.unwrap_or(DEFAULT_STYLE.vector_min),
         trail_n: trail_n.unwrap_or(DEFAULT_STYLE.trail_n),
         reacquired_s: reacq.unwrap_or(DEFAULT_STYLE.reacquired_s),
+        leader_dir: leader_dir.unwrap_or(DEFAULT_STYLE.leader_dir),
+        leader_len: leader_len.unwrap_or(DEFAULT_STYLE.leader_len),
     };
     let convert = ConvertConfig {
         trail_n: style.trail_n,
@@ -523,6 +551,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         frames,
         out_dir: out_dir.ok_or_else(|| need("--out-dir"))?,
         style,
+        declutter: leader_dir.is_none(),
         convert,
         max_targets: max_targets.unwrap_or(DEFAULT_MAX_TARGETS),
         warmup_ns,
@@ -925,8 +954,8 @@ pub struct RunTotals {
     pub inconsistent: u64,
     pub invalid_position: u64,
     pub unprojectable: u64,
-    pub leader_bad_track: u64,
-    pub leader_failed: u64,
+    pub vector_bad_track: u64,
+    pub vector_failed: u64,
     pub circle_failed: u64,
     pub circle_radius_clamped: u64,
     pub trail_dropped: u64,
@@ -962,8 +991,8 @@ pub fn totals_add(
     tot.inconsistent += u64::from(tf.inconsistent);
     tot.invalid_position += u64::from(tf.invalid_position);
     tot.unprojectable += u64::from(tf.unprojectable);
-    tot.leader_bad_track += u64::from(tf.leader_bad_track);
-    tot.leader_failed += u64::from(tf.leader_failed);
+    tot.vector_bad_track += u64::from(tf.vector_bad_track);
+    tot.vector_failed += u64::from(tf.vector_failed);
     tot.circle_failed += u64::from(tf.circle_failed);
     tot.circle_radius_clamped += u64::from(tf.circle_radius_clamped);
     tot.trail_dropped += u64::from(tf.trail_dropped);
@@ -1085,6 +1114,8 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     // The net's last report may stand for ten steps before the line reads unavailable.
     let mut ca = replay_ca_new(a.max_targets.max(1), a.step_ns.saturating_mul(10))
         .map_err(|e| failed("conflict alert", e))?;
+    let mut declutter = declutter_scratch_new(a.max_targets);
+    let mut leaders: Vec<BlockLeader> = Vec::with_capacity(a.max_targets.min(2048));
     let mut ca_most_open = 0u64;
     let mut ca_frames_open = 0u64;
     let mut output_lock = if a.overwrite {
@@ -1111,15 +1142,25 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         // The conflict alert runs before the frame is built: its pairs are tagged on the blocks.
         let convert = replay_prepare(&mut r, &store, &calls, t_ns);
         let open = replay_ca_cycle(&r, &mut ca, t_ns);
-        let info = replay_build_prepared(
-            &mut r,
-            &convert,
-            t_ns,
-            &stamp,
-            None,
-            None,
-            Some(&replay_ca_marks(&ca, t_ns)),
-        )?;
+        // Each frame's leaders are a function of that frame alone, so a frame does not depend on
+        // the one before it.
+        leaders.clear();
+        if a.declutter {
+            declutter_leaders(
+                &r.view.proj,
+                &r.set,
+                &r.cfg.style,
+                &[],
+                &[],
+                &mut declutter,
+                &mut leaders,
+            );
+        }
+        let marks = BlockMarks {
+            leaders: &leaders,
+            ..replay_ca_marks(&ca, t_ns)
+        };
+        let info = replay_build_prepared(&mut r, &convert, t_ns, &stamp, None, None, Some(&marks))?;
         replay_ca_status(&mut r, &ca, t_ns, open)?;
         ca_most_open = ca_most_open.max(open);
         ca_frames_open += u64::from(open > 0);
@@ -1305,10 +1346,10 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             "targets that do not project (target-frames)",
             tot.unprojectable,
         ),
-        ("leaders not drawn, bad track", tot.leader_bad_track),
+        ("vectors not drawn, bad track", tot.vector_bad_track),
         (
-            "leaders not drawn, geodesic or projection failed",
-            tot.leader_failed,
+            "vectors not drawn, geodesic or projection failed",
+            tot.vector_failed,
         ),
         ("95% circles not drawn", tot.circle_failed),
         (

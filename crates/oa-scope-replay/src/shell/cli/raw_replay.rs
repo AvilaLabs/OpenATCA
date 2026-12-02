@@ -67,7 +67,7 @@ fn witness_metadata<'a>(key: &str, line: Option<&'a str>) -> Result<&'a str, Cli
 
 fn settings_digest(a: &ReplayArgs, mode: RawReceiptMode) -> Result<[u8; 32], CliError> {
     let mut bytes = Vec::with_capacity(128);
-    bytes.extend_from_slice(b"oa-scope-raw-settings-v1\0");
+    bytes.extend_from_slice(b"oa-scope-raw-settings-v2\0");
     bytes.extend_from_slice(&a.centre_lat_e7.to_le_bytes());
     bytes.extend_from_slice(&a.centre_lon_e7.to_le_bytes());
     bytes.extend_from_slice(&oa_math::canon_nan(a.range_nm).to_bits().to_le_bytes());
@@ -75,10 +75,13 @@ fn settings_digest(a: &ReplayArgs, mode: RawReceiptMode) -> Result<[u8; 32], Cli
     bytes.extend_from_slice(&a.height.to_le_bytes());
     bytes.extend_from_slice(&(a.max_targets as u64).to_le_bytes());
     bytes.extend_from_slice(
-        &oa_math::canon_nan(a.style.leader_min)
+        &oa_math::canon_nan(a.style.vector_min)
             .to_bits()
             .to_le_bytes(),
     );
+    bytes.push(a.style.leader_dir.name().as_bytes().len() as u8);
+    bytes.extend_from_slice(a.style.leader_dir.name().as_bytes());
+    bytes.push(a.style.leader_len);
     bytes.push(a.style.trail_n);
     bytes.extend_from_slice(&a.style.reacquired_s.to_le_bytes());
     bytes.extend_from_slice(&a.convert.trail_step_ns.to_le_bytes());

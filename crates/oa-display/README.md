@@ -116,9 +116,16 @@ frame is state, then list, then pixels, as for the map. Targets are drawn in set
 | callsign conflict      | two callsigns heard for the address at one instant: its hex address is shown, tag `CS?` |
 | uncertain, radius unknown | the diamond without the circle; tag `R95?`                              |
 
-All of it is in the target colour (index 12). Each target also has a velocity leader along its track
-(default 1 minute of flight, none without a velocity), history dots in the dim text colour (default
-the last 5 positions) and a data block 14 px right and 30 px above the symbol: callsign (hex address
+All of it is in the target colour (index 12). Each target also has history dots in the dim text colour
+(default the last 5 positions) and a data block on a leader. The leader has a direction (N, NE, E, SE, S,
+SW, W, NW, or centred above the symbol) and a length of 0 to 3 (6, 14, 22 and 30 px from the symbol's
+centre to the block; the line starts at the symbol's edge). The default is east, length 1, which puts the
+block 14 px right of the symbol and 30 px up, where it always was. The direction and length are set on
+the style for every block and per block (`BlockMarks::leaders`); `declutter_leaders` picks a direction
+for each block so that blocks do not cover one another or another symbol, keeping the previous frame's
+direction while it is clear. The velocity vector, a line along the ground track as long as the target
+flies in `TrafficStyle::vector_min` minutes (0, 1, 2, 4 or 8), is a separate control and off by default.
+The block holds: callsign (hex address
 without one), altitude in hundreds of feet rounded down with its vertical trend, a line with a three-character
 computer ID (a fixed function of the aircraft address, so it holds for the life of the track) and
 the ground speed in whole knots, three digits (`K7M 486`; `---` when absent), then the tags (`CST UNC CS? RADAR? MOV? ID? FP? LQ

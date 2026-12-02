@@ -360,16 +360,18 @@ fn a_tracking_target_is_a_square_with_a_centre_dot_and_no_leader() {
     t.alt_ft = 35_000;
     t.gs_dkt = 4_200;
     let style = TrafficStyle {
-        leader_min: 0.0,
+        vector_min: 0.0,
         ..DEFAULT_STYLE
     };
     let (l, st) = draw(&[t], &style);
     let c = centre();
     let (a, b, d, e) = (off(c, -4, -4), off(c, 4, -4), off(c, 4, 4), off(c, -4, 4));
-    let want: Vec<_> = [(a, b), (b, d), (d, e), (e, a)]
+    let mut want: Vec<_> = [(a, b), (b, d), (d, e), (e, a)]
         .into_iter()
         .map(|(p, q)| (p, q, pal::TARGET, LAYER_SYMBOL))
         .collect();
+    // The leader joins the symbol to its block: from 8 px out to the block, 14 px east.
+    want.push((off(c, 8, 0), off(c, 14, 0), pal::TARGET, LAYER_LEADER));
     assert_eq!(lines_of(&l), want);
     assert_eq!(l.rects.x0, vec![c.0 - 8]);
     assert_eq!(
@@ -391,7 +393,7 @@ fn a_tracking_target_is_a_square_with_a_centre_dot_and_no_leader() {
         ]
     );
     assert_eq!(
-        (st.drawn, st.with_leader, st.coasting, st.uncertain),
+        (st.drawn, st.with_vector, st.coasting, st.uncertain),
         (1, 0, 0, 0)
     );
 }
@@ -404,7 +406,7 @@ fn a_coasting_target_has_an_x_through_the_square_instead_of_the_dot() {
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let c = centre();
     let ls = lines_of(&l);
-    assert_eq!(ls.len(), 6);
+    assert_eq!(ls.len(), 7, "the square, the X and the leader");
     assert_eq!(
         ls[4],
         (off(c, -4, -4), off(c, 4, 4), pal::TARGET, LAYER_SYMBOL)
@@ -428,10 +430,11 @@ fn an_uncertain_target_is_a_diamond_with_its_r95_circle_at_true_scale() {
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let c = centre();
     let (n, e, s, w) = (off(c, 0, -6), off(c, 6, 0), off(c, 0, 6), off(c, -6, 0));
-    let want: Vec<_> = [(n, e), (e, s), (s, w), (w, n)]
+    let mut want: Vec<_> = [(n, e), (e, s), (s, w), (w, n)]
         .into_iter()
         .map(|(p, q)| (p, q, pal::TARGET, LAYER_SYMBOL))
         .collect();
+    want.push((off(c, 8, 0), off(c, 14, 0), pal::TARGET, LAYER_LEADER));
     assert_eq!(lines_of(&l), want);
     assert_eq!(l.rects.x0.len(), 1, "the centre dot");
     assert_eq!(l.circles.x, vec![c.0]);
@@ -454,7 +457,7 @@ fn an_uncertain_coasting_target_has_the_diamond_the_x_and_both_tags() {
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let c = centre();
     let ls = lines_of(&l);
-    assert_eq!(ls.len(), 6);
+    assert_eq!(ls.len(), 7, "the diamond, the X and the leader");
     assert_eq!(
         ls[4],
         (off(c, -6, -6), off(c, 6, 6), pal::TARGET, LAYER_SYMBOL)
@@ -495,11 +498,18 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
     // 600 knots due east: ten nautical miles in a minute.
     t.track_ddeg = 900;
     t.gs_dkt = 6_000;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    // The velocity vector is its own control and off by default.
+    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0);
+    let one = TrafficStyle {
+        vector_min: 1.0,
+        ..DEFAULT_STYLE
+    };
+    let (l, st) = draw(&[t], &one);
     let c = centre();
+    // The vector starts at the centre; the block's leader line starts 8 px out.
     let lead: Vec<_> = lines_of(&l)
         .into_iter()
-        .filter(|x| x.3 == LAYER_LEADER)
+        .filter(|x| x.3 == LAYER_LEADER && x.0 == c)
         .collect();
     assert_eq!(lead.len(), 1);
     assert_eq!((lead[0].0, lead[0].2), (c, pal::TARGET));
@@ -507,25 +517,25 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
     let (dx, dy) = (f64::from(lead[0].1 .0 - c.0), f64::from(lead[0].1 .1 - c.1));
     assert!((dx - want).abs() < want * 5e-3, "{dx} vs {want}");
     assert!(dy.abs() < 16.0 * 3.0, "due east is level, dy {dy}");
-    assert_eq!(st.with_leader, 1);
+    assert_eq!(st.with_vector, 1);
     // Two minutes is twice as long.
     let two = TrafficStyle {
-        leader_min: 2.0,
+        vector_min: 2.0,
         ..DEFAULT_STYLE
     };
     let l2 = draw(&[t], &two).0;
     let end2 = lines_of(&l2)
         .into_iter()
-        .find(|x| x.3 == LAYER_LEADER)
+        .find(|x| x.3 == LAYER_LEADER && x.0 == c)
         .unwrap()
         .1;
     assert!((f64::from(end2.0 - c.0) / dx - 2.0).abs() < 0.01);
     // Due north goes up the screen.
     t.track_ddeg = 0;
-    let n = draw(&[t], &DEFAULT_STYLE).0;
+    let n = draw(&[t], &one).0;
     let end = lines_of(&n)
         .into_iter()
-        .find(|x| x.3 == LAYER_LEADER)
+        .find(|x| x.3 == LAYER_LEADER && x.0 == c)
         .unwrap()
         .1;
     assert!(end.1 < c.1 - 1000 && (end.0 - c.0).abs() < 48);
@@ -536,16 +546,16 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
 fn no_velocity_or_no_leader_minutes_draws_no_leader() {
     let mut t = plain(ORD.0, ORD.1);
     t.gs_dkt = 4_000;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_leader, 0, "no track");
+    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0, "no track");
     t.track_ddeg = 1_800;
     t.gs_dkt = NO_U16;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_leader, 0, "no speed");
+    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0, "no speed");
     t.gs_dkt = 4_000;
     let none = TrafficStyle {
-        leader_min: 0.0,
+        vector_min: 0.0,
         ..DEFAULT_STYLE
     };
-    assert_eq!(draw(&[t], &none).1.with_leader, 0, "zero minutes");
+    assert_eq!(draw(&[t], &none).1.with_vector, 0, "zero minutes");
 }
 
 // REQ: OA-DSP-040
@@ -765,15 +775,15 @@ fn targets_off_the_map_or_under_the_legend_strip_are_counted_not_drawn() {
 fn a_bad_style_is_refused_and_a_huge_set_is_not_allocated() {
     for bad in [
         TrafficStyle {
-            leader_min: f64::NAN,
+            vector_min: f64::NAN,
             ..DEFAULT_STYLE
         },
         TrafficStyle {
-            leader_min: -1.0,
+            vector_min: -1.0,
             ..DEFAULT_STYLE
         },
         TrafficStyle {
-            leader_min: 31.0,
+            vector_min: 31.0,
             ..DEFAULT_STYLE
         },
         TrafficStyle {
@@ -867,7 +877,9 @@ fn the_synthetic_scene_is_deterministic_and_matches_its_golden_hash() {
 
 // Re-recorded when line 3 became the computer ID and the ground speed in whole knots, and the
 // speed left line 2.
-const GOLDEN: &str = "41adc00367c75c254c988768eb9d3cf5fd2f9901d12ff16e77ef3675b3fc5e0a";
+// Re-recorded when the velocity vector became its own control, off by default, and each block got
+// its leader line (east, length 1: the block where it was, a line to it).
+const GOLDEN: &str = "0f952079b833d19f595025cc0acedc5d713770db9da8fbe5d79f3fa1663fa66c";
 
 // REQ: OA-DSP-045
 #[test]
@@ -1001,10 +1013,16 @@ fn a_track_outside_the_circle_is_counted_not_silently_left_without_a_leader() {
     let mut t = plain(ORD.0, ORD.1);
     t.gs_dkt = 4_000;
     t.track_ddeg = 3_600;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
-    assert_eq!((st.with_leader, st.leader_bad_track), (0, 1));
+    let one = TrafficStyle {
+        vector_min: 1.0,
+        ..DEFAULT_STYLE
+    };
+    let (l, st) = draw(&[t], &one);
+    assert_eq!((st.with_vector, st.vector_bad_track), (0, 1));
     assert_eq!(traffic_loss(&st), 1);
-    assert!(lines_of(&l).iter().all(|x| x.3 != LAYER_LEADER));
+    assert!(lines_of(&l)
+        .iter()
+        .all(|x| x.3 != LAYER_LEADER || x.0 != centre()));
     // No velocity at all is not a loss.
     let (_, st) = draw(&[plain(ORD.0, ORD.1)], &DEFAULT_STYLE);
     assert_eq!(traffic_loss(&st), 0);
@@ -2803,4 +2821,399 @@ fn ownership_entries_must_be_sorted_by_address() {
         },
     )
     .is_err());
+}
+
+/// The rows and lines of one aircraft, `a` with the style and the leaders given.
+fn draw_leader(
+    t: Target,
+    style: &TrafficStyle,
+    leaders: &[BlockLeader],
+) -> (DisplayList, TrafficStats) {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let mut spans = block_spans_new(1);
+    let mut l = list_new(traffic_caps(1, style).unwrap()).unwrap();
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        style,
+        None,
+        &mut spans,
+        &BlockMarks {
+            leaders,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    (l, st)
+}
+
+fn leader_style(dir: LeaderDir, len: u8) -> TrafficStyle {
+    TrafficStyle {
+        leader_dir: dir,
+        leader_len: len,
+        ..DEFAULT_STYLE
+    }
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn the_default_leader_is_east_length_one_where_the_block_always_was() {
+    assert_eq!(
+        (DEFAULT_STYLE.leader_dir, DEFAULT_STYLE.leader_len),
+        (LeaderDir::E, 1)
+    );
+    let mut t = plain(ORD.0, ORD.1);
+    t.callsign = callsign("UAL1");
+    t.alt_ft = 35_000;
+    let (l, st) = draw_leader(t, &DEFAULT_STYLE, &[]);
+    let c = centre();
+    let first = &texts_of(&l)[0];
+    assert_eq!(first.1, off(c, 14, -30), "14 px right, 30 px up, as before");
+    assert_eq!(st.leader_lines, 1);
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn each_direction_hangs_the_block_from_the_end_of_its_leader() {
+    let mut t = plain(ORD.0, ORD.1);
+    t.callsign = callsign("UAL1");
+    t.alt_ft = 35_000;
+    let c = centre();
+    // (direction, text alignment, end of the leader and first row anchor from the centre, px) at
+    // length 2 (22 px out; the diagonals 15 px on each axis).
+    let table = [
+        (LeaderDir::E, ALIGN_LEFT, (22, 0), (22, -30)),
+        (LeaderDir::NE, ALIGN_LEFT, (15, -15), (15, -75)),
+        (LeaderDir::N, ALIGN_CENTRE, (0, -22), (0, -82)),
+        (LeaderDir::NW, ALIGN_RIGHT, (-15, -15), (-15, -75)),
+        (LeaderDir::W, ALIGN_RIGHT, (-22, 0), (-22, -30)),
+        (LeaderDir::SW, ALIGN_RIGHT, (-15, 15), (-15, 15)),
+        (LeaderDir::S, ALIGN_CENTRE, (0, 22), (0, 22)),
+        (LeaderDir::SE, ALIGN_LEFT, (15, 15), (15, 15)),
+    ];
+    for (dir, align, end, anchor) in table {
+        let (l, st) = draw_leader(t, &leader_style(dir, 2), &[]);
+        let row = &texts_of(&l)[0];
+        assert_eq!(row.1, off(c, anchor.0, anchor.1), "{dir:?} anchor");
+        assert_eq!(l.texts.align[0], align, "{dir:?} alignment");
+        let line = lines_of(&l).pop().unwrap();
+        assert_eq!(
+            (line.1, line.2, line.3),
+            (off(c, end.0, end.1), pal::TARGET, LAYER_LEADER)
+        );
+        // The line starts at the symbol's edge, 8 px out, on the same ray.
+        let want = if end.0 != 0 && end.1 != 0 {
+            (end.0.signum() * 5, end.1.signum() * 5)
+        } else {
+            (end.0.signum() * 8, end.1.signum() * 8)
+        };
+        assert_eq!(line.0, off(c, want.0, want.1), "{dir:?} start");
+        assert_eq!(st.leader_lines, 1);
+    }
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn leader_lengths_run_from_none_to_three_and_centred_has_no_line() {
+    let mut t = plain(ORD.0, ORD.1);
+    t.callsign = callsign("UAL1");
+    t.alt_ft = 35_000;
+    let c = centre();
+    let x_of = |len: u8| {
+        let (l, st) = draw_leader(t, &leader_style(LeaderDir::E, len), &[]);
+        (texts_of(&l)[0].1 .0 - c.0, st.leader_lines)
+    };
+    assert_eq!(
+        x_of(0),
+        (6 * 16, 0),
+        "length 0: the block beside the symbol, no line"
+    );
+    assert_eq!(x_of(1), (14 * 16, 1));
+    assert_eq!(x_of(2), (22 * 16, 1));
+    assert_eq!(x_of(3), (30 * 16, 1));
+    // Centred: above the symbol, centred, no line, whatever the length.
+    for len in 0..=3 {
+        let (l, st) = draw_leader(t, &leader_style(LeaderDir::Centred, len), &[]);
+        assert_eq!(texts_of(&l)[0].1, off(c, 0, -66));
+        assert_eq!(l.texts.align[0], ALIGN_CENTRE);
+        assert_eq!(st.leader_lines, 0);
+    }
+    // Longer than three is refused, in the style and in a block's own.
+    assert!(traffic_caps(1, &leader_style(LeaderDir::E, 4)).is_err());
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let bad = [BlockLeader {
+        address: t.addr,
+        dir: LeaderDir::E,
+        len: 4,
+    }];
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    assert!(build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            leaders: &bad,
+            ..BlockMarks::default()
+        },
+    )
+    .is_err());
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
+    let mut t = plain(ORD.0, ORD.1);
+    t.callsign = callsign("UAL1");
+    t.alt_ft = 35_000;
+    let c = centre();
+    let own = [BlockLeader {
+        address: t.addr,
+        dir: LeaderDir::W,
+        len: 3,
+    }];
+    let (l, _) = draw_leader(t, &leader_style(LeaderDir::E, 1), &own);
+    assert_eq!(texts_of(&l)[0].1, off(c, -30, -30));
+    assert_eq!(l.texts.align[0], ALIGN_RIGHT);
+    // Another address keeps the style's.
+    let other = [BlockLeader {
+        address: t.addr + 1,
+        dir: LeaderDir::W,
+        len: 3,
+    }];
+    let (l, _) = draw_leader(t, &leader_style(LeaderDir::E, 1), &other);
+    assert_eq!(texts_of(&l)[0].1, off(c, 14, -30));
+    // No block text (a symbol-only block with no doubt), no line to nothing.
+    let mut bare = plain(ORD.0, ORD.1);
+    bare.addr = 77;
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &bare).unwrap();
+    let policy = [TrafficBlockPolicy {
+        address: 77,
+        detail: TrafficBlockDetail::SymbolOnly,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+    }];
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_with_policy(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        Some(&policy),
+    )
+    .unwrap();
+    assert_eq!(st.leader_lines, 0);
+}
+
+fn scratch_and_out(n: usize) -> (DeclutterScratch, Vec<BlockLeader>) {
+    (declutter_scratch_new(n), Vec::with_capacity(n))
+}
+
+/// Aircraft 1..=n at `spots` (pixels from the centre).
+fn crowd(spots: &[(i32, i32)]) -> (TargetSet, Projection) {
+    let p = proj();
+    let c = centre();
+    let mut set = targets_new(spots.len()).unwrap();
+    for (k, (dx, dy)) in spots.iter().enumerate() {
+        let (lat, lon) = oa_display::project::unproject(&p, c.0 + dx * 16, c.1 + dy * 16).unwrap();
+        let mut t = plain(lat, lon);
+        t.addr = 1 + k as u32;
+        t.callsign = callsign("AAL1");
+        t.alt_ft = 35_000;
+        targets_push(&mut set, &t).unwrap();
+    }
+    (set, p)
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east() {
+    // 1 alone is clear: east. 2 sits 40 px east of 1, where 1's east block would go: 1 turns.
+    let (set, p) = crowd(&[(0, 0), (40, 0), (-200, 150)]);
+    let (mut scratch, mut out) = scratch_and_out(3);
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    let dir = |addr: u32| out.iter().find(|l| l.address == addr).unwrap().dir;
+    assert_eq!(dir(3), LeaderDir::E, "nothing near it");
+    assert_ne!(
+        dir(1),
+        LeaderDir::E,
+        "its east block would cover the symbol of 2"
+    );
+    assert!(
+        out.windows(2).all(|w| w[0].address < w[1].address),
+        "sorted for the build"
+    );
+    assert!(out.iter().all(|l| l.len == DEFAULT_STYLE.leader_len));
+    // Pure: the same frame gives the same answer.
+    let first = out.clone();
+    let mut again = Vec::new();
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut again);
+    assert_eq!(first, again);
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
+    let (set, p) = crowd(&[(0, 0), (40, 0)]);
+    let (mut scratch, mut out) = scratch_and_out(2);
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    let before = out.clone();
+    // The neighbour moves a little: 1's choice is still clear, so it stays, whatever the
+    // preference order would now say.
+    let (moved, _) = crowd(&[(0, 0), (44, 6)]);
+    let mut pure = Vec::new();
+    declutter_leaders(
+        &p,
+        &moved,
+        &DEFAULT_STYLE,
+        &[],
+        &[],
+        &mut scratch,
+        &mut pure,
+    );
+    let mut kept = Vec::new();
+    declutter_leaders(
+        &p,
+        &moved,
+        &DEFAULT_STYLE,
+        &[],
+        &before,
+        &mut scratch,
+        &mut kept,
+    );
+    assert_eq!(kept[0], before[0], "1 keeps the direction it had");
+    // A previous choice that is no longer clear is given up for the first clear one.
+    let blocked = [BlockLeader {
+        address: 1,
+        dir: LeaderDir::E,
+        len: 1,
+    }];
+    let mut out2 = Vec::new();
+    declutter_leaders(
+        &p,
+        &set,
+        &DEFAULT_STYLE,
+        &[],
+        &blocked,
+        &mut scratch,
+        &mut out2,
+    );
+    assert_ne!(out2[0].dir, LeaderDir::E);
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
+    let (set, p) = crowd(&[(0, 0), (-40, 0)]);
+    let (mut scratch, mut out) = scratch_and_out(2);
+    // 1 is fixed east at length 3, its block (30 to 90 px) reaching the space east of 2.
+    let fixed = [BlockLeader {
+        address: 1,
+        dir: LeaderDir::E,
+        len: 3,
+    }];
+    declutter_leaders(
+        &p,
+        &set,
+        &DEFAULT_STYLE,
+        &fixed,
+        &[],
+        &mut scratch,
+        &mut out,
+    );
+    assert_eq!(out[0], fixed[0]);
+    assert_ne!(out[1].dir, LeaderDir::E, "2 avoids the fixed block");
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn the_declutter_result_draws_the_blocks_apart() {
+    let (set, p) = crowd(&[(0, 0), (40, 0), (20, 30)]);
+    let (mut scratch, mut out) = scratch_and_out(3);
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    let mut spans = block_spans_new(3);
+    let mut l = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            leaders: &out,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    // The first row of each block sits inside that block's box and no two boxes meet.
+    let c = centre();
+    let spots = [(0, 0), (40, 0), (20, 30)];
+    let boxes: Vec<[i32; 4]> = (0..3)
+        .map(|k| {
+            let (first, rows) = block_span(&spans, k).unwrap();
+            let row = &texts_of(&l)[first];
+            let (x, y) = ((row.1 .0 - c.0) / 16, (row.1 .1 - c.1) / 16);
+            let w = 7 * 8;
+            let (x0, x1) = match l.texts.align[first] {
+                ALIGN_LEFT => (x, x + w),
+                ALIGN_RIGHT => (x - w, x),
+                _ => (x - w / 2, x + w / 2),
+            };
+            assert!(rows >= 3);
+            [x0, y, x1, y + 14 * rows as i32]
+        })
+        .collect();
+    for a in 0..3 {
+        for b in 0..3 {
+            if a != b {
+                let (p, q) = (boxes[a], boxes[b]);
+                let overlap = p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3];
+                assert!(!overlap, "blocks {a} and {b} overlap: {p:?} {q:?}");
+            }
+        }
+        // And no block covers another aircraft's symbol.
+        for (k, s) in spots.iter().enumerate() {
+            if k != a {
+                let inside = boxes[a][0] < s.0 + 4
+                    && s.0 - 4 < boxes[a][2]
+                    && boxes[a][1] < s.1 + 4
+                    && s.1 - 4 < boxes[a][3];
+                assert!(!inside, "block {a} covers symbol {k}");
+            }
+        }
+    }
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn the_declutter_places_at_most_a_bounded_number_and_off_map_targets_have_no_entry() {
+    let (mut scratch, mut out) = scratch_and_out(4);
+    let p = proj();
+    let mut set = targets_new(2).unwrap();
+    let mut on = plain(ORD.0, ORD.1);
+    on.addr = 1;
+    let mut off_map = plain(ORD.0 + 200_000_000, ORD.1);
+    off_map.addr = 2;
+    for t in [on, off_map] {
+        targets_push(&mut set, &t).unwrap();
+    }
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    assert_eq!(out.iter().map(|l| l.address).collect::<Vec<_>>(), [1]);
+    assert!(
+        MAX_DECLUTTER_TARGETS >= 1024,
+        "the replay's default capacity fits"
+    );
 }

@@ -30,7 +30,7 @@
 //! | measurement age unknown | the measurement time is missing, later than the frame or not computable: the tag `OLD?` ([`T_MEASUREMENT_AGE_UNKNOWN`]) |
 //!
 //! Every target also has a velocity leader (a line from the symbol along the ground track, as long
-//! as the target flies in [`TrafficStyle::leader_min`] minutes, absent without a velocity), a
+//! as the target flies in [`TrafficStyle::vector_min`] minutes, absent without a velocity), a
 //! history trail of small [`palette::DIM_TEXT`] dots at the last [`TrafficStyle::trail_n`] positions,
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
@@ -71,7 +71,7 @@
 
 use crate::core::list::{
     check_limit, push_circle, push_line, push_rect, push_text, DisplayError, DisplayList, ListCaps,
-    ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
+    ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -181,8 +181,8 @@ const FLAGS_KNOWN: u16 = 0x0DFF;
 /// flags. One number for the same reason as [`FLAGS_KNOWN`]; a test pins every bit.
 pub const DOUBT_FLAGS: u16 = 0x0FFB;
 
-/// Largest leader, minutes.
-pub const MAX_LEADER_MIN: f64 = 30.0;
+/// Largest velocity vector, minutes.
+pub const MAX_VECTOR_MIN: f64 = 30.0;
 /// Largest number of targets one set may be given.
 pub const MAX_TARGETS: usize = 1 << 20;
 
@@ -198,8 +198,18 @@ const DIAMOND_HALF: i32 = 6;
 pub const MAX_TARGET_SYMBOL_RADIUS_PX: i32 = 9;
 const REACQ_RADIUS: i32 = MAX_TARGET_SYMBOL_RADIUS_PX;
 const TRAIL_HALF: i32 = 1;
-const BLOCK_DX: i32 = 14;
-const BLOCK_DY: i32 = -30;
+/// Leader geometry, pixels. A block hangs from the end of its leader, which lies `LEADER_BASE_PX +
+/// LEADER_STEP_PX * length` from the symbol's centre; the line starts `LEADER_START_PX` out, at the
+/// symbol's edge. Length 1 to the east puts the block 14 px right of the symbol, where it always was.
+const LEADER_BASE_PX: i32 = 6;
+const LEADER_STEP_PX: i32 = 8;
+const LEADER_START_PX: i32 = 8;
+/// The height a block is placed by, whatever its rows: a block that gains a tag line does not move.
+const BLOCK_NOMINAL_H: i32 = 60;
+/// The width the declutter allows a block, and the half-size of the box it keeps clear around a
+/// symbol.
+const BLOCK_NOMINAL_W: i32 = 60;
+const SYMBOL_CLEAR_PX: i32 = 10;
 const BLOCK_SIZE: u8 = 10;
 const BLOCK_PITCH: i32 = 14;
 /// The emergency word sits left of the symbol, right-aligned, clear of the block on its right.
@@ -285,7 +295,7 @@ pub struct Target {
     pub callsign: [u8; 8],
     /// Ground track, 0.1 degree true in [0, 3600), or [`NO_U16`].
     pub track_ddeg: u16,
-    /// Ground speed, 0.1 knot, or [`NO_U16`]. A leader needs both this and the track.
+    /// Ground speed, 0.1 knot, or [`NO_U16`]. A vector needs both this and the track.
     pub gs_dkt: u16,
     /// Seconds since the track was last reacquired, or [`NO_REACQ`].
     pub reacq_age_s: u16,
@@ -661,12 +671,315 @@ mod checkpoint_tests {
 /// How traffic is drawn. Plain data; A7.2: cold struct (one per display).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrafficStyle {
-    /// Velocity leader, minutes of flight.
-    pub leader_min: f64,
+    /// Velocity vector, minutes of flight: its own control, 0 (off) and by convention 1, 2, 4 or 8;
+    /// any value to [`MAX_VECTOR_MIN`] is drawn.
+    pub vector_min: f64,
     /// History positions drawn, at most [`MAX_TRAIL`].
     pub trail_n: u8,
     /// A reacquired mark is drawn for this many seconds.
     pub reacquired_s: u16,
+    /// Where a block hangs from its symbol, unless the block has its own ([`BlockLeader`]).
+    pub leader_dir: LeaderDir,
+    /// The leader length, 0 to [`MAX_LEADER_LEN`], unless the block has its own.
+    pub leader_len: u8,
+}
+
+/// Where a data block sits from its symbol: eight directions, and centred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaderDir {
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+    NW,
+    /// Centred above the symbol, with no leader line; the length is ignored.
+    Centred,
+}
+
+impl LeaderDir {
+    /// The eight directions in the order the declutter tries them: the right side first, so the
+    /// block reads left to right.
+    pub const PREFERENCE: [LeaderDir; 8] = [
+        LeaderDir::E,
+        LeaderDir::NE,
+        LeaderDir::SE,
+        LeaderDir::N,
+        LeaderDir::S,
+        LeaderDir::W,
+        LeaderDir::NW,
+        LeaderDir::SW,
+    ];
+
+    /// The name the command line spells it with.
+    pub const fn name(self) -> &'static str {
+        match self {
+            LeaderDir::N => "N",
+            LeaderDir::NE => "NE",
+            LeaderDir::E => "E",
+            LeaderDir::SE => "SE",
+            LeaderDir::S => "S",
+            LeaderDir::SW => "SW",
+            LeaderDir::W => "W",
+            LeaderDir::NW => "NW",
+            LeaderDir::Centred => "C",
+        }
+    }
+
+    /// The direction called `name` (see [`LeaderDir::name`]), or `None`.
+    pub fn parse(name: &str) -> Option<LeaderDir> {
+        [
+            LeaderDir::N,
+            LeaderDir::NE,
+            LeaderDir::E,
+            LeaderDir::SE,
+            LeaderDir::S,
+            LeaderDir::SW,
+            LeaderDir::W,
+            LeaderDir::NW,
+            LeaderDir::Centred,
+        ]
+        .into_iter()
+        .find(|d| d.name() == name)
+    }
+
+    /// Unit step of the direction, x to the right and y down.
+    const fn unit(self) -> (i32, i32) {
+        match self {
+            LeaderDir::N | LeaderDir::Centred => (0, -1),
+            LeaderDir::NE => (1, -1),
+            LeaderDir::E => (1, 0),
+            LeaderDir::SE => (1, 1),
+            LeaderDir::S => (0, 1),
+            LeaderDir::SW => (-1, 1),
+            LeaderDir::W => (-1, 0),
+            LeaderDir::NW => (-1, -1),
+        }
+    }
+}
+
+/// Longest leader, in steps.
+pub const MAX_LEADER_LEN: u8 = 3;
+
+/// The leader of one block, which takes the place of the style's for that aircraft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockLeader {
+    pub address: u32,
+    pub dir: LeaderDir,
+    pub len: u8,
+}
+
+/// Where a block goes: the attach point at the end of the leader, the top-left of the first row
+/// (the row's anchor, for the alignment), the text alignment and the leader line, if any. All in
+/// 1/16 pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockPlace {
+    end: (i32, i32),
+    anchor: (i32, i32),
+    align: u8,
+    line: Option<((i32, i32), (i32, i32))>,
+}
+
+/// `n` pixels along one axis of `unit`, with the diagonals scaled by 181/256 (1/sqrt 2).
+fn along(unit: (i32, i32), n: i32) -> (i32, i32) {
+    let scale = |u: i32| match u {
+        0 => 0,
+        _ if unit.0 != 0 && unit.1 != 0 => u * (n * 181 / 256),
+        _ => u * n,
+    };
+    (scale(unit.0), scale(unit.1))
+}
+
+/// The place of a block of leader `dir` and `len` about the symbol at `center`.
+fn block_place(center: (i32, i32), dir: LeaderDir, len: u8) -> BlockPlace {
+    let len = if dir == LeaderDir::Centred {
+        0
+    } else {
+        i32::from(len.min(MAX_LEADER_LEN))
+    };
+    let unit = dir.unit();
+    let off = along(unit, LEADER_BASE_PX + LEADER_STEP_PX * len);
+    let end = add(center, px(off.0), px(off.1));
+    let top = match unit.1 {
+        -1 => -BLOCK_NOMINAL_H,
+        0 => -BLOCK_NOMINAL_H / 2,
+        _ => 0,
+    };
+    let align = match unit.0 {
+        1 => ALIGN_LEFT,
+        -1 => ALIGN_RIGHT,
+        _ => ALIGN_CENTRE,
+    };
+    let line = (len > 0).then(|| {
+        let from = along(unit, LEADER_START_PX);
+        (add(center, px(from.0), px(from.1)), end)
+    });
+    BlockPlace {
+        end,
+        anchor: add(end, 0, px(top)),
+        align,
+        line,
+    }
+}
+
+/// The box a block of `dir` and `len` is allowed, `[x0, y0, x1, y1]` in pixels about the symbol.
+fn block_box(dir: LeaderDir, len: u8) -> [i32; 4] {
+    let place = block_place((0, 0), dir, len);
+    let (x, y) = (place.anchor.0 / 16, place.anchor.1 / 16);
+    let (x0, x1) = match place.align {
+        ALIGN_LEFT => (x, x + BLOCK_NOMINAL_W),
+        ALIGN_RIGHT => (x - BLOCK_NOMINAL_W, x),
+        _ => (x - BLOCK_NOMINAL_W / 2, x + BLOCK_NOMINAL_W / 2),
+    };
+    [x0, y, x1, y + BLOCK_NOMINAL_H]
+}
+
+/// Most targets the declutter places; the rest keep the style's leader. It compares every pair,
+/// so the work is bounded.
+pub const MAX_DECLUTTER_TARGETS: usize = 2048;
+
+/// Tables for [`declutter_leaders`], made once.
+// A7.2: cold struct (one per display).
+#[derive(Clone, Debug, Default)]
+pub struct DeclutterScratch {
+    /// Symbol centres of the targets on the map, in pixels, and their addresses.
+    centres: Vec<(i32, i32, u32)>,
+    /// The boxes of the blocks placed so far, in pixels.
+    placed: Vec<[i32; 4]>,
+}
+
+/// Scratch for up to `capacity` targets (at most [`MAX_DECLUTTER_TARGETS`] are used).
+pub fn declutter_scratch_new(capacity: usize) -> DeclutterScratch {
+    let n = capacity.min(MAX_DECLUTTER_TARGETS);
+    DeclutterScratch {
+        centres: Vec::with_capacity(n),
+        placed: Vec::with_capacity(n),
+    }
+}
+
+fn boxes_overlap(a: &[i32; 4], b: &[i32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// Picks a leader direction for the block of every target on the map so that blocks do not cover
+/// each other or another target's symbol, and writes the choices, strictly address-sorted, to
+/// `out` for [`BlockMarks::leaders`].
+///
+/// * `fixed` are the blocks whose leader the controller set: they keep it, and are placed first.
+/// * `prev` is the choice of the frame before (the `out` of the last call). A block keeps its
+///   direction while it is still clear, so a block does not hop between frames; the controller
+///   sees it move only when something would cover it. With an empty `prev` the choice is a pure
+///   function of this frame.
+/// * Otherwise the first clear direction in [`LeaderDir::PREFERENCE`] is taken, at the style's
+///   length; if none is clear, the one that covers least.
+///
+/// Targets are placed in set order. Only the first [`MAX_DECLUTTER_TARGETS`] on the map are
+/// placed; the others are not in `out` and keep the style's leader. `out` and `scratch` are
+/// cleared and reused: with their capacity reserved this allocates nothing.
+pub fn declutter_leaders(
+    proj: &Projection,
+    set: &TargetSet,
+    style: &TrafficStyle,
+    fixed: &[BlockLeader],
+    prev: &[BlockLeader],
+    scratch: &mut DeclutterScratch,
+    out: &mut Vec<BlockLeader>,
+) {
+    out.clear();
+    scratch.centres.clear();
+    scratch.placed.clear();
+    for i in 0..set.lat_e7.len() {
+        if scratch.centres.len() >= MAX_DECLUTTER_TARGETS {
+            break;
+        }
+        let (Some(&lat), Some(&lon), Some(&addr)) =
+            (set.lat_e7.get(i), set.lon_e7.get(i), set.addr.get(i))
+        else {
+            continue;
+        };
+        if let MapPos::On((x, y)) = map_position(proj, lat, lon) {
+            scratch.centres.push((x / 16, y / 16, addr));
+        }
+    }
+    let at = |list: &[BlockLeader], addr: u32| {
+        list.binary_search_by_key(&addr, |l| l.address)
+            .ok()
+            .and_then(|i| list.get(i))
+            .copied()
+    };
+    let place = |scratch: &mut DeclutterScratch, (cx, cy): (i32, i32), dir: LeaderDir, len: u8| {
+        let b = block_box(dir, len);
+        scratch
+            .placed
+            .push([b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy]);
+    };
+    // First the blocks the controller fixed.
+    for k in 0..scratch.centres.len() {
+        let Some(&(cx, cy, addr)) = scratch.centres.get(k) else {
+            continue;
+        };
+        if let Some(l) = at(fixed, addr) {
+            place(scratch, (cx, cy), l.dir, l.len);
+            out.push(l);
+        }
+    }
+    for k in 0..scratch.centres.len() {
+        let Some(&(cx, cy, addr)) = scratch.centres.get(k) else {
+            continue;
+        };
+        if at(fixed, addr).is_some() {
+            continue;
+        }
+        let len = style.leader_len;
+        let covered = |scratch: &DeclutterScratch, dir: LeaderDir| {
+            let b = block_box(dir, len);
+            let b = [b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy];
+            let blocks = scratch
+                .placed
+                .iter()
+                .filter(|p| boxes_overlap(&b, p))
+                .count();
+            let symbols = scratch
+                .centres
+                .iter()
+                .filter(|&&(sx, sy, a)| {
+                    a != addr
+                        && boxes_overlap(
+                            &b,
+                            &[
+                                sx - SYMBOL_CLEAR_PX,
+                                sy - SYMBOL_CLEAR_PX,
+                                sx + SYMBOL_CLEAR_PX,
+                                sy + SYMBOL_CLEAR_PX,
+                            ],
+                        )
+                })
+                .count();
+            blocks + symbols
+        };
+        let kept = at(prev, addr).map(|l| l.dir);
+        let mut best: Option<(usize, LeaderDir)> = None;
+        for dir in kept.into_iter().chain(LeaderDir::PREFERENCE) {
+            let n = covered(scratch, dir);
+            if best.is_none_or(|(least, _)| n < least) {
+                best = Some((n, dir));
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        let dir = best.map_or(style.leader_dir, |(_, d)| d);
+        place(scratch, (cx, cy), dir, len);
+        out.push(BlockLeader {
+            address: addr,
+            dir,
+            len,
+        });
+    }
+    out.sort_unstable_by_key(|l| l.address);
+    out.dedup_by_key(|l| l.address);
 }
 
 /// Text retained in a regional traffic block after its current flight-view correlation.
@@ -737,11 +1050,13 @@ pub fn doubt_tags_present(flags: u16) -> bool {
     flags & DOUBT_FLAGS != 0
 }
 
-/// One minute of leader, five history dots, a reacquired mark for ten seconds.
+/// No velocity vector, five history dots, a reacquired mark for ten seconds.
 pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
-    leader_min: 1.0,
+    vector_min: 0.0,
     trail_n: 5,
     reacquired_s: 10,
+    leader_dir: LeaderDir::E,
+    leader_len: 1,
 };
 
 impl Default for TrafficStyle {
@@ -839,6 +1154,8 @@ pub struct BlockMarks<'a> {
     pub assigned: &'a [AssignedAltitude],
     /// Who owns each track, for the colour and the limited block.
     pub ownership: &'a [BlockOwnership],
+    /// A leader for particular blocks, in place of the style's.
+    pub leaders: &'a [BlockLeader],
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -849,6 +1166,7 @@ struct BlockExtras<'a> {
     assigned: Option<&'a AssignedAltitude>,
     /// `None`: ownership unknown.
     owner: Option<Ownership>,
+    place: BlockPlace,
 }
 
 impl BlockExtras<'_> {
@@ -869,6 +1187,8 @@ pub struct TrafficStats {
     pub drawn: u32,
     /// Alert tags (`CA`, `LA`) drawn this frame, a tag in its off phase not counted.
     pub alert_tags: u32,
+    /// Leader lines drawn, joining a symbol to its data block.
+    pub leader_lines: u32,
     /// Targets drawn as owned (white, full block), as not owned (green, limited block) and of
     /// unknown ownership (green, full block; counted as unowned in the status area).
     pub owned_tracks: u32,
@@ -890,7 +1210,7 @@ pub struct TrafficStats {
     /// Targets whose columns could not be read (cannot happen through [`targets_push`]); counted
     /// so that an impossible state is not an invisible one.
     pub inconsistent: u32,
-    pub with_leader: u32,
+    pub with_vector: u32,
     pub coasting: u32,
     pub uncertain: u32,
     pub reacquired: u32,
@@ -900,9 +1220,9 @@ pub struct TrafficStats {
     /// tag `R95?` are drawn, no circle. Shown on the data block, so not a loss.
     pub r95_unknown: u32,
     /// Leaders not drawn because the track was not in [0, 3600).
-    pub leader_bad_track: u32,
+    pub vector_bad_track: u32,
     /// Leaders not drawn because the geodesic or the projection failed.
-    pub leader_failed: u32,
+    pub vector_failed: u32,
     /// 95% circles not drawn although the radius is known (the geodesic or the projection failed).
     pub circle_failed: u32,
     /// 95% circles drawn smaller than true because the radius was clamped to the largest the display
@@ -936,8 +1256,8 @@ pub fn traffic_loss(s: &TrafficStats) -> u64 {
         s.inconsistent,
         s.invalid_position,
         s.unprojectable,
-        s.leader_bad_track,
-        s.leader_failed,
+        s.vector_bad_track,
+        s.vector_failed,
         s.circle_failed,
         s.circle_radius_clamped,
         s.trail_dropped,
@@ -948,11 +1268,14 @@ pub fn traffic_loss(s: &TrafficStats) -> u64 {
 }
 
 fn style_check(st: &TrafficStyle) -> Result<(), DisplayError> {
-    if !st.leader_min.is_finite() || !(0.0..=MAX_LEADER_MIN).contains(&st.leader_min) {
-        return Err(DisplayError::BadView("leader minutes outside 0 to 30"));
+    if !st.vector_min.is_finite() || !(0.0..=MAX_VECTOR_MIN).contains(&st.vector_min) {
+        return Err(DisplayError::BadView("vector minutes outside 0 to 30"));
     }
     if usize::from(st.trail_n) > MAX_TRAIL {
         return Err(DisplayError::BadView("trail length above the maximum"));
+    }
+    if st.leader_len > MAX_LEADER_LEN {
+        return Err(DisplayError::BadView("leader length above the maximum"));
     }
     Ok(())
 }
@@ -966,7 +1289,7 @@ pub fn traffic_caps(max_targets: usize, st: &TrafficStyle) -> Result<ListCaps, D
         check_limit(what, n * per + extra, MAX_LIST_ROWS)
     };
     Ok(ListCaps {
-        // Leader, diamond (4) and X (2), and the dashes of an unplaced block's mark.
+        // Vector, leader line, diamond (4) and X (2), and the dashes of an unplaced block's mark.
         lines: rows("traffic lines", 8 + UNPLACED_MARK_LINES as u128, 0)?,
         // Centre dot and the trail.
         rects: rows("traffic rects", 1 + MAX_TRAIL as u128, 0)?,
@@ -1339,11 +1662,11 @@ pub fn on_map(proj: &Projection, lat_e7: i32, lon_e7: i32) -> bool {
     matches!(map_position(proj, lat_e7, lon_e7), MapPos::On(_))
 }
 
-/// What became of a target's velocity leader.
+/// What became of a target's velocity vector.
 // A7.2: cold struct, size guard waived (one per target, on the stack).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Leader {
-    /// No velocity, no speed or no leader minutes: nothing to draw, nothing lost.
+enum Vector {
+    /// No velocity, no speed or no vector minutes: nothing to draw, nothing lost.
     Absent,
     /// The track is outside [0, 3600).
     BadTrack,
@@ -1353,30 +1676,30 @@ enum Leader {
     End((i32, i32)),
 }
 
-fn leader_end(
+fn vector_end(
     proj: &Projection,
     ell: &Ellipsoid,
     at: Option<LatLon>,
     track_ddeg: u16,
     gs_dkt: u16,
     minutes: f64,
-) -> Leader {
+) -> Vector {
     if track_ddeg == NO_U16 || gs_dkt == NO_U16 {
-        return Leader::Absent;
+        return Vector::Absent;
     }
     if track_ddeg >= 3600 {
-        return Leader::BadTrack;
+        return Vector::BadTrack;
     }
     // Knots times minutes over sixty is nautical miles.
     let metres = f64::from(gs_dkt) / 10.0 * minutes / 60.0 * 1852.0;
     if metres <= 0.0 {
-        return Leader::Absent;
+        return Vector::Absent;
     }
     let end = at
         .and_then(|a| ell.direct(a, f64::from(track_ddeg) / 10.0, metres).ok())
         .map(|d| d.position)
         .and_then(|p| project(proj, to_e7(p.lat())?, to_e7(p.lon())?));
-    end.map_or(Leader::Failed, Leader::End)
+    end.map_or(Vector::Failed, Vector::End)
 }
 
 /// One square outline of half-size `h` pixels about `c`.
@@ -1480,6 +1803,7 @@ fn block_line(
     at_b: &mut (i32, i32),
     tb: &TextBuf,
     ink: u8,
+    align: u8,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
@@ -1488,15 +1812,7 @@ fn block_line(
     if text_is_empty(tb) {
         return Ok(());
     }
-    push_text(
-        l,
-        *at_b,
-        BLOCK_SIZE,
-        ALIGN_LEFT,
-        ink,
-        LAYER_BLOCK,
-        text_str(tb),
-    )?;
+    push_text(l, *at_b, BLOCK_SIZE, align, ink, LAYER_BLOCK, text_str(tb))?;
     *at_b = add(*at_b, 0, px(BLOCK_PITCH));
     Ok(())
 }
@@ -1636,7 +1952,6 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
 #[allow(clippy::too_many_arguments)]
 fn draw_data_block(
     list: &mut DisplayList,
-    center: (i32, i32),
     target: Scalars,
     detail: TrafficBlockDetail,
     reacquired: bool,
@@ -1644,7 +1959,8 @@ fn draw_data_block(
     extras: BlockExtras<'_>,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
-    let mut at = add(center, px(BLOCK_DX), px(BLOCK_DY));
+    let mut at = extras.place.anchor;
+    let align = extras.place.align;
     let mut text = text_new();
     let ink = extras.ink();
     // The alert tags are the first row of the block, a line above it, at every detail level.
@@ -1654,7 +1970,7 @@ fn draw_data_block(
             list,
             add(at, 0, -px(BLOCK_PITCH)),
             BLOCK_SIZE,
-            ALIGN_LEFT,
+            align,
             palette::ALERT,
             LAYER_BLOCK,
             text_str(&text),
@@ -1665,7 +1981,7 @@ fn draw_data_block(
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
-        return block_line(list, &mut at, &text, ink, stats);
+        return block_line(list, &mut at, &text, ink, align, stats);
     }
     if detail == TrafficBlockDetail::Full {
         ident_text(
@@ -1674,12 +1990,12 @@ fn draw_data_block(
             target.addr,
             target.flags & T_CS_CONFLICT != 0,
         );
-        block_line(list, &mut at, &text, ink, stats)?;
+        block_line(list, &mut at, &text, ink, align, stats)?;
         text_clear(&mut text);
     }
     let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
     stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
-    block_line(list, &mut at, &text, ink, stats)?;
+    block_line(list, &mut at, &text, ink, align, stats)?;
     text_clear(&mut text);
     // A track another position owns has the limited block: callsign, altitude and the tags.
     let limited = extras.owner == Some(Ownership::NotOwned);
@@ -1688,7 +2004,7 @@ fn draw_data_block(
         if cid_gs_text(&mut text, target.addr, target.gs) {
             stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
         }
-        block_line(list, &mut at, &text, ink, stats)?;
+        block_line(list, &mut at, &text, ink, align, stats)?;
         text_clear(&mut text);
     }
     // The tags come before the Mode A line so that a placer that has to shorten the block can
@@ -1704,7 +2020,7 @@ fn draw_data_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
-    block_line(list, &mut at, &text, ink, stats)?;
+    block_line(list, &mut at, &text, ink, align, stats)?;
     if detail == TrafficBlockDetail::Full && !limited {
         text_clear(&mut text);
         mode_a_text(
@@ -1713,7 +2029,7 @@ fn draw_data_block(
             target.ident_age_s,
             target.ident_state,
         );
-        block_line(list, &mut at, &text, ink, stats)?;
+        block_line(list, &mut at, &text, ink, align, stats)?;
     }
     Ok(())
 }
@@ -1878,6 +2194,18 @@ fn build_traffic_inner(
                 "alert marks are not strictly address-sorted",
             ));
         }
+        if marks.leaders.len() > MAX_TARGETS
+            || marks.leaders.windows(2).any(|pair| {
+                pair.first()
+                    .zip(pair.get(1))
+                    .is_some_and(|(left, right)| left.address >= right.address)
+            })
+            || marks.leaders.iter().any(|l| l.len > MAX_LEADER_LEN)
+        {
+            return Err(DisplayError::BadView(
+                "leaders are not strictly address-sorted or too long",
+            ));
+        }
         if marks.ownership.len() > MAX_TARGETS
             || marks.ownership.windows(2).any(|pair| {
                 pair.first()
@@ -1959,6 +2287,19 @@ fn build_traffic_inner(
                     .and_then(|index| m.ownership.get(index))
                     .map(|entry| entry.owner)
             }),
+            place: {
+                let own = marks.and_then(|m| {
+                    m.leaders
+                        .binary_search_by_key(&t.addr, |entry| entry.address)
+                        .ok()
+                        .and_then(|index| m.leaders.get(index))
+                });
+                block_place(
+                    c,
+                    own.map_or(st.leader_dir, |l| l.dir),
+                    own.map_or(st.leader_len, |l| l.len),
+                )
+            },
         };
         let ink = extras.ink();
         match extras.owner {
@@ -1991,15 +2332,15 @@ fn build_traffic_inner(
             }
         }
 
-        // The velocity leader.
-        match leader_end(proj, ell, at, t.track, t.gs, st.leader_min) {
-            Leader::End(end) => {
+        // The velocity vector.
+        match vector_end(proj, ell, at, t.track, t.gs, st.vector_min) {
+            Vector::End(end) => {
                 push_line(l, c, end, ink, LAYER_LEADER)?;
-                stats.with_leader += 1;
+                stats.with_vector += 1;
             }
-            Leader::BadTrack => stats.leader_bad_track += 1,
-            Leader::Failed => stats.leader_failed += 1,
-            Leader::Absent => {}
+            Vector::BadTrack => stats.vector_bad_track += 1,
+            Vector::Failed => stats.vector_failed += 1,
+            Vector::Absent => {}
         }
 
         // The symbol and its markers (diamond, X, circle, reacquired ring) are drawn at every block
@@ -2020,7 +2361,12 @@ fn build_traffic_inner(
             }
         }
         let block_first = l.texts.x.len();
-        draw_data_block(l, c, t, detail, reacq, no_circle, extras, &mut stats)?;
+        draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
+        // The leader joins the symbol to a block that has text.
+        if let (Some((from, to)), true) = (extras.place.line, l.texts.x.len() > block_first) {
+            push_line(l, from, to, ink, LAYER_LEADER)?;
+            stats.leader_lines += 1;
+        }
         if let Some(spans) = spans.as_deref_mut() {
             if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
                 *first = u32::try_from(block_first).unwrap_or(u32::MAX);

@@ -7,7 +7,8 @@ targets, so the tracker is linked here and not into the display.
 ```text
 oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-nm <n> --size <WxH>
                 --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> --duration-s <n> --step-s <n> --out-dir <dir>
-                [--leader-min <n>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
+                [--vector-min <0|1|2|4|8>] [--leader-dir <N|NE|E|SE|S|SW|W|NW|C>]
+                [--leader-len <0-3>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
                 [--max-targets <n>] [--warmup-s <n>] [--hashes-only] [--overwrite] [--allow-loss]
                 [--diagnostics]
                 [--raw-only --raw-receipt recorded|archive-reconstructed]
