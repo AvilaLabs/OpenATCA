@@ -62,7 +62,29 @@ struct Arguments {
     output: Option<PathBuf>,
     window: Option<(i64, i64)>,
     flight_centre_scope: Option<[u8; 4]>,
+    radar: Option<RadarArgs>,
 }
+
+/// Radar to merge into the recording: the `oa-sensorsim --grid` site table and CAT048 files.
+// A7.2: cold shell command-line values.
+struct RadarArgs {
+    sites: PathBuf,
+    files: Vec<PathBuf>,
+    drop_surveillance: bool,
+}
+
+/// The radar recording and its evidence, built before anything is written.
+struct RadarBundle {
+    recording: String,
+    report: String,
+    sites_name: String,
+    sites_bytes: Vec<u8>,
+}
+
+/// Most CAT048 files, one per site of the largest table.
+const MAX_RADAR_FILES: usize = oa_regional_session::radar_input::MAX_RADAR_TABLE_SITES;
+/// Most bytes in one CAT048 file (a whole-US hour is about 100 MiB per 543 sites).
+const MAX_RADAR_FILE_BYTES: usize = 256 * 1024 * 1024;
 
 fn parse_epoch_ns(value: &std::ffi::OsStr, label: &str) -> Result<i64, String> {
     let text = value
@@ -123,8 +145,25 @@ fn parse_arguments() -> Result<Arguments, String> {
     let mut start = None;
     let mut end = None;
     let mut flight_centre_scope = None;
+    let mut radar_sites: Option<PathBuf> = None;
+    let mut radar_files: Vec<PathBuf> = Vec::new();
+    let mut no_adsb = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
+            Some("--radar-sites") if radar_sites.is_none() => {
+                radar_sites = Some(PathBuf::from(
+                    args.next().ok_or("missing path after --radar-sites")?,
+                ));
+            }
+            Some("--radar-cat048") => {
+                if radar_files.len() >= MAX_RADAR_FILES {
+                    return Err("radar file limit exceeded".into());
+                }
+                radar_files.push(PathBuf::from(
+                    args.next().ok_or("missing path after --radar-cat048")?,
+                ));
+            }
+            Some("--no-adsb") if !no_adsb => no_adsb = true,
             Some("--adsb") | Some("--sfdps") => {
                 let source = match flag.to_str() { Some("--adsb") => RecordingSource::Adsb, _ => RecordingSource::Sfdps };
                 let path = args.next().map(PathBuf::from).ok_or("missing path after source option")?;
@@ -156,7 +195,7 @@ fn parse_arguments() -> Result<Arguments, String> {
                 )?);
             }
             Some("--out") if output.is_none() => output = Some(PathBuf::from(args.next().ok_or("missing path after --out")?)),
-            _ => return Err("usage: regional-recording-import (--adsb FILE | --sfdps FILE)+ [--start EPOCH_NS --end EPOCH_NS] --centre ARTCC [--flight-centre ARTCC] --out NEW_DIR".into()),
+            _ => return Err("usage: regional-recording-import (--adsb FILE | --sfdps FILE)+ [--start EPOCH_NS --end EPOCH_NS] --centre ARTCC [--flight-centre ARTCC] [--radar-sites sites.tsv (--radar-cat048 FILE)+ [--no-adsb]] --out NEW_DIR".into()),
         }
     }
     if inputs.is_empty() {
@@ -178,13 +217,87 @@ fn parse_arguments() -> Result<Arguments, String> {
     if window.is_none() && flight_centre_scope.is_some() {
         return Err("--flight-centre requires an explicit --start/--end window".into());
     }
+    let radar = match radar_sites {
+        Some(sites) if !radar_files.is_empty() => Some(RadarArgs {
+            sites,
+            files: radar_files,
+            drop_surveillance: no_adsb,
+        }),
+        Some(_) => return Err("--radar-sites requires at least one --radar-cat048".into()),
+        None if !radar_files.is_empty() || no_adsb => {
+            return Err("--radar-cat048 and --no-adsb require --radar-sites".into())
+        }
+        None => None,
+    };
     Ok(Arguments {
         inputs,
         centre: Some(centre.ok_or("--centre is required")?),
         output: Some(output.ok_or("--out is required")?),
         window,
         flight_centre_scope,
+        radar,
     })
+}
+
+/// Reads the radar files and merges them into `normalized_tsv`. Nothing is written here.
+fn build_radar_bundle(radar: &RadarArgs, normalized_tsv: &str) -> Result<RadarBundle, String> {
+    use oa_regional_session::cli::read_guarded;
+    use oa_regional_session::radar_input::MAX_SITE_TABLE_BYTES;
+    let sites_bytes = read_guarded(&radar.sites, MAX_SITE_TABLE_BYTES)?;
+    let sites_name = radar
+        .sites
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the site table path has no file name")?
+        .to_owned();
+    let mut files = Vec::with_capacity(radar.files.len());
+    for path in &radar.files {
+        files.push(read_guarded(path, MAX_RADAR_FILE_BYTES)?);
+    }
+    let (recording, merge) = oa_regional_session::radar_merge::merge_recording(
+        normalized_tsv,
+        &sites_name,
+        &sites_bytes,
+        &files,
+        radar.drop_surveillance,
+    )?;
+    let report = merge.tsv(
+        &oa_sha256::to_hex(&oa_sha256::sha256(&sites_bytes)),
+        &sites_name,
+    );
+    Ok(RadarBundle {
+        recording,
+        report,
+        sites_name,
+        sites_bytes,
+    })
+}
+
+/// The manifest lines that bind a radar bundle's files.
+fn radar_manifest_lines(bundle: &RadarBundle) -> String {
+    format!(
+        "radar_recording_bytes\t{}\nradar_recording_sha256\t{}\nradar_report_sha256\t{}\nradar_sites_name\t{}\nradar_sites_sha256\t{}\n",
+        bundle.recording.len(),
+        oa_sha256::to_hex(&oa_sha256::sha256(bundle.recording.as_bytes())),
+        oa_sha256::to_hex(&oa_sha256::sha256(bundle.report.as_bytes())),
+        bundle.sites_name,
+        oa_sha256::to_hex(&oa_sha256::sha256(&bundle.sites_bytes)),
+    )
+}
+
+/// Writes the radar recording, its report and a copy of its site table (under the name the
+/// recording gives it, so the recording is readable where it stands) and checks each.
+fn write_radar_files(dir: &Path, bundle: &RadarBundle) -> Result<(), String> {
+    for (name, bytes) in [
+        ("radar-recording.tsv", bundle.recording.as_bytes()),
+        ("radar-report.tsv", bundle.report.as_bytes()),
+        (bundle.sites_name.as_str(), bundle.sites_bytes.as_slice()),
+    ] {
+        let path = dir.join(name);
+        write_new(&path, bytes)?;
+        verify_file(&path, bytes.len(), &oa_sha256::sha256(bytes))?;
+    }
+    Ok(())
 }
 
 fn digest_file(mut file: File, max_bytes: u64) -> Result<([u8; 32], u64), String> {
@@ -689,6 +802,7 @@ fn publish_window_bundle(
     centre: [u8; 4],
     output: &WindowRecordingCliOutput,
     executable_sha: [u8; 32],
+    radar: Option<&RadarBundle>,
 ) -> Result<(), String> {
     let quarantine_tsv = serialize_window_quarantine(output);
     if quarantine_tsv.len() > MAX_QUARANTINE_BYTES {
@@ -699,7 +813,7 @@ fn publish_window_bundle(
     let provenance_hash = oa_sha256::sha256(output.provenance_tsv.as_bytes());
     let quarantine_hash = oa_sha256::sha256(quarantine_tsv.as_bytes());
     let report_hash = oa_sha256::sha256(report.as_bytes());
-    let manifest = serialize_window_manifest(
+    let mut manifest = serialize_window_manifest(
         centre,
         output,
         WindowManifestEvidence {
@@ -712,6 +826,12 @@ fn publish_window_bundle(
             quarantine_len: quarantine_tsv.len(),
         },
     )?;
+    if let Some(bundle) = radar {
+        manifest.push_str(&radar_manifest_lines(bundle));
+        if manifest.len() > MAX_MANIFEST_BYTES {
+            return Err("hour manifest exceeds the 1 MiB limit".into());
+        }
+    }
     let manifest_hash = oa_sha256::sha256(manifest.as_bytes());
 
     create_output_dir(output_dir)?;
@@ -725,6 +845,9 @@ fn publish_window_bundle(
     write_new(&quarantine_path, quarantine_tsv.as_bytes())?;
     write_new(&report_path, report.as_bytes())?;
     write_new(&manifest_path, manifest.as_bytes())?;
+    if let Some(bundle) = radar {
+        write_radar_files(output_dir, bundle)?;
+    }
     verify_file(
         &normalized_path,
         output.normalized_tsv.len(),
@@ -764,6 +887,7 @@ fn run_window_import(
     centre: [u8; 4],
     window_ns: (i64, i64),
     flight_centre_scope: Option<[u8; 4]>,
+    radar: Option<&RadarArgs>,
     output_dir: &Path,
 ) -> Result<Vec<String>, String> {
     oa_sealed::refuse(output_dir)
@@ -772,7 +896,16 @@ fn run_window_import(
     let output =
         convert_recorded_hour_window_scoped(inputs, centre, window_ns, flight_centre_scope)
             .map_err(|error| format!("window recording conversion: {error:?}"))?;
-    publish_window_bundle(output_dir, centre, &output, executable_sha)?;
+    let radar_bundle = radar
+        .map(|radar| build_radar_bundle(radar, &output.normalized_tsv))
+        .transpose()?;
+    publish_window_bundle(
+        output_dir,
+        centre,
+        &output,
+        executable_sha,
+        radar_bundle.as_ref(),
+    )?;
     eprintln!(
         "window recording import: normalized_events={} selected_events={} excluded_other_centre={} quarantine_rows={} manual_handling={} streams={} frames={} output={}",
         output.summary.normalized_events,
@@ -802,6 +935,7 @@ fn run() -> Result<Vec<String>, String> {
             centre,
             window_ns,
             args.flight_centre_scope,
+            args.radar.as_ref(),
             output_path,
         );
     }
@@ -916,6 +1050,11 @@ fn run() -> Result<Vec<String>, String> {
         return Err("import report exceeds byte limit".into());
     }
 
+    let radar_bundle = args
+        .radar
+        .as_ref()
+        .map(|radar| build_radar_bundle(radar, &output.normalized_tsv))
+        .transpose()?;
     let normalized_hash = oa_sha256::sha256(output.normalized_tsv.as_bytes());
     let provenance_hash = oa_sha256::sha256(output.provenance_tsv.as_bytes());
     let quarantine_hash = oa_sha256::sha256(output.quarantine_tsv.as_bytes());
@@ -945,6 +1084,9 @@ fn run() -> Result<Vec<String>, String> {
         MAX_QUARANTINE_BYTES
     );
     manifest.push_str(&import_status(&reasons));
+    if let Some(bundle) = &radar_bundle {
+        manifest.push_str(&radar_manifest_lines(bundle));
+    }
     for stream in &output.streams {
         let source = match stream.source {
             RecordingSource::Adsb => "ADSB",
@@ -978,6 +1120,9 @@ fn run() -> Result<Vec<String>, String> {
     write_new(&quarantine_path, output.quarantine_tsv.as_bytes())?;
     write_new(&report_path, report.as_bytes())?;
     write_new(&manifest_path, manifest.as_bytes())?;
+    if let Some(bundle) = &radar_bundle {
+        write_radar_files(output_path, bundle)?;
+    }
     verify_file(
         &normalized_path,
         output.normalized_tsv.len(),

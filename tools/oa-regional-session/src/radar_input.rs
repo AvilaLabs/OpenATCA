@@ -307,7 +307,8 @@ impl RadarSites {
         self.index.get(&(sac, sic)).copied()
     }
 
-    fn table(&self, sac: u8) -> Option<&RadarSiteTable> {
+    /// The decoder table of SAC `sac`, if any site has it.
+    pub(crate) fn table_of(&self, sac: u8) -> Option<&RadarSiteTable> {
         self.tables.iter().find(|(s, _)| *s == sac).map(|(_, t)| t)
     }
 
@@ -387,7 +388,7 @@ pub fn parse_row(line: &str, line_no: usize) -> Result<RadarRow, RadarInputError
         let (Some(hi), Some(lo)) = (hex_nibble(hi), hex_nibble(lo)) else {
             return Err(bad("block is not lower-case hex"));
         };
-        block.push(hi << 4 | lo);
+        block.push((hi << 4) | lo);
     }
     Ok(RadarRow {
         receipt_ns,
@@ -483,7 +484,8 @@ pub fn missed_scans(last: Option<i64>, period_ns: i64, now_ns: i64) -> i64 {
 /// true if the row became a plot.
 fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> bool {
     counts.rows += 1;
-    let (Some(table), Some(sensor)) = (sites.table(row.sac), sites.sensor(row.sac, row.sic)) else {
+    let (Some(table), Some(sensor)) = (sites.table_of(row.sac), sites.sensor(row.sac, row.sic))
+    else {
         // The caller checks the sensor first; a row for no table site is counted as unknown.
         counts.unknown_source += 1;
         return false;
@@ -541,7 +543,7 @@ pub struct RadarSide {
 }
 
 /// A file name with no directory part, so the table is always beside the recording.
-fn is_plain_file_name(name: &str) -> bool {
+pub(crate) fn is_plain_file_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('.')
@@ -730,7 +732,7 @@ impl RadarSide {
         out
     }
 
-    fn row(&self, i: usize) -> Option<RadarRow> {
+    pub(crate) fn row(&self, i: usize) -> Option<RadarRow> {
         let r = self.rows.get(i)?;
         let start = r.offset as usize;
         let block = self.arena.get(start..start + usize::from(r.len))?.to_vec();

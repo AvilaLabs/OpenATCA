@@ -30,6 +30,7 @@ pub mod operator;
 pub mod performance;
 pub mod processor_inventory;
 pub mod radar_input;
+pub mod radar_merge;
 pub mod recordings;
 pub mod recordings_cli;
 pub mod recordings_reader;

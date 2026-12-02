@@ -248,6 +248,63 @@ The controller interaction core is independent of the flight table. Its queue ac
 request acceptance, not authority transfer. A valid handoff acceptance still leaves the original
 owner in place until a valid take. A level observation never teleports to a requested altitude.
 
+## Radar in the session's input (OA-RS version 2)
+
+A recording that carries radar starts `OA-RS<TAB>2`. Its second line binds the site table by
+digest, and radar rows sit among the ordinary `v1` rows:
+
+```text
+OA-RS<TAB>2
+RADAR_SITES<TAB><SHA-256 of the table, 64 lower-case hex digits><TAB><file name beside the recording>
+RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block holding one record>
+```
+
+* **Site table.** The `sites.tsv` that `oa-sensorsim --grid` writes (header
+  `sac sic name lat_deg lon_deg height_m period_s coverage_nm bias_range_m bias_az_deg`, ten
+  tab-separated fields per site, at most 4,096 sites). The session refuses to start, before it
+  creates any output, if the file is missing, its SHA-256 differs from the recording's, a field is
+  malformed or out of range, a SAC/SIC is repeated, or a site is outside the tracker's limits.
+* **Row.** The record is carried as the sensor sent it, in a block of one record, so the one
+  CAT048 decoder (`oa_track::cat048`) reads it and there is no second plot format. Receipt is
+  non-negative decimal nanoseconds and never decreases from one radar row to the next. SAC/SIC are
+  decimal octets. The block is 3 to 256 bytes (a plot record is under 30), so a row is about 70
+  bytes and always inside the 768-byte line limit.
+* **What the session does with it.** Before the session reads the file, the radar rows are taken
+  out and the header is written back as `OA-RS<TAB>1`: the session reads exactly the text a
+  recording without radar gives it, so its frames, tracks, alerts and pictures are the same with
+  radar present or absent (tested byte for byte). The radar rows are admitted on their own: each
+  is decoded, validated and counted per sensor, and nothing reaches the tracker (fusion is a later
+  step). `manifest.tsv` binds the whole input file (radar rows included) and `radar-frames.tsv`;
+  `settings.tsv` gains `radar_sites_sha256`, `radar_rows` and `radar_use` lines only when radar is
+  present.
+* **`radar-frames.tsv`.** For every frame, one line per sensor that has sent a row: its feed state
+  (`UNSEEN` before any row, then `UP` or `LOST`), the receipt of its latest row, the whole scans
+  passed since, and its counts. Every row is a plot or exactly one refusal: `rows = plots +
+  unknown_source + missing_position + missing_time + out_of_range + outside_window +
+  source_mismatch + not_one_record + malformed_blocks + other_category`; `mode_a_unusable` and
+  `altitude_unusable` count plots admitted without a garbled or not-validated code or altitude. A
+  row at a frame's own receipt time is counted in that frame. The last line is
+  `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>rows_naming_no_site<TAB>sensors_seen<TAB>sensors_unseen`.
+* **Loss.** A sensor is `LOST` when its latest row is more than 3 of its own scan periods old
+  (`RADAR_LOSS_SCANS`; exactly 3 periods is still `UP`). GUESS: 3, no source. The feed carries
+  plots only, so a site with no aircraft in its coverage looks lost too.
+* **Time.** A record's time of day must be within 10 s of its row's receipt (GUESS: a little
+  over one en-route scan); otherwise it is counted `outside_window`.
+* **Caps.** At most 8,388,608 radar rows (2^23) and 256 MiB of `radar-frames.tsv`; either refuses
+  the session with the count and the limit. The merged recording is also under the recorded-hour
+  input limit of 768 MiB. A whole-US hour of the 543-site grid is about 7.0 million rows: the
+  measured 10-minute run is 1,170,682 rows in 79.8 MB (68.2 bytes a row), so an hour is about 479
+  MB, which leaves about 326 MB for ordinary rows (the importer's own hour output limit is 256
+  MiB). `radar-frames.tsv` for such an hour is about 190 MB at 543 sensors and 3,600 frames. The
+  default 16 MiB profile does not hold a whole-US hour of radar; the recorded-hour profile does.
+* **Importer.** `regional-recording-import ... --radar-sites sites.tsv --radar-cat048 FILE ...
+  [--no-adsb]` also writes `radar-recording.tsv` (the version-2 recording), `radar-report.tsv`
+  (every record read, written, or refused by reason) and a copy of the table, and binds them in
+  the manifest. A radar plot's receipt is its time of day resolved against the date of the
+  recording's first row, on the nearest day. At an equal receipt the ordinary rows come first,
+  then radar rows by SAC, SIC and file order. `--no-adsb` leaves out every `SURVEILLANCE` row;
+  `normalized.tsv` is unchanged.
+
 ## Operated recorded-session console
 
 `oa-regional-console` is an explicit single-thread operator for normalized recorded replay. It

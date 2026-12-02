@@ -74,7 +74,7 @@ fn recording(table: &str, digest: &str, rows: &[String]) -> String {
     s
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-018
 #[test]
 fn a_radar_row_round_trips_and_is_canonical() {
     let r = row(
@@ -91,7 +91,7 @@ fn a_radar_row_round_trips_and_is_canonical() {
     assert!(parse_row(&line.to_uppercase().replace("RADAR", "RADAR"), 3).is_err());
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-018
 #[test]
 fn each_malformed_radar_row_is_refused_with_its_line_number() {
     let good = serialize_row(&row(T0, 1, 0, block(1, 0, T0, 2000, None)));
@@ -144,7 +144,7 @@ fn each_malformed_radar_row_is_refused_with_its_line_number() {
     assert!(parse_row(&at(2), 1).is_err());
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-008
 #[test]
 fn the_site_table_is_checked_whole_and_nothing_is_repaired() {
     let s = sites();
@@ -205,7 +205,7 @@ fn the_site_table_is_checked_whole_and_nothing_is_repaired() {
     ));
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-004
 #[test]
 fn a_table_past_the_site_limit_is_refused_with_counts() {
     let mut rows = Vec::new();
@@ -238,7 +238,7 @@ fn loader(table: &str) -> impl FnOnce(&str) -> Result<Vec<u8>, String> + '_ {
     }
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-021
 #[test]
 fn a_version_two_recording_splits_into_the_exact_v1_text_and_its_radar_rows() {
     let table = sites_text(&[A, B, C]);
@@ -280,7 +280,7 @@ fn a_version_two_recording_splits_into_the_exact_v1_text_and_its_radar_rows() {
     );
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-008
 #[test]
 fn every_refusal_stops_the_session_before_it_starts() {
     let table = sites_text(&[A, B, C]);
@@ -381,7 +381,7 @@ fn every_refusal_stops_the_session_before_it_starts() {
     assert!(split(&recording(&table, &good, &[r1.clone(), r1]), loader(&table)).is_ok());
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-017
 #[test]
 fn each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds() {
     let s = sites();
@@ -507,7 +507,7 @@ fn each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds() {
 
 // Derivation: a sensor of period P is lost when the latest row is more than 3 P old. At exactly
 // 3 P it is still up; 1 ns later it is lost. Before any row it is unseen, never lost.
-// REQ: OA-REG-022
+// REQ: OA-REG-007
 #[test]
 fn a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact() {
     let p = 12_000_000_000i64;
@@ -531,7 +531,7 @@ fn a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact() {
     assert_eq!(missed_scans(None, p, T0), 0);
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-007
 #[test]
 fn frames_publish_each_seen_sensor_with_counts_and_state_and_the_trailer_accounts_for_all_rows() {
     let table = sites_text(&[A, B, C]);
@@ -599,7 +599,7 @@ fn frames_publish_each_seen_sensor_with_counts_and_state_and_the_trailer_account
     );
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-004
 #[test]
 fn the_frame_table_is_bounded_and_refuses_with_its_size() {
     let table = sites_text(&[A]);
@@ -621,7 +621,7 @@ fn the_frame_table_is_bounded_and_refuses_with_its_size() {
     );
 }
 
-// REQ: OA-REG-022
+// REQ: OA-REG-008
 #[test]
 fn prepare_reads_only_a_version_two_recording_and_its_table_beside_it() {
     let dir = std::env::temp_dir().join(format!("oa-radar-prepare-{}", std::process::id()));

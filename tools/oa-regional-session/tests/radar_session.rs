@@ -123,6 +123,7 @@ fn run(exe: &Path, args: &[&str], input: &Path, out: &Path) -> std::process::Out
         .unwrap()
 }
 
+// REQ: OA-REG-021
 #[test]
 fn the_ordinary_rows_of_a_radar_recording_are_the_base_recording_byte_for_byte() {
     // The tie rule of the fixture: the radar rows at 2 s follow the ordinary rows of 2 s.
@@ -137,6 +138,7 @@ fn the_ordinary_rows_of_a_radar_recording_are_the_base_recording_byte_for_byte()
     let _ = SITES_HEADER;
 }
 
+// REQ: OA-REG-021, OA-REG-020
 #[test]
 fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
     let _serial = CLI_PROCESS_LOCK.lock().unwrap();
@@ -244,6 +246,7 @@ fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// REQ: OA-REG-008
 #[test]
 fn a_wrong_malformed_or_duplicate_site_table_refuses_the_session_before_any_output() {
     let _serial = CLI_PROCESS_LOCK.lock().unwrap();
@@ -282,6 +285,7 @@ fn a_wrong_malformed_or_duplicate_site_table_refuses_the_session_before_any_outp
     fs::remove_dir_all(root).unwrap();
 }
 
+// REQ: OA-REG-021
 #[test]
 fn input_staging_reports_the_same_and_adds_the_radar_totals() {
     let _serial = CLI_PROCESS_LOCK.lock().unwrap();

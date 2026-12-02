@@ -3585,6 +3585,7 @@ mod recorded_hour_tests {
                     review_view: Some(view),
                 },
                 quarantine_release: None,
+                radar: None,
             };
             let (_, selected) = session_profile_and_config(&request);
             selected.surveillance
