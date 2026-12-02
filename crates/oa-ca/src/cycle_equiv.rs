@@ -21,7 +21,7 @@ use oa_safety::net::{state_table_new, StateTable};
 use crate::state::Cand;
 use crate::types::{
     Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AIRBORNE,
-    F_COAST, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
+    F_COAST, F_RADAR_ONLY, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
 };
 use crate::{
     alert_log_clear, alert_log_new, ca_new, ca_open, ca_totals, event_log_clear, event_log_new,
@@ -901,4 +901,52 @@ fn the_partial_sort_orders_the_prefix_and_keeps_every_item() {
             assert_eq!(rest, want, "{len} {n}");
         }
     }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_flag_both_tracks_have_is_in_the_alert_once() {
+    use crate::types::{AF_COAST, AF_RADAR_ONLY};
+    let mut g = Lcg(9);
+    let mut a = still(&mut g, 41.0, -88.0, 1, 9_000.0);
+    let mut b = still(&mut g, 41.018, -88.0, 2, 9_000.0);
+    a.flags = F_COAST | F_RADAR_ONLY;
+    b.flags = F_COAST;
+    let (r, out) = both(&config(), &[a, b]);
+    assert_eq!(out.stats.in_conflict, 1);
+    assert_eq!(ca_open(&r.st)[0].flags, AF_COAST | AF_RADAR_ONLY);
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_partial_sort_compares_less_than_a_whole_sort_and_exactly_as_a_selection_then_a_prefix() {
+    use crate::cycle::order_first;
+    let mut g = Lcg(17);
+    let items: Vec<u32> = (0..500).map(|_| g.below(100_000) as u32).collect();
+    let counted = |f: &dyn Fn(&mut Vec<u32>, &mut dyn FnMut(&u32, &u32) -> core::cmp::Ordering)| {
+        let mut v = items.clone();
+        let mut calls = 0u32;
+        f(&mut v, &mut |a, b| {
+            calls += 1;
+            a.cmp(b)
+        });
+        calls
+    };
+    let whole = counted(&|v, c| v.sort_unstable_by(c));
+    for n in [1usize, 7, 100, 499, 500, 501] {
+        let want = counted(&|v, c| {
+            if n < v.len() {
+                v.select_nth_unstable_by(n - 1, &mut *c);
+                v[..n].sort_unstable_by(&mut *c);
+            } else {
+                v.sort_unstable_by(c);
+            }
+        });
+        let got = counted(&|v, c| order_first(v, n, c));
+        assert_eq!(got, want, "{n}");
+        if n >= 500 {
+            assert_eq!(got, whole, "{n}");
+        }
+    }
+    assert!(counted(&|v, c| order_first(v, 7, c)) < whole);
 }

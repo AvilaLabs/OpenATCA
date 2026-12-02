@@ -483,7 +483,15 @@ fn evaluate(
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
     };
     if let Some(table) = inhibits.as_deref_mut() {
-        if control_suppressed(st, table, [&oi, &oj], &seen, alt_known, stats) {
+        if control_suppressed(
+            st,
+            table,
+            [&oi, &oj],
+            &seen,
+            alt_known,
+            stats,
+            CONTROL_LOOKUP_WORK_MAX,
+        ) {
             stats.suppressed += 1;
             // Keep the condition and original alert instance in `st.open`; only current presentation
             // state changes. When suppression ends this same instance becomes visible again.
@@ -498,7 +506,7 @@ fn evaluate(
 }
 
 /// True if the facility's controls hide the alert of the pair `[oi, oj]` seen as `seen`; the
-/// lookups' refusals and dropped records are counted in `stats`.
+/// lookups' refusals (a `control_work_budget` under the lookup's worst case, which the cycle never gives), and dropped records are counted in `stats`.
 fn control_suppressed(
     st: &CaState,
     table: &mut InhibitTable,
@@ -506,6 +514,7 @@ fn control_suppressed(
     seen: &Seen,
     alt_known: bool,
     stats: &mut CycleStats,
+    control_work_budget: u32,
 ) -> bool {
     let key = pair_key(oi.addr, oj.addr);
     let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
@@ -521,7 +530,7 @@ fn control_suppressed(
         lon_e7: seen.lon_e7,
         alt_ft: altitude,
         now_ns: seen.t_ns,
-        control_work_budget: CONTROL_LOOKUP_WORK_MAX,
+        control_work_budget,
     };
     let area_controls = inhibit_suppress_pair(table, &candidate);
     let mut controlled = area_controls.count > 0;
@@ -1103,5 +1112,102 @@ mod lifetime_stats_tests {
         let mut clean = CycleStats::default();
         add(&mut clean, &source_overflow);
         assert!(clean.count_overflow);
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::{control_suppressed, Seen};
+    use crate::ca_new;
+    use crate::solve::Prediction;
+    use crate::types::{Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES};
+    use oa_safety::inhibit::{inhibits_new, CONTROL_LOOKUP_WORK_MAX};
+
+    fn config() -> CaConfig {
+        let volume = Volume {
+            area: Area::Box {
+                lat_min_e7: -1,
+                lat_max_e7: 1,
+                lon_min_e7: -1,
+                lon_max_e7: 1,
+            },
+            alt_lo_ft: -100_000,
+            alt_hi_ft: 100_000,
+            h_m: 5_000.0,
+            v_ft: 300.0,
+        };
+        CaConfig {
+            max_tracks: 4,
+            max_open: 3,
+            max_candidates: 5,
+            look_ahead_ns: 120_000_000_000,
+            hysteresis_ns: 5_000_000_000,
+            work_budget: 100_000,
+            eval_budget: 10_000,
+            max_speed_mps: 700.0,
+            r95_cap_m: 20_000.0,
+            grid_band_m: 10_000.0,
+            default_volume: volume,
+            volumes: [volume; MAX_VOLUMES],
+            n_volumes: 0,
+        }
+    }
+
+    fn seen() -> Seen {
+        Seen {
+            t_ns: 5,
+            p: Prediction {
+                ttl_s: 0.0,
+                now: true,
+                h_miss_m: 0.0,
+                v_miss_ft: f64::NAN,
+            },
+            h_now_m: 0.0,
+            h_eff_m: 0.0,
+            v_eff_ft: f64::NAN,
+            alt_ft: 9_000.0,
+            lat_e7: 0,
+            lon_e7: 0,
+            flags: 0,
+            ground_either: false,
+        }
+    }
+
+    fn track(addr: u32) -> CaTrack {
+        CaTrack {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            addr,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 9_000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+        }
+    }
+
+    // REQ: OA-CA-011
+    #[test]
+    fn a_lookup_budget_below_the_worst_case_is_refused_and_counted_once_each_time() {
+        let st = ca_new(&config()).unwrap();
+        let mut table = inhibits_new();
+        let (a, b) = (track(1), track(2));
+        let mut stats = CycleStats {
+            control_lookup_refused: 5,
+            ..CycleStats::default()
+        };
+        for (budget, refused) in [
+            (CONTROL_LOOKUP_WORK_MAX - 1, 6),
+            (0, 7),
+            (CONTROL_LOOKUP_WORK_MAX, 7),
+            (u32::MAX, 7),
+        ] {
+            let controlled =
+                control_suppressed(&st, &mut table, [&a, &b], &seen(), true, &mut stats, budget);
+            assert!(!controlled, "{budget}");
+            assert_eq!(stats.control_lookup_refused, refused, "{budget}");
+        }
     }
 }
