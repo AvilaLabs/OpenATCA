@@ -2201,24 +2201,24 @@ mod static_refusal_fence_tests {
     fn each_source_and_path_term_pair_maps_to_its_own_geometry() {
         let geometry = |source: RouteSource, path_term: u8| {
             let route = two_point_route(source as u8, path_term, 1);
-            trajectory_points(&route).map(|points| points[1].geometry)
+            trajectory_points(&route).map(|points| points.get(1).map(|point| point.geometry))
         };
         let none = oa_airspace::core::model::path_term::NONE;
         assert_eq!(
             geometry(RouteSource::Airway, none),
-            Ok(t::PathGeometry::GreatCircleLeg)
+            Ok(Some(t::PathGeometry::GreatCircleLeg))
         );
         assert_eq!(
             geometry(RouteSource::Procedure, PATH_TF),
-            Ok(t::PathGeometry::GreatCircleLeg)
+            Ok(Some(t::PathGeometry::GreatCircleLeg))
         );
         assert_eq!(
             geometry(RouteSource::Procedure, PATH_DF),
-            Ok(t::PathGeometry::DirectTo)
+            Ok(Some(t::PathGeometry::DirectTo))
         );
         assert_eq!(
             geometry(RouteSource::DirectConnector, PATH_DF),
-            Ok(t::PathGeometry::DirectTo)
+            Ok(Some(t::PathGeometry::DirectTo))
         );
         assert_eq!(
             geometry(RouteSource::Procedure, PATH_IF),
