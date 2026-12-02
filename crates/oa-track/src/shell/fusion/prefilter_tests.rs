@@ -66,7 +66,7 @@ fn assert_same(w: &World, flights: &[Flight], t_end_s: i64) {
     );
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-420
 #[test]
 fn the_range_prefilter_changes_nothing_on_the_crossing_flights_at_120_sites() {
     let w = world(120, 12);
@@ -79,7 +79,7 @@ fn the_range_prefilter_changes_nothing_on_the_crossing_flights_at_120_sites() {
     assert_same(&w, &flights, t_end);
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-420
 #[test]
 fn the_range_prefilter_changes_nothing_on_the_crossing_flights_at_543_sites() {
     let w = world(543, 24);
@@ -92,7 +92,7 @@ fn the_range_prefilter_changes_nothing_on_the_crossing_flights_at_543_sites() {
     assert_same(&w, &flights, t_end);
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-420
 #[test]
 fn the_range_prefilter_changes_nothing_on_a_dense_random_sky() {
     // 160 aircraft at random places and velocities (each component within 300 m/s, GUESS: a
@@ -192,7 +192,7 @@ fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
     f
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-420
 #[test]
 fn a_track_is_left_out_exactly_when_it_cannot_reach_the_radars_plots() {
     let probe = {
@@ -232,7 +232,7 @@ fn a_track_is_left_out_exactly_when_it_cannot_reach_the_radars_plots() {
     assert_eq!(v.len(), 3);
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-420
 #[test]
 fn the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit() {
     let mut p = RadarPlot {

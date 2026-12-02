@@ -145,7 +145,7 @@ fn random_operations_agree_with_a_model_and_the_layout_is_fixed() {
     assert_eq!(run(7), run(7));
 }
 
-// REQ: OA-TRK-292
+// REQ: OA-TRK-292, OA-TRK-419
 #[test]
 fn a_source_ordinal_past_a_byte_is_a_distinct_key() {
     // The network profile keys (track, source) with a 16-bit source ordinal (up to 543 sources):
@@ -158,7 +158,7 @@ fn a_source_ordinal_past_a_byte_is_a_distinct_key() {
     assert_eq!(m.len(), 2);
 }
 
-// REQ: OA-TRK-292
+// REQ: OA-TRK-292, OA-TRK-419
 #[test]
 fn the_wide_ordinal_key_hashes_like_the_byte_key_below_256() {
     // The same bits give the same slots, so the same iteration order.

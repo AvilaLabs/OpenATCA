@@ -205,7 +205,7 @@ fn sensor_lost(n_sites: usize, cols: usize) {
 
 const _: () = assert!(MAX_NETWORK_RADARS >= 543);
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-421
 #[test]
 fn the_network_event_capacity_covers_every_source_at_the_per_source_plot_limit() {
     assert_eq!(
@@ -219,7 +219,7 @@ fn the_network_event_capacity_covers_every_source_at_the_per_source_plot_limit()
     assert_eq!(MAX_NETWORK_RADARS, 544);
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-419
 #[test]
 fn network_limits_fit_the_543_site_grid() {
     assert_eq!(MAX_RADAR_NETWORK_UNITS, 543usize.div_ceil(MAX_RADARS));
@@ -231,14 +231,14 @@ fn network_limits_fit_the_543_site_grid() {
     assert!(fusion_new_network(&fusion_config(tc), &w.sites).is_err());
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-419
 #[test]
 fn one_track_per_aircraft_across_unit_boundaries_at_120_sites() {
     // 12 columns x 10 rows = 120 sites = 15 units.
     clean_crossings(120, 12, 15, 12);
 }
 
-// REQ: OA-TRK-291
+// REQ: OA-TRK-291, OA-TRK-419
 #[test]
 fn one_track_per_aircraft_across_unit_boundaries_at_543_sites() {
     // 24 columns, 22 full rows and 15 sites: 543 sites = 68 units (67 of 8, one of 7), the
@@ -246,25 +246,25 @@ fn one_track_per_aircraft_across_unit_boundaries_at_543_sites() {
     clean_crossings(543, 24, 68, 24);
 }
 
-// REQ: OA-TRK-053
+// REQ: OA-TRK-053, OA-TRK-419
 #[test]
 fn two_close_aircraft_keep_their_identities_across_a_boundary_at_120_sites() {
     close_pair(120, 12);
 }
 
-// REQ: OA-TRK-053
+// REQ: OA-TRK-053, OA-TRK-419
 #[test]
 fn two_close_aircraft_keep_their_identities_across_a_boundary_at_543_sites() {
     close_pair(543, 24);
 }
 
-// REQ: OA-TRK-082
+// REQ: OA-TRK-082, OA-TRK-419
 #[test]
 fn a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_120_sites() {
     sensor_lost(120, 12);
 }
 
-// REQ: OA-TRK-082
+// REQ: OA-TRK-082, OA-TRK-419
 #[test]
 fn a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_543_sites() {
     sensor_lost(543, 24);

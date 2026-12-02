@@ -128,6 +128,26 @@
     `init_window_extended`.
   - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
     reports, the window adds no false track.
+- **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
+  each radar's own sensor id, and keys sources past 255 apart from those below.
+  - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
+    track. Two aircraft 3 km apart crossing a unit boundary together keep their own tracks.
+  - **Losses.** Losing one radar, or a whole unit, while an aircraft crosses starts no second track
+    for it.
+  - **Evidence.** Shown on grids of 120 sites (15 units) and 543 sites (68 units), at 122 km spacing
+    and 150 km range.
+- **OA-TRK-420** When a radar's plots are associated, the network profile leaves out a track only when
+  the track cannot reach any of them. A track is left out when its range from the radar, less the
+  farthest it can travel since its last state (speed, climb allowance and association window), still
+  exceeds the radar's farthest plot plus the 2,000 m registration limit. A track with no altitude or
+  no last state is never left out. The tracks, alerts and counters are the same bits as with no
+  prefilter.
+- **OA-TRK-421** The network profile's per-source buffers are sized from the busiest real hour
+  (13 Nov 2026 over the 543-site grid), at twice the measured peak rounded up to a power of two:
+  512 plots per source per scan, 1,024 live aircraft per source, 8,192 pending inputs and 256 gated
+  pairs per source per bucket. Registration history keeps 10,080 samples, a full day plus a margin.
+  An input over any of these caps is refused and counted per source, and the pending and pair peaks
+  are published, so a busier hour shows before it overflows.
 
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
   and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three

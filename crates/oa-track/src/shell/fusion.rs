@@ -5157,7 +5157,7 @@ mod tests {
         assert_eq!(f.cands.len(), 2, "{st:?}");
     }
 
-    // REQ: OA-TRK-291
+    // REQ: OA-TRK-291, OA-TRK-421
     #[test]
     fn initiation_forms_no_pair_beyond_the_pair_cap_and_counts_the_plot_refused() {
         let run_with = |pairs_max: usize| {
@@ -7429,7 +7429,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-TRK-291
+    // REQ: OA-TRK-291, OA-TRK-421
     #[test]
     fn the_network_pending_queue_refuses_beyond_its_cap_and_counts_the_peak() {
         let sites = [RadarSite { sensor: 1, ..SITE }];
@@ -7455,7 +7455,7 @@ mod tests {
         assert_eq!(fusion_stats(&f).pending_peak, NETWORK_PENDING_MAX as u64);
     }
 
-    // REQ: OA-TRK-291
+    // REQ: OA-TRK-291, OA-TRK-421
     #[test]
     fn a_network_source_over_its_plot_cap_is_refused_and_counted_per_source() {
         let sites: Vec<RadarSite> = (1..=3u16)
@@ -7486,7 +7486,7 @@ mod tests {
         assert_eq!(f.radar_plots_max, NETWORK_RADAR_PLOTS_MAX);
     }
 
-    // REQ: OA-TRK-297
+    // REQ: OA-TRK-297, OA-TRK-419
     #[test]
     fn the_initiation_capped_mask_counts_each_source_once_across_words() {
         let sites: Vec<RadarSite> = (1..=130u16)
