@@ -424,6 +424,21 @@ mod checkpoint_tests {
         assert_eq!(with(1300.0, 1.0e5 + 1.0), Err("volume v_ft"));
     }
 
+    // REQ: OA-CA-013
+    #[test]
+    fn the_sort_key_table_is_sized_to_the_candidates_up_to_its_limit() {
+        let mut c = config();
+        c.max_candidates = 100;
+        let small = super::ca_new(&c).expect("small table");
+        assert_eq!(small.sort_keys_max, 100);
+        assert!(small.sort_keys.capacity() >= 100);
+        c.max_candidates = (1 << 22) + 1;
+        let big = super::ca_new(&c).expect("limited table");
+        assert_eq!(big.sort_keys_max, 1 << 22);
+        assert!(big.sort_keys.capacity() >= 1 << 22);
+        assert!(big.cands.capacity() > 1 << 22);
+    }
+
     // Mutation: replacing the capacity `>` check with `==`, `<`, or `>=`.
     #[test]
     fn checkpoint_vec_copies_exact_and_spare_capacity_and_refuses_short_capacity() {

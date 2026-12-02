@@ -887,7 +887,8 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// near pair moving apart slowly, which is what a budget that stops early must not get wrong.
 ///
 /// `time_to_reach` reads only `st.speed`, `st.obs`, `st.cfg` and `st.h_max_m`, none of which the
-/// sort changes, so it is computed once per candidate. The order is total (`Cand` has distinct
+/// sort changes, so it is computed once per candidate (the key table is cleared at the start of
+/// each use and left holding the sorted keys after it). The order is total (`Cand` has distinct
 /// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
 /// candidates than the key table holds sorts by the comparator that recomputes the key.
 fn sort_for_evaluation(st: &mut CaState) {
@@ -899,7 +900,6 @@ fn sort_for_evaluation(st: &mut CaState) {
         keyed.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
         cands.clear();
         cands.extend(keyed.iter().map(|k| k.1));
-        keyed.clear();
     } else {
         cands.sort_unstable_by(|a, b| {
             oa_math::cmp_canon_f64(time_to_reach(st, a), time_to_reach(st, b))

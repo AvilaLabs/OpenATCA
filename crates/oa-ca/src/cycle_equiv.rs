@@ -565,8 +565,8 @@ fn the_sort_takes_the_key_table_when_it_holds_the_candidates_and_the_comparator_
         let (o, cs, cap) = run(Some(k));
         assert_eq!(o, out, "{k}");
         assert_eq!(cs, cands, "{k}");
-        // The table is handed back empty, whichever way the sort went.
-        assert_eq!(cap, 0, "{k}");
+        // The table holds the sorted keys when the sort used it, and was not touched when not.
+        assert_eq!(cap, if n <= k { n } else { 0 }, "{k}");
     }
 }
 

@@ -277,8 +277,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
             } else {
                 (lo, hi)
             };
-            // Where the previous cell of this window ended: `(next cell, first key at or after it)`.
-            let mut resume: Option<(u64, usize)> = None;
+            let mut resume: Option<CellCursor> = None;
             for kk in lo..=hi {
                 if work >= budget {
                     stats.tracks_unscanned = (n - i) as u64;
@@ -286,13 +285,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                 }
                 work += 1;
                 let cell = first + i64::rem_euclid(kk, nl) as u64;
-                // `st.keys` is sorted and the walk below leaves `p` at the first key past the
-                // previous cell, which is the first key at or after the next cell number: the
-                // search is only needed at the window's start and after its wrap to cell 0.
-                let mut p = match resume {
-                    Some((next, at)) if next == cell => at,
-                    _ => st.keys.partition_point(|&x| x < cell << 32),
-                };
+                let mut p = CellCursor::seek(resume, &st.keys, cell);
                 while let Some(&key) = st.keys.get(p) {
                     if key >> 32 != cell {
                         break;
@@ -343,11 +336,35 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                         }
                     }
                 }
-                resume = Some((cell + 1, p));
+                resume = Some(CellCursor::past(cell, p));
             }
         }
     }
     stats.grid_work = work;
+}
+
+/// Where the walk of one cell ended in the sorted keys: `at` is the first key past `cell`, so
+/// also the first key at or after cell number `cell + 1`.
+#[derive(Clone, Copy)]
+struct CellCursor {
+    next: u64,
+    at: usize,
+}
+
+impl CellCursor {
+    fn past(cell: u64, at: usize) -> Self {
+        Self { next: cell + 1, at }
+    }
+
+    /// The index of the first key at or after `cell`: the cursor's when it stands at `cell` (the
+    /// keys are sorted by cell, so nothing between the cursor and `cell` is skipped), else a
+    /// search. A window of cells is consecutive, so only its start and its wrap to cell 0 search.
+    fn seek(from: Option<Self>, keys: &[u64], cell: u64) -> usize {
+        match from {
+            Some(c) if c.next == cell => c.at,
+            _ => keys.partition_point(|&x| x < cell << 32),
+        }
+    }
 }
 
 /// Keeps the `cap` smallest candidates (nearest first, ties by track numbers) in `v`, a binary
@@ -601,6 +618,26 @@ mod tests {
             l += 360.0;
         }
         (p2.to_degrees(), l)
+    }
+
+    // REQ: OA-CA-033
+    #[test]
+    fn the_cursor_stands_at_the_cell_after_the_one_it_ended_and_searches_anywhere_else() {
+        // Keys of cells 3, 3, 5, 9 (the index in the low half). The cursor is given a position
+        // the search would not return, to show which of the two answered.
+        let keys: alloc::vec::Vec<u64> = [3u64, 3, 5, 9]
+            .iter()
+            .enumerate()
+            .map(|(k, c)| c << 32 | k as u64)
+            .collect();
+        let cur = CellCursor::past(4, 3);
+        assert_eq!((cur.next, cur.at), (5, 3));
+        assert_eq!(CellCursor::seek(Some(cur), &keys, 5), 3);
+        assert_eq!(CellCursor::seek(Some(cur), &keys, 4), 2);
+        assert_eq!(CellCursor::seek(Some(cur), &keys, 6), 3);
+        assert_eq!(CellCursor::seek(Some(cur), &keys, 0), 0);
+        assert_eq!(CellCursor::seek(None, &keys, 5), 2);
+        assert_eq!(CellCursor::seek(None, &keys, 10), 4);
     }
 
     // REQ: OA-CA-033
