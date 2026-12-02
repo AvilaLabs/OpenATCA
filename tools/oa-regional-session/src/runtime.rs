@@ -2767,7 +2767,9 @@ fn execute(
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());
     }
-    let mut flights = Vec::with_capacity(runtime.profile.surveillance.max_tracks);
+    // One row per exported track, and the count is known: the table is exactly that long, not the
+    // profile's track capacity.
+    let mut flights = Vec::with_capacity(surveillance.tracks.len());
     // One profile per flight with a matched envelope, so the offered rows bound the table.
     let mut vertical_profiles = VerticalProfileTable::with_capacity(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),

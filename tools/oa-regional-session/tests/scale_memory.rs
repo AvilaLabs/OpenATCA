@@ -80,7 +80,8 @@ fn scale_memory_rows_come_from_size_of_and_the_buffers() {
     assert_eq!(evidence.holder, FRAME);
     assert_eq!(evidence.elem_bytes, core::mem::size_of::<FlightEvidence>());
     assert_eq!(evidence.peak_used_bytes, 60 * evidence.elem_bytes as u64);
-    assert_eq!(evidence.reserved_bytes % evidence.elem_bytes as u64, 0);
+    // The table reserves one row per exported track, not the profile's track capacity.
+    assert_eq!(evidence.reserved_bytes, evidence.peak_used_bytes);
     // A table sized to the profile reserves more than the run used.
     let pairs = row("CA candidate pairs");
     assert_eq!(pairs.holder, RUNTIME);
