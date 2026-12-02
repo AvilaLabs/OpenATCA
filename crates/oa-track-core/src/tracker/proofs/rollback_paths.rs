@@ -241,6 +241,7 @@ fn in_order_refusal_restores_stats_projection_except_refusal_count() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_replay_restores_transaction_after_overflow_before_refusal() {
     let capacity = prove_late_replay_rollback_for_capacity(1);
     assert_eq!(capacity, 1);
@@ -256,6 +257,7 @@ fn late_replay_restores_transaction_after_overflow_before_refusal() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_replay_restores_transaction_after_append_before_refusal() {
     let capacity = prove_late_replay_rollback_for_capacity(2);
     assert_eq!(capacity, 2);
@@ -278,6 +280,7 @@ fn assert_late_refusal_count(case: &LateReplayCase) {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_replay_overflow_reachability() {
     let case = run_late_replay_case(1);
     assert_late_refusal_count(&case);
@@ -294,6 +297,7 @@ fn late_replay_overflow_reachability() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_replay_append_reachability() {
     let case = run_late_replay_case(2);
     assert_late_refusal_count(&case);
@@ -311,6 +315,7 @@ fn late_replay_append_reachability() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_current_filter_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
@@ -333,6 +338,7 @@ fn late_overflow_current_filter_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_anchor_filter_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
@@ -355,6 +361,7 @@ fn late_overflow_anchor_filter_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_ring_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
@@ -374,6 +381,7 @@ fn late_overflow_ring_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_metadata_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
@@ -393,6 +401,7 @@ fn late_overflow_metadata_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_stats_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
@@ -412,6 +421,7 @@ fn late_overflow_stats_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_current_filter_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
@@ -434,6 +444,7 @@ fn late_append_current_filter_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_anchor_filter_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
@@ -453,6 +464,7 @@ fn late_append_anchor_filter_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_ring_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
@@ -472,6 +484,7 @@ fn late_append_ring_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_metadata_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
@@ -491,6 +504,7 @@ fn late_append_metadata_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_stats_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
@@ -510,6 +524,7 @@ fn late_append_stats_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_overflow_output_projection() {
     let case = run_late_replay_case(1);
     assert_late_output_projection(&case);
@@ -528,6 +543,7 @@ fn late_overflow_output_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
 fn late_append_output_projection() {
     let case = run_late_replay_case(2);
     assert_late_output_projection(&case);

@@ -308,6 +308,10 @@ fn implausible_must_be_unreachable(_: &Tracker, _: usize, _: &Measurement) -> bo
     panic!("tentative plausibility path unexpectedly reached by bounded proof fixture")
 }
 
+fn filter_restart_must_be_unreachable(_: &Filter, _: &Measurement) -> Filter {
+    panic!("altitude restart unexpectedly reached by bounded proof fixture")
+}
+
 fn track_begin_must_be_unreachable(_: &mut Tracker, _: usize, _: &Measurement) -> bool {
     panic!("track restart path unexpectedly reached by bounded proof fixture")
 }
