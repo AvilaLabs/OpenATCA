@@ -8741,4 +8741,178 @@ mod tests {
             FORENSIC_UNASSIGNED
         );
     }
+
+    /// A map of `n` entries `(key, radar 0) -> t`, `t` from `times` in turn, in radar 0's table.
+    fn fill_plot_scan(f: &mut Fusion, times: &[i64], n: usize) {
+        for key in 0..n {
+            let t = times.get(key).copied().unwrap_or(i64::MAX / 2);
+            assert!(f.plot_scan[0].insert((key as u32, 0), t));
+        }
+    }
+
+    #[test]
+    fn the_plot_scan_prune_keeps_exactly_the_notes_not_older_than_six_periods() {
+        const NOW: i64 = 1_000_000_000_000;
+        let mut f = make_fusion(|_| {});
+        // Six periods: RADAR_INIT_N (4) + 2 scans of the site's 4.8 s.
+        let edge = NOW - 6 * SITE.period_ns;
+        assert_eq!(edge, 1_000_000_000_000 - 28_800_000_000);
+        let half = f.plot_scan[0].slot_count() / 2;
+        // Exactly half full: the pass runs; at, just after and just before the edge.
+        fill_plot_scan(&mut f, &[edge, edge + 1, edge - 1, NOW], half);
+        prune_plot_scan(&mut f, NOW);
+        let m = &f.plot_scan[0];
+        assert_eq!(m.get(&(0, 0)), Some(&edge), "at the edge is kept");
+        assert_eq!(m.get(&(1, 0)), Some(&(edge + 1)), "just inside is kept");
+        assert_eq!(m.get(&(2, 0)), None, "just outside is dropped");
+        assert_eq!(m.get(&(3, 0)), Some(&NOW));
+        assert_eq!(m.get(&(4, 0)), Some(&(i64::MAX / 2)));
+        assert_eq!(m.len(), half - 1);
+    }
+
+    #[test]
+    fn the_plot_scan_prune_leaves_a_table_below_half_full_alone() {
+        const NOW: i64 = 1_000_000_000_000;
+        let mut f = make_fusion(|_| {});
+        let half = f.plot_scan[0].slot_count() / 2;
+        // One short of half: every note stays, however old.
+        fill_plot_scan(&mut f, &[0, 1, 2], half - 1);
+        prune_plot_scan(&mut f, NOW);
+        assert_eq!(f.plot_scan[0].len(), half - 1);
+        assert_eq!(f.plot_scan[0].get(&(0, 0)), Some(&0));
+        assert_eq!(f.plot_scan[0].get(&(2, 0)), Some(&2));
+    }
+
+    #[test]
+    fn the_plot_scan_prune_drops_a_note_of_a_radar_the_site_list_lacks() {
+        const NOW: i64 = 1_000_000_000_000;
+        let mut f = make_fusion(|_| {});
+        let half = f.plot_scan[0].slot_count() / 2;
+        fill_plot_scan(&mut f, &[], half - 1);
+        assert!(f.plot_scan[0].insert((9, 5), NOW));
+        prune_plot_scan(&mut f, NOW);
+        assert_eq!(f.plot_scan[0].get(&(9, 5)), None);
+        assert_eq!(f.plot_scan[0].len(), half - 1);
+    }
+
+    #[test]
+    fn the_fusion_buffer_list_is_every_owned_buffer_in_its_fixed_order() {
+        let f = make_fusion_radars(2);
+        let got = fusion_buffers(&f);
+        fn of<T>(v: &Vec<T>) -> (usize, usize) {
+            (v.as_ptr() as usize, v.capacity())
+        }
+        let mut want = assoc_scratch_buffers(&f.assoc);
+        for g in &f.grids {
+            want.extend(polar_buffers(g));
+        }
+        want.push(of(&f.cand_buf));
+        want.push(of(&f.cand_rank_buf));
+        assert_eq!(fusion_assoc_buffers(&f), want);
+        let assoc_len = want.len();
+        // 27 scratch vectors, two per radar's polar index, two candidate buffers.
+        assert_eq!(assoc_len, 27 + 2 * 2 + 2);
+        want.extend([
+            of(&f.pend_adsb),
+            of(&f.pend_plots),
+            of(&f.sort_a),
+            of(&f.sort_p),
+            of(&f.ready_a),
+            of(&f.ready_p),
+            of(&f.evs),
+            of(&f.init_free),
+            of(&f.init_anon),
+            of(&f.cand_ix),
+            of(&f.init_reach),
+            of(&f.init_wide),
+            of(&f.init_near),
+            of(&f.pairs_buf),
+            of(&f.ms_buf),
+            of(&f.cands),
+            of(&f.tracks),
+        ]);
+        want.push((
+            f.hold_run.slots.as_ptr() as usize,
+            f.hold_run.slots.capacity(),
+        ));
+        want.push((
+            f.init_grid.keys.as_ptr() as usize,
+            f.init_grid.keys.capacity(),
+        ));
+        want.push((
+            f.init_grid.radix_scratch.as_ptr() as usize,
+            f.init_grid.radix_scratch.capacity(),
+        ));
+        want.push((
+            f.keyinfo.slots.as_ptr() as usize,
+            f.keyinfo.slots.capacity(),
+        ));
+        want.push(of(&f.plot_scan));
+        want.extend(
+            f.plot_scan
+                .iter()
+                .map(|m| (m.slots.as_ptr() as usize, m.slots.capacity())),
+        );
+        for v in &f.pairs_bufs {
+            want.push(of(v));
+        }
+        for v in &f.infos_bufs {
+            want.push(of(v));
+        }
+        for v in &f.reg_hist {
+            want.push(of(v));
+        }
+        for r in &f.rscratch {
+            want.extend([
+                of(&r.plots),
+                of(&r.dec),
+                of(&r.anon),
+                of(&r.conv_own),
+                of(&r.hard),
+                of(&r.taken),
+            ]);
+        }
+        for w in &f.workspaces {
+            want.extend([of(&w.tracks), of(&w.skip), of(&w.wide)]);
+        }
+        want.extend([
+            of(&f.log.t_ns),
+            of(&f.log.key),
+            of(&f.log.label),
+            of(&f.log.radar),
+            of(&f.log.physical_sensor_id),
+            of(&f.log.how),
+        ]);
+        want.extend([
+            of(&f.forensics.t_ns),
+            of(&f.forensics.ordinal),
+            of(&f.forensics.plot_range_m),
+            of(&f.forensics.plot_az_deg),
+            of(&f.forensics.plot_alt_ft),
+            of(&f.forensics.plot_addr),
+            of(&f.forensics.label),
+            of(&f.forensics.plot_mode_a),
+            of(&f.forensics.radar),
+            of(&f.forensics.physical_sensor_id),
+            of(&f.forensics.action),
+            of(&f.forensics.selected_key),
+            of(&f.forensics.selected_cost),
+            of(&f.forensics.alternate_key),
+            of(&f.forensics.alternate_cost),
+            of(&f.forensics.ambiguous),
+            of(&f.forensics.hold_run),
+            of(&f.forensics.held),
+            of(&f.forensics.forced),
+            of(&f.forensics.component_size),
+            of(&f.forensics.solver_path),
+            of(&f.forensics.exclusion_regret),
+            of(&f.forensics.regret_status),
+            of(&f.forensics.incomplete),
+            of(&f.forensics.capped),
+        ]);
+        assert_eq!(got, want);
+        // Every address is non-null (an empty vector's is its alignment).
+        assert!(got.iter().all(|b| b.0 != 0));
+        assert!(got.len() > assoc_len + 40);
+    }
 }

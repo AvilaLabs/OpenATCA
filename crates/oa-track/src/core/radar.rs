@@ -1389,4 +1389,64 @@ mod tests {
         let g = latitude_guess(oa_math::hypot(p[0], p[1]), p[2]).to_degrees();
         assert!((g - 45.0).abs() < 0.05, "{g}");
     }
+
+    #[test]
+    fn the_ground_arc_is_the_mean_radius_times_the_angle_at_the_centre() {
+        // A high site makes the antenna's distance from the centre, mean radius plus 2,000 m,
+        // matter: the angle at the centre is atan2(rho cos e, (R + 2,000) + rho sin e).
+        let site = RadarSite {
+            height_m: 2_000.0,
+            ..SITE
+        };
+        let g = radar_geom(&site);
+        for (rho, az, h) in [
+            (60_000.0, 40.0, 5_000.0),
+            (200_000.0, 250.0, 9_000.0),
+            (8_000.0, 10.0, 3_000.0),
+        ] {
+            let geo = polar_to_geodetic(&g, rho, az, h).unwrap();
+            let (e, r) = (geo.elev_rad, g.r_mean_m);
+            let phi = (rho * e.cos()).atan2(r + 2_000.0 + rho * e.sin());
+            assert!(
+                (geo.ground_m - r * phi).abs() < 1e-6,
+                "{rho}: {}",
+                geo.ground_m
+            );
+            // And it is near the great-circle arc to the point under the target.
+            assert!(geo.ground_m > 0.0 && geo.ground_m < rho);
+        }
+    }
+
+    #[test]
+    fn the_height_variance_of_a_plot_with_an_altitude_is_its_quantum_over_root_twelve() {
+        let g = radar_geom(&SITE);
+        // Near the vertical, 30,000 ft over 10 km from the antenna, the height variance
+        // shows in the position covariance.
+        let p = RadarPlot {
+            time_ns: 0,
+            range_m: 10_000.0,
+            az_deg: 70.0,
+            alt_ft: 30_000,
+            addr: NO_ADDR,
+            label: NO_ADDR,
+            mode_a: NONE_CODE,
+        };
+        let by_alt = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
+        let sigma = f64::from(SITE.alt_quantum_ft) * FT_M / 12.0f64.sqrt();
+        assert!((sigma - 8.798_8).abs() < 1e-3, "{sigma}");
+        let blind = RadarPlot {
+            alt_ft: NONE_ALT,
+            ..p
+        };
+        let h = f64::from(30_000) * FT_M;
+        let same = plot_convert(&g, &SITE, &blind, &NO_BIAS, Some((h, sigma)), 5).unwrap();
+        assert_eq!(by_alt.m.pos_cov_m2, same.m.pos_cov_m2);
+        assert_eq!(
+            (by_alt.m.lat_e7, by_alt.m.lon_e7),
+            (same.m.lat_e7, same.m.lon_e7)
+        );
+        // The covariance does move with that variance, so the equality means something.
+        let wider = plot_convert(&g, &SITE, &blind, &NO_BIAS, Some((h, 2.0 * sigma)), 5).unwrap();
+        assert_ne!(wider.m.pos_cov_m2, same.m.pos_cov_m2);
+    }
 }

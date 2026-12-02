@@ -232,7 +232,12 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
 
 /// Wraps a difference of azimuths in degrees to `[-180, 180)`.
 fn wrap180(d: f64) -> f64 {
-    oa_math::rem_euclid(d + 180.0, 360.0) - 180.0
+    let w = oa_math::rem_euclid(d, 360.0);
+    if w >= 180.0 {
+        w - 360.0
+    } else {
+        w
+    }
 }
 
 /// The residual of `plot` against a reference at geodetic `(lat, lon, h_m)` whose position
@@ -937,5 +942,326 @@ mod tests {
         // The conversion round trip is consistent with the residual's geometry.
         let geo = polar_to_geodetic(&g, rho, az, h).unwrap();
         assert!((geo.lat_deg - lat).abs() < 1e-6);
+    }
+
+    /// A reference slot with ten residuals, all in the agreement window at time 0.
+    fn full_ref(key: u32, range_m: f64, az_deg: f64) -> RegRef {
+        RegRef {
+            key,
+            n: 10,
+            t_ns: 0,
+            range_m,
+            az_deg,
+            var_range_m2: 1_000.0,
+            var_az_deg2: 0.1,
+            seeded: false,
+        }
+    }
+
+    /// Four slots: slot 0 at `(range, az)` and three others at the origin.
+    fn agreement_of(range_m: f64, az_deg: f64) -> Option<bool> {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.refs = vec![
+            full_ref(1, range_m, az_deg),
+            full_ref(2, 0.0, 0.0),
+            full_ref(3, 0.0, 0.0),
+            full_ref(4, 0.0, 0.0),
+        ];
+        let mut scratch = vec![0.0; 16];
+        agrees_in(&r, &mut scratch, 0, 0)
+    }
+
+    #[test]
+    fn wrap180_maps_to_minus_180_inclusive_to_180_exclusive() {
+        for (d, want) in [
+            (0.0, 0.0),
+            (179.5, 179.5),
+            (180.0, -180.0),
+            (180.5, -179.5),
+            (-179.5, -179.5),
+            (-180.0, -180.0),
+            (-180.5, 179.5),
+            (190.0, -170.0),
+            (-190.0, 170.0),
+            (360.0, 0.0),
+            (540.0, -180.0),
+            (-360.0, 0.0),
+            (720.5, 0.5),
+        ] {
+            assert_eq!(wrap180(d), want, "{d}");
+        }
+    }
+
+    #[test]
+    fn the_residual_of_a_plot_over_a_reference_due_north_is_worked_by_hand() {
+        let g = radar_geom(&SITE);
+        // Half a degree of latitude north of the antenna at 9,000 m: the azimuth is 0 and the
+        // radial and tangential axes are north and east.
+        let (lat, lon, h) = (SITE.lat_deg + 0.5, SITE.lon_deg, 9_000.0);
+        let (rho, az) = polar_of(&g, lat, lon, h);
+        assert!(az.abs() < 1e-9 || (360.0 - az).abs() < 1e-9, "az {az}");
+        let dh = h - 207.0;
+        assert_eq!(dh, 8_793.0);
+        let ground2 = rho * rho - dh * dh;
+        let site = RadarSite {
+            range_quantum_m: 30.0,
+            ..SITE
+        };
+        let plot = RadarPlot {
+            time_ns: 0,
+            range_m: rho + 37.5,
+            az_deg: az + 0.25,
+            alt_ft: 0,
+            addr: 1,
+            label: 1,
+            mode_a: NONE_CODE,
+        };
+        // Position covariance east-east 400, east-north 50, north-north 900, height 100 m^2.
+        let z = reg_residual(&g, &site, &plot, lat, lon, h, [400.0, 50.0, 900.0], 100.0);
+        // The wrap of 0.25 + a seam azimuth stays 0.25.
+        assert!((z.range_m - 37.5).abs() < 1e-6, "{}", z.range_m);
+        assert!((z.az_deg - 0.25).abs() < 1e-9, "{}", z.az_deg);
+        // Radial variance: (ground / rho)^2 of the north variance + (dh / rho)^2 of the height's.
+        let var_r = (ground2 * 900.0 + dh * dh * 100.0) / (rho * rho);
+        let want_r = 70.0 * 70.0 + 30.0 * 30.0 / 12.0 + var_r;
+        assert!(
+            (z.var_range_m2 - want_r).abs() < 1e-6 * want_r,
+            "{}",
+            z.var_range_m2
+        );
+        // Tangential: the east variance over the ground distance squared, in degrees squared,
+        // beside the beam's 0.08 degrees.
+        let deg2 = (180.0 / core::f64::consts::PI) * (180.0 / core::f64::consts::PI);
+        let sa = 0.08f64.to_radians();
+        let want_a = (sa * sa + 400.0 / ground2) * deg2;
+        assert!(
+            (z.var_az_deg2 - want_a).abs() < 1e-6 * want_a,
+            "{}",
+            z.var_az_deg2
+        );
+    }
+
+    #[test]
+    fn the_residual_azimuth_wraps_across_north() {
+        let g = radar_geom(&SITE);
+        let (lat, lon, h) = (SITE.lat_deg + 0.5, SITE.lon_deg + 0.5, 9_000.0);
+        let (rho, az) = polar_of(&g, lat, lon, h);
+        let plot = |a: f64| RadarPlot {
+            time_ns: 0,
+            range_m: rho,
+            az_deg: a,
+            alt_ft: 0,
+            addr: 1,
+            label: 1,
+            mode_a: NONE_CODE,
+        };
+        let res = |a: f64| reg_residual(&g, &SITE, &plot(a), lat, lon, h, [1.0; 3], 1.0).az_deg;
+        assert!((res(az + 359.5) - -0.5).abs() < 1e-9);
+        assert!((res(az - 359.5) - 0.5).abs() < 1e-9);
+    }
+
+    fn resid_of(range_m: f64, var_range_m2: f64, az_deg: f64, var_az_deg2: f64) -> Residual {
+        Residual {
+            range_m,
+            var_range_m2,
+            az_deg,
+            var_az_deg2,
+        }
+    }
+
+    #[test]
+    fn an_update_inside_the_gate_moves_by_the_gain_and_shrinks_the_variance() {
+        let mut r = reg_new();
+        // Prior variances 62,500 m^2 and 0.0625 deg^2. Gains 62,500 / 65,000 and 0.0625 / 0.075.
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.0, 0.0125)));
+        assert_eq!(r.range_m, 0.0);
+        assert!((r.var_range_m2 - 62_500.0 * 2_500.0 / 65_000.0).abs() < 1e-9);
+        assert!((r.az_deg - 5.0 / 6.0).abs() < 1e-12);
+        assert!((r.var_az_deg2 - 0.0625 / 6.0).abs() < 1e-15);
+        assert_eq!((r.used, r.rejected, r.clamped), (1, 0, 0));
+    }
+
+    #[test]
+    fn an_update_beyond_four_sigma_of_the_sum_of_variances_is_rejected() {
+        // Range: sqrt(62,500 + 2,500) = 254.95, so the gate is 1,019.8 m: 1,100 m is out.
+        let mut r = reg_new();
+        let before = r.clone();
+        assert!(!reg_update(
+            &mut r,
+            0,
+            &resid_of(1_100.0, 2_500.0, 0.0, 0.0125)
+        ));
+        assert_eq!(r.rejected, 1);
+        assert_eq!(
+            (r.range_m, r.var_range_m2),
+            (before.range_m, before.var_range_m2)
+        );
+        // Just inside it passes.
+        let mut r = reg_new();
+        assert!(reg_update(
+            &mut r,
+            0,
+            &resid_of(1_019.0, 2_500.0, 0.0, 0.0125)
+        ));
+        // Azimuth: sqrt(0.0625 + 0.0125) = 0.2739, so the gate is 1.0954 deg: 1.1 is out, 1.09 in.
+        let mut r = reg_new();
+        assert!(!reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.1, 0.0125)));
+        assert_eq!(r.rejected, 1);
+        let mut r = reg_new();
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.09, 0.0125)));
+    }
+
+    #[test]
+    fn a_reference_agrees_within_three_sigma_of_the_median_of_the_others() {
+        // Three others at 0, each mean variance 100 m^2 and 0.01 deg^2. The median of three means
+        // has pi/2 / 3 times that: thresholds 3 sqrt(100 (1 + pi/6)) = 37.03 m and
+        // 3 sqrt(0.01 (1 + pi/6)) = 0.3703 deg.
+        assert_eq!(agreement_of(36.0, 0.0), Some(true));
+        assert_eq!(agreement_of(38.0, 0.0), Some(false));
+        assert_eq!(agreement_of(-36.0, 0.0), Some(true));
+        assert_eq!(agreement_of(-38.0, 0.0), Some(false));
+        assert_eq!(agreement_of(0.0, 0.36), Some(true));
+        assert_eq!(agreement_of(0.0, 0.38), Some(false));
+        assert_eq!(agreement_of(0.0, -0.38), Some(false));
+        assert_eq!(agreement_of(36.0, 0.36), Some(true));
+        assert_eq!(agreement_of(38.0, 0.36), Some(false));
+        assert_eq!(agreement_of(36.0, 0.5), Some(false));
+    }
+
+    #[test]
+    fn a_reference_is_never_one_of_its_own_others() {
+        // Counted among them it would bring the threshold down to 35.4 m (four values): 36 m
+        // would disagree. Without it, the three others at 0 allow 37.03 m.
+        assert_eq!(agreement_of(36.0, 0.0), Some(true));
+    }
+
+    #[test]
+    fn too_few_others_leave_the_agreement_unsaid() {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.refs = vec![
+            full_ref(1, 0.0, 0.0),
+            full_ref(2, 0.0, 0.0),
+            full_ref(3, 0.0, 0.0),
+            RegRef {
+                n: REG_REF_MIN_SAMPLES - 1,
+                ..full_ref(4, 0.0, 0.0)
+            },
+        ];
+        let mut scratch = vec![0.0; 16];
+        assert_eq!(agrees_in(&r, &mut scratch, 0, 0), None);
+        // An aircraft out of the window does not count either.
+        r.refs[3] = full_ref(4, 0.0, 0.0);
+        assert_eq!(
+            agrees_in(&r, &mut scratch, REG_REF_WINDOW_NS, 0),
+            Some(true)
+        );
+        assert_eq!(agrees_in(&r, &mut scratch, REG_REF_WINDOW_NS + 1, 0), None);
+    }
+
+    /// A state whose range axis has a prior variance of 9,000 and whose az axis sits still.
+    fn cusum_state() -> RegState {
+        let mut r = reg_new();
+        r.var_range_m2 = 9_000.0;
+        r.var_az_deg2 = 1.0;
+        r
+    }
+
+    #[test]
+    fn the_cusum_accumulates_a_negative_shift_and_fires_just_past_twelve() {
+        let mut r = cusum_state();
+        // (-250 - 0) / sqrt(9,000 + 1,000) = -2.5 each time: the sum grows by 2.5 - 0.5 = 2.
+        let z = resid_of(-250.0, 1_000.0, 0.0, 1.0);
+        assert!(!cusum_step(&mut r, &z));
+        assert_eq!((r.cs_r.pos, r.cs_r.neg), (0.0, 2.0));
+        assert_eq!((r.cs_a.pos, r.cs_a.neg), (0.0, 0.0));
+        for step in 2..=6 {
+            assert!(!cusum_step(&mut r, &z), "step {step}");
+            assert_eq!(r.cs_r.neg, 2.0 * step as f64);
+        }
+        // Exactly twelve is not past the threshold.
+        assert_eq!(r.cs_r.neg, 12.0);
+        assert_eq!(r.cs_n, 6);
+        assert!(cusum_step(&mut r, &z));
+        // The restart: the mean since onset, the variance of that mean, and the sums cleared.
+        assert_eq!(r.range_m, -250.0);
+        assert_eq!(r.var_range_m2, 7.0 * 1_000.0 / 49.0);
+        assert_eq!((r.az_deg, r.var_az_deg2), (0.0, 1.0));
+        assert_eq!(r.resets, 1);
+        assert_eq!(
+            (r.cs_r.neg, r.cs_n, r.cs_sum_r, r.cs_var_r),
+            (0.0, 0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn the_cusum_accumulates_a_positive_shift_and_fires_just_past_twelve() {
+        let mut r = cusum_state();
+        let z = resid_of(250.0, 1_000.0, 0.0, 1.0);
+        for step in 1..=6 {
+            assert!(!cusum_step(&mut r, &z), "step {step}");
+            assert_eq!((r.cs_r.pos, r.cs_r.neg), (2.0 * step as f64, 0.0));
+        }
+        assert!(cusum_step(&mut r, &z));
+        assert_eq!(r.range_m, 250.0);
+        assert_eq!(r.resets, 1);
+    }
+
+    #[test]
+    fn the_cusum_clips_each_step_at_three_sigma_and_an_azimuth_shift_restarts_only_its_axis() {
+        let mut r = cusum_state();
+        // 100 deg over sqrt(1 + 0.0) = 100 sigma, clipped to 3: each step adds 2.5 and the sum
+        // passes 12 on the fifth. The azimuth differences wrap: 190 is -170, so 3 sigma negative.
+        let z = resid_of(0.0, 1_000.0, 190.0, 0.0);
+        for step in 1..=4 {
+            assert!(!cusum_step(&mut r, &z), "step {step}");
+            assert_eq!((r.cs_a.pos, r.cs_a.neg), (0.0, 2.5 * step as f64));
+        }
+        assert!(cusum_step(&mut r, &z));
+        assert_eq!(r.resets, 1);
+        // The azimuth axis restarted at the mean of the plots (190), held at its limit, with
+        // no variance in them; the range axis kept its estimate.
+        assert_eq!((r.az_deg, r.var_az_deg2), (REG_LIMIT_AZ_DEG, 0.0));
+        assert_eq!((r.range_m, r.var_range_m2), (0.0, 9_000.0));
+    }
+
+    #[test]
+    fn the_cross_term_of_the_covariance_enters_the_radial_and_tangential_variances_with_its_sign() {
+        let g = radar_geom(&SITE);
+        // North-east of the antenna, so the azimuth is neither an axis nor its mirror.
+        let (lat, lon, h) = (SITE.lat_deg + 0.4, SITE.lon_deg + 0.6, 7_000.0);
+        let (rho, az) = polar_of(&g, lat, lon, h);
+        assert!(az > 20.0 && az < 70.0, "{az}");
+        let (s, c) = (az.to_radians().sin(), az.to_radians().cos());
+        let dh = h - 207.0;
+        let ground2 = rho * rho - dh * dh;
+        let plot = RadarPlot {
+            time_ns: 0,
+            range_m: rho,
+            az_deg: az,
+            alt_ft: 0,
+            addr: 1,
+            label: 1,
+            mode_a: NONE_CODE,
+        };
+        let (ee, en, nn, vh) = (400.0, 300.0, 900.0, 100.0);
+        let z = reg_residual(&g, &SITE, &plot, lat, lon, h, [ee, en, nn], vh);
+        // Radial axis (sin az, cos az), tangential axis (cos az, -sin az), east then north.
+        let radial = ee * s * s + 2.0 * en * s * c + nn * c * c;
+        let tangential = ee * c * c - 2.0 * en * s * c + nn * s * s;
+        let var_r = (ground2 * radial + dh * dh * vh) / (rho * rho);
+        let want_r = 70.0 * 70.0 + var_r;
+        assert!(
+            (z.var_range_m2 - want_r).abs() < 1e-6 * want_r,
+            "{}",
+            z.var_range_m2
+        );
+        let deg2 = (180.0 / core::f64::consts::PI) * (180.0 / core::f64::consts::PI);
+        let sa = 0.08f64.to_radians();
+        let want_a = (sa * sa + tangential / ground2) * deg2;
+        assert!(
+            (z.var_az_deg2 - want_a).abs() < 1e-6 * want_a,
+            "{}",
+            z.var_az_deg2
+        );
     }
 }

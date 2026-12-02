@@ -903,6 +903,19 @@ mod tests {
         }
     }
 
+    /// The most samples a generator may have refused before it gives up. A converter that
+    /// refuses every sample (broken geometry) then fails the test at once, not by looping.
+    const REFUSALS_MAX: usize = 10_000;
+
+    /// Counts one refused sample against [`REFUSALS_MAX`].
+    fn refused(count: &mut usize) {
+        *count += 1;
+        assert!(
+            *count <= REFUSALS_MAX,
+            "the converter refused {REFUSALS_MAX} samples"
+        );
+    }
+
     /// One track as the association sees it: place, then polar terms from the radar.
     struct T {
         lat: f64,
@@ -914,10 +927,12 @@ mod tests {
     fn tracks(s: &RadarSite, n: usize, max_m: f64, rng: &mut Rng) -> Vec<T> {
         let g = radar_geom(s);
         let mut v = Vec::new();
+        let mut refusals = 0;
         while v.len() < n {
             let (rho, az) = (1_000.0 + (max_m - 1_000.0) * rng.unit(), 360.0 * rng.unit());
             let h = -100.0 + 13_800.0 * rng.unit();
             let Ok(geo) = polar_to_geodetic(&g, rho, az, h) else {
+                refused(&mut refusals);
                 continue;
             };
             let (rho, az) = polar_of(&g, geo.lat_deg, geo.lon_deg, h);
@@ -931,6 +946,15 @@ mod tests {
             });
         }
         v
+    }
+
+    #[test]
+    #[should_panic(expected = "the converter refused 10000 samples")]
+    fn a_generator_whose_converter_refuses_every_sample_stops_at_its_budget() {
+        // A negative range limit makes every slant range below the converter's 1 m floor, the
+        // refusal a broken geometry gives for every sample: the loop must end, not spin.
+        let mut rng = Rng::from_seed(1);
+        tracks(&site(39.0, -98.0), 1, -1.0e9, &mut rng);
     }
 
     fn built(s: &RadarSite, t: &[T]) -> (CoarseIndex, f64, f64) {
@@ -1218,9 +1242,11 @@ mod tests {
         let mut rng = Rng::from_seed(n as u64);
         let g = radar_geom(s);
         let mut t = Vec::new();
+        let mut refusals = 0;
         while t.len() < n {
             let (rho, az) = (1_000.0 + 599_000.0 * rng.unit(), 360.0 * rng.unit());
             let Ok(geo) = polar_to_geodetic(&g, rho, az, g.height_m) else {
+                refused(&mut refusals);
                 continue;
             };
             t.push(track_at(s, geo.lat_deg, geo.lon_deg, 0.0));
@@ -1356,6 +1382,7 @@ mod tests {
                 let pieces = (((g_hi - a_lo) / SEGMENT_M).ceil() as usize).clamp(1, SEGMENTS_MAX);
                 let step = (g_hi - a_lo) / pieces as f64;
                 let mut t = Vec::new();
+                let mut refusals = 0;
                 while t.len() < n {
                     // Along the line at a piece boundary (or anywhere in the window), across it.
                     let k = 1 + (rng.unit() * pieces as f64) as usize % pieces;
@@ -1364,6 +1391,7 @@ mod tests {
                     let r = oa_math::hypot(along, cross);
                     let a = az + oa_math::atan2(cross, along).to_degrees();
                     let Ok(geo) = polar_to_geodetic(&g, r, a, g.height_m) else {
+                        refused(&mut refusals);
                         continue;
                     };
                     t.push(track_at(&s, geo.lat_deg, geo.lon_deg, 0.0));

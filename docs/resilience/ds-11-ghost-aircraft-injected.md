@@ -28,7 +28,7 @@ location.
 
 Bounded track tables with counted overflow
 (`capacity_is_bounded_and_overflow_is_counted_not_silent`); radar flood isolation in
-`crates/oa-track/src/fusion.rs`, off the product path. No ghost-flood test.
+`crates/oa-track/src/shell/fusion.rs`, off the product path. No ghost-flood test.
 
 ## Runs
 
