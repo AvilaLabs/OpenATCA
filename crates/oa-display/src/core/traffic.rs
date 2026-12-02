@@ -241,10 +241,10 @@ const NOTICE_PITCH: i32 = 14;
 const NOTICES: usize = 2;
 /// Block lines: the alert tag, then callsign, altitude, tags, ID and speed, and Mode A.
 pub const MAX_BLOCK_LINES: usize = 6;
-/// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a
+/// Text bytes one target can need: the alert tag row at most 9 (`CA LA ALT`), line 1 at most 8 (a
 /// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
 /// at most 8 (`K7M 999+`), the tag line at most 65 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
-/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 124 in all, 128
+/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 128 in all, 128
 /// allowed.
 const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;

@@ -3717,6 +3717,56 @@ fn two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted() {
     assert_eq!(st.duplicate_code_tracks, 3);
 }
 
+// All of the block's tags at once: the red alert row `CA LA ALT` above the block and, in the tag
+// line, `CI DUP`; none replaces another, and each is counted once.
+// REQ: OA-DSP-084, OA-DSP-101, OA-CA-014
+#[test]
+fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
+    let mut set = targets_new(2).unwrap();
+    for (addr, dlat) in [(1_u32, 0), (2, 20_000)] {
+        let mut t = code_at(0o4021, addr, dlat);
+        t.callsign = callsign("AAL1");
+        t.alt_ft = 35_000;
+        targets_push(&mut set, &t).unwrap();
+    }
+    assert_eq!(targets_mark(&mut set, &[1], T_CA_INHIBITED), 1);
+    let on = AlertState::Acknowledged;
+    let alerts = [BlockAlertMark {
+        address: 1,
+        conflict: on,
+        terrain: on,
+        altitude: on,
+    }];
+    let mut spans = block_spans_new(2);
+    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks {
+            alerts: &alerts,
+            flash: Flash::Static,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    let rows: Vec<String> = texts_of(&l).into_iter().map(|t| t.0).collect();
+    assert!(rows.iter().any(|r| r == "CA LA ALT"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "CI DUP"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "DUP"), "the other track: {rows:?}");
+    assert_eq!(
+        (
+            st.alert_tags,
+            st.altitude_deviation_tracks,
+            st.duplicate_code_tracks
+        ),
+        (1, 1, 2)
+    );
+}
+
 // REQ: OA-DSP-084
 #[test]
 fn a_frame_without_a_duplicate_is_identical_to_the_frame_before_the_mark_existed() {
