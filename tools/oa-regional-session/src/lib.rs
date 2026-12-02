@@ -23,8 +23,12 @@ pub mod input;
 pub mod input_log;
 mod input_log_codec;
 mod input_log_codec_ext;
+#[cfg(test)]
+mod input_log_cost_tests;
 pub mod input_log_file;
 pub mod input_log_more;
+#[cfg(test)]
+mod input_log_stream_tests;
 #[cfg(test)]
 mod input_log_tests;
 mod map;

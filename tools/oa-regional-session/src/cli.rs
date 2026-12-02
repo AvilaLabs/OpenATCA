@@ -2096,7 +2096,7 @@ pub(crate) fn replay_runtime_log(
     safety: &MsawSource,
     check: Option<&Path>,
 ) -> Result<String, String> {
-    let bytes = read_guarded(log, crate::input_log_file::MAX_LOG_FILE_BYTES)?;
+    let source = crate::input_log_file::open_log(log)?;
     static REPLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = REPLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("oa-replay-{}-{serial}", std::process::id()));
@@ -2105,19 +2105,18 @@ pub(crate) fn replay_runtime_log(
     if let MsawSource::Manifest(path) = safety {
         side.msaw_manifest = Some(path.clone());
     }
-    let lines = crate::input_log_file::replay_lines(&mut runtime, &mut side, &bytes);
+    let replayed = match check {
+        Some(path) => crate::input_log_file::open_evidence(path).and_then(|live| {
+            crate::input_log_file::replay_check(&mut runtime, &mut side, source, live)
+                .map(|records| format!("replay matches live evidence: {records} records"))
+        }),
+        None => match crate::input_log_file::replay_lines_from(&mut runtime, &mut side, source) {
+            (_, Some(fault)) => Err(crate::input_log_file::fault_text(&fault)),
+            (lines, None) => Ok(lines.join("\n")),
+        },
+    };
     let _ = std::fs::remove_dir_all(&dir);
-    let lines = lines?;
-    if let Some(path) = check {
-        let live = read_guarded(path, crate::input_log_file::MAX_LOG_FILE_BYTES)?;
-        let live = String::from_utf8(live).map_err(|_| "evidence file is not UTF-8")?;
-        crate::input_log_file::compare_evidence(&live, &lines)?;
-        return Ok(format!(
-            "replay matches live evidence: {} records",
-            lines.len()
-        ));
-    }
-    Ok(lines.join("\n"))
+    replayed
 }
 
 /// Opens the input log when asked for, with the MSAW manifest path an audited replay needs.
@@ -2694,11 +2693,7 @@ pub fn run_session_with_radar(
     )?;
     let published = publish_session_output(&request, &mut setup, rendered, log.as_mut());
     if let Some(log) = log {
-        let summary = log.finish()?;
-        eprintln!(
-            "input log: {} records, {} fsyncs, {} failures",
-            summary.records, summary.syncs, summary.failures
-        );
+        eprintln!("{}", log.finish().line());
     }
     published
 }

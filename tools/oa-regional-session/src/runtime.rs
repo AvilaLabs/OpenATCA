@@ -275,6 +275,9 @@ pub struct RegionalRuntime {
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
     /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
     entry_stamp: crate::entry_audit::Stamp,
+    /// Inputs applied without a record since the input log stopped; the strip says so from the
+    /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
+    log_stopped: Option<u64>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     next_generation: u32,
@@ -464,6 +467,7 @@ impl RegionalRuntime {
                 }
             }),
             entry_stamp: self.entry_stamp,
+            log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             next_generation: self.next_generation,
@@ -2382,6 +2386,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
+        log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         next_generation: 0,
@@ -2855,6 +2860,7 @@ fn execute(
     );
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
+    surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
@@ -3393,6 +3399,12 @@ pub fn regional_set_entry_audit(
 /// once and logs them with the cutoff; the runtime reads none.
 pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::entry_audit::Stamp) {
     runtime.entry_stamp = stamp;
+}
+
+/// Tells the strip the input log stopped, with the count of inputs applied since without a
+/// record. Display only: no state, evidence or digest reads it.
+pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<u64>) {
+    runtime.log_stopped = unlogged;
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

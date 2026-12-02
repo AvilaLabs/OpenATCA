@@ -901,12 +901,12 @@ struct SessionRunner {
 
 impl SessionRunner {
     /// Logs `input` when there is a log, then applies it; the replay applies the same record
-    /// with the same function, so the two cannot differ. `Err` is a log failure only.
+    /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
-        match self.log.as_mut() {
+        Ok(match self.log.as_mut() {
             Some(log) => log.apply(&mut self.runtime, input),
-            None => Ok(apply_with(&mut self.runtime, &mut self.side, input)),
-        }
+            None => apply_with(&mut self.runtime, &mut self.side, input),
+        })
     }
 
     /// As [`Self::input`]; an input the runtime refused is an error.
@@ -929,11 +929,7 @@ impl SessionRunner {
 
     fn finish_log(&mut self) -> Result<(), String> {
         if let Some(log) = self.log.take() {
-            let summary = log.finish()?;
-            eprintln!(
-                "input log: {} records, {} fsyncs, {} failures",
-                summary.records, summary.syncs, summary.failures
-            );
+            eprintln!("{}", log.finish().line());
         }
         Ok(())
     }

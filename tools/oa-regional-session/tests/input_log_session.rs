@@ -324,3 +324,88 @@ fn the_manifest_msaw_path_replays_identically_from_its_log() {
     assert_msaw_log_replays(&dir, &MsawSource::Manifest(manifest), "msaw manifest");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_free(bytes: &[u8], dir: &std::path::Path) {
+    run_session_with_radar(
+        SessionInput {
+            bytes,
+            radar: None,
+            input_log: None,
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+    .expect("free session runs");
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
+    let rows = synthetic_rows();
+    let free = temp("fills-free");
+    run_free(rows.as_bytes(), &free);
+    let dir = temp("fills");
+    // Four records fit; the session has more inputs than that.
+    oa_regional_session::input_log_file::set_thread_limits(Some((4, u64::MAX)));
+    let log = run_logged(rows.as_bytes(), &dir, RegionalCliProfile::Default);
+    oa_regional_session::input_log_file::set_thread_limits(None);
+    // Every frame was published, as with no log.
+    let manifest =
+        |dir: &std::path::Path| std::fs::read_to_string(dir.join("out/manifest.tsv")).unwrap();
+    assert_eq!(
+        manifest(&dir).lines().count(),
+        manifest(&free).lines().count()
+    );
+    // The evidence file says where logging stopped, why, and how many inputs went unlogged.
+    let evidence = std::fs::read_to_string(evidence_path(&log)).unwrap();
+    let lines: Vec<&str> = evidence.lines().collect();
+    let stopped = lines
+        .iter()
+        .find(|line| line.starts_with("stopped\t"))
+        .expect("a stop line");
+    assert!(
+        stopped.starts_with("stopped\t4\tinput log full"),
+        "{stopped}"
+    );
+    let unlogged = lines.last().unwrap();
+    assert!(unlogged.starts_with("unlogged\t"), "{unlogged}");
+    assert!(unlogged["unlogged\t".len()..].parse::<u64>().unwrap() > 0);
+    // The four records it holds replay to the live evidence of those records.
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        options(RegionalCliProfile::Default),
+        Some(&evidence_path(&log)),
+    )
+    .expect("the valid prefix matches the live evidence");
+    assert!(
+        report.contains("replay matches live evidence: 4 records"),
+        "{report}"
+    );
+    // Frames before the stop are those of the free run, byte for byte; each later frame is the
+    // same frame (same time, same file) with the strip line drawn.
+    let (live_text, free_text) = (manifest(&dir), manifest(&free));
+    let frames = |text: &str| -> Vec<Vec<String>> {
+        text.lines()
+            .filter(|line| line.starts_with("frame\t"))
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect()
+    };
+    let (live_frames, free_frames) = (frames(&live_text), frames(&free_text));
+    assert_eq!(live_frames.len(), 6);
+    for (index, (live, free)) in live_frames.iter().zip(&free_frames).enumerate() {
+        assert_eq!(live[..4], free[..4], "frame {index}");
+        if index < 4 {
+            assert_eq!(live, free, "frame {index} is before the stop");
+        } else {
+            assert_ne!(live[4..], free[4..], "frame {index} carries the strip line");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&free);
+}

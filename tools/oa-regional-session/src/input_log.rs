@@ -32,6 +32,7 @@ use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
 use crate::nam_flight::NamFlightResult;
 use crate::nam_handoff::NamIngressResult;
+use crate::runtime::regional_set_log_stopped;
 use crate::runtime::{
     regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
@@ -55,7 +56,9 @@ const MAGIC: &[u8; 8] = b"OAINLOG2";
 const MAGIC_V1: &[u8; 8] = b"OAINLOG1";
 const HEADER_BYTES: usize = 40;
 /// Bytes of a record around its body: sequence, kind, length, previous digest, own digest.
-const RECORD_FRAME_BYTES: usize = 8 + 1 + 4 + 32 + 32;
+pub(crate) const RECORD_FRAME_BYTES: usize = 8 + 1 + 4 + 32 + 32;
+/// Bytes of a record's head: sequence, kind, length.
+const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
 /// Largest record body: a recorded-hour cutoff is 8,192 events of under 600 bytes each.
 pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Console text is at most 128 bytes (runtime bound); the log refuses more.
@@ -383,7 +386,7 @@ pub enum LogWriteError {
     Sink(String),
     /// The input has no log form (over a bound).
     Encode(CodecError),
-    /// An earlier append failed; the log is closed so no input can be silently missing.
+    /// An earlier append failed; the log is closed, so it ends where that failure left it.
     Closed,
 }
 
@@ -406,8 +409,10 @@ fn header(adaptation: &[u8; 32]) -> [u8; HEADER_BYTES] {
     out
 }
 
-/// Bounded appender. Every failure is counted; after one the log is closed and every append is
-/// refused, so the session can never apply an input the log does not hold.
+/// Bounded appender. Every failure is counted; after one (a full log, a failing sink, an input with
+/// no log form) the log is closed and every append is refused, so what it holds stays a valid
+/// prefix with nothing after a gap. What a session does then is the session's: the live one goes
+/// on without the log ([`SessionLog::apply_live`]).
 // A7.2: cold struct, size guard waived; one per session.
 pub struct InputLogWriter<W: Write> {
     sink: W,
@@ -458,10 +463,19 @@ impl<W: Write> InputLogWriter<W> {
         if self.closed {
             return Err(LogWriteError::Closed);
         }
-        let (kind, body) = encode_input(input).map_err(LogWriteError::Encode)?;
-        if body.len() > MAX_RECORD_BODY_BYTES {
-            return Err(LogWriteError::Encode(CodecError::BadValue("record body")));
-        }
+        // An input with no log form closes the log like any other failure: a record appended
+        // after it would leave a gap the chain cannot show.
+        let (kind, body) = match encode_input(input) {
+            Ok((_, body)) if body.len() > MAX_RECORD_BODY_BYTES => {
+                self.closed = true;
+                return Err(LogWriteError::Encode(CodecError::BadValue("record body")));
+            }
+            Ok(encoded) => encoded,
+            Err(error) => {
+                self.closed = true;
+                return Err(LogWriteError::Encode(error));
+            }
+        };
         let size = (RECORD_FRAME_BYTES + body.len()) as u64;
         if self.next_sequence >= self.max_records
             || self.bytes.saturating_add(size) > self.max_bytes
@@ -499,6 +513,11 @@ impl<W: Write> InputLogWriter<W> {
             self.failures = self.failures.saturating_add(1);
             LogWriteError::Sink(error.to_string())
         })
+    }
+
+    /// Closes the log where it stands; every later append is refused.
+    pub fn close(&mut self) {
+        self.closed = true;
     }
 
     /// Makes the log durable with `make_durable` (counted); a failure is counted and closes it.
@@ -554,48 +573,80 @@ fn fault(record: u64, reason: impl Into<String>) -> LogFault {
     }
 }
 
-/// Verifies and yields records one at a time.
-pub struct LogReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+/// Verifies and yields records one at a time from any byte source. The buffer is allocated once,
+/// for the largest record the format holds, and a record that claims more is refused before a
+/// byte of its body is read, so a log of any size replays in bounded memory.
+// A7.2: cold struct, size guard waived; one per replay.
+pub struct StreamReader<R: std::io::Read> {
+    source: R,
+    buffer: Vec<u8>,
     next_sequence: u64,
     tail: [u8; 32],
 }
 
-impl<'a> LogReader<'a> {
+/// A reader over bytes already in memory.
+pub type LogReader<'a> = StreamReader<&'a [u8]>;
+
+/// Fills `buf` from `source`; the count is below `buf.len()` only at the end of the source.
+fn fill<R: std::io::Read>(source: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut have = 0usize;
+    while let Some(rest) = buf.get_mut(have..).filter(|rest| !rest.is_empty()) {
+        match source.read(rest) {
+            Ok(0) => break,
+            Ok(n) => have += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(have)
+}
+
+impl<R: std::io::Read> StreamReader<R> {
     /// Checks the header against `adaptation`: a log written for another adaptation is refused.
-    pub fn new(bytes: &'a [u8], adaptation: &[u8; 32]) -> Result<Self, LogFault> {
+    pub fn new(mut source: R, adaptation: &[u8; 32]) -> Result<Self, LogFault> {
         let head = header(adaptation);
-        match bytes.get(..HEADER_BYTES) {
-            Some(found) if found.starts_with(MAGIC) => {
-                if found != head.as_slice() {
-                    return Err(fault(0, "log was written for a different adaptation"));
-                }
+        let mut found = [0u8; HEADER_BYTES];
+        let have = fill(&mut source, &mut found)
+            .map_err(|error| fault(0, format!("log read failed: {error}")))?;
+        let found = found.get(..have).unwrap_or(&[]);
+        if found.len() == HEADER_BYTES && found.starts_with(MAGIC) {
+            if found != head.as_slice() {
+                return Err(fault(0, "log was written for a different adaptation"));
             }
-            Some(found) if found.starts_with(MAGIC_V1) => {
-                return Err(fault(
-                    0,
-                    "log format OAINLOG1 is refused: it holds no clock stamp for entry audit records",
-                ));
-            }
-            _ => return Err(fault(0, "missing or wrong log header")),
+        } else if found.starts_with(MAGIC_V1) {
+            return Err(fault(
+                0,
+                "log format OAINLOG1 is refused: it holds no clock stamp for entry audit records",
+            ));
+        } else {
+            return Err(fault(0, "missing or wrong log header"));
         }
         Ok(Self {
-            bytes,
-            pos: HEADER_BYTES,
+            source,
+            buffer: vec![0u8; RECORD_FRAME_BYTES + MAX_RECORD_BODY_BYTES],
             next_sequence: 0,
             tail: oa_sha256::sha256(&head),
         })
     }
 
-    /// The next verified record, or `None` at a clean end.
+    /// The most bytes the reader holds for a record, however large the log.
+    pub fn buffer_bytes(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// The next verified record, or `None` at a clean end (a record boundary).
     pub fn next_record(&mut self) -> Result<Option<(u64, LogInput)>, LogFault> {
-        if self.pos == self.bytes.len() {
-            return Ok(None);
-        }
         let at = self.next_sequence;
-        let rest = self.bytes.get(self.pos..).unwrap_or(&[]);
-        let mut dec = Dec::new(rest);
+        let read_fault = |error: std::io::Error| fault(at, format!("log read failed: {error}"));
+        let Some(head) = self.buffer.get_mut(..RECORD_HEAD_BYTES) else {
+            return Err(fault(at, "record buffer"));
+        };
+        match fill(&mut self.source, head).map_err(read_fault)? {
+            0 => return Ok(None),
+            RECORD_HEAD_BYTES => {}
+            _ => return Err(fault(at, "truncated record header")),
+        }
+        let mut dec = Dec::new(&self.buffer);
         let sequence = dec
             .u64()
             .map_err(|_| fault(at, "truncated record header"))?;
@@ -606,13 +657,32 @@ impl<'a> LogReader<'a> {
         if len > MAX_RECORD_BODY_BYTES {
             return Err(fault(at, "record length over bound"));
         }
-        let body = dec
-            .rest(len)
-            .map_err(|_| fault(at, "truncated record body"))?;
-        let previous: [u8; 32] = dec.arr().map_err(|_| fault(at, "truncated record"))?;
-        let digest: [u8; 32] = dec.arr().map_err(|_| fault(at, "truncated record"))?;
+        let body_end = RECORD_HEAD_BYTES + len;
         let used = RECORD_FRAME_BYTES + len;
-        let signed = rest.get(..used - 32).unwrap_or(&[]);
+        let body = self
+            .buffer
+            .get_mut(RECORD_HEAD_BYTES..body_end)
+            .ok_or_else(|| fault(at, "record buffer"))?;
+        if fill(&mut self.source, body).map_err(read_fault)? != len {
+            return Err(fault(at, "truncated record body"));
+        }
+        let digests = self
+            .buffer
+            .get_mut(body_end..used)
+            .ok_or_else(|| fault(at, "record buffer"))?;
+        if fill(&mut self.source, digests).map_err(read_fault)? != 64 {
+            return Err(fault(at, "truncated record"));
+        }
+        let record = self.buffer.get(..used).unwrap_or(&[]);
+        let signed = record.get(..used - 32).unwrap_or(&[]);
+        let previous: [u8; 32] = record
+            .get(body_end..body_end + 32)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| fault(at, "truncated record"))?;
+        let digest: [u8; 32] = record
+            .get(body_end + 32..used)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| fault(at, "truncated record"))?;
         if oa_sha256::sha256(signed) != digest {
             return Err(fault(at, "record digest mismatch (record altered)"));
         }
@@ -625,9 +695,9 @@ impl<'a> LogReader<'a> {
         if previous != self.tail {
             return Err(fault(at, "previous-record digest does not match the chain"));
         }
+        let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
         let input = decode_input(kind, body)
             .map_err(|error| fault(at, format!("record body: {}", error.text())))?;
-        self.pos += used;
         self.next_sequence += 1;
         self.tail = digest;
         Ok(Some((at, input)))
@@ -1021,6 +1091,16 @@ pub struct SessionLog<W: Write> {
     log: InputLogWriter<W>,
     pub side: InputSide,
     durable: Option<fn(&mut W) -> std::io::Result<()>>,
+    stop: Option<LogStop>,
+    unlogged: u64,
+}
+
+/// Where a live log stopped and why: the records it holds, and the first failure.
+// A7.2: cold struct, size guard waived; one per stopped log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogStop {
+    pub records: u64,
+    pub reason: String,
 }
 
 impl<W: Write> SessionLog<W> {
@@ -1035,13 +1115,71 @@ impl<W: Write> SessionLog<W> {
             log: InputLogWriter::new(sink, adaptation, max_records, max_bytes)?,
             side: InputSide::none(),
             durable: None,
+            stop: None,
+            unlogged: 0,
         })
+    }
+
+    /// The live session's form: logs `input` while the log works, then applies it, whatever the
+    /// log did. From the first failure the log is closed and never written again, so it stays a
+    /// valid prefix; every later input is applied and counted as not logged, and the controller's
+    /// strip says so from the next frame. Frames, pixels, alerts and state are those of a run
+    /// with no log.
+    pub fn apply_live(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        let stopped_before = self.stop.is_some();
+        if stopped_before {
+            self.unlogged = self.unlogged.saturating_add(1);
+            regional_set_log_stopped(runtime, Some(self.unlogged));
+        } else if let Err((error, logged)) = self.log_input(input) {
+            self.unlogged = self.unlogged.saturating_add(u64::from(!logged));
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+        apply_with(runtime, &mut self.side, input)
+    }
+
+    /// Appends `input` and, at a frame cutoff, makes the log durable. On failure says whether the
+    /// record itself reached the log.
+    fn log_input(&mut self, input: &LogInput) -> Result<(), (LogWriteError, bool)> {
+        self.log.append(input).map_err(|error| (error, false))?;
+        if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
+            self.log
+                .sync_with(make_durable)
+                .map_err(|error| (error, true))?;
+        }
+        Ok(())
+    }
+
+    /// Stops logging for a reason outside the log itself (its evidence file failed): the log is
+    /// closed where it stands and the session goes on.
+    pub fn stop_logging(&mut self, reason: String) {
+        if self.stop.is_none() {
+            self.log.close();
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason,
+            });
+        }
+    }
+
+    /// Where logging stopped, if it did.
+    pub fn stop(&self) -> Option<&LogStop> {
+        self.stop.as_ref()
+    }
+
+    /// Inputs applied without a record in the log.
+    pub fn unlogged(&self) -> u64 {
+        self.unlogged
     }
 
     /// Logs `input`, then applies it to `runtime`. At a frame cutoff the log is made durable
     /// before the cutoff is applied. A log failure leaves the runtime untouched and is returned;
-    /// the log stays closed, so the session takes no further input.
-    pub fn apply(
+    /// the log stays closed, so the session takes no further input. For tests of the log's own
+    /// refusals only: a live session uses [`SessionLog::apply_live`] (the guard test
+    /// `no_product_path_uses_a_form_that_stops_the_session_on_a_log_failure` enforces it).
+    pub fn apply_failing_on_log_error(
         &mut self,
         runtime: &mut RegionalRuntime,
         input: &LogInput,
@@ -1106,7 +1244,21 @@ impl<W: Write> LoggedSession<W> {
     /// Logs `input`, then applies it. A log failure leaves the runtime untouched and is returned;
     /// the log stays closed, so the session takes no further input (rebuild from the log).
     pub fn apply(&mut self, input: &LogInput) -> Result<Applied, LogWriteError> {
-        self.session.apply(&mut self.runtime, input)
+        self.session
+            .apply_failing_on_log_error(&mut self.runtime, input)
+    }
+
+    /// As [`SessionLog::apply_live`]: the log's failures never stop the session.
+    pub fn apply_live(&mut self, input: &LogInput) -> Applied {
+        self.session.apply_live(&mut self.runtime, input)
+    }
+
+    pub fn stop(&self) -> Option<&LogStop> {
+        self.session.stop()
+    }
+
+    pub fn unlogged(&self) -> u64 {
+        self.session.unlogged()
     }
 
     /// The paths and manifest the audit and MSAW inputs use.
@@ -1128,7 +1280,8 @@ impl<W: Write> LoggedSession<W> {
 }
 
 /// Builds the evidence of a fresh runtime from the log alone. Stops at the first faulty record
-/// with its position and reason; evidence of the records before it is not returned.
+/// with its position and reason; evidence of the records before it is not returned (see
+/// [`replay_log_prefix`]).
 pub fn replay_log(runtime: &mut RegionalRuntime, bytes: &[u8]) -> Result<Vec<Evidence>, LogFault> {
     replay_log_with(runtime, &mut InputSide::none(), bytes)
 }
@@ -1139,11 +1292,55 @@ pub fn replay_log_with(
     side: &mut InputSide,
     bytes: &[u8],
 ) -> Result<Vec<Evidence>, LogFault> {
-    let adaptation = regional_adaptation_sha256(runtime);
-    let mut reader = LogReader::new(bytes, &adaptation)?;
-    let mut out = Vec::new();
-    while let Some((_, input)) = reader.next_record()? {
-        out.push(apply_with(runtime, side, &input).evidence);
+    match replay_prefix(runtime, side, bytes) {
+        (_, Some(fault)) => Err(fault),
+        (evidence, None) => Ok(evidence),
     }
-    Ok(out)
+}
+
+/// The verified prefix of a log and the fault that ends it: every record before a torn or
+/// altered one is applied and its evidence returned, so a log cut off by a failing disk still
+/// replays up to the cut. `None` when the whole log verifies.
+pub fn replay_log_prefix(
+    runtime: &mut RegionalRuntime,
+    bytes: &[u8],
+) -> (Vec<Evidence>, Option<LogFault>) {
+    replay_prefix(runtime, &mut InputSide::none(), bytes)
+}
+
+/// As [`replay_log_prefix`], with the audit paths and manifest an audited log needs, over bytes
+/// in memory.
+pub fn replay_prefix(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    bytes: &[u8],
+) -> (Vec<Evidence>, Option<LogFault>) {
+    let mut out = Vec::new();
+    let fault = replay_stream(runtime, side, bytes, |_, evidence| out.push(evidence));
+    (out, fault)
+}
+
+/// Applies the records of `source` one at a time, handing each record's evidence to `visit`
+/// with its sequence, and returns the fault that ended the log, if any. Memory is bounded by the
+/// largest record, whatever the length of the log.
+pub fn replay_stream<R: std::io::Read>(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    source: R,
+    mut visit: impl FnMut(u64, Evidence),
+) -> Option<LogFault> {
+    let adaptation = regional_adaptation_sha256(runtime);
+    let mut reader = match StreamReader::new(source, &adaptation) {
+        Ok(reader) => reader,
+        Err(fault) => return Some(fault),
+    };
+    loop {
+        match reader.next_record() {
+            Ok(Some((sequence, input))) => {
+                visit(sequence, apply_with(runtime, side, &input).evidence);
+            }
+            Ok(None) => return None,
+            Err(fault) => return Some(fault),
+        }
+    }
 }

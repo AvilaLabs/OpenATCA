@@ -1,6 +1,6 @@
 //! The operated console writes every state-changing call to the input log with `--input-log`, and
 //! a session rebuilt from that file alone gives the evidence the live run wrote beside it.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod common;
 use common::RunCopiedBinary;
@@ -126,4 +126,83 @@ fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
         let _ = fs::remove_file(path);
     }
     let _ = fs::remove_dir_all(&output);
+}
+
+fn console_run(input: &Path, script: &Path, log: Option<&Path>) -> PathBuf {
+    let output = temp_path("run");
+    oa_regional_session::operator::run_script_session(
+        input,
+        &output,
+        &oa_regional_session::cli::ModelSource::Synthetic,
+        script,
+        log,
+    )
+    .expect("the console session runs");
+    output
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
+    let input = temp_path("fill-input");
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        &input,
+    )
+    .unwrap();
+    let script = temp_path("fill-script");
+    let mut text = String::from("NEXT\nSELECT ABC101\nACTOR 1\nASSIGNED 15000\nENTER\n");
+    text.push_str(&"NEXT\n".repeat(9));
+    text.push_str("QUIT\n");
+    fs::write(&script, text).unwrap();
+    let free = console_run(&input, &script, None);
+    let log = temp_path("fill-log");
+    // Room for a handful of records: the chain start, a step or two, then the bound.
+    oa_regional_session::input_log_file::set_thread_limits(Some((6, u64::MAX)));
+    let logged = console_run(&input, &script, Some(&log));
+    oa_regional_session::input_log_file::set_thread_limits(None);
+    let evidence = PathBuf::from(format!("{}.evidence", log.display()));
+    let lines = fs::read_to_string(&evidence).unwrap();
+    let stopped = lines
+        .lines()
+        .find(|line| line.starts_with("stopped\t"))
+        .expect("the evidence file says where the log stopped");
+    assert!(
+        stopped.starts_with("stopped\t6\tinput log full"),
+        "{stopped}"
+    );
+    assert!(lines.lines().last().unwrap().starts_with("unlogged\t"));
+    // Every frame of the free run was published, and the ones before the stop are the same.
+    let frames = |dir: &Path| -> Vec<String> {
+        fs::read_to_string(dir.join("manifest.tsv"))
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("frame\t"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (live, free_frames) = (frames(&logged), frames(&free));
+    assert_eq!(live.len(), free_frames.len());
+    assert!(live.len() >= 8, "{} frames", live.len());
+    assert_eq!(live[0], free_frames[0]);
+    assert!(
+        live.iter().zip(&free_frames).any(|(a, b)| a != b),
+        "a frame after the stop carries the strip line"
+    );
+    // The records it holds replay to the live evidence of those records.
+    let report = oa_regional_session::operator::replay_input_log(
+        &log,
+        &oa_regional_session::cli::ModelSource::Synthetic,
+        Some(&evidence),
+    )
+    .expect("the valid prefix matches the live evidence");
+    assert!(
+        report.contains("replay matches live evidence: 6 records"),
+        "{report}"
+    );
+    for path in [&input, &script, &log, &evidence] {
+        let _ = fs::remove_file(path);
+    }
+    let _ = fs::remove_dir_all(&logged);
+    let _ = fs::remove_dir_all(&free);
 }
