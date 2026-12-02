@@ -551,3 +551,19 @@ fn late_append_output_projection() {
     assert_eq!(case.capacity, 2);
     kani::cover!(true, "late_append_output_projection reaches its end");
 }
+
+// TEMPORARY memory probe (removed once the late-replay proofs are restructured).
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+fn probe_late_base_refusal_count_only() {
+    let case = run_late_replay_case(2);
+    assert_late_refusal_count(&case);
+    kani::cover!(true, "probe_late_base_refusal_count_only reaches its end");
+}
