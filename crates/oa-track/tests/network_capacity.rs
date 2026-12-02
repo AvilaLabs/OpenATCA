@@ -445,7 +445,7 @@ struct Diag {
 }
 
 /// The network fusion of the capacity runs; `forensics` records every plot's decision.
-fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fusion {
+fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool, hold: bool) -> Fusion {
     let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
     tc.out_capacity = 1 << 18;
     tc.max_tracks = 12_288;
@@ -453,7 +453,7 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
-    cfg.hold_same_bucket = true;
+    cfg.hold_same_bucket = hold;
     fusion_new_network(&cfg, sites).unwrap()
 }
 
@@ -466,9 +466,10 @@ fn run_world(
     run_s: i64,
     snaps: &[i64],
     diag: bool,
+    hold: bool,
 ) -> Run {
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = capacity_fusion(&w.sites, diag);
+    let mut f = capacity_fusion(&w.sites, diag, hold);
     let mut trail = Vec::new();
     let mut adsb_lost = vec![0u32; ts.len()];
     let owned_bytes = fusion_network_owned_bytes(&f);
@@ -725,15 +726,15 @@ fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
 }
 
 fn run_case(n: usize, run_s: i64, snaps: &[i64]) -> (Audit, Run) {
-    run_case_with(n, run_s, snaps, false)
+    run_case_with(n, run_s, snaps, false, true)
 }
 
-fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool) -> (Audit, Run) {
+fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool, hold: bool) -> (Audit, Run) {
     let w = world(SITES, COLS);
     let ts = build_targets(n, 0xC0FFEE);
     let audit = coverage_audit(&w, &ts, run_s);
     let mut feed = build_feed(&w, &ts, run_s);
-    let run = run_world(&w, &ts, &mut feed, run_s, snaps, diag);
+    let run = run_world(&w, &ts, &mut feed, run_s, snaps, diag, hold);
     (audit, run)
 }
 
@@ -886,7 +887,18 @@ fn diagnose_duplicate_radar_tracks_at_300_targets() {
     let w = world(SITES, COLS);
     let ts = build_targets(300, 0xC0FFEE);
     let mut feed = build_feed(&w, &ts, 120);
-    let run = run_world(&w, &ts, &mut feed, 120, &[120], true);
+    let run = run_world(&w, &ts, &mut feed, 120, &[120], true, false);
     let (dups, text) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
     assert_eq!(dups, 0, "radar flights with more than one track\n{text}");
+}
+
+/// The 300-target run with the hold off, for comparison: it fails on the duplicate tracks and
+/// prints the numbers the hold changes.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "comparison run with the same-bucket hold off: fails on the duplicates it shows"]
+fn the_small_run_without_the_hold_for_comparison() {
+    let (audit, run) = run_case_with(300, 120, &[72, 96, 120], false, false);
+    let text = report(300, 120, &audit, &run);
+    assert_run(300, &audit, &run, &text);
 }
