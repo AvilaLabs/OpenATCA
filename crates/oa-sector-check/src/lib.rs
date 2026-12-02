@@ -65,12 +65,13 @@ pub const MAX_VOLUMES: usize = 512;
 /// The most vertices in one ring.
 pub const MAX_RING_VERTICES: usize = 512;
 /// The most vertices in all rings, the boundary's included. With the other limits this bounds a
-/// layer to about 2048 edges, 2 million edge pairs and 4 million edge-vertex tests.
-pub const MAX_VERTICES: usize = 2048;
+/// layer to about 8192 edges, 33.5 million edge pairs and 67 million edge-vertex tests, and a
+/// ring is summed alone, so the `i128` bound in `geom` does not grow with this total.
+pub const MAX_VERTICES: usize = 8192;
 /// The most distinct altitudes among all floors and ceilings, so at most one fewer layers.
 pub const MAX_ALTITUDES: usize = 32;
 /// The most pieces (edges after splitting) in one layer. A layer past it is refused.
-pub const MAX_PIECES: usize = 16_384;
+pub const MAX_PIECES: usize = 65_536;
 /// The longest list of findings the caller may supply.
 pub const MAX_LIST: usize = 1024;
 /// The largest near-miss distance, in 10^-7 degree units (one degree).

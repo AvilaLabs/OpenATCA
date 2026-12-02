@@ -556,3 +556,73 @@ fn a_failure_sorts_before_a_near_miss_when_the_list_is_short() {
         (4, 8, 4, 8)
     );
 }
+
+#[test]
+fn volumes_of_one_sector_that_overlap_fail_like_two_sectors() {
+    // the same overlap as between two sectors, here between volumes 0 and 1 of sector 1
+    let v1 = Owner::Volume {
+        sector: 1,
+        volume: 1,
+    };
+    let c = Case {
+        boundary: (square(), 0, 1000),
+        sectors: vec![(
+            1,
+            vec![(rect(0, 0, 6, 10), 0, 1000), (rect(5, 0, 10, 10), 0, 1000)],
+        )],
+    };
+    assert_fail(
+        &c,
+        &[
+            rep(L, (5, 0), (6, 0), o(1), v1),
+            rep(L, (6, 10), (5, 10), o(1), v1),
+            unm(L, (5, 0), (6, 0), v1),
+            unm(L, (6, 0), (6, 10), o(1)),
+            unm(L, (5, 10), (5, 0), v1),
+            unm(L, (6, 10), (5, 10), v1),
+        ],
+    );
+}
+
+#[test]
+fn a_hole_cut_into_a_volume_by_a_slit_is_a_self_intersection() {
+    // a volume ring has no hole; one drawn with a slit to the hole runs over its own slit
+    let keyhole = vec![
+        pt(0, 0),
+        pt(10, 0),
+        pt(10, 10),
+        pt(0, 10),
+        pt(0, 5),
+        pt(4, 5),
+        pt(4, 6),
+        pt(6, 6),
+        pt(6, 4),
+        pt(4, 4),
+        pt(4, 5),
+        pt(0, 5),
+    ];
+    let (r, f) = case(square(), vec![one(1, keyhole)]).run(0, 64);
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert!(!r.tiling_checked);
+    assert!(f.contains(&Finding::SelfIntersection {
+        owner: o(1),
+        vertex: 4,
+        other_vertex: 10
+    }));
+}
+
+#[test]
+fn a_hole_filled_by_an_inner_ring_inside_a_volume_is_an_overlap() {
+    // an outer volume and an inner one that is meant to be its hole: the inner ring is covered
+    // twice, so its four edges are unmatched
+    let c = case(square(), vec![one(1, square()), one(2, rect(4, 4, 6, 6))]);
+    assert_fail(
+        &c,
+        &[
+            unm(L, (4, 4), (6, 4), o(2)),
+            unm(L, (6, 4), (6, 6), o(2)),
+            unm(L, (4, 6), (4, 4), o(2)),
+            unm(L, (6, 6), (4, 6), o(2)),
+        ],
+    );
+}

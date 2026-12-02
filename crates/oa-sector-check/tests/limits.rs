@@ -113,9 +113,10 @@ fn ring_vertices() {
 
 #[test]
 fn vertices_in_all() {
-    assert_eq!(MAX_VERTICES, 2048);
+    assert_eq!(MAX_VERTICES, 8192);
     let at = |last: usize| {
-        let sizes = [512, 512, 512, last];
+        let mut sizes = vec![512usize; 15];
+        sizes.push(last);
         let sectors = sizes
             .iter()
             .enumerate()
@@ -124,9 +125,9 @@ fn vertices_in_all() {
                 one(u32::try_from(k + 1).unwrap(), long_ring(*n, 0, y0))
             })
             .collect();
-        case(rect(0, 0, 1000, 100), sectors)
+        case(rect(0, 0, 1000, 400), sectors)
     };
-    // 4 of the boundary and 508 + 3 * 512 is exactly 2048
+    // 4 of the boundary and 508 + 15 * 512 is exactly 8192
     let (r, _) = at(508).run(0, 8);
     assert!(r.tiling_checked);
     assert_eq!(refusal(&at(509), 0, 8), Some(Refusal::TooManyVertices));
@@ -173,24 +174,97 @@ fn near_miss_distance() {
     assert_eq!(refusal(&c, u32::MAX, 8), Some(Refusal::NearMissTooLarge));
 }
 
-#[test]
-fn pieces_in_a_layer() {
-    assert_eq!(MAX_PIECES, 16_384);
-    // four combs put about 2000 vertices on the line y = 0, and nine edges along that line each
-    // split at all of them
+/// The pieces of the one layer these cases have, counted apart from the crate: an edge is one
+/// piece and one more for every distinct vertex strictly inside it.
+fn count_pieces(c: &Case) -> usize {
+    let mut rings: Vec<&Vec<Point>> = vec![&c.boundary.0];
+    for (_, vols) in &c.sectors {
+        rings.extend(vols.iter().map(|v| &v.0));
+    }
+    let mut pts: Vec<(i64, i64)> = rings
+        .iter()
+        .flat_map(|r| r.iter().map(|p| (i64::from(p.lon), i64::from(p.lat))))
+        .collect();
+    pts.sort_unstable();
+    pts.dedup();
+    let mut total = 0;
+    for r in &rings {
+        for i in 0..r.len() {
+            let (a, b) = (r[i], r[(i + 1) % r.len()]);
+            let (ax, ay) = (i64::from(a.lon), i64::from(a.lat));
+            let (dx, dy) = (i64::from(b.lon) - ax, i64::from(b.lat) - ay);
+            let inside = pts
+                .iter()
+                .filter(|p| {
+                    let (px, py) = (p.0 - ax, p.1 - ay);
+                    let along = dx * px + dy * py;
+                    dx * py - dy * px == 0 && along > 0 && along < dx * dx + dy * dy
+                })
+                .count();
+            total += 1 + inside;
+        }
+    }
+    total
+}
+
+/// Eight combs put 4000 vertices on the line y = 0 and seventeen edges lie along that line, each
+/// split at all of them. `n_var` sizes the last comb; `a` triangles and `b` rectangles far from
+/// everything add 3 and 4 pieces each.
+fn pieces_case(n_var: usize, a: usize, b: usize) -> Case {
     let mut sectors = Vec::new();
-    for k in 0..4usize {
+    for k in 0..7usize {
         sectors.push(one(
             u32::try_from(k + 1).unwrap(),
-            long_ring(500, 600 * k, 0),
+            long_ring(512, 600 * k, 0),
         ));
     }
-    for j in 0..8i32 {
+    sectors.push(one(8, long_ring(n_var, 4200, 0)));
+    for j in 0..16i32 {
         sectors.push(one(
             u32::try_from(11 + j).unwrap(),
-            rect(0, 0, 3000, 10 + j),
+            rect(0, 0, 5000, 10 + j),
         ));
     }
-    let c = case(rect(0, 0, 3100, 100), sectors);
-    assert_eq!(refusal(&c, 0, 8), Some(Refusal::TooManyPieces));
+    let mut filler = Vec::new();
+    for k in 0..a {
+        let x = i32::try_from(100 + 10 * k).unwrap();
+        filler.push((vec![pt(x, 300), pt(x + 5, 300), pt(x, 305)], 0, 1000));
+    }
+    for k in 0..b {
+        let x = i32::try_from(100 + 10 * k).unwrap();
+        filler.push((rect(x, 200, x + 5, 205), 0, 1000));
+    }
+    sectors.push((100, filler));
+    case(rect(0, 0, 5200, 400), sectors)
+}
+
+/// A case whose layer has exactly `target` pieces.
+fn pieces_exact(target: usize) -> Case {
+    let t4 = count_pieces(&pieces_case(4, 0, 0));
+    let slope = count_pieces(&pieces_case(5, 0, 0)) - t4;
+    assert!(t4 <= target);
+    let mut n = 4 + (target - t4) / slope;
+    assert!(n <= 512);
+    loop {
+        let r = target - (t4 + slope * (n - 4));
+        // r = 3a + 4b, which is every number but 1, 2 and 5
+        if !matches!(r, 1 | 2 | 5) {
+            let b = r % 3;
+            let a = (r - 4 * b) / 3;
+            let c = pieces_case(n, a, b);
+            assert_eq!(count_pieces(&c), target);
+            return c;
+        }
+        n -= 1;
+    }
+}
+
+#[test]
+fn pieces_in_a_layer_exactly_at_the_limit_and_one_past() {
+    assert_eq!(MAX_PIECES, 65_536);
+    let at = pieces_exact(MAX_PIECES);
+    let (r, _) = at.run(0, 8);
+    assert!(r.tiling_checked, "{:?}", r.verdict);
+    let over = pieces_exact(MAX_PIECES + 1);
+    assert_eq!(refusal(&over, 0, 8), Some(Refusal::TooManyPieces));
 }

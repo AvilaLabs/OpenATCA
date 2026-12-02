@@ -25,5 +25,5 @@ adaptation data yet.
   `Unchecked` with the reason, and the list is empty.
 
 The limits are our own choices, not FAA values: 128 sectors, 512 volumes, 512 vertices in a ring,
-2048 vertices in all, 32 distinct altitudes, 16384 split edges in a layer, a list of 1024
+8192 vertices in all, 32 distinct altitudes, 65536 split edges in a layer, a list of 1024
 findings and a near-miss distance of one degree.
