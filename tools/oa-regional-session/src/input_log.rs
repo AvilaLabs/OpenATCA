@@ -6,15 +6,17 @@
 //! truncation at a record boundary (a prefix of a log is a valid log) and not a forger who
 //! recomputes the digests.
 //!
-//! Layout: `OAINLOG1` and the adaptation SHA-256, then records of `seq u64, kind u8,
+//! Layout: `OAINLOG2` and the adaptation SHA-256, then records of `seq u64, kind u8,
 //! len u32, body, previous digest, own digest` (little endian). A record's digest is the SHA-256
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
 //! the 40 header bytes.
 
 use crate::alert_control::{AlertControlAudit, AlertControlCommand};
+use crate::entry_audit::Stamp;
 use crate::input::InputError;
 use crate::input_log_codec::{
-    decode_batch, decode_identity, encode_batch, encode_identity, CodecError, Dec, Enc,
+    decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
+    CodecError, Dec, Enc,
 };
 use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
@@ -35,8 +37,8 @@ use crate::runtime::{
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
     regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_pixels,
     regional_refuse_row, regional_refuse_unlisted_rows, regional_select, regional_set_entry_audit,
-    regional_step_optional, regional_step_with_performance_optional, regional_take_arm,
-    regional_take_cancel, regional_take_confirm, regional_take_expire,
+    regional_set_entry_stamp, regional_step_optional, regional_step_with_performance_optional,
+    regional_take_arm, regional_take_cancel, regional_take_confirm, regional_take_expire,
     QuarantineMaintenanceReceipt, RegionalFrame, RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
@@ -47,7 +49,10 @@ use oa_flight::trajectory::PerformanceEnvelope;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"OAINLOG1";
+const MAGIC: &[u8; 8] = b"OAINLOG2";
+/// The first format: a cutoff carried no clock stamp, so a replay could not reproduce the entry
+/// audit records. Refused by name.
+const MAGIC_V1: &[u8; 8] = b"OAINLOG1";
 const HEADER_BYTES: usize = 40;
 /// Bytes of a record around its body: sequence, kind, length, previous digest, own digest.
 const RECORD_FRAME_BYTES: usize = 8 + 1 + 4 + 32 + 32;
@@ -60,8 +65,12 @@ const MAX_CONSOLE_BYTES: usize = 128;
 // A7.2: cold enum, size guard waived; one per record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogInput {
-    /// One clock/input cutoff: surveillance, flight data, route and controller-entry events.
-    Step(ReceiptBatch),
+    /// One clock/input cutoff: surveillance, flight data, route and controller-entry events,
+    /// with the clock readings its entry audit records carry.
+    Step {
+        batch: ReceiptBatch,
+        stamp: Stamp,
+    },
     Select {
         address: u32,
         generation: u32,
@@ -87,6 +96,7 @@ pub enum LogInput {
     StepPerformance {
         batch: ReceiptBatch,
         envelopes: Vec<PerformanceEnvelope>,
+        stamp: Stamp,
     },
     /// One conflict-alert control command, applied to the alert chain set by `SetAudit`.
     AlertControl(AlertControlCommand),
@@ -140,8 +150,9 @@ pub enum AuditChain {
 fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
     let mut enc = Enc::new();
     let kind = match input {
-        LogInput::Step(batch) => {
+        LogInput::Step { batch, stamp } => {
             encode_batch(&mut enc, batch)?;
+            encode_stamp(&mut enc, *stamp);
             1
         }
         LogInput::Select {
@@ -195,9 +206,14 @@ fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
 /// The record kinds from 10: the inputs beyond the controller and cutoff set.
 fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
     Ok(match input {
-        LogInput::StepPerformance { batch, envelopes } => {
+        LogInput::StepPerformance {
+            batch,
+            envelopes,
+            stamp,
+        } => {
             encode_batch(enc, batch)?;
             encode_envelopes(enc, envelopes)?;
+            encode_stamp(enc, *stamp);
             10
         }
         LogInput::AlertControl(command) => {
@@ -262,10 +278,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
 fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
     let mut dec = Dec::new(body);
     let input = match kind {
-        1 => LogInput::Step(decode_batch(
-            &mut dec,
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
-        )?),
+        1 => LogInput::Step {
+            batch: decode_batch(&mut dec, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)?,
+            stamp: decode_stamp(&mut dec)?,
+        },
         2 => {
             let address = dec.u32()?;
             let generation = dec.u32()?;
@@ -315,6 +331,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         10 => LogInput::StepPerformance {
             batch: decode_batch(dec, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)?,
             envelopes: decode_envelopes(dec, MAX_PERFORMANCE_ENVELOPES)?,
+            stamp: decode_stamp(dec)?,
         },
         11 => LogInput::AlertControl(decode_alert_command(dec)?),
         12 => LogInput::CtlApply(decode_ctl(dec)?),
@@ -554,6 +571,12 @@ impl<'a> LogReader<'a> {
                 if found != head.as_slice() {
                     return Err(fault(0, "log was written for a different adaptation"));
                 }
+            }
+            Some(found) if found.starts_with(MAGIC_V1) => {
+                return Err(fault(
+                    0,
+                    "log format OAINLOG1 is refused: it holds no clock stamp for entry audit records",
+                ));
             }
             _ => return Err(fault(0, "missing or wrong log header")),
         }
@@ -818,11 +841,17 @@ pub fn apply_with(
     input: &LogInput,
 ) -> Applied {
     match input {
-        LogInput::Step(batch) => {
+        LogInput::Step { batch, stamp } => {
+            regional_set_entry_stamp(runtime, *stamp);
             let result = regional_step_optional(runtime, batch);
             step_evidence(runtime, result)
         }
-        LogInput::StepPerformance { batch, envelopes } => {
+        LogInput::StepPerformance {
+            batch,
+            envelopes,
+            stamp,
+        } => {
+            regional_set_entry_stamp(runtime, *stamp);
             let result = regional_step_with_performance_optional(runtime, batch, envelopes);
             step_evidence(runtime, result)
         }
@@ -980,7 +1009,10 @@ impl Durable for Vec<u8> {
 
 /// True for the inputs that close a cutoff and publish a frame: the log is made durable at these.
 fn closes_cutoff(input: &LogInput) -> bool {
-    matches!(input, LogInput::Step(_) | LogInput::StepPerformance { .. })
+    matches!(
+        input,
+        LogInput::Step { .. } | LogInput::StepPerformance { .. }
+    )
 }
 
 /// The log and the state beside the runtime: every input goes to the log, then is applied.

@@ -37,6 +37,16 @@ pub enum EntryResult<'a> {
 
 /// One entry to record. `prior` is `None` when the entry was refused before the flight view was read.
 // A7.2: cold struct, size guard waived; one per entry.
+/// The wall and monotonic clock readings an entry's audit record carries. Read once by the
+/// outer edge (the live session, the console or the CLI) and logged with the cutoff that holds
+/// the entry; dispatch and replay take them as given and read no clock.
+// A7.2: cold struct, size guard waived; one per cutoff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub wall_ms: i64,
+    pub monotonic_ns: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EntryRecord<'a> {
     pub actor_unit: u32,

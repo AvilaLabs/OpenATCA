@@ -273,6 +273,8 @@ pub struct RegionalRuntime {
     interaction: oa_display::interaction::InteractionState,
     /// Chain every controller entry is recorded on before it takes effect; none records nothing.
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
+    /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
+    entry_stamp: crate::entry_audit::Stamp,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     next_generation: u32,
@@ -461,6 +463,7 @@ impl RegionalRuntime {
                     registry: audit.registry,
                 }
             }),
+            entry_stamp: self.entry_stamp,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             next_generation: self.next_generation,
@@ -2378,6 +2381,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         pending_row_count: 0,
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
+        entry_stamp: crate::entry_audit::Stamp::default(),
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         next_generation: 0,
@@ -2682,6 +2686,7 @@ fn execute(
                         observed: &runtime.observed,
                         view_sequence: u32::try_from(runtime.frame_sequence)
                             .map_err(|_| "view sequence exhausted")?,
+                        stamp: runtime.entry_stamp,
                     },
                     event,
                     request,
@@ -3382,6 +3387,12 @@ pub fn regional_set_entry_audit(
     audit: crate::alert_control::AlertControlAudit,
 ) {
     runtime.entry_audit = Some(audit);
+}
+
+/// Sets the clock readings the next cutoff's entry records carry. The caller reads the clocks
+/// once and logs them with the cutoff; the runtime reads none.
+pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::entry_audit::Stamp) {
+    runtime.entry_stamp = stamp;
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

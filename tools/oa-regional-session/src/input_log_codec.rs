@@ -2,6 +2,7 @@
 //! ([`crate::input_log`]) stores these bytes; replay decodes them back to the exact values the
 //! live session applied. Every decode is bounds-checked and refuses an unknown tag.
 
+use crate::entry_audit::Stamp;
 use crate::input::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, OperatorCommand,
     PositionAccuracy, RouteFixInput, SourceKind, MAX_FILED_ROUTE_BYTES, MAX_LABEL_BYTES,
@@ -142,6 +143,18 @@ impl<'a> Dec<'a> {
         let value = self.i32()?;
         Ok(present.then_some(value))
     }
+}
+
+pub fn encode_stamp(enc: &mut Enc, stamp: Stamp) {
+    enc.i64(stamp.wall_ms);
+    enc.u64(stamp.monotonic_ns);
+}
+
+pub fn decode_stamp(dec: &mut Dec<'_>) -> Result<Stamp, CodecError> {
+    Ok(Stamp {
+        wall_ms: dec.i64()?,
+        monotonic_ns: dec.u64()?,
+    })
 }
 
 pub fn encode_identity(enc: &mut Enc, identity: &FlightIdentity) {

@@ -251,29 +251,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             output.ok_or("--out is required")?,
         )
     };
-    let issued_fields_present =
-        issued_package.is_some() || issued_manifest_pin.is_some() || processor_id.is_some();
-    if model.is_some() && issued_fields_present {
-        return Err("choose one model source only".into());
-    }
-    if issued_fields_present {
-        let root = issued_package.ok_or("--issued-package is required")?;
-        let pin = issued_manifest_pin.ok_or("--issued-manifest-sha256 is required")?;
-        let expected_manifest_sha256 = oa_adapt::manifest::parse_pin(&pin)
-            .map_err(|_| "invalid issued manifest SHA-256 pin")?;
-        let processor_id = processor_id.ok_or("--processor-id is required")?;
-        if processor_id == 0 {
-            return Err("processor ID must be positive".into());
-        }
-        model = Some(crate::cli::ModelSource::IssuedPackage {
-            root,
-            expected_manifest_sha256,
-            processor_id,
-        });
-    }
-    let model = model.ok_or(
-        "choose --synthetic-model, --snapshot FILE, or --issued-package with an independent pin",
-    )?;
+    let model = resolve_model(model, issued_package, issued_manifest_pin, processor_id)?;
     let mode = if let Some(log) = replay_log {
         ConsoleMode::Replay {
             log,
@@ -299,6 +277,40 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         model,
         mode,
         input_log,
+    })
+}
+
+/// The model source the options name: the explicit one, or the issued package with its
+/// independent pin and processor ID.
+fn resolve_model(
+    model: Option<crate::cli::ModelSource>,
+    issued_package: Option<PathBuf>,
+    issued_manifest_pin: Option<String>,
+    processor_id: Option<u32>,
+) -> Result<crate::cli::ModelSource, String> {
+    let issued_fields_present =
+        issued_package.is_some() || issued_manifest_pin.is_some() || processor_id.is_some();
+    if model.is_some() && issued_fields_present {
+        return Err("choose one model source only".into());
+    }
+    if issued_fields_present {
+        let root = issued_package.ok_or("--issued-package is required")?;
+        let pin = issued_manifest_pin.ok_or("--issued-manifest-sha256 is required")?;
+        let expected_manifest_sha256 = oa_adapt::manifest::parse_pin(&pin)
+            .map_err(|_| "invalid issued manifest SHA-256 pin")?;
+        let processor_id = processor_id.ok_or("--processor-id is required")?;
+        if processor_id == 0 {
+            return Err("processor ID must be positive".into());
+        }
+        return Ok(crate::cli::ModelSource::IssuedPackage {
+            root,
+            expected_manifest_sha256,
+            processor_id,
+        });
+    }
+    model.ok_or_else(|| {
+        "choose --synthetic-model, --snapshot FILE, or --issued-package with an independent pin"
+            .into()
     })
 }
 
@@ -1051,7 +1063,12 @@ impl SessionRunner {
             };
             self.strict(&refuse)?;
         }
-        let stepped = self.strict(&LogInput::Step(batch))?;
+        let clocks = clock_stamp(self.wall_start)?;
+        let stamp = crate::entry_audit::Stamp {
+            wall_ms: clocks.wall_ms,
+            monotonic_ns: clocks.monotonic_ns,
+        };
+        let stepped = self.strict(&LogInput::Step { batch, stamp })?;
         let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
             self.selected = None;
@@ -1643,6 +1660,32 @@ fn console_config() -> crate::surveillance::SurveillanceConfig {
     }
 }
 
+/// Starts the entry chain, through the log when there is one, and returns the side paths the
+/// console applies later inputs with.
+fn start_entry_audit(
+    runtime: &mut RegionalRuntime,
+    log: Option<&mut FileLog>,
+    output: &Path,
+) -> Result<InputSide, String> {
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
+    // Every entry is recorded here before it takes effect; the file exists once one is recorded.
+    let audit = LogInput::SetAudit {
+        chain: AuditChain::Entry,
+        registry: crate::entry_audit::local_unit_registry_text().to_vec(),
+    };
+    match log {
+        Some(log) => {
+            log.side_mut().entry_audit_path = side.entry_audit_path.clone();
+            log.apply_strict(runtime, &audit)?;
+        }
+        None => {
+            apply_with(runtime, &mut side, &audit);
+        }
+    }
+    Ok(side)
+}
+
 fn init_runner(
     output: &Path,
     model_source: &crate::cli::ModelSource,
@@ -1756,22 +1799,7 @@ fn init_runner(
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
         .transpose()?;
-    let mut side = InputSide::none();
-    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
-    // Every entry is recorded here before it takes effect; the file exists once one is recorded.
-    let audit = LogInput::SetAudit {
-        chain: AuditChain::Entry,
-        registry: crate::entry_audit::local_unit_registry_text().to_vec(),
-    };
-    match log.as_mut() {
-        Some(log) => {
-            log.side_mut().entry_audit_path = side.entry_audit_path.clone();
-            log.apply_strict(&mut runtime, &audit)?;
-        }
-        None => {
-            apply_with(&mut runtime, &mut side, &audit);
-        }
-    }
+    let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
     Ok((
         SessionRunner {
             runtime,

@@ -41,28 +41,25 @@ fn run(executable: &Path, args: &[&str]) -> std::process::Output {
 // REQ: OA-REG-006
 #[test]
 fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
-    // The example recording without its controller commands: each command is an entry-chain
-    // record stamped with the process clock, which is not an input the log holds.
+    // The example recording with its controller commands: each is an entry-chain record whose
+    // clock stamp the log holds.
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv");
-    let rows = fs::read_to_string(example).unwrap();
     let input = temp_path("input");
-    let kept: Vec<&str> = rows
-        .lines()
-        .filter(|row| !row.contains("\tCOMMAND\t"))
-        .collect();
-    fs::write(&input, kept.join("\n") + "\n").unwrap();
+    fs::copy(example, &input).unwrap();
     let script = temp_path("script");
     let output = temp_path("out");
     let log = temp_path("log");
     let evidence = PathBuf::from(format!("{}.evidence", log.display()));
     let executable = console_copy();
     // A selection, a preview, a take armed and then cancelled by the next frame, a controller
-    // tool. No entry is sent.
-    fs::write(
-        &script,
-        b"NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nPREVIEW ASSIGNED 15000\nHO_TAKE 2\nTRAIL 5\nNEXT\nQUIT\n",
-    )
-    .unwrap();
+    // tool, and one entry sent through the bridge.
+    let mut text = String::from(
+        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nPREVIEW ASSIGNED 15000\nHO_TAKE 2\nTRAIL 5\nASSIGNED 15000\nENTER\n",
+    );
+    // Past every receipt group of the recording, so each of its commands is dispatched.
+    text.push_str(&"NEXT\n".repeat(12));
+    text.push_str("QUIT\n");
+    fs::write(&script, text).unwrap();
     let live = run(
         &executable,
         &[

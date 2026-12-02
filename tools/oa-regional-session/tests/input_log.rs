@@ -5,9 +5,10 @@
 
 use oa_display::interaction::FlightIdentity;
 use oa_regional_session::cli::synthetic_model;
+use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::input_log::{
-    replay_log, Evidence, InputLogWriter, LogFault, LogInput, LogReader, LogWriteError,
-    LoggedSession,
+    replay_log, replay_log_with, AuditChain, Evidence, InputLogWriter, InputSide, LogFault,
+    LogInput, LogReader, LogWriteError, LoggedSession,
 };
 use oa_regional_session::runtime::{
     regional_adaptation_sha256, regional_new, regional_new_with_profile, RegionalRuntime,
@@ -57,11 +58,17 @@ fn pos(t: i64, seq: u64, address: u32, lon: i32) -> NormalizedEvent {
 }
 
 fn batch(receipt_ns: i64, events: Vec<NormalizedEvent>) -> LogInput {
-    LogInput::Step(ReceiptBatch {
-        receipt_ns,
-        source_clock_regressions: 0,
-        events,
-    })
+    LogInput::Step {
+        batch: ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        },
+        stamp: Stamp {
+            wall_ms: 1_700_000_000_000 + receipt_ns / 1_000_000,
+            monotonic_ns: u64::try_from(receipt_ns).unwrap_or(0),
+        },
+    }
 }
 
 fn start() -> LogInput {
@@ -557,11 +564,17 @@ fn every_event_form_round_trips_through_the_log() {
             kind,
         })
         .collect();
-    let input = LogInput::Step(ReceiptBatch {
-        receipt_ns: 2 * SECOND,
-        source_clock_regressions: 3,
-        events,
-    });
+    let input = LogInput::Step {
+        batch: ReceiptBatch {
+            receipt_ns: 2 * SECOND,
+            source_clock_regressions: 3,
+            events,
+        },
+        stamp: Stamp {
+            wall_ms: -5,
+            monotonic_ns: 77,
+        },
+    };
     let adaptation = [7u8; 32];
     let mut log = InputLogWriter::new(Vec::new(), adaptation, 10, 1 << 20).unwrap();
     log.append(&input).unwrap();
@@ -644,4 +657,130 @@ fn the_committed_real_excerpt_rebuilds_identically_from_its_log() {
     let bytes = session.into_log().into_inner();
     let replayed = replay_log(&mut fresh(), &bytes).expect("the excerpt log verifies");
     assert_eq!(replayed, live);
+}
+
+const ENTRY_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
+
+fn audit_dir(tag: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "oa-input-log-stamp-{tag}-{}-{serial}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A live session with an entry audit chain and dispatched controller entries: the evidence
+/// (the chain start first) and the log bytes.
+fn audited_live_session() -> (Vec<Evidence>, Vec<u8>) {
+    let dir = audit_dir("live");
+    let mut session = LoggedSession::new(runtime(), Vec::new(), 10_000, 64 << 20).unwrap();
+    *session.side_mut() = InputSide::in_dir(&dir);
+    let setup = session
+        .apply(&LogInput::SetAudit {
+            chain: AuditChain::Entry,
+            registry: ENTRY_REGISTRY.to_vec(),
+        })
+        .unwrap();
+    let mut evidence = vec![setup.evidence];
+    evidence.extend(drive(&mut session));
+    let _ = std::fs::remove_dir_all(&dir);
+    (evidence, session.into_log().into_inner())
+}
+
+fn replay_audited(bytes: &[u8], tag: &str) -> Result<Vec<Evidence>, LogFault> {
+    let dir = audit_dir(tag);
+    let mut side = InputSide::in_dir(&dir);
+    let result = replay_log_with(&mut runtime(), &mut side, bytes);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn has_entry(input: &LogInput) -> bool {
+    matches!(input, LogInput::Step { batch, .. }
+        if batch.events.iter().any(|e| matches!(e.kind, oa_regional_session::EventKind::Operator(_))))
+}
+
+/// The log again with each cutoff that holds a controller entry restamped and the chain
+/// recomputed, so only the evidence can tell.
+fn restamped(bytes: &[u8]) -> Vec<u8> {
+    let adaptation = regional_adaptation_sha256(&runtime());
+    let mut reader = LogReader::new(bytes, &adaptation).unwrap();
+    let mut writer = InputLogWriter::new(Vec::new(), adaptation, 10_000, 64 << 20).unwrap();
+    while let Some((_, mut input)) = reader.next_record().unwrap() {
+        if let (true, LogInput::Step { stamp, .. }) = (has_entry(&input), &mut input) {
+            stamp.wall_ms += 1;
+        }
+        writer.append(&input).unwrap();
+    }
+    writer.into_inner()
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_session_with_an_entry_audit_chain_and_dispatched_entries_replays_identically() {
+    let (live, bytes) = audited_live_session();
+    let entry_digests: Vec<[u8; 32]> = live
+        .iter()
+        .filter_map(|e| match e {
+            Evidence::Frame { entry, .. } => Some(*entry),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        entry_digests.iter().any(|d| *d != [0; 32]),
+        "the entries reached the chain"
+    );
+    assert_eq!(replay_audited(&bytes, "first").unwrap(), live);
+    // Later, at another wall time: the replay reads no clock, so the evidence is the same bytes.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let again = replay_audited(&bytes, "second").unwrap();
+    let lines = |rows: &[Evidence]| {
+        rows.iter()
+            .map(Evidence::line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(lines(&again), lines(&live));
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_changed_stamp_is_refused_at_its_record() {
+    let (live, bytes) = audited_live_session();
+    let adaptation = regional_adaptation_sha256(&runtime());
+    let mut reader = LogReader::new(&bytes, &adaptation).unwrap();
+    let mut at = None;
+    while let Some((sequence, input)) = reader.next_record().unwrap() {
+        if at.is_none() && has_entry(&input) {
+            at = Some(usize::try_from(sequence).unwrap());
+        }
+    }
+    let at = at.expect("a logged cutoff holds an entry");
+    // Edited in place, the chain refuses the record.
+    let spans = spans(&bytes);
+    let mut flipped = bytes.clone();
+    let end = spans[at].1;
+    flipped[end - 64 - 1] ^= 0x01; // the last body byte: the stamp's monotonic count
+    let fault = refused(&flipped);
+    assert_eq!(fault.record, at as u64, "{fault:?}");
+    assert!(fault.reason.contains("digest"), "{fault:?}");
+    // Rewritten with the chain recomputed, the entry digest in the evidence moves at that record.
+    let rewritten = replay_audited(&restamped(&bytes), "restamped").unwrap();
+    assert_eq!(rewritten.len(), live.len());
+    let first = rewritten.iter().zip(&live).position(|(a, b)| a != b);
+    assert_eq!(first, Some(at));
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_first_log_format_is_refused_by_name() {
+    let (_, mut bytes, _) = live_session();
+    bytes[7] = b'1';
+    let fault = refused(&bytes);
+    assert_eq!(fault.record, 0);
+    assert!(fault.reason.contains("OAINLOG1"), "{fault:?}");
 }

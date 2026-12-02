@@ -2166,8 +2166,12 @@ fn step_cutoff(
             Some(data) => LogInput::StepPerformance {
                 batch: batch.clone(),
                 envelopes: data.envelopes.clone(),
+                stamp: crate::commands::read_stamp(),
             },
-            None => LogInput::Step(batch.clone()),
+            None => LogInput::Step {
+                batch: batch.clone(),
+                stamp: crate::commands::read_stamp(),
+            },
         };
         let applied = log.apply_strict(context.runtime, &input)?;
         return Ok(applied.frame.map(|frame| *frame));

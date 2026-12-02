@@ -85,6 +85,21 @@ fn step(second: i64) -> ReceiptBatch {
     }
 }
 
+/// A cutoff input with a stamp that differs by second, so a changed stamp changes the record.
+fn step_input(second: i64) -> LogInput {
+    LogInput::Step {
+        batch: step(second),
+        stamp: stamp(second),
+    }
+}
+
+fn stamp(second: i64) -> crate::entry_audit::Stamp {
+    crate::entry_audit::Stamp {
+        wall_ms: 1_700_000_000_000 + second * 1000,
+        monotonic_ns: u64::try_from(second * S).unwrap_or(0),
+    }
+}
+
 fn command(principal: u64, second: i64, request: AlertControlRequest) -> LogInput {
     LogInput::AlertControl(AlertControlCommand {
         principal,
@@ -125,16 +140,17 @@ fn inputs() -> Vec<LogInput> {
             kind: InputError::InvalidInteger,
         },
     ];
-    out.extend((1..=5).map(|second| LogInput::Step(step(second))));
+    out.extend((1..=5).map(step_input));
     out.push(LogInput::StepPerformance {
         batch: step(6),
         envelopes: Vec::new(),
+        stamp: stamp(6),
     });
     out.push(LogInput::CtlApply(CtlCommand::Trail(5)));
     // Suppress the open pair for 10 s, refuse a monitor principal, then run past the expiry.
     out.push(command(51, 6, pair_suppress(10)));
     out.push(command(52, 6, pair_suppress(10)));
-    out.extend((7..=20).map(|second| LogInput::Step(step(second))));
+    out.extend((7..=20).map(step_input));
     out
 }
 
@@ -278,11 +294,14 @@ fn quarantined_route(second: i64) -> LogInput {
         "FILED_ROUTE\tPLAN00000002\tFIXB\tTHIS IS NOT A ROUTE",
     ));
     events.push(report(t, 1));
-    LogInput::Step(ReceiptBatch {
-        receipt_ns: t,
-        source_clock_regressions: 0,
-        events,
-    })
+    LogInput::Step {
+        batch: ReceiptBatch {
+            receipt_ns: t,
+            source_clock_regressions: 0,
+            events,
+        },
+        stamp: stamp(t / S),
+    }
 }
 
 /// The live half of the two-node test: every input kind, the quarantine handoff last.
@@ -291,7 +310,7 @@ fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
     let mut inputs = inputs();
     inputs.extend(expired_take());
     inputs.extend(nam_messages());
-    inputs.extend((21..=22).map(|second| LogInput::Step(step(second))));
+    inputs.extend((21..=22).map(step_input));
     for input in &inputs {
         let applied = live.apply(input).unwrap();
         if let Outcome::Nam(result) = &applied.outcome {
@@ -386,6 +405,114 @@ fn every_input_kind_replays_identically_with_the_audit_chain_rebuilt() {
     );
     let _ = std::fs::remove_dir_all(&live_dir);
     let _ = std::fs::remove_dir_all(&replay_dir);
+}
+
+/// The NAM message of `nam_messages` again, with magnetic-variation sources beside it.
+fn nam_with_variations() -> LogInput {
+    let LogInput::NamReceive(mut message) = nam_messages().pop().unwrap() else {
+        unreachable!("the last NAM input is a received message")
+    };
+    use oa_airspace::core::route::Label;
+    fn label<const N: usize>(text: &str) -> Label<N> {
+        let mut bytes = [0u8; N];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Label {
+            bytes,
+            len: u8::try_from(text.len()).unwrap(),
+        }
+    }
+    message.variations = (0..3)
+        .map(
+            |n| oa_airspace::shell::route_parse::MagneticVariationSource {
+                reference: oa_airspace::core::route::FixIdentity {
+                    ident: label(&format!("FIX{n}")),
+                    region: label("K1"),
+                    scope: label(""),
+                    class: 1,
+                },
+                variation_cdeg: -350 + n,
+                epoch: (n != 1).then(|| "2025".to_owned()),
+                document: "NASR".to_owned(),
+                locator: format!("row {n}"),
+            },
+        )
+        .collect();
+    LogInput::NamReceive(message)
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
+    let identity = identity();
+    let mut all = inputs();
+    all.extend(expired_take());
+    all.extend(nam_messages());
+    all.push(nam_with_variations());
+    all.push(quarantined_route(23));
+    all.extend([
+        LogInput::Select {
+            address: 0xabc101,
+            generation: 3,
+            identity: Some(identity),
+        },
+        LogInput::Select {
+            address: 0xabc102,
+            generation: 4,
+            identity: None,
+        },
+        LogInput::Deselect,
+        LogInput::ClearSelection,
+        LogInput::Console("INPUT ASSIGNED 15000".into()),
+        LogInput::TakeArm {
+            identity,
+            generation: 2,
+            unit: 1,
+            now_micros: 9,
+        },
+        LogInput::TakeConfirm { now_micros: 10 },
+        LogInput::TakeExpire { now_micros: 11 },
+        LogInput::TakeCancel,
+        LogInput::EnableSyntheticMsaw,
+        LogInput::EnableMsaw { cutoff_ms: -4 },
+        LogInput::QuarantineAck(Box::new(QuarantineAck {
+            identity: oa_quarantine::InputIdentity {
+                source: oa_quarantine::InputSource::FlightData,
+                source_instance: 1,
+                item_id: 2,
+            },
+            principal: 51,
+            time_ns: 24 * S as u64,
+            manual_handoff_ref: "manual-case-51".to_owned(),
+            registry: ALERT_REGISTRY.to_vec(),
+        })),
+        LogInput::Step {
+            batch: step(30),
+            stamp: crate::entry_audit::Stamp {
+                wall_ms: i64::MIN,
+                monotonic_ns: u64::MAX,
+            },
+        },
+    ]);
+    let adaptation = [9u8; 32];
+    let mut writer =
+        crate::input_log::InputLogWriter::new(Vec::new(), adaptation, 1000, 1 << 28).unwrap();
+    for input in &all {
+        writer.append(input).unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut reader = crate::input_log::LogReader::new(&bytes, &adaptation).unwrap();
+    for (index, input) in all.iter().enumerate() {
+        let (sequence, decoded) = reader.next_record().unwrap().unwrap();
+        assert_eq!(sequence, index as u64);
+        assert_eq!(&decoded, input, "record {index}");
+    }
+    assert!(reader.next_record().unwrap().is_none());
+    // A different stamp is a different record.
+    let restamped = LogInput::Step {
+        batch: step(30),
+        stamp: stamp(31),
+    };
+    assert_ne!(restamped, all[all.len() - 1]);
 }
 
 // REQ: OA-REG-006
