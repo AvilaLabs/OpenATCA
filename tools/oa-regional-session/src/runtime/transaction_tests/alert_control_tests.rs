@@ -983,3 +983,184 @@ fn both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires() {
     step(&mut f.runtime, 8);
     assert_eq!(ci_tag_rows(&f.runtime), 0);
 }
+
+/// A fixture whose runtime keeps `f.audit`'s log as its entry chain, so the end of a suppression
+/// that nobody commanded lands on the chain the entry went on.
+fn chained() -> Fixture {
+    chained_with(PRESET)
+}
+
+fn chained_with(preset: &str) -> Fixture {
+    let mut f = fixture_with(Some(preset), 800, 600);
+    regional_set_entry_audit(
+        &mut f.runtime,
+        AlertControlAudit {
+            audit_log: f.audit.audit_log.clone(),
+            checkpoint: f.audit.checkpoint,
+            registry: oa_audit_core::parse_principal_registry(REGISTRY)
+                .expect("synthetic principal registry"),
+        },
+    );
+    f
+}
+
+/// The chain records, read up to the checkpoint the runtime keeps.
+fn chain_records(f: &Fixture) -> Vec<oa_audit_core::Record> {
+    let checkpoint = regional_entry_checkpoint(&f.runtime).expect("the runtime keeps a chain");
+    let mut out = Vec::new();
+    oa_audit_log::shell::read_records(&f.audit.audit_log, checkpoint, &mut |record| {
+        out.push(record);
+    })
+    .expect("the chain verifies up to the runtime's checkpoint");
+    out
+}
+
+fn enter(f: &mut Fixture, principal: u64, second: i64, request: AlertControlRequest) {
+    regional_ca_control(&mut f.runtime, &command(principal, second, request))
+        .expect("command is accepted");
+}
+
+/// The end records (`op end`) among the chain records.
+fn end_records(f: &Fixture) -> Vec<oa_audit_core::Record> {
+    chain_records(f)
+        .into_iter()
+        .filter(|r| details(r).contains("\nop\tend\n"))
+        .collect()
+}
+
+/// A stationary report like [`report`] with the aircraft `k` moved `east_e7` in longitude.
+fn report_moved(
+    runtime: &RegionalRuntime,
+    time_ns: i64,
+    k: u32,
+    sequence: u64,
+    east_e7: i32,
+) -> NormalizedEvent {
+    let mut event = report(runtime, time_ns, k, sequence);
+    if let EventKind::Position { longitude_e7, .. } = &mut event.kind {
+        *longitude_e7 += east_e7;
+    }
+    event
+}
+
+// Derivation: the pair (0,1) is suppressed by principal 51 at 5 s for 3 s; it runs out at 8 s. The
+// frame that finds it appends exactly one end record on the chain after the entry: reason EXPIRED,
+// principal 51, dated 8 s, naming the pair. Later frames append nothing more.
+// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn an_expired_suppression_is_audited_once_under_its_principal_at_its_end() {
+    let mut f = chained();
+    warm(&mut f.runtime);
+    enter(&mut f, 51, 5, pair_request(0, 3));
+    step(&mut f.runtime, 7);
+    assert!(end_records(&f).is_empty(), "still in force at 7 s");
+    step(&mut f.runtime, 8);
+    step(&mut f.runtime, 9);
+    step(&mut f.runtime, 10);
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1);
+    let record = &ends[0];
+    assert_eq!(record.event.principal, 51);
+    assert_eq!(record.event.role, oa_audit_core::Role::Operate);
+    assert_eq!(record.event.time_ns, u64::try_from(8 * S).unwrap());
+    assert_eq!(target(record), "CA-PAIR AC0000/AC0001");
+    let text = details(record);
+    assert!(text.contains("\noperator_reason\tEXPIRED\n"), "{text}");
+    assert!(text.contains(&format!("end_ns\t{}\n", 8 * S)), "{text}");
+    assert_eq!(chain_records(&f).len(), 2, "the entry, then the end");
+}
+
+// Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then aircraft 1 is reported a
+// degree east (about 45 NM, past the 3 NM volume) from 6 s on. The alert closes with both tracks
+// still held; the suppression ends then, not at 65 s, with one record, reason ALERT CLOSED, under
+// principal 51.
+// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn a_suppression_whose_pair_parted_is_audited_as_alert_closed() {
+    let mut f = chained();
+    warm(&mut f.runtime);
+    enter(&mut f, 51, 5, pair_request(0, 60));
+    for second in 6..=25 {
+        let events = TRACKS
+            .iter()
+            .map(|k| {
+                let east = if *k == 1 { 10_000_000 } else { 0 };
+                report_moved(
+                    &f.runtime,
+                    second * S,
+                    *k,
+                    u64::try_from(second).unwrap() * 100 + u64::from(*k),
+                    east,
+                )
+            })
+            .collect();
+        regional_step(
+            &mut f.runtime,
+            &ReceiptBatch {
+                receipt_ns: second * S,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .expect("frame");
+    }
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].event.principal, 51);
+    let text = details(&ends[0]);
+    assert!(text.contains("\noperator_reason\tALERT CLOSED\n"), "{text}");
+    assert!(ends[0].event.time_ns < u64::try_from(65 * S).unwrap());
+}
+
+// Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then neither aircraft of it is
+// reported again while the other pairs are, until the tracker drops them. The alert closes with
+// the tracks gone; the suppression ends then with one record, reason TRACK LOST.
+// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn a_suppression_whose_track_was_lost_is_audited_as_track_lost() {
+    // A preset allowing 120 s, so the suppression is still in force when the tracker drops the pair.
+    let mut f = chained_with(&PRESET.replace(
+        "max_alert_suppression_ns=60000000000",
+        "max_alert_suppression_ns=120000000000",
+    ));
+    // Aircraft 0 and 1 last report at 2 s, so the tracker drops them at 63 s (age over 60 s) and
+    // the alert closes a few frames later, inside a suppression entered at 5 s that runs to 125 s.
+    for second in 1..=70 {
+        let events = TRACKS
+            .iter()
+            .filter(|k| **k >= 2 || second <= 2)
+            .map(|k| {
+                report(
+                    &f.runtime,
+                    second * S,
+                    *k,
+                    u64::try_from(second).unwrap() * 100 + u64::from(*k),
+                )
+            })
+            .collect();
+        let frame = regional_step(
+            &mut f.runtime,
+            &ReceiptBatch {
+                receipt_ns: second * S,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .expect("frame");
+        if second == 5 {
+            assert_eq!(
+                frame.surveillance.ca_open.len(),
+                3,
+                "the pair's alert is open"
+            );
+            enter(&mut f, 51, 5, pair_request(0, 120));
+        }
+    }
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1);
+    let end_ns = ends[0].event.time_ns;
+    assert!(end_ns >= u64::try_from(63 * S).unwrap() && end_ns < u64::try_from(125 * S).unwrap());
+    assert_eq!(ends[0].event.principal, 51);
+    let text = details(&ends[0]);
+    assert!(text.contains("\noperator_reason\tTRACK LOST\n"), "{text}");
+}

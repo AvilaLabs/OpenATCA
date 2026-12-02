@@ -1625,6 +1625,16 @@ pub(crate) fn regional_ownership_line_for_test(
     surveillance::surveillance_ownership_line_for_test(&runtime.surveillance)
 }
 
+/// The text rows on the scope now, for the console tests.
+#[cfg(test)]
+pub(crate) fn regional_text_rows_for_test(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
 /// The ownership line for the flight being followed, from the flight table's record. A flight
 /// that is no longer held reads `NOT IN VIEW` for the rest of the frame it was found gone in, then
 /// the line clears and the flight is no longer followed.
