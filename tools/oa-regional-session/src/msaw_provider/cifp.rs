@@ -1642,4 +1642,50 @@ mod tests {
             assert!(near(c.length_m, want, 1.0), "{}", c.length_m);
         }
     }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_displaced_threshold_shortens_the_run_from_the_landing_threshold() {
+        let with = |displaced: &str| {
+            let mut v = lines();
+            for l in &mut v {
+                if l.as_bytes()[12] == b'G' && l.contains("KTSTK5GRW09") {
+                    l.replace_range(71..75, displaced);
+                }
+            }
+            let named = names(&["KTST"]);
+            let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+            let strip = *b
+                .corridors
+                .iter()
+                .find(|c| c.kind == CK_RUNWAY && near(c.out_bearing_deg, 89.9835, 0.001))
+                .unwrap();
+            strip.length_m
+        };
+        // The 5,000 ft of the record less the displacement, from the landing threshold; a
+        // displacement past the whole length leaves the one foot the run never goes below.
+        assert!(near(with("0000"), 5000.0 * 0.3048 + 1852.0, 1e-9));
+        assert!(near(with("0500"), 4500.0 * 0.3048 + 1852.0, 1e-9));
+        assert!(near(with("9000"), 1.0 * 0.3048 + 1852.0, 1e-9));
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_runway_a_sid_names_with_no_direction_or_no_elevation_is_counted_in_its_own_phase() {
+        let mut v = vec![
+            // No elevation of the airport: a runway with none of its own has none.
+            airport("KSDX", 'Y', "N40000000", "W090000000", ""),
+            // 01: an elevation, no bearing, no opposite end. 05: a bearing, no elevation.
+            runway("KSDX 01 05000 - N40000000 W090000000 00100 50 100"),
+            runway("KSDX 05 05000 0500 N40100000 W090000000 - 50 100"),
+        ];
+        for rw in ["RW01", "RW05"] {
+            v.push(leg(&format!("KSDX D TST1 4 {rw} 010 - - - - -")));
+        }
+        let named = names(&["KSDX"]);
+        let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+        assert_eq!(b.counts.refused_runway_no_direction, 1);
+        assert_eq!(b.counts.refused_runway_no_elevation, 1);
+        assert!(b.corridors.is_empty());
+    }
 }
