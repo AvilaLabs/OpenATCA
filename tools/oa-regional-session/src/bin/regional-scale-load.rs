@@ -1,7 +1,7 @@
 //! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
 //!
 //! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
-//! [--seed N] [--render] [--msaw] [--memory] [--stages] [--clip FILE ...]` runs a deterministic synthetic ADS-B load through the real
+//! [--seed N] [--render] [--msaw] [--memory] [--heap] [--stages] [--clip FILE ...]` runs a deterministic synthetic ADS-B load through the real
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
@@ -12,7 +12,7 @@ use oa_regional_session::scale_run::{report, run, run_with_report, RunConfig};
 use oa_regional_session::scale_stages::stage_table;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--stages] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -26,6 +26,7 @@ struct Args {
     progress: bool,
     clip: ClipArgs,
     memory: bool,
+    heap: bool,
     stages: bool,
 }
 
@@ -49,6 +50,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         progress: false,
         clip: ClipArgs::default(),
         memory: false,
+        heap: false,
         stages: false,
     };
     while let Some(flag) = args.next() {
@@ -70,6 +72,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--ca-reference" => out.ca_reference = true,
             "--progress" => out.progress = true,
             "--memory" => out.memory = true,
+            "--heap" => out.heap = true,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -116,6 +119,8 @@ fn main() -> ExitCode {
             out: args.clip.out.clone(),
             progress: args.progress,
             memory: args.memory,
+            heap: args.heap,
+            stages: args.stages,
         };
         return match run_clip_report(&config, clip) {
             Ok(text) => {

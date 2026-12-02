@@ -12,6 +12,7 @@ use crate::input::NormalizedEvent;
 use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
 use crate::runtime::{regional_frame_spec, regional_pixels, RegionalRuntime};
+use crate::scale_heap::HeapSampler;
 use crate::scale_load::{LoadSpec, LoadVariant};
 use crate::scale_memory::{MemoryReport, MemorySampler};
 use crate::scale_run::{
@@ -99,6 +100,10 @@ pub struct ClipConfig {
     pub progress: bool,
     /// Read every structure's size after each frame (`--memory`).
     pub memory: bool,
+    /// Snapshot the resident memory by mapping at each new peak (`--heap`).
+    pub heap: bool,
+    /// Print the stage-time table after the report (`--stages`).
+    pub stages: bool,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -244,6 +249,8 @@ pub struct ClipRun {
     pub summary: Option<NormalizedStreamSummary>,
     /// The per-structure memory report, when `--memory` asked for it.
     pub memory: Option<MemoryReport>,
+    /// The by-mapping resident report, when `--heap` asked for it.
+    pub heap: Option<String>,
 }
 
 fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
@@ -292,6 +299,7 @@ struct Stepper<'a> {
     totals: ClipTotals,
     started: Instant,
     sampler: Option<MemorySampler>,
+    heap: Option<HeapSampler>,
 }
 
 impl Stepper<'_> {
@@ -341,6 +349,9 @@ impl Stepper<'_> {
             if i64::from(index) + 1 == i64::from(self.config.warmup_s) {
                 sampler.stage("end of warm-up");
             }
+        }
+        if let Some(heap) = self.heap.as_mut() {
+            heap.sample();
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -411,6 +422,7 @@ pub fn run_clip_events(
         runtime,
         totals: ClipTotals::default(),
         started,
+        heap: config.heap.then(HeapSampler::new),
         sampler: config.memory.then(|| {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
@@ -435,6 +447,7 @@ pub fn run_clip_events(
         }
         None => None,
     };
+    let heap = stepper.heap.take().map(HeapSampler::finish);
     let totals = stepper.totals;
     let result = RunResult {
         config: RunConfig {
@@ -462,6 +475,7 @@ pub fn run_clip_events(
         totals,
         summary,
         memory,
+        heap,
     })
 }
 
@@ -646,6 +660,12 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
     if let Some(memory) = &run.memory {
         text.push_str(&memory.to_tsv());
     }
+    if config.stages {
+        text.push_str(&crate::scale_stages::stage_table(&run.result));
+    }
+    if let Some(heap) = &run.heap {
+        text.push_str(heap);
+    }
     Ok(text)
 }
 
@@ -690,6 +710,8 @@ mod tests {
             out: None,
             progress: false,
             memory: false,
+            heap: false,
+            stages: false,
         }
     }
 
