@@ -141,16 +141,23 @@ def first_differences(left: bytes, right: bytes, count: int = FIRST_OFFSETS) -> 
 
 
 SECTION = re.compile(
-    r"^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)", re.MULTILINE
+    r"^\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)", re.MULTILINE
 )
 
 
 def elf_sections(path: Path) -> list[tuple[str, int, int]]:
-    """(name, file offset, size) of each section, from `readelf -SW`; empty for a non-ELF file."""
+    """(name, file offset, size) of each section that has file content, from `readelf -SW`.
+
+    NOBITS sections (.bss, .relro_padding) occupy no file bytes, so they are left out; empty for a
+    non-ELF file."""
     done = subprocess.run(["readelf", "-SW", str(path)], capture_output=True, text=True, check=False)
     if done.returncode:
         return []
-    return [(m.group(1), int(m.group(2), 16), int(m.group(3), 16)) for m in SECTION.finditer(done.stdout)]
+    return [
+        (m.group(1), int(m.group(3), 16), int(m.group(4), 16))
+        for m in SECTION.finditer(done.stdout)
+        if m.group(2) != "NOBITS"
+    ]
 
 
 def differing_sections(left: Path, right: Path) -> list[str]:
@@ -166,7 +173,7 @@ def differing_sections(left: Path, right: Path) -> list[str]:
         (lo, ls), (ro, rs) = lmap[name], rmap[name]
         if ls != rs:
             out.append(f"{name} (size {ls} vs {rs})")
-        elif lbytes[lo:lo + ls] != rbytes[ro:ro + rs] and not name.startswith(".bss"):
+        elif lbytes[lo:lo + ls] != rbytes[ro:ro + rs]:
             out.append(f"{name} (same size {ls}, content differs)")
         elif lo != ro:
             out.append(f"{name} (content equal, file offset {lo:#x} vs {ro:#x})")

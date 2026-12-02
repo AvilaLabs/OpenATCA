@@ -122,6 +122,14 @@ class Comparison(unittest.TestCase):
         self.assertIn("outside", r.section_at(secs, 15))
         self.assertIn("outside", r.section_at(secs, 9))
 
+    def test_readelf_rows_skip_nobits(self):
+        text = (
+            "  [ 1] .text PROGBITS 0000000000001000 001000 000010 00 AX 0 0 16\n"
+            "  [ 2] .bss NOBITS 0000000000003000 002000 000020 00 WA 0 0 8\n"
+        )
+        rows = [(m.group(1), m.group(2), int(m.group(3), 16), int(m.group(4), 16)) for m in r.SECTION.finditer(text)]
+        self.assertEqual(rows, [(".text", "PROGBITS", 0x1000, 0x10), (".bss", "NOBITS", 0x2000, 0x20)])
+
     def test_elf_sections_of_non_elf_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "f"
