@@ -30,18 +30,21 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // controller-entry changes of that base (OA-UI-021, OA-UI-025, OA-UI-026) are in them. The two
 // MSAW digests (frames and CLI frame lines) were re-recorded when the frame text gained the CIFP
 // identity (none in these sessions) on top of the new scope glyphs; the pixel digests did not change.
-const DEFAULT_FRAMES: &str = "491f8ae724ddd8d45d88ff0055035bc44632d0d070342c0443375436df36ed7a";
+// Re-recorded for the altitude deviation count: the frame text and the CLI evidence digest print
+// `altitude_deviation_tracks: 0` in the traffic stats. With that text left out the frame digests
+// and the raster digests are those above; the pixel digests did not change.
+const DEFAULT_FRAMES: &str = "397a6c84d6436df67c2b7e7c0b1524acd5bc031496cf9f1ee2cee2cff3863e98";
 const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const PEAK_FRAMES: &str = "491f8ae724ddd8d45d88ff0055035bc44632d0d070342c0443375436df36ed7a";
+const PEAK_FRAMES: &str = "397a6c84d6436df67c2b7e7c0b1524acd5bc031496cf9f1ee2cee2cff3863e98";
 const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const HOUR_FRAMES: &str = "b0bb9fd4231af208e7476f8dce1f1186f4a48b8d747016b162d4e3890fcfc31a";
+const HOUR_FRAMES: &str = "fbb9211a1046116de8fdf206c173b7653f604b522c83a822900bf7902733888e";
 const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const MSAW_FRAMES: &str = "cff8586bbd4fb543da1e9c07bdbe73687fc7ce2fb6d742a9b93807f3473b3ddc";
+const MSAW_FRAMES: &str = "db7128438edfc3e3edb2274294d54e9146953884d4ade2ab13d0c387a57369d3";
 const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
 const CLI_SESSION_FRAME_LINES: &str =
-    "592b205dd651ebd8395b0a97ea0cca3f1fa6207f62728987327b52e13520e1c7";
+    "d08fdda87c8c97a366d826e9a04e6b55fceaf152f9a41920d19e230ba2f146fc";
 const CLI_MSAW_FRAME_LINES: &str =
-    "9419b5e2bc5f6c8bb03463b47256c9c315f17af278ed938d8473fc275844bb3c";
+    "b8c67d50f090ae5339dfb26fbbe00b13f7263b7b6b794cbfd277d9a36a8b8396";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
