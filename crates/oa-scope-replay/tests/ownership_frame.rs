@@ -543,6 +543,7 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let safety = |policy| ReplaySafety {
         states: &states,

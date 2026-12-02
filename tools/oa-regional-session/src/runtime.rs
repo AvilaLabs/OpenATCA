@@ -538,6 +538,7 @@ impl RegionalRunProfile {
                 ifr_airports_only: false,
                 fixes_to_view_range: false,
                 frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
+                scope_unit: None,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -2770,6 +2771,9 @@ fn execute(
                 flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
                 assigned_ft: conformance_levels.0,
                 interim_ft: conformance_levels.1,
+                owner_unit: view
+                    .map(|row| row.owner_unit)
+                    .filter(|owner| *owner != [0; 8]),
             })
         };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(

@@ -1053,6 +1053,9 @@ pub struct TrafficBlockPolicy {
     pub assigned_ft: Option<i32>,
     /// The flight's interim altitude, feet, when it has one single level.
     pub interim_ft: Option<i32>,
+    /// The unit that owns the flight, from the corroborated flight view; `None` when the aircraft
+    /// has no such view or the view names no owner. The session folds it against its scope unit.
+    pub owner_unit: Option<[u8; 8]>,
 }
 
 /// Both ground bits (128 and 256); a test checks it against the two flags.

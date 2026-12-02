@@ -283,6 +283,10 @@ pub struct SurveillanceProfile {
     /// The picture is frozen, and the data age is in the alert colour, when the newest track
     /// update is at least this old. Positive.
     pub frozen_limit_ns: i64,
+    /// The position this scope is (OA-DSP-104), named as a flight view names its owner. A
+    /// corroborated flight owned by this unit draws as owned (white, full block), another unit's as
+    /// not owned (green, limited block); `None` draws no ownership.
+    pub scope_unit: Option<[u8; 8]>,
 }
 
 /// Explicit timing configuration for report confirmation and track retention.
@@ -314,6 +318,7 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     ifr_airports_only: false,
     fixes_to_view_range: false,
     frozen_limit_ns: DEFAULT_FROZEN_LIMIT_NS,
+    scope_unit: None,
 };
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
@@ -3347,18 +3352,22 @@ fn build_scope(
                 .flat_map(|frame| frame.open.iter().map(|alert| alert.addr)),
             context.altitude_marks,
             context.traffic_block_policies.unwrap_or_default(),
+            s.profile.scope_unit,
         )
     } else {
         SceneMarks::default()
     };
-    let marks = (!scene.alerts.is_empty() || !scene.assigned.is_empty()).then(|| BlockMarks {
-        alerts: &scene.alerts,
-        assigned: &scene.assigned,
-        // The session has no acknowledge input: a tag flashes with the frame time for as long as
-        // its alert is open. The altitude tag is solid (acknowledged).
-        flash: flash_at(flash_clock_ns(context.time_ns)),
-        ..BlockMarks::default()
-    });
+    let marks =
+        (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
+            .then(|| BlockMarks {
+                alerts: &scene.alerts,
+                assigned: &scene.assigned,
+                ownership: &scene.ownership,
+                // The session has no acknowledge input: a tag flashes with the frame time for as long as
+                // its alert is open. The altitude tag is solid (acknowledged).
+                flash: flash_at(flash_clock_ns(context.time_ns)),
+                ..BlockMarks::default()
+            });
     replay_build_prepared(
         &mut s.scope,
         &convert,
@@ -7118,6 +7127,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: assigned.get(),
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         let mut out = Vec::new();
@@ -7261,6 +7271,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         let mut sequence = 0u64;
@@ -7922,6 +7933,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         surveillance_finish_with_traffic_policy_and_track_period(
@@ -9895,6 +9907,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         let altitude = (detail != TrafficBlockDetail::SymbolOnly).then_some(20_000);
@@ -10718,6 +10731,93 @@ mod tests {
             texts.contains(&"DATA 00:00:02 AGE 0 S".to_owned()),
             "{texts:?}"
         );
+    }
+
+    /// One track a second apart for as many frames as `owners` has entries, each frame with its
+    /// flight's owner; the scope is the position `scope_unit`. Returns, per frame, the owned and
+    /// not-owned counts and the frame digest.
+    fn run_ownership(
+        scope_unit: Option<[u8; 8]>,
+        owners: &[Option<[u8; 8]>],
+    ) -> Result<Vec<(u32, u32, [u8; 32])>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.scope_unit = scope_unit;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
+        let owner = std::cell::Cell::new(None);
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: owner.get(),
+            })
+        };
+        let mut out = Vec::new();
+        for (index, &frame_owner) in owners.iter().enumerate() {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            owner.set(frame_owner);
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(30_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            let frame = surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let stats = frame.traffic_stats.ok_or("scope not rendered")?;
+            out.push((
+                stats.owned_tracks,
+                stats.not_owned_tracks,
+                frame.frame_sha256,
+            ));
+        }
+        Ok(out)
+    }
+
+    // With no scope unit nothing is marked, whoever owns the flight: the frame is the one of a
+    // flight with no owner.
+    // REQ: OA-DSP-104
+    #[test]
+    fn with_no_scope_unit_the_frame_is_the_same_whoever_owns_the_flight() -> Result<(), String> {
+        let owned = run_ownership(None, &[Some(*b"SECTOR1\0"); 3])?;
+        let none = run_ownership(None, &[None; 3])?;
+        assert_eq!(owned, none);
+        assert!(owned.iter().all(|&(o, n, _)| (o, n) == (0, 0)));
+        Ok(())
+    }
+
+    // The flight's owner is this scope's unit: owned. Another unit's: not owned, a different
+    // frame. A flight with no view stays as unset. A handoff changes the colour on the next frame.
+    // REQ: OA-DSP-104
+    #[test]
+    fn a_scope_unit_marks_owned_and_not_owned_and_a_handoff_flips_it() -> Result<(), String> {
+        let mine = *b"SECTOR1\0";
+        let other = *b"SECTOR2\0";
+        let unit = Some(mine);
+        let frames = run_ownership(unit, &[None, Some(mine), Some(other), Some(mine), None])?;
+        let counts: Vec<_> = frames.iter().map(|&(o, n, _)| (o, n)).collect();
+        assert_eq!(counts, [(0, 0), (1, 0), (0, 1), (1, 0), (0, 0)]);
+        let plain = run_ownership(None, &[None; 5])?;
+        // Not owned is green, as an unknown owner is: the owned frame is the one that differs.
+        assert_ne!(frames[1].2, plain[1].2);
+        assert_ne!(frames[1].2, frames[2].2);
+        assert_eq!(frames[4].2, plain[4].2);
+        Ok(())
     }
 
     /// A rendered session, the default profile but for the frozen limit.
@@ -11583,6 +11683,7 @@ mod tests {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         }];
         let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
             .expect("bounded list");
@@ -11660,6 +11761,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             });
         }
         let mut list = list_new(traffic_caps(column.len(), &DEFAULT_STYLE).expect("capacity"))
@@ -11780,6 +11882,7 @@ mod tests {
                     flight_plan_in_doubt: false,
                     assigned_ft: None,
                     interim_ft: None,
+                    owner_unit: None,
                 });
             }
             let mut list = list_new(traffic_caps(cells.len(), &DEFAULT_STYLE).expect("capacity"))
@@ -12462,6 +12565,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
             .collect();
         policies.sort_unstable_by_key(|policy| policy.address);
@@ -12587,6 +12691,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         let mut sequence = 0u64;
@@ -12660,6 +12765,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: None,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         surveillance_begin(s, seconds * SECOND_NS)?;
@@ -13682,6 +13788,7 @@ mod tests {
                 flight_plan_in_doubt: false,
                 assigned_ft: assigned,
                 interim_ft: None,
+                owner_unit: None,
             })
         };
         for step in 1..=4i64 {

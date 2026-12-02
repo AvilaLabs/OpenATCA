@@ -117,6 +117,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         },
         TrafficBlockPolicy {
             address: 2,
@@ -126,6 +127,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         },
         TrafficBlockPolicy {
             address: 3,
@@ -135,6 +137,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         },
     ];
     let mut list = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
@@ -221,6 +224,7 @@ fn regional_policy_rejects_over_capacity_sorted_complete_input_atomically() {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         })
         .collect();
     assert_bad_policy_is_atomic(&target, &policy);
@@ -240,6 +244,7 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
             flight_plan_in_doubt: false,
             assigned_ft: None,
             interim_ft: None,
+            owner_unit: None,
         })
         .collect();
     let mut set = targets_new(1).unwrap();
@@ -271,6 +276,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_full);
 
@@ -282,6 +288,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_altitude_only);
 
@@ -294,6 +301,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_symbol_only);
 }
@@ -1193,6 +1201,7 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -1449,6 +1458,7 @@ fn draw_with_doubt(
         flight_plan_in_doubt,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
@@ -1868,6 +1878,7 @@ fn policy_flags_add_only_the_doubt_bit() {
         flight_plan_in_doubt,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     };
     let own = T_COAST | T_ON_GROUND;
     for ground in [
@@ -2493,6 +2504,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     build_traffic_marked(
@@ -3082,6 +3094,7 @@ fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -3620,6 +3633,7 @@ fn the_span_builder_applies_the_block_policy() {
         flight_plan_in_doubt: false,
         assigned_ft: None,
         interim_ft: None,
+        owner_unit: None,
     }];
     let rows = |policy: Option<&[TrafficBlockPolicy]>| {
         let mut spans = block_spans_new(1);

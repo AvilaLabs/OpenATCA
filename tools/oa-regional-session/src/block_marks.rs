@@ -3,7 +3,8 @@
 //! takes. Display only: nothing here reaches an alert decision. Class: shell.
 
 use oa_display::core::traffic::{
-    AlertState, AssignedAltitude, BlockAlertMark, TrafficBlockPolicy, FLASH_HALF_PERIOD_NS,
+    AlertState, AssignedAltitude, BlockAlertMark, BlockOwnership, Ownership, TrafficBlockPolicy,
+    FLASH_HALF_PERIOD_NS,
 };
 use std::collections::BTreeMap;
 
@@ -13,6 +14,7 @@ use std::collections::BTreeMap;
 pub(crate) struct SceneMarks {
     pub alerts: Vec<BlockAlertMark>,
     pub assigned: Vec<AssignedAltitude>,
+    pub ownership: Vec<BlockOwnership>,
 }
 
 /// The time the flash phase is taken at for a frame at `time_ns`. A session frame is dated on a
@@ -38,6 +40,34 @@ fn mark(by_address: &mut BTreeMap<u32, BlockAlertMark>, address: u32) -> &mut Bl
     })
 }
 
+/// Who owns each target with a corroborated flight view that names an owner (OA-DSP-104): owned
+/// when the owner is `scope_unit`, else not owned. With no scope unit, nobody is marked.
+fn ownership_marks(
+    scope_unit: Option<[u8; 8]>,
+    policies: &[TrafficBlockPolicy],
+) -> Vec<BlockOwnership> {
+    let Some(unit) = scope_unit else {
+        return Vec::new();
+    };
+    let mut marks: Vec<BlockOwnership> = policies
+        .iter()
+        .filter_map(|policy| {
+            let owner = policy.owner_unit?;
+            Some(BlockOwnership {
+                address: policy.address,
+                owner: if owner == unit {
+                    Ownership::Owned
+                } else {
+                    Ownership::NotOwned
+                },
+            })
+        })
+        .collect();
+    marks.sort_unstable_by_key(|entry| entry.address);
+    marks.dedup_by_key(|entry| entry.address);
+    marks
+}
+
 /// The tags and assigned altitudes of one frame.
 ///
 /// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`.
@@ -45,6 +75,7 @@ fn mark(by_address: &mut BTreeMap<u32, BlockAlertMark>, address: u32) -> &mut Bl
 /// - `altitude` are the altitude-deviation tags already decided (`ALT`).
 /// - `policies` carry the assigned and interim altitudes of the corroborated flight views; a
 ///   policy with no assigned altitude gives no altitude form.
+/// - `scope_unit` is the position this scope is; the policies' owners are marked against it.
 ///
 /// The session has no acknowledge input for either alert, so a `CA` or `LA` tag is unacknowledged
 /// for as long as its alert is open: it flashes with the frame time and goes when the alert closes.
@@ -53,6 +84,7 @@ pub(crate) fn scene_marks(
     terrain: impl Iterator<Item = u32>,
     altitude: &[BlockAlertMark],
     policies: &[TrafficBlockPolicy],
+    scope_unit: Option<[u8; 8]>,
 ) -> SceneMarks {
     let mut by_address: BTreeMap<u32, BlockAlertMark> = BTreeMap::new();
     for alert in conflicts {
@@ -80,6 +112,7 @@ pub(crate) fn scene_marks(
     SceneMarks {
         alerts: by_address.into_values().collect(),
         assigned,
+        ownership: ownership_marks(scope_unit, policies),
     }
 }
 
@@ -97,6 +130,7 @@ mod tests {
             flight_plan_in_doubt: false,
             assigned_ft: assigned,
             interim_ft: interim,
+            owner_unit: None,
         }
     }
 
@@ -111,7 +145,7 @@ mod tests {
 
     #[test]
     fn nothing_open_and_no_views_give_no_marks() {
-        let marks = scene_marks(&[], std::iter::empty(), &[], &[policy(1, None, None)]);
+        let marks = scene_marks(&[], std::iter::empty(), &[], &[policy(1, None, None)], None);
         assert_eq!(marks, SceneMarks::default());
     }
 
@@ -123,7 +157,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::Acknowledged,
         };
-        let marks = scene_marks(&[], [9, 7].into_iter(), &[alt], &[]);
+        let marks = scene_marks(&[], [9, 7].into_iter(), &[alt], &[], None);
         let tags: Vec<_> = marks
             .alerts
             .iter()
@@ -145,12 +179,53 @@ mod tests {
             policy(2, None, Some(20_000)),
             policy(1, Some(24_000), Some(20_000)),
         ];
-        let marks = scene_marks(&[], std::iter::empty(), &[], &policies);
+        let marks = scene_marks(&[], std::iter::empty(), &[], &policies, None);
         let got: Vec<_> = marks
             .assigned
             .iter()
             .map(|a| (a.address, a.assigned_ft, a.interim_ft))
             .collect();
         assert_eq!(got, [(1, 24_000, Some(20_000)), (3, 35_000, None)]);
+    }
+
+    fn owned_by(address: u32, owner: Option<[u8; 8]>) -> TrafficBlockPolicy {
+        TrafficBlockPolicy {
+            owner_unit: owner,
+            ..policy(address, None, None)
+        }
+    }
+
+    // REQ: OA-DSP-104
+    #[test]
+    fn ownership_is_marked_only_with_a_scope_unit_and_only_for_flights_with_an_owner() {
+        let (mine, other) = (*b"SECTOR1\0", *b"SECTOR2\0");
+        let policies = [
+            owned_by(1, Some(other)),
+            owned_by(2, None),
+            owned_by(3, Some(mine)),
+        ];
+        let unset = scene_marks(&[], std::iter::empty(), &[], &policies, None);
+        assert!(unset.ownership.is_empty());
+        let set = scene_marks(&[], std::iter::empty(), &[], &policies, Some(mine));
+        let got: Vec<_> = set.ownership.iter().map(|m| (m.address, m.owner)).collect();
+        assert_eq!(got, [(1, Ownership::NotOwned), (3, Ownership::Owned)]);
+    }
+
+    // REQ: OA-DSP-104
+    #[test]
+    fn a_handoff_that_changes_the_owner_changes_the_mark_on_the_next_frame() {
+        let (mine, other) = (*b"SECTOR1\0", *b"SECTOR2\0");
+        let mark = |owner| {
+            scene_marks(
+                &[],
+                std::iter::empty(),
+                &[],
+                &[owned_by(5, Some(owner))],
+                Some(mine),
+            )
+            .ownership
+        };
+        assert_eq!(mark(mine)[0].owner, Ownership::Owned);
+        assert_eq!(mark(other)[0].owner, Ownership::NotOwned);
     }
 }
