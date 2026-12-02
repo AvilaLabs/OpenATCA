@@ -16,8 +16,9 @@ use oa_regional_session::runtime::{
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
 use oa_regional_session::surveillance::{
-    candidate_capacity, gap_drain_rows, open_alert_capacity, ObservedTrack, SurveillanceConfig,
-    MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS, OPEN_ALERTS_PER_TRACK,
+    candidate_capacity, gap_drain_rows, open_alert_capacity, required_candidate_capacity,
+    ObservedTrack, SurveillanceConfig, CANDIDATE_TABLE_CEILING, MAX_OFFLINE_CANDIDATE_PAIRS,
+    MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS, OPEN_ALERTS_PER_TRACK, SCALE_OPEN_ALERTS,
 };
 
 // The capacities the gate needs, checked when this file compiles.
@@ -78,20 +79,37 @@ fn the_scale_profile_is_the_largest_offline_envelope() {
 
 // The big tables of the scale profile, each from the traffic it admits (derivations at the
 // functions in `surveillance`), and each above the peak measured at 10,000 aircraft over CONUS in
-// 600 s (seed 20261201) by a wide margin: 15,907 candidate pairs, 351 open alerts, 14,100 output
-// rows. The candidate table is the work budget (every pair of 12,288 tracks is 75,491,328).
+// 600 s (seed 20261201): 15,907 candidate pairs, 351 open alerts, 14,100 output rows over CONUS,
+// and 202,169 pairs and 7,186 open alerts in the dense variant. The candidate table and the open
+// alerts are at least four times the densest peak, the output table fifty times the frame peak
+// (it holds a 60 s gap, OA-REG-061, so it does not shrink with the peak). Every pair of 12,288
+// tracks is 75,491,328, the work budget 8,388,608.
 // Mutation killed: any constant or comparison in the four sizing functions.
 // REQ: OA-REG-061
 #[test]
 fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
     let profile = RegionalRunProfile::scale_tracks().surveillance;
     assert_eq!(profile.max_ca_work_per_frame, 8_388_608);
-    assert_eq!(profile.max_candidate_pairs, 8_388_608);
-    assert_eq!(profile.max_open_alerts, 196_608);
+    assert_eq!(profile.max_candidate_pairs, 1_048_576);
+    assert_eq!(profile.max_open_alerts, 32_768);
     assert_eq!(profile.max_drain_rows, 745_472);
-    assert!(profile.max_candidate_pairs > 500 * 15_907);
-    assert!(profile.max_open_alerts > 500 * 351);
+    assert!(profile.max_candidate_pairs >= 4 * 202_169);
+    assert!(profile.max_open_alerts >= 4 * 7_186);
     assert!(profile.max_drain_rows > 50 * 14_100);
+    assert_eq!(profile.max_candidate_pairs, CANDIDATE_TABLE_CEILING);
+    assert_eq!(profile.max_open_alerts, SCALE_OPEN_ALERTS);
+    // A profile must hold the pairs one cycle can find, never more than the ceiling.
+    assert_eq!(required_candidate_capacity(100, 4_950), 4_950);
+    assert_eq!(required_candidate_capacity(100, 4_949), 4_949);
+    assert_eq!(required_candidate_capacity(100, 9_999), 4_950);
+    assert_eq!(
+        required_candidate_capacity(MAX_OFFLINE_TRACKS, u64::MAX),
+        CANDIDATE_TABLE_CEILING
+    );
+    assert_eq!(
+        required_candidate_capacity(1_448, u64::MAX),
+        candidate_capacity(1_448, u64::MAX)
+    );
     // The pairs one cycle can find: the smaller of all pairs and the work budget, on both sides.
     assert_eq!(candidate_capacity(100, 4_950), 4_950);
     assert_eq!(candidate_capacity(100, 4_949), 4_949);
@@ -321,10 +339,10 @@ fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
     let mut pairs = at_limit;
     pairs.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS + 1;
     assert!(build(pairs).is_err());
-    // The table holds what the grid can emit in a cycle: the work budget at this size. One fewer
-    // slot is refused; every pair of the tracks is more than needed and still admitted.
+    // The table holds what the grid can emit in a cycle, up to the ceiling. One fewer slot is
+    // refused; every pair of the tracks is more than needed and still admitted.
     let mut short = at_limit;
-    short.surveillance.max_candidate_pairs = candidate_capacity(
+    short.surveillance.max_candidate_pairs = required_candidate_capacity(
         MAX_OFFLINE_TRACKS,
         at_limit.surveillance.max_ca_work_per_frame,
     ) - 1;

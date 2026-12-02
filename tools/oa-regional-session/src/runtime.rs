@@ -482,22 +482,22 @@ impl RegionalRunProfile {
     /// [`recorded_peak`](Self::recorded_peak) envelope with the track table raised from 4,096 to
     /// [`surveillance::MAX_OFFLINE_TRACKS`] (12,288, 1.23 times 10,000). The big tables are sized
     /// from what the profile admits, each derivation at its function in `surveillance`: the
-    /// candidate-pair table to the pairs the grid can emit in a cycle
-    /// ([`surveillance::candidate_capacity`]: 8,388,608 pairs of 16 B, 128 MiB, where all pairs
-    /// were 75,491,328 and 1.2 GiB), the open alerts and the closed-alert log
-    /// ([`surveillance::open_alert_capacity`]: 196,608) and the output table to hold a 60 s gap of
+    /// candidate-pair table to the pairs the grid can emit in a cycle, but never above 1,048,576
+    /// ([`surveillance::required_candidate_capacity`]: 16 MiB, 5.2 times the densest measured load;
+    /// it was 8,388,608 pairs of 16 B, 128 MiB, and before that all 75,491,328 pairs, 1.2 GiB), the open alerts
+    /// and the closed-alert log ([`surveillance::SCALE_OPEN_ALERTS`]: 32,768, 4.6 times the
+    /// densest measured load; it was 196,608) and the output table to hold a 60 s gap of
     /// the tracks ([`surveillance::gap_drain_rows`]: 745,472). The flight table stays at 8,192 plans: a track needs no
     /// flight plan. Receipt cutoffs take the dense-cutoff ceiling of 8,192 events, above the
     /// 3,500 reports a second 10,000 aircraft at 1 to 5 s intervals produce on average.
     pub const fn scale_tracks() -> Self {
         let mut profile = Self::recorded_peak();
         profile.surveillance.max_tracks = surveillance::MAX_OFFLINE_TRACKS;
-        profile.surveillance.max_candidate_pairs = surveillance::candidate_capacity(
+        profile.surveillance.max_candidate_pairs = surveillance::required_candidate_capacity(
             surveillance::MAX_OFFLINE_TRACKS,
             profile.surveillance.max_ca_work_per_frame,
         );
-        profile.surveillance.max_open_alerts =
-            surveillance::open_alert_capacity(surveillance::MAX_OFFLINE_TRACKS);
+        profile.surveillance.max_open_alerts = surveillance::SCALE_OPEN_ALERTS;
         profile.surveillance.max_drain_rows =
             surveillance::gap_drain_rows(surveillance::MAX_OFFLINE_TRACKS);
         profile.max_events_per_receipt = RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
@@ -6220,6 +6220,44 @@ mod memory_guard_tests {
         let again = prefault_all(&mut runtime);
         assert_eq!(again, report);
         assert_eq!(reserved_bytes(&mut runtime), reserved);
+    }
+
+    // REQ: OA-REG-063
+    #[test]
+    fn the_scale_profiles_reserved_tables_follow_the_measured_peaks() {
+        let reserved = |profile: RegionalRunProfile| {
+            let model = crate::cli::synthetic_model().unwrap();
+            let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+            let mut runtime = regional_new_with_profile(
+                model,
+                oa_sha256::sha256(&snapshot),
+                *b"ZAU1",
+                SurveillanceConfig {
+                    centre_lat_e7: 390_000_000,
+                    centre_lon_e7: -960_000_000,
+                    range_nm: 1_600.0,
+                },
+                profile,
+            )
+            .unwrap();
+            reserved_bytes(&mut runtime)
+        };
+        let after = reserved(RegionalRunProfile::scale_tracks());
+        // The same profile with the tables as they were sized from the work budget and the
+        // alerts of every track (8,388,608 pairs, 196,608 open alerts).
+        let mut before = RegionalRunProfile::scale_tracks();
+        before.surveillance.max_candidate_pairs = 8_388_608;
+        before.surveillance.max_open_alerts = 196_608;
+        let before = reserved(before);
+        println!("scale profile reserved bytes: before {before}, after {after}");
+        // Candidate pairs 112 MiB, sort keys 72 MiB (capped at 4,194,304 before), the open
+        // alerts and the closed-alert log 15 MiB each.
+        assert_eq!(
+            before - after,
+            (7_340_032 * 16) + (3_145_728 * 24) + 2 * (163_840 * 96)
+        );
+        // The scale profile does not prefault; a profile that does writes at most what it reserves.
+        assert!(!RegionalRunProfile::scale_tracks().prefault_at_start);
     }
 
     #[test]

@@ -99,6 +99,27 @@ pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize
     smaller(pairs as u64, work_per_frame) as usize
 }
 
+/// The most candidate pairs a profile must be able to hold, whatever its work budget allows.
+/// The 10,000-aircraft loads measured 15,907 pairs a cycle over CONUS and 202,169 packed into the
+/// dense variant (seed 20261201, 600 s); 1,048,576 is 5.2 times the larger, 16 MiB of table and
+/// 24 MiB of sort keys. A cycle that finds more keeps the nearest pairs and counts every drop
+/// (`candidates_dropped`), which degrades the net, as it did when the table held every pair.
+pub const CANDIDATE_TABLE_CEILING: usize = 1 << 20;
+
+/// The least `max_candidate_pairs` a profile may set: [`candidate_capacity`], but never above
+/// [`CANDIDATE_TABLE_CEILING`]. Profiles that reserve more keep it.
+pub const fn required_candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize {
+    smaller(
+        candidate_capacity(max_tracks, work_per_frame) as u64,
+        CANDIDATE_TABLE_CEILING as u64,
+    ) as usize
+}
+
+/// Open alerts the scale profile holds: 4.6 times the 7,186 the dense 10,000-aircraft load peaked
+/// at (351 over CONUS), 3 MiB for the state and for the closed-alert log each. A full table drops
+/// the alert that would open and counts it (`open_dropped`), as before.
+pub const SCALE_OPEN_ALERTS: usize = 32_768;
+
 /// The smaller of two sizes, written without a comparison so that equal inputs have one reading.
 const fn smaller(a: u64, b: u64) -> u64 {
     a - a.saturating_sub(b)
@@ -1286,7 +1307,7 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
         || profile.max_candidate_pairs == 0
         || profile.max_candidate_pairs > MAX_OFFLINE_CANDIDATE_PAIRS
         || profile.max_candidate_pairs
-            < candidate_capacity(profile.max_tracks, profile.max_ca_work_per_frame)
+            < required_candidate_capacity(profile.max_tracks, profile.max_ca_work_per_frame)
         || profile.max_ca_work_per_frame == 0
         || profile.max_ca_work_per_frame > MAX_OFFLINE_CA_WORK_PER_FRAME
         || profile.max_presentation_updates > MAX_PRESENTATION_UPDATES
