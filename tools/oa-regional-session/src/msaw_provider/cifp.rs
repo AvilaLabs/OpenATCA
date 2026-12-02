@@ -1356,6 +1356,21 @@ mod tests {
         assert_eq!(b.airports.len(), 3);
     }
 
+    // REQ: OA-MSAW-059, OA-MSAW-060
+    #[test]
+    fn the_records_the_parser_kept_no_room_for_are_counted_too() {
+        let mut v = lines();
+        // 1,003 refused records: the parser lists 1,000 of them and counts three more.
+        for _ in 0..1003 {
+            v.push(airport("KBAD", 'Y', "N4A000000", "W087000000", "00500"));
+        }
+        let cifp = parse(&v);
+        assert_eq!((cifp.errors.len(), cifp.errors_dropped), (1000, 3));
+        let none: [String; 0] = [];
+        let b = build(&cifp, &params(&none, &|_| true)).unwrap();
+        assert_eq!(b.counts.refused_records, 1003);
+    }
+
     // REQ: OA-MSAW-060
     #[test]
     fn the_runway_an_approach_names_is_its_two_digits_and_side_and_the_other_end_is_18_apart() {
