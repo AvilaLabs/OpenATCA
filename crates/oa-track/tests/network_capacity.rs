@@ -1,0 +1,656 @@
+//! Mixed ADS-B and 64-radar capacity of the tracker's own fusion (CAP gate J1c): a seeded
+//! synthetic world of targets seen by ADS-B, by radar or by both, fed to `fusion_new_network`
+//! (64 sites, 8 work units), `fusion_adsb` and `fusion_plots_for_sensor`.
+//!
+//! This is synthetic evidence. It does not show operational capacity: the aircraft fly straight
+//! at one speed on separated lattice cells and altitude layers, the sensors never drop a report,
+//! and the traffic mix is the test's own choice, not recorded traffic.
+//!
+//! The numbers the repository states: CAP gate J1c asks for 10,000 simultaneous tracks
+//! (`tools/oa-regional-session/src/surveillance.rs:65`, `crates/oa-display/src/core/interaction.rs:12`);
+//! ERAM's stated capacity is 1,900 tracks and 64 radars per centre (`docs/BENCHMARKS.md:97`,
+//! `docs/M3_DESIGN.md:206`), and one ADS-B update per second per track (`docs/M3_DESIGN.md:206`).
+//! No document states a mix of ADS-B and radar targets or the count 10,500; the mix below is a
+//! decision of this test (GUESS). Every expected value is derived from the known truth.
+//!
+//! The small run is in the normal tests. The full run is `#[ignore]`d for its size; run it in
+//! release mode with
+//! `cargo test --release -p oa-track --test network_capacity -- --ignored --nocapture`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod network_world;
+
+use network_world::*;
+use oa_geo::aeqd::{project, unproject};
+use oa_sensorsim::prng::Rng;
+use oa_track::fusion::{
+    fusion_adsb, fusion_advance, fusion_assign_log, fusion_network_owned_bytes,
+    fusion_plots_for_sensor, fusion_stats, fusion_tracker, fusion_tracker_stats, Fusion,
+    FusionStats,
+};
+use oa_track::radar::RadarPlot;
+use oa_track::{
+    output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
+    NO_ADDR, NO_IDENT,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+/// One fusion of 64 sites reserves gigabytes; the runs take turns.
+static HEAVY: Mutex<()> = Mutex::new(());
+
+const SITES: usize = 64;
+const COLS: usize = 8;
+/// Half the side of the box the sites span, m: (8 - 1) / 2 spacings.
+const HALF_BOX_M: f64 = 3.5 * SPACING_M;
+/// Half the side of the box targets start in, m: 45 km inside the sites' box, more than a
+/// target flies in the longest run (180 s at `SPEED_MPS`, 39.6 km).
+const HALF_START_M: f64 = HALF_BOX_M - 45_000.0;
+const SPEED_MPS: f64 = 220.0;
+/// Radar coverage is audited with this much taken off each end of the detection range, m.
+const RANGE_MARGIN_M: f64 = 5_000.0;
+const ADDR_BASE: u32 = 0x00A0_0000;
+const ADSB_SENSOR: u16 = 900;
+const ADSB_NOISE_M: f64 = 10.0;
+/// Declared one-sigma position error of an ADS-B report (NACp 9 is under 30 m), m.
+const ADSB_SIGMA_M: f32 = 15.0;
+/// Seconds before the first snapshot: more than four rotations (GUESS).
+const WARM_UP_S: i64 = 60;
+/// A track updated no later than this before the snapshot counts as tracked (GUESS: two
+/// rotations).
+const FRESH_NS: i64 = 2 * PERIOD_NS;
+/// Position error bounds at a snapshot, m (GUESS: about two radar-only noise sigmas at p50 and
+/// the display accuracy of a few hundred metres at p95).
+const P50_MAX_M: f64 = 150.0;
+const P95_MAX_M: f64 = 500.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Both,
+    AdsbOnly,
+    RadarOnly,
+}
+
+struct Target {
+    kind: Kind,
+    flight: Flight,
+    addr: u32,
+}
+
+/// The mix of `n` targets: 60% by both, 20% by ADS-B only, 20% by radar only (GUESS).
+fn mix(n: usize) -> (usize, usize, usize) {
+    let both = n * 60 / 100;
+    let adsb = n * 20 / 100;
+    (both, adsb, n - both - adsb)
+}
+
+/// `n` targets on a jittered lattice of the start box, each flying straight on one of four
+/// headings at its heading's altitude layers, so two targets of one heading keep their start
+/// separation and two of different headings differ by at least 1,000 ft.
+fn build_targets(n: usize, seed: u64) -> Vec<Target> {
+    let mut rng = Rng::from_seed(seed);
+    let (both, adsb, _) = mix(n);
+    let mut kinds: Vec<Kind> = (0..n)
+        .map(|i| {
+            if i < both {
+                Kind::Both
+            } else if i < both + adsb {
+                Kind::AdsbOnly
+            } else {
+                Kind::RadarOnly
+            }
+        })
+        .collect();
+    for i in (1..n).rev() {
+        kinds.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
+    }
+    let cols = (n as f64).sqrt().ceil() as usize;
+    let rows = n.div_ceil(cols);
+    let (cw, ch) = (
+        2.0 * HALF_START_M / cols as f64,
+        2.0 * HALF_START_M / rows as f64,
+    );
+    let jitter = 0.15 * if cw < ch { cw } else { ch };
+    const HEADINGS: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    (0..n)
+        .map(|i| {
+            let (r, c) = (i / cols, i % cols);
+            let x0 = -HALF_START_M + (c as f64 + 0.5) * cw + jitter * (2.0 * rng.unit() - 1.0);
+            let y0 = -HALF_START_M + (r as f64 + 0.5) * ch + jitter * (2.0 * rng.unit() - 1.0);
+            let class = (rng.next_u64() % 4) as usize;
+            let layer = (rng.next_u64() % 6) as i32;
+            Target {
+                kind: kinds[i],
+                flight: Flight {
+                    x0,
+                    y0,
+                    vx: HEADINGS[class].0 * SPEED_MPS,
+                    vy: HEADINGS[class].1 * SPEED_MPS,
+                    alt_ft: 10_000 + 1_000 * (class as i32 + 4 * layer),
+                    t0_s: 0.0,
+                    t1_s: 0.0,
+                },
+                addr: ADDR_BASE + i as u32,
+            }
+        })
+        .collect()
+}
+
+fn radar_covers(w: &World, x: f64, y: f64) -> bool {
+    w.xy.iter().any(|&(sx, sy)| {
+        let d = ((x - sx).powi(2) + (y - sy).powi(2)).sqrt();
+        (MIN_RANGE_M + RANGE_MARGIN_M..=RANGE_M - RANGE_MARGIN_M).contains(&d)
+    })
+}
+
+/// The ADS-B receivers are declared to cover the whole box the sites span.
+fn adsb_covers(x: f64, y: f64) -> bool {
+    x.abs() <= HALF_BOX_M && y.abs() <= HALF_BOX_M
+}
+
+struct Audit {
+    targets: usize,
+    /// Targets inside the coverage of at least one source at every audited time.
+    covered: usize,
+    /// Targets that have the sources their kind names inside coverage at every audited time.
+    kind_covered: usize,
+    checks: usize,
+}
+
+/// Every target, every 12 s of the run and its end: is it inside the coverage of a source?
+fn coverage_audit(w: &World, ts: &[Target], run_s: i64) -> Audit {
+    let mut a = Audit {
+        targets: ts.len(),
+        covered: 0,
+        kind_covered: 0,
+        checks: 0,
+    };
+    let mut times: Vec<i64> = (0..=run_s).step_by(12).collect();
+    times.push(run_s);
+    for t in ts {
+        let (mut any, mut kind) = (true, true);
+        for &s in &times {
+            let (x, y) = t.flight.at(s as f64);
+            let (a_ok, r_ok) = (adsb_covers(x, y), radar_covers(w, x, y));
+            a.checks += 1;
+            any &= a_ok || r_ok;
+            kind &= match t.kind {
+                Kind::Both => a_ok && r_ok,
+                Kind::AdsbOnly => a_ok,
+                Kind::RadarOnly => r_ok,
+            };
+        }
+        a.covered += usize::from(any);
+        a.kind_covered += usize::from(kind);
+    }
+    a
+}
+
+/// The inputs of a run: the radar plots per site and the ADS-B targets of each quarter second.
+struct Feed {
+    plots: Vec<Vec<RadarPlot>>,
+    next: Vec<usize>,
+    /// Targets whose ADS-B report falls in quarter `q` of each second.
+    slots: [Vec<usize>; 4],
+    rng: Rng,
+    /// Target index of each radar flight (a plot's label).
+    radar_target: Vec<usize>,
+}
+
+fn build_feed(w: &World, ts: &[Target], run_s: i64) -> Feed {
+    let mut flights = Vec::new();
+    let mut radar_target = Vec::new();
+    let mut slots: [Vec<usize>; 4] = Default::default();
+    for (i, t) in ts.iter().enumerate() {
+        if t.kind != Kind::AdsbOnly {
+            let mut fl = t.flight;
+            fl.t1_s = run_s as f64;
+            flights.push(fl);
+            radar_target.push(i);
+        }
+        if t.kind != Kind::RadarOnly {
+            slots[i % 4].push(i);
+        }
+    }
+    let (plots, _seen) = world_plots(w, &flights, &|_, _| false);
+    Feed {
+        next: vec![0; plots.len()],
+        plots,
+        slots,
+        rng: Rng::from_seed(0xADB5),
+        radar_target,
+    }
+}
+
+/// The ADS-B reports of quarter `q` of second `sec`, one per target of the quarter.
+fn adsb_reports(w: &World, ts: &[Target], feed: &mut Feed, sec: i64, q: usize) -> Vec<Measurement> {
+    let mut v = Vec::with_capacity(feed.slots[q].len());
+    for &i in &feed.slots[q] {
+        let toa_ns = sec * NS + q as i64 * NS / 4 + (i % 200) as i64 * 1_000_000;
+        let (x, y) = ts[i].flight.at(toa_ns as f64 / 1e9);
+        let (x, y) = (
+            x + ADSB_NOISE_M * feed.rng.normal(),
+            y + ADSB_NOISE_M * feed.rng.normal(),
+        );
+        let (lat, lon) = unproject(&w.frame, x, y).unwrap();
+        let var = ADSB_SIGMA_M * ADSB_SIGMA_M;
+        v.push(Measurement {
+            toa_ns,
+            pos_cov_m2: [var, 0.0, var],
+            vel_cov_m2s2: [0.0; 3],
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            lat_e7: to_e7(lat).unwrap(),
+            lon_e7: to_e7(lon).unwrap(),
+            alt_ft: ts[i].flight.alt_ft,
+            vrate_fpm: NONE_I32,
+            addr: ts[i].addr,
+            alt_quant_ft: 25,
+            sensor: ADSB_SENSOR,
+            ident: NO_IDENT,
+            flags: 0,
+            category: 0,
+            vel_lag_s: 0.0,
+        });
+    }
+    v
+}
+
+/// CPU time of this thread in nanoseconds (Linux), which does not count a busy machine's waits.
+fn thread_cpu_ns() -> u64 {
+    // seal-allow: a /proc file of this thread.
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Peak resident set of this process, MiB.
+fn peak_rss_mib() -> f64 {
+    // seal-allow: a /proc file of this process.
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
+        })
+        .map_or(f64::NAN, |kib| kib / 1024.0)
+}
+
+/// CPU of the timed seconds (after the warm-up), by stage, ns.
+#[derive(Default)]
+struct Timing {
+    submit_cpu: u64,
+    advance_cpu: u64,
+    worst_step_cpu: u64,
+    wall: std::time::Duration,
+    seconds: i64,
+}
+
+struct Snap {
+    t_s: i64,
+    tracked: usize,
+    n: usize,
+    p50_m: f64,
+    p95_m: f64,
+    worst_m: f64,
+}
+
+fn percentile(sorted: &[f64], pct: usize) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    sorted[((sorted.len() * pct).div_ceil(100)).saturating_sub(1)]
+}
+
+/// The key each radar flight's plots were last applied to, from the assignment log.
+fn last_keys(f: &Fusion, flights: usize) -> Vec<u32> {
+    let mut keys = vec![NO_ADDR; flights];
+    let log = fusion_assign_log(f);
+    for (label, key) in log.label.iter().zip(&log.key) {
+        if let Some(k) = keys.get_mut(*label as usize) {
+            *k = *key;
+        }
+    }
+    keys
+}
+
+/// The tracked share and position error against the known truth at `t_ns`.
+fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Snap {
+    let radar_key = last_keys(f, feed.radar_target.len());
+    let mut key_of: Vec<u32> = ts.iter().map(|t| t.addr).collect();
+    for (fi, &i) in feed.radar_target.iter().enumerate() {
+        if ts[i].kind == Kind::RadarOnly {
+            key_of[i] = radar_key[fi];
+        }
+    }
+    let mut errs = Vec::new();
+    for (i, t) in ts.iter().enumerate() {
+        let Some((row, true, last)) = tracker_predict(fusion_tracker(f), key_of[i], t_ns) else {
+            continue;
+        };
+        if t_ns - last > FRESH_NS {
+            continue;
+        }
+        let (x, y) = project(
+            &w.frame,
+            f64::from(row.lat_e7) / 1e7,
+            f64::from(row.lon_e7) / 1e7,
+        );
+        let (tx, ty) = t.flight.at(t_ns as f64 / 1e9);
+        errs.push(((x - tx).powi(2) + (y - ty).powi(2)).sqrt());
+    }
+    errs.sort_by(f64::total_cmp);
+    Snap {
+        t_s: t_ns / NS,
+        tracked: errs.len(),
+        n: ts.len(),
+        p50_m: percentile(&errs, 50),
+        p95_m: percentile(&errs, 95),
+        worst_m: errs.last().copied().unwrap_or(f64::NAN),
+    }
+}
+
+/// Identity against the known truth: which target each live track is.
+struct Identity {
+    live: usize,
+    /// Targets whose expected key is not a live track.
+    missing: usize,
+    /// Live tracks that are no target's expected key.
+    extra: usize,
+    /// Radar flights whose plots were applied to more than one key (duplicate or swap).
+    multi_key_labels: usize,
+    /// Keys that took plots of more than one radar flight (swap or merge).
+    multi_label_keys: usize,
+    /// Flights of ADS-B-and-radar targets with a plot applied to a key other than their address.
+    both_foreign: usize,
+}
+
+fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed) -> Identity {
+    let live: BTreeSet<u32> = tracker_live(fusion_tracker(f))
+        .iter()
+        .map(|l| l.0)
+        .collect();
+    let log = fusion_assign_log(f);
+    let mut keys_of: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut labels_of: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (label, key) in log.label.iter().zip(&log.key) {
+        keys_of.entry(*label).or_default().insert(*key);
+        labels_of.entry(*key).or_default().insert(*label);
+    }
+    let mut expected = BTreeSet::new();
+    let mut both_foreign = 0;
+    for (fi, &i) in feed.radar_target.iter().enumerate() {
+        let keys = keys_of.get(&(fi as u32));
+        match ts[i].kind {
+            Kind::Both => {
+                expected.insert(ts[i].addr);
+                both_foreign +=
+                    usize::from(keys.is_some_and(|k| k.iter().any(|&k| k != ts[i].addr)));
+            }
+            _ => {
+                if let Some(&k) = keys.and_then(|k| k.iter().next_back()) {
+                    expected.insert(k);
+                }
+            }
+        }
+    }
+    for t in ts.iter().filter(|t| t.kind == Kind::AdsbOnly) {
+        expected.insert(t.addr);
+    }
+    Identity {
+        live: live.len(),
+        missing: expected.difference(&live).count() + ts.len().saturating_sub(expected.len()),
+        extra: live.difference(&expected).count(),
+        multi_key_labels: keys_of.values().filter(|k| k.len() > 1).count(),
+        multi_label_keys: labels_of.values().filter(|l| l.len() > 1).count(),
+        both_foreign,
+    }
+}
+
+struct Run {
+    snaps: Vec<Snap>,
+    timing: Timing,
+    stats: FusionStats,
+    tstats: TrackerStats,
+    owned_bytes: u64,
+    out_overflow: u64,
+    identity: Identity,
+    rss_mib: f64,
+}
+
+/// Runs the world through the network profile for `run_s` seconds in quarter-second steps,
+/// scoring at the `snaps` seconds.
+fn run_world(w: &World, ts: &[Target], feed: &mut Feed, run_s: i64, snaps: &[i64]) -> Run {
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = network_fusion(&w.sites, true, 12_288);
+    let owned_bytes = fusion_network_owned_bytes(&f);
+    let mut out = big_output();
+    let mut timing = Timing::default();
+    let mut snap_rows = Vec::new();
+    for sec in 0..run_s {
+        let timed = sec >= WARM_UP_S;
+        let mut step_cpu_sum = 0;
+        for q in 0..4usize {
+            let until = sec * NS + (q as i64 + 1) * NS / 4;
+            let reports = adsb_reports(w, ts, feed, sec, q);
+            let wall = std::time::Instant::now();
+            let cpu0 = thread_cpu_ns();
+            for m in &reports {
+                fusion_adsb(&mut f, m);
+            }
+            submit_plots(&mut f, w, feed, until);
+            let cpu1 = thread_cpu_ns();
+            fusion_advance(&mut f, until, &mut out);
+            let cpu2 = thread_cpu_ns();
+            output_clear(&mut out);
+            if timed {
+                timing.submit_cpu += cpu1.saturating_sub(cpu0);
+                timing.advance_cpu += cpu2.saturating_sub(cpu1);
+                timing.worst_step_cpu = timing.worst_step_cpu.max(cpu2.saturating_sub(cpu0));
+                timing.wall += wall.elapsed();
+                step_cpu_sum += 1;
+            }
+        }
+        timing.seconds += i64::from(step_cpu_sum > 0);
+        if snaps.contains(&(sec + 1)) {
+            snap_rows.push(snapshot(&f, w, ts, feed, (sec + 1) * NS));
+        }
+    }
+    Run {
+        snaps: snap_rows,
+        timing,
+        stats: *fusion_stats(&f),
+        tstats: *fusion_tracker_stats(&f),
+        owned_bytes,
+        out_overflow: out.overflow,
+        identity: identity_audit(&f, ts, feed),
+        rss_mib: peak_rss_mib(),
+    }
+}
+
+/// Offers every site's plots that fall before `until_ns`.
+fn submit_plots(f: &mut Fusion, w: &World, feed: &mut Feed, until_ns: i64) {
+    for (si, list) in feed.plots.iter().enumerate() {
+        let from = feed.next[si];
+        let mut to = from;
+        while to < list.len() && list[to].time_ns < until_ns {
+            to += 1;
+        }
+        if to > from {
+            assert!(fusion_plots_for_sensor(
+                f,
+                w.sites[si].sensor,
+                &list[from..to]
+            ));
+        }
+        feed.next[si] = to;
+    }
+}
+
+/// Every counter that must stay zero, with its value.
+fn loss_counters(r: &Run) -> Vec<(&'static str, u64)> {
+    let (s, t) = (&r.stats, &r.tstats);
+    vec![
+        ("plots_source_refused", s.plots_source_refused),
+        ("plots_refused", s.plots_refused),
+        ("adsb_address_refused", s.adsb_address_refused),
+        ("late", s.late),
+        ("pending_overflow", s.pending_overflow),
+        ("bucket_plot_overflow", s.bucket_plot_overflow),
+        ("bucket_work_capped", s.bucket_work_capped),
+        ("assoc_refused", s.assoc_refused),
+        ("scratch_full", s.scratch_full),
+        ("tracker refused (all reasons)", t.refused.iter().sum()),
+        ("tracker capacity_refused", t.capacity_refused),
+        ("tracker duplicates", t.duplicates),
+        ("tracker late_window", t.late_window),
+        ("tracker late_ring", t.late_ring),
+        ("tracker numerical_refused", t.numerical_refused),
+        ("tracker rows_unrepresentable", t.rows_unrepresentable),
+        ("tracker nan_covariance", t.nan_covariance),
+        ("output rows overflowed", r.out_overflow),
+    ]
+}
+
+fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
+    let (both, adsb, radar) = mix(n);
+    let rot = r.timing.seconds.max(1) as f64 / 12.0;
+    let cpu = |ns: u64| ns as f64 * 1e-9 / rot;
+    let mut s = format!(
+        "CAP-FUSION manifest: {n} targets = {both} ADS-B+radar, {adsb} ADS-B only, {radar} radar only; \
+         {SITES} radars in {} units, {run_s} s, ADS-B 1 Hz, seed 0xC0FFEE\n\
+         coverage audit: {}/{} targets inside a source at all {} checks, {}/{} inside the sources of their kind\n\
+         inputs: {} ADS-B reports, {} radar plots, {} tracker offers\n\
+         memory: reserved {} B ({:.1} MiB), peak RSS {:.0} MiB (includes the harness)\n\
+         CPU per 12 s rotation: submit {:.3} s, advance {:.3} s, total {:.3} s; wall {:.3} s; \
+         worst 0.25 s step {:.1} ms CPU; pending_peak {}\n\
+         tracks: live {} of {n}, missing {}, extra {}, labels with >1 key {}, keys with >1 label {}, \
+         both-targets on a foreign key {}; started {}, confirmed {}, ended {:?}\n",
+        r.stats.network_units,
+        a.covered,
+        a.targets,
+        a.checks,
+        a.kind_covered,
+        a.targets,
+        r.stats.adsb_in,
+        r.stats.plots_in,
+        r.tstats.offered,
+        r.owned_bytes,
+        r.owned_bytes as f64 / 1_048_576.0,
+        r.rss_mib,
+        cpu(r.timing.submit_cpu),
+        cpu(r.timing.advance_cpu),
+        cpu(r.timing.submit_cpu + r.timing.advance_cpu),
+        r.timing.wall.as_secs_f64() / rot,
+        r.timing.worst_step_cpu as f64 * 1e-6,
+        r.stats.pending_peak,
+        r.identity.live,
+        r.identity.missing,
+        r.identity.extra,
+        r.identity.multi_key_labels,
+        r.identity.multi_label_keys,
+        r.identity.both_foreign,
+        r.tstats.started,
+        r.tstats.confirmed,
+        r.tstats.ended,
+    );
+    for sn in &r.snaps {
+        s += &format!(
+            "snapshot t={} s: tracked {}/{} ({:.2}%), error p50 {:.1} m, p95 {:.1} m, worst {:.1} m\n",
+            sn.t_s,
+            sn.tracked,
+            sn.n,
+            100.0 * sn.tracked as f64 / sn.n as f64,
+            sn.p50_m,
+            sn.p95_m,
+            sn.worst_m
+        );
+    }
+    for (name, v) in loss_counters(r) {
+        s += &format!("counter {name} = {v}\n");
+    }
+    s
+}
+
+/// The assertions of the capacity test, each against the known truth and with its denominator.
+fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
+    assert_eq!(a.covered, n, "targets inside a source's coverage\n{text}");
+    assert_eq!(
+        a.kind_covered, n,
+        "targets inside their kind's coverage\n{text}"
+    );
+    let nonzero: Vec<_> = loss_counters(r).into_iter().filter(|c| c.1 != 0).collect();
+    assert!(nonzero.is_empty(), "loss counters {nonzero:?}\n{text}");
+    let id = &r.identity;
+    assert_eq!(id.live, n, "confirmed tracks of {n} targets\n{text}");
+    assert_eq!(id.missing, 0, "targets without their track\n{text}");
+    assert_eq!(
+        id.extra, 0,
+        "tracks that are no target (duplicates)\n{text}"
+    );
+    assert_eq!(
+        id.multi_key_labels, 0,
+        "flights on more than one key\n{text}"
+    );
+    assert_eq!(
+        id.multi_label_keys, 0,
+        "keys on more than one flight (swap)\n{text}"
+    );
+    assert_eq!(
+        id.both_foreign, 0,
+        "ADS-B+radar targets split in two\n{text}"
+    );
+    for sn in &r.snaps {
+        assert_eq!(sn.tracked, sn.n, "tracked at t={} s\n{text}", sn.t_s);
+        assert!(sn.p50_m <= P50_MAX_M, "p50 at t={} s\n{text}", sn.t_s);
+        assert!(sn.p95_m <= P95_MAX_M, "p95 at t={} s\n{text}", sn.t_s);
+    }
+}
+
+fn run_case(n: usize, run_s: i64, snaps: &[i64]) -> (Audit, Run) {
+    let w = world(SITES, COLS);
+    let ts = build_targets(n, 0xC0FFEE);
+    let audit = coverage_audit(&w, &ts, run_s);
+    let mut feed = build_feed(&w, &ts, run_s);
+    let run = run_world(&w, &ts, &mut feed, run_s, snaps);
+    (audit, run)
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn a_small_mixed_world_keeps_one_track_per_target_with_64_radars() {
+    let n = 300;
+    let (audit, run) = run_case(n, 120, &[72, 96, 120]);
+    let text = report(n, 120, &audit, &run);
+    println!("{text}");
+    assert_run(n, &audit, &run, &text);
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+#[ignore = "10,500 targets and 64 radars: minutes and gigabytes, release mode, run by dispatch"]
+fn full_capacity_10500_targets_with_64_radars() {
+    let n = 10_500;
+    let (audit, run) = run_case(n, 180, &[72, 120, 180]);
+    let text = report(n, 180, &audit, &run);
+    println!("{text}");
+    assert_run(n, &audit, &run, &text);
+}
+
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "memory and time at 1,000, 5,000 and 10,500 targets, release mode, run by dispatch"]
+fn memory_and_time_at_three_sizes_with_64_radars() {
+    // Ascending, so the process's peak RSS after each run is that run's.
+    for n in [1_000, 5_000, 10_500] {
+        let (audit, run) = run_case(n, 120, &[120]);
+        println!("{}", report(n, 120, &audit, &run));
+    }
+}
