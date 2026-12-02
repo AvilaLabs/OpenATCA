@@ -17,7 +17,8 @@ use oa_ca::{
 use oa_display::core::list::ALIGN_RIGHT;
 use oa_display::core::safety::build_ca_status;
 use oa_display::traffic::{
-    targets_columns, TargetColumns, NO_ALT, NO_U16, NO_VRATE, T_COAST, T_UNCERTAIN,
+    flash_at, targets_columns, AlertState, BlockAlertMark, BlockMarks, TargetColumns, NO_ALT,
+    NO_U16, NO_VRATE, T_COAST, T_UNCERTAIN,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_table_new, StateTable};
@@ -38,6 +39,8 @@ pub struct ReplayCa {
     events: EventLog,
     states: StateTable,
     inhibits: InhibitTable,
+    /// The aircraft of the open pairs, by address, for the alert tags on the blocks.
+    marks: Vec<BlockAlertMark>,
     /// Targets left out of conflict alert for want of a ground speed or track, all frames.
     pub left_out: u64,
     /// Frames run.
@@ -83,6 +86,7 @@ pub fn replay_ca_new(max_targets: usize, stale_ns: i64) -> Result<ReplayCa, &'st
         events: event_log_new(max_targets)?,
         states: state_table_new(stale_ns, 0).map_err(|_| "net state table refused")?,
         inhibits: inhibits_new(),
+        marks: Vec::with_capacity(max_targets),
         left_out: 0,
         cycles: 0,
     })
@@ -130,8 +134,19 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
 
 /// Runs conflict alert over the targets of the frame `r` has just built at `t_ns`, and draws the
 /// status line. Call once per frame, after the frame is built and before it is rasterized, with
-/// `t_ns` rising. Returns the number of open alerts.
+/// `t_ns` rising. Returns the number of open alerts. The blocks carry no tag from this call: a
+/// run that wants them calls [`replay_ca_cycle`] before the frame is built, then
+/// [`replay_ca_status`] after it.
 pub fn replay_ca_frame(r: &mut Replay, ca: &mut ReplayCa, t_ns: i64) -> Result<u64, ReplayError> {
+    let open = replay_ca_cycle(r, ca, t_ns);
+    replay_ca_status(r, ca, t_ns, open)?;
+    Ok(open)
+}
+
+/// One conflict-alert cycle over the targets in `r.set` (put there by `replay_prepare`) at
+/// `t_ns`, and the tags for the blocks. Returns the number of open alerts. Call once a frame,
+/// with `t_ns` rising, before the frame is built.
+pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
     ca.rows.clear();
     let c = targets_columns(&r.set);
     for i in 0..c.addr.len() {
@@ -151,7 +166,40 @@ pub fn replay_ca_frame(r: &mut Replay, ca: &mut ReplayCa, t_ns: i64) -> Result<u
         &mut ca.states,
     );
     ca.cycles += 1;
-    let open = ca_open_len(&ca.state) as u64;
+    ca.marks.clear();
+    for alert in oa_ca::ca_open(&ca.state) {
+        for address in [alert.addr_a, alert.addr_b] {
+            if let Err(at) = ca.marks.binary_search_by_key(&address, |m| m.address) {
+                ca.marks.insert(
+                    at,
+                    BlockAlertMark {
+                        address,
+                        // The replay has no acknowledge input: an alert is never acknowledged.
+                        conflict: AlertState::Unacknowledged,
+                        terrain: AlertState::None,
+                    },
+                );
+            }
+        }
+    }
+    ca_open_len(&ca.state) as u64
+}
+
+/// The tags of the last [`replay_ca_cycle`], flashing in the phase of `t_ns`.
+pub fn replay_ca_marks(ca: &ReplayCa, t_ns: i64) -> BlockMarks<'_> {
+    BlockMarks {
+        alerts: &ca.marks,
+        flash: flash_at(t_ns),
+    }
+}
+
+/// Draws the conflict-alert status line of the last cycle, `open` alerts.
+pub fn replay_ca_status(
+    r: &mut Replay,
+    ca: &ReplayCa,
+    t_ns: i64,
+    open: u64,
+) -> Result<(), ReplayError> {
     let x = (r.cfg.width as i32 - RIGHT_MARGIN_PX).saturating_mul(16);
     build_ca_status(
         &mut r.list,
@@ -162,5 +210,5 @@ pub fn replay_ca_frame(r: &mut Replay, ca: &mut ReplayCa, t_ns: i64) -> Result<u
         (x, ROW_PX * 16),
         ALIGN_RIGHT,
     )?;
-    Ok(open)
+    Ok(())
 }

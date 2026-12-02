@@ -15,8 +15,13 @@ use oa_display::traffic::{
     targets_columns, targets_new, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
 };
 use oa_scope_replay::adapt::{meas_index, row_columns_with_meas, ColumnBuf};
-use oa_scope_replay::ca::{ca_track_of, replay_ca_frame, replay_ca_new, replay_ca_open};
-use oa_scope_replay::frame::{replay_build, replay_new, Replay, ReplayConfig};
+use oa_scope_replay::ca::{
+    ca_track_of, replay_ca_cycle, replay_ca_frame, replay_ca_marks, replay_ca_new, replay_ca_open,
+    replay_ca_status,
+};
+use oa_scope_replay::frame::{
+    replay_build, replay_build_prepared, replay_new, replay_prepare, Replay, ReplayConfig,
+};
 use oa_scope_replay::rows::{targets_at, Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
 use oa_track::{
@@ -542,4 +547,88 @@ fn the_command_runs_conflict_alert_and_reports_the_frames_with_an_alert() {
         ),
         "{said}"
     );
+}
+
+/// One frame the way the run makes it: the targets, the conflict alert, the blocks with the tags,
+/// the status line. Returns the alerts open and the colour of each text row.
+fn tagged_frame(
+    r: &mut Replay,
+    ca: &mut oa_scope_replay::ca::ReplayCa,
+    store: &RowStore,
+    t: i64,
+) -> u64 {
+    let convert = replay_prepare(r, store, &Callsigns::default(), t);
+    let open = replay_ca_cycle(r, ca, t);
+    replay_build_prepared(
+        r,
+        &convert,
+        t,
+        "T",
+        None,
+        None,
+        Some(&replay_ca_marks(ca, t)),
+    )
+    .unwrap();
+    replay_ca_status(r, ca, t, open).unwrap();
+    open
+}
+
+fn tag_rows(r: &Replay) -> Vec<(String, u8)> {
+    texts(r)
+        .into_iter()
+        .zip(r.list.texts.colour.iter().copied())
+        .filter(|(t, _)| t == "CA")
+        .collect()
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
+    let store = scene_store(
+        ac(0.0, 0.0, 200.0, 0.0, 10_000.0),
+        ac(10_000.0, 0.0, -200.0, 0.0, 10_000.0),
+    );
+    let mut r = replay();
+    let mut ca = replay_ca_new(8, 600 * S).unwrap();
+    // On the whole second the flash is in its on half: both tags are there, red.
+    assert_eq!(tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S), 1);
+    assert_eq!(
+        tag_rows(&r),
+        vec![("CA".to_string(), oa_display::palette::ALERT); 2]
+    );
+    assert_eq!(
+        texts(&r)
+            .iter()
+            .filter(|t| *t == "CA ACTIVE, 1 ALERTS")
+            .count(),
+        1
+    );
+    // Half a second later, in the off half, the unacknowledged tags are out and nothing else is:
+    // the replay has no acknowledge input, so they are never solid.
+    let on = texts(&r).len();
+    tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S + 500_000_000);
+    assert!(tag_rows(&r).is_empty());
+    assert_eq!(texts(&r).len(), on - 2);
+    tagged_frame(&mut r, &mut ca, &store, T0 + 11 * S);
+    assert_eq!(tag_rows(&r).len(), 2);
+}
+
+// REQ: OA-DSP-027
+#[test]
+fn a_diverging_pair_carries_no_tag_and_the_frame_is_the_untagged_one() {
+    let store = scene_store(
+        ac(0.0, 0.0, -200.0, 0.0, 10_000.0),
+        ac(10_000.0, 0.0, 200.0, 0.0, 10_000.0),
+    );
+    let mut r = replay();
+    let mut ca = replay_ca_new(8, 600 * S).unwrap();
+    assert_eq!(tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S), 0);
+    assert!(tag_rows(&r).is_empty());
+    let tagged = texts(&r);
+    // Built the old way, in two calls, the frame has the same rows.
+    let mut r2 = replay();
+    let mut ca2 = replay_ca_new(8, 600 * S).unwrap();
+    replay_build(&mut r2, &store, &Callsigns::default(), T0 + 10 * S, "T").unwrap();
+    replay_ca_frame(&mut r2, &mut ca2, T0 + 10 * S).unwrap();
+    assert_eq!(texts(&r2), tagged);
 }

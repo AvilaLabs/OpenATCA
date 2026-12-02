@@ -30,9 +30,10 @@ use oa_display::core::scene::{
 };
 use oa_display::core::text::{text_clipped, text_new, text_push_dec, text_push_str, text_str};
 use oa_display::core::traffic::{
-    block_spans_new, build_traffic, build_traffic_spans, caps_add, targets_clear,
-    targets_malformed, targets_new, targets_refused, traffic_caps, BlockSpans, TargetSet,
-    TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK, MAX_TARGET_SYMBOL_RADIUS_PX,
+    block_spans_new, build_traffic, build_traffic_marked, build_traffic_spans, caps_add,
+    targets_clear, targets_malformed, targets_new, targets_refused, traffic_caps, BlockMarks,
+    BlockSpans, TargetSet, TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK,
+    MAX_TARGET_SYMBOL_RADIUS_PX,
 };
 use oa_safety::inhibit::InhibitTable;
 use oa_safety::net::StateTable;
@@ -456,18 +457,47 @@ pub fn replay_build_with_overlays(
     safety: Option<&ReplaySafety<'_>>,
     ownership: Option<&OwnershipStatus>,
 ) -> Result<FrameInfo, ReplayError> {
+    let convert = replay_prepare(r, store, calls, t_ns);
+    replay_build_prepared(r, &convert, t_ns, stamp, safety, ownership, None)
+}
+
+/// The first half of a frame: the targets at `t_ns` are put in `r.set`. A caller that needs them
+/// before the frame is drawn (the conflict alert, whose result is drawn on the blocks) runs this,
+/// then [`replay_build_prepared`] with `convert` as it was returned.
+pub fn replay_prepare(
+    r: &mut Replay,
+    store: &RowStore,
+    calls: &Callsigns,
+    t_ns: i64,
+) -> ConvertStats {
     targets_clear(&mut r.set);
-    let convert = targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set);
+    targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set)
+}
+
+/// The second half of a frame, over the targets [`replay_prepare`] put in the set: the same frame
+/// as [`replay_build_with_overlays`], with the alert tags of `marks` on the data blocks.
+pub fn replay_build_prepared(
+    r: &mut Replay,
+    convert: &ConvertStats,
+    t_ns: i64,
+    stamp: &str,
+    safety: Option<&ReplaySafety<'_>>,
+    ownership: Option<&OwnershipStatus>,
+    marks: Option<&BlockMarks<'_>>,
+) -> Result<FrameInfo, ReplayError> {
+    let convert = *convert;
     let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
-    let traffic = if let Some(policy) = safety.and_then(|s| s.traffic_block_policies) {
-        build_traffic_spans(
+    let policy = safety.and_then(|s| s.traffic_block_policies);
+    let traffic = if let Some(marks) = marks {
+        build_traffic_marked(
             &mut r.list,
             &r.view.proj,
             &r.ell,
             &r.set,
             &r.cfg.style,
-            Some(policy),
+            policy,
             &mut r.spans,
+            marks,
         )?
     } else {
         build_traffic_spans(
@@ -476,7 +506,7 @@ pub fn replay_build_with_overlays(
             &r.ell,
             &r.set,
             &r.cfg.style,
-            None,
+            policy,
             &mut r.spans,
         )?
     };

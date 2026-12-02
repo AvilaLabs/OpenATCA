@@ -52,8 +52,10 @@
 //! witness; it recomputes from the beginning and stores no process or tracker checkpoint.
 
 use crate::adapt::{callsigns_from_reports, meas_index, row_columns_with_meas, ColumnBuf};
-use crate::ca::{replay_ca_frame, replay_ca_new};
-use crate::frame::{replay_build, replay_new, replay_raster, ReplayConfig, ReplayError};
+use crate::ca::{replay_ca_cycle, replay_ca_marks, replay_ca_new, replay_ca_status};
+use crate::frame::{
+    replay_build_prepared, replay_new, replay_prepare, replay_raster, ReplayConfig, ReplayError,
+};
 use crate::publication::{OutputLock, MAX_DIRECTORY_ENTRIES, MAX_FRAME_BYTES};
 use crate::rows::{
     convert_check, store_addresses, store_loss, store_rows, store_stats_add, CallsignStats,
@@ -1106,8 +1108,19 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             .ok_or_else(overflow)?;
         let stamp = stamp_of(t_ns);
         let t1 = Instant::now();
-        let info = replay_build(&mut r, &store, &calls, t_ns, &stamp)?;
-        let open = replay_ca_frame(&mut r, &mut ca, t_ns)?;
+        // The conflict alert runs before the frame is built: its pairs are tagged on the blocks.
+        let convert = replay_prepare(&mut r, &store, &calls, t_ns);
+        let open = replay_ca_cycle(&r, &mut ca, t_ns);
+        let info = replay_build_prepared(
+            &mut r,
+            &convert,
+            t_ns,
+            &stamp,
+            None,
+            None,
+            Some(&replay_ca_marks(&ca, t_ns)),
+        )?;
+        replay_ca_status(&mut r, &ca, t_ns, open)?;
         ca_most_open = ca_most_open.max(open);
         ca_frames_open += u64::from(open > 0);
         let t2 = Instant::now();

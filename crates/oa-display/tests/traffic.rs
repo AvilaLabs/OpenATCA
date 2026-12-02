@@ -1291,9 +1291,10 @@ fn a_non_emergency_code_changes_no_block_text() {
 // REQ: OA-DSP-084
 #[test]
 fn traffic_capacity_holds_the_emergency_word_row_for_every_target() {
-    // n targets need n * (4 block rows + 1 emergency row) + 2 notices text rows: 3 * 5 + 2 = 17.
+    // n targets need n * (1 alert tag row + 4 block rows + 1 emergency row) + 2 notices text rows:
+    // 3 * 6 + 2 = 20 (17 before the alert tag row).
     let caps = traffic_caps(3, &DEFAULT_STYLE).unwrap();
-    assert_eq!(caps.texts, 17);
+    assert_eq!(caps.texts, 20);
     // Three emergency targets in a full-capacity set all draw their word and none is clipped.
     let ts: Vec<Target> = [0o7500, 0o7600, 0o7700]
         .iter()
@@ -2161,4 +2162,201 @@ fn block_spans_record_each_targets_own_text_rows() {
     let made = block_spans_from_rows(&[(5, 2), (0, 0)]);
     assert_eq!(block_span(&made, 0), Some((5, 2)));
     assert_eq!(block_span(&made, 1), None);
+}
+
+/// Draws two aircraft, 1 and 2, with the marks and the flash phase given.
+fn draw_marked(alerts: &[BlockAlertMark], flash: Flash) -> (DisplayList, TrafficStats, BlockSpans) {
+    let mut a = plain(ORD.0, ORD.1);
+    a.addr = 1;
+    a.callsign = callsign("AAL1");
+    a.alt_ft = 35_000;
+    let mut b = plain(ORD.0 + 100_000, ORD.1 + 100_000);
+    b.addr = 2;
+    b.callsign = callsign("UAL2");
+    b.alt_ft = 35_000;
+    let mut set = targets_new(2).unwrap();
+    for t in [a, b] {
+        targets_push(&mut set, &t).unwrap();
+    }
+    let mut spans = block_spans_new(2);
+    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks { alerts, flash },
+    )
+    .unwrap();
+    (l, st, spans)
+}
+
+fn mark(address: u32, conflict: AlertState, terrain: AlertState) -> BlockAlertMark {
+    BlockAlertMark {
+        address,
+        conflict,
+        terrain,
+    }
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks() {
+    let none = AlertState::None;
+    let unack = AlertState::Unacknowledged;
+    let (plain_list, plain_stats) = draw(
+        &{
+            let mut a = plain(ORD.0, ORD.1);
+            a.addr = 1;
+            a.callsign = callsign("AAL1");
+            a.alt_ft = 35_000;
+            let mut b = plain(ORD.0 + 100_000, ORD.1 + 100_000);
+            b.addr = 2;
+            b.callsign = callsign("UAL2");
+            b.alt_ft = 35_000;
+            [a, b]
+        },
+        &DEFAULT_STYLE,
+    );
+    let (l, st, spans) = draw_marked(&[mark(1, unack, none), mark(2, unack, none)], Flash::Static);
+    assert_eq!(st.alert_tags, 2);
+    assert_eq!(plain_stats.alert_tags, 0);
+    let (base, now) = (texts_of(&plain_list), texts_of(&l));
+    // Each block gained exactly one row, its first, and every other row is where and what it was.
+    assert_eq!(now.len(), base.len() + 2);
+    let ca: Vec<_> = now.iter().filter(|t| t.0 == "CA").collect();
+    assert_eq!(ca.len(), 2);
+    for (k, row) in [(0usize, ca[0]), (1, ca[1])] {
+        let (first, rows) = block_span(&spans, k).unwrap();
+        assert_eq!(now[first].0, "CA", "the tag is the first row of the span");
+        assert_eq!(&now[first], row);
+        assert_eq!(now[first].2, pal::ALERT, "red");
+        assert!(rows >= 3);
+        // The callsign row follows it, directly below, at the same left edge.
+        assert_eq!(now[first + 1].0, ["AAL1", "UAL2"][k]);
+        assert_eq!(now[first].1 .0, now[first + 1].1 .0);
+        assert!(now[first].1 .1 < now[first + 1].1 .1);
+        // The block's own colour is untouched.
+        assert_eq!(now[first + 1].2, pal::TARGET);
+    }
+    let rest: Vec<_> = now.iter().filter(|t| t.0 != "CA").cloned().collect();
+    assert_eq!(rest, base);
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn an_unacknowledged_tag_flashes_an_acknowledged_one_is_solid_and_a_static_frame_is_solid() {
+    let (none, unack, ack) = (
+        AlertState::None,
+        AlertState::Unacknowledged,
+        AlertState::Acknowledged,
+    );
+    let tags = |m: &[BlockAlertMark], f: Flash| {
+        let (l, st, _) = draw_marked(m, f);
+        let n = texts_of(&l)
+            .iter()
+            .filter(|t| t.0 == "CA" || t.0 == "LA" || t.0 == "CA LA")
+            .count();
+        assert_eq!(st.alert_tags as usize, n);
+        n
+    };
+    let pair = [mark(1, unack, none), mark(2, ack, none)];
+    assert_eq!(tags(&pair, Flash::On), 2);
+    assert_eq!(
+        tags(&pair, Flash::Off),
+        1,
+        "only the acknowledged one stays"
+    );
+    assert_eq!(tags(&pair, Flash::Static), 2);
+    // With no acknowledge input the tag is never solid in a live run: it alternates with the time.
+    assert_eq!(flash_at(0), Flash::On);
+    assert_eq!(flash_at(FLASH_HALF_PERIOD_NS - 1), Flash::On);
+    assert_eq!(flash_at(FLASH_HALF_PERIOD_NS), Flash::Off);
+    assert_eq!(flash_at(2 * FLASH_HALF_PERIOD_NS), Flash::On);
+    assert_eq!(flash_at(-1), Flash::Off, "before the epoch too");
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
+    let (none, unack, ack) = (
+        AlertState::None,
+        AlertState::Unacknowledged,
+        AlertState::Acknowledged,
+    );
+    let rows = |m: BlockAlertMark, f: Flash| -> Vec<String> {
+        texts_of(&draw_marked(&[m], f).0)
+            .into_iter()
+            .map(|t| t.0)
+            .filter(|t| t.contains("CA") || t.contains("LA"))
+            .collect()
+    };
+    assert_eq!(rows(mark(1, none, unack), Flash::Static), ["LA"]);
+    assert_eq!(rows(mark(1, unack, unack), Flash::Static), ["CA LA"]);
+    // In the off phase the acknowledged tag stays and the other goes.
+    assert_eq!(rows(mark(1, ack, unack), Flash::Off), ["CA"]);
+    assert_eq!(rows(mark(1, unack, ack), Flash::Off), ["LA"]);
+    assert!(rows(mark(1, none, none), Flash::Static).is_empty());
+    // A mark for an aircraft that is not drawn is ignored.
+    assert!(rows(mark(9, unack, unack), Flash::Static).is_empty());
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
+    let unack = AlertState::Unacknowledged;
+    let none = AlertState::None;
+    let p = proj();
+    let mut t = plain(ORD.0, ORD.1);
+    t.addr = 7;
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    let bad = [mark(5, unack, none), mark(5, unack, none)];
+    assert!(build_traffic_marked(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            alerts: &bad,
+            flash: Flash::Static
+        },
+    )
+    .is_err());
+    // A symbol-only block has no text of its own and still carries the tag.
+    let good = [mark(7, unack, none)];
+    let policy = [TrafficBlockPolicy {
+        address: 7,
+        detail: TrafficBlockDetail::SymbolOnly,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+    }];
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        Some(&policy),
+        &mut spans,
+        &BlockMarks {
+            alerts: &good,
+            flash: Flash::Static,
+        },
+    )
+    .unwrap();
+    let rows = texts_of(&l);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "CA");
+    assert_eq!(block_span(&spans, 0), Some((0, 1)));
 }

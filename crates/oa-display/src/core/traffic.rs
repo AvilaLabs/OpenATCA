@@ -44,6 +44,11 @@
 //! doubt tags ([`DOUBT_FLAGS`]: everything but `CS?` and `REACQ`). A symbol-only block is that tag
 //! line alone, or nothing when no doubt is active. No block level drops a doubt tag.
 //!
+//! A target with an alert has a red tag at the top left of its data block, a row above line 1: `CA`
+//! for a conflict alert, `LA` for a terrain warning ([`BlockAlertMark`], [`build_traffic_marked`]).
+//! The block's own colour does not change. An unacknowledged tag flashes, with [`Flash`] the
+//! frame's phase; an acknowledged one is solid, and a static frame draws every tag solid.
+//!
 //! Data blocks are placed at one fixed offset from the symbol.
 // TODO(LS-401): automatic data block placement without overlap in holding and on final (M8);
 // until then blocks of close targets overlap.
@@ -207,8 +212,9 @@ const NOTICE_FROM_BOTTOM: i32 = 22;
 const NOTICE_PITCH: i32 = 14;
 /// Notices a frame can carry: targets not drawn, targets malformed.
 const NOTICES: usize = 2;
-const MAX_BLOCK_LINES: usize = 4;
-/// Text bytes one target can need: line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
+/// Block lines: the alert tag, then four.
+const MAX_BLOCK_LINES: usize = 5;
+/// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
 /// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV?
 /// ID? FP? LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 104 in all, 128 allowed.
 const BYTES_PER_TARGET: usize = 128;
@@ -741,11 +747,68 @@ impl Default for TrafficStyle {
     }
 }
 
+/// Whether a block's alert tag has been acknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertState {
+    /// No alert of this kind on the aircraft.
+    None,
+    /// Raised and not acknowledged: the tag flashes.
+    Unacknowledged,
+    /// Acknowledged: the tag stays, solid.
+    Acknowledged,
+}
+
+/// The alert tags on one aircraft's data block: red `CA` for a conflict alert, `LA` for a terrain
+/// warning, at the top left of the block. The block's own colour does not change (HF-STD-010A 5.2
+/// keeps flashing red for unacknowledged alarms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockAlertMark {
+    pub address: u32,
+    pub conflict: AlertState,
+    pub terrain: AlertState,
+}
+
+/// How an unacknowledged tag is drawn in this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flash {
+    /// A static frame (a still, a report, a source with no clock): every tag is drawn solid.
+    Static,
+    /// A live frame in the on half of the flash cycle: every tag is drawn.
+    On,
+    /// A live frame in the off half: tags that are not acknowledged are left out, so the next
+    /// frame shows them again. Acknowledged tags stay.
+    Off,
+}
+
+/// Half a flash cycle, nanoseconds: 2 Hz on and off, 1 Hz cycle.
+pub const FLASH_HALF_PERIOD_NS: i64 = 500_000_000;
+
+/// The flash phase of the frame at `t_ns`: a pure function of the time, so a frame never depends
+/// on the one before it. A caller with no acknowledge input passes its frame time and the tags
+/// keep flashing; a caller with a still passes [`Flash::Static`].
+pub fn flash_at(t_ns: i64) -> Flash {
+    if t_ns.div_euclid(FLASH_HALF_PERIOD_NS) % 2 == 0 {
+        Flash::On
+    } else {
+        Flash::Off
+    }
+}
+
+/// Alert tags for one frame. `alerts` is strictly increasing by address and need not cover every
+/// target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockMarks<'a> {
+    pub alerts: &'a [BlockAlertMark],
+    pub flash: Flash,
+}
+
 /// What a traffic build drew and left out, by reason (E6). A7.2: cold struct, size guard waived
 /// (one per frame).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrafficStats {
     pub drawn: u32,
+    /// Alert tags (`CA`, `LA`) drawn this frame, a tag in its off phase not counted.
+    pub alert_tags: u32,
     /// Targets whose complete data block was allowed by the caller's current-view policy.
     pub full_blocks: u32,
     /// Targets shown with only their known altitude.
@@ -1378,6 +1441,27 @@ fn draw_emergency_word(
     )
 }
 
+/// The alert tags that show in this frame, as the row of text above the block, or an empty text.
+fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) {
+    let Some(mark) = mark else { return };
+    let shown = |state: AlertState| match state {
+        AlertState::None => false,
+        AlertState::Acknowledged => true,
+        AlertState::Unacknowledged => flash != Flash::Off,
+    };
+    let mut first = true;
+    for (state, tag) in [(mark.conflict, "CA"), (mark.terrain, "LA")] {
+        if shown(state) {
+            if !first {
+                text_push_char(b, b' ');
+            }
+            text_push_str(b, tag);
+            first = false;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_data_block(
     list: &mut DisplayList,
     center: (i32, i32),
@@ -1385,10 +1469,26 @@ fn draw_data_block(
     detail: TrafficBlockDetail,
     reacquired: bool,
     no_circle: bool,
+    alert: (Option<&BlockAlertMark>, Flash),
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     let mut at = add(center, px(BLOCK_DX), px(BLOCK_DY));
     let mut text = text_new();
+    // The alert tags are the first row of the block, a line above it, at every detail level.
+    alert_tags_text(&mut text, alert.0, alert.1);
+    if !text_is_empty(&text) {
+        push_text(
+            list,
+            add(at, 0, -px(BLOCK_PITCH)),
+            BLOCK_SIZE,
+            ALIGN_LEFT,
+            palette::ALERT,
+            LAYER_BLOCK,
+            text_str(&text),
+        )?;
+        stats.alert_tags = stats.alert_tags.saturating_add(1);
+        text_clear(&mut text);
+    }
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
@@ -1541,7 +1641,7 @@ pub fn build_traffic_with_policy(
     st: &TrafficStyle,
     policy: Option<&[TrafficBlockPolicy]>,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_inner(l, proj, ell, set, st, policy, None)
+    build_traffic_inner(l, proj, ell, set, st, policy, None, None)
 }
 
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
@@ -1555,9 +1655,27 @@ pub fn build_traffic_spans(
     policy: Option<&[TrafficBlockPolicy]>,
     spans: &mut BlockSpans,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans))
+    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans), None)
 }
 
+/// [`build_traffic_spans`] with the alert tags of `marks`: a red `CA` or `LA` at the top left of
+/// the data block of each marked aircraft that is drawn. The tag row is the first row of the
+/// block's span. Marks naming an aircraft that is not in the set are ignored.
+#[allow(clippy::too_many_arguments)]
+pub fn build_traffic_marked(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    policy: Option<&[TrafficBlockPolicy]>,
+    spans: &mut BlockSpans,
+    marks: &BlockMarks<'_>,
+) -> Result<TrafficStats, DisplayError> {
+    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans), Some(marks))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_traffic_inner(
     l: &mut DisplayList,
     proj: &Projection,
@@ -1566,8 +1684,22 @@ fn build_traffic_inner(
     st: &TrafficStyle,
     policy: Option<&[TrafficBlockPolicy]>,
     mut spans: Option<&mut BlockSpans>,
+    marks: Option<&BlockMarks<'_>>,
 ) -> Result<TrafficStats, DisplayError> {
     style_check(st)?;
+    if let Some(marks) = marks {
+        if marks.alerts.len() > MAX_TARGETS
+            || marks.alerts.windows(2).any(|pair| {
+                pair.first()
+                    .zip(pair.get(1))
+                    .is_some_and(|(left, right)| left.address >= right.address)
+            })
+        {
+            return Err(DisplayError::BadView(
+                "alert marks are not strictly address-sorted",
+            ));
+        }
+    }
     if let Some(spans) = spans.as_deref_mut() {
         spans.first.clear();
         spans.rows.clear();
@@ -1658,7 +1790,14 @@ fn build_traffic_inner(
             }
         }
         let block_first = l.texts.x.len();
-        draw_data_block(l, c, t, detail, reacq, no_circle, &mut stats)?;
+        let mark = marks.and_then(|m| {
+            m.alerts
+                .binary_search_by_key(&t.addr, |entry| entry.address)
+                .ok()
+                .and_then(|index| m.alerts.get(index))
+        });
+        let flash = marks.map_or(Flash::Static, |m| m.flash);
+        draw_data_block(l, c, t, detail, reacq, no_circle, (mark, flash), &mut stats)?;
         if let Some(spans) = spans.as_deref_mut() {
             if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
                 *first = u32::try_from(block_first).unwrap_or(u32::MAX);
