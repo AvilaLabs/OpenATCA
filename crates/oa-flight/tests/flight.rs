@@ -1648,3 +1648,56 @@ fn a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight() 
     assert_eq!(apply(&mut t, &doubt(k, 2_000, DOUBT_ALL)), Outcome::Applied);
     assert_eq!(flight_get(&t, &k).unwrap().doubt, DOUBT_ALL);
 }
+
+// A table writes a slot when the slot is first issued; the oracle is the table as it was built,
+// every slot written free at construction (the lazy table padded out to its capacity). Both take
+// the same operations and must agree on every digest, count, flight and audit.
+// REQ: OA-FLT-013
+#[test]
+fn a_table_that_writes_slots_as_issued_equals_one_written_whole() {
+    for seed in 1..=300u64 {
+        let mut r = Rng(seed * 0x9e37_79b9 + 7);
+        let config = FlightConfig {
+            capacity: 6,
+            ..cfg()
+        };
+        let mut lazy = flights_new(&config).unwrap();
+        let mut whole = flights_new(&config).unwrap();
+        assert!(lazy.flights.is_empty() && lazy.flights.capacity() >= config.capacity);
+        whole.flights.resize(config.capacity, FLIGHT_FREE);
+        assert_eq!(flights_digest(&lazy), flights_digest(&whole));
+        for step in 0..60 {
+            let o = random_op(&mut r);
+            let (a, b) = (flights_apply(&mut lazy, &o), flights_apply(&mut whole, &o));
+            assert_eq!(a, b);
+            if step % 9 == 8 {
+                let now = lazy.clock_ms;
+                assert_eq!(
+                    flights_sweep(&mut lazy, now, 400_000, 150_000),
+                    flights_sweep(&mut whole, now, 400_000, 150_000)
+                );
+            }
+            if r.below(12) == 0 {
+                let k = gk(1 + r.below(7) as u128);
+                let now = lazy.clock_ms;
+                assert_eq!(
+                    flights_remove(&mut lazy, &k, now, REM_EXPLICIT),
+                    flights_remove(&mut whole, &k, now, REM_EXPLICIT)
+                );
+            }
+            flights_log_clear(&mut lazy);
+            flights_log_clear(&mut whole);
+            flights_check(&lazy).unwrap();
+            flights_check(&whole).unwrap();
+            assert_eq!(flights_digest(&lazy), flights_digest(&whole));
+            assert_eq!(flights_len(&lazy), flights_len(&whole));
+            assert_eq!(lazy.stats, whole.stats);
+            // The written part is the whole table's, and the rest is free and past it.
+            assert_eq!(lazy.flights[..], whole.flights[..lazy.flights.len()]);
+            assert!(whole.flights[lazy.flights.len()..]
+                .iter()
+                .all(|f| f.key.kind == KEY_FREE));
+            assert!(lazy.flights.len() <= config.capacity);
+        }
+    }
+}

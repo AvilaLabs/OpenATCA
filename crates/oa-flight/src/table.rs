@@ -1,6 +1,5 @@
 //! The table: construction, lookup, removal, the audit and the digest. Core (pure).
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::index::{
@@ -46,7 +45,9 @@ pub fn flights_new(cfg: &FlightConfig) -> Result<FlightTable, FlightError> {
     let free: Vec<u32> = (0..n).rev().collect();
     Ok(FlightTable {
         cfg: *cfg,
-        flights: vec![FLIGHT_FREE; cfg.capacity],
+        // Room for every slot, written as slots are first issued (see `flight_add`): a table
+        // that never holds a flight touches none of it. Every slot not yet written is free.
+        flights: Vec::with_capacity(cfg.capacity),
         free,
         by_key: new_index(cfg.capacity),
         by_addr: new_index(cfg.capacity),
@@ -226,6 +227,11 @@ pub(crate) fn flight_add(t: &mut FlightTable, key: &FlightKey) -> Option<u32> {
     if !index_insert(&mut t.by_key, hash_key(key), slot) {
         t.free.push(slot);
         return None;
+    }
+    // Slots come off the free stack lowest first, so a slot never written is the next one past
+    // the written part; writing it is a push inside the reserved room.
+    while t.flights.len() <= slot as usize && t.flights.len() < t.cfg.capacity {
+        t.flights.push(FLIGHT_FREE);
     }
     if let Some(f) = t.flights.get_mut(slot as usize) {
         *f = FLIGHT_FREE;
@@ -506,6 +512,10 @@ pub fn flights_digest(t: &FlightTable) -> u64 {
     for f in &t.flights {
         h.flight(f);
     }
+    // The slots not yet written are free, and count as the free flights they are.
+    for _ in t.flights.len()..t.cfg.capacity {
+        h.flight(&FLIGHT_FREE);
+    }
     for r in &t.refusals {
         h.key(&r.key);
         h.u64(r.ts_ms as u64);
@@ -776,8 +786,15 @@ fn chain_audit(t: &FlightTable) -> Result<(), FlightError> {
 /// every removal is in the log or counted as blocked. Core (pure), one pass over the table.
 pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
     let inv = FlightError::Invariant;
-    if t.flights.len() != t.cfg.capacity {
-        return Err(inv("flights length is the capacity"));
+    if t.flights.len() > t.cfg.capacity {
+        return Err(inv("flights length is within the capacity"));
+    }
+    // A slot not yet written is free: on the free stack once.
+    for i in t.flights.len()..t.cfg.capacity {
+        let slot = u32::try_from(i).map_err(|_| inv("slot number"))?;
+        if t.free.iter().filter(|&&s| s == slot).count() != 1 {
+            return Err(inv("a free slot is on the free stack once"));
+        }
     }
     let mut used = 0usize;
     for (i, f) in t.flights.iter().enumerate() {

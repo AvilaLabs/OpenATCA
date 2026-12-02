@@ -6210,11 +6210,11 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut runtime);
         let report = prefault_all(&mut runtime);
         assert_eq!(report.reserved_bytes, reserved);
-        // At start only the flight slots and the free stack hold elements; every other table
-        // is all spare capacity.
+        // At start only the flight free stack holds elements (the flight slots are written as
+        // they are first issued); every other table is all spare capacity, which the guard writes.
         let mut used = 0;
         for (name, table) in &report.tables {
-            if matches!(*name, "flights.flights" | "flights.free") {
+            if matches!(*name, "flights.free") {
                 assert_eq!(table.spare_bytes, 0, "{name}");
                 used += table.reserved_bytes;
             } else {
@@ -6224,7 +6224,7 @@ mod memory_guard_tests {
         assert_eq!(report.prefaulted_bytes, reserved - used);
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_613_600, 12_352, 8_601_248)
+            (8_613_600, 64, 8_613_536)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
