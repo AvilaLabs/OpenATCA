@@ -717,6 +717,7 @@
     "OA-RWY-019",
     "OA-RWY-020",
     "OA-RWY-021",
+    "OA-RWY-030",
     "OA-SAF-001",
     "OA-SAF-002",
     "OA-SAF-003",
@@ -5017,7 +5018,8 @@
         "OA-RWY-020",
         "OA-RWY-021",
         "OA-ENC-023",
-        "OA-CA-060"
+        "OA-CA-060",
+        "OA-RWY-030"
       ],
       "source_refs": [
         {
@@ -5075,6 +5077,10 @@
         {
           "document": "crates/oa-flight/src/trajectory.rs",
           "locator": "shared route walk, bounded profile offsets and sampled trajectory outputs"
+        },
+        {
+          "document": "docs/requirements/safety-nets.md",
+          "locator": "OA-RWY-030"
         }
       ],
       "verification_refs": [
@@ -5382,6 +5388,16 @@
           "requirement_id": "OA-CA-060",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
           "test_name": "an_expired_control_is_shown_as_ended_for_sixty_seconds"
+        },
+        {
+          "requirement_id": "OA-RWY-030",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
+          "test_name": "a_blunder_goes_from_caution_to_warning_at_1_2_second_cadence"
+        },
+        {
+          "requirement_id": "OA-RWY-030",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
+          "test_name": "a_gap_longer_than_4_8_seconds_is_degraded_per_aircraft_and_on_the_strip"
         }
       ],
       "proof_refs": [
@@ -16615,6 +16631,12 @@
       "function": "runway_assignment_verification",
       "hazard_id": "HZ-CA-001",
       "rationale": "Engineering safety candidate: incomplete identity, malformed geometry, capacity overflow or partial output could bind an ARV result to the wrong flight or path. The bounded pure core preserves the full supplied identity and refuses before output mutation. The tests establish synthetic API behavior only; caller source binding and operational warning delivery are not implemented."
+    },
+    {
+      "id": "OA-RWY-030",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "Engineering safety candidate: the session must run the parallel-final monitor for every adapted pair, refuse to start on a pair it cannot prepare, mark a stale aircraft degraded rather than clear, and show the same state on the strip, marker and NTZ band. A missing or silently clear monitor could leave an NTZ blunder unalerted. Synthetic and one development recorded hour establish the wiring only, not operational adaptation accuracy."
     },
     {
       "id": "OA-SAF-001",
