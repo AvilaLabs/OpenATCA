@@ -6,26 +6,41 @@ The rule here: a memory shortfall must show at start, before traffic is accepted
 
 ## Prefault at start
 
-`tools/oa-regional-session/src/memory_guard.rs` writes the spare capacity of every preallocated
-table once per page, after the runtime is built and before the first input. It writes zeroed
+`tools/oa-regional-session/src/memory_guard.rs` writes the spare capacity of every reserved table
+once per page, after the runtime is built and before the first input. It writes zeroed
 `MaybeUninit` slots only, so lengths and contents never change and no `unsafe` is involved.
-Tables are listed through the `ReservedTables` trait, which the scale tool's memory report can
-share. The switch is `MemoryGuardProfile::prefault_at_start`, default **false**.
 
-TODO: turn `prefault_at_start` on when the capacity-shrink train lands (the reserved tables total
-about 1.6 GiB today, 1,152 MiB of it candidate pairs). Move the field into `RegionalRunProfile`,
-implement `ReservedTables` for the runtime (CaState, tracker columns, alert logs, flight table,
-whose fields are private to their owners), and call `prefault_all` then log `start_line`.
+- Tables are listed through the `ReservedTables` trait. It is implemented for `RegionalRuntime`
+  (`runtime.rs`), which visits `Surveillance` (`surveillance.rs`), the flight table
+  (`flight.rs`), the filed-plan table (`nam_flight.rs`), the route store and the runtime's own
+  `views`, `observed` and `known_flights`. Crates that cannot depend on the session offer their
+  tables through a plain visitor: `oa_ca::ca_visit_reserved` (14 conflict-alert tables) and
+  `oa_track::tracker_visit_reserved` (the 6 columns of the ended-track log). The scale tool's
+  memory report can read the same list.
+- Source-scan tests fail if a `with_capacity` or `table(..)` table is added to a constructor and
+  not to its visitor.
+- The switch is `RegionalRunProfile::prefault_at_start`. It is false in the default, recorded and
+  scale profiles, and true in `OPERATOR_REGIONAL_RUN_PROFILE`, which the operated console uses.
+
+Not covered, because they are not preallocated `Vec`s with spare capacity: the per-track columns
+of the tracker and the flight slots are built filled (`vec![x; n]`; a zero fill is committed lazily
+by the kernel, an existing element cannot be rewritten without changing code that must stay
+byte-identical); the scope replay and display lists; the declutter grid; and the final-monitor
+tables, which are sized from the adaptation at configure time.
 
 ## Start-time line
 
-`start_line` gives one line: `memory: reserved=<bytes> prefaulted=<bytes> ceiling=<bytes|unknown>
-headroom=<bytes>`. A negative headroom means the reservation exceeds the ceiling.
+The session prints one line to stderr before any input:
+
+    memory: reserved=<bytes> prefaulted=<bytes> ceiling=<bytes|unknown> [headroom=<bytes>]
+
+`ceiling` is the cgroup `memory.max` of the process. A negative headroom means the reservation
+exceeds the ceiling.
 
 ## Operator note: ceiling and no swap
 
 `docs/deploy/oa-regional-session.service` sets `MemoryMax`, `MemoryHigh` and `MemorySwapMax=0`.
-Set `MemoryMax` to the measured peak plus 25 percent and `MemoryHigh` a little below it. With
-prefault on, the session refuses to start if the prefault cannot complete inside the ceiling: the
-cgroup kills it at start. That is a visible start failure, which is intended; a technician should
-read it as "not enough memory for this profile", never retry with a larger swap.
+The values come from the measured peak plus 25 percent; the unit cites the measurement run.
+With prefault on, the session refuses to start if the prefault cannot complete inside the
+ceiling: the cgroup kills it at start. That is a visible start failure, which is intended; read
+it as "not enough memory for this profile". Do not raise swap to get past it.
