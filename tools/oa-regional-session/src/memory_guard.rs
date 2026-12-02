@@ -13,21 +13,12 @@ use std::mem::{size_of, MaybeUninit};
 pub const PAGE_BYTES: usize = 4096;
 
 /// Run-time switch, carried beside the run profile until it can live inside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryGuardProfile {
     /// Write every page of every reserved table before admitting input.
     pub prefault_at_start: bool,
     /// Cgroup `MemoryMax` of the session unit, when known, for the start-time line.
     pub ceiling_bytes: Option<u64>,
-}
-
-impl Default for MemoryGuardProfile {
-    fn default() -> Self {
-        Self {
-            prefault_at_start: false,
-            ceiling_bytes: None,
-        }
-    }
 }
 
 /// What one table reserved and what was written.
@@ -70,16 +61,16 @@ impl<T> Prefault for Vec<T> {
             let spare = self.spare_capacity_mut();
             let last = spare.len();
             let stride = stride_slots(size);
-            let mut index = 0;
-            while index < last {
-                spare[index] = MaybeUninit::zeroed();
+            for slot in spare.iter_mut().step_by(stride) {
+                *slot = MaybeUninit::zeroed();
                 writes += 1;
-                index += stride;
             }
             // The final slot closes the tail page when the stride skipped past it.
             if last > 0 && (last - 1) % stride != 0 {
-                spare[last - 1] = MaybeUninit::zeroed();
-                writes += 1;
+                if let Some(slot) = spare.last_mut() {
+                    *slot = MaybeUninit::zeroed();
+                    writes += 1;
+                }
             }
         }
         TableReport {
@@ -289,7 +280,7 @@ mod tests {
         let (ca, cb) = (o.a.capacity(), o.b.capacity());
         let r = prefault_all(&mut o);
         assert_eq!(r.tables.len(), 2);
-        assert_eq!(r.tables[0].0, "a");
+        assert_eq!(r.tables.first().map(|t| t.0), Some("a"));
         assert_eq!(r.reserved_bytes, ca * 8 + cb);
         assert_eq!(r.prefaulted_bytes, (ca - 10) * 8 + cb);
         assert_eq!(reserved_bytes(&mut o), ca * 8 + cb);
