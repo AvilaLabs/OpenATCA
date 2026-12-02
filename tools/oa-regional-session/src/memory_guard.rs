@@ -113,14 +113,23 @@ pub fn parse_memory_max(text: &str) -> Option<u64> {
     text.trim().parse::<u64>().ok()
 }
 
-/// The memory ceiling of this process's cgroup (`MemoryMax=` of its unit), when it has one.
-pub fn cgroup_ceiling_bytes() -> Option<u64> {
-    // seal-allow: a /proc file naming this process's own cgroup; it holds no sealed data.
-    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+/// The memory ceiling named by a `/proc/<pid>/cgroup`-style file and the cgroup root holding
+/// `<path>/memory.max`, when the cgroup has one.
+pub fn ceiling_from_files(cgroup_file: &std::path::Path, root: &std::path::Path) -> Option<u64> {
+    // seal-allow: a /proc file naming the process's own cgroup; it holds no sealed data.
+    let cgroups = std::fs::read_to_string(cgroup_file).ok()?;
     let path = parse_cgroup_path(&cgroups)?;
-    let file = format!("/sys/fs/cgroup{path}/memory.max");
+    let file = root.join(path.trim_start_matches('/')).join("memory.max");
     // seal-allow: the cgroup's own memory.max control file; it holds no sealed data.
     parse_memory_max(&std::fs::read_to_string(file).ok()?)
+}
+
+/// The memory ceiling of this process's cgroup (`MemoryMax=` of its unit), when it has one.
+pub fn cgroup_ceiling_bytes() -> Option<u64> {
+    ceiling_from_files(
+        std::path::Path::new("/proc/self/cgroup"),
+        std::path::Path::new("/sys/fs/cgroup"),
+    )
 }
 
 /// Totals across every table, with per-table lines in visit order.
@@ -375,5 +384,44 @@ mod tests {
         assert_eq!(parse_memory_max("5368709120\n"), Some(5_368_709_120));
         assert_eq!(parse_memory_max("max\n"), None);
         assert_eq!(parse_memory_max(""), None);
+    }
+
+    #[test]
+    fn ceiling_is_read_from_the_cgroup_files() {
+        let dir = std::env::temp_dir().join(format!("oa-memguard-{}", std::process::id()));
+        let unit = dir.join("sys/system.slice/oa.service");
+        std::fs::create_dir_all(&unit).unwrap();
+        let proc_file = dir.join("cgroup");
+        std::fs::write(&proc_file, "0::/system.slice/oa.service\n").unwrap();
+        std::fs::write(unit.join("memory.max"), "147849216\n").unwrap();
+        let root = dir.join("sys");
+        assert_eq!(ceiling_from_files(&proc_file, &root), Some(147_849_216));
+        std::fs::write(unit.join("memory.max"), "max\n").unwrap();
+        assert_eq!(ceiling_from_files(&proc_file, &root), None);
+        assert_eq!(ceiling_from_files(&dir.join("absent"), &root), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A real process never has a one-byte or zero-byte ceiling.
+        assert!(!matches!(cgroup_ceiling_bytes(), Some(0 | 1)));
+    }
+
+    #[test]
+    fn touch_slots_writes_the_exact_indices() {
+        let mut seen = Vec::new();
+        assert_eq!(touch_slots(8, 600, &mut |i| seen.push(i)), 3);
+        assert_eq!(seen, vec![0, 512, 599]);
+        seen.clear();
+        assert_eq!(touch_slots(8, 513, &mut |i| seen.push(i)), 2);
+        assert_eq!(seen, vec![0, 512]);
+        seen.clear();
+        assert_eq!(touch_slots(8, 512, &mut |i| seen.push(i)), 2);
+        assert_eq!(seen, vec![0, 511]);
+        seen.clear();
+        assert_eq!(touch_slots(8, 1, &mut |i| seen.push(i)), 1);
+        assert_eq!(seen, vec![0]);
+        seen.clear();
+        assert_eq!(touch_slots(8192, 3, &mut |i| seen.push(i)), 3);
+        assert_eq!(seen, vec![0, 1, 2]);
+        assert_eq!(touch_slots(0, 5, &mut |_| {}), 0);
+        assert_eq!(touch_slots(8, 0, &mut |_| {}), 0);
     }
 }
