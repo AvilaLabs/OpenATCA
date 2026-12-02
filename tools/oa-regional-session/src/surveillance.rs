@@ -355,6 +355,9 @@ pub struct Surveillance {
     frames: usize,
     completed: bool,
     failed: bool,
+    /// The frame's row buffers, kept between frames so each frame reuses them instead of
+    /// allocating and freeing them; `None` until the first frame, and after a frame that failed.
+    frame_scratch: Option<FrameScratch>,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -452,6 +455,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         frames: source.frames,
         completed: source.completed,
         failed: source.failed,
+        frame_scratch: None,
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
@@ -795,6 +799,33 @@ pub(crate) struct OverlayPrimitiveCounts {
 pub(crate) struct SurveillanceTextRow {
     pub text: String,
     pub bounds: TextBounds,
+}
+
+/// The row buffers of one frame that do not leave the frame, each sized for `max_tracks` rows: the
+/// tracker snapshot, the conflict-alert rows and the terrain-warning rows. Cleared, not freed, at
+/// the end of a frame (OA-TRK-421 style buffer sizing; a full buffer is refused as it was).
+struct FrameScratch {
+    snapshot: TrackOutput,
+    ca_rows: Vec<CaTrack>,
+    msaw_rows: Vec<oa_msaw::MsawTrack>,
+}
+
+impl FrameScratch {
+    fn new(max_tracks: usize) -> Self {
+        Self {
+            snapshot: output_new(max_tracks),
+            ca_rows: Vec::with_capacity(max_tracks),
+            msaw_rows: Vec::with_capacity(max_tracks),
+        }
+    }
+
+    /// Empty, as a new one is: no rows and no overflow count.
+    fn clear(&mut self) {
+        output_clear(&mut self.snapshot);
+        self.snapshot.overflow = 0;
+        self.ca_rows.clear();
+        self.msaw_rows.clear();
+    }
 }
 
 struct PreparedFrameRows {
@@ -1257,6 +1288,7 @@ pub fn surveillance_new_with_profile_and_ca(
         frames: 0,
         completed: true,
         failed: false,
+        frame_scratch: None,
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
@@ -2513,14 +2545,19 @@ fn prepare_current_frame_rows(
         .filter(|address| !last.contains_key(address))
         .collect();
     let live_now: BTreeSet<u32> = newest.keys().copied().collect();
+    let mut scratch = s
+        .frame_scratch
+        .take()
+        .unwrap_or_else(|| FrameScratch::new(s.profile.max_tracks));
+    scratch.clear();
     let mut prepared = PreparedFrameRows {
         live_without_row,
         live_now,
-        snapshot: output_new(s.profile.max_tracks),
-        ca_rows: Vec::with_capacity(s.profile.max_tracks),
+        snapshot: scratch.snapshot,
+        ca_rows: scratch.ca_rows,
         tracks: Vec::with_capacity(s.profile.max_tracks),
         flags: Vec::with_capacity(s.profile.max_tracks),
-        msaw_rows: Vec::with_capacity(s.profile.max_tracks),
+        msaw_rows: scratch.msaw_rows,
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
         msaw_rate_unknown_rows: 0,
@@ -3627,6 +3664,11 @@ fn surveillance_finish_with_policy(
         tracks.clear();
         flags.clear();
     }
+    s.frame_scratch = Some(FrameScratch {
+        snapshot,
+        ca_rows,
+        msaw_rows,
+    });
     Ok(SurveillanceFrame {
         time_ns,
         raster_rendered: s.profile.render_scope,
@@ -12410,6 +12452,37 @@ mod tests {
             MAX_DRAIN_ROWS
         );
     }
+    // The frame's scratch buffers are emptied for the next frame as a new set is: no rows, no
+    // overflow count, the same room.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_frame_scratch_is_cleared_to_a_new_ones_state_and_keeps_its_room() {
+        let mut scratch = FrameScratch::new(4);
+        let snapshot_at = scratch.snapshot.t_ns.as_ptr();
+        let ca_at = scratch.ca_rows.as_ptr();
+        scratch.snapshot.overflow = 3;
+        scratch.snapshot.t_ns.push(1);
+        scratch.ca_rows.push(CaTrack {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            addr: 1,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 0.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: 0,
+        });
+        scratch.clear();
+        let fresh = FrameScratch::new(4);
+        assert_eq!(scratch.snapshot, fresh.snapshot);
+        assert!(scratch.ca_rows.is_empty() && scratch.msaw_rows.is_empty());
+        assert_eq!(scratch.snapshot.t_ns.as_ptr(), snapshot_at);
+        assert_eq!(scratch.ca_rows.as_ptr(), ca_at);
+        assert_eq!(scratch.ca_rows.capacity(), fresh.ca_rows.capacity());
+    }
+
     // The display list is reserved only for a profile that draws: an analysis-only session holds
     // none (every column empty and unreserved), and one that draws keeps its map, traffic and
     // alert reservation. Mutation killed: reserving the list when the scope is not drawn.

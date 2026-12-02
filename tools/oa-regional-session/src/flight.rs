@@ -1152,7 +1152,9 @@ pub fn flight_views_for_address(
             driver.stats.anonymous_address_queries.saturating_add(1);
         return view_result(FlightViewStatus::UnknownFlight, 0, 0);
     }
-    let mut claimed = Vec::with_capacity(driver.capacity);
+    // Grown to the claimants found, up to the table's capacity: most addresses claim none or one,
+    // and a reservation of the whole table (6 MiB at 8,192 flights) per query is never written.
+    let mut claimed = Vec::new();
     let claimant_info =
         flights_claiming_address(&driver.table, address, &mut claimed, driver.capacity);
     if claimant_info.total == 0 {

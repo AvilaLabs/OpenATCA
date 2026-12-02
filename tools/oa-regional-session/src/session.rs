@@ -66,16 +66,35 @@ pub(crate) struct PreparedCutoff {
 }
 
 impl PreparedCutoff {
+    #[cfg(test)]
     pub(crate) fn new(
         receipt_ns: i64,
         source_clock_regressions: u64,
         budget: CutoffBudget,
     ) -> Self {
+        Self::with_buffer(
+            receipt_ns,
+            source_clock_regressions,
+            budget,
+            Vec::with_capacity(budget.limit()),
+        )
+    }
+
+    /// A cutoff over a buffer the caller keeps between cutoffs: emptied here and
+    /// reserved up to the budget's limit, so a buffer already that large allocates nothing.
+    pub(crate) fn with_buffer(
+        receipt_ns: i64,
+        source_clock_regressions: u64,
+        budget: CutoffBudget,
+        mut buffer: Vec<NormalizedEvent>,
+    ) -> Self {
+        buffer.clear();
+        buffer.reserve_exact(budget.limit());
         Self {
             receipt_ns,
             source_clock_regressions,
             budget,
-            retained: Vec::with_capacity(budget.limit()),
+            retained: buffer,
             audit: CutoffAudit::default(),
         }
     }
@@ -630,6 +649,39 @@ mod profile_limit_tests {
             u16::try_from(MAX_EVENTS_PER_RECEIPT + 1)
                 .map_err(|error| format!("test input count fits u16: {error}"))?
         );
+        Ok(())
+    }
+
+    // A step's event buffer is kept and reused: a buffer the size of the budget is emptied and
+    // handed on without a new allocation, a smaller or empty one is grown to it, and the group
+    // still refuses the event past the budget (OA-REG-018, buffer sizing as OA-REG-061).
+    // REQ: OA-REG-018
+    #[test]
+    fn a_kept_cutoff_buffer_is_reused_emptied_and_still_bounded() -> Result<(), String> {
+        let budget = super::CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)
+            .map_err(|error| format!("declared profile budget is valid: {error:?}"))?;
+        let mut first = super::PreparedCutoff::new(1, 0, budget);
+        first
+            .push_other_critical(same_receipt_event(1))
+            .map_err(|error| format!("first event fits: {error:?}"))?;
+        let kept = first.into_batch().events;
+        let (at, capacity) = (kept.as_ptr(), kept.capacity());
+        assert!(capacity >= budget.limit());
+        let mut second = super::PreparedCutoff::with_buffer(2, 0, budget, kept);
+        assert!(second.retained().is_empty());
+        assert_eq!((second.retained().as_ptr(), second.retained.capacity()), (at, capacity));
+        for sequence in 0..budget.limit() as u64 {
+            second
+                .push_other_critical(same_receipt_event(sequence))
+                .map_err(|error| format!("event within budget: {error:?}"))?;
+        }
+        assert_eq!(second.retained.as_ptr(), at);
+        assert_eq!(
+            second.push_other_critical(same_receipt_event(0)),
+            Err(super::SessionError::ReceiptGroupFull)
+        );
+        let grown = super::PreparedCutoff::with_buffer(3, 0, budget, Vec::new());
+        assert!(grown.retained.capacity() >= budget.limit());
         Ok(())
     }
 

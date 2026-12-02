@@ -286,6 +286,9 @@ pub struct RegionalRuntime {
     final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame,
     /// Cutoff items refused because the receipt group was already full (OA-REG-018).
     over_budget_refusals: u64,
+    /// The event buffer of the prepared cutoff, kept between steps so each step reuses it; empty
+    /// until the first step, and after a step that failed.
+    cutoff_events: Vec<crate::input::NormalizedEvent>,
 }
 
 impl crate::memory_guard::ReservedTables for RegionalRuntime {
@@ -405,6 +408,7 @@ impl RegionalRuntime {
             final_monitor: self.final_monitor.checkpoint()?,
             final_monitor_display: self.final_monitor_display.checkpoint()?,
             over_budget_refusals: self.over_budget_refusals,
+            cutoff_events: Vec::new(),
         })
     }
 }
@@ -2106,6 +2110,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         final_monitor: final_session,
         final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame::not_configured(),
         over_budget_refusals: 0,
+        cutoff_events: Vec::new(),
     })
 }
 
@@ -2264,8 +2269,12 @@ fn execute(
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
     let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
     let mut controller_dispatches = Vec::with_capacity(budget.limit().min(batch.events.len()));
-    let mut prepared =
-        PreparedCutoff::new(batch.receipt_ns, batch.source_clock_regressions, budget);
+    let mut prepared = PreparedCutoff::with_buffer(
+        batch.receipt_ns,
+        batch.source_clock_regressions,
+        budget,
+        std::mem::take(&mut runtime.cutoff_events),
+    );
     let source_only_phase = !batch.events.is_empty() && batch.events.iter().all(is_phase_candidate);
     let mut pending_unmatched_phases = 0u64;
     let mut pending_stale_phases = 0u64;
@@ -2518,6 +2527,7 @@ fn execute(
     let prepared_batch = prepared.into_batch();
     let input = summarize_input_batch_with_budget(&prepared_batch, budget)
         .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
+    runtime.cutoff_events = prepared_batch.events;
     // Flight ownership presentation currently requires an explicitly selected flight. Per-flight
     // snapshots below preserve every owner; no arbitrary 'first' flight is promoted to selection.
     let track_health_period_ns = surveillance::SECOND_NS;
