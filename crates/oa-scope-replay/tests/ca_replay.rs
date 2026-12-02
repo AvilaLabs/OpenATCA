@@ -329,12 +329,14 @@ fn the_horizontal_and_vertical_limits_are_three_nautical_miles_and_a_thousand_fe
     // 500 ft apart is a conflict, 2,000 ft apart is not.
     assert_eq!(head_on(0.0, 10_500.0), 1);
     assert_eq!(head_on(0.0, 12_000.0), 0);
-    // Low aircraft are inside the volume: it reaches below sea level.
-    let low = alerts(
-        ac(0.0, 0.0, 200.0, 0.0, 500.0),
-        ac(10_000.0, 0.0, -200.0, 0.0, 500.0),
-    );
-    assert_eq!(low, 1);
+    // Low aircraft are inside the volume, and it reaches below sea level (a field below it).
+    for alt in [500.0, -1_000.0] {
+        let low = alerts(
+            ac(0.0, 0.0, 200.0, 0.0, alt),
+            ac(10_000.0, 0.0, -200.0, 0.0, alt),
+        );
+        assert_eq!(low, 1, "at {alt} ft");
+    }
 }
 
 // REQ: OA-DSP-027

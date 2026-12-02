@@ -2,3 +2,4 @@
 # The test in tests/targets.rs lists every bin and example target of the workspace from the
 # manifests and the source layout; each must use `oa_sealed` or be listed here with a reason.
 # An entry that no longer exists, or that uses the guard after all, fails the test.
+example:readme_media reads no input: it writes an invented airspace snapshot and an invented ADS-B clip for the README pictures

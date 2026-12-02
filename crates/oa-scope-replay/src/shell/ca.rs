@@ -22,6 +22,8 @@ use oa_display::traffic::{
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_table_new, StateTable};
 
+/// Both doubts of a track.
+const F_BOTH: u8 = F_COAST | F_UNCERTAIN;
 /// Knots to metres a second.
 const KT_MPS: f64 = 1852.0 / 3600.0;
 /// Right margin and row of the status line, pixels: in the legend strip, clear of the legend.
@@ -115,12 +117,12 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
         } else {
             f32::from(vr)
         },
-        flags: (if fl & T_COAST != 0 { F_COAST } else { 0 })
-            | (if fl & T_UNCERTAIN != 0 {
-                F_UNCERTAIN
-            } else {
-                0
-            }),
+        flags: match (fl & T_COAST != 0, fl & T_UNCERTAIN != 0) {
+            (false, false) => 0,
+            (true, false) => F_COAST,
+            (false, true) => F_UNCERTAIN,
+            (true, true) => F_BOTH,
+        },
         ground: AIRBORNE,
     })
 }
