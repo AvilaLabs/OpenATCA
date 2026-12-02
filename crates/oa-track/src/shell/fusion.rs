@@ -7823,9 +7823,9 @@ mod tests {
         let mut fusion = fusion_new_network(&cfg, &sites).unwrap();
         let mut out = output_new(1 << 18);
         let location = (42.15, -87.9);
-        let per_source = 160;
+        let per_source = 100;
         // The pending queue holds `NETWORK_PENDING_MAX` plots, so the sources arrive in groups
-        // of 48 (7,680 plots), one group a bucket, each group's bucket closed before the next.
+        // of 48 (4,800 plots), one group a bucket, each group's bucket closed before the next.
         for (group, sources) in sites.chunks(48).enumerate() {
             for site in sources {
                 let mut rows = plots_on(site, &vec![location; per_source], per_source, 0.0, 7);

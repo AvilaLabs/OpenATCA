@@ -178,12 +178,13 @@ pub const MAX_RADARS: usize = 8;
 /// the product feeds the profile (R4a requirement; the grid size is the product's, not measured
 /// here). Units are consecutive groups of 8 sites in physical-sensor-id order.
 pub const MAX_RADAR_NETWORK_UNITS: usize = 68;
-/// Plots of one source accepted in one bucket in the network profile, 512. Measured on the real
-/// 13 Nov 2026 hour clip (`hour.clip`) over the generated 543-site, 70 NM grid with the first ten
-/// minutes simulated (about 1.17 million plots): the most plots any one site produced in one
-/// 12 s scan was 224 (and 52 in one 1 s bucket), so 2 x 224 = 448, rounded up to the power of two
-/// 512. Plots beyond it are refused and counted per source (`bucket_plot_overflow_radar`).
-pub const NETWORK_RADAR_PLOTS_MAX: usize = 512;
+/// Plots of one source accepted in one bucket (one second) in the network profile, 128. Measured
+/// on the real 13 Nov 2026 hour clip (`hour.clip`) over the generated 543-site, 70 NM grid with
+/// the first ten minutes simulated (about 1.17 million plots): the most plots any one site
+/// produced in one 1 s bucket was 52 (224 in a whole 12 s scan, which the buffers do not hold:
+/// a bucket does), so 2 x 52 = 104, rounded up to the power of two 128. Plots beyond it are
+/// refused and counted per source (`bucket_plot_overflow_radar`).
+pub const NETWORK_RADAR_PLOTS_MAX: usize = 128;
 /// Slots of one source's `(track, source)` freshness map in the network profile, 2,048. The same
 /// run: the most distinct aircraft one site saw in the six scans (`RADAR_INIT_N + 2`) an entry
 /// is kept for was 306, so 2 x 306 = 612, rounded up to the power of two 1,024 live entries; the
