@@ -68,6 +68,7 @@ LOOP_UNWIND_PRESETS = {
             'tracker::proofs::rollback_paths::late_append_stats_projection',
             'tracker::proofs::rollback_paths::late_overflow_output_projection',
             'tracker::proofs::rollback_paths::late_append_output_projection',
+            'tracker::proofs::rollback_paths::probe_late_base_refusal_count_only',
         }),
         "loop_id": _LATE_LOOP_ID_TEMPLATE + "3",
         "bound": 3,
