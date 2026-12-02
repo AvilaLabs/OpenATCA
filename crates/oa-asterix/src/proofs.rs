@@ -4,7 +4,8 @@
 use crate::common::{
     check_lon, decode_ident, encode_ident, ms_to_time128, raw_to_e7, rd, sext, take, time128_to_ms,
 };
-use crate::wire::parse_block;
+use crate::uap::Cat021Edition;
+use crate::wire::walk_block;
 
 // REQ: OA-AST-100
 #[kani::proof]
@@ -85,6 +86,9 @@ fn ident_roundtrip_any_six_octets() {
 /// past the input, a block with LEN three (no record) and a category the crate does not carry.
 /// A block with a record is six octets at least, so no input here reaches a record: the walk of
 /// a record is covered by the item harnesses of `proofs_wire`. Six octets did not finish in 900 s.
+/// The harness calls the walk [`crate::wire::parse_block`] is built on, with a visitor that keeps nothing: with
+/// no record reachable the visitor never runs, so the framing checked is the same, without the
+/// record list whose symbolic growth took the proof past its memory budget.
 // REQ: OA-AST-103
 #[kani::proof]
 #[kani::unwind(2)]
@@ -93,8 +97,11 @@ fn parse_block_any_bytes_up_to_3() {
     let len: usize = kani::any();
     kani::assume(len <= 3);
     let input = &buf[..len];
-    if let Ok(raw) = parse_block(input, 0) {
-        assert!(raw.len > 0 && raw.len <= len);
+    let walked = walk_block(input, 0, Cat021Edition::Ed27, |_, _, _, _| {
+        unreachable!("a block of three octets or fewer has no record")
+    });
+    if let Ok((_, block_len, _)) = walked {
+        assert!(block_len > 0 && block_len <= len);
     }
     kani::cover!(true, "parse_block_any_bytes_up_to_3 reaches its end");
 }
