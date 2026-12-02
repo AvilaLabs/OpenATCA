@@ -425,6 +425,8 @@ struct Run {
     out_overflow: u64,
     identity: Identity,
     rss_mib: f64,
+    /// Per target, the ADS-B reports the full pending queue refused.
+    adsb_lost: Vec<u32>,
     /// Only for a diagnostic run: the assignment log, the forensics and each live track's place
     /// at every second.
     diag: Option<Diag>,
@@ -462,6 +464,7 @@ fn run_world(
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = capacity_fusion(&w.sites, diag);
     let mut trail = Vec::new();
+    let mut adsb_lost = vec![0u32; ts.len()];
     let owned_bytes = fusion_network_owned_bytes(&f);
     let mut out = big_output();
     let mut timing = Timing::default();
@@ -475,7 +478,11 @@ fn run_world(
             let wall = std::time::Instant::now();
             let cpu0 = thread_cpu_ns();
             for m in &reports {
+                let overflowed = fusion_stats(&f).pending_overflow;
                 fusion_adsb(&mut f, m);
+                if fusion_stats(&f).pending_overflow != overflowed {
+                    adsb_lost[(m.addr - ADDR_BASE) as usize] += 1;
+                }
             }
             submit_plots(&mut f, w, feed, until);
             let cpu1 = thread_cpu_ns();
@@ -507,6 +514,7 @@ fn run_world(
         out_overflow: out.overflow,
         identity: identity_audit(&f, ts, feed),
         rss_mib: peak_rss_mib(),
+        adsb_lost,
         diag: diag.then(|| Diag {
             assign: fusion_assign_log(&f).clone(),
             forensics: fusion_forensics(&f).clone(),
@@ -613,6 +621,16 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
         r.tstats.started,
         r.tstats.confirmed,
         r.tstats.ended,
+    );
+    let lost: u64 = r.adsb_lost.iter().map(|&c| u64::from(c)).sum();
+    let losers = r.adsb_lost.iter().filter(|&&c| c > 0).count();
+    let worst = r.adsb_lost.iter().copied().max().unwrap_or(0);
+    s += &format!(
+        "ADS-B reports refused by the full queue: {lost} of {}; {losers} targets lost at least one, \
+         {} lost at least {} of their {run_s} reports, the most by one target {worst}\n",
+        r.stats.adsb_in,
+        r.adsb_lost.iter().filter(|&&c| c as i64 * 10 >= run_s * 9).count(),
+        run_s * 9 / 10,
     );
     for sn in &r.snaps {
         s += &format!(
