@@ -194,7 +194,14 @@ fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
                 let nl = st.lon_cells[b];
                 let m = g.below(u64::from(nl));
                 let lon = -180.0 + 360.0 * m as f64 / f64::from(nl);
-                let step = |x: f64, d: i64| f64::from_bits((x.to_bits() as i64 + d) as u64);
+                // About one float step either side (the same cell edge to within a unit in the last place).
+                let step = |x: f64, d: i64| {
+                    if x == 0.0 {
+                        d as f64 * 1.0e-300
+                    } else {
+                        x * (1.0 + d as f64 * f64::EPSILON)
+                    }
+                };
                 for (dl, dn) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0, 0), (2, -2)] {
                     let (la, lo) = (step(lat, dl), step(lon, dn));
                     if la.abs() < 90.0 && lo.abs() < 180.0 {
@@ -402,6 +409,7 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
     // A fifth of the runs sort with no key table: the comparator that recomputes the key.
     if g.below(5) == 0 {
         new.st.sort_keys = Vec::new();
+        new.st.sort_keys_max = 0;
         seen.fallback_runs += 1;
     }
     let mut rows = make_rows(&mut g, kind, &new.st);
@@ -538,6 +546,7 @@ fn the_sort_takes_the_key_table_when_it_holds_the_candidates_and_the_comparator_
         let mut r = rig(&c, 64);
         if let Some(k) = keys {
             r.st.sort_keys = Vec::with_capacity(k);
+            r.st.sort_keys_max = k;
         }
         let out = crate::cycle::ca_cycle(
             &mut r.st,
@@ -547,7 +556,7 @@ fn the_sort_takes_the_key_table_when_it_holds_the_candidates_and_the_comparator_
             &mut r.events,
             &mut r.net,
         );
-        (out, r.st.cands.clone(), r.st.sort_keys.capacity())
+        (out, r.st.cands.clone(), r.st.sort_keys.len())
     };
     let (out, cands, _) = run(None);
     let n = cands.len();
@@ -556,8 +565,8 @@ fn the_sort_takes_the_key_table_when_it_holds_the_candidates_and_the_comparator_
         let (o, cs, cap) = run(Some(k));
         assert_eq!(o, out, "{k}");
         assert_eq!(cs, cands, "{k}");
-        // The table is handed back whole, empty, whichever way the sort went.
-        assert!(cap >= k, "{k} {cap}");
+        // The table is handed back empty, whichever way the sort went.
+        assert_eq!(cap, 0, "{k}");
     }
 }
 

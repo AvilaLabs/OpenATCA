@@ -893,7 +893,7 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 fn sort_for_evaluation(st: &mut CaState) {
     let mut cands = core::mem::take(&mut st.cands);
     let mut keyed = core::mem::take(&mut st.sort_keys);
-    if cands.len() <= keyed.capacity() {
+    if cands.len() <= st.sort_keys_max {
         keyed.clear();
         keyed.extend(cands.iter().map(|c| (time_to_reach(st, c), *c)));
         keyed.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1)));

@@ -76,6 +76,8 @@ pub struct CaState {
     pub(crate) cands: Vec<Cand>,
     /// The candidates with their evaluation-order key, for one sort (`sort_for_evaluation`).
     pub(crate) sort_keys: Vec<(f64, Cand)>,
+    /// The most candidates `sort_keys` holds, the capacity it was reserved with.
+    pub(crate) sort_keys_max: usize,
     pub(crate) open: Vec<Alert>,
     pub(crate) alt_prev: Vec<AltRec>,
     pub(crate) alt_next: Vec<AltRec>,
@@ -107,7 +109,8 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         frames: checkpoint_vec(&state.frames, state.cfg.max_tracks)?,
         keys: checkpoint_vec(&state.keys, state.cfg.max_tracks)?,
         cands: checkpoint_vec(&state.cands, state.cfg.max_candidates)?,
-        sort_keys: checkpoint_vec(&state.sort_keys, state.sort_keys.capacity())?,
+        sort_keys: checkpoint_vec(&state.sort_keys, state.sort_keys_max)?,
+        sort_keys_max: state.sort_keys_max,
         open: checkpoint_vec(&state.open, state.cfg.max_open)?,
         alt_prev: checkpoint_vec(&state.alt_prev, state.cfg.max_tracks)?,
         alt_next: checkpoint_vec(&state.alt_next, state.cfg.max_tracks)?,
@@ -292,6 +295,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         keys: table(cfg.max_tracks)?,
         cands: table(cfg.max_candidates)?,
         sort_keys: table(cfg.max_candidates.min(SORT_KEYS_MAX))?,
+        sort_keys_max: cfg.max_candidates.min(SORT_KEYS_MAX),
         open: table(cfg.max_open)?,
         alt_prev: table(cfg.max_tracks)?,
         alt_next: table(cfg.max_tracks)?,
