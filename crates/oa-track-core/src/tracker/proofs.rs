@@ -39,6 +39,7 @@ fn proof_tracker_with_pool(state: u8, pool: usize) -> Tracker {
         Err(e) => panic!("proof tracker configuration unexpectedly refused: {e:?}"),
     };
     t.high = 1;
+    write_slots_to(&mut t, 1);
     t.active = 1;
     t.key[PROOF_SLOT] = PROOF_ADDR;
     t.state[PROOF_SLOT] = state;

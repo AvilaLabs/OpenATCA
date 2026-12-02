@@ -135,6 +135,9 @@ pub struct Tracker {
     expected_ns: Vec<i64>,
     updates: Vec<u32>,
     hits: Vec<u8>,
+    /// Filter state, anchor and ring entries are reserved for every slot but written as each
+    /// slot is first begun, so they hold `high` slots (`high * RING_DEPTH` ring entries) and a
+    /// slot never used touches none of its pages.
     cur: Vec<Filter>,
     ring_len: Vec<u8>,
     ring_head: Vec<u8>,
@@ -210,12 +213,12 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         expected_ns: crate::checkpoint_vec(&t.expected_ns, t.expected_ns.len())?,
         updates: crate::checkpoint_vec(&t.updates, t.updates.len())?,
         hits: crate::checkpoint_vec(&t.hits, t.hits.len())?,
-        cur: crate::checkpoint_vec(&t.cur, t.cur.len())?,
+        cur: crate::checkpoint_vec(&t.cur, t.cur.capacity())?,
         ring_len: crate::checkpoint_vec(&t.ring_len, t.ring_len.len())?,
         ring_head: crate::checkpoint_vec(&t.ring_head, t.ring_head.len())?,
         cat: crate::checkpoint_vec(&t.cat, t.cat.len())?,
-        anchor: crate::checkpoint_vec(&t.anchor, t.anchor.len())?,
-        ring_m: crate::checkpoint_vec(&t.ring_m, t.ring_m.len())?,
+        anchor: crate::checkpoint_vec(&t.anchor, t.anchor.capacity())?,
+        ring_m: crate::checkpoint_vec(&t.ring_m, t.ring_m.capacity())?,
         mv_on: crate::checkpoint_vec(&t.mv_on, t.mv_on.len())?,
         mv_start_ns: crate::checkpoint_vec(&t.mv_start_ns, t.mv_start_ns.len())?,
         mv_first_ns: crate::checkpoint_vec(&t.mv_first_ns, t.mv_first_ns.len())?,
@@ -325,12 +328,12 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         expected_ns: vec![0; n],
         updates: vec![0; n],
         hits: vec![0; n],
-        cur: vec![blank_filter(); n],
+        cur: Vec::with_capacity(n),
         ring_len: vec![0; n],
         ring_head: vec![0; n],
         cat: vec![CategoryState::default(); n],
-        anchor: vec![blank_filter(); n],
-        ring_m: vec![blank_measurement(); n * RING_DEPTH],
+        anchor: Vec::with_capacity(n),
+        ring_m: Vec::with_capacity(n * RING_DEPTH),
         mv_on: vec![0; n],
         mv_start_ns: vec![0; n],
         mv_first_ns: vec![0; n],
@@ -787,8 +790,20 @@ pub fn tracker_newest_update_ns(t: &Tracker) -> i64 {
     t.newest_update_ns
 }
 
+/// Writes the blank filter state, anchor and ring entries of every slot below `upto` not yet
+/// written, within the reserved room: the values a table written whole at construction held.
+fn write_slots_to(t: &mut Tracker, upto: usize) {
+    let upto = upto.min(t.cfg.max_tracks);
+    if t.cur.len() < upto {
+        t.cur.resize(upto, blank_filter());
+        t.anchor.resize(upto, blank_filter());
+        t.ring_m.resize(upto * RING_DEPTH, blank_measurement());
+    }
+}
+
 /// Starts (or restarts) a tentative track in `slot` from `m`.
 fn track_begin(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
+    write_slots_to(t, slot + 1);
     put(&mut t.cur, slot, filter_init(m, t.cfg.h_mode));
     put(&mut t.cat, slot, CategoryState::default());
     if m.ident != NO_IDENT {
@@ -3232,6 +3247,57 @@ mod tests {
         assert!(t.snaps.is_empty() && t.snap_free.is_empty());
     }
 
+    // REQ: OA-TRK-042, OA-REG-064
+    #[test]
+    fn filter_anchor_and_ring_tables_written_as_slots_begin_match_tables_written_whole() {
+        let c = TrackerConfig {
+            max_tracks: 24,
+            out_capacity: 1 << 12,
+            log_capacity: 64,
+            ..cfg(2, 0)
+        };
+        let mut lazy = tracker_new(&c).unwrap();
+        let mut whole = tracker_new(&c).unwrap();
+        // The tables as construction wrote them: every slot, blank.
+        write_slots_to(&mut whole, c.max_tracks);
+        assert!(lazy.cur.is_empty() && lazy.anchor.is_empty() && lazy.ring_m.is_empty());
+        assert!(lazy.cur.capacity() >= 24 && lazy.ring_m.capacity() >= 24 * RING_DEPTH);
+        let (mut out_a, mut out_b) = (output_new(c.out_capacity), output_new(c.out_capacity));
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for k in 0..3_000i64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let m = Measurement {
+                toa_ns: 1_000 * S + k * S / 4,
+                pos_cov_m2: [100.0, 0.0, 100.0],
+                lat_e7: ((x >> 20) % 2_000) as i32,
+                lon_e7: (k * 40) as i32 + ((x >> 40) % 300) as i32,
+                addr: 0x1000 + ((x >> 8) % 20) as u32,
+                sensor: 1 + ((x >> 3) % 3) as u16,
+                ..blank_measurement()
+            };
+            tracker_update(&mut lazy, &m, &mut out_a);
+            tracker_update(&mut whole, &m, &mut out_b);
+            assert_eq!(format!("{out_a:?}"), format!("{out_b:?}"));
+            // Slots are begun in order, so the lazy tables hold exactly the slots ever used.
+            assert_eq!(lazy.cur.len(), lazy.high);
+            assert_eq!(lazy.anchor.len(), lazy.high);
+            assert_eq!(lazy.ring_m.len(), lazy.high * RING_DEPTH);
+            assert_eq!(lazy.cur[..], whole.cur[..lazy.high]);
+            assert_eq!(lazy.anchor[..], whole.anchor[..lazy.high]);
+            assert_eq!(lazy.ring_m[..], whole.ring_m[..lazy.high * RING_DEPTH]);
+            // The slots never begun are the blank ones the whole table held.
+            assert!(whole.cur[lazy.high..].iter().all(|f| *f == blank_filter()));
+        }
+        assert!(lazy.high > 1 && lazy.high < c.max_tracks);
+        assert_eq!(tracker_stats(&lazy), tracker_stats(&whole));
+        assert_eq!(
+            (tracker_counts(&lazy), lazy.cur.capacity()),
+            (tracker_counts(&whole), 24)
+        );
+    }
+
     // REQ: OA-TRK-355
     #[test]
     fn contradictory_barometric_rate_is_discarded_without_losing_altitude() {
@@ -4989,6 +5055,7 @@ mod tests {
         // newest: false again. The low-quality report is the older entry then, and still does not
         // count.
         let mut t = tracker_new(&cfg(2, 0)).unwrap();
+        write_slots_to(&mut t, 1);
         assert_eq!(ring_len(&t, 0), 0);
         assert!(!newest_low_quality(&t, 0));
         let mut low = at(0, 0, 100.0);
