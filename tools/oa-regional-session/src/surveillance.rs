@@ -96,11 +96,12 @@ pub const MAX_DRAIN_ROWS: usize = 4096;
 /// peak of 15,907.
 pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize {
     let pairs = max_tracks * max_tracks.saturating_sub(1) / 2;
-    if work_per_frame < pairs as u64 {
-        work_per_frame as usize
-    } else {
-        pairs
-    }
+    smaller(pairs as u64, work_per_frame) as usize
+}
+
+/// The smaller of two sizes, written without a comparison so that equal inputs have one reading.
+const fn smaller(a: u64, b: u64) -> u64 {
+    a - a.saturating_sub(b)
 }
 
 /// Open conflict alerts a profile holds. No traffic fixes a bound below the alert's own ceiling
@@ -112,12 +113,7 @@ pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize
 pub const OPEN_ALERTS_PER_TRACK: usize = 16;
 pub const fn open_alert_capacity(max_tracks: usize) -> usize {
     let pairs = max_tracks * max_tracks.saturating_sub(1) / 2;
-    let want = max_tracks * OPEN_ALERTS_PER_TRACK;
-    if want < pairs {
-        want
-    } else {
-        pairs
-    }
+    smaller(pairs as u64, (max_tracks * OPEN_ALERTS_PER_TRACK) as u64) as usize
 }
 
 /// Tracker output rows one frame can drain at `max_tracks`: a tick row a second from every track
@@ -137,12 +133,10 @@ pub const fn gap_drain_rows(max_tracks: usize) -> usize {
 /// it cannot hold (`overflow`), and the reader then treats every alerting track that is no longer
 /// live as lost.
 pub const fn tracker_log_capacity(max_tracks: usize, drain_rows: usize) -> usize {
-    let frame = max_tracks + MAX_OFFLINE_RECEIPT_ROWS;
-    if frame < drain_rows {
-        frame
-    } else {
-        drain_rows
-    }
+    smaller(
+        (max_tracks + MAX_OFFLINE_RECEIPT_ROWS) as u64,
+        drain_rows as u64,
+    ) as usize
 }
 /// Recorded-hour engineering timing values, mirrored from
 /// `oa-track-tools/src/score.rs::SCORING_FIXED_10_30_120_*` (profile V1).
