@@ -3796,6 +3796,9 @@ fn draw_detail_pair(detail: TrafficBlockDetail) -> (DisplayList, TrafficStats) {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
         })
         .collect();
     let st = DEFAULT_STYLE;
