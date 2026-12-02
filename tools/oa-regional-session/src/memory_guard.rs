@@ -241,6 +241,22 @@ mod tests {
     }
 
     #[test]
+    fn tail_slot_is_written_when_off_stride() {
+        // 600 u64 slots: stride 512 writes slots 0 and 512; slot 599 is a third, tail write.
+        let mut v: Vec<u64> = Vec::with_capacity(600);
+        assert_eq!(v.capacity(), 600);
+        assert_eq!(v.prefault().writes, 3);
+        // 513 slots end on the stride (512), so no tail write: slots 0 and 512 only.
+        let mut w: Vec<u64> = Vec::with_capacity(513);
+        assert_eq!(w.capacity(), 513);
+        assert_eq!(w.prefault().writes, 2);
+        // 512 slots: one stride write at 0, tail slot 511 is off stride: 2 writes.
+        let mut x: Vec<u64> = Vec::with_capacity(512);
+        assert_eq!(x.capacity(), 512);
+        assert_eq!(x.prefault().writes, 2);
+    }
+
+    #[test]
     fn large_elements_are_written_every_slot() {
         let mut v: Vec<[u8; 8192]> = Vec::with_capacity(3);
         let cap = v.capacity();
