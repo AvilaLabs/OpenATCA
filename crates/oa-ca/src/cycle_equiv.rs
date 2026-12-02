@@ -1,0 +1,674 @@
+//! The live conflict-alert cycle against the oracle (`cycle_oracle`, the cycle before the
+//! evaluation sort cached its key and the frames were made at first use): over generated traffic
+//! every output must be equal, floats by bit pattern: the cycle result, the finished alerts, the
+//! altitude events, the open alerts, the totals, the state table and the order of the candidates
+//! left in the state. Every configuration value below is a SYNTHETIC TEST VALUE.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+
+use alloc::vec::Vec;
+use std::time::Instant;
+use std::{eprintln, format};
+
+use oa_safety::net::{state_table_new, StateTable};
+
+use crate::state::Cand;
+use crate::types::{
+    Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AIRBORNE,
+    F_COAST, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
+};
+use crate::{
+    alert_log_clear, alert_log_new, ca_new, ca_open, ca_totals, event_log_clear, event_log_new,
+    CaState,
+};
+
+const S: i64 = 1_000_000_000;
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        ((self.next() * n as f64) as u64).min(n - 1)
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + self.next() * (hi - lo)
+    }
+}
+
+fn vol(h_m: f64, v_ft: f64) -> Volume {
+    Volume {
+        area: Area::Box {
+            lat_min_e7: -1,
+            lat_max_e7: 1,
+            lon_min_e7: -1,
+            lon_max_e7: 1,
+        },
+        alt_lo_ft: -100_000,
+        alt_hi_ft: 100_000,
+        h_m,
+        v_ft,
+    }
+}
+
+fn config() -> CaConfig {
+    CaConfig {
+        max_tracks: 512,
+        max_open: 512,
+        max_candidates: 1 << 16,
+        look_ahead_ns: 120 * S,
+        hysteresis_ns: 5 * S,
+        work_budget: 10_000_000,
+        eval_budget: 100_000,
+        max_speed_mps: 700.0,
+        r95_cap_m: 20_000.0,
+        grid_band_m: 10_000.0,
+        default_volume: vol(5000.0, 300.0),
+        volumes: [vol(1.0, 1.0); MAX_VOLUMES],
+        n_volumes: 0,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Hubs,
+    Spread,
+    Edges,
+    Budget,
+}
+
+struct Rig {
+    st: CaState,
+    alerts: AlertLog,
+    events: EventLog,
+    net: StateTable,
+}
+
+fn rig(c: &CaConfig, alert_capacity: usize) -> Rig {
+    Rig {
+        st: ca_new(c).unwrap(),
+        alerts: alert_log_new(alert_capacity).unwrap(),
+        events: event_log_new(alert_capacity).unwrap(),
+        net: state_table_new(10 * S, S).unwrap(),
+    }
+}
+
+fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> CaTrack {
+    let speed = if fast { g.range(0.0, 250.0) } else { 0.0 };
+    let hdg = g.range(0.0, core::f64::consts::TAU);
+    let known = g.below(10) != 0;
+    let level = g.below(3) == 0;
+    let alt = if known {
+        g.range(9_000.0, 9_900.0)
+    } else {
+        f64::NAN
+    };
+    let r95 = match g.below(12) {
+        0 => f32::NAN,
+        1 => -5.0,
+        2 => 1.0e9,
+        3 => 0.0,
+        _ => g.range(0.0, 3_000.0) as f32,
+    };
+    CaTrack {
+        lat_deg: lat,
+        lon_deg: lon,
+        addr,
+        vel_east_mps: (speed * oa_math::sin(hdg)) as f32,
+        vel_north_mps: (speed * oa_math::cos(hdg)) as f32,
+        r95_m: r95,
+        alt_ft: alt as f32,
+        vrate_fpm: if !known || g.below(15) == 0 {
+            f32::NAN
+        } else if level {
+            0.0
+        } else {
+            g.range(-2_000.0, 2_000.0) as f32
+        },
+        flags: if g.below(6) == 0 {
+            F_COAST
+        } else if g.below(8) == 0 {
+            F_UNCERTAIN
+        } else {
+            0
+        },
+        ground: if g.below(25) == 0 {
+            ON_GROUND
+        } else {
+            AIRBORNE
+        },
+    }
+}
+
+/// The first rows of a scenario.
+fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
+    let mut rows = Vec::new();
+    let mut next_addr = 1u32;
+    let mut add = |rows: &mut Vec<CaTrack>, g: &mut Lcg, lat: f64, lon: f64| {
+        rows.push(track(g, lat, lon, next_addr, true));
+        next_addr += 1;
+    };
+    match kind {
+        Kind::Hubs | Kind::Budget => {
+            let hubs = 1 + g.below(3);
+            for _ in 0..hubs {
+                let (hl, ho) = (g.range(-60.0, 60.0), g.range(-179.0, 179.0));
+                for _ in 0..(20 + g.below(60)) {
+                    let (dy, dx) = (g.range(-0.3, 0.3), g.range(-0.4, 0.4));
+                    add(&mut rows, g, hl + dy, ho + dx);
+                }
+            }
+        }
+        Kind::Spread => {
+            for _ in 0..(40 + g.below(80)) {
+                let (la, lo) = (g.range(-60.0, 60.0), g.range(-179.0, 179.0));
+                add(&mut rows, g, la, lo);
+            }
+            // A few high-latitude rows, and one pair across the antimeridian.
+            for _ in 0..6 {
+                let (la, lo) = (g.range(80.0, 89.9), g.range(-179.0, 179.0));
+                add(&mut rows, g, la, lo);
+            }
+            let la = g.range(-30.0, 30.0);
+            add(&mut rows, g, la, 179.99);
+            add(&mut rows, g, la, -179.99);
+        }
+        Kind::Edges => {
+            let band = st.band_deg;
+            for _ in 0..(3 + g.below(4)) {
+                let b = g.below(st.lon_cells.len() as u64 - 2) as usize;
+                // A point on the edge of a band and of a cell, with the next float either side.
+                let lat = -90.0 + band * b as f64;
+                let nl = st.lon_cells[b];
+                let m = g.below(u64::from(nl));
+                let lon = -180.0 + 360.0 * m as f64 / f64::from(nl);
+                let step = |x: f64, d: i64| f64::from_bits((x.to_bits() as i64 + d) as u64);
+                for (dl, dn) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0, 0), (2, -2)] {
+                    let (la, lo) = (step(lat, dl), step(lon, dn));
+                    if la.abs() < 90.0 && lo.abs() < 180.0 {
+                        add(&mut rows, g, la, lo);
+                        // An identical position under another address.
+                        add(&mut rows, g, la, lo);
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The rows of the next cycle: the tracks moved on, a few dropped, changed and added, in an
+/// arbitrary order, with a few addresses repeated.
+fn advance(g: &mut Lcg, rows: &mut Vec<CaTrack>, addr_max: &mut u32) {
+    for o in rows.iter_mut() {
+        let cos = oa_math::cos(o.lat_deg.to_radians()).max(0.01);
+        o.lat_deg = (o.lat_deg + f64::from(o.vel_north_mps) * 5.0 / 111_000.0).clamp(-90.0, 90.0);
+        o.lon_deg += f64::from(o.vel_east_mps) * 5.0 / (111_000.0 * cos);
+        if o.lon_deg > 180.0 {
+            o.lon_deg -= 360.0;
+        } else if o.lon_deg < -180.0 {
+            o.lon_deg += 360.0;
+        }
+        if g.below(20) == 0 {
+            o.alt_ft = f32::NAN;
+        } else if o.alt_ft.is_nan() && g.below(4) == 0 {
+            o.alt_ft = 9_500.0;
+        }
+        if g.below(40) == 0 {
+            o.ground = if o.ground == ON_GROUND {
+                AIRBORNE
+            } else {
+                ON_GROUND
+            };
+        }
+    }
+    rows.retain(|_| g.below(25) != 0);
+    for _ in 0..g.below(3) {
+        let Some(&o) = rows.get(g.below(rows.len().max(1) as u64) as usize) else {
+            break;
+        };
+        *addr_max += 1;
+        let mut n = o;
+        n.addr = *addr_max;
+        rows.push(n);
+    }
+    // A repeated address, and a row with a bad coordinate or speed now and then.
+    if g.below(6) == 0 && rows.len() > 2 {
+        let k = g.below(rows.len() as u64 - 1) as usize;
+        rows[k + 1].addr = rows[k].addr;
+    }
+    if g.below(8) == 0 && !rows.is_empty() {
+        let k = g.below(rows.len() as u64) as usize;
+        match g.below(3) {
+            0 => rows[k].lat_deg = f64::NAN,
+            1 => rows[k].vel_east_mps = 1.0e5,
+            _ => rows[k].alt_ft = 5.0e5,
+        }
+    }
+    // Fisher-Yates.
+    for k in (1..rows.len()).rev() {
+        let m = g.below(k as u64 + 1) as usize;
+        rows.swap(k, m);
+    }
+}
+
+fn bits32(x: f32) -> u64 {
+    u64::from(x.to_bits())
+}
+
+fn alert_bits(a: &Alert) -> [u64; 21] {
+    [
+        u64::from(a.addr_a),
+        u64::from(a.addr_b),
+        a.start_ns as u64,
+        a.end_ns as u64,
+        a.peak_ns as u64,
+        bits32(a.ttl_first_s),
+        bits32(a.ttl_peak_s),
+        bits32(a.h_now_peak_m),
+        bits32(a.h_miss_peak_m),
+        bits32(a.min_h_miss_m),
+        bits32(a.min_v_miss_ft),
+        bits32(a.h_eff_m),
+        bits32(a.v_eff_ft),
+        bits32(a.alt_ft),
+        a.lat_e7 as u64,
+        a.lon_e7 as u64,
+        u64::from(a.ticks_conflict) | u64::from(a.ticks_current) << 32,
+        u64::from(a.ticks_unevaluated),
+        u64::from(a.flags),
+        u64::from(a.ground_either),
+        0,
+    ]
+}
+
+fn event_bits(e: &AltLost) -> [u64; 7] {
+    [
+        e.t_ns as u64,
+        u64::from(e.addr),
+        bits32(e.last_alt_ft),
+        e.lat_e7 as u64,
+        e.lon_e7 as u64,
+        u64::from(e.flags),
+        u64::from(e.ground),
+    ]
+}
+
+fn same_alerts(a: &[Alert], b: &[Alert], what: &str, ctx: &str) {
+    assert_eq!(a.len(), b.len(), "{what} count {ctx}");
+    for (k, (x, y)) in a.iter().zip(b).enumerate() {
+        assert_eq!(alert_bits(x), alert_bits(y), "{what} {k} {ctx}");
+    }
+}
+
+fn same_cands(a: &[Cand], b: &[Cand], ctx: &str) {
+    assert_eq!(a, b, "candidate order {ctx}");
+}
+
+/// Everything one cycle left in the two rigs, equal or the test fails.
+fn compare(
+    new: &Rig,
+    old: &Rig,
+    out_new: &crate::cycle::CycleOut,
+    out_old: &crate::cycle::CycleOut,
+    ctx: &str,
+) {
+    assert_eq!(out_new, out_old, "cycle result {ctx}");
+    same_alerts(&new.alerts.items, &old.alerts.items, "finished alert", ctx);
+    assert_eq!(
+        new.alerts.overflow, old.alerts.overflow,
+        "log overflow {ctx}"
+    );
+    assert_eq!(
+        new.events.items.len(),
+        old.events.items.len(),
+        "events {ctx}"
+    );
+    for (x, y) in new.events.items.iter().zip(&old.events.items) {
+        assert_eq!(event_bits(x), event_bits(y), "event {ctx}");
+    }
+    assert_eq!(
+        new.events.overflow, old.events.overflow,
+        "event overflow {ctx}"
+    );
+    same_alerts(ca_open(&new.st), ca_open(&old.st), "open alert", ctx);
+    let (tn, to): (CycleStats, CycleStats) = (ca_totals(&new.st), ca_totals(&old.st));
+    assert_eq!(tn, to, "totals {ctx}");
+    assert_eq!(
+        format!("{:?}", new.net),
+        format!("{:?}", old.net),
+        "state table {ctx}"
+    );
+    same_cands(&new.st.cands, &old.st.cands, ctx);
+    assert_eq!(new.st.obs.len(), old.st.obs.len(), "tracks {ctx}");
+}
+
+#[derive(Default)]
+struct Seen {
+    cycles: u64,
+    evaluated: u64,
+    in_conflict: u64,
+    candidates_dropped: u64,
+    tracks_unscanned: u64,
+    not_evaluated: u64,
+    ground_excluded: u64,
+    rows_duplicate: u64,
+    rows_bad: u64,
+    pairs_chord: u64,
+    opened: u64,
+    closed: u64,
+    out_of_order: u64,
+    alt_lost: u64,
+    alerts_dropped: u64,
+    open_dropped: u64,
+    rows_over_capacity: u64,
+    eval_failed: u64,
+    keep_alive_ticks: u64,
+    fallback_runs: u64,
+}
+
+fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
+    let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut c = config();
+    c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][g.below(3) as usize];
+    if kind == Kind::Budget {
+        c.eval_budget = 1 + g.below(12) as usize;
+        c.max_candidates = [2, 16, 64][g.below(3) as usize];
+        c.work_budget = [300, 2_000, 20_000][g.below(3) as usize];
+    } else if g.below(5) == 0 {
+        c.eval_budget = 1 + g.below(30) as usize;
+    }
+    if g.below(8) == 0 {
+        c.max_tracks = 30;
+    }
+    if g.below(8) == 0 {
+        c.max_open = 3;
+    }
+    let capacity = if g.below(4) == 0 { 2 } else { 256 };
+    let mut new = rig(&c, capacity);
+    let mut old = rig(&c, capacity);
+    // A fifth of the runs sort with no key table: the comparator that recomputes the key.
+    if g.below(5) == 0 {
+        new.st.sort_keys = Vec::new();
+        seen.fallback_runs += 1;
+    }
+    let mut rows = make_rows(&mut g, kind, &new.st);
+    let mut addr_max = rows.len() as u32 + 10;
+    let mut t = 1_000 * S;
+    for cycle in 0..cycles {
+        // The same time twice is refused: the out-of-order path is part of the cycle.
+        t = if g.below(40) == 0 { t } else { t + 5 * S };
+        let ctx = format!("seed {seed} {kind:?} cycle {cycle}");
+        let out_new = crate::cycle::ca_cycle(
+            &mut new.st,
+            t,
+            &rows,
+            &mut new.alerts,
+            &mut new.events,
+            &mut new.net,
+        );
+        let out_old = crate::cycle_oracle::ca_cycle(
+            &mut old.st,
+            t,
+            &rows,
+            &mut old.alerts,
+            &mut old.events,
+            &mut old.net,
+        );
+        compare(&new, &old, &out_new, &out_old, &ctx);
+        let s = out_new.stats;
+        seen.cycles += 1;
+        seen.evaluated += s.evaluated;
+        seen.in_conflict += s.in_conflict;
+        seen.candidates_dropped += s.candidates_dropped;
+        seen.tracks_unscanned += s.tracks_unscanned;
+        seen.not_evaluated += s.not_evaluated;
+        seen.ground_excluded += s.ground_excluded;
+        seen.rows_duplicate += s.rows_duplicate;
+        seen.rows_bad += s.rows_bad;
+        seen.pairs_chord += s.pairs_chord;
+        seen.opened += s.opened;
+        seen.closed += s.closed;
+        seen.out_of_order += s.out_of_order;
+        seen.alt_lost += s.alt_lost;
+        seen.alerts_dropped += s.alerts_dropped;
+        seen.open_dropped += s.open_dropped;
+        seen.rows_over_capacity += s.rows_over_capacity;
+        seen.eval_failed += s.eval_failed;
+        seen.keep_alive_ticks += ca_open(&new.st)
+            .iter()
+            .map(|a| u64::from(a.ticks_unevaluated))
+            .sum::<u64>();
+        if cycle % 3 == 2 {
+            alert_log_clear(&mut new.alerts);
+            alert_log_clear(&mut old.alerts);
+            event_log_clear(&mut new.events);
+            event_log_clear(&mut old.events);
+        }
+        advance(&mut g, &mut rows, &mut addr_max);
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_cycle_equals_the_oracle_over_generated_traffic() {
+    let mut seen = Seen::default();
+    let kinds = [Kind::Hubs, Kind::Spread, Kind::Edges, Kind::Budget];
+    for seed in 0..1_100u64 {
+        run_scenario(seed, kinds[(seed % 4) as usize], 10, &mut seen);
+    }
+    assert!(seen.cycles >= 11_000, "{}", seen.cycles);
+    // The traffic reaches every path the change touches.
+    assert!(seen.evaluated > 10_000, "evaluated {}", seen.evaluated);
+    assert!(seen.in_conflict > 500, "in_conflict {}", seen.in_conflict);
+    assert!(
+        seen.candidates_dropped > 100,
+        "dropped {}",
+        seen.candidates_dropped
+    );
+    assert!(
+        seen.tracks_unscanned > 100,
+        "unscanned {}",
+        seen.tracks_unscanned
+    );
+    assert!(
+        seen.not_evaluated > 100,
+        "not_evaluated {}",
+        seen.not_evaluated
+    );
+    assert!(seen.ground_excluded > 50, "ground {}", seen.ground_excluded);
+    assert!(seen.rows_duplicate > 50, "dup {}", seen.rows_duplicate);
+    assert!(seen.rows_bad > 50, "bad {}", seen.rows_bad);
+    assert!(seen.pairs_chord > 50, "chord {}", seen.pairs_chord);
+    assert!(
+        seen.opened > 100 && seen.closed > 50,
+        "{} {}",
+        seen.opened,
+        seen.closed
+    );
+    assert!(seen.out_of_order > 50, "ooo {}", seen.out_of_order);
+    assert!(seen.alt_lost > 50, "alt lost {}", seen.alt_lost);
+    assert!(
+        seen.alerts_dropped > 5,
+        "alerts dropped {}",
+        seen.alerts_dropped
+    );
+    assert!(seen.open_dropped > 5, "open dropped {}", seen.open_dropped);
+    assert!(
+        seen.rows_over_capacity > 50,
+        "cap {}",
+        seen.rows_over_capacity
+    );
+    assert!(
+        seen.keep_alive_ticks > 50,
+        "keep alive {}",
+        seen.keep_alive_ticks
+    );
+    assert!(seen.fallback_runs > 100, "fallback {}", seen.fallback_runs);
+    eprintln!(
+        "cycles {} evaluated {} in_conflict {} eval_failed {}",
+        seen.cycles, seen.evaluated, seen.in_conflict, seen.eval_failed
+    );
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_sort_takes_the_key_table_when_it_holds_the_candidates_and_the_comparator_beyond() {
+    // The table holds exactly the candidates (the boundary: `<=`), one fewer (comparator) and
+    // many more; all three leave the candidates in the one total order.
+    let c = CaConfig {
+        max_candidates: 64,
+        ..config()
+    };
+    let mut g = Lcg(7);
+    let rows = make_rows(&mut g, Kind::Hubs, &ca_new(&c).unwrap());
+    let run = |keys: Option<usize>| {
+        let mut r = rig(&c, 64);
+        if let Some(k) = keys {
+            r.st.sort_keys = Vec::with_capacity(k);
+        }
+        let out = crate::cycle::ca_cycle(
+            &mut r.st,
+            10 * S,
+            &rows,
+            &mut r.alerts,
+            &mut r.events,
+            &mut r.net,
+        );
+        (out, r.st.cands.clone(), r.st.sort_keys.capacity())
+    };
+    let (out, cands, _) = run(None);
+    let n = cands.len();
+    assert!(n >= 8 && out.stats.candidates > 0, "{n}");
+    for k in [n - 1, n, n + 1, 4 * n, 0] {
+        let (o, cs, cap) = run(Some(k));
+        assert_eq!(o, out, "{k}");
+        assert_eq!(cs, cands, "{k}");
+        // The table is handed back whole, empty, whichever way the sort went.
+        assert!(cap >= k, "{k} {cap}");
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_frame_is_made_only_for_a_track_whose_pair_is_evaluated() {
+    // Two tracks far apart (no pair), a third pair close: after the cycle only the tracks that
+    // began an evaluated pair hold a frame.
+    let c = config();
+    let mut g = Lcg(3);
+    let mut rows = Vec::new();
+    for (k, (la, lo)) in [(41.0, -88.0), (41.03, -88.0), (10.0, 20.0), (-30.0, 100.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut o = track(&mut g, la, lo, k as u32 + 1, false);
+        o.r95_m = 0.0;
+        o.alt_ft = 9_500.0;
+        o.vrate_fpm = 0.0;
+        o.ground = AIRBORNE;
+        o.flags = 0;
+        rows.push(o);
+    }
+    let mut r = rig(&c, 8);
+    let out = crate::cycle::ca_cycle(
+        &mut r.st,
+        10 * S,
+        &rows,
+        &mut r.alerts,
+        &mut r.events,
+        &mut r.net,
+    );
+    assert_eq!(out.stats.evaluated, 1);
+    assert_eq!(r.st.frames.len(), 4);
+    let made: Vec<bool> = r.st.frames.iter().map(Option::is_some).collect();
+    assert_eq!(made, [true, false, false, false]);
+    assert_eq!(
+        r.st.frames[0],
+        Some(oa_geo::aeqd::frame_new(rows[0].lat_deg, rows[0].lon_deg))
+    );
+}
+
+/// Timing: one cycle at 1,000, 4,000 and 10,000 tracks, old against new, release build.
+/// `cargo test --release -p oa-ca timing -- --ignored --nocapture`
+#[test]
+#[ignore = "timing harness, run in release"]
+fn timing_of_one_cycle_old_against_new() {
+    for (name, hub) in [("dense", 100usize), ("spread", 1)] {
+        for n in [1_000usize, 4_000, 10_000] {
+            let mut g = Lcg(99);
+            let mut c = config();
+            c.max_tracks = n;
+            c.max_open = 4_096;
+            c.max_candidates = 1 << 22;
+            c.eval_budget = 1 << 22;
+            c.work_budget = u64::MAX / 2;
+            let mut rows = Vec::new();
+            for h in 0..n.div_ceil(hub) {
+                let (hl, ho) = (g.range(25.0, 48.0), g.range(-120.0, -70.0));
+                for _ in 0..hub.min(n - h * hub) {
+                    let (dy, dx) = if hub > 1 {
+                        (g.range(-0.2, 0.2), g.range(-0.25, 0.25))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let k = rows.len() as u32 + 1;
+                    rows.push(track(&mut g, hl + dy, ho + dx, k, true));
+                }
+            }
+            let mut new = rig(&c, 4_096);
+            let mut old = rig(&c, 4_096);
+            let reps = 5u32;
+            let (mut t_new, mut t_old) = (0.0f64, 0.0f64);
+            let mut cands = 0;
+            for rep in 0..=reps {
+                let t = (10 + i64::from(rep) * 5) * S;
+                let s0 = Instant::now();
+                let a = crate::cycle::ca_cycle(
+                    &mut new.st,
+                    t,
+                    &rows,
+                    &mut new.alerts,
+                    &mut new.events,
+                    &mut new.net,
+                );
+                let d_new = s0.elapsed().as_secs_f64();
+                let s1 = Instant::now();
+                let b = crate::cycle_oracle::ca_cycle(
+                    &mut old.st,
+                    t,
+                    &rows,
+                    &mut old.alerts,
+                    &mut old.events,
+                    &mut old.net,
+                );
+                let d_old = s1.elapsed().as_secs_f64();
+                assert_eq!(a, b);
+                cands = a.stats.candidates;
+                alert_log_clear(&mut new.alerts);
+                alert_log_clear(&mut old.alerts);
+                // The first cycle warms the tables and the pages.
+                if rep > 0 {
+                    t_new += d_new;
+                    t_old += d_old;
+                }
+            }
+            eprintln!(
+                "TIMING {name} n={n} candidates={cands}: old {:.3} ms  new {:.3} ms  per cycle",
+                t_old * 1e3 / f64::from(reps),
+                t_new * 1e3 / f64::from(reps)
+            );
+        }
+    }
+}

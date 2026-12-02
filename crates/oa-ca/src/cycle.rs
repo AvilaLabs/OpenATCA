@@ -338,13 +338,21 @@ fn evaluate(
     stats: &mut CycleStats,
     inhibits: &mut Option<&mut InhibitTable>,
 ) -> bool {
-    let (Some(oi), Some(oj), Some(fi)) = (
+    let (Some(oi), Some(oj), Some(slot)) = (
         st.obs.get(i).copied(),
         st.obs.get(j).copied(),
         st.frames.get(i).copied(),
     ) else {
         return false;
     };
+    // The frame is a pure function of the track's position, so building it at its first use in
+    // the cycle gives the value that building it for every track up front gave.
+    let fi = slot.unwrap_or_else(|| frame_new(oi.lat_deg, oi.lon_deg));
+    if slot.is_none() {
+        if let Some(f) = st.frames.get_mut(i) {
+            *f = Some(fi);
+        }
+    }
     if oi.ground == ON_GROUND || oj.ground == ON_GROUND {
         stats.ground_excluded += 1;
         return true;
@@ -754,12 +762,9 @@ fn ca_cycle_inner(
         .iter()
         .filter(|o| o.lat_deg.abs() > MAX_LAT_DEG)
         .count() as u64;
+    // Frames are made when a pair of the track is evaluated (see `evaluate`).
     st.frames.clear();
-    for k in 0..st.obs.len() {
-        let Some(o) = st.obs.get(k) else { break };
-        let f = frame_new(o.lat_deg, o.lon_deg);
-        st.frames.push(f);
-    }
+    st.frames.resize(st.obs.len(), None);
     st.cands.clear();
     grid_scan(st, &mut stats);
     sort_for_evaluation(st);
@@ -880,11 +885,28 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// its limit ([`time_to_reach`]), then nearest first, then by track numbers (addresses). The
 /// order is total, so it is the same on every run. A distant pair closing fast comes before a
 /// near pair moving apart slowly, which is what a budget that stops early must not get wrong.
+///
+/// `time_to_reach` reads only `st.speed`, `st.obs`, `st.cfg` and `st.h_max_m`, none of which the
+/// sort changes, so it is computed once per candidate. The order is total (`Cand` has distinct
+/// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
+/// candidates than the key table holds sorts by the comparator that recomputes the key.
 fn sort_for_evaluation(st: &mut CaState) {
     let mut cands = core::mem::take(&mut st.cands);
-    cands.sort_unstable_by(|a, b| {
-        oa_math::cmp_canon_f64(time_to_reach(st, a), time_to_reach(st, b)).then_with(|| a.cmp(b))
-    });
+    let mut keyed = core::mem::take(&mut st.sort_keys);
+    if cands.len() <= keyed.capacity() {
+        keyed.clear();
+        keyed.extend(cands.iter().map(|c| (time_to_reach(st, c), *c)));
+        keyed.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
+        cands.clear();
+        cands.extend(keyed.iter().map(|k| k.1));
+        keyed.clear();
+    } else {
+        cands.sort_unstable_by(|a, b| {
+            oa_math::cmp_canon_f64(time_to_reach(st, a), time_to_reach(st, b))
+                .then_with(|| a.cmp(b))
+        });
+    }
+    st.sort_keys = keyed;
     st.cands = cands;
 }
 

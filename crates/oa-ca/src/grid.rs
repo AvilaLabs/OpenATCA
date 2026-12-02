@@ -277,6 +277,8 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
             } else {
                 (lo, hi)
             };
+            // Where the previous cell of this window ended: `(next cell, first key at or after it)`.
+            let mut resume: Option<(u64, usize)> = None;
             for kk in lo..=hi {
                 if work >= budget {
                     stats.tracks_unscanned = (n - i) as u64;
@@ -284,7 +286,13 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                 }
                 work += 1;
                 let cell = first + i64::rem_euclid(kk, nl) as u64;
-                let mut p = st.keys.partition_point(|&x| x < cell << 32);
+                // `st.keys` is sorted and the walk below leaves `p` at the first key past the
+                // previous cell, which is the first key at or after the next cell number: the
+                // search is only needed at the window's start and after its wrap to cell 0.
+                let mut p = match resume {
+                    Some((next, at)) if next == cell => at,
+                    _ => st.keys.partition_point(|&x| x < cell << 32),
+                };
                 while let Some(&key) = st.keys.get(p) {
                     if key >> 32 != cell {
                         break;
@@ -335,6 +343,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                         }
                     }
                 }
+                resume = Some((cell + 1, p));
             }
         }
     }
@@ -401,6 +410,135 @@ pub(crate) fn exact_radius(st: &CaState, i: usize, j: usize) -> Option<f64> {
     let (a, b) = (st.obs.get(i)?, st.obs.get(j)?);
     let (va, vb) = (st.speed.get(i).copied()?, st.speed.get(j).copied()?);
     Some(pair_radius(st, va, vb, f64::from(a.r95_m), f64::from(b.r95_m)) * EXACT_MARGIN)
+}
+
+/// The grid scan as it was before the cell search resumed from the previous cell's end (`grid.rs`
+/// at 86861d0, verbatim): the oracle `cycle_oracle` runs. Test only.
+#[cfg(test)]
+pub(crate) mod legacy {
+    use super::*;
+
+    /// Scans every track's neighbourhood, appending the pairs within the flat-earth radius to
+    /// `st.cands`. Each band step, cell probe and track met in a cell is one unit of work, checked
+    /// against the budget before it is done; when it runs out the scan stops and the tracks not
+    /// reached are counted.
+    pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
+        let n = st.obs.len();
+        let n_bands = st.lon_cells.len();
+        let last = n_bands.saturating_sub(1);
+        let vmax = st.speed.iter().copied().fold(0.0f64, oa_math::max_f64);
+        let rmax = st
+            .obs
+            .iter()
+            .map(|o| f64::from(o.r95_m))
+            .fold(0.0f64, oa_math::max_f64);
+        let budget = st.cfg.work_budget;
+        let mut work = 0u64;
+        'tracks: for i in 0..n {
+            let (Some(oi), Some(cosl), Some(vi), Some(ti)) = (
+                st.obs.get(i).copied(),
+                st.cos_lat.get(i).copied(),
+                st.speed.get(i).copied(),
+                st.tan_lat.get(i).copied(),
+            ) else {
+                break;
+            };
+            let ri = f64::from(oi.r95_m);
+            let search = pair_radius(st, vi, vmax, ri, rmax) * CHEAP_MARGIN;
+            let rdeg = search / M_PER_DEG_LOW;
+            let la = lat_band(st, oi.lat_deg);
+            // Bands either side the radius can reach; at least one, at most all of them.
+            let k =
+                (oa_math::max_f64(oa_ieee::ceil(rdeg / st.band_deg), 1.0) as usize).min(n_bands);
+            let b0 = la.saturating_sub(k);
+            let b1 = if la + k > last { last } else { la + k };
+            let mut cmin = 1.0f64;
+            for b in b0..=b1 {
+                if work >= budget {
+                    stats.tracks_unscanned = (n - i) as u64;
+                    break 'tracks;
+                }
+                work += 1;
+                let c = st.cos_edge.get(b).copied().unwrap_or(0.0);
+                if c < cmin {
+                    cmin = c;
+                }
+            }
+            // Half-width of the longitude window, degrees; 360 takes every cell of a band.
+            let w = if cmin > 0.02 { rdeg / cmin } else { 360.0 };
+            for lb in b0..=b1 {
+                let nl = i64::from(st.lon_cells.get(lb).copied().unwrap_or(1));
+                let first = u64::from(st.first_cell.get(lb).copied().unwrap_or(0));
+                let lo = oa_ieee::floor((oi.lon_deg - w + 180.0) / 360.0 * nl as f64) as i64;
+                let hi = oa_ieee::floor((oi.lon_deg + w + 180.0) / 360.0 * nl as f64) as i64;
+                let (lo, hi) = if hi - lo + 1 >= nl {
+                    (0, nl - 1)
+                } else {
+                    (lo, hi)
+                };
+                for kk in lo..=hi {
+                    if work >= budget {
+                        stats.tracks_unscanned = (n - i) as u64;
+                        break 'tracks;
+                    }
+                    work += 1;
+                    let cell = first + i64::rem_euclid(kk, nl) as u64;
+                    let mut p = st.keys.partition_point(|&x| x < cell << 32);
+                    while let Some(&key) = st.keys.get(p) {
+                        if key >> 32 != cell {
+                            break;
+                        }
+                        if work >= budget {
+                            stats.tracks_unscanned = (n - i) as u64;
+                            break 'tracks;
+                        }
+                        work += 1;
+                        p += 1;
+                        let j = (key & 0xFFFF_FFFF) as usize;
+                        if j <= i {
+                            continue;
+                        }
+                        let (Some(oj), Some(vj), Some(tj)) = (
+                            st.obs.get(j),
+                            st.speed.get(j).copied(),
+                            st.tan_lat.get(j).copied(),
+                        ) else {
+                            continue;
+                        };
+                        let r = pair_radius(st, vi, vj, ri, f64::from(oj.r95_m)) * CHEAP_MARGIN;
+                        let d2 = if flat_valid(ti, tj, r) {
+                            flat_d2(&oi, cosl, oj)
+                        } else {
+                            stats.pairs_chord += 1;
+                            let (Some(ua), Some(ub)) = (
+                                unit_of(&mut st.unit, &st.obs, i),
+                                unit_of(&mut st.unit, &st.obs, j),
+                            ) else {
+                                continue;
+                            };
+                            chord_d2(&ua, &ub)
+                        };
+                        if d2 <= r * r {
+                            if cannot_converge(st, &oi, oj) {
+                                stats.pairs_skipped_vertical += 1;
+                                continue;
+                            }
+                            stats.candidates += 1;
+                            let c = Cand {
+                                d2: d2 as u64,
+                                i: i as u32,
+                                j: j as u32,
+                            };
+                            if !keep_nearest(&mut st.cands, st.cfg.max_candidates, c) {
+                                stats.candidates_dropped += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        stats.grid_work = work;
+    }
 }
 
 #[cfg(test)]

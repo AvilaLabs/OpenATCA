@@ -75,3 +75,8 @@ pub use types::{
     MAX_ABS_VRATE_FPM, MAX_VOLUMES, ON_GROUND,
 };
 pub use volume::{volume_maxima, volume_minima};
+
+#[cfg(test)]
+mod cycle_equiv;
+#[cfg(test)]
+mod cycle_oracle;

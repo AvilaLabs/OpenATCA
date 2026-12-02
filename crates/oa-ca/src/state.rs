@@ -70,9 +70,12 @@ pub struct CaState {
     /// Unit vector of each track's position, NaN until a pair needs it.
     pub(crate) unit: Vec<[f64; 3]>,
     pub(crate) speed: Vec<f64>,
-    pub(crate) frames: Vec<Frame>,
+    /// Azimuthal frame of each track, made at its first evaluation in the cycle (`None` before).
+    pub(crate) frames: Vec<Option<Frame>>,
     pub(crate) keys: Vec<u64>,
     pub(crate) cands: Vec<Cand>,
+    /// The candidates with their evaluation-order key, for one sort (`sort_for_evaluation`).
+    pub(crate) sort_keys: Vec<(f64, Cand)>,
     pub(crate) open: Vec<Alert>,
     pub(crate) alt_prev: Vec<AltRec>,
     pub(crate) alt_next: Vec<AltRec>,
@@ -104,6 +107,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         frames: checkpoint_vec(&state.frames, state.cfg.max_tracks)?,
         keys: checkpoint_vec(&state.keys, state.cfg.max_tracks)?,
         cands: checkpoint_vec(&state.cands, state.cfg.max_candidates)?,
+        sort_keys: checkpoint_vec(&state.sort_keys, state.sort_keys.capacity())?,
         open: checkpoint_vec(&state.open, state.cfg.max_open)?,
         alt_prev: checkpoint_vec(&state.alt_prev, state.cfg.max_tracks)?,
         alt_next: checkpoint_vec(&state.alt_next, state.cfg.max_tracks)?,
@@ -116,6 +120,9 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
 }
 
 const MAX_TRACKS_LIMIT: usize = 1 << 20;
+// The key table of the evaluation sort holds at most this many candidates (24 B each, about
+// 100 MiB); a cycle with more sorts by the comparator that recomputes the key.
+const SORT_KEYS_MAX: usize = 1 << 22;
 const MAX_OPEN_LIMIT: usize = 1 << 20;
 // Sizing (C2): the regional session sizes the table to every pair of its largest track capacity,
 // 12,288 * 12,287 / 2 = 75,491,328 pairs of 16 B (about 1.2 GiB, reserved but touched only as
@@ -284,6 +291,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         frames: table(cfg.max_tracks)?,
         keys: table(cfg.max_tracks)?,
         cands: table(cfg.max_candidates)?,
+        sort_keys: table(cfg.max_candidates.min(SORT_KEYS_MAX))?,
         open: table(cfg.max_open)?,
         alt_prev: table(cfg.max_tracks)?,
         alt_next: table(cfg.max_tracks)?,
