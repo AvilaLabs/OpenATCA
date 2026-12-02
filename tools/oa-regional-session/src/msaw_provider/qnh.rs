@@ -137,6 +137,72 @@ pub struct QnhStats {
     pub skipped_no_altimeter: u64,
     pub lookups: u64,
     pub cache_hits: u64,
+    /// Lookups computed without being cached: the bucket's cache was full, or the bucket was
+    /// older than the one the cache holds. The answer is the same either way.
+    pub cache_skipped: u64,
+    /// The most entries either cache held at once in one bucket.
+    pub cache_peak: u64,
+}
+
+/// Entries one bucket's lookup cache can hold, reserved at the start. The busiest 5 minute bucket
+/// of a whole-US hour of traffic held 31,157 cells in either cache; this is twice that. Past it a
+/// lookup is computed and not kept.
+const CACHE_ENTRIES: usize = 65_536;
+
+/// A cache of lookups for the cells of one time bucket. A frame's time rises strictly, so a
+/// lookup is only ever for the bucket of the latest frame; the entries of an older bucket can
+/// never be asked for again and are dropped when a newer bucket is first stored. The table is
+/// reserved once and never grown: when it is full a lookup is computed and not stored.
+struct BucketCache<V> {
+    bucket: i64,
+    limit: usize,
+    cells: HashMap<(i32, i32), V>,
+}
+
+impl<V: Copy> BucketCache<V> {
+    fn new() -> Self {
+        Self::with_limit(CACHE_ENTRIES)
+    }
+
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            bucket: i64::MIN,
+            limit,
+            cells: HashMap::with_capacity(limit),
+        }
+    }
+
+    fn get(&self, key: (i32, i32, i64)) -> Option<V> {
+        if key.2 != self.bucket {
+            return None;
+        }
+        self.cells.get(&(key.0, key.1)).copied()
+    }
+
+    /// Stores `v` if it fits; false if it was not stored (full, or an older bucket).
+    fn put(&mut self, key: (i32, i32, i64), v: V) -> bool {
+        if key.2 > self.bucket {
+            self.cells.clear();
+            self.bucket = key.2;
+        }
+        if key.2 < self.bucket || self.cells.len() >= self.limit {
+            return false;
+        }
+        self.cells.insert((key.0, key.1), v);
+        true
+    }
+
+    fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    fn checkpoint(&self) -> Option<Self> {
+        Some(Self {
+            bucket: self.bucket,
+            limit: self.limit,
+            cells: crate::checkpoint::clone_map(&self.cells).ok()?,
+        })
+    }
 }
 
 /// The METAR stations of the run with a cache of the lookups. A7.2: cold struct.
@@ -144,8 +210,8 @@ pub struct Qnh {
     stations: Vec<Station>,
     radius_m: f64,
     max_age_s: i64,
-    cache: HashMap<(i32, i32, i64), Option<Found>>,
-    low_cache: HashMap<(i32, i32, i64), Option<f64>>,
+    cache: BucketCache<Option<Found>>,
+    low_cache: BucketCache<Option<f64>>,
     pub stats: QnhStats,
 }
 
@@ -159,8 +225,8 @@ impl Qnh {
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
         let holder = crate::scale_memory::RUNTIME;
         rows.vec(holder, "MSAW QNH stations", &self.stations);
-        rows.hash_map(holder, "MSAW QNH lookup cache", &self.cache);
-        rows.hash_map(holder, "MSAW QNH low-setting cache", &self.low_cache);
+        rows.hash_map(holder, "MSAW QNH lookup cache", &self.cache.cells);
+        rows.hash_map(holder, "MSAW QNH low-setting cache", &self.low_cache.cells);
     }
 }
 
@@ -171,8 +237,8 @@ impl Qnh {
             stations: Vec::new(),
             radius_m: radius_nm * NM_M,
             max_age_s,
-            cache: HashMap::new(),
-            low_cache: HashMap::new(),
+            cache: BucketCache::new(),
+            low_cache: BucketCache::new(),
             stats: QnhStats::default(),
         }
     }
@@ -212,8 +278,8 @@ impl Qnh {
             stations: station_table,
             radius_m: self.radius_m,
             max_age_s: self.max_age_s,
-            cache: crate::checkpoint::clone_map(&self.cache).ok()?,
-            low_cache: crate::checkpoint::clone_map(&self.low_cache).ok()?,
+            cache: self.cache.checkpoint()?,
+            low_cache: self.low_cache.checkpoint()?,
             stats: self.stats,
         })
     }
@@ -361,13 +427,22 @@ impl Qnh {
         self.stats.lookups += 1;
         let bucket = t_s.div_euclid(BUCKET_S);
         let key = (cell_of(lat), cell_of(lon), bucket);
-        if let Some(&v) = self.cache.get(&key) {
+        if let Some(v) = self.cache.get(key) {
             self.stats.cache_hits += 1;
             return v.map(|f| f.0);
         }
+        self.found_uncached(key).map(|f| f.0)
+    }
+
+    /// The lookup for `key`, kept in the cache if it fits.
+    fn found_uncached(&mut self, key: (i32, i32, i64)) -> Option<Found> {
         let found = self.nearest_observation(key).map(|(f, _)| f);
-        self.cache.insert(key, found);
-        found.map(|f| f.0)
+        if self.cache.put(key, found) {
+            self.stats.cache_peak = self.stats.cache_peak.max(self.cache.len() as u64);
+        } else {
+            self.stats.cache_skipped += 1;
+        }
+        found
     }
 
     /// The setting of the nearest station within the radius with an observation within the age,
@@ -419,14 +494,25 @@ impl Qnh {
     pub fn lowest_recent_hpa(&mut self, lat: f64, lon: f64, t_s: i64) -> Option<f64> {
         let bucket = t_s.div_euclid(BUCKET_S);
         let key = (cell_of(lat), cell_of(lon), bucket);
-        if let Some(&v) = self.low_cache.get(&key) {
+        if let Some(v) = self.low_cache.get(key) {
             return v;
         }
+        let low = self.lowest_in_reach(key);
+        if self.low_cache.put(key, low) {
+            self.stats.cache_peak = self.stats.cache_peak.max(self.low_cache.len() as u64);
+        } else {
+            self.stats.cache_skipped += 1;
+        }
+        low
+    }
+
+    /// The lowest setting within the fallback radius and age of the cell of `key`, bucket start.
+    fn lowest_in_reach(&self, key: (i32, i32, i64)) -> Option<f64> {
         let (clat, clon) = (
             (f64::from(key.0) + 0.5) * CELL_DEG,
             (f64::from(key.1) + 0.5) * CELL_DEG,
         );
-        let start = bucket * BUCKET_S;
+        let start = key.2 * BUCKET_S;
         let cos = clat.to_radians().cos().max(0.01);
         let limit = FALLBACK_RADIUS_NM * NM_M;
         let mut low: Option<f64> = None;
@@ -443,7 +529,6 @@ impl Qnh {
                 }
             }
         }
-        self.low_cache.insert(key, low);
         low
     }
 
@@ -472,13 +557,9 @@ impl Qnh {
     pub fn cold_ft(&mut self, lat: f64, lon: f64, t_s: i64, indicated_ft: f64) -> (f64, u8) {
         self.stats.lookups += 1;
         let key = (cell_of(lat), cell_of(lon), t_s.div_euclid(BUCKET_S));
-        let found = match self.cache.get(&key) {
-            Some(&v) => v,
-            None => {
-                let v = self.nearest_observation(key).map(|(f, _)| f);
-                self.cache.insert(key, v);
-                v
-            }
+        let found = match self.cache.get(key) {
+            Some(v) => v,
+            None => self.found_uncached(key),
         };
         let Some((_, t, elev)) = found else {
             return (indicated_ft, 2);
@@ -718,5 +799,85 @@ mod tests {
         );
         q.set_station_receipts(0, vec![0, 300_000]);
         assert_eq!(q.setting_hpa(41.0, -87.0, 300), Some(1010.0));
+    }
+
+    /// Stations with an observation every 20 minutes for a day, so the lookups change with time.
+    fn day_stations() -> Qnh {
+        let obs = |base: f64| -> Vec<(i64, f64)> {
+            (0..72).map(|k| (k * 1200, base + (k % 7) as f64)).collect()
+        };
+        Qnh::from_stations(
+            vec![
+                (41.0, -87.0, obs(1000.0)),
+                (41.3, -86.6, obs(1005.0)),
+                (40.2, -87.9, obs(995.0)),
+            ],
+            30.0,
+            3600,
+        )
+    }
+
+    // REQ: OA-REG-063
+    #[test]
+    fn caches_stay_bounded_across_buckets_and_equal_an_uncached_computation() {
+        let mut q = day_stations();
+        // Small enough that the busiest bucket fills it, so the full path runs too.
+        q.cache = BucketCache::with_limit(6);
+        q.low_cache = BucketCache::with_limit(6);
+        let mut seen_full = false;
+        // 24 h of frames, 30 s apart, rows in a 5 x 5 block of cells.
+        for frame in 0..(24_i64 * 3600 / 30) {
+            let t: i64 = frame * 30;
+            for dy in 0..5 {
+                for dx in 0..5 {
+                    let (lat, lon) = (40.0 + f64::from(dy) * 0.25, -88.0 + f64::from(dx) * 0.25);
+                    let key = (cell_of(lat), cell_of(lon), t.div_euclid(BUCKET_S));
+                    let want = q.nearest_observation(key).map(|(f, _)| f.0);
+                    let want_low = q.lowest_in_reach(key);
+                    assert_eq!(q.setting_hpa(lat, lon, t), want);
+                    assert_eq!(q.lowest_recent_hpa(lat, lon, t), want_low);
+                    assert!(q.cache.len() <= 6 && q.low_cache.len() <= 6);
+                    seen_full |= q.cache.len() == 6;
+                }
+            }
+        }
+        assert!(seen_full);
+        assert!(q.stats.cache_skipped > 0);
+        assert!(q.stats.cache_peak <= 6);
+        // Only the latest bucket is held.
+        assert_eq!(q.cache.bucket, (24 * 3600 - 30) / BUCKET_S);
+    }
+
+    // REQ: OA-REG-063
+    #[test]
+    fn an_older_bucket_is_computed_and_not_kept_and_the_newer_entries_stay() {
+        let mut q = day_stations();
+        let new = q.setting_hpa(41.0, -87.0, 7200);
+        let held = q.cache.len();
+        let old_key = (cell_of(41.0), cell_of(-87.0), 100 / BUCKET_S);
+        let old = q.nearest_observation(old_key).map(|(f, _)| f.0);
+        assert_eq!(q.setting_hpa(41.0, -87.0, 100), old);
+        assert_eq!(q.stats.cache_skipped, 1);
+        assert_eq!(q.cache.len(), held);
+        // The newer bucket's entry is still valid and still answered from the cache.
+        let hits = q.stats.cache_hits;
+        assert_eq!(q.setting_hpa(41.0, -87.0, 7200), new);
+        assert_eq!(q.stats.cache_hits, hits + 1);
+    }
+
+    // REQ: OA-REG-063
+    #[test]
+    fn the_cache_reserves_its_table_at_the_start_and_a_checkpoint_keeps_it() {
+        let mut q = day_stations();
+        let reserved = q.cache.cells.capacity();
+        assert!(reserved >= CACHE_ENTRIES);
+        for t in (0..3 * 3600).step_by(60) {
+            q.setting_hpa(41.0, -87.0, t);
+        }
+        assert_eq!(q.cache.cells.capacity(), reserved);
+        let copy = q.checkpoint().unwrap();
+        assert_eq!(copy.cache.len(), q.cache.len());
+        assert_eq!(copy.cache.bucket, q.cache.bucket);
+        assert_eq!(copy.cache.cells.capacity(), reserved);
     }
 }
