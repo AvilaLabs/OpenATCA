@@ -129,6 +129,12 @@ and the conjunction is unchanged:
 | `late-{append,overflow}-anchor-filter-projection` | the anchor filter equals its value before the update, bit for bit | `-anchor-filter-horizontal-projection`, `-anchor-filter-rest-projection` |
 | `late-{append,overflow}-output-projection` | the output's column lengths, overflow count and capacity are as before, one row is held, and it is the sentinel bit for bit | `-output-lens-projection` (lengths, overflow, capacity, one row held), `-output-row-projection` (one row held, equal to the sentinel) |
 
+`late-append-anchor-filter-horizontal-projection` stays at 6,222 MiB (6.08 GiB), 78 MiB over
+6 GiB, and is accepted as it is. Splitting it by model was tried and measured 6,157 MiB for each
+half, a saving of about 1%: the cost is in the append scenario's anchor-filter setup, not in the
+comparison, so the split only added proofs. The memory train's redesign of the transaction and
+snapshot (an undo log in place of the snapshot pool) will rewrite these proofs.
+
 The horizontal and rest halves of a filter are the two functions `filter_bits_same_horizontal`
 and `filter_bits_same_rest`, whose conjunction is `filter_bits_same`; no field is in neither. The
 ring, metadata, stats and reachability projections are unchanged, and the combined proofs
