@@ -595,11 +595,10 @@ impl ObstacleIndex {
             &self.cells,
         );
         if let Some(cover) = &self.coverage {
-            rows.hash_table::<(i32, i32), ()>(
+            rows.hash_set(
                 crate::scale_memory::RUNTIME,
                 "MSAW obstacle coverage set",
-                cover.capacity(),
-                cover.len(),
+                cover,
             );
         }
     }

@@ -159,18 +159,8 @@ impl Qnh {
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
         let holder = crate::scale_memory::RUNTIME;
         rows.vec(holder, "MSAW QNH stations", &self.stations);
-        rows.hash_table::<(i32, i32, i64), Option<Found>>(
-            holder,
-            "MSAW QNH lookup cache",
-            self.cache.capacity(),
-            self.cache.len(),
-        );
-        rows.hash_table::<(i32, i32, i64), Option<f64>>(
-            holder,
-            "MSAW QNH low-setting cache",
-            self.low_cache.capacity(),
-            self.low_cache.len(),
-        );
+        rows.hash_map(holder, "MSAW QNH lookup cache", &self.cache);
+        rows.hash_map(holder, "MSAW QNH low-setting cache", &self.low_cache);
     }
 }
 

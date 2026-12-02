@@ -124,12 +124,7 @@ impl Rows {
         name: &str,
         map: &std::collections::HashMap<K, Vec<V>, S>,
     ) {
-        self.hash_table::<K, Vec<V>>(
-            holder,
-            &format!("{name} (table)"),
-            map.capacity(),
-            map.len(),
-        );
+        self.hash_map(holder, &format!("{name} (table)"), map);
         let values = format!("{name} (values)");
         let size = core::mem::size_of::<V>();
         let (mut reserved, mut len) = (0usize, 0usize);
@@ -157,36 +152,76 @@ impl Rows {
         );
     }
 
-    /// A hash map's table: no address is exposed, so the bytes are an estimate, the buckets
-    /// (capacity times 8/7 rounded up to a power of two) times the entry size plus one control
-    /// byte, all reserved; `len` entries are in use. The values' own buffers are listed apart.
+    /// A hash map's table (see [`Rows::hash_table`]); with `deep`, its address is taken from the
+    /// lowest entry, which lies within a few entries of the start of the allocation.
+    pub fn hash_map<K, V, S>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        map: &std::collections::HashMap<K, V, S>,
+    ) {
+        let first = self.deep.then(|| {
+            map.iter()
+                .map(|(k, v)| (k as *const K as usize).min(v as *const V as usize))
+                .min()
+        });
+        self.hash_table::<K, V>(holder, name, map.capacity(), map.len(), first.flatten());
+    }
+
+    /// A hash set's table (see [`Rows::hash_map`]).
+    pub fn hash_set<K, S>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        set: &std::collections::HashSet<K, S>,
+    ) {
+        let first = self
+            .deep
+            .then(|| set.iter().map(|k| k as *const K as usize).min());
+        self.hash_table::<K, ()>(holder, name, set.capacity(), set.len(), first.flatten());
+    }
+
+    /// A hash table's reservation, an estimate: the table allocates a power-of-two number of
+    /// buckets holding `capacity` at 7/8 load (below 8 buckets, one fewer), each the entry and one
+    /// control byte, plus a group of control bytes. `first` is the address of its lowest entry
+    /// when known (the table starts within a few entries below it); with it the table is listed
+    /// by address and its resident bytes read, else neither.
     pub fn hash_table<K, V>(
         &mut self,
         holder: &'static str,
         name: &str,
         capacity: usize,
         len: usize,
+        first: Option<usize>,
     ) {
         let entry = core::mem::size_of::<(K, V)>() + 1;
-        let buckets = if capacity == 0 {
-            0
-        } else {
-            (capacity.saturating_mul(8) / 7 + 1)
-                .next_power_of_two()
-                .max(4)
+        let buckets = match capacity {
+            0 => 0,
+            1..=3 => 4,
+            4..=7 => 8,
+            c => (c.saturating_mul(8) / 7).next_power_of_two(),
+        };
+        let bytes = buckets.saturating_mul(entry);
+        let resident = match first {
+            Some(addr) => {
+                let r = self.pages.resident_bytes(addr, bytes);
+                self.span(name, addr, bytes as u64, r);
+                r
+            }
+            None => 0,
         };
         let buf = Buf {
             elem_bytes: entry,
             capacity: buckets,
             used: len,
             len,
-            resident: 0,
+            resident,
         };
         self.add(holder, name, buf);
         self.note(
             holder,
             name,
-            "hash table: estimate from capacity, buckets and entry size; no address",
+            "hash table: estimate from capacity, buckets and entry size; the start is taken from the lowest entry",
         );
     }
 
@@ -1195,6 +1230,6 @@ impl MemoryReport {
                 "msaw_skips_dropped_summed_over_frames\t{sum}\nmsaw_skips_dropped_largest_in_one_cycle\t{per_cycle}\nmsaw_skip_log_longest\t{longest}\n"
             ));
         }
-        out.push_str("# the airspace model walked is the one the scale tool builds (cli::synthetic_model), not a facility's; its size says nothing about a real model's\n# not measured: the scope's target set, scene index and scratch (private to oa-display and oa-scope-replay), the flight table's three key indexes (private to oa-flight), the MSAW floors (hash maps), and the temporaries a step builds and drops inside itself (the per-frame maps, sets and vectors); reserved bytes are what the program asked for, not resident memory, so compare them with VmHWM and not with each other\n");
+        out.push_str("# the airspace model walked is the one the scale tool builds (cli::synthetic_model), not a facility's; its size says nothing about a real model's\n# not measured: the temporaries a step builds and drops inside itself (the per-frame maps, sets and vectors); hash tables are estimated from capacity and entry size; reserved bytes are what the program asked for, not resident memory, so compare them with VmHWM and not with each other\n");
     }
 }
