@@ -131,16 +131,14 @@ fn traffic_detail_for_current_view(
         };
     }
     // A flight owned by a sector under quick look gets its full block at any facility.
-    if quick_look && view.is_some() {
-        TrafficBlockDetail::Full
-    } else if runtime_centre == *b"ZAU\0"
+    let at_home = runtime_centre == *b"ZAU\0"
         && view.is_some_and(|row| {
             matches!(
                 row.plan_state,
                 oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
             )
-        })
-    {
+        });
+    if (quick_look && view.is_some()) || at_home {
         TrafficBlockDetail::Full
     } else if track.altitude_ft == i32::MIN {
         TrafficBlockDetail::SymbolOnly

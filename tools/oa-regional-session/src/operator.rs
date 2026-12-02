@@ -359,13 +359,14 @@ fn parse_anchor(text: &str) -> Result<Anchor, String> {
 fn parse_tenths(text: &str) -> Result<u16, String> {
     let bad = || format!("HALO radius must be 0.1 to {} NM", MAX_HALO_TENTHS / 10);
     let (whole, frac) = text.split_once('.').unwrap_or((text, "0"));
-    if frac.len() != 1 || !frac.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad());
-    }
+    let digit = match frac.as_bytes() {
+        [d] if d.is_ascii_digit() => u16::from(d - b'0'),
+        _ => return Err(bad()),
+    };
     let whole = whole.parse::<u16>().map_err(|_| bad())?;
     let tenths = whole
         .checked_mul(10)
-        .and_then(|w| w.checked_add(u16::from(frac.as_bytes()[0] - b'0')))
+        .and_then(|w| w.checked_add(digit))
         .ok_or_else(bad)?;
     if tenths == 0 || tenths > MAX_HALO_TENTHS {
         return Err(bad());
