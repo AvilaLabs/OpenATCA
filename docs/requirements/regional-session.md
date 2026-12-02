@@ -175,6 +175,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   temporaries inside a step) is named in the row and the trailer, never estimated. `--stages`
   prints each stage's time by traffic level. The sampler only reads: a run with it computes the
   same frames as a run without it.
+- **OA-REG-071** One flight plan or message the session cannot use stops nothing else. A route
+  with no full flight key, an unresolvable or ambiguous fix, or more route points than the bound is
+  set aside alone in the flight-data quarantine, counted by reason, and the rest of its batch
+  commits; a keyless route takes no availability fence. The quarantine holds 128 entries per source,
+  and one more is counted as a manual-handling event, never a stop. The next frame's status strip
+  shows `REFUSED <plan id or address> <reason> [+n]`, cut to the strip's width, and the frame's
+  warnings carry the same text; with nothing refused the strip and frame are unchanged. A plan
+  through 300 fixes at 60,000 ft and a plan whose airway entry and exit two points both satisfy,
+  rebuilt from the public accounts of ERAM Los Angeles 2014 and NATS 2023, are set aside while the
+  other flights' tracks, flight data and operations stay identical to a run without them.
+- **OA-REG-072** A session input row that does not parse (route text over its 256-byte bound, a
+  wrong field count, an unknown keyword, a bad number) is not admitted as an event, and the run
+  goes on: it is set aside as INPUT INVALID by its line number and the parse error's kind, never its
+  text, counted, and shown on the next frame's strip as `REFUSED LINE <n> INPUT INVALID [+n]`. The
+  row log keeps 128 rows and counts the rest. A broken header, input that is not UTF-8, a size or
+  event-count limit, a receipt out of order, a sealed time, or a source time after its receipt still
+  stops the run. The `run` command and operator replay follow this; the strict parser is
+  unchanged.
 
 ## Recorded-day streaming (oa-regional-session)
 

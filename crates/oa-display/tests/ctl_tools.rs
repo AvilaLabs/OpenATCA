@@ -111,7 +111,7 @@ fn pair() -> (Target, Target) {
     (a, target(0xB2, b_at, 3000, 1800))
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-117
 #[test]
 fn no_tool_appends_nothing_and_the_frame_is_the_traffic_frame() {
     let (a, b) = pair();
@@ -133,7 +133,7 @@ fn no_tool_appends_nothing_and_the_frame_is_the_traffic_frame() {
     );
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-114
 #[test]
 fn range_bearing_halo_and_separation_draw_with_their_readouts() {
     let (a, b) = pair();
@@ -194,7 +194,7 @@ fn range_bearing_halo_and_separation_draw_with_their_readouts() {
     }
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-115
 #[test]
 fn the_tools_follow_the_targets_and_a_missing_target_is_counted() {
     let (a, b) = pair();
@@ -224,7 +224,7 @@ fn the_tools_follow_the_targets_and_a_missing_target_is_counted() {
     assert!(texts_on_layer(&l2).is_empty());
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-115
 #[test]
 fn the_history_trail_length_is_the_controllers_up_to_ten() {
     let mut a = target(0xA1, ORD, 3000, 0);
@@ -276,7 +276,7 @@ fn assert_disjoint(boxes: &[oa_display::font::TextBounds]) {
     }
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-114
 #[test]
 fn readouts_of_one_pair_never_overprint() {
     let (a, b) = pair();
@@ -294,7 +294,7 @@ fn readouts_of_one_pair_never_overprint() {
     assert_eq!(st.crowded, 0);
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-114
 #[test]
 fn four_lines_and_four_readouts_through_one_point_never_overlap() {
     // Eight targets and their mirror images about the origin: every line's midpoint is the origin.
@@ -318,7 +318,7 @@ fn four_lines_and_four_readouts_through_one_point_never_overlap() {
     assert_eq!((st.lines, st.seps, st.crowded), (4, 4, 0));
 }
 
-// REQ: OA-DSP-033
+// REQ: OA-DSP-114
 #[test]
 fn readouts_keep_clear_of_data_blocks_and_a_blocked_one_is_counted() {
     let (mut a, mut b) = pair();

@@ -632,7 +632,7 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.5
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_position_rms_is_per_flight_and_counted_against_each_limit() {
     // Three parallel flights tracked 100, 250 and 400 m east of the truth at every scoring time:
@@ -662,7 +662,7 @@ fn esassp_position_rms_is_per_flight_and_counted_against_each_limit() {
     );
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_probability_of_update_and_long_gaps() {
     // Flight A: truth 0..=120 every 6 s (21 periods), updates at every period but 60 and 66:
@@ -696,7 +696,7 @@ fn esassp_probability_of_update_and_long_gaps() {
     );
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_a_complete_flight_passes_update_and_gaps() {
     let ps = [path(1, 0.0, 0, 120)];
@@ -714,7 +714,7 @@ fn esassp_a_complete_flight_passes_update_and_gaps() {
     assert!(text.contains("incorrect identity: not measured"), "{text}");
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_a_hole_in_the_truth_is_not_a_gap() {
     // Truth 0..=30 and 120..=150: the track follows both stretches. No position follows the
@@ -734,7 +734,7 @@ fn esassp_a_hole_in_the_truth_is_not_a_gap() {
     assert_eq!((c.esassp.gap_positions, c.esassp.gap_long), (10, 0));
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_false_tracks_are_split_near_and_away_and_rated_per_hour() {
     // One flight for exactly one hour, tracked exactly. Four extra tracks alive 0..=60 and never
@@ -775,7 +775,7 @@ fn esassp_false_tracks_are_split_near_and_away_and_rated_per_hour() {
     );
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_identity_rate_and_change_delay() {
     // Truth code 0o1234 then 0o4321 from t = 60 s; the track shows the new code from 66 s, so
@@ -799,7 +799,7 @@ fn esassp_identity_rate_and_change_delay() {
     println!("{text}");
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_identity_change_delay_limits_and_unshown_changes() {
     let ps = [path(1, 0.0, 0, 120)];
@@ -822,7 +822,7 @@ fn esassp_identity_change_delay_limits_and_unshown_changes() {
     assert!(c.render("never").contains("1 never shown"));
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_address_is_compared_only_for_an_aircraft_address_key() {
     let ps = [path(1, 0.0, 0, 60)];
@@ -845,7 +845,7 @@ fn esassp_address_is_compared_only_for_an_aircraft_address_key() {
     assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (11, 11));
 }
 
-// REQ: OA-TRK-422
+// REQ: OA-TRK-424
 #[test]
 fn esassp_own_targets_reuse_the_scorecards_swaps_and_duplicates() {
     let ps = [path(1, 0.0, 0, 60)];

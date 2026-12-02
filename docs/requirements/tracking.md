@@ -172,6 +172,19 @@
   ADS-B only, with no plots; radar only, with every Mode S address stripped and no ADS-B, where
   every output key must be a radar handle; and fused, with the plots as simulated plus ADS-B. A run
   on a recorded hour prints aggregates only and refuses any row inside a sealed window.
+- **OA-TRK-424** The scorecard prints an ESASSP block after its existing lines, each metric with its
+  limit from EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 Tables 3 and 4 and a pass or fail. The expected
+  update period is the scoring step (6 s). It reports position RMS per flight against 300 and
+  500 m and the recommended 210 and 350 m (R4), passing only when every tracked flight meets the
+  limit; probability of update per flight against 97% (R2); the share of positions after a gap over
+  3 periods against 0.5% (R3), a hole in the truth not counting as a gap; falsely confirmed tracks
+  with at least 3 reports that never claim a truth flight, per hour, near a true track within 9 NM
+  against 1 per hour and within 7 NM against 2 per hour (R20), with those away and those with fewer
+  reports counted apart; incorrect identity against 0.1% (R15), comparing Mode A always and the
+  address only for an aircraft-address key; and identity change delay against 15 s and 24 s (R13),
+  a change never shown failing. Swaps and duplicate tracks are printed from the scorecard's own
+  counts with a target of 0. No flight is excluded for being short, and R2's data-age condition is
+  not applied; both are stated in the block's header.
 
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
   and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three

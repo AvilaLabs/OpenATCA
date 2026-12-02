@@ -970,6 +970,29 @@ frame of their feed has been fed (as the ADS-B table is).
   a refused list leaves the buffer and background untouched, and a checkpoint starts cold. Only
   the layers the list marks as used are drawn, whole or cached. Every table is allocated once; a
   frame allocates nothing.
+- **OA-DSP-114** A range and bearing line joins two targets, or a target and a fixed point given in
+  degrees, and reads `nn.n NM bbbT`: geodesic distance to 0.1 NM and true bearing in whole degrees,
+  labelled T because no magnetic variation is held. A separation readout joins two targets and reads
+  `MIN n.n NM m:ss`, the closest approach on both tracks' current ground velocity in the plane at
+  the first target and the time to it; targets moving apart read their distance now and `0:00`, a
+  missing velocity reads `MIN NO VEL`, and a time past 3,600 s reads `60:00+`. Both follow their
+  targets every frame. Readouts are placed at the line's midpoint on the first of 9 rows each side
+  that meets no other readout and no text already on the list, so no two readouts overprint and
+  none covers a data block; one that finds no clear row is drawn at the midpoint and counted.
+- **OA-DSP-115** A halo is a true-scale circle of 0.1 to 100 NM, in tenths, around one target,
+  following it; a second halo on the same target replaces its radius. The history trail shows the
+  last 0 to 10 positions per target, set by the controller (default 5), from the next frame.
+- **OA-DSP-116** A quick look names a unit, a sector or both (up to 8 letters or digits) and gives
+  every flight owned there a full data block from the next frame, at any facility, when its flight
+  view is corroborated; it never overrides identity, and an uncorroborated or missing view keeps
+  its reduced block.
+- **OA-DSP-117** The controller tools are entered from the console and the device console (`RBL`,
+  `HALO`, `SEP`, `TRAIL`, `LOOK`, `CLEAR`) and held in bounded tables: 4 lines, 4 halos (one per
+  target), 4 separation readouts (one per pair) and 2 quick looks. A full table or a bad value is
+  refused with its reason and changes nothing; a repeated entry adds nothing; each entry is
+  journaled. A tool whose target is off the scope is kept and counted as lost. The tools draw in
+  their own layer from palette colours and never read or change alert output; with no tool active
+  the frame is the same pixels.
 
 ## Controller interaction (oa-display)
 

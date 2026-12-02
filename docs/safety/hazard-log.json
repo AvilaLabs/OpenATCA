@@ -1082,7 +1082,13 @@
     "OA-REG-066",
     "OA-REG-067",
     "OA-DSP-112",
-    "OA-DSP-113"
+    "OA-DSP-113",
+    "OA-REG-071",
+    "OA-REG-072",
+    "OA-DSP-114",
+    "OA-DSP-115",
+    "OA-DSP-116",
+    "OA-DSP-117"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4366,6 +4372,12 @@
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "`regional-scale-load --memory` reports, per structure, the reserved capacity and the largest use seen at the end of any frame, from each buffer's own capacity and length and `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead, temporaries inside a step) is named in the row and the trailer, never estimated. `--stages` prints each stage's time by traffic level. The sampler only reads: a run with it computes the same frames as a run without it.",
       "rationale": "Measurement tooling: the sampler only reads, and a test pins that a run with it computes the same frames."
+    },
+    {
+      "id": "OA-TRK-424",
+      "function": "synthetic_truth_and_offline_scoring",
+      "register_clause": "The scorecard prints an ESASSP block after its existing lines, each metric with its limit from EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 Tables 3 and 4 and a pass or fail. The expected update period is the scoring step (6 s). It reports position RMS per flight against 300 and 500 m and the recommended 210 and 350 m (R4), passing only when every tracked flight meets the limit; probability of update per flight against 97% (R2); the share of positions after a gap over 3 periods against 0.5% (R3), a hole in the truth not counting as a gap; falsely confirmed tracks with at least 3 reports that never claim a truth flight, per hour, near a true track within 9 NM against 1 per hour and within 7 NM against 2 per hour (R20), with those away and those with fewer reports counted apart; incorrect identity against 0.1% (R15), comparing Mode A always and the address only for an aircraft-address key; and identity change delay against 15 s and 24 s (R13), a change never shown failing. Swaps and duplicate tracks are printed from the scorecard's own counts with a target of 0. No flight is excluded for being short, and R2's data-age condition is not applied; both are stated in the block's header.",
+      "rationale": "The scorecard measures tracking quality offline against a published standard. It reads output rows and truth only and changes nothing the tracker or the safety nets produce."
     }
   ],
   "unclassified_requirement_policy": {
@@ -6170,7 +6182,11 @@
         "OA-DSP-109",
         "OA-DSP-110",
         "OA-DSP-111",
-        "OA-DSP-113"
+        "OA-DSP-113",
+        "OA-DSP-114",
+        "OA-DSP-115",
+        "OA-DSP-116",
+        "OA-DSP-117"
       ],
       "source_refs": [
         {
@@ -6968,6 +6984,16 @@
           "requirement_id": "OA-DSP-113",
           "file": "crates/oa-scope-replay/tests/static_map_cache.rs",
           "test_name": "every_view_change_that_moves_the_map_redraws_the_background"
+        },
+        {
+          "requirement_id": "OA-DSP-114",
+          "file": "crates/oa-display/tests/ctl_tools.rs",
+          "test_name": "four_lines_and_four_readouts_through_one_point_never_overlap"
+        },
+        {
+          "requirement_id": "OA-DSP-117",
+          "file": "crates/oa-display/tests/ctl_tools.rs",
+          "test_name": "no_tool_appends_nothing_and_the_frame_is_the_traffic_frame"
         }
       ],
       "proof_refs": []
@@ -9112,7 +9138,9 @@
         "OA-REG-018",
         "OA-WS-001",
         "OA-WS-002",
-        "OA-WS-003"
+        "OA-WS-003",
+        "OA-REG-071",
+        "OA-REG-072"
       ],
       "source_refs": [
         {
@@ -9455,6 +9483,31 @@
           "requirement_id": "OA-FLT-047",
           "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
           "test_name": "a_position_without_a_usable_time_or_far_older_than_its_message_is_counted_and_not_kept"
+        },
+        {
+          "requirement_id": "OA-REG-071",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "u2_style_plan_through_too_many_fixes_is_quarantined_and_others_run_unchanged"
+        },
+        {
+          "requirement_id": "OA-REG-071",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged"
+        },
+        {
+          "requirement_id": "OA-REG-071",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "quarantine_table_is_bounded_and_overflow_is_counted_not_fatal"
+        },
+        {
+          "requirement_id": "OA-REG-072",
+          "file": "tools/oa-regional-session/tests/cli.rs",
+          "test_name": "unparseable_rows_are_set_aside_and_the_run_continues"
+        },
+        {
+          "requirement_id": "OA-REG-072",
+          "file": "tools/oa-regional-session/tests/runtime.rs",
+          "test_name": "unparsed_rows_are_counted_bounded_and_never_stop_the_session"
         }
       ],
       "proof_refs": []
@@ -19535,6 +19588,42 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "A stale cached background would draw the wrong map under live traffic, putting boundaries, airways or fixes in the wrong place."
+    },
+    {
+      "id": "OA-REG-071",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "One unusual flight plan stopping a whole facility's flight processing, as at ERAM Los Angeles in 2014 and NATS in 2023, takes every flight's data away from every controller at once."
+    },
+    {
+      "id": "OA-REG-072",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A malformed input row ending the run would stop flight processing for every flight; setting it aside must not hide a broken log, which still stops the run."
+    },
+    {
+      "id": "OA-DSP-114",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A wrong distance, bearing or closest-approach readout, or one printed over another, can lead a controller to misjudge separation."
+    },
+    {
+      "id": "OA-DSP-115",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A halo or trail drawn at the wrong scale or on the wrong target misleads the controller about spacing and history."
+    },
+    {
+      "id": "OA-DSP-116",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A quick look that showed full blocks on an uncorroborated identity would put a wrong callsign on a target."
+    },
+    {
+      "id": "OA-DSP-117",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Controller tools must never alter alert output or crowd the scope beyond their bounds."
     }
   ],
   "unresolved_requirement_assessments": []

@@ -6961,7 +6961,7 @@ mod quick_look_detail_tests {
         }
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-116
     #[test]
     fn a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look() {
         let zme = *b"ZME\0";

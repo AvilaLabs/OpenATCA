@@ -539,7 +539,7 @@ fn refused_input_notice_with_rows_for_test(lines: &[String]) -> Option<String> {
     refused_input_notice_with_rows(lines, None, 0)
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn the_strip_line_names_the_flight_and_the_reason_and_is_absent_when_nothing_was_refused() {
     assert_eq!(refused_input_notice_with_rows_for_test(&[]), None);
@@ -569,7 +569,7 @@ fn the_strip_line_names_the_flight_and_the_reason_and_is_absent_when_nothing_was
     );
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn a_filed_route_without_a_full_key_is_quarantined_and_its_batch_commits() {
     let mut engine = runtime();

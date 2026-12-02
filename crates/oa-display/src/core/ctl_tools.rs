@@ -650,7 +650,7 @@ mod tests {
         (to_e7(p.lat()).unwrap(), to_e7(p.lon()).unwrap())
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-114
     #[test]
     fn range_and_bearing_read_to_a_tenth_and_whole_degrees_true() {
         let ell = wgs84();
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(text_str(&rbl_text(m, az)), "12.3 NM 090T");
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-114
     #[test]
     fn minimum_separation_is_distance_and_time_to_closest_approach() {
         let ell = wgs84();
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(text_str(&sep_text(Some((d, t, false)))), "MIN 10.0 NM 0:12");
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-114
     #[test]
     fn minimum_separation_diverging_reads_now_and_missing_velocity_is_said() {
         let ell = wgs84();
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(t, 0.0);
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-114
     #[test]
     fn a_long_time_to_closest_approach_is_capped_and_marked() {
         let ell = wgs84();
@@ -724,7 +724,7 @@ mod tests {
         .ends_with("60:00+"));
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-117
     #[test]
     fn tables_are_bounded_and_refusals_say_why() {
         let mut t = CtlTools::default();
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(ctl_trail_n(&t), Some(10));
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-116
     #[test]
     fn owner_names_match_unit_sector_or_both() {
         let owner = *b"ZAU\0\x31\x32\0\0";

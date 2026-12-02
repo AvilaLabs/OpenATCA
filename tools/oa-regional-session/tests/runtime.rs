@@ -1964,7 +1964,7 @@ fn run_with_and_without(
     }
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn u2_style_plan_through_too_many_fixes_is_quarantined_and_others_run_unchanged() {
     run_with_and_without(
@@ -1974,7 +1974,7 @@ fn u2_style_plan_through_too_many_fixes_is_quarantined_and_others_run_unchanged(
     );
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged() {
     run_with_and_without(
@@ -1984,7 +1984,7 @@ fn nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged() {
     );
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn unresolvable_fix_and_unusable_key_are_set_aside_without_losing_the_batch() {
     run_with_and_without(
@@ -2003,7 +2003,7 @@ fn unresolvable_fix_and_unusable_key_are_set_aside_without_losing_the_batch() {
     );
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-071
 #[test]
 fn quarantine_table_is_bounded_and_overflow_is_counted_not_fatal() {
     let mut engine = runtime();
@@ -2034,7 +2034,7 @@ fn quarantine_table_is_bounded_and_overflow_is_counted_not_fatal() {
     assert_eq!(stats.queued, 128.min(refused));
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-072
 #[test]
 fn unparsed_rows_are_counted_bounded_and_never_stop_the_session() {
     use oa_regional_session::runtime::{

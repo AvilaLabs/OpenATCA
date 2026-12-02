@@ -2485,7 +2485,7 @@ mod entry_console_tests {
         assert_eq!(MAX_EXECUTABLE_BYTES, 268_435_456);
     }
 
-    // REQ: OA-REG-018
+    // REQ: OA-REG-072
     #[test]
     fn a_recording_row_that_does_not_parse_is_set_aside_by_line_and_the_rest_parses_alike() {
         let source = fs::read_to_string(
@@ -2793,7 +2793,7 @@ mod entry_console_tests {
             .collect()
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-117
     #[test]
     fn controller_tool_entries_parse_and_refuse_with_a_reason() {
         use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
@@ -2844,7 +2844,7 @@ mod entry_console_tests {
         assert!(parse_action("CLEAR EVERYTHING").is_err());
     }
 
-    // REQ: OA-DSP-033
+    // REQ: OA-DSP-117
     #[test]
     fn controller_tools_draw_follow_refuse_and_leave_flights_alone() {
         let (mut runner, output) = runner("ctl-tools");

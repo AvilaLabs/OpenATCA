@@ -733,7 +733,7 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
 // A row that does not parse (over-length route text, a bad field, an unknown keyword) is set aside
 // by line number and the run goes on; the other flights' pictures match a run without it. The
 // log's own structure (header, order) still stops a run.
-// REQ: OA-REG-018
+// REQ: OA-REG-072
 #[test]
 fn unparseable_rows_are_set_aside_and_the_run_continues() {
     let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
