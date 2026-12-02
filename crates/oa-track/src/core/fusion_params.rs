@@ -345,11 +345,3 @@ pub const GATE_MANEUVER_MAX_DT_S: f64 = 6.0;
 /// manoeuvre allowance (and of any pair costing more): just under the gate, so that it is
 /// assigned only if nothing better wants either side.
 pub const RESCUED_COST_FRACTION: f64 = 0.999;
-
-/// Tracks one bucket's initiation remembers to compare later candidates of other radars with,
-/// 2,048: most tracks one bucket's confirmations made in the 543-site profile are a few dozen
-/// (GUESS); a track beyond it is not compared and counted (`init_hold_list_full`).
-pub const NEW_TRACKS_MAX: usize = 2_048;
-/// Candidates of one radar held in one bucket, 64 (GUESS: a radar confirms a few tracks per
-/// bucket); a ready candidate beyond it confirms as before and is counted.
-pub const HOLD_CANDS_MAX: usize = 64;

@@ -518,7 +518,7 @@ fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun 
             }
         }
     }
-    let mut f = network_fusion_with(&w.sites, true, 4096, true);
+    let mut f = network_fusion(&w.sites, true, 4096);
     let mut out = big_output();
     drive(&mut f, &w, &plots, t_end_s, &mut out);
     TwoUnitRun {
@@ -530,24 +530,28 @@ fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun 
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track() {
+fn a_second_unit_confirming_in_the_same_bucket_keeps_both_hypotheses() {
+    // RULESET E7: identity needs a full identifier; when it cannot be settled both candidates
+    // are kept, and showing an aircraft twice is better than hiding one. Both are source-local
+    // keys, not an aircraft address.
     let w = world(16, 8);
     let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], NS / 10, 60);
-    assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
-    assert_eq!(r.stats.init_held_same_bucket, 1, "{:?}", r.stats);
-    assert_eq!(r.stats.init_held_confirmed, 0, "{:?}", r.stats);
+    assert_eq!(r.live.len(), 2, "hypotheses of one aircraft: {:?}", r.live);
+    assert!(
+        r.live.iter().all(|l| l.0 >= oa_track::RADAR_KEY_BASE),
+        "{:?}",
+        r.live
+    );
 }
 
 /// The same aircraft with the second radar two seconds later: its third plot falls in a later
-/// bucket, is associated with the first radar's track, and no duplicate is made (and nothing is
-/// held, there being no track of that bucket).
+/// bucket and is associated with the first radar's track, so there is one track.
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn a_second_unit_confirming_a_bucket_later_makes_no_duplicate_track() {
+fn a_second_unit_confirming_a_bucket_later_is_associated_with_the_first_track() {
     let w = world(16, 8);
     let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], 2 * NS, 60);
     assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
-    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
 }
 
 /// Two real aircraft 3 km apart at one height, anonymous, radar A seeing only the first and radar
@@ -571,10 +575,10 @@ fn two_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
     );
 }
 
-/// The same pair with both radars seeing both: exactly two tracks.
+/// The same pair with both radars seeing both.
 // REQ: OA-TRK-053, OA-TRK-419
 #[test]
-fn two_close_aircraft_each_seen_by_both_radars_make_exactly_two_tracks() {
+fn two_close_aircraft_each_seen_by_both_radars_each_keep_a_track() {
     let w = world(16, 8);
     let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
     let r = two_unit_run(&crafts, NS / 10, 60);
@@ -587,53 +591,11 @@ fn two_close_aircraft_each_seen_by_both_radars_make_exactly_two_tracks() {
     );
 }
 
-/// The same aircraft, but its two radars report different discrete Mode A codes: not agreement,
-/// so nothing is held (the duplicate stays; that is the rule's price).
-// REQ: OA-TRK-291, OA-TRK-419
-#[test]
-fn different_discrete_codes_are_not_held() {
-    let w = world(16, 8);
-    let mut c = craft(mid_flight(&w, 0.0));
-    (c.code_a, c.code_b) = (0o1234, 0o4321);
-    let r = two_unit_run(&[c], NS / 10, 60);
-    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
-    assert_eq!(r.live.len(), 2, "{:?}", r.live);
-}
-
-/// Equal discrete codes, or general codes (last two digits zero) that differ, change nothing: held.
-// REQ: OA-TRK-291, OA-TRK-419
-#[test]
-fn equal_or_general_codes_do_not_stop_a_hold() {
-    let w = world(16, 8);
-    for (a, b) in [(0o1234, 0o1234), (0o1200, 0o7000), (0o1234, NONE_CODE)] {
-        let mut c = craft(mid_flight(&w, 0.0));
-        (c.code_a, c.code_b) = (a, b);
-        let r = two_unit_run(&[c], NS / 10, 60);
-        assert_eq!(
-            r.stats.init_held_same_bucket, 1,
-            "{a:o} {b:o}: {:?}",
-            r.stats
-        );
-        assert_eq!(r.live.len(), 1, "{a:o} {b:o}: {:?}", r.live);
-    }
-}
-
-/// Radar B sees the aircraft 3,000 ft higher than radar A: heights disagree, nothing is held.
-// REQ: OA-TRK-291, OA-TRK-419
-#[test]
-fn different_known_heights_are_not_held() {
-    let w = world(16, 8);
-    let mut c = craft(mid_flight(&w, 0.0));
-    c.alt_b_ft = c.fl.alt_ft + 3_000;
-    let r = two_unit_run(&[c], NS / 10, 60);
-    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
-}
-
 /// Two aircraft at one height crossing at one point at 34 s on opposite headings, A seeing one and
-/// B the other: their earlier hits are far apart, so nothing is held and both have tracks.
+/// B the other: both have tracks.
 // REQ: OA-TRK-053, OA-TRK-419
 #[test]
-fn opposite_headings_crossing_at_one_point_are_not_held() {
+fn opposite_headings_crossing_at_one_point_keep_both_tracks() {
     let w = world(16, 8);
     let mut east = craft(mid_flight(&w, 0.0));
     east.seen_b = false;
@@ -643,30 +605,13 @@ fn opposite_headings_crossing_at_one_point_are_not_held() {
     west.fl.vx = -60.0;
     west.fl.x0 += 60.0 * 34.1;
     let r = two_unit_run(&[east, west], NS / 10, 47);
-    assert_eq!(r.stats.init_held_same_bucket, 0, "{:?}", r.stats);
     assert_eq!(r.live.len(), 2, "{:?}", r.live);
-}
-
-/// Two radar-B aircraft 300 m and 600 m from the one A sees: both agree with A's track; only the
-/// nearer is held (one to one), the other confirms.
-// REQ: OA-TRK-053, OA-TRK-419
-#[test]
-fn a_track_holds_one_candidate_of_a_radar() {
-    let w = world(16, 8);
-    let mut first = craft(mid_flight(&w, 0.0));
-    first.seen_b = false;
-    let mut near = craft(mid_flight(&w, 300.0));
-    near.seen_a = false;
-    let mut far = craft(mid_flight(&w, 600.0));
-    far.seen_a = false;
-    let r = two_unit_run(&[first, near, far], NS / 10, 36);
-    assert_eq!(r.stats.init_held_same_bucket, 1, "{:?}", r.stats);
 }
 
 /// The run is a pure function of its input: twice gives equal rows, tracks and counters.
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn the_hold_replays_identically() {
+fn the_two_unit_run_replays_identically() {
     let w = world(16, 8);
     let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
     let (x, y) = (

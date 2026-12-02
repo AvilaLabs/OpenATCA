@@ -13,9 +13,10 @@
 //! No document states a mix of ADS-B and radar targets or the count 10,500; the mix below is a
 //! decision of this test (GUESS). Every expected value is derived from the known truth.
 //!
-//! The runs here use the same-bucket confirmation hold (`hold_same_bucket`, off by default; see
-//! `network_scale.rs`, `a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track`). The
-//! small run is in the normal tests; the full run is `#[ignore]`d for its size. Run them in release mode with
+//! The runs use the product configuration. Where two radars start cold on one aircraft the tracker
+//! keeps both source hypotheses (RULESET E7); the test counts them against a measured bound and
+//! checks each is an unconfirmed-identity hypothesis fed by one target. The 300-target run is in
+//! the normal tests; the larger sizes are `#[ignore]`d for their size. Run them in release mode with
 //! `cargo test --release -p oa-track --test network_capacity -- --ignored --nocapture`, or by
 //! dispatching `lane.yml` with `ignored` set.
 #![allow(
@@ -40,7 +41,7 @@ use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
 use oa_track::{
     output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
-    NO_ADDR, NO_IDENT,
+    NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -364,57 +365,65 @@ fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Sna
 /// Identity against the known truth: which target each live track is.
 struct Identity {
     live: usize,
-    /// Targets whose expected key is not a live track.
+    /// Targets with no live track of their own: no live address key, or none of the keys their
+    /// plots went to.
     missing: usize,
-    /// Live tracks that are no target's expected key.
+    /// Live tracks that are no target's first track: source hypotheses RULESET E7 keeps.
     extra: usize,
-    /// Radar flights whose plots were applied to more than one key (duplicate or swap).
-    multi_key_labels: usize,
+    /// Extras that are not what E7 allows: outside the radar-only key space, without
+    /// `O_IDENTITY_UNCONFIRMED`, or fed by plots of other than exactly one target.
+    extra_bad: usize,
     /// Keys that took plots of more than one radar flight (swap or merge).
     multi_label_keys: usize,
-    /// Flights of ADS-B-and-radar targets with a plot applied to a key other than their address.
-    both_foreign: usize,
 }
 
-fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed) -> Identity {
+fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity {
     let live: BTreeSet<u32> = tracker_live(fusion_tracker(f))
         .iter()
         .map(|l| l.0)
         .collect();
     let log = fusion_assign_log(f);
-    let mut keys_of: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut keys_of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut labels_of: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (label, key) in log.label.iter().zip(&log.key) {
-        keys_of.entry(*label).or_default().insert(*key);
+        let keys = keys_of.entry(*label).or_default();
+        if !keys.contains(key) {
+            keys.push(*key);
+        }
         labels_of.entry(*key).or_default().insert(*label);
     }
-    let mut expected = BTreeSet::new();
-    let mut both_foreign = 0;
+    let mut first = BTreeSet::new();
+    let mut missing = 0;
+    for t in ts.iter().filter(|t| t.kind != Kind::RadarOnly) {
+        first.insert(t.addr);
+        missing += usize::from(!live.contains(&t.addr));
+    }
     for (fi, &i) in feed.radar_target.iter().enumerate() {
-        let keys = keys_of.get(&(fi as u32));
-        match ts[i].kind {
-            Kind::Both => {
-                expected.insert(ts[i].addr);
-                both_foreign +=
-                    usize::from(keys.is_some_and(|k| k.iter().any(|&k| k != ts[i].addr)));
-            }
-            _ => {
-                if let Some(&k) = keys.and_then(|k| k.iter().next_back()) {
-                    expected.insert(k);
-                }
-            }
+        let keys = keys_of.get(&(fi as u32)).map_or(&[][..], Vec::as_slice);
+        if ts[i].kind == Kind::Both {
+            continue;
         }
+        if let Some(&k) = keys.first() {
+            first.insert(k);
+        }
+        missing += usize::from(!keys.iter().any(|k| live.contains(k)));
     }
-    for t in ts.iter().filter(|t| t.kind == Kind::AdsbOnly) {
-        expected.insert(t.addr);
-    }
+    let extras: Vec<u32> = live.difference(&first).copied().collect();
+    let extra_bad = extras
+        .iter()
+        .filter(|&&k| {
+            let flagged = tracker_predict(fusion_tracker(f), k, t_ns)
+                .is_some_and(|(row, _, _)| row.flags & O_IDENTITY_UNCONFIRMED != 0);
+            let one_target = labels_of.get(&k).is_some_and(|l| l.len() == 1);
+            !(k >= RADAR_KEY_BASE && flagged && one_target)
+        })
+        .count();
     Identity {
         live: live.len(),
-        missing: expected.difference(&live).count() + ts.len().saturating_sub(expected.len()),
-        extra: live.difference(&expected).count(),
-        multi_key_labels: keys_of.values().filter(|k| k.len() > 1).count(),
+        missing,
+        extra: extras.len(),
+        extra_bad,
         multi_label_keys: labels_of.values().filter(|l| l.len() > 1).count(),
-        both_foreign,
     }
 }
 
@@ -445,7 +454,7 @@ struct Diag {
 }
 
 /// The network fusion of the capacity runs; `forensics` records every plot's decision.
-fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool, hold: bool) -> Fusion {
+fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fusion {
     let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
     tc.out_capacity = 1 << 18;
     tc.max_tracks = 12_288;
@@ -453,7 +462,6 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool, hold: 
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
-    cfg.hold_same_bucket = hold;
     fusion_new_network(&cfg, sites).unwrap()
 }
 
@@ -466,10 +474,9 @@ fn run_world(
     run_s: i64,
     snaps: &[i64],
     diag: bool,
-    hold: bool,
 ) -> Run {
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = capacity_fusion(&w.sites, diag, hold);
+    let mut f = capacity_fusion(&w.sites, diag);
     let mut trail = Vec::new();
     let mut adsb_lost = vec![0u32; ts.len()];
     let owned_bytes = fusion_network_owned_bytes(&f);
@@ -519,7 +526,7 @@ fn run_world(
         tstats: *fusion_tracker_stats(&f),
         owned_bytes,
         out_overflow: out.overflow,
-        identity: identity_audit(&f, ts, feed),
+        identity: identity_audit(&f, ts, feed, run_s * NS),
         rss_mib: peak_rss_mib(),
         adsb_lost,
         first_track: first_track_times(&f, ts, feed),
@@ -628,8 +635,8 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
          memory: reserved {} B ({:.1} MiB), peak RSS {:.0} MiB (includes the harness)\n\
          CPU per 12 s rotation: submit {:.3} s, advance {:.3} s, total {:.3} s; wall {:.3} s; \
          worst 0.25 s step {:.1} ms CPU; pending_peak {}\n\
-         tracks: live {} of {n}, missing {}, extra {}, labels with >1 key {}, keys with >1 label {}, \
-         both-targets on a foreign key {}; started {}, confirmed {}, ended {:?}\n",
+         tracks: live {} for {n} targets, missing {} (bound 0), extra hypotheses {} (bound {}), extras E7 \
+         does not allow {} (bound 0), keys with >1 target {} (bound 0); started {}, confirmed {}, ended {:?}\n",
         r.stats.network_units,
         a.covered,
         a.targets,
@@ -651,9 +658,9 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
         r.identity.live,
         r.identity.missing,
         r.identity.extra,
-        r.identity.multi_key_labels,
+        extra_bound(n),
+        r.identity.extra_bad,
         r.identity.multi_label_keys,
-        r.identity.both_foreign,
         r.tstats.started,
         r.tstats.confirmed,
         r.tstats.ended,
@@ -700,23 +707,26 @@ fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
     let nonzero: Vec<_> = loss_counters(r).into_iter().filter(|c| c.1 != 0).collect();
     assert!(nonzero.is_empty(), "loss counters {nonzero:?}\n{text}");
     let id = &r.identity;
-    assert_eq!(id.live, n, "confirmed tracks of {n} targets\n{text}");
-    assert_eq!(id.missing, 0, "targets without their track\n{text}");
     assert_eq!(
-        id.extra, 0,
-        "tracks that are no target (duplicates)\n{text}"
+        id.missing, 0,
+        "targets without a track of their own\n{text}"
     );
     assert_eq!(
-        id.multi_key_labels, 0,
-        "flights on more than one key\n{text}"
+        id.live,
+        n + id.extra,
+        "live tracks: one per target and the extras\n{text}"
+    );
+    assert_eq!(
+        id.extra_bad, 0,
+        "extras that are not E7 source hypotheses\n{text}"
+    );
+    assert!(
+        id.extra <= extra_bound(n),
+        "extra hypotheses over the measured bound\n{text}"
     );
     assert_eq!(
         id.multi_label_keys, 0,
-        "keys on more than one flight (swap)\n{text}"
-    );
-    assert_eq!(
-        id.both_foreign, 0,
-        "ADS-B+radar targets split in two\n{text}"
+        "keys on more than one target (swap)\n{text}"
     );
     for sn in &r.snaps {
         assert_eq!(sn.tracked, sn.n, "tracked at t={} s\n{text}", sn.t_s);
@@ -726,21 +736,36 @@ fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
 }
 
 fn run_case(n: usize, run_s: i64, snaps: &[i64]) -> (Audit, Run) {
-    run_case_with(n, run_s, snaps, false, true)
+    run_case_with(n, run_s, snaps, false)
 }
 
-fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool, hold: bool) -> (Audit, Run) {
+fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool) -> (Audit, Run) {
     let w = world(SITES, COLS);
     let ts = build_targets(n, 0xC0FFEE);
     let audit = coverage_audit(&w, &ts, run_s);
     let mut feed = build_feed(&w, &ts, run_s);
-    let run = run_world(&w, &ts, &mut feed, run_s, snaps, diag, hold);
+    let run = run_world(&w, &ts, &mut feed, run_s, snaps, diag);
     (audit, run)
+}
+
+/// The most extra source hypotheses a run may leave, as measured on 2 Dec 2026 with the product
+/// configuration (the seed is fixed, so the figure is exact). RULESET E7 keeps them: where two
+/// radars start cold on one aircraft, identity cannot be settled, both candidates are kept and the
+/// ambiguity is shown (`O_IDENTITY_UNCONFIRMED`); hiding an aircraft is worse than showing it
+/// twice.
+fn extra_bound(n: usize) -> usize {
+    match n {
+        300 => 6,
+        1_000 => 34,
+        5_000 => 139,
+        10_500 => 260,
+        _ => panic!("no measured bound for {n} targets"),
+    }
 }
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn a_small_mixed_world_keeps_one_track_per_target_with_64_radars() {
+fn a_small_mixed_world_keeps_a_track_per_target_with_64_radars() {
     let n = 300;
     let (audit, run) = run_case(n, 120, &[72, 96, 120]);
     let text = report(n, 120, &audit, &run);
@@ -750,28 +775,47 @@ fn a_small_mixed_world_keeps_one_track_per_target_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
+#[ignore = "1,000 targets and 64 radars, release mode, run by dispatch"]
+fn capacity_1000_targets_with_64_radars() {
+    let (audit, run) = run_case(1_000, 120, &[72, 96, 120]);
+    assert_run(1_000, &audit, &run, &report(1_000, 120, &audit, &run));
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+#[ignore = "5,000 targets and 64 radars, release mode, run by dispatch"]
+fn capacity_5000_targets_with_64_radars() {
+    let (audit, run) = run_case(5_000, 120, &[72, 96, 120]);
+    assert_run(5_000, &audit, &run, &report(5_000, 120, &audit, &run));
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
 #[ignore = "10,500 targets and 64 radars: minutes and gigabytes, release mode, run by dispatch"]
 fn full_capacity_10500_targets_with_64_radars() {
-    let n = 10_500;
-    let (audit, run) = run_case(n, 180, &[72, 120, 180]);
-    let text = report(n, 180, &audit, &run);
-    println!("{text}");
-    assert_run(n, &audit, &run, &text);
+    let (audit, run) = run_case(10_500, 180, &[72, 120, 180]);
+    assert_run(10_500, &audit, &run, &report(10_500, 180, &audit, &run));
 }
 
+/// The report of every size and each radar flight with more than one key, for reading; it
+/// always fails, to print.
 // REQ: OA-TRK-291
 #[test]
-#[ignore = "memory and time at 1,000, 5,000 and 10,500 targets, release mode, run by dispatch"]
-fn memory_and_time_at_three_sizes_with_64_radars() {
-    // Ascending, so the process's peak RSS after each run is that run's.
-    for n in [1_000, 5_000, 10_500] {
-        let (audit, run) = run_case(n, 120, &[120]);
-        let text = report(n, 120, &audit, &run);
-        println!("{text}");
-        assert_run(n, &audit, &run, &text);
+#[ignore = "report-only run of the four sizes: always fails to print"]
+fn report_of_the_four_sizes() {
+    let mut all = String::new();
+    for (n, run_s) in [(300, 120), (1_000, 120), (5_000, 120), (10_500, 180)] {
+        let w = world(SITES, COLS);
+        let ts = build_targets(n, 0xC0FFEE);
+        let audit = coverage_audit(&w, &ts, run_s);
+        let mut feed = build_feed(&w, &ts, run_s);
+        let run = run_world(&w, &ts, &mut feed, run_s, &[72, 96, run_s], true);
+        all += &report(n, run_s, &audit, &run);
+        let (dups, _) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
+        all += &format!("{dups} radar flights with more than one key\n");
     }
+    panic!("{all}");
 }
-
 /// For each radar flight that got more than one key, the two tracks' creation and the plots
 /// between them, from the assignment log, the forensics and the live tracks' places.
 fn diagnose_duplicates(w: &World, ts: &[Target], feed: &Feed, d: &Diag) -> (usize, String) {
@@ -877,46 +921,4 @@ fn window_rows(d: &Diag, label: u32, t1: i64, t2: i64, k1: u32, k2: u32) -> Stri
         );
     }
     s + "  (action 1 applied, 2 held, 3 unassigned, 4 refused, 5 mismatch, 6 deferred, 7 init)\n"
-}
-
-// REQ: OA-TRK-291
-#[test]
-#[ignore = "diagnosis with the same-bucket hold off: prints each duplicate track the default still makes"]
-fn diagnose_duplicate_radar_tracks_at_300_targets() {
-    let w = world(SITES, COLS);
-    let ts = build_targets(300, 0xC0FFEE);
-    let mut feed = build_feed(&w, &ts, 120);
-    let run = run_world(&w, &ts, &mut feed, 120, &[120], true, false);
-    let (dups, text) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
-    assert_eq!(dups, 0, "radar flights with more than one track\n{text}");
-}
-
-/// The 300-target run with the hold off, for comparison: it fails on the duplicate tracks and
-/// prints the numbers the hold changes.
-// REQ: OA-TRK-291
-#[test]
-#[ignore = "comparison run with the same-bucket hold off: fails on the duplicates it shows"]
-fn the_small_run_without_the_hold_for_comparison() {
-    let (audit, run) = run_case_with(300, 120, &[72, 96, 120], false, false);
-    let text = report(300, 120, &audit, &run);
-    assert_run(300, &audit, &run, &text);
-}
-
-/// The report and every duplicate of the larger runs, for reading: always fails, to print.
-// REQ: OA-TRK-291
-#[test]
-#[ignore = "report-only run of 5,000 and 10,500 targets with the hold on: always fails to print"]
-fn report_and_duplicates_of_the_large_runs() {
-    let mut all = String::new();
-    for (n, run_s) in [(5_000, 120), (10_500, 180)] {
-        let w = world(SITES, COLS);
-        let ts = build_targets(n, 0xC0FFEE);
-        let audit = coverage_audit(&w, &ts, run_s);
-        let mut feed = build_feed(&w, &ts, run_s);
-        let run = run_world(&w, &ts, &mut feed, run_s, &[run_s], true, true);
-        all += &report(n, run_s, &audit, &run);
-        let (dups, text) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
-        all += &format!("{dups} radar flights with more than one key\n{text}");
-    }
-    panic!("{all}");
 }

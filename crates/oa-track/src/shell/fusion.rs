@@ -81,16 +81,15 @@ use crate::fusion_params::{
     AMBIGUITY_MARGIN, ASSIGN_LOG_MAX, ASSOC_FORENSICS_MAX, BUCKET_NS, CAND_ALT_SLACK_FT,
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
     CAND_SLACK_M, COARSE_M, COARSE_STD_M, GATE_H_CHI2, GATE_MANEUVER_MAX_DT_S, GATE_MANEUVER_MPS2,
-    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_CANDS_MAX,
-    HOLD_MAX_RUN, INIT_CELL_M, INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS,
-    MAX_ASSOC_ORDER_WORK, MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS,
-    MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS, MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS,
-    MAX_PENDING, MAX_RADARS, MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS,
-    NETWORK_BUCKET_PAIRS_MAX, NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS,
-    NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, NEW_TRACKS_MAX, RADAR_DISAGREE_SCANS,
-    RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M,
-    REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP,
-    REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
+    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_MAX_RUN, INIT_CELL_M,
+    INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
+    MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
+    MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
+    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
+    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
+    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
+    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
+    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
     RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
@@ -190,10 +189,6 @@ pub struct FusionConfig {
     pub association_diagnostics: bool,
     /// Write the bounded, decision-inert association-forensics sidecar.
     pub association_forensics: bool,
-    /// Hold, once, the confirmation of an anonymous candidate that agrees with a track another
-    /// radar made in the same bucket (see `plan_holds`). Off by default: OA-TRK-323 keeps both
-    /// source hypotheses of two radars that start cold, and its tests say so.
-    pub hold_same_bucket: bool,
 }
 
 /// The design's values on a tracker configuration.
@@ -212,7 +207,6 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
-        hold_same_bucket: false,
     }
 }
 
@@ -445,18 +439,6 @@ pub struct FusionStats {
     pub assoc_refused_deferred: u64,
     /// Initiation passes cut short by a limit, counted at most once per radar-bucket.
     pub init_capped: u64,
-    /// Candidates whose confirmation was held, once, because they agree with a track another
-    /// radar made in the same bucket.
-    pub init_held_same_bucket: u64,
-    /// Held candidates that later confirmed on a further hit.
-    pub init_held_confirmed: u64,
-    /// Confirmations that could not be compared (work budget or plan list exhausted): confirmed
-    /// as before, which may leave an extra track.
-    pub init_hold_budget_exhausted: u64,
-    /// New tracks not remembered for the comparison because the list was full.
-    pub init_hold_list_full: u64,
-    /// Confirmations not held because the candidate's window would end before its next scan.
-    pub init_hold_window_refused: u64,
     /// Plot-candidate pairs tested by initiation.
     pub init_tests: u64,
     /// Initiation work reserved by the budget.
@@ -727,31 +709,6 @@ struct Cand {
     last_scan: i64,
     meas: [Measurement; 4],
     label: [u32; 4],
-    /// The hits it had when a confirmation was held for a track another radar made in the same
-    /// bucket; 0 if never held. It is held at most once and confirms on its next hit.
-    hold_n: u8,
-}
-
-/// A track initiation made in the bucket being processed, kept to compare later candidates of
-/// other radars with. A7.2: cold, one per track made.
-#[derive(Debug, Clone, Copy)]
-struct NewTrack {
-    radar: u16,
-    /// The time of the confirming hit, ns: the time `row` is for.
-    t_ns: i64,
-    /// The newest Mode A code its hits carried, or [`NO_IDENT`] (a forecast row has none).
-    ident: u16,
-    row: OutRow,
-}
-
-/// A candidate ready to confirm that agrees with a new track of another radar. A7.2: transient.
-#[derive(Debug, Clone, Copy)]
-struct HoldPlan {
-    cand: u32,
-    track: u32,
-    /// Sum over the candidate's hits of the normalised distances from the track.
-    dist: f64,
-    hold: bool,
 }
 
 /// A run of held plots of one radar on one track. A7.2: cold, per-key.
@@ -938,11 +895,6 @@ pub struct Fusion {
     /// back to them whenever it reaches the tracker's capacity).
     keyinfo: FixedMap<u32, KeyInfo>,
     cands: Vec<Cand>,
-    /// Tracks initiation made in the bucket being processed, at most [`NEW_TRACKS_MAX`].
-    new_tracks: Vec<NewTrack>,
-    /// The candidates of the radar being retired that agree with one of them, at most
-    /// [`HOLD_CANDS_MAX`].
-    hold_plan: Vec<HoldPlan>,
     next_serial: u32,
     stats: FusionStats,
     network_profile: bool,
@@ -1157,8 +1109,6 @@ fn fusion_new_profile(
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
         cands: Vec::with_capacity(MAX_CANDIDATES),
-        new_tracks: Vec::with_capacity(NEW_TRACKS_MAX),
-        hold_plan: Vec::with_capacity(HOLD_CANDS_MAX),
         next_serial: 0,
         stats,
         network_profile,
@@ -3681,7 +3631,6 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     {
         f.init_work_left = MAX_INIT_WORK;
     }
-    f.new_tracks.clear();
     // Initiation work is bounded per eight-source unit. Shares are divided fairly among the
     // active sources in that unit; the aggregate profile ceiling is `MAX_INIT_WORK * units`.
     for unit_start in (0..f.rscratch.len()).step_by(MAX_RADARS) {
@@ -4528,159 +4477,6 @@ fn initiate_candidates(
     f.cand_ix = cand_ix;
 }
 
-/// Remembers the track `key` just made by `radar`, for the comparison of later confirmations of
-/// other radars in this bucket (see [`plan_holds`]).
-fn note_new_track(f: &mut Fusion, radar: usize, key: u32, t_ns: i64, ident: u16) {
-    let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, key, t_ns) else {
-        return;
-    };
-    if f.new_tracks.len() >= NEW_TRACKS_MAX {
-        f.stats.init_hold_list_full += 1;
-        return;
-    }
-    f.new_tracks.push(NewTrack {
-        radar: u16::try_from(radar).unwrap_or(u16::MAX),
-        t_ns,
-        ident,
-        row,
-    });
-}
-
-/// A discrete Mode A code: not one of the general codes whose last two digits are zero.
-fn mode_a_discrete(code: u16) -> bool {
-    code != NO_IDENT && code & 0o77 != 0
-}
-
-/// How far the hit `m` is from the new track carried in a straight line to the hit's time,
-/// forwards or backwards: horizontal and vertical normalised distances added, or `None` if the
-/// hit is outside the association gate, its height disagrees, or two discrete Mode A codes
-/// differ. The same gate constants as the association of plots to tracks; equal codes count for
-/// nothing.
-fn hit_agreement(nt: &NewTrack, m: &Measurement) -> Option<f64> {
-    let row = &nt.row;
-    if mode_a_discrete(m.ident) && mode_a_discrete(nt.ident) && m.ident != nt.ident {
-        return None;
-    }
-    let dt = m.toa_ns.saturating_sub(nt.t_ns) as f64 / NS_PER_S as f64;
-    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
-    let (x, y) = project(
-        &frame,
-        f64::from(m.lat_e7) / 1.0e7,
-        f64::from(m.lon_e7) / 1.0e7,
-    );
-    let (x, y) = (
-        x - f64::from(row.vel_east_mps) * dt,
-        y - f64::from(row.vel_north_mps) * dt,
-    );
-    let mut p = cov_f64(row.pos_cov_m2);
-    let v = cov_f64(row.vel_cov_m2s2);
-    for (pi, vi) in p.iter_mut().zip(v) {
-        *pi += vi * dt * dt;
-    }
-    let dh = d2_horizontal_offset(x, y, p, cov_f64(m.pos_cov_m2));
-    let mut carried = *row;
-    if row.flags & O_HAS_ALT != 0 && row.vrate_fpm.is_finite() {
-        carried.alt_ft += (f64::from(row.vrate_fpm) * dt / 60.0) as f32;
-    }
-    let alt = (m.alt_ft != NONE_I32).then(|| f64::from(m.alt_ft));
-    let since = (dt.abs() * NS_PER_S as f64) as i64;
-    let dv = d2_vertical_alt(&carried, alt, m.alt_quant_ft, since, GATE_VRATE_SIGMA_FPM);
-    (dh <= GATE_H_CHI2 && dv <= GATE_V_CHI2 && dh + dv <= GATE_TOTAL_CHI2).then_some(dh + dv)
-}
-
-/// The summed distance of all of a candidate's stored hits from a new track, if every one agrees.
-fn candidate_agreement(nt: &NewTrack, c: &Cand) -> Option<f64> {
-    let mut sum = 0.0;
-    for m in c.meas.get(..usize::from(c.n))? {
-        sum += hit_agreement(nt, m)?;
-    }
-    Some(sum)
-}
-
-/// Decides which of `radar`'s candidates ready to confirm are held in this bucket: those whose
-/// every hit agrees with a track another radar made earlier in it, never one held before, never
-/// one whose window would end before the radar's next scan, and at most one per track (the nearer
-/// is held, the other confirms). Anything the work budget or the plan list cannot cover confirms
-/// as it always did, and is counted. Charged to the initiation budget.
-fn plan_holds(f: &mut Fusion, radar: usize, now_scan: Option<i64>) {
-    f.hold_plan.clear();
-    if !f.cfg.hold_same_bucket || f.new_tracks.is_empty() {
-        return;
-    }
-    let (init_m, init_n) = (f.cfg.init_m, i64::from(f.cfg.init_n));
-    for read in 0..f.cands.len() {
-        let Some(c) = f.cands.get(read).copied() else {
-            continue;
-        };
-        if usize::from(c.radar) != radar || c.addr != NO_ADDR || c.n < init_m || c.hold_n != 0 {
-            continue;
-        }
-        // Held at this scan, its next scan must still be inside the window.
-        let age = now_scan.and_then(|n| n.checked_sub(c.first_scan));
-        if !age.is_some_and(|d| d + 1 <= init_n) {
-            f.stats.init_hold_window_refused += 1;
-            continue;
-        }
-        let units = f.new_tracks.len().saturating_mul(usize::from(c.n));
-        if f.hold_plan.len() >= HOLD_CANDS_MAX || !charge_init_work(f, units) {
-            f.stats.init_hold_budget_exhausted += 1;
-            continue;
-        }
-        let mut best: Option<(u32, f64)> = None;
-        for (ti, nt) in f.new_tracks.iter().enumerate() {
-            if usize::from(nt.radar) == radar {
-                continue;
-            }
-            if let Some(d) = candidate_agreement(nt, &c) {
-                if best.is_none_or(|b| d < b.1) {
-                    best = Some((ti as u32, d));
-                }
-            }
-        }
-        if let Some((track, dist)) = best {
-            f.hold_plan.push(HoldPlan {
-                cand: read as u32,
-                track,
-                dist,
-                hold: true,
-            });
-        }
-    }
-    let k = f.hold_plan.len();
-    if !charge_init_work(f, k.saturating_mul(k)) {
-        f.stats.init_hold_budget_exhausted += k as u64;
-        f.hold_plan.clear();
-        return;
-    }
-    // One to one: of the candidates agreeing with one track, the nearest (the first on a tie).
-    for i in 0..k {
-        let Some(&a) = f.hold_plan.get(i) else {
-            continue;
-        };
-        let beaten = f.hold_plan.iter().enumerate().any(|(j, b)| {
-            j != i
-                && b.track == a.track
-                && (b.dist.total_cmp(&a.dist).is_lt()
-                    || (b.dist.total_cmp(&a.dist).is_eq() && j < i))
-        });
-        if let Some(slot) = f.hold_plan.get_mut(i) {
-            slot.hold = !beaten;
-        }
-    }
-}
-
-/// Whether candidate `read` is planned to be held; `at` walks the plan, which is in candidate order.
-fn hold_planned(f: &Fusion, read: usize, at: &mut usize) -> bool {
-    while let Some(h) = f.hold_plan.get(*at) {
-        if (h.cand as usize) < read {
-            *at += 1;
-        } else {
-            return h.cand as usize == read && h.hold;
-        }
-    }
-    false
-}
-
 fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mut TrackOutput) {
     let now_scan = plots
         .first()
@@ -4692,8 +4488,6 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
         mark_init_capped(f, radar);
         return;
     }
-    plan_holds(f, radar, now_scan);
-    let mut plan_at = 0usize;
     let mut kept = 0usize;
     for read in 0..retire_len {
         // Look at the record in place: most candidates are other radars' and stay, and copying
@@ -4702,29 +4496,18 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
             radar: c_radar,
             n: c_n,
             first_scan: c_first,
-            hold_n: c_hold,
             ..
         }) = f.cands.get(read)
         else {
             continue;
         };
         let same_radar = usize::from(c_radar) == radar;
-        // A held candidate waits for a hit after the hold; without one it is not ready.
-        let ready = same_radar && c_n >= f.cfg.init_m && (c_hold == 0 || c_n > c_hold);
-        let held = ready && hold_planned(f, read, &mut plan_at);
-        if held {
-            f.stats.init_held_same_bucket += 1;
-            if let Some(c) = f.cands.get_mut(read) {
-                c.hold_n = c_n;
-            }
-        }
-        if ready && !held {
+        if same_radar && c_n >= f.cfg.init_m {
             // Confirmation reads a copy of the record, never the candidate collection.
             if let Some(c) = f.cands.get(read).copied() {
                 let _ = confirm(f, radar, &c, out);
             }
-        } else if !held
-            && same_radar
+        } else if same_radar
             && now_scan
                 .and_then(|n| n.checked_sub(c_first))
                 .is_some_and(|d| d >= i64::from(f.cfg.init_n))
@@ -4844,7 +4627,6 @@ fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, labe
         return;
     }
     let mut c = Cand {
-        hold_n: 0,
         radar: radar as u16,
         addr,
         n: 0,
@@ -4902,13 +4684,6 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
-    f.stats.init_held_confirmed += u64::from(c.hold_n != 0);
-    let ident = c
-        .meas
-        .get(..n)
-        .and_then(|hits| hits.iter().rev().map(|m| m.ident).find(|&i| i != NO_IDENT))
-        .unwrap_or(NO_IDENT);
-    note_new_track(f, radar, key, decision_ns, ident);
     for i in 0..n {
         let Some(m) = c.meas.get(i) else { continue };
         let label = c.label.get(i).copied().unwrap_or(NO_ADDR);
@@ -5188,7 +4963,6 @@ mod tests {
         let count = 2_048;
         for _ in 0..count {
             f.cands.push(Cand {
-                hold_n: 0,
                 radar: 0,
                 addr: NO_ADDR,
                 n: 1,
@@ -5237,7 +5011,6 @@ mod tests {
         let mut f = make_fusion(|_| {});
         f.init_work_max = 0;
         let prior = Cand {
-            hold_n: 0,
             radar: 0,
             addr: NO_ADDR,
             n: 1,
@@ -5266,7 +5039,6 @@ mod tests {
         // to retire the existing candidate and the most that this plot could add.
         f.init_work_max = 8;
         let prior = Cand {
-            hold_n: 0,
             radar: 0,
             addr: 0xA00001,
             n: 1,
@@ -5363,7 +5135,6 @@ mod tests {
         last.toa_ns = 0;
         for _ in 0..2 {
             f.cands.push(Cand {
-                hold_n: 0,
                 radar: 0,
                 addr: NO_ADDR,
                 n: 1,
@@ -5407,7 +5178,6 @@ mod tests {
             .m;
             last.toa_ns = 0;
             f.cands.push(Cand {
-                hold_n: 0,
                 radar: 0,
                 addr: NO_ADDR,
                 n: 1,
@@ -5451,7 +5221,6 @@ mod tests {
             measurement.toa_ns = scan as i64 * SITE.period_ns;
         }
         f.cands.push(Cand {
-            hold_n: 0,
             radar: 0,
             addr: NO_ADDR,
             n: 3,
@@ -5490,7 +5259,6 @@ mod tests {
             m.toa_ns = 0;
             for label in [7, 8] {
                 f.cands.push(Cand {
-                    hold_n: 0,
                     radar: 0,
                     addr: NO_ADDR,
                     n: 1,
@@ -5520,7 +5288,6 @@ mod tests {
         let mut f = make_fusion(|c| c.tracker.max_tracks = 32);
         f.next_serial = NO_ADDR - KEY_RADAR_BASE - 2;
         let mut c = Cand {
-            hold_n: 0,
             radar: 0,
             addr: NO_ADDR,
             n: 3,
@@ -5568,7 +5335,6 @@ mod tests {
         assert!(tracker_is_confirmed(&f.tracker, 0xA00001));
 
         let mut c = Cand {
-            hold_n: 0,
             radar: 0,
             addr: NO_ADDR,
             n: 3,
@@ -9481,303 +9247,6 @@ mod tests {
         // Every address is non-null (an empty vector's is its alignment).
         assert!(got.iter().all(|b| b.0 != 0));
         assert!(got.len() > assoc_len + 40);
-    }
-
-    // The same-bucket hold of a confirmation (see `plan_holds`).
-
-    /// Three hits of an anonymous candidate of `radar` in scans 0 to 2, flying east at 60 m/s,
-    /// `dlat_e7` north of a common line.
-    fn flying_cand(radar: u16, dlat_e7: i32) -> Cand {
-        let mut c = Cand {
-            hold_n: 0,
-            radar,
-            addr: NO_ADDR,
-            n: 0,
-            first_scan: 0,
-            last_scan: i64::MIN,
-            meas: [adsb_fix(NO_ADDR, 0); 4],
-            label: [9; 4],
-        };
-        for k in 0..3i64 {
-            let t = k * 4_800_000_000 + 100_000_000;
-            let mut m = adsb_fix(NO_ADDR, t);
-            m.pos_cov_m2 = [2500.0, 0.0, 2500.0];
-            m.vel_cov_m2s2 = [0.0; 3];
-            m.flags = 0;
-            m.alt_quant_ft = 100;
-            m.lat_e7 += dlat_e7;
-            m.lon_e7 += (7270.0 * t as f64 / 1.0e9) as i32;
-            add_hit(&mut c, m, 9, k);
-        }
-        c
-    }
-
-    /// A plot of scan `scan` of either radar, to run the retirement of its candidates.
-    fn scan_plot(scan: i64) -> RadarPlot {
-        mode_s_plot_at(NO_ADDR, scan * 4_800_000_000 + 200_000_000, 0)
-    }
-
-    /// Radar 0's candidate confirmed in this bucket; returns the fusion and the output.
-    fn fusion_with_a_new_track() -> (Fusion, TrackOutput) {
-        let mut f = make_fusion_radars(2);
-        f.cfg.hold_same_bucket = true;
-        let mut out = output_new(1 << 12);
-        f.init_work_left = MAX_INIT_WORK;
-        assert!(confirm(&mut f, 0, &flying_cand(0, 0), &mut out).is_some());
-        assert_eq!(f.new_tracks.len(), 1);
-        (f, out)
-    }
-
-    fn retire_at(f: &mut Fusion, out: &mut TrackOutput, scan: i64) {
-        f.init_work_left = MAX_INIT_WORK;
-        retire_candidates(f, 1, &[scan_plot(scan)], out);
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-419
-    #[test]
-    fn an_agreeing_candidate_is_held_once_and_confirms_on_its_next_hit() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        f.cands.push(flying_cand(1, 3_000));
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!(f.stats.init_held_same_bucket, 1, "{:?}", f.stats);
-        assert_eq!(f.stats.cand_confirmed, 1);
-        assert_eq!((f.cands.len(), f.cands[0].hold_n), (1, 3));
-        // Another bucket of the same scan, no new hit: still held, not dropped, not confirmed.
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!((f.cands.len(), f.stats.cand_confirmed), (1, 1));
-        // The next scan's hit: confirmed although it still agrees (held once), and counted.
-        let mut m = f.cands[0].meas[2];
-        m.toa_ns += 4_800_000_000;
-        add_hit(&mut f.cands[0], m, 9, 3);
-        retire_at(&mut f, &mut out, 3);
-        assert_eq!(f.stats.cand_confirmed, 2, "{:?}", f.stats);
-        assert_eq!(f.stats.init_held_confirmed, 1);
-        assert_eq!(f.stats.init_held_same_bucket, 1);
-        assert!(f.cands.is_empty());
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-419
-    #[test]
-    fn a_held_candidate_without_a_hit_expires_by_the_window_and_one_with_it_is_never_dropped_early()
-    {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        f.cands.push(flying_cand(1, 3_000));
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!(f.cands.len(), 1);
-        // Scan 3 (age 3, below the window of 4): still there to take a hit.
-        retire_at(&mut f, &mut out, 3);
-        assert_eq!(f.cands.len(), 1);
-        // Scan 4 without a hit: the existing window ends it.
-        retire_at(&mut f, &mut out, 4);
-        assert!(f.cands.is_empty());
-        assert_eq!(f.stats.cand_confirmed, 1);
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-419
-    #[test]
-    fn a_candidate_whose_window_would_end_before_its_next_scan_is_not_held() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        let mut c = flying_cand(1, 3_000);
-        c.first_scan = -2;
-        f.cands.push(c);
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!(f.stats.init_hold_window_refused, 1, "{:?}", f.stats);
-        assert_eq!(
-            (f.stats.init_held_same_bucket, f.stats.cand_confirmed),
-            (0, 2)
-        );
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-419
-    #[test]
-    fn every_stored_hit_must_agree_not_only_the_latest() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        let mut c = flying_cand(1, 3_000);
-        c.meas[0].lat_e7 += 450_000;
-        f.cands.push(c);
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!(
-            (f.stats.init_held_same_bucket, f.stats.cand_confirmed),
-            (0, 2)
-        );
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-419
-    #[test]
-    fn of_two_candidates_agreeing_with_one_track_only_the_nearer_is_held() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        f.cands.push(flying_cand(1, 9_000));
-        f.cands.push(flying_cand(1, 3_000));
-        retire_at(&mut f, &mut out, 2);
-        assert_eq!(f.stats.init_held_same_bucket, 1, "{:?}", f.stats);
-        assert_eq!(f.stats.cand_confirmed, 2);
-        assert_eq!(f.cands.len(), 1);
-        // The one kept is the nearer: the second pushed.
-        assert_eq!(f.cands[0].meas[0].lat_e7, adsb_fix(0, 0).lat_e7 + 3_000);
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-325
-    #[test]
-    fn a_comparison_the_budget_cannot_pay_confirms_as_before_and_is_counted() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        f.cands.push(flying_cand(1, 3_000));
-        // The retirement's own two units, then fewer than the three of the comparison.
-        f.init_work_left = 2 + 2;
-        retire_candidates(&mut f, 1, &[scan_plot(2)], &mut out);
-        assert_eq!(f.stats.init_hold_budget_exhausted, 1, "{:?}", f.stats);
-        assert_eq!(
-            (f.stats.init_held_same_bucket, f.stats.cand_confirmed),
-            (0, 2)
-        );
-    }
-
-    // REQ: OA-TRK-291, OA-TRK-325
-    #[test]
-    fn a_full_new_track_list_is_counted_and_never_grows() {
-        let (mut f, mut out) = fusion_with_a_new_track();
-        let filler = f.new_tracks[0];
-        while f.new_tracks.len() < NEW_TRACKS_MAX {
-            f.new_tracks.push(filler);
-        }
-        assert!(confirm(&mut f, 0, &flying_cand(0, 90_000), &mut out).is_some());
-        assert_eq!(f.stats.init_hold_list_full, 1);
-        assert_eq!(f.new_tracks.len(), NEW_TRACKS_MAX);
-    }
-
-    // Does the same-bucket hold hide a real aircraft? A sweep of two aircraft on parallel lines.
-
-    #[derive(Clone, Copy, PartialEq)]
-    enum Way {
-        HoldOff,
-        HoldOn,
-        /// Hold off, radar 1 starting one scan (4.8 s) later, so ordinary association decides.
-        LateRadar,
-    }
-
-    /// Two aircraft `gap_m` apart on parallel paths at heights `alts` (`None`: unknown), seen
-    /// one by each radar (`one_each`) or both by both, with Mode A codes by aircraft.
-    fn pair_run(
-        one_each: bool,
-        gap_m: f64,
-        alts: (Option<i32>, Option<i32>),
-        codes: Option<(u16, u16)>,
-        seed: u64,
-        way: Way,
-    ) -> Fusion {
-        let line = |dy: f64, label: u32, alt: Option<i32>| Line {
-            x0: 20_000.0,
-            y0: 25_000.0 + dy,
-            vx: -140.0,
-            vy: 30.0,
-            alt_ft: alt.unwrap_or(22_000),
-            label,
-        };
-        let l1 = || line(0.0, 0xA00001, alts.0);
-        let l2 = || line(gap_m, 0xA00002, alts.1);
-        let (mut pa, mut pb) = if one_each {
-            (
-                plots_of_site(&SITE, &[l1()], 24, seed, false),
-                plots_of_site(&SITE_EAST, &[l2()], 24, seed + 100, false),
-            )
-        } else {
-            (
-                plots_of_site(&SITE, &[l1(), l2()], 24, seed, false),
-                plots_of_site(&SITE_EAST, &[l1(), l2()], 24, seed + 100, false),
-            )
-        };
-        for p in pa.iter_mut().chain(pb.iter_mut()) {
-            let second = p.label == 0xA00002;
-            if (second && alts.1.is_none()) || (!second && alts.0.is_none()) {
-                p.alt_ft = NONE_ALT;
-            }
-            if let Some((c1, c2)) = codes {
-                p.mode_a = if second { c2 } else { c1 };
-            }
-        }
-        if way == Way::LateRadar {
-            pb.retain(|p| p.time_ns >= 4_800_000_000);
-        }
-        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
-        f.cfg.hold_same_bucket = way == Way::HoldOn;
-        run_two(&mut f, &pa, &pb);
-        f
-    }
-
-    /// Aircraft (of the two) with no key of their own among the plots of the last 60 s: every
-    /// key their plots updated also carried the other aircraft's plots, or none did.
-    fn hidden_aircraft(f: &Fusion) -> usize {
-        let log = fusion_assign_log(f);
-        let end = log.t_ns.iter().copied().max().unwrap_or(0);
-        let mut keys: [BTreeSet<u32>; 2] = [BTreeSet::new(), BTreeSet::new()];
-        for i in 0..log.key.len() {
-            if log.t_ns[i] >= end - 60 * NS_PER_S {
-                keys[usize::from(log.label[i] == 0xA00002)].insert(log.key[i]);
-            }
-        }
-        (0..2)
-            .filter(|&l| !keys[l].iter().any(|k| !keys[1 - l].contains(k)))
-            .count()
-    }
-
-    // REQ: OA-TRK-323
-    #[test]
-    #[ignore = "report-only sweep of the same-bucket hold over close pairs: always fails to print the table"]
-    fn sweep_hidden_aircraft_by_way() {
-        let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
-        let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
-            ("same", (Some(22_000), Some(22_000))),
-            ("unknown", (None, None)),
-            ("1000ft", (Some(22_000), Some(23_000))),
-        ];
-        let codes: [(&str, Option<(u16, u16)>); 3] = [
-            ("none", None),
-            ("equal", Some((0o1234, 0o1234))),
-            ("differ", Some((0o1234, 0o4321))),
-        ];
-        let mut text = String::from(
-            "hidden aircraft over 8 seeds x 3 code cases (48 aircraft per cell): off / on / late\n",
-        );
-        let mut worse = String::new();
-        for one_each in [true, false] {
-            for (hname, alts) in heights {
-                for gap in gaps {
-                    let mut n = [0usize; 3];
-                    for (cname, cd) in codes {
-                        for seed in 1..=8u64 {
-                            let h: Vec<usize> = [Way::HoldOff, Way::HoldOn, Way::LateRadar]
-                                .iter()
-                                .map(|&w| {
-                                    hidden_aircraft(&pair_run(one_each, gap, alts, cd, seed, w))
-                                })
-                                .collect();
-                            for i in 0..3 {
-                                n[i] += h[i];
-                            }
-                            if h[1] > h[0] {
-                                worse += &format!(
-                                    "HOLD HIDES: one_each {one_each} {hname} gap {gap} codes {cname} seed {seed}: off {} on {}\n",
-                                    h[0], h[1]
-                                );
-                            }
-                            if h[2] > 0 && h[0] == 0 {
-                                worse += &format!(
-                                    "LATE HIDES: one_each {one_each} {hname} gap {gap} codes {cname} seed {seed}: {}\n",
-                                    h[2]
-                                );
-                            }
-                        }
-                    }
-                    text += &format!(
-                        "{} {hname:8} gap {gap:6}: {:3} / {:3} / {:3}\n",
-                        if one_each { "one-each" } else { "both-see" },
-                        n[0],
-                        n[1],
-                        n[2]
-                    );
-                }
-            }
-        }
-        panic!("{worse}{text}");
     }
 }
 
