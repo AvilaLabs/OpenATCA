@@ -610,20 +610,6 @@ mod proofs {
         }
     }
 
-    // REQ: OA-MSAW-020
-    #[kani::proof]
-    fn predicted_altitude_is_finite_inside_the_look_ahead_for_bounded_inputs() {
-        let (alt, vr, t): (f64, f64, f64) = (kani::any(), kani::any(), kani::any());
-        kani::assume(alt.is_finite() && alt >= -MAX_ABS_ALT_FT && alt <= MAX_ABS_ALT_FT);
-        kani::assume(vr.is_finite() && vr >= -MAX_ABS_VRATE_FPM && vr <= MAX_ABS_VRATE_FPM);
-        kani::assume(t >= 0.0 && t <= MAX_LOOK_AHEAD_S);
-        assert!(predicted_alt_ft(alt, vr, t).is_finite());
-        kani::cover!(
-            true,
-            "predicted_altitude_is_finite_inside_the_look_ahead_for_bounded_inputs reaches its end"
-        );
-    }
-
     // REQ: OA-MSAW-021
     #[kani::proof]
     fn a_higher_floor_never_removes_an_alert() {

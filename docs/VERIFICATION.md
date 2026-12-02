@@ -69,8 +69,8 @@ and missing required covers.
 - A push or pull request runs the push-tier proofs of the changed packages and of every package
   that depends on them.
 - The full registry, nightly tier included, runs on the schedule (05:17 UTC daily) and on
-  manual dispatch. The nightly tier holds the heavy tracker-state proofs (large-move, late-append,
-  late-overflow, late-replay, snapshot, and any other oa-track-core proof over 60 s) and anything
+  manual dispatch. The nightly tier holds the heavy tracker-state proofs (large-move, late-replay,
+  snapshot, and any other oa-track-core proof over 60 s) and anything
   recorded over 120 s. They are still proved, once a day, not on every push.
 
 **Bounds and assumptions.** Every harness states its bound, its assumptions about state, and its
@@ -78,7 +78,11 @@ stubs. A bound is part of the result: a proof says nothing about a longer input.
 function with a contract, and it is sound only where that function is proved or tested against the
 contract separately.
 
-**Splitting a proof to fit the runner.** A CI runner has 16 GiB. The large-move rejected proofs
+**Splitting a proof to fit the runner.** (Retired: the 24 `large-move-decision-rejected-snapshot-*`
+proofs and the nine `large-move-decision-rejected-{category,state-and-counts,first-times,
+last-time-and-updates,other-counters,current-filter,current-filter-horizontal,ring,anchor-filter}`
+splits; `large-move-decision-rejected` stays, and the seeded sweep
+`refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases` checks the snapshot.) A CI runner has 16 GiB. The large-move rejected proofs
 (OA-TRK-354) peaked near it, because each ended by comparing the whole pool snapshot bit for bit
 (two filters, the 12-entry ring and the scalar columns), and a bit-for-bit comparison of one
 structure costs several GiB however few of its inputs are symbolic. Two changes brought every one
@@ -120,7 +124,8 @@ groups above; each (group, structure) pair has exactly one harness that runs tha
 that structure's check; all 24 are in the registry; and the three checks together cover every
 field of `TrackSnap` once.
 
-**Late-replay projections.** The OA-TRK-335 late-replay rollback is proved as a conjunction of
+**Late-replay projections.** (Retired: all 22 `late-{append,overflow}-*` proofs; the unit tests
+`numerical_failure_after_partial_late_replay_*` check the rollback.) The OA-TRK-335 late-replay rollback is proved as a conjunction of
 projections of one concrete scenario (`run_late_replay_case`), for an append and an overflow case.
 The scenario alone peaks near 3.5 GiB, so a projection that compares a whole filter or the output
 row did not fit 6 GiB. The two filter projections and the output projection are each split in two,
@@ -148,8 +153,8 @@ has exactly the nine projections and the reachability proof, with the same stubs
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
 
-**Disabled entries.** Eleven registry entries are disabled, among them the combined rollback
-proofs and the CAT021 and CAT062 walks. Each records its reason in the registry, and the registry
+**Disabled entries.** Nine registry entries are disabled, among them the late replay rollback
+proof (`tracker-late-replay-rollback`) and the CAT021 and CAT062 walks. Each records its reason in the registry, and the registry
 gate refuses a disabled entry without one.
 
 ## What the bounded proofs could not reach

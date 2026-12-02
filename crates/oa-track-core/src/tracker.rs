@@ -4443,8 +4443,27 @@ mod tests {
     // REQ: OA-TRK-331
     #[test]
     fn numerical_failure_after_partial_late_replay_rolls_back_track_stats_and_rows() {
+        late_replay_numerical_failure_rolls_back(true);
+    }
+
+    // The same failure with room in the output table, so the replay appends rows before the
+    // refusal and the rollback must remove them.
+    // REQ: OA-TRK-331
+    #[test]
+    fn numerical_failure_after_partial_late_replay_removes_appended_rows() {
+        late_replay_numerical_failure_rolls_back(false);
+    }
+
+    /// Bit-for-bit text of a value: floats print their sign and exact digits.
+    fn bits_text<T: core::fmt::Debug>(v: &T) -> String {
+        format!("{v:?}")
+    }
+
+    fn late_replay_numerical_failure_rolls_back(output_full: bool) {
         let (mut t, mut out, slot) = full_ring_tracker();
-        out.capacity = out.t_ns.len();
+        if output_full {
+            out.capacity = out.t_ns.len();
+        }
         let mut late = at(1, 0, 100.0);
         late.toa_ns += S / 2;
         late.category = 0xA6;
@@ -4499,12 +4518,34 @@ mod tests {
         let before = history_snap(&t, slot);
         let before_stats = t.stats;
         let before_out = out.clone();
+        // The whole filters (current including its mark, anchor), the remaining per-track
+        // columns and the whole output table, as text, so signs of zero and NaN are compared.
+        let before_cur = bits_text(&col(&t.cur, slot, blank_filter()));
+        let before_anchor = bits_text(&col(&t.anchor, slot, blank_filter()));
+        let before_cols = (
+            col(&t.disagree_until_ns, slot, 0),
+            col(&t.expected_ns, slot, 0),
+        );
+        let before_out_text = bits_text(&out);
 
         tracker_update(&mut t, &late, &mut out);
 
         assert_eq!(history_snap(&t, slot), before);
         assert_same_output_bits(&out, &before_out);
         assert_only_numerical_refusal(&t, before_stats);
+        assert_eq!(bits_text(&col(&t.cur, slot, blank_filter())), before_cur);
+        assert_eq!(
+            bits_text(&col(&t.anchor, slot, blank_filter())),
+            before_anchor
+        );
+        assert_eq!(
+            (
+                col(&t.disagree_until_ns, slot, 0),
+                col(&t.expected_ns, slot, 0)
+            ),
+            before_cols
+        );
+        assert_eq!(bits_text(&out), before_out_text);
     }
 
     /// A stationary report at `t_ns` (since the start of the test clock), `dlat_e7` north.

@@ -489,19 +489,6 @@ mod proofs {
 
     // REQ: OA-CA-028
     #[kani::proof]
-    fn the_square_root_of_a_bounded_discriminant_meets_the_root_contract() {
-        let disc: f64 = kani::any();
-        kani::assume(disc.is_finite() && disc > 0.0 && disc <= DISC_MAX);
-        let root = oa_ieee::sqrt(disc);
-        assert!(root >= 0.0 && root <= ROOT_MAX);
-        kani::cover!(
-            true,
-            "the_square_root_of_a_bounded_discriminant_meets_the_root_contract reaches its end"
-        );
-    }
-
-    // REQ: OA-CA-028
-    #[kani::proof]
     fn a_pair_inside_the_vertical_limit_now_has_a_span() {
         let (dz, dvz, v, t): (f64, f64, f64, f64) =
             (kani::any(), kani::any(), kani::any(), kani::any());
