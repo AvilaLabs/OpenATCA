@@ -873,6 +873,8 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // frame text.
 // Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
 // output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
+// Re-recorded for the conflict probe: the safety stats in the frame text gained the probe_lines
+// count; the 300th frame's hash is unchanged.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -884,6 +886,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "b849f23b4db3f09051999277a2d044b7dd53b0ef2106cb75bc5d27173c49ccaf"
+        "475e54d2439e9d20a7b1dedf2489846e86ba56eba6ad455984c4a98382fffa65"
     );
 }

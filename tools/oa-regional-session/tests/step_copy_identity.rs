@@ -33,18 +33,20 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // The default, peak, hour and CLI frame digests were re-recorded when a refused input began to
 // draw its REFUSED line on the status strip (the fixture session refuses items, and the frame
 // text prints that line among its warnings); the pixel digests did not change.
-const DEFAULT_FRAMES: &str = "5560ffedf13f024f387642cbe1be51f6224e81f57c80ffee0cffce3630cb75b3";
+// The four frame digests and the two CLI digests were re-recorded for the conflict probe: the safety
+// stats in the frame text gained the probe_lines count; every pixel digest is unchanged.
+const DEFAULT_FRAMES: &str = "c334e84e9d0a4a432c238aacd653cf4f3b4f2dd09ac0a669407b172338474332";
 const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const PEAK_FRAMES: &str = "5560ffedf13f024f387642cbe1be51f6224e81f57c80ffee0cffce3630cb75b3";
+const PEAK_FRAMES: &str = "c334e84e9d0a4a432c238aacd653cf4f3b4f2dd09ac0a669407b172338474332";
 const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const HOUR_FRAMES: &str = "8e483f618f391335a9759c055e16b049c3e904f116ac06677b9415bccf789bff";
+const HOUR_FRAMES: &str = "227eaf30ec44a3ea7560b834aaab4c4c6dd42d6a50c746c4202fa9886535e9e6";
 const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const MSAW_FRAMES: &str = "cff8586bbd4fb543da1e9c07bdbe73687fc7ce2fb6d742a9b93807f3473b3ddc";
+const MSAW_FRAMES: &str = "f510082ca41eb6953b7bd1466c9e0e04f9a13885ff3b054c0fe2b734c821c1da";
 const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
 const CLI_SESSION_FRAME_LINES: &str =
-    "c63a3b135027f29b08ca51b5b496a46a2fdda51f8c1c4cffbd03b805b41fbd21";
+    "fff0e75dc580958d83387a6ae361b35a28380463c928b1b3630135b6ad5fdc16";
 const CLI_MSAW_FRAME_LINES: &str =
-    "9419b5e2bc5f6c8bb03463b47256c9c315f17af278ed938d8473fc275844bb3c";
+    "49228dffed19f3c015e5af41db70abe3d8a47579ca379ab4d5af14c04232f6e5";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
