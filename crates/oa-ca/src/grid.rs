@@ -199,6 +199,11 @@ fn pair_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> f64 {
     st.look_ahead_s * (va + vb) + st.h_max_m + ra + rb
 }
 
+/// The radius a pair is accepted within: its pair radius with the margin of the flat test.
+fn cheap_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> f64 {
+    pair_radius(st, va, vb, ra, rb) * CHEAP_MARGIN
+}
+
 /// True if `a` and `b`, with both altitudes and rates known, cannot come within the largest
 /// vertical limit (plus the coast allowance of the pair) at any time in the look-ahead.
 fn cannot_converge(st: &CaState, a: &crate::types::CaTrack, b: &crate::types::CaTrack) -> bool {
@@ -237,28 +242,23 @@ pub(crate) fn weight(st: &CaState, speed: f64, r95_m: f32) -> f64 {
 /// are not fast. Any choice of `cut` is exact (see [`grid_scan`]); this one takes the few tracks
 /// that stretch every other track's window out of the window of all the rest.
 pub(crate) fn reach_of_slow(st: &CaState) -> (f64, f64, f64) {
+    // The `FAST_TRACKS + 1` largest weights, in no order; `lowest` is the least of them. A weight
+    // takes the place of the least when it is above it (`max_f64` leaves the least where it is
+    // otherwise, and ignores a NaN).
     let mut top = [f64::NEG_INFINITY; FAST_TRACKS + 1];
-    let mut seen = 0usize;
+    let mut lowest = f64::NEG_INFINITY;
     for (k, o) in st.obs.iter().enumerate() {
         let w = weight(st, st.speed.get(k).copied().unwrap_or(0.0), o.r95_m);
-        if w.is_nan() {
-            continue;
-        }
-        seen += 1;
-        // Insert into the descending top list, dropping the smallest.
-        let mut at = FAST_TRACKS + 1;
-        while at > 0 && top.get(at - 1).is_some_and(|&t| w > t) {
-            at -= 1;
-        }
-        if at <= FAST_TRACKS {
-            top.copy_within(at..FAST_TRACKS, at + 1);
-            if let Some(slot) = top.get_mut(at) {
-                *slot = w;
+        let kept = oa_math::max_f64(lowest, w);
+        if kept != lowest {
+            if let Some(slot) = top.iter_mut().find(|x| **x == lowest) {
+                *slot = kept;
             }
+            lowest = top.iter().copied().fold(f64::INFINITY, oa_math::min_f64);
         }
     }
-    let cut = if seen > FAST_TRACKS {
-        top.get(FAST_TRACKS).copied().unwrap_or(f64::INFINITY)
+    let cut = if st.obs.len() > FAST_TRACKS {
+        lowest
     } else {
         f64::INFINITY
     };
@@ -292,7 +292,7 @@ fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
     ) else {
         return;
     };
-    let r = pair_radius(st, vi, vj, f64::from(oi.r95_m), f64::from(oj.r95_m)) * CHEAP_MARGIN;
+    let r = cheap_radius(st, vi, vj, f64::from(oi.r95_m), f64::from(oj.r95_m));
     let d2 = if flat_valid(ti, tj, r) {
         flat_d2(&oi, cosl, oj)
     } else {
@@ -363,7 +363,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         let fast_i = weight(st, vi, oi.r95_m) > cut;
         let ri = f64::from(oi.r95_m);
         let (v_other, r_other) = if fast_i { (vmax, rmax) } else { (vslow, rslow) };
-        let search = pair_radius(st, vi, v_other, ri, r_other) * CHEAP_MARGIN;
+        let search = cheap_radius(st, vi, v_other, ri, r_other);
         let rdeg = search / M_PER_DEG_LOW;
         let la = lat_band(st, oi.lat_deg);
         // Bands either side the radius can reach; at least one, at most all of them.
@@ -416,7 +416,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     .saturating_add(1)
                     .saturating_mul(nl)
                     .saturating_sub(1);
-                let end = wrap.min(hi);
+                let end = core::cmp::min(wrap, hi);
                 let c_lo = first + i64::rem_euclid(at, nl) as u64;
                 let c_hi = first + i64::rem_euclid(end, nl) as u64;
                 if work >= budget {
@@ -436,9 +436,9 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     work += 1;
                     p += 1;
                     let j = (key & 0xFFFF_FFFF) as usize;
-                    // A track that is not fast leaves every lower number to the track that
-                    // finds the pair, without looking at it.
-                    if j == i || (!fast_i && j < i) {
+                    // A track that is not fast leaves every lower number, and itself, to the
+                    // track that finds the pair, without looking at them.
+                    if !fast_i && j <= i {
                         continue;
                     }
                     let Some(oj) = st.obs.get(j) else {
@@ -446,7 +446,14 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     };
                     let fast_j =
                         weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m) > cut;
-                    let mine = if fast_i { !(fast_j && j < i) } else { !fast_j };
+                    // The finder: the one that is fast if only one is; else the lower number
+                    // (here `j` is above `i` if neither is fast; two fast tracks can be one).
+                    let mine = match (fast_i, fast_j) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        (true, true) => j > i,
+                        (false, false) => true,
+                    };
                     if mine {
                         scan_pair(st, stats, i.min(j), i.max(j));
                     }
@@ -482,11 +489,8 @@ fn floor_i64(x: f64) -> i64 {
 /// before `floor` is below it: the answer of `keys.partition_point(|&x| x < target)`. It looks
 /// at `floor`, `floor + 1`, `floor + 3`, ... (doubling steps) until it passes the target, then
 /// searches the last gap, so it costs the log of the distance from `floor` and not of the length
-/// of `keys`; with `floor` zero it is the plain search.
+/// of `keys`.
 fn lower_bound_from(keys: &[u64], floor: usize, target: u64) -> usize {
-    if floor == 0 {
-        return keys.partition_point(|&x| x < target);
-    }
     let mut lo = floor;
     let mut step = 1usize;
     let mut probe = floor;
@@ -494,11 +498,11 @@ fn lower_bound_from(keys: &[u64], floor: usize, target: u64) -> usize {
         if key >= target {
             break;
         }
-        lo = probe + 1;
+        lo = probe;
         probe = probe.saturating_add(step);
         step = step.saturating_mul(2);
     }
-    let end = probe.min(keys.len());
+    let end = core::cmp::min(probe, keys.len());
     lo + keys
         .get(lo..end)
         .map_or(0, |gap| gap.partition_point(|&x| x < target))

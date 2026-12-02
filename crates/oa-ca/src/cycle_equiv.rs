@@ -1189,6 +1189,87 @@ fn a_few_fast_tracks_leave_the_windows_of_the_rest_alone() {
 
 // REQ: OA-CA-010
 #[test]
+fn the_fast_tracks_are_those_of_the_greatest_look_ahead_speed_plus_radius() {
+    use crate::grid::{reach_of_slow, weight, FAST_TRACKS};
+    // Speed and 95 % radius in turn the larger part of the reach, 40 tracks, the reach of each
+    // worked out here from the look-ahead (120 s) and the speed and radius the track has.
+    let c = config();
+    let mut g = Lcg(61);
+    for case in 0..30u32 {
+        let rows: Vec<CaTrack> = (0..40u32)
+            .map(|k| {
+                let mut t = still(&mut g, 0.02 * f64::from(k), f64::from(case), k + 1, 9_000.0);
+                t.vel_east_mps = g.range(0.0, 300.0) as f32;
+                t.r95_m = g.range(0.0, 19_000.0) as f32;
+                t
+            })
+            .collect();
+        let (r, _) = both(&c, &rows);
+        let (cut, _, _) = reach_of_slow(&r.st);
+        let reach: Vec<f64> = rows
+            .iter()
+            .map(|t| 120.0 * f64::from(t.vel_east_mps.abs()) + f64::from(t.r95_m))
+            .collect();
+        let mut sorted = reach.clone();
+        sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+        // The cut is the 33rd largest reach; the tracks above it are the 32 largest.
+        assert!(
+            (cut - sorted[FAST_TRACKS]).abs() <= 1e-6 * cut,
+            "{case}: {cut}"
+        );
+        let mut expect: Vec<usize> = (0..40)
+            .filter(|&k| reach[k] > sorted[FAST_TRACKS] + 1e-6)
+            .collect();
+        let mut got: Vec<usize> = (0..r.st.obs.len())
+            .filter(|&k| weight(&r.st, r.st.speed[k], r.st.obs[k].r95_m) > cut)
+            .collect();
+        // Tracks are in address order, the order they were given.
+        expect.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, expect, "{case}");
+        assert_eq!(got.len(), FAST_TRACKS, "{case}");
+    }
+}
+
+// REQ: OA-CA-010, OA-CA-011
+#[test]
+fn a_pair_just_inside_the_margin_of_the_radius_is_found_wherever_it_lies_in_its_cell() {
+    // Two tracks that can each close the whole look-ahead (250 m/s, 120 s): the pair radius is
+    // 65 km and a pair is accepted to 1 % more. A pair 0.5 % beyond the radius is in the margin,
+    // both along a parallel and along a meridian, and the first track is moved across a cell so
+    // that some positions have the second at the very edge of the window. The old scan finds
+    // it (the comparison inside `both`); so must this.
+    let mut found = 0;
+    for dir in 0..2 {
+        for step in 0..260 {
+            let mut g = Lcg(41);
+            let c = config();
+            let reach = 120.0 * (250.0 + 250.0) + 5_000.0;
+            let d = reach * 1.005;
+            let (la, lo) = (0.003 * f64::from(step), 0.0004 * f64::from(step));
+            let per_deg = 111_194.9;
+            let (lb, lc) = if dir == 0 {
+                (la, lo + d / per_deg)
+            } else {
+                (la + d / per_deg, lo)
+            };
+            let mut a = still(&mut g, la, lo, 1, 9_000.0);
+            let mut b = still(&mut g, lb, lc, 2, 9_000.0);
+            for t in [&mut a, &mut b] {
+                t.vel_east_mps = 250.0;
+                t.vel_north_mps = 0.0;
+            }
+            let (r, out) = both(&c, &[a, b]);
+            found += out.stats.candidates;
+            let _ = r;
+        }
+    }
+    // Most of the positions are inside the radius margin.
+    assert!(found > 400, "{found}");
+}
+
+// REQ: OA-CA-010
+#[test]
 fn the_fast_tracks_are_the_widest_reaching_and_no_more_than_the_limit() {
     use crate::grid::{reach_of_slow, weight, FAST_TRACKS};
     let c = config();
