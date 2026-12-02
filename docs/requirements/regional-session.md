@@ -105,6 +105,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   at the end, is written to `ca_onsets.tsv`; the hour summary counts, per candidate, the alerts, the
   transients, the delay (p50, p95, maximum) and the alerts presented after loss. An alert the bounded
   table could not hold is counted, never dropped silently.
+- **OA-REG-063** The operated console profile writes one value into every page of each reserved
+  table's spare capacity once at start, before any input, so table use after start causes no page
+  fault; every other profile leaves this off. At start the console prints one line with the bytes
+  reserved, the bytes so written and the operating-system memory ceiling, or `unknown` when none is
+  readable. The ceiling is read from the process's own cgroup `memory.max`; `max`, a missing or
+  unreadable file, and text that is not a number all read as unknown. Writing pages changes no
+  table's length or contents.
 
 ## Recorded-day streaming (oa-regional-session)
 

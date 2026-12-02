@@ -1975,6 +1975,12 @@
       "register_clause": "In a recorded hour the session keeps, for each conflict alert, the first frame time at which each candidate presentation rule would have shown it: the conflict held for 0, 3, 6, 12 or 24 s; a time to loss of 30 s or less; loss current; or doubt (rate unknown, a cycle kept alive unevaluated, or input lost in the frame). The measurement changes no output: the scope, the open alerts and every existing line of the hour's files are those of a run without it. Each closed alert, and each still open at the end, is written to `ca_onsets.tsv`; the hour summary counts, per candidate, the alerts, the transients, the delay (p50, p95, maximum) and the alerts presented after loss. An alert the bounded table could not hold is counted, never dropped silently."
     },
     {
+      "id": "OA-REG-063",
+      "function": "runtime_resource_bounds",
+      "rationale": "Start-time page writes and the reported ceiling make memory use visible and remove later page faults; they change no table contents and no output, so they have no direct runtime control effect.",
+      "register_clause": "The operated console profile writes one value into every page of each reserved table's spare capacity once at start, before any input, so table use after start causes no page fault; every other profile leaves this off. At start the console prints one line with the bytes reserved, the bytes so written and the operating-system memory ceiling, or `unknown` when none is readable. The ceiling is read from the process's own cgroup `memory.max`; `max`, a missing or unreadable file, and text that is not a number all read as unknown. Writing pages changes no table's length or contents."
+    },
+    {
       "id": "OA-RPL-001",
       "function": "recorded_replay_and_flight_state_evaluation",
       "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",

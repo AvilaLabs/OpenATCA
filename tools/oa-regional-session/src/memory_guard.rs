@@ -194,12 +194,16 @@ mod tests {
         v
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn profile_default_is_off() {
         let p = MemoryGuardProfile::default();
         assert!(!p.prefault_at_start);
         assert_eq!(p.ceiling_bytes, None);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn page_counts_at_and_around_each_boundary() {
@@ -224,6 +228,8 @@ mod tests {
         }
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn exact_pages_for_known_spare() {
         let mut v: Vec<u8> = Vec::with_capacity(3 * PAGE_BYTES);
@@ -236,6 +242,8 @@ mod tests {
         assert_eq!(r.pages, w.capacity().div_ceil(PAGE_BYTES));
         assert!(r.pages >= 2);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn full_vec_and_zero_capacity_touch_nothing() {
@@ -259,6 +267,8 @@ mod tests {
         );
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn len_and_contents_are_unchanged() {
         let mut v = vec_with(5000, 1234);
@@ -270,6 +280,8 @@ mod tests {
         assert_eq!(v.capacity(), cap);
         assert_eq!(r.spare_bytes, (cap - 1234) * 8);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn writes_cover_stride_and_tail() {
@@ -283,6 +295,8 @@ mod tests {
         let mut one: Vec<u64> = Vec::with_capacity(1);
         assert_eq!(one.prefault().writes, 1);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn tail_slot_is_written_when_off_stride() {
@@ -300,6 +314,8 @@ mod tests {
         assert_eq!(x.prefault().writes, 2);
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn large_elements_are_written_every_slot() {
         let mut v: Vec<[u8; 8192]> = Vec::with_capacity(3);
@@ -308,6 +324,8 @@ mod tests {
         assert_eq!(r.writes, cap);
         assert_eq!(r.pages, cap * 2);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn zero_sized_elements_touch_nothing() {
@@ -331,6 +349,8 @@ mod tests {
         }
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn totals_sum_across_tables() {
         let mut o = Owner {
@@ -346,6 +366,8 @@ mod tests {
         assert_eq!(reserved_bytes(&mut o), ca * 8 + cb);
         assert_eq!(o.a.len(), 10);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn start_line_text() {
@@ -373,6 +395,8 @@ mod tests {
         assert!(start_line(&report, &tight).ends_with("headroom=-100"));
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn cgroup_text_parsing() {
         assert_eq!(
@@ -387,6 +411,8 @@ mod tests {
         assert_eq!(parse_cgroup_ceiling("12x"), None);
         assert_eq!(parse_cgroup_ceiling(""), None);
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn ceiling_is_read_from_a_cgroup_directory() {
@@ -408,6 +434,8 @@ mod tests {
         assert_eq!(read_cgroup_ceiling(&dir), None);
     }
 
+    // REQ: OA-REG-063
+
     #[test]
     fn ceiling_follows_the_proc_cgroup_file() {
         let dir = std::env::temp_dir().join(format!("oa-memguard-proc-{}", std::process::id()));
@@ -425,6 +453,8 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    // REQ: OA-REG-063
 
     #[test]
     fn touch_slots_writes_the_exact_indices() {
