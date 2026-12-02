@@ -4476,6 +4476,72 @@ fn place_block_bounds(
     best
 }
 
+/// The first candidate position, in the order [`place_block_bounds`] tries them, that is wholly in
+/// view and touches no warning text, placed block or symbol; none when every one does. The base
+/// ring is tried first and the outer one only when no base candidate is clear. This is what
+/// [`place_block_bounds`] returns without the map labels whenever that result is a clear place
+/// (its cost is then (0, 0, 0), which no other candidate beats, and the first holder keeps it),
+/// and a block whose best place is not clear is shortened or left off, so the place is not needed.
+/// Each candidate is tested for a single hit, with no sum.
+fn first_clear_block_bounds(
+    center: (i32, i32),
+    width: i32,
+    height: i32,
+    scene: &impl BlockObstacles,
+    projection: &Projection,
+) -> Option<TextBounds> {
+    let (x, y) = (center.0 / 16, center.1 / 16);
+    let view = TextBounds {
+        x0: 2,
+        y0: i32::try_from(projection.top_inset)
+            .unwrap_or(i32::MAX)
+            .saturating_add(2),
+        x1: i32::try_from(projection.width)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(2),
+        y1: i32::try_from(projection.height)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(2),
+    };
+    let clear = |dx: i32, dy: i32, distance: i32| {
+        let x0 = x + dx * distance
+            - if dx < 0 {
+                width
+            } else if dx == 0 {
+                width / 2
+            } else {
+                0
+            };
+        let y0 = y + dy * distance
+            - if dy < 0 {
+                height
+            } else if dy == 0 {
+                height / 2
+            } else {
+                0
+            };
+        let candidate = TextBounds {
+            x0,
+            y0,
+            x1: x0.saturating_add(width),
+            y1: y0.saturating_add(height),
+        };
+        let outside =
+            overlap_area(candidate, candidate).saturating_sub(overlap_area(candidate, view));
+        (outside == 0 && !scene.blocked(candidate)).then_some(candidate)
+    };
+    for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
+        for distance in BLOCK_PLACEMENT_BASE_DISTANCES_PX {
+            if let Some(found) = clear(dx, dy, distance) {
+                return Some(found);
+            }
+        }
+    }
+    BLOCK_PLACEMENT_DIRECTIONS
+        .into_iter()
+        .find_map(|(dx, dy)| clear(dx, dy, BLOCK_PLACEMENT_FALLBACK_PX))
+}
+
 /// The placement that costs every candidate in full, as the tests state it.
 #[cfg(test)]
 fn place_block_bounds_all_costs(
@@ -4891,9 +4957,10 @@ fn place_renderable_block(
     // it with them (it costs the same, and every other costs at least what it did), so the same
     // one is chosen; where it touches one, the labels yield to the block. Either way the answer is
     // the best candidate without labels.
-    let full = place_block_bounds(group.center, width, height, scene, false, projection);
-    if block_candidate_is_safe(projection, full, scene) {
-        return Ok(BlockChoice::Whole(full));
+    if let Some(full) = first_clear_block_bounds(group.center, width, height, scene, projection) {
+        if block_candidate_is_safe(projection, full, scene) {
+            return Ok(BlockChoice::Whole(full));
+        }
     }
 
     let Some(reduced) = reduced_block(list, group)? else {
@@ -12951,6 +13018,17 @@ mod tests {
                         (fast.x0, fast.y0, fast.x1, fast.y1),
                         (all.x0, all.y0, all.x1, all.y1)
                     );
+                    if !with_map {
+                        // The clear place is the best place whenever the best place is safe.
+                        let clear = first_clear_block_bounds(center, w, h, &scene, &projection)
+                            .filter(|c| block_candidate_is_safe(&projection, *c, &scene));
+                        let best_safe =
+                            block_candidate_is_safe(&projection, all, &scene).then_some(all);
+                        assert_eq!(
+                            clear.map(|c| (c.x0, c.y0, c.x1, c.y1)),
+                            best_safe.map(|c| (c.x0, c.y0, c.x1, c.y1))
+                        );
+                    }
                 }
             }
         }
