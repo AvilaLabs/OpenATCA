@@ -794,3 +794,78 @@ fn unparseable_rows_are_set_aside_and_the_run_continues() {
     assert!(compared > 0);
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+/// Runs the recorded-session CLI on `input` text and returns the directory holding `out/`.
+fn run_session_text(tag: &str, input: &str) -> std::path::PathBuf {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("oa-regional-{tag}-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).expect("isolated directory");
+    let input_path = root.join("input.tsv");
+    fs::write(&input_path, input).expect("input");
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable).expect("install binary");
+    let result = Command::new(&executable)
+        .args(["run", "--synthetic-model", "--input"])
+        .arg(&input_path)
+        .arg("--out")
+        .arg(root.join("out"))
+        .output_retrying()
+        .expect("CLI");
+    assert!(
+        result.status.success(),
+        "{tag}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    root
+}
+
+// The rows set aside are listed up to a bound and counted beyond it; a count that is not zero
+// takes the first place on the strip, and a row set aside between two receipt groups shows in the
+// frame of the group after it.
+// REQ: OA-REG-072
+#[test]
+fn set_aside_rows_beyond_the_listed_bound_are_counted_and_a_row_between_groups_shows_in_its_frame()
+{
+    let clean = include_str!("../examples/synthetic-session.tsv");
+    let mut lines = clean.lines();
+    let header = lines.next().expect("header");
+    // 129 bad rows ahead of the first group: 128 listed, one only counted.
+    let mut over = format!("{header}\n");
+    for _ in 0..129 {
+        over.push_str("bad\n");
+    }
+    for line in lines {
+        over.push_str(line);
+        over.push('\n');
+    }
+    let root = run_session_text("aside-bound", &over);
+    let first = fs::read_to_string(root.join("out/frame-0001.txt")).expect("first frame");
+    assert!(
+        first.contains("REFUSED LINE ? INPUT INVALID +128"),
+        "{first}"
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+    // A bad row after the first row of the third receipt group (file line 19) is line 20 and
+    // belongs to the two groups already closed: it shows in frame 3, not before or after.
+    let mut between = String::new();
+    for (index, line) in clean.lines().enumerate() {
+        between.push_str(line);
+        between.push('\n');
+        if index + 1 == 19 {
+            between.push_str("bad\n");
+        }
+    }
+    let root = run_session_text("aside-between", &between);
+    let shown = |n: u32| {
+        fs::read_to_string(root.join(format!("out/frame-{n:04}.txt")))
+            .expect("frame")
+            .contains("REFUSED LINE 20 INPUT INVALID")
+    };
+    assert_eq!((shown(2), shown(3), shown(4)), (false, true, false));
+    fs::remove_dir_all(root).expect("cleanup");
+}

@@ -2936,6 +2936,186 @@ mod entry_console_tests {
 
     // REQ: OA-DSP-117
     #[test]
+    fn controller_tool_clear_kinds_and_the_bounds_of_points_radii_and_names_parse_exactly() {
+        use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind, MAX_HALO_TENTHS};
+        for (word, kind) in [
+            ("RBL", CtlKind::Lines),
+            ("HALO", CtlKind::Halos),
+            ("SEP", CtlKind::Seps),
+            ("LOOK", CtlKind::Looks),
+        ] {
+            assert_eq!(
+                parse_action(&format!("CLEAR {word}")),
+                Ok(Action::Ctl(CtlCommand::Clear(kind))),
+                "{word}"
+            );
+        }
+        // A point has an optional sign, at least one digit and at most seven fraction digits, and
+        // the sign is read once.
+        let point = |text: &str| parse_action(&format!("RBL ABC101 {text}"));
+        assert_eq!(
+            point("1.1234567,-0.5"),
+            Ok(Action::Ctl(CtlCommand::Line(
+                Anchor::Target(0xABC101),
+                Anchor::Point {
+                    lat_e7: 11_234_567,
+                    lon_e7: -5_000_000
+                }
+            )))
+        );
+        for bad in [
+            "1.12345678,0",
+            "1.2a,0",
+            "--5,0",
+            "-+5,0",
+            "+-5,0",
+            "1a,0",
+            ".5,0",
+            ",0",
+        ] {
+            assert!(point(bad).is_err(), "{bad}");
+        }
+        // A halo is 0.1 to the table's largest radius, to one decimal.
+        let halo = |text: &str| parse_action(&format!("HALO ABC101 {text}"));
+        let top = format!("{}.{}", MAX_HALO_TENTHS / 10, MAX_HALO_TENTHS % 10);
+        assert_eq!(
+            halo(&top),
+            Ok(Action::Ctl(CtlCommand::Halo(0xABC101, MAX_HALO_TENTHS)))
+        );
+        let over = format!("{}.{}", MAX_HALO_TENTHS / 10, MAX_HALO_TENTHS % 10 + 1);
+        assert!(halo(&over).is_err());
+        assert!(halo("1.x").is_err());
+        // A name is one to eight uppercase letters or digits.
+        assert_eq!(
+            parse_action("LOOK ABCDEFGH"),
+            Ok(Action::Ctl(CtlCommand::Look(*b"ABCDEFGH")))
+        );
+        assert!(parse_action("LOOK ABCDEFGHI").is_err());
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn each_accepted_controller_tool_entry_shows_its_label_on_the_console_row() {
+        let (mut runner, _output) = runner("ctl-labels");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        for line in [
+            "RBL ABC101 ABC102",
+            "HALO ABC101 3",
+            "SEP ABC101 ABC102",
+            "TRAIL 4",
+            "LOOK ZAU12",
+            "CLEAR ALL",
+        ] {
+            run(&mut runner, 0, line);
+        }
+        let labels: Vec<String> = rows(&journal(&runner), "CONSOLE")
+            .iter()
+            .filter_map(|row| row.split('\t').nth(4).map(str::to_owned))
+            .collect();
+        for want in [
+            "RBL SET",
+            "HALO ABC101 3.0 NM",
+            "SEP SET",
+            "TRAIL 4 FROM NEXT FRAME",
+            "LOOK ZAU12 FROM NEXT FRAME",
+            "CLEARED",
+        ] {
+            assert!(labels.iter().any(|l| l == want), "{want}: {labels:?}");
+        }
+    }
+
+    // REQ: OA-REG-072
+    #[test]
+    fn a_recording_row_is_too_long_only_over_the_line_limit() {
+        let row = |len: usize| format!("OA-RS\t1\n{}\n", "x".repeat(len));
+        let limit = MAX_EVENT_LINE_BYTES;
+        let at = parse_recording(row(limit).as_bytes()).unwrap_err();
+        assert!(at.starts_with("input: "), "{at}");
+        for over in [limit + 1, limit + 2] {
+            let error = parse_recording(row(over).as_bytes()).unwrap_err();
+            assert_eq!(error, "recording event row exceeds input line limit");
+        }
+    }
+
+    // REQ: OA-REG-072
+    #[test]
+    fn set_aside_rows_are_listed_up_to_the_bound_and_counted_beyond_it() {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let mut lines = source.lines();
+        let mut dirty = format!("{}\n", lines.next().unwrap());
+        for _ in 0..crate::runtime::MAX_REJECTED_ROWS + 2 {
+            dirty.push_str("bad row\n");
+        }
+        for line in lines {
+            dirty.push_str(line);
+            dirty.push('\n');
+        }
+        let mut aside = SetAsideRows::default();
+        parse_recording_set_aside(dirty.as_bytes(), &mut aside).unwrap();
+        assert_eq!(aside.rows.len(), crate::runtime::MAX_REJECTED_ROWS);
+        assert_eq!(aside.unlisted, 2);
+        let last = aside.rows.last().unwrap().0.line;
+        assert_eq!(last, crate::runtime::MAX_REJECTED_ROWS as u64 + 1);
+    }
+
+    // REQ: OA-REG-072
+    #[test]
+    fn a_set_aside_row_is_refused_in_the_frame_of_the_group_after_it_and_not_before() {
+        use crate::runtime::{regional_rejected_rows, RejectedRow};
+        let (mut runner, _output) = runner("aside-timing");
+        let kind = crate::input::InputError::BadFieldCount;
+        runner.set_aside = SetAsideRows {
+            rows: vec![
+                (RejectedRow { line: 2, kind }, 0),
+                (RejectedRow { line: 9, kind }, 1),
+            ],
+            unlisted: 0,
+        };
+        let lines = |runner: &SessionRunner| -> Vec<u64> {
+            regional_rejected_rows(&runner.runtime)
+                .0
+                .iter()
+                .map(|row| row.line)
+                .collect()
+        };
+        assert!(lines(&runner).is_empty());
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(lines(&runner), [2]);
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(lines(&runner), [2, 9]);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn the_device_session_refuses_an_idle_limit_outside_one_to_the_maximum_before_any_device() {
+        let device = |idle_limit_seconds| NativeConsoleConfig {
+            drm: "/dev/null",
+            tty: "/dev/null",
+            connector: 0,
+            input_device: "/dev/null",
+            idle_limit_seconds,
+        };
+        let input = Path::new("/nonexistent/oa-operator-input.tsv");
+        let output = std::env::temp_dir().join("oa-operator-device-refused");
+        let source = crate::cli::ModelSource::Synthetic;
+        for bad in [0, NATIVE_IDLE_LIMIT_SECONDS + 1] {
+            assert_eq!(
+                run_device_session(input, &output, &source, &device(bad)),
+                Err("native idle limit must be 1..=300 seconds".to_owned())
+            );
+        }
+        // Within the limit the next refusal is the unreadable input, still before any device.
+        let error = run_device_session(input, &output, &source, &device(NATIVE_IDLE_LIMIT_SECONDS))
+            .unwrap_err();
+        assert!(error.starts_with("guarded input"), "{error}");
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
     fn controller_tools_draw_follow_refuse_and_leave_flights_alone() {
         let (mut runner, output) = runner("ctl-tools");
         run(&mut runner, 0, "NEXT");

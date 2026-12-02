@@ -162,7 +162,8 @@ impl Esassp {
                 f64::INFINITY
             }
         };
-        let rate_ok = |n: u64, lim: f64| n == 0 || (self.hours > 0.0 && per_h(n) <= lim);
+        // With no span the rate is infinite, so any false track fails.
+        let rate_ok = |n: u64, lim: f64| n == 0 || per_h(n) <= lim;
         let mut s = format!(
             "  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), \
              expected update period {:.0} s (the scoring step), span {:.4} h\n",

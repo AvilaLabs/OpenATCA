@@ -13,7 +13,7 @@ use crate::core::rows::{
 };
 use oa_airspace::core::model::Model;
 use oa_display::core::coast_list::{build_coast_list, coast_caps, CoastEntry, CoastListStats};
-use oa_display::core::ctl_tools::{ctl_caps, MAX_TRAIL_N};
+use oa_display::core::ctl_tools::ctl_caps;
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
 use oa_display::core::list::{
     list_clear, list_new, push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_CENTRE,
@@ -278,16 +278,13 @@ pub fn replay_new_with_top_inset(
         texts: 3,
         text_bytes: STAMP_BYTES + RAW_BANNER.len() + RAW_NO_POSITION_NOTICE.len(),
     };
-    // Room for the longest trail a controller can ask for (`ctl_tools`), whatever the start-up one.
-    let room_style = TrafficStyle {
-        trail_n: cfg.style.trail_n.max(MAX_TRAIL_N),
-        ..cfg.style
-    };
+    // The traffic rows are sized for the longest trail the display holds (`MAX_TRAIL`), which
+    // covers any trail length a controller can ask for (`ctl_tools`), whatever the start-up one.
     let caps = caps_add(
         &caps_add(
             &scene_caps(&model)?,
             &caps_add(
-                &caps_add(&traffic_caps(cfg.max_targets, &room_style)?, &ctl_caps())?,
+                &caps_add(&traffic_caps(cfg.max_targets, &cfg.style)?, &ctl_caps())?,
                 &caps_add(&safety_caps(), &ownership_caps())?,
             )?,
         )?,
