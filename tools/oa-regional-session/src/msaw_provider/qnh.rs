@@ -154,6 +154,17 @@ fn cell_of(deg: f64) -> i32 {
 }
 
 impl Qnh {
+    /// The size of the station list and the two lookup caches, for the scale tool's memory
+    /// report.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        let holder = crate::scale_memory::RUNTIME;
+        rows.vec(holder, "MSAW QNH stations", &self.stations);
+        rows.hash_map(holder, "MSAW QNH lookup cache", &self.cache);
+        rows.hash_map(holder, "MSAW QNH low-setting cache", &self.low_cache);
+    }
+}
+
+impl Qnh {
     /// A set with no station: every altitude below FL180 reads as having no setting.
     pub fn empty(radius_nm: f64, max_age_s: i64) -> Qnh {
         Qnh {

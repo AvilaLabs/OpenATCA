@@ -194,6 +194,25 @@ pub fn replay_model(r: &Replay) -> &Model {
     &r.model
 }
 
+/// The buffers the replay keeps privately, read only, for the scale tool's memory report: the
+/// scene index, the label scratch, the raster row order and the cached background.
+pub struct ReplayBuffers<'a> {
+    pub index: &'a SceneIndex,
+    pub scratch: &'a Scratch,
+    pub raster_order: &'a Vec<u32>,
+    pub static_background: &'a Vec<u8>,
+}
+
+/// The replay's private buffers.
+pub fn replay_buffers(r: &Replay) -> ReplayBuffers<'_> {
+    ReplayBuffers {
+        index: &r.index,
+        scratch: &r.scratch,
+        raster_order: oa_display::core::raster_cache::raster_scratch_order(&r.raster),
+        static_background: oa_display::core::raster_cache::static_cache_background(&r.static_cache),
+    }
+}
+
 /// Health telemetry supplied by the scope producer as of the frame time. The historical replay
 /// command uses [`replay_build`] because its clip provides traffic observations only.
 #[derive(Clone, Copy, Debug)]

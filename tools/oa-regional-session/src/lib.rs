@@ -39,6 +39,7 @@ pub mod recordings_stream;
 pub mod route;
 pub mod runtime;
 pub mod scale_clip;
+pub mod scale_heap;
 pub mod scale_load;
 pub mod scale_memory;
 pub mod scale_resident;

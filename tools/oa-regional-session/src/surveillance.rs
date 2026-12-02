@@ -486,8 +486,8 @@ pub(crate) fn scope_model(s: &Surveillance) -> &Model {
 }
 
 /// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
-/// only; nothing in the session uses it. Not counted, because they are private to their crates:
-/// the scope's target set, scene index and scratch.
+/// only; nothing in the session uses it. The scope's target set, scene index and scratch are
+/// private to their crates and come as address and length only.
 pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
     tracker_memory_rows(s, rows);
@@ -519,6 +519,7 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
     let replay = &s.scope;
     rows.vec(RUNTIME, "scope raster pixels (Replay.buf)", &replay.buf);
     list_rows(&replay.list, rows);
+    scope_private_rows(replay, rows);
     rows.lower_bound(
         RUNTIME,
         "baro_seen map",
@@ -563,6 +564,62 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
     if let Some(msaw) = &s.msaw {
         crate::msaw_bridge::memory_rows(msaw, rows);
     }
+}
+
+/// The scope replay's target set, scene index, label scratch, row order and cached background.
+fn scope_private_rows(
+    replay: &oa_scope_replay::frame::Replay,
+    rows: &mut crate::scale_memory::Rows,
+) {
+    use crate::scale_memory::RUNTIME;
+    use oa_display::core::traffic::{targets_capacity, targets_columns, MAX_TRAIL};
+    let c = targets_columns(&replay.set);
+    let cap = targets_capacity(&replay.set);
+    let name = "scope target set";
+    rows.reserved_slice(RUNTIME, name, c.lat_e7, cap);
+    rows.reserved_slice(RUNTIME, name, c.lon_e7, cap);
+    rows.reserved_slice(RUNTIME, name, c.track_ddeg, cap);
+    rows.reserved_slice(RUNTIME, name, c.gs_dkt, cap);
+    rows.reserved_slice(RUNTIME, name, c.alt_ft, cap);
+    rows.reserved_slice(RUNTIME, name, c.addr, cap);
+    rows.reserved_slice(RUNTIME, name, c.ident, cap);
+    rows.reserved_slice(RUNTIME, name, c.ident_age_s, cap);
+    rows.reserved_slice(RUNTIME, name, c.ident_state, cap);
+    rows.reserved_slice(RUNTIME, name, c.callsign, cap);
+    rows.reserved_slice(RUNTIME, name, c.flags, cap);
+    rows.reserved_slice(RUNTIME, name, c.vrate_fpm, cap);
+    rows.reserved_slice(RUNTIME, name, c.reacq_age_s, cap);
+    rows.reserved_slice(RUNTIME, name, c.meas_age_s, cap);
+    rows.reserved_slice(RUNTIME, name, c.r95_m, cap);
+    rows.reserved_slice(RUNTIME, name, c.trail_len, cap);
+    let trail = cap.saturating_mul(MAX_TRAIL);
+    rows.reserved_slice(RUNTIME, name, c.trail_lat_e7, trail);
+    rows.reserved_slice(RUNTIME, name, c.trail_lon_e7, trail);
+    let b = oa_scope_replay::frame::replay_buffers(replay);
+    let name = "scene index";
+    rows.vec(RUNTIME, name, &b.index.leg_high);
+    rows.vec(RUNTIME, name, &b.index.leg_border);
+    rows.vec(RUNTIME, name, &b.index.point_ifr);
+    rows.vec(RUNTIME, name, &b.index.boundary_own);
+    let name = "scope label scratch";
+    let x = b.scratch;
+    rows.vec(RUNTIME, name, &x.prio);
+    rows.vec(RUNTIME, name, &x.x);
+    rows.vec(RUNTIME, name, &x.y);
+    rows.vec(RUNTIME, name, &x.gap);
+    rows.vec(RUNTIME, name, &x.w);
+    rows.vec(RUNTIME, name, &x.point);
+    rows.vec(RUNTIME, name, &x.order);
+    rows.vec(RUNTIME, name, &x.order_tmp);
+    rows.vec(RUNTIME, name, &x.outcome);
+    rows.vec(RUNTIME, name, &x.cell_n);
+    rows.vec(RUNTIME, name, &x.cell_box);
+    rows.vec(RUNTIME, "scope raster row order", b.raster_order);
+    rows.vec(
+        RUNTIME,
+        "scope static background cache",
+        b.static_background,
+    );
 }
 
 /// The tracker's buffers, its log of ended tracks and the drain table.

@@ -12,7 +12,9 @@ use crate::input::NormalizedEvent;
 use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
 use crate::runtime::{regional_frame_spec, regional_pixels, RegionalRuntime};
+use crate::scale_heap::HeapSampler;
 use crate::scale_load::{LoadSpec, LoadVariant};
+use crate::scale_memory::{MemoryReport, MemorySampler};
 use crate::scale_run::{
     centre_for, load_average, measure_step, new_runtime, peak_rss_kib, percentile, profile_for,
     report_body, FrameSample, RunConfig, RunResult,
@@ -96,6 +98,12 @@ pub struct ClipConfig {
     pub out: Option<PathBuf>,
     /// Print one progress line every ten seconds to standard error.
     pub progress: bool,
+    /// Read every structure's size after each frame (`--memory`).
+    pub memory: bool,
+    /// Snapshot the resident memory by mapping at each new peak (`--heap`).
+    pub heap: bool,
+    /// Print the stage-time table after the report (`--stages`).
+    pub stages: bool,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -239,6 +247,10 @@ pub struct ClipRun {
     pub result: RunResult,
     pub totals: ClipTotals,
     pub summary: Option<NormalizedStreamSummary>,
+    /// The per-structure memory report, when `--memory` asked for it.
+    pub memory: Option<MemoryReport>,
+    /// The by-mapping resident report, when `--heap` asked for it.
+    pub heap: Option<String>,
 }
 
 fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
@@ -286,6 +298,8 @@ struct Stepper<'a> {
     runtime: RegionalRuntime,
     totals: ClipTotals,
     started: Instant,
+    sampler: Option<MemorySampler>,
+    heap: Option<HeapSampler>,
 }
 
 impl Stepper<'_> {
@@ -326,6 +340,19 @@ impl Stepper<'_> {
                 sample.peak_rss_kib / 1024,
                 sample.counters.ca_open
             );
+        }
+        if let Some(sampler) = self.sampler.as_mut() {
+            sampler.sample(&self.runtime, &frame);
+            if index == 0 {
+                sampler.stage("after the first frame");
+            }
+            if i64::from(index) + 1 == i64::from(self.config.warmup_s) {
+                sampler.stage("end of warm-up");
+            }
+        }
+        if let Some(heap) = self.heap.as_mut() {
+            let runtime = &self.runtime;
+            heap.sample(|| crate::scale_memory::heap_spans(runtime, Some(&frame)));
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -396,6 +423,12 @@ pub fn run_clip_events(
         runtime,
         totals: ClipTotals::default(),
         started,
+        heap: config.heap.then(HeapSampler::new),
+        sampler: config.memory.then(|| {
+            let mut sampler = MemorySampler::new();
+            sampler.stage("after the runtime is built");
+            sampler
+        }),
     };
     let mut ticker = Ticker::default();
     let fed = feed(&mut |event| ticker.push(event, &mut |ns, events| stepper.step(ns, events)));
@@ -408,6 +441,20 @@ pub fn run_clip_events(
         stopped_is_done(ticker.finish(&mut |ns, events| stepper.step(ns, events)))?;
     }
     let wall_s = stepper.started.elapsed().as_secs_f64();
+    let memory = match stepper.sampler.take() {
+        Some(mut sampler) => {
+            sampler.clone_probe(&stepper.runtime)?;
+            Some(sampler.finish())
+        }
+        None => None,
+    };
+    let heap = match stepper.heap.take() {
+        Some(heap) => {
+            let spans = crate::scale_memory::heap_spans(&stepper.runtime, None);
+            Some(heap.finish(spans))
+        }
+        None => None,
+    };
     let totals = stepper.totals;
     let result = RunResult {
         config: RunConfig {
@@ -434,6 +481,8 @@ pub fn run_clip_events(
         result,
         totals,
         summary,
+        memory,
+        heap,
     })
 }
 
@@ -614,7 +663,17 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
         let _ = fs::remove_file(&path);
         fs::write(&path, frames_csv(&run.totals.frames)).map_err(|e| e.to_string())?;
     }
-    Ok(clip_report(&run, config))
+    let mut text = clip_report(&run, config);
+    if let Some(memory) = &run.memory {
+        text.push_str(&memory.to_tsv());
+    }
+    if config.stages {
+        text.push_str(&crate::scale_stages::stage_table(&run.result));
+    }
+    if let Some(heap) = &run.heap {
+        text.push_str(heap);
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -657,6 +716,9 @@ mod tests {
             snaps: Vec::new(),
             out: None,
             progress: false,
+            memory: false,
+            heap: false,
+            stages: false,
         }
     }
 

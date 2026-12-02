@@ -90,6 +90,12 @@ pub fn flight_key_index_cells(t: &FlightTable) -> usize {
     t.by_key.cells.len()
 }
 
+/// The cells of the three key indexes (by key, by aircraft address, by TFMS key), read only, for
+/// the scale tool's memory report. The cells are built at full length and never grow.
+pub fn flight_index_cells(t: &FlightTable) -> [&Vec<u32>; 3] {
+    [&t.by_key.cells, &t.by_addr.cells, &t.by_tfms.cells]
+}
+
 /// Empties the three logs after the caller has read them; counts are unchanged.
 pub fn flights_log_clear(t: &mut FlightTable) {
     t.refusals.clear();

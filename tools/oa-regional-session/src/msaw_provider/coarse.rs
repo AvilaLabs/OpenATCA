@@ -76,6 +76,15 @@ impl CoarseTerrain {
         self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2
     }
 
+    /// The size of the coarse terrain's buffers, for the scale tool's memory report.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        rows.map_vecs(
+            crate::scale_memory::RUNTIME,
+            "MSAW coarse terrain blocks",
+            &self.blocks,
+        );
+    }
+
     pub(crate) fn checkpoint(&self) -> Option<Self> {
         let blocks = crate::checkpoint::clone_map_with(&self.blocks, |values| {
             crate::checkpoint::clone_vec(values, values.capacity())

@@ -120,6 +120,16 @@ fn index(row: usize, col: usize) -> usize {
 }
 
 impl AreaGrid {
+    /// The size of the grid's buffers, for the scale tool's memory report.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        let holder = crate::scale_memory::RUNTIME;
+        rows.vec(holder, "MSAW area grid", &self.starts);
+        rows.vec(holder, "MSAW area grid", &self.items);
+        rows.vec(holder, "MSAW area grid", &self.always);
+    }
+}
+
+impl AreaGrid {
     pub fn empty() -> Self {
         Self {
             starts: Vec::new(),
