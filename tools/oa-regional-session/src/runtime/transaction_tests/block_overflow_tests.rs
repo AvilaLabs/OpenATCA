@@ -240,6 +240,47 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
     );
 }
 
+// Mutation killed: sizing the synthetic service's open table to the track capacity refuses the
+// service on a drawn scope above the 128-row marker allowance; it must attach with a table of
+// exactly the allowance, refuse and count the alert past it, and hold every alert at it.
+// REQ: OA-REG-011, OA-DSP-078
+#[test]
+fn synthetic_service_attaches_on_a_drawn_scope_with_the_allowance_sized_table() {
+    for (tracks, refused) in [(127_usize, 0_u64), (128, 0), (129, 1)] {
+        let profile = overflow_profile(tracks);
+        let mut runtime = overflow_runtime(profile);
+        regional_enable_synthetic_msaw(&mut runtime)
+            .expect("the allowance-sized table attaches at any track capacity");
+        let mut latest = None;
+        for scan in 1_i64..=7 {
+            latest = Some(
+                regional_step(
+                    &mut runtime,
+                    &low_altitude_population_batch_with_address_range(
+                        scan * surveillance::SECOND_NS,
+                        0x00ab_c100,
+                        tracks,
+                    ),
+                )
+                .expect("the population completes the normal MSAW frame"),
+            );
+        }
+        let frame = latest.expect("seven scans produce a frame");
+        let msaw = frame.surveillance.msaw.as_ref().expect("service attached");
+        assert!(msaw.synthetic);
+        assert!(msaw.evaluation_attempted);
+        assert_eq!(msaw.open.len(), tracks.min(128), "{tracks} tracks");
+        assert_eq!(msaw.open_table_refused, refused, "{tracks} tracks");
+        assert_eq!(
+            msaw.stats.expect("cycle counts").alerts_dropped,
+            0,
+            "a refused alert is logged, never lost"
+        );
+        let running = oa_safety::net::NetReport::Running;
+        assert_eq!(msaw.report == running, refused == 0, "{tracks} tracks");
+    }
+}
+
 // Mutation killed: derive MSAW omission only from retained rows, losing the new warning refused
 // by the valid 128-entry open table. This exercises the ordinary provider and runtime presenter.
 // REQ: OA-REG-011, OA-DSP-078

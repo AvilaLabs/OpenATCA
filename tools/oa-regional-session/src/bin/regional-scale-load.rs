@@ -1,16 +1,17 @@
 //! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
 //!
 //! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
-//! [--seed N] [--render] [--msaw]` runs a deterministic synthetic ADS-B load through the real
+//! [--seed N] [--render] [--msaw] [--clip FILE ...]` runs a deterministic synthetic ADS-B load through the real
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
 
+use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{report, run, RunConfig};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -22,6 +23,7 @@ struct Args {
     msaw: bool,
     ca_reference: bool,
     progress: bool,
+    clip: ClipArgs,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -42,6 +44,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         msaw: false,
         ca_reference: false,
         progress: false,
+        clip: ClipArgs::default(),
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -61,7 +64,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--msaw" => out.msaw = true,
             "--ca-reference" => out.ca_reference = true,
             "--progress" => out.progress = true,
-            _ => return Err(USAGE.to_string()),
+            other => {
+                if !out.clip.accept(other, &mut args)? {
+                    return Err(USAGE.to_string());
+                }
+            }
         }
     }
     Ok(out)
@@ -87,6 +94,29 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
     println!("machine: {cpu}, {cores} logical cores, single-threaded run");
+    if let Some(clip) = &args.clip.clip {
+        let config = ClipConfig {
+            from_s: args.clip.from_s,
+            to_s: args.clip.to_s,
+            warmup_s: args.warmup_s,
+            render: args.render,
+            msaw: args.msaw,
+            chicago: args.clip.chicago,
+            snaps: args.clip.snaps.clone(),
+            out: args.clip.out.clone(),
+            progress: args.progress,
+        };
+        return match run_clip_report(&config, clip) {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("run failed: {message}");
+                ExitCode::from(1)
+            }
+        };
+    }
     for variant in args.variants {
         let config = RunConfig {
             load: LoadSpec {

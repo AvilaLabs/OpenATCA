@@ -3315,9 +3315,14 @@ pub fn regional_enable_msaw(
     regional_attach_msaw(runtime, service)
 }
 
+/// Attaches the synthetic-terrain service with its open-alert table sized to the profile's
+/// composed allowance (a drawn scope holds one marker row per alert): an alert past the table is
+/// refused, counted and read as degraded, so the service attaches at any track capacity.
 pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(), String> {
-    let service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
+    let allowance = available_msaw_marker_rows(runtime)?;
+    let service = crate::msaw_bridge::regional_msaw_synthetic_for_allowance(
         runtime.profile.surveillance.max_tracks,
+        allowance,
         runtime.profile.surveillance.max_frames,
     )?;
     regional_attach_msaw(runtime, service)

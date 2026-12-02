@@ -12,6 +12,7 @@ use crate::runtime::{
     RegionalRunProfile, RegionalRuntime,
 };
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad, CLUSTER_LAT_E7, CLUSTER_LON_E7};
+use crate::session::ReceiptBatch;
 use crate::surveillance::SurveillanceConfig;
 use std::time::Instant;
 
@@ -148,7 +149,9 @@ pub fn peak_rss_kib() -> u64 {
         .unwrap_or(0)
 }
 
-fn centre_for(variant: LoadVariant) -> SurveillanceConfig {
+/// The scope view each load variant is run under: the continental US, or 150 NM of the terminal
+/// cluster.
+pub fn centre_for(variant: LoadVariant) -> SurveillanceConfig {
     match variant {
         LoadVariant::Conus => SurveillanceConfig {
             centre_lat_e7: 390_000_000,
@@ -292,25 +295,62 @@ pub fn run_with_capacity(config: &RunConfig, max_tracks: usize) -> Result<RunRes
     run_profile(config, profile, |_| {})
 }
 
+/// A runtime of the scale test's synthetic adaptation under `view`, with the synthetic terrain
+/// warning attached when asked.
+pub fn new_runtime(
+    view: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    msaw: bool,
+) -> Result<RegionalRuntime, String> {
+    let model = synthetic_model()?;
+    let snapshot = oa_airspace::core::snapshot::encode(&model)
+        .map_err(|error| format!("snapshot encode: {error:?}"))?;
+    let mut runtime =
+        regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", view, profile)?;
+    if msaw {
+        regional_enable_synthetic_msaw(&mut runtime)?;
+    }
+    Ok(runtime)
+}
+
 fn start(
     config: &RunConfig,
     profile: RegionalRunProfile,
 ) -> Result<(ScaleLoad, RegionalRuntime), String> {
     let load = ScaleLoad::new(config.load);
-    let model = synthetic_model()?;
-    let snapshot = oa_airspace::core::snapshot::encode(&model)
-        .map_err(|error| format!("snapshot encode: {error:?}"))?;
-    let mut runtime = regional_new_with_profile(
-        model,
-        oa_sha256::sha256(&snapshot),
-        *b"ZAU1",
-        centre_for(config.load.variant),
-        profile,
-    )?;
-    if config.msaw {
-        regional_enable_synthetic_msaw(&mut runtime)?;
-    }
+    let runtime = new_runtime(centre_for(config.load.variant), profile, config.msaw)?;
     Ok((load, runtime))
+}
+
+/// One receipt cutoff through the runtime, measured: the frame and its sample. `previous_rows` is
+/// the tracker's cumulative row count after the previous frame (updated here). The conflict-alert
+/// reference time is left at zero for the caller to fill.
+pub fn measure_step(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+    second: u32,
+    previous_rows: &mut u64,
+) -> Result<(FrameSample, RegionalFrame), String> {
+    let events = u32::try_from(batch.events.len()).unwrap_or(u32::MAX);
+    let (cpu_before, wait_before) = thread_times_ns();
+    let before = Instant::now();
+    let frame = regional_step(runtime, batch)?;
+    let step_ns = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let (cpu_after, wait_after) = thread_times_ns();
+    let sample = FrameSample {
+        second,
+        events,
+        step_ns,
+        cpu_ns: cpu_after.saturating_sub(cpu_before),
+        wait_ns: wait_after.saturating_sub(wait_before),
+        ca_reference_ns: 0,
+        peak_rss_kib: peak_rss_kib(),
+        tracks: u32::try_from(frame.surveillance.tracks.len()).unwrap_or(u32::MAX),
+        tentative: frame.surveillance.tentative_tracks,
+        displayed: frame.surveillance.displayed,
+        counters: counters_of(&frame, previous_rows),
+    };
+    Ok((sample, frame))
 }
 
 /// What a feed gap did to a loaded session.
@@ -378,26 +418,8 @@ fn run_profile(
     let mut last_warning = String::new();
     for second in 1..=total {
         let batch = load.batch(second)?;
-        let events = u32::try_from(batch.events.len()).unwrap_or(u32::MAX);
-        let (cpu_before, wait_before) = thread_times_ns();
-        let before = Instant::now();
-        let frame = regional_step(&mut runtime, &batch)?;
-        let step_ns = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let (cpu_after, wait_after) = thread_times_ns();
-        let ca_reference_ns = reference.as_mut().map_or(0, |r| r.time_cycle(&frame));
-        let sample = FrameSample {
-            second,
-            events,
-            step_ns,
-            cpu_ns: cpu_after.saturating_sub(cpu_before),
-            wait_ns: wait_after.saturating_sub(wait_before),
-            ca_reference_ns,
-            peak_rss_kib: peak_rss_kib(),
-            tracks: u32::try_from(frame.surveillance.tracks.len()).unwrap_or(u32::MAX),
-            tentative: frame.surveillance.tentative_tracks,
-            displayed: frame.surveillance.displayed,
-            counters: counters_of(&frame, &mut previous_rows),
-        };
+        let (mut sample, frame) = measure_step(&mut runtime, &batch, second, &mut previous_rows)?;
+        sample.ca_reference_ns = reference.as_mut().map_or(0, |r| r.time_cycle(&frame));
         if let Some(text) = frame.surveillance.warnings.first() {
             last_warning.clone_from(text);
         }
@@ -469,8 +491,15 @@ type CounterRow = (&'static str, bool, fn(&Counters) -> u64);
 /// The measurement table of one run: frame time, memory, track count and every capacity counter
 /// over the measured window. A counter that is a loss is marked `LOSS` when it is not zero.
 pub fn report(result: &RunResult) -> String {
+    let mut out = report_header(result);
+    out.push_str(&report_body(result));
+    out
+}
+
+/// The first line of [`report`]: the synthetic load, its length and whether the scope is drawn.
+pub fn report_header(result: &RunResult) -> String {
     let cfg = &result.config;
-    let mut out = format!(
+    format!(
         "== {} variant: {} aircraft, seed {}, {} s measured after {} s warm-up, {} ==\n",
         cfg.load.variant.name(),
         cfg.load.aircraft,
@@ -482,7 +511,13 @@ pub fn report(result: &RunResult) -> String {
         } else {
             "analysis only"
         },
-    );
+    )
+}
+
+/// The table of [`report`] without its header line.
+pub fn report_body(result: &RunResult) -> String {
+    let cfg = &result.config;
+    let mut out = String::new();
     let (_, p50, p99, max) = spread(result, |f| f.step_ns);
     line(
         &mut out,

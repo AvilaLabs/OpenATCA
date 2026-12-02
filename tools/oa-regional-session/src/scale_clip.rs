@@ -1,0 +1,990 @@
+//! A recorded clip as the load of the scale test (CAP gate J1c, whole-NAS first look). Shell (B1,
+//! B3, B7).
+//!
+//! `regional-scale-load --clip FILE` streams one recorded ADS-B clip (`oa-adsb-clip` output)
+//! through the importer's own normalizer ([`stream_normalized_events`], with no SFDPS stream and
+//! no evidence files) into the same runtime, profile and measurement as the synthetic load: one
+//! receipt cutoff per second, empty seconds ticked, the measurement table of [`scale_run`]
+//! printed and, when the scope is drawn, PPM frames written. Seconds count from the first cutoff
+//! of the clip. Wall-clock time and memory are measurements only (RULESET B6).
+
+use crate::input::NormalizedEvent;
+use crate::recordings_reader::RecordingSource;
+use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
+use crate::runtime::{regional_frame_spec, regional_pixels, RegionalRuntime};
+use crate::scale_load::{LoadSpec, LoadVariant};
+use crate::scale_run::{
+    centre_for, load_average, measure_step, new_runtime, peak_rss_kib, percentile, profile_for,
+    report_body, FrameSample, RunConfig, RunResult,
+};
+use crate::session::ReceiptBatch;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const SECOND_NS: i64 = 1_000_000_000;
+/// Returned by the feed to end the stream at `--to`; not a failure.
+pub const STOP: &str = "scale-clip: end of the requested window";
+/// The centre code the scale test gives its runtime; the clip is normalized under it.
+const CENTRE: [u8; 4] = *b"ZAU1";
+/// Distinct warning texts kept for the report.
+const MAX_WARNING_KINDS: usize = 24;
+/// Characters of a warning text kept as its key.
+const WARNING_KEY_CHARS: usize = 160;
+
+/// The command-line values `--clip` adds to the scale tool. A7.2: cold struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipArgs {
+    pub clip: Option<PathBuf>,
+    pub out: Option<PathBuf>,
+    pub from_s: i64,
+    pub to_s: Option<i64>,
+    pub snaps: Vec<i64>,
+    pub chicago: bool,
+}
+
+impl Default for ClipArgs {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            out: None,
+            from_s: 0,
+            to_s: None,
+            snaps: Vec::new(),
+            chicago: false,
+        }
+    }
+}
+
+fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
+    value
+        .ok_or_else(|| format!("{flag} needs a value"))?
+        .parse()
+        .map_err(|_| format!("{flag} needs a whole number of seconds"))
+}
+
+impl ClipArgs {
+    /// Takes `flag` (and its value from `rest`) when it is one of the clip flags. `Ok(false)`
+    /// leaves the flag to the caller.
+    pub fn accept(
+        &mut self,
+        flag: &str,
+        rest: &mut impl Iterator<Item = String>,
+    ) -> Result<bool, String> {
+        match flag {
+            "--clip" => self.clip = Some(PathBuf::from(rest.next().ok_or("--clip needs a path")?)),
+            "--out" => self.out = Some(PathBuf::from(rest.next().ok_or("--out needs a path")?)),
+            "--from" => self.from_s = clip_number(rest.next(), "--from")?,
+            "--to" => self.to_s = Some(clip_number(rest.next(), "--to")?),
+            "--snap" => {
+                let list = rest.next().ok_or("--snap needs a list of seconds")?;
+                for part in list.split(',') {
+                    self.snaps
+                        .push(clip_number(Some(part.to_string()), "--snap")?);
+                }
+            }
+            "--view" => match rest.next().as_deref() {
+                Some("conus") => self.chicago = false,
+                Some("chicago") => self.chicago = true,
+                _ => return Err("--view is conus or chicago".to_string()),
+            },
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// What a clip run does. A7.2: cold struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipConfig {
+    pub from_s: i64,
+    pub to_s: Option<i64>,
+    pub warmup_s: u32,
+    pub render: bool,
+    pub msaw: bool,
+    pub chicago: bool,
+    pub snaps: Vec<i64>,
+    pub out: Option<PathBuf>,
+    /// Print one progress line every ten seconds to standard error.
+    pub progress: bool,
+}
+
+/// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
+/// A7.2: cold struct.
+#[derive(Default)]
+pub struct Ticker {
+    pending: Vec<NormalizedEvent>,
+    pending_ns: i64,
+}
+
+impl Ticker {
+    /// Takes one event. A cutoff that closes, and every empty second before the event's, goes to
+    /// `step` in order.
+    pub fn push(
+        &mut self,
+        event: NormalizedEvent,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if event.receipt_ns % SECOND_NS != 0 {
+            return Err("recorded receipt is not on a one-second cutoff".into());
+        }
+        if !self.pending.is_empty() && event.receipt_ns != self.pending_ns {
+            if event.receipt_ns < self.pending_ns {
+                return Err("recorded cutoffs are not in order".into());
+            }
+            self.close(Some(event.receipt_ns), step)?;
+        }
+        self.pending_ns = event.receipt_ns;
+        self.pending.push(event);
+        Ok(())
+    }
+
+    /// Closes the last cutoff.
+    pub fn finish(
+        &mut self,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.close(None, step)
+    }
+
+    fn close(
+        &mut self,
+        next_ns: Option<i64>,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let events = std::mem::take(&mut self.pending);
+        let receipt_ns = self.pending_ns;
+        step(receipt_ns, events)?;
+        if let Some(next) = next_ns {
+            let mut tick = receipt_ns + SECOND_NS;
+            while tick < next {
+                step(tick, Vec::new())?;
+                tick += SECOND_NS;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a clip run accumulates beside the per-frame samples. A7.2: cold struct.
+#[derive(Default)]
+pub struct ClipTotals {
+    pub frames: Vec<FrameSample>,
+    pub previous_rows: u64,
+    pub first_receipt_ns: Option<i64>,
+    pub empty_ticks: u64,
+    pub events_total: u64,
+    pub step_ns_total: u64,
+    pub peak_tracks: u32,
+    pub peak_tracks_second: i64,
+    pub peak_tracks_displayed: u32,
+    pub ca_open_peak: u64,
+    pub ca_closed_total: u64,
+    pub msaw_frames: u64,
+    pub msaw_degraded_frames: u64,
+    pub msaw_open_peak: u64,
+    pub msaw_closed_total: u64,
+    pub warnings: BTreeMap<String, u64>,
+    pub last_warning: String,
+    pub snapped: Vec<i64>,
+}
+
+/// A finished clip run. A7.2: cold struct.
+pub struct ClipRun {
+    pub result: RunResult,
+    pub totals: ClipTotals,
+    pub summary: Option<NormalizedStreamSummary>,
+}
+
+fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
+    let pixels = regional_pixels(runtime)?;
+    let spec = regional_frame_spec(runtime)?;
+    let mut ppm = Vec::new();
+    oa_display::ppm::write_ppm(&mut ppm, &spec, pixels).map_err(|e| format!("PPM: {e}"))?;
+    oa_sealed::refuse(path).map_err(|e| format!("guarded output: {e}"))?;
+    // A repeated busiest-frame snapshot replaces the earlier one.
+    let _ = fs::remove_file(path);
+    // seal-allow: create-new frame output after guard refusal; it is never used as input.
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    oa_sealed::Sealed::production()
+        .verify_open(path, &file)
+        .map_err(|e| e.to_string())?;
+    file.write_all(&ppm)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+struct Stepper<'a> {
+    config: &'a ClipConfig,
+    runtime: RegionalRuntime,
+    totals: ClipTotals,
+    started: Instant,
+}
+
+impl Stepper<'_> {
+    /// One receipt cutoff, measured. `Err(STOP)` from the `--to` second on; seconds before
+    /// `--from` are skipped.
+    fn step(&mut self, receipt_ns: i64, events: Vec<NormalizedEvent>) -> Result<(), String> {
+        let first = *self.totals.first_receipt_ns.get_or_insert(receipt_ns);
+        let second = (receipt_ns - first) / SECOND_NS;
+        if self.config.to_s.is_some_and(|to| second >= to) {
+            return Err(STOP.to_string());
+        }
+        if second < self.config.from_s {
+            return Ok(());
+        }
+        if events.is_empty() {
+            self.totals.empty_ticks += 1;
+        }
+        let batch = ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        };
+        let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
+        let (sample, frame) = measure_step(
+            &mut self.runtime,
+            &batch,
+            index,
+            &mut self.totals.previous_rows,
+        )?;
+        if self.config.progress && index % 10 == 0 {
+            eprintln!(
+                "second {second} wall {:.0} s tracks {} events {} step {:.0} ms rss {} MiB ca_open {}",
+                self.started.elapsed().as_secs_f64(),
+                sample.tracks,
+                sample.events,
+                sample.step_ns as f64 / 1.0e6,
+                sample.peak_rss_kib / 1024,
+                sample.counters.ca_open
+            );
+        }
+        let busiest = self.record(&frame, sample, second);
+        self.snapshots(second, index, busiest)
+    }
+
+    fn record(
+        &mut self,
+        frame: &crate::runtime::RegionalFrame,
+        sample: FrameSample,
+        second: i64,
+    ) -> bool {
+        let t = &mut self.totals;
+        let s = &frame.surveillance;
+        t.events_total += u64::from(sample.events);
+        t.step_ns_total = t.step_ns_total.saturating_add(sample.step_ns);
+        t.ca_open_peak = t.ca_open_peak.max(s.ca_open.len() as u64);
+        t.ca_closed_total += s.ca_closed.len() as u64;
+        if let Some(m) = &s.msaw {
+            t.msaw_frames += 1;
+            t.msaw_open_peak = t.msaw_open_peak.max(m.open.len() as u64);
+            t.msaw_closed_total += m.closed.len() as u64;
+            if m.report != oa_safety::net::NetReport::Running {
+                t.msaw_degraded_frames += 1;
+            }
+        }
+        for text in &s.warnings {
+            let key: String = text.chars().take(WARNING_KEY_CHARS).collect();
+            if t.warnings.len() < MAX_WARNING_KINDS || t.warnings.contains_key(&key) {
+                *t.warnings.entry(key).or_insert(0) += 1;
+            }
+        }
+        if let Some(text) = s.warnings.first() {
+            t.last_warning.clone_from(text);
+        }
+        let busiest = sample.tracks > t.peak_tracks;
+        if busiest {
+            t.peak_tracks = sample.tracks;
+            t.peak_tracks_second = second;
+            t.peak_tracks_displayed = sample.displayed;
+        }
+        t.frames.push(sample);
+        busiest
+    }
+
+    /// Writes the requested second's frame and, when this frame is the busiest so far, that one
+    /// (after the warm-up).
+    fn snapshots(&mut self, second: i64, index: u32, busiest: bool) -> Result<(), String> {
+        let (Some(out), true) = (&self.config.out, self.config.render) else {
+            return Ok(());
+        };
+        if busiest && index >= self.config.warmup_s {
+            write_ppm(&out.join("busiest.ppm"), &self.runtime)?;
+        }
+        if self.config.snaps.contains(&second) && !self.totals.snapped.contains(&second) {
+            self.totals.snapped.push(second);
+            write_ppm(&out.join(format!("second-{second:04}.ppm")), &self.runtime)?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs the clip feed through the runtime. `feed` hands every normalized event, in receipt
+/// order, to the closure it is given, and returns the normalizer's summary when it has one; an
+/// `Err` holding [`STOP`] ends the run early without failing it.
+pub fn run_clip_events(
+    config: &ClipConfig,
+    feed: impl FnOnce(
+        &mut dyn FnMut(NormalizedEvent) -> Result<(), String>,
+    ) -> Result<Option<NormalizedStreamSummary>, String>,
+) -> Result<ClipRun, String> {
+    let load_start = load_average();
+    let started = Instant::now();
+    let profile = profile_for(config.render);
+    let view = centre_for(if config.chicago {
+        LoadVariant::Dense
+    } else {
+        LoadVariant::Conus
+    });
+    let runtime = new_runtime(view, profile, config.msaw)?;
+    if let Some(out) = &config.out {
+        fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    }
+    let setup_s = started.elapsed().as_secs_f64();
+    let mut stepper = Stepper {
+        config,
+        runtime,
+        totals: ClipTotals::default(),
+        started,
+    };
+    let mut ticker = Ticker::default();
+    let fed = feed(&mut |event| ticker.push(event, &mut |ns, events| stepper.step(ns, events)));
+    let (summary, complete) = match fed {
+        Ok(summary) => (summary, true),
+        Err(text) if text.contains(STOP) => (None, false),
+        Err(text) => return Err(text),
+    };
+    if complete {
+        match ticker.finish(&mut |ns, events| stepper.step(ns, events)) {
+            Ok(()) => {}
+            Err(text) if text.contains(STOP) => {}
+            Err(text) => return Err(text),
+        }
+    }
+    let wall_s = stepper.started.elapsed().as_secs_f64();
+    let totals = stepper.totals;
+    let result = RunResult {
+        config: RunConfig {
+            load: LoadSpec {
+                seed: 0,
+                aircraft: 0,
+                variant: LoadVariant::Conus,
+            },
+            seconds: u32::try_from(totals.frames.len()).unwrap_or(u32::MAX),
+            warmup_s: config.warmup_s,
+            render: config.render,
+            msaw: config.msaw,
+            ca_reference: false,
+        },
+        profile_tracks: profile.surveillance.max_tracks,
+        frames: totals.frames.clone(),
+        wall_s,
+        setup_s,
+        load_start,
+        load_end: load_average(),
+        last_warning: totals.last_warning.clone(),
+    };
+    Ok(ClipRun {
+        result,
+        totals,
+        summary,
+    })
+}
+
+/// [`run_clip_events`] over a clip file read through the importer's normalizer.
+pub fn run_clip_file(config: &ClipConfig, clip: &Path) -> Result<ClipRun, String> {
+    let inputs = [StreamInput {
+        source: RecordingSource::Adsb,
+        path: clip.to_path_buf(),
+    }];
+    run_clip_events(config, |sink| {
+        stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| sink(event)).map(Some)
+    })
+}
+
+/// `min`, `p50`, `p99` and `max` of `values` on one line.
+pub fn four(values: &mut [u64]) -> String {
+    let min = values.iter().copied().min().unwrap_or(0);
+    let max = values.iter().copied().max().unwrap_or(0);
+    format!(
+        "min {min}  p50 {}  p99 {}  max {max}",
+        percentile(values, 50),
+        percentile(values, 99)
+    )
+}
+
+/// The frames in which `pick` is not zero: their count and the first and last frame's second.
+pub fn nonzero_frames(
+    frames: &[FrameSample],
+    pick: impl Fn(&FrameSample) -> u64,
+) -> (usize, Option<u32>, Option<u32>) {
+    let hit: Vec<u32> = frames
+        .iter()
+        .filter(|f| pick(f) != 0)
+        .map(|f| f.second)
+        .collect();
+    (hit.len(), hit.first().copied(), hit.last().copied())
+}
+
+/// One row per frame, aggregate counts only.
+pub fn frames_csv(frames: &[FrameSample]) -> String {
+    let mut text = String::from(
+        "second,reports,tracks,tentative,step_ms,ca_open,ca_grid_work,ca_work_short\n",
+    );
+    for f in frames {
+        text.push_str(&format!(
+            "{},{},{},{},{:.1},{},{},{}\n",
+            f.second,
+            f.events,
+            f.tracks,
+            f.tentative,
+            f.step_ns as f64 / 1.0e6,
+            f.counters.ca_open,
+            f.counters.ca_grid_work,
+            f.counters.ca_work_short
+        ));
+    }
+    text
+}
+
+/// The run-time line: runtime and wall seconds for `window_s` seconds of traffic.
+pub fn realtime_line(step_ns_total: u64, wall_s: f64, window_s: i64) -> String {
+    let window = window_s.max(1) as f64;
+    format!(
+        "stepped runtime time {:.1} s of {:.1} s wall for {} s of traffic: real-time factor {:.2} wall/traffic ({:.2} runtime-only)",
+        step_ns_total as f64 / 1.0e9,
+        wall_s,
+        window_s.max(1),
+        wall_s / window,
+        step_ns_total as f64 / 1.0e9 / window
+    )
+}
+
+type LossPick = (&'static str, fn(&FrameSample) -> u64);
+
+const LOSSES: [LossPick; 8] = [
+    ("CA work_short", |f| f.counters.ca_work_short),
+    ("CA tracks_unscanned", |f| f.counters.ca_tracks_unscanned),
+    ("CA input_short", |f| f.counters.ca_input_short),
+    ("CA candidates_dropped", |f| {
+        f.counters.ca_candidates_dropped
+    }),
+    ("tracks_not_shown", |f| f.counters.tracks_not_shown),
+    ("MSAW open_table_refused", |f| {
+        f.counters.msaw_open_table_refused
+    }),
+    ("tracker capacity_refused", |f| {
+        f.counters.tracker_capacity_refused
+    }),
+    ("display refused", |f| f.counters.display_refused),
+];
+
+/// The report of a clip run: header, the scale table after the warm-up, whole-window spreads,
+/// peaks, loss-counter frame counts, warnings and the run-time line.
+pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
+    let t = &run.totals;
+    let mut out = format!(
+        "== recorded clip: {} cutoffs stepped ({} empty), {} reports, view {}, {} ==\n(table below: frames after the first {} s)\n",
+        t.frames.len(),
+        t.empty_ticks,
+        t.events_total,
+        if config.chicago { "chicago" } else { "conus" },
+        if config.render {
+            "scope drawn"
+        } else {
+            "analysis only"
+        },
+        config.warmup_s
+    );
+    out.push_str(&report_body(&run.result));
+    let mut us: Vec<u64> = t.frames.iter().map(|f| f.step_ns / 1000).collect();
+    out.push_str(&format!(
+        "whole window frame compute us: {}\n",
+        four(&mut us)
+    ));
+    let mut reports: Vec<u64> = t.frames.iter().map(|f| u64::from(f.events)).collect();
+    out.push_str(&format!(
+        "whole window reports per frame: {}\n",
+        four(&mut reports)
+    ));
+    let mut tracks: Vec<u64> = t.frames.iter().map(|f| u64::from(f.tracks)).collect();
+    out.push_str(&format!(
+        "whole window live tracks: {}\n",
+        four(&mut tracks)
+    ));
+    out.push_str(&format!(
+        "peak live tracks {} (second {}, displayed {})\n",
+        t.peak_tracks, t.peak_tracks_second, t.peak_tracks_displayed
+    ));
+    out.push_str(&format!(
+        "CA: peak open {}  closed episodes {}  open at end {}\n",
+        t.ca_open_peak,
+        t.ca_closed_total,
+        t.frames.last().map_or(0, |f| f.counters.ca_open)
+    ));
+    if config.msaw {
+        out.push_str(&format!(
+            "MSAW: frames {}  degraded frames {}  peak open {}  closed episodes {}\n",
+            t.msaw_frames, t.msaw_degraded_frames, t.msaw_open_peak, t.msaw_closed_total
+        ));
+    }
+    for (label, pick) in LOSSES {
+        let (count, first, last) = nonzero_frames(&t.frames, pick);
+        out.push_str(&format!(
+            "loss counter {label}: nonzero in {count} frames (first second {first:?}, last {last:?})\n"
+        ));
+    }
+    for (text, frames) in &t.warnings {
+        out.push_str(&format!("warning in {frames} frames: {text}\n"));
+    }
+    out.push_str(&realtime_line(
+        t.step_ns_total,
+        run.result.wall_s,
+        i64::try_from(t.frames.len()).unwrap_or(i64::MAX),
+    ));
+    out.push_str(&format!(
+        "\nprocess peak RSS MiB {}\n",
+        peak_rss_kib() / 1024
+    ));
+    match &run.summary {
+        Some(s) => {
+            out.push_str(&format!(
+            "normalizer: events {} quarantine_rows {} manual_handling {} unprocessed_frames {}\n",
+            s.normalized_events, s.quarantine_rows, s.manual_handling_required, s.unprocessed_frames
+        ))
+        }
+        None => out.push_str("normalizer: stream ended early at --to\n"),
+    }
+    out
+}
+
+/// Runs the clip and returns its report, writing `frames.csv` beside the frames when `--out`
+/// is given.
+pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, String> {
+    let run = run_clip_file(config, clip)?;
+    if let Some(out) = &config.out {
+        let path = out.join("frames.csv");
+        oa_sealed::refuse(&path).map_err(|e| format!("guarded output: {e}"))?;
+        let _ = fs::remove_file(&path);
+        // seal-allow: aggregate per-second counts written create-only beside the frames
+        fs::write(&path, frames_csv(&run.totals.frames)).map_err(|e| e.to_string())?;
+    }
+    Ok(clip_report(&run, config))
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+    use crate::scale_load::ScaleLoad;
+    use crate::scale_run::Counters;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_path(label: &str) -> PathBuf {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("oa_scale_clip_{label}_{}_{id}", std::process::id()))
+    }
+
+    fn events_at(second: u32) -> Vec<NormalizedEvent> {
+        let spec = LoadSpec {
+            seed: 7,
+            aircraft: 30,
+            variant: LoadVariant::Conus,
+        };
+        ScaleLoad::new(spec).batch(second).unwrap().events
+    }
+
+    fn config() -> ClipConfig {
+        ClipConfig {
+            from_s: 0,
+            to_s: None,
+            warmup_s: 0,
+            render: false,
+            msaw: false,
+            chicago: false,
+            snaps: Vec::new(),
+            out: None,
+            progress: false,
+        }
+    }
+
+    fn collect(seconds: &[u32]) -> Result<Vec<(i64, usize)>, String> {
+        let mut ticker = Ticker::default();
+        let mut steps = Vec::new();
+        let mut step = |ns: i64, events: Vec<NormalizedEvent>| {
+            steps.push((ns, events.len()));
+            Ok(())
+        };
+        for second in seconds {
+            for event in events_at(*second) {
+                ticker.push(event, &mut step)?;
+            }
+        }
+        ticker.finish(&mut step)?;
+        Ok(steps)
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn ticker_closes_each_second_and_ticks_the_empty_ones_between() {
+        let n = |s| events_at(s).len();
+        assert!(n(1) > 0 && n(2) > 0 && n(5) > 0);
+        let steps = collect(&[1, 2, 5]).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                (SECOND_NS, n(1)),
+                (2 * SECOND_NS, n(2)),
+                (3 * SECOND_NS, 0),
+                (4 * SECOND_NS, 0),
+                (5 * SECOND_NS, n(5)),
+            ]
+        );
+        assert_eq!(collect(&[]).unwrap(), vec![]);
+        assert_eq!(
+            collect(&[3]).unwrap(),
+            vec![(3 * SECOND_NS, events_at(3).len())]
+        );
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn ticker_refuses_an_off_grid_or_out_of_order_receipt() {
+        let mut ticker = Ticker::default();
+        let mut step = |_: i64, _: Vec<NormalizedEvent>| Ok(());
+        let mut off = events_at(1).remove(0);
+        off.receipt_ns += 1;
+        assert_eq!(
+            ticker.push(off, &mut step),
+            Err("recorded receipt is not on a one-second cutoff".to_string())
+        );
+        for event in events_at(3) {
+            ticker.push(event, &mut step).unwrap();
+        }
+        let early = events_at(2).remove(0);
+        assert_eq!(
+            ticker.push(early, &mut step),
+            Err("recorded cutoffs are not in order".to_string())
+        );
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn ticker_passes_a_failed_step_on() {
+        let mut ticker = Ticker::default();
+        let mut step = |_: i64, _: Vec<NormalizedEvent>| Err("no".to_string());
+        for event in events_at(1) {
+            ticker.push(event, &mut step).unwrap();
+        }
+        let next = events_at(2).remove(0);
+        assert_eq!(ticker.push(next, &mut step), Err("no".to_string()));
+    }
+
+    fn parse(flags: &[&str]) -> Result<(ClipArgs, Vec<String>), String> {
+        let mut args = ClipArgs::default();
+        let mut rest = flags.iter().map(|f| f.to_string());
+        let mut left = Vec::new();
+        while let Some(flag) = rest.next() {
+            if !args.accept(&flag, &mut rest)? {
+                left.push(flag);
+            }
+        }
+        Ok((args, left))
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn clip_flags_set_their_fields_and_leave_the_rest_to_the_caller() {
+        let (args, left) = parse(&[
+            "--clip", "a.clip", "--out", "o", "--from", "5", "--to", "9", "--snap", "1,2,3",
+            "--view", "chicago", "--render",
+        ])
+        .unwrap();
+        assert_eq!(args.clip, Some(PathBuf::from("a.clip")));
+        assert_eq!(args.out, Some(PathBuf::from("o")));
+        assert_eq!((args.from_s, args.to_s), (5, Some(9)));
+        assert_eq!(args.snaps, vec![1, 2, 3]);
+        assert!(args.chicago);
+        assert_eq!(left, vec!["--render".to_string()]);
+        assert!(!parse(&["--view", "conus"]).unwrap().0.chicago);
+        assert_eq!(ClipArgs::default(), parse(&[]).unwrap().0);
+        let (viewed, _) = parse(&["--view", "chicago", "--view", "conus"]).unwrap();
+        assert!(!viewed.chicago);
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn clip_flags_refuse_a_missing_or_malformed_value() {
+        for flags in [
+            &["--clip"][..],
+            &["--out"],
+            &["--from"],
+            &["--from", "x"],
+            &["--to"],
+            &["--to", "1.5"],
+            &["--snap"],
+            &["--snap", "1,x"],
+            &["--view"],
+            &["--view", "mars"],
+        ] {
+            assert!(parse(flags).is_err(), "{flags:?}");
+        }
+        assert_eq!(
+            parse(&["--from"]).unwrap_err(),
+            "--from needs a value".to_string()
+        );
+        assert_eq!(
+            parse(&["--to", "x"]).unwrap_err(),
+            "--to needs a whole number of seconds".to_string()
+        );
+    }
+
+    fn sample(second: u32, ca_open: u64, work_short: u64) -> FrameSample {
+        FrameSample {
+            second,
+            events: 10 + second,
+            step_ns: 2_500_000,
+            cpu_ns: 0,
+            wait_ns: 0,
+            ca_reference_ns: 0,
+            peak_rss_kib: 0,
+            tracks: 100 + second,
+            tentative: 3,
+            displayed: 0,
+            counters: Counters {
+                ca_open,
+                ca_work_short: work_short,
+                ca_grid_work: 77,
+                ..Counters::default()
+            },
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn summary_helpers_print_exact_values() {
+        let frames = [
+            sample(0, 4, 0),
+            sample(1, 5, 2),
+            sample(2, 6, 0),
+            sample(3, 7, 9),
+        ];
+        assert_eq!(
+            nonzero_frames(&frames, |f| f.counters.ca_work_short),
+            (2, Some(1), Some(3))
+        );
+        assert_eq!(
+            nonzero_frames(&frames, |f| f.counters.ca_input_short),
+            (0, None, None)
+        );
+        assert_eq!(
+            frames_csv(&frames[..2]),
+            "second,reports,tracks,tentative,step_ms,ca_open,ca_grid_work,ca_work_short\n\
+             0,10,100,3,2.5,4,77,0\n1,11,101,3,2.5,5,77,2\n"
+        );
+        let mut values = [5, 1, 9, 3, 7];
+        assert_eq!(four(&mut values), "min 1  p50 5  p99 9  max 9");
+        assert_eq!(four(&mut []), "min 0  p50 0  p99 0  max 0");
+        assert_eq!(
+            realtime_line(2_000_000_000, 10.0, 4),
+            "stepped runtime time 2.0 s of 10.0 s wall for 4 s of traffic: real-time factor 2.50 wall/traffic (0.50 runtime-only)"
+        );
+        assert_eq!(
+            realtime_line(0, 3.0, 0),
+            "stepped runtime time 0.0 s of 3.0 s wall for 1 s of traffic: real-time factor 3.00 wall/traffic (0.00 runtime-only)"
+        );
+    }
+
+    fn feed_seconds(
+        seconds: &'static [u32],
+    ) -> impl FnOnce(
+        &mut dyn FnMut(NormalizedEvent) -> Result<(), String>,
+    ) -> Result<Option<NormalizedStreamSummary>, String> {
+        move |sink| {
+            for second in seconds {
+                for event in events_at(*second) {
+                    sink(event)?;
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_run_steps_every_cutoff_and_reports_the_profile_and_peaks() {
+        let run = run_clip_events(&config(), feed_seconds(&[1, 2, 3, 4, 7])).unwrap();
+        let t = &run.totals;
+        assert_eq!(t.frames.len(), 7);
+        assert_eq!(t.empty_ticks, 2);
+        assert_eq!(t.first_receipt_ns, Some(SECOND_NS));
+        let sent: usize = [1, 2, 3, 4, 7].iter().map(|s| events_at(*s).len()).sum();
+        assert_eq!(t.events_total, sent as u64);
+        assert_eq!(run.result.profile_tracks, 12_288);
+        assert_eq!(run.result.config.seconds, 7);
+        assert!(!run.result.config.render);
+        assert!(run.summary.is_none());
+        let seconds: Vec<u32> = t.frames.iter().map(|f| f.second).collect();
+        assert_eq!(seconds, vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            t.peak_tracks,
+            t.frames.iter().map(|f| f.tracks).max().unwrap()
+        );
+        assert!(t.step_ns_total > 0);
+        assert!(t.msaw_frames == 0 && t.snapped.is_empty());
+        let text = clip_report(&run, &config());
+        assert!(text.starts_with(
+            &format!("== recorded clip: 7 cutoffs stepped (2 empty), {sent} reports, view conus, analysis only ==\n(table below: frames after the first 0 s)\n")
+        ));
+        assert!(text.contains(
+            "loss counter CA work_short: nonzero in 0 frames (first second None, last None)\n"
+        ));
+        assert!(text.contains("normalizer: stream ended early at --to\n"));
+        assert!(!text.contains("MSAW:"));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_window_skips_before_from_and_stops_at_to() {
+        let mut windowed = config();
+        windowed.from_s = 1;
+        windowed.to_s = Some(3);
+        let run = run_clip_events(&windowed, feed_seconds(&[1, 2, 3, 4, 5])).unwrap();
+        let seconds: Vec<u32> = run.totals.frames.iter().map(|f| f.second).collect();
+        assert_eq!(seconds, vec![0, 1]);
+        assert_eq!(run.totals.first_receipt_ns, Some(SECOND_NS));
+        // The last cutoff closes at the end of the feed, and stops there too.
+        let mut tail = config();
+        tail.to_s = Some(1);
+        let run = run_clip_events(&tail, feed_seconds(&[1, 2])).unwrap();
+        assert_eq!(run.totals.frames.len(), 1);
+        let all = run_clip_events(&config(), feed_seconds(&[1, 2])).unwrap();
+        assert_eq!(all.totals.frames.len(), 2);
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_failed_feed_fails_the_run() {
+        let failed = run_clip_events(&config(), |_| Err("feed broke".to_string()));
+        assert_eq!(failed.err(), Some("feed broke".to_string()));
+        let off_grid = run_clip_events(&config(), |sink| {
+            let mut event = events_at(1).remove(0);
+            event.receipt_ns += 1;
+            sink(event)?;
+            Ok(None)
+        });
+        assert_eq!(
+            off_grid.err(),
+            Some("recorded receipt is not on a one-second cutoff".to_string())
+        );
+    }
+
+    // REQ: OA-REG-061, OA-DSP-078
+    #[test]
+    fn a_drawn_run_writes_the_asked_frames_and_the_busiest_one() {
+        let out = temp_path("frames");
+        let mut drawn = config();
+        drawn.render = true;
+        drawn.msaw = true;
+        drawn.warmup_s = 6;
+        drawn.snaps = vec![2, 2, 99];
+        drawn.out = Some(out.clone());
+        static SECONDS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let run = run_clip_events(&drawn, feed_seconds(&SECONDS)).unwrap();
+        // 800 x 600 P6 PPM: a 15-byte header and 3 bytes a pixel.
+        let size = |name: &str| fs::metadata(out.join(name)).map(|m| m.len()).ok();
+        assert_eq!(size("second-0002.ppm"), Some(1_440_015));
+        assert_eq!(size("busiest.ppm"), Some(1_440_015));
+        assert_eq!(size("second-0099.ppm"), None);
+        assert_eq!(run.totals.snapped, vec![2]);
+        assert_eq!(run.totals.msaw_frames, 12);
+        assert!(run.result.config.render && run.result.config.msaw);
+        let text = clip_report(&run, &drawn);
+        assert!(text.contains("scope drawn ==\n"));
+        assert!(text.contains("MSAW: frames 12  degraded frames "));
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_drawn_run_without_an_output_directory_or_before_the_warmup_writes_no_busiest_frame() {
+        let mut drawn = config();
+        drawn.render = true;
+        drawn.snaps = vec![1];
+        static SECONDS: [u32; 3] = [1, 2, 3];
+        let run = run_clip_events(&drawn, feed_seconds(&SECONDS)).unwrap();
+        assert!(run.totals.snapped.is_empty());
+        let out = temp_path("warm");
+        let mut late = drawn.clone();
+        late.out = Some(out.clone());
+        late.warmup_s = 50;
+        let run = run_clip_events(&late, feed_seconds(&SECONDS)).unwrap();
+        assert!(!out.join("busiest.ppm").exists());
+        assert_eq!(run.totals.snapped, vec![1]);
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_chicago_view_runs_the_dense_variant_view() {
+        let mut chicago = config();
+        chicago.chicago = true;
+        let run = run_clip_events(&chicago, feed_seconds(&[1, 2])).unwrap();
+        assert_eq!(run.totals.frames.len(), 2);
+        assert!(clip_report(&run, &chicago).contains("view chicago, analysis only"));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_clip_file_is_streamed_ticked_and_reported() {
+        let dir = temp_path("file");
+        fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("hour.clip");
+        let base = 1_893_456_780_000_000_000i64;
+        let mut bytes = Vec::new();
+        for (sequence, offset) in [(1_u64, 0_i64), (2, 1), (3, 4)] {
+            let time = base + offset * SECOND_NS;
+            let row = crate::recordings::test_support::valid_adsb_row(
+                time,
+                0x00ab_cdef,
+                419_000_000,
+                -873_000_000,
+            );
+            let frame =
+                crate::recordings::test_support::adsb_frame(1, 0, sequence, time, None, 0, &[row])
+                    .unwrap();
+            bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
+        }
+        fs::write(&clip, bytes).unwrap();
+        let mut with_out = config();
+        with_out.out = Some(dir.join("out"));
+        let text = run_clip_report(&with_out, &clip).unwrap();
+        assert!(
+            text.contains("== recorded clip: 5 cutoffs stepped (2 empty), 3 reports, view conus")
+        );
+        assert!(text.contains(
+            "normalizer: events 3 quarantine_rows 0 manual_handling 0 unprocessed_frames 0\n"
+        ));
+        let csv = fs::read_to_string(dir.join("out").join("frames.csv")).unwrap();
+        assert_eq!(csv.lines().count(), 6);
+        assert!(csv.starts_with("second,reports,tracks,"));
+        assert!(run_clip_report(&config(), &dir.join("missing.clip")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

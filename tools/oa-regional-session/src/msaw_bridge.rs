@@ -443,18 +443,6 @@ pub fn regional_msaw_synthetic_for_profile(
     regional_msaw_synthetic_with_limits(max_rows, max_rows, max_rows, max_cycles)
 }
 
-/// The open-alert allowance a profile composes for terrain warning: one marker row per alert, so
-/// a drawn scope holds at most [`oa_display::core::alert_markers::MAX_ALERT_MARKERS`] and an
-/// analysis-only profile one per track. A pure function of the profile (`runtime.rs` checks the
-/// same bound at attachment).
-pub fn regional_msaw_open_allowance(max_tracks: usize, render_scope: bool) -> usize {
-    if render_scope {
-        max_tracks.min(oa_display::core::alert_markers::MAX_ALERT_MARKERS)
-    } else {
-        max_tracks
-    }
-}
-
 /// [`regional_msaw_synthetic_for_profile`] with the open-alert table sized to `open_allowance`
 /// (never above `max_rows`) instead of one alert per row. An alert past the table is refused by
 /// the core, counted in `open_table_refused` and read as degraded, never dropped silently, so a
@@ -1003,19 +991,6 @@ mod tests {
         assert_eq!(regional_msaw_alert_limit(&service), 7);
         let profile = regional_msaw_synthetic_for_profile(8, 8).unwrap();
         assert_eq!(regional_msaw_alert_limit(&profile), 8);
-    }
-
-    // REQ: OA-REG-011
-    #[test]
-    fn open_allowance_is_the_marker_rows_of_a_drawn_scope_and_the_tracks_otherwise() {
-        let markers = oa_display::core::alert_markers::MAX_ALERT_MARKERS;
-        assert_eq!(markers, 128);
-        assert_eq!(regional_msaw_open_allowance(12_288, true), markers);
-        assert_eq!(regional_msaw_open_allowance(markers + 1, true), markers);
-        assert_eq!(regional_msaw_open_allowance(markers, true), markers);
-        assert_eq!(regional_msaw_open_allowance(markers - 1, true), markers - 1);
-        assert_eq!(regional_msaw_open_allowance(12_288, false), 12_288);
-        assert_eq!(regional_msaw_open_allowance(5, false), 5);
     }
 
     // REQ: OA-REG-011
