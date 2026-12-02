@@ -155,6 +155,14 @@ counted in `TrafficStats::off_screen`. Traffic is on layers 7 to 10, above the m
 legend strip. [`oa-scope-replay`](../oa-scope-replay/README.md) runs the tracker over a recording
 and draws it with this crate.
 
+## Symbol forms by source
+
+The symbol's outline says the state (square; diamond when uncertain; crossed when coasting). A track
+with a single surveillance source (`BlockMarks::sources`) has a 3 px tick from the outline, above the
+symbol for ADS-B only and below it for beacon only, in the track's own colour, so the source reads
+without colour. A track with several or unknown sources keeps the plain symbol. The replay's rows do
+not carry the source, so it supplies none.
+
 ## Coast list
 
 `coast_list::build_coast_list` draws the tracks that have lost surveillance in a list at a fixed place

@@ -1142,6 +1142,27 @@ pub struct BlockOwnership {
     pub owner: Ownership,
 }
 
+/// Which kind of surveillance a track has, when only one: the symbol says so without colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackSource {
+    /// Only ADS-B reports: a short tick above the symbol.
+    AdsbOnly,
+    /// Only beacon (secondary radar) replies: a short tick below the symbol.
+    BeaconOnly,
+}
+
+/// The source of one track. A track with no entry has several sources or an unknown one and keeps
+/// the plain symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSource {
+    pub address: u32,
+    pub source: TrackSource,
+}
+
+/// Length in pixels of the tick of a source form, from the symbol's outline; it keeps the form
+/// inside the nine pixels the placer keeps clear around a symbol.
+pub const SOURCE_TICK_PX: i32 = 3;
+
 /// What a frame adds to the data blocks, by aircraft address. Each slice is strictly increasing by
 /// address and need not cover every target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1158,6 +1179,8 @@ pub struct BlockMarks<'a> {
     pub ownership: &'a [BlockOwnership],
     /// A leader for particular blocks, in place of the style's.
     pub leaders: &'a [BlockLeader],
+    /// Tracks with one surveillance source, for the symbol's form.
+    pub sources: &'a [BlockSource],
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -1168,6 +1191,7 @@ struct BlockExtras<'a> {
     assigned: Option<&'a AssignedAltitude>,
     /// `None`: ownership unknown.
     owner: Option<Ownership>,
+    source: Option<TrackSource>,
     place: BlockPlace,
 }
 
@@ -1196,6 +1220,9 @@ pub struct TrafficStats {
     pub owned_tracks: u32,
     pub not_owned_tracks: u32,
     pub ownership_unknown_tracks: u32,
+    /// Symbols drawn with the ADS-B-only tick, and with the beacon-only tick.
+    pub adsb_only_tracks: u32,
+    pub beacon_only_tracks: u32,
     /// Targets whose complete data block was allowed by the caller's current-view policy.
     pub full_blocks: u32,
     /// Targets shown with only their known altitude.
@@ -1291,8 +1318,9 @@ pub fn traffic_caps(max_targets: usize, st: &TrafficStyle) -> Result<ListCaps, D
         check_limit(what, n * per + extra, MAX_LIST_ROWS)
     };
     Ok(ListCaps {
-        // Vector, leader line, diamond (4) and X (2), and the dashes of an unplaced block's mark.
-        lines: rows("traffic lines", 8 + UNPLACED_MARK_LINES as u128, 0)?,
+        // Vector, leader line, diamond (4), X (2) and the source tick, and the dashes of an unplaced
+        // block's mark.
+        lines: rows("traffic lines", 9 + UNPLACED_MARK_LINES as u128, 0)?,
         // Centre dot and the trail.
         rects: rows("traffic rects", 1 + MAX_TRAIL as u128, 0)?,
         // The 95% circle and the reacquired mark.
@@ -2042,9 +2070,10 @@ fn draw_target_markers(
     center: (i32, i32),
     target: Scalars,
     style: &TrafficStyle,
-    ink: u8,
+    extras: &BlockExtras<'_>,
     stats: &mut TrafficStats,
 ) -> Result<bool, DisplayError> {
+    let ink = extras.ink();
     let (proj, ellipsoid) = geo;
     let coast = target.flags & T_COAST != 0;
     let uncertain = target.flags & T_UNCERTAIN != 0;
@@ -2078,6 +2107,25 @@ fn draw_target_markers(
             list,
             add(center, -8, -8),
             add(center, 8, 8),
+            ink,
+            LAYER_SYMBOL,
+        )?;
+    }
+    if let Some(source) = extras.source {
+        let tick = match source {
+            TrackSource::AdsbOnly => {
+                stats.adsb_only_tracks += 1;
+                -(half + SOURCE_TICK_PX)
+            }
+            TrackSource::BeaconOnly => {
+                stats.beacon_only_tracks += 1;
+                half + SOURCE_TICK_PX
+            }
+        };
+        push_line(
+            list,
+            add(center, 0, px(tick.signum() * half)),
+            add(center, 0, px(tick)),
             ink,
             LAYER_SYMBOL,
         )?;
@@ -2224,6 +2272,9 @@ fn marks_check(marks: &BlockMarks<'_>) -> Result<(), DisplayError> {
     if !sorted_by(marks.ownership, |e| e.address) {
         return bad("ownership entries are not strictly address-sorted");
     }
+    if !sorted_by(marks.sources, |e| e.address) {
+        return bad("source entries are not strictly address-sorted");
+    }
     if !sorted_by(marks.assigned, |e| e.address) {
         return bad("assigned altitudes are not strictly address-sorted");
     }
@@ -2243,6 +2294,7 @@ fn extras_for<'a>(
         flash: marks.flash,
         assigned: entry_of(marks.assigned, addr, |e| e.address),
         owner: entry_of(marks.ownership, addr, |e| e.address).map(|e| e.owner),
+        source: entry_of(marks.sources, addr, |e| e.address).map(|e| e.source),
         place: block_place(
             c,
             own.map_or(st.leader_dir, |l| l.dir),
@@ -2358,7 +2410,7 @@ fn build_traffic_inner(
 
         // The symbol and its markers (diamond, X, circle, reacquired ring) are drawn at every block
         // level. The doubt tags are drawn at every level too (`draw_data_block`).
-        let no_circle = draw_target_markers(l, (proj, ell), c, t, st, ink, &mut stats)?;
+        let no_circle = draw_target_markers(l, (proj, ell), c, t, st, &extras, &mut stats)?;
 
         let entry = policy.and_then(|entries| {
             entries

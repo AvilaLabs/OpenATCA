@@ -1997,10 +1997,10 @@ fn an_unplaced_mark_is_a_dashed_ring_the_size_of_the_symbol_footprint() {
             assert!((centre.1 - 144..=centre.1 + 160).contains(&y));
         }
     }
-    // Line room per target: the leader (1), the diamond (4) and the X (2) are 8 with the spare
-    // the original sizing kept, and the 12 dashes of the mark: 20 a target.
-    assert_eq!(traffic_caps(1, &DEFAULT_STYLE).unwrap().lines, 20);
-    assert_eq!(traffic_caps(3, &DEFAULT_STYLE).unwrap().lines, 60);
+    // Line room per target: the leader (1), the diamond (4), the X (2) and the source tick (1) are
+    // 9 with the spare the original sizing kept, and the 12 dashes of the mark: 21 a target.
+    assert_eq!(traffic_caps(1, &DEFAULT_STYLE).unwrap().lines, 21);
+    assert_eq!(traffic_caps(3, &DEFAULT_STYLE).unwrap().lines, 63);
 }
 
 // The measurement-age tags: `OLD nn` right after `CST`, `99+` from 100 s, `OLD?` for an unknown
@@ -3204,4 +3204,107 @@ fn the_declutter_places_at_most_a_bounded_number_and_off_map_targets_have_no_ent
     assert_eq!(out.iter().map(|l| l.address).collect::<Vec<_>>(), [1]);
     // The replay's default capacity of 1024 targets fits.
     const _: () = assert!(MAX_DECLUTTER_TARGETS >= 1024);
+}
+
+/// Draws `t` with the given source entries.
+fn draw_sourced(sources: &[BlockSource], t: Target) -> (DisplayList, TrafficStats) {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let mut spans = block_spans_new(1);
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks {
+            sources,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    (l, st)
+}
+
+// The source of a track is read from the symbol's form, not its colour: a tick above the outline
+// for ADS-B only, below it for beacon only, the plain symbol otherwise; the state forms (diamond
+// for uncertain) keep their own outline and take the tick too.
+// REQ: OA-DSP-040
+#[test]
+fn a_single_source_track_has_its_own_symbol_form_in_the_same_colour() {
+    let src = |source| [BlockSource { address: 5, source }];
+    let (plain, st_plain) = draw_sourced(&[], moving());
+    let (adsb, st_adsb) = draw_sourced(&src(TrackSource::AdsbOnly), moving());
+    let (beacon, st_beacon) = draw_sourced(&src(TrackSource::BeaconOnly), moving());
+    let base = lines_of(&plain);
+    for (l, sign) in [(&adsb, -1), (&beacon, 1)] {
+        let got = lines_of(l);
+        assert_eq!(got.len(), base.len() + 1);
+        // Everything of the plain symbol is still drawn, in the same colour.
+        assert!(base.iter().all(|line| got.contains(line)));
+        let extra = got.iter().find(|line| !base.contains(line)).unwrap();
+        // A vertical tick of SOURCE_TICK_PX from the outline, above (-) or below (+) the centre.
+        let ((x0, y0), (x1, y1), colour, layer) = *extra;
+        assert_eq!(x0, x1);
+        assert_eq!((y1 - y0).abs(), SOURCE_TICK_PX * 16);
+        assert_eq!((y1 - y0).signum(), sign);
+        assert_eq!((colour, layer), (base[0].2, base[0].3));
+    }
+    assert_eq!(colours(&adsb), colours(&plain));
+    assert_ne!(lines_of(&adsb), lines_of(&beacon));
+    assert_eq!(
+        (st_plain.adsb_only_tracks, st_plain.beacon_only_tracks),
+        (0, 0)
+    );
+    assert_eq!(
+        (st_adsb.adsb_only_tracks, st_adsb.beacon_only_tracks),
+        (1, 0)
+    );
+    assert_eq!(
+        (st_beacon.adsb_only_tracks, st_beacon.beacon_only_tracks),
+        (0, 1)
+    );
+    // The text of the block is the same.
+    assert_eq!(texts_of(&adsb), texts_of(&plain));
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn source_entries_must_be_address_sorted_and_others_are_ignored() {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &moving()).unwrap();
+    let bad = [
+        BlockSource {
+            address: 9,
+            source: TrackSource::AdsbOnly,
+        },
+        BlockSource {
+            address: 9,
+            source: TrackSource::BeaconOnly,
+        },
+    ];
+    let mut spans = block_spans_new(1);
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    assert!(build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks {
+            sources: &bad,
+            ..BlockMarks::default()
+        },
+    )
+    .is_err());
+    let other = [BlockSource {
+        address: 9,
+        source: TrackSource::AdsbOnly,
+    }];
+    let (l, st) = draw_sourced(&other, moving());
+    assert_eq!(lines_of(&l), lines_of(&draw_sourced(&[], moving()).0));
+    assert_eq!(st.adsb_only_tracks, 0);
 }
