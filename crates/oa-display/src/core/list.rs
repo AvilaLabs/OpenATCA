@@ -526,7 +526,7 @@ fn open_polyline(
     l.polylines.len.push(0);
     l.polylines.colour.push(colour);
     l.polylines.layer.push(layer);
-    l.polylines.width.push(width | flag);
+    l.polylines.width.push(width.saturating_add(flag));
     mark(l, layer);
     Ok(())
 }

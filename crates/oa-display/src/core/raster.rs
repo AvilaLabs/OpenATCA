@@ -23,6 +23,7 @@ use crate::core::list::{
 };
 use crate::core::palette::{bytes_of, BACKGROUND, PALETTE_LEN};
 use oa_sha256::core::sha256::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::fmt;
 
 /// Coordinate magnitude limit, 1/16 pixel.
@@ -369,11 +370,11 @@ fn frac_lt(a: Frac, b: Frac) -> bool {
     a.0 * b.1 < b.0 * a.1
 }
 
-/// The part of the segment `a` to `b` (as fractions of its length) inside the canvas widened by
-/// one pixel, by Liang-Barsky in exact integers; `None` when none of it is.
-fn visible_span(c: &Canvas<'_>, a: (i64, i64), b: (i64, i64)) -> Option<(Frac, Frac)> {
-    let (lo_x, hi_x) = (-16_i128, (i128::from(c.w) + 1) * 16);
-    let (lo_y, hi_y) = (-16_i128, (i128::from(c.h) + 1) * 16);
+/// The part of the segment `a` to `b` (as fractions of its length) inside a `w` by `h` pixel
+/// canvas widened by one pixel, by Liang-Barsky in exact integers; `None` when none of it is.
+fn visible_span(w: i64, h: i64, a: (i64, i64), b: (i64, i64)) -> Option<(Frac, Frac)> {
+    let (lo_x, hi_x) = (-16_i128, (i128::from(w) + 1) * 16);
+    let (lo_y, hi_y) = (-16_i128, (i128::from(h) + 1) * 16);
     let (ax, ay) = (i128::from(a.0), i128::from(a.1));
     let (dx, dy) = (i128::from(b.0) - ax, i128::from(b.1) - ay);
     let mut lo: Frac = (0, 1);
@@ -385,36 +386,61 @@ fn visible_span(c: &Canvas<'_>, a: (i64, i64), b: (i64, i64)) -> Option<(Frac, F
         (-dy, ay - lo_y),
         (dy, hi_y - ay),
     ] {
-        if p == 0 {
-            if q < 0 {
-                return None;
+        match p.cmp(&0) {
+            Ordering::Equal => {
+                if q < 0 {
+                    return None;
+                }
             }
-        } else if p < 0 {
-            let t = (-q, -p);
-            if frac_lt(lo, t) {
-                lo = t;
+            Ordering::Less => {
+                let t = (-q, -p);
+                if frac_lt(lo, t) {
+                    lo = t;
+                }
             }
-        } else {
-            let t = (q, p);
-            if frac_lt(t, hi) {
-                hi = t;
+            Ordering::Greater => {
+                let t = (q, p);
+                if frac_lt(t, hi) {
+                    hi = t;
+                }
             }
         }
     }
     (!frac_lt(hi, lo)).then_some((lo, hi))
 }
 
-/// Draws a polyline as dashes, 8 pixels on and 6 off, the pattern running on unbroken from one
-/// vertex to the next. Only the part of each segment inside the canvas is walked, so the work is
-/// bounded by the frame size however long a segment is.
-fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i32], width: u8) {
+/// The most dashes one segment can have inside a `w` by `h` pixel canvas widened by a pixel: its
+/// visible part is no longer than the sum of the two sides, and a dash starts every period, plus
+/// the one before the first visible point and the one after the last.
+fn max_dashes(w: i64, h: i64) -> i128 {
+    i128::from(w)
+        .saturating_add(i128::from(h))
+        .saturating_add(2)
+        .saturating_mul(16)
+        .div_euclid(DASH_PERIOD)
+        .saturating_add(3)
+}
+
+/// Calls `dash` with the end points of every dash of the polyline `xs`, `ys` (1/16 pixel) that can
+/// touch a `w` by `h` pixel canvas, 7 pixels long every 14, the pattern running on unbroken from one
+/// vertex to the next. A one-vertex polyline is one zero length dash. The dashes of a segment are
+/// the periods from the one holding the first visible point to the one holding the last, a count
+/// fixed by the visible length alone (at most the canvas diagonal over the period, plus two), so
+/// the loop is a bounded range and a segment far longer than the canvas costs no more.
+fn for_each_dash(
+    w: i64,
+    h: i64,
+    xs: &[i32],
+    ys: &[i32],
+    mut dash: impl FnMut((i64, i64), (i64, i64)),
+) {
     let mut phase: i128 = 0;
     let mut prev: Option<(i64, i64)> = None;
     for (x, y) in xs.iter().zip(ys) {
         let cur = (i64::from(*x), i64::from(*y));
         let Some(a) = prev.replace(cur) else {
             if xs.len() == 1 {
-                draw_line_w(c, bytes, cur, cur, width);
+                dash(cur, cur);
             }
             continue;
         };
@@ -423,9 +449,9 @@ fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i3
         if len == 0 {
             continue;
         }
-        if let Some((lo, hi)) = visible_span(c, a, cur) {
+        if let Some((lo, hi)) = visible_span(w, h, a, cur) {
             let d_lo = lo.0 * len / lo.1;
-            let d_hi = (hi.0 * len + hi.1 - 1) / hi.1;
+            let d_hi = hi.0 * len / hi.1 + 1;
             let point = |d: i128| {
                 let at = |origin: i64, delta: i128| {
                     let off = i128::div_euclid(delta * d + len / 2, len);
@@ -433,21 +459,27 @@ fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i3
                 };
                 (at(a.0, dx), at(a.1, dy))
             };
-            let mut k = (phase + d_lo) / DASH_PERIOD;
-            loop {
+            let k_lo = (phase + d_lo) / DASH_PERIOD;
+            let k_hi = (phase + d_hi) / DASH_PERIOD;
+            // Never more dashes than the canvas can hold, whatever the arithmetic above gave.
+            for k in k_lo..=k_hi.min(k_lo.saturating_add(max_dashes(w, h))) {
                 let start = k * DASH_PERIOD - phase;
-                if start > d_hi {
-                    break;
-                }
                 let (s, e) = (start.max(0), (start + DASH_ON).min(len));
-                if e >= s && e >= d_lo {
-                    draw_line_w(c, bytes, point(s), point(e), width);
+                if e >= s {
+                    dash(point(s), point(e));
                 }
-                k += 1;
             }
         }
-        phase = (phase + len) % DASH_PERIOD;
+        // The distance walked so far; only its remainder by the period matters, and it cannot
+        // overflow (a segment is under 2^34 long and a list has under 2^32 vertices).
+        phase += len;
     }
+}
+
+/// Draws a polyline as dashes (see [`for_each_dash`]).
+fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i32], width: u8) {
+    let (w, h) = (c.w, c.h);
+    for_each_dash(w, h, xs, ys, |p, q| draw_line_w(c, bytes, p, q, width));
 }
 
 /// Fills the pixels whose centres lie inside the rectangle between two corners.
@@ -1686,6 +1718,257 @@ mod tests {
         l.polylines.width[0] = WIDTH_DASHED | 3;
         let mut f = fb(8, 8, 0);
         assert!(rasterize(&l, &f.spec, &mut f.buf).is_err());
+    }
+
+    fn dashes(w: i64, h: i64, pts: &[(i32, i32)]) -> Vec<((i64, i64), (i64, i64))> {
+        let (xs, ys): (Vec<i32>, Vec<i32>) = pts.iter().copied().unzip();
+        let mut out = Vec::new();
+        for_each_dash(w, h, &xs, &ys, |p, q| out.push((p, q)));
+        out
+    }
+
+    /// The lit pixels, row by row, of one polyline of colour TEXT on a `w` by `h` frame.
+    fn lit_pixels(pts: &[(i32, i32)], width: u8, dashed: bool, w: u32, h: u32) -> Vec<(u32, u32)> {
+        let mut l = list_new(big()).unwrap();
+        if dashed {
+            begin_polyline_dashed(&mut l, TEXT, 0, width).unwrap();
+        } else {
+            begin_polyline_w(&mut l, TEXT, 0, width).unwrap();
+        }
+        for (x, y) in pts {
+            push_vertex(&mut l, *x, *y).unwrap();
+        }
+        let mut f = fb(w, h, 0);
+        rasterize(&l, &f.spec, &mut f.buf).unwrap();
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                if f.buf[o..o + 4] != PALETTE[0].to_le_bytes() {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    // REQ: OA-DSP-017
+    #[test]
+    fn fractions_compare_by_cross_multiplication() {
+        assert!(frac_lt((1, 2), (3, 4))); // 1 * 4 < 3 * 2
+        assert!(!frac_lt((3, 4), (1, 2)));
+        assert!(!frac_lt((1, 2), (2, 4))); // equal
+        assert!(!frac_lt((2, 4), (1, 2)));
+        assert!(frac_lt((-1, 3), (1, 5))); // a negative fraction
+        assert!(!frac_lt((5, 7), (5, 7)));
+        assert!(frac_lt((0, 1), (1, 1000)));
+    }
+
+    // The canvas is 100 by 100 pixels, so the box is -16 to 1616 in 1/16 pixel on both axes.
+    // REQ: OA-DSP-017
+    #[test]
+    fn the_visible_span_is_exact_inside_partly_outside_and_at_every_edge() {
+        let span = |a, b| visible_span(100, 100, a, b);
+        // Wholly inside: all of it.
+        assert_eq!(span((0, 0), (640, 0)), Some(((0, 1), (1, 1))));
+        // Starts 320 left of the box edge at -16: the edge is 304 of 640 along.
+        assert_eq!(span((-320, 0), (320, 0)), Some(((304, 640), (1, 1))));
+        assert_eq!(span((0, -320), (0, 320)), Some(((304, 640), (1, 1))));
+        // Ends past the right edge 1616 after 116 of 700.
+        assert_eq!(span((1500, 0), (2200, 0)), Some(((0, 1), (116, 700))));
+        assert_eq!(span((0, 1500), (0, 2200)), Some(((0, 1), (116, 700))));
+        // A segment ending exactly on both box edges: all of it. One past each end: both clipped.
+        assert_eq!(span((-16, 0), (1616, 0)), Some(((0, 1), (1, 1))));
+        assert_eq!(span((-100, 5), (1700, 5)), Some(((84, 1800), (1716, 1800))));
+        // Entirely outside on each side.
+        assert_eq!(span((2000, 0), (2600, 0)), None);
+        assert_eq!(span((-900, 0), (-300, 0)), None);
+        assert_eq!(span((0, 2000), (0, 2600)), None);
+        assert_eq!(span((0, -900), (0, -300)), None);
+        // Touching the edge at one point still counts, one 1/16 pixel short does not.
+        assert_eq!(span((1616, 0), (2200, 0)), Some(((0, 1), (0, 584))));
+        assert_eq!(span((1617, 0), (2200, 0)), None);
+        assert_eq!(span((-600, 0), (-16, 0)), Some(((584, 584), (1, 1))));
+        assert_eq!(span((-600, 0), (-17, 0)), None);
+        assert_eq!(span((0, 1616), (0, 2200)), Some(((0, 1), (0, 584))));
+        assert_eq!(span((0, 1617), (0, 2200)), None);
+        assert_eq!(span((0, -600), (0, -16)), Some(((584, 584), (1, 1))));
+        assert_eq!(span((0, -600), (0, -17)), None);
+        // A segment parallel to an axis outside the box on the other axis: -16 is in, -17 out.
+        assert_eq!(span((0, -16), (100, -16)), Some(((0, 1), (1, 1))));
+        assert_eq!(span((0, -17), (100, -17)), None);
+        assert_eq!(span((-16, 0), (-16, 100)), Some(((0, 1), (1, 1))));
+        assert_eq!(span((-17, 0), (-17, 100)), None);
+        assert_eq!(span((1616, 0), (1616, 100)), Some(((0, 1), (1, 1))));
+        assert_eq!(span((1617, 0), (1617, 100)), None);
+        assert_eq!(span((0, 1616), (100, 1616)), Some(((0, 1), (1, 1))));
+        assert_eq!(span((0, 1617), (100, 1617)), None);
+        // Backwards along the segment gives the mirrored span.
+        assert_eq!(span((320, 0), (-320, 0)), Some(((0, 1), (336, 640))));
+    }
+
+    // Dash end points worked out by hand: a dash is 112 long (1/16 pixel) every 224, along the
+    // segment of length len, and the end points are rounded to nearest, half up.
+    // REQ: OA-DSP-017
+    #[test]
+    fn dash_end_points_are_exact_on_every_kind_of_segment() {
+        // Horizontal, 640 long: dashes at 0, 224 and 448 (the next, 672, is past the end).
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (640, 0)]),
+            vec![
+                ((0, 0), (112, 0)),
+                ((224, 0), (336, 0)),
+                ((448, 0), (560, 0))
+            ]
+        );
+        // The same segment ending exactly where a dash starts, 672, gets that dash as a point.
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (672, 0)]).last(),
+            Some(&((672, 0), (672, 0)))
+        );
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (671, 0)]).last(),
+            Some(&((448, 0), (560, 0)))
+        );
+        // Vertical, 480 long: the last dash 448 to 480 is cut to the segment's end.
+        assert_eq!(
+            dashes(100, 100, &[(32, 0), (32, 480)]),
+            vec![
+                ((32, 0), (32, 112)),
+                ((32, 224), (32, 336)),
+                ((32, 448), (32, 480))
+            ]
+        );
+        // 45 degrees, (0,0) to (336,336): length isqrt(225792) = 475. A distance d is at
+        // (336 d + 237) / 475 on each axis: 112 is 79, 224 is 158, 336 is 238, 448 is 317.
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (336, 336)]),
+            vec![
+                ((0, 0), (79, 79)),
+                ((158, 158), (238, 238)),
+                ((317, 317), (336, 336))
+            ]
+        );
+        // A shallow slope 384 across and 112 down (length 400): x is (384 d + 200) / 400 and y
+        // is (112 d + 200) / 400, so d = 112 is (108, 31), 224 is (215, 63), 336 is (323, 94).
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (384, 112)]),
+            vec![((0, 0), (108, 31)), ((215, 63), (323, 94))]
+        );
+        // The same segment backwards rounds half up on the negative side: floor division.
+        // d = 112 is (384 - 108 - 1, 112 - 31 - 0)? x: floor((-384 * 112 + 200) / 400) = -108,
+        // y: floor((-112 * 112 + 200) / 400) = -31, so (276, 81); the second dash is 224 to 336.
+        let back = dashes(100, 100, &[(384, 112), (0, 0)]);
+        assert_eq!(back[0], ((384, 112), (276, 81)));
+        assert_eq!(back.len(), 2);
+        // A corner: the first leg is 160 long (one dash, 0 to 112, then 48 of gap); the second leg
+        // starts 160 into the pattern, so its dash 224 begins 64 into the leg and the 112 long
+        // dash before it is already past (it ended at 112 in the first leg).
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (160, 0), (160, 160)]),
+            vec![((0, 0), (112, 0)), ((160, 64), (160, 160))]
+        );
+        // A corner in the middle of a dash: a first leg of 80 starts a dash that continues
+        // 32 into the second leg (dash length 112, 80 used).
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (80, 0), (80, 160)]),
+            vec![
+                ((0, 0), (80, 0)),
+                ((80, 0), (80, 32)),
+                ((80, 144), (80, 160))
+            ]
+        );
+        // Partly outside on the left: only the dashes from the one holding the first visible
+        // point on, here distance 304, so the dash 224 to 336 first.
+        assert_eq!(
+            dashes(100, 100, &[(-320, 0), (320, 0)]),
+            vec![((-96, 0), (16, 0)), ((128, 0), (240, 0))]
+        );
+        // A short leg then a slanted one whose visible part ends at 116 / 300 of its length 500,
+        // distance 193 and a third: the first leg of 30 puts the dash at period 1 at distance
+        // 224 - 30 = 194 of the second leg, one past the end of the visible part but taken
+        // (the bound is the floor plus one). Its start is at (300 * 194 + 250) / 500 = 116 and
+        // (400 * 194 + 250) / 500 = 155 from (1500, 0).
+        let slant = dashes(100, 100, &[(1500, -30), (1500, 0), (1800, 400)]);
+        assert_eq!(slant.len(), 3);
+        assert_eq!(slant[0], ((1500, -30), (1500, 0)));
+        assert_eq!(slant[1], ((1500, 0), (1549, 66)));
+        assert_eq!(slant[2].0, (1616, 155));
+        // Partly outside on the right: one dash, 0 to 112, then the box ends at 116.
+        assert_eq!(
+            dashes(100, 100, &[(1500, 0), (2200, 0)]),
+            vec![((1500, 0), (1612, 0))]
+        );
+        // Entirely outside draws nothing, but the pattern still advances by its length: the
+        // first leg is 600 long, so the second starts 600 mod 224 = 152 into a period. The
+        // second runs 2600 back to 0 and enters the box at distance 984 (x = 1616). Its first
+        // dash is the one starting at period 5, distance 5 * 224 - 152 = 968, ending 1080:
+        // x = 2600 - 968 = 1632 to 2600 - 1080 = 1520. The dash before it ends at 856, outside.
+        assert_eq!(dashes(100, 100, &[(2000, 0), (2600, 0)]), vec![]);
+        assert_eq!(
+            dashes(100, 100, &[(2000, 0), (2600, 0), (0, 0)]).first(),
+            Some(&((1632, 0), (1520, 0)))
+        );
+        // One vertex is one point, a repeated vertex adds nothing.
+        assert_eq!(dashes(100, 100, &[(48, 48)]), vec![((48, 48), (48, 48))]);
+        assert_eq!(
+            dashes(100, 100, &[(0, 0), (0, 0), (112, 0)]),
+            vec![((0, 0), (112, 0))]
+        );
+    }
+
+    // A segment millions of pixels long is still a handful of dashes: the loop is a range fixed
+    // by the visible length, so a wrong step cannot make it run on.
+    // REQ: OA-DSP-017
+    #[test]
+    fn the_dash_count_is_bounded_by_the_visible_length() {
+        let far = dashes(100, 100, &[(-2_000_000_000, 40), (2_000_000_000, 40)]);
+        // The box is 1632 wide (1/16 pixel) and a period is 224: at most 1632 / 224 + 2 dashes.
+        assert!(far.len() <= 9, "{} dashes", far.len());
+        assert!(far.len() >= 7);
+        // The ceiling for a 100 by 100 frame: 202 * 16 / 224 + 3 = 17, and a 1 by 1 one: 4 * 16 / 224 + 3.
+        assert_eq!(max_dashes(100, 100), 17);
+        assert_eq!(max_dashes(1, 1), 3);
+        assert_eq!(max_dashes(0, 0), 3);
+        assert!(max_dashes(i64::MAX, i64::MAX) > 0);
+        let all = dashes(100, 100, &[(0, 0), (1600, 0)]);
+        assert_eq!(all.len(), 8); // starts 0, 224, ..., 1568
+    }
+
+    // REQ: OA-DSP-017
+    #[test]
+    fn dashed_polylines_light_exactly_the_dash_pixels_at_both_widths() {
+        let run = |a: u32, b: u32| (a..=b).collect::<Vec<u32>>();
+        let on: Vec<u32> = [run(0, 7), run(14, 21), run(28, 35)].concat();
+        // Horizontal, one pixel wide, along row 2 of a 48 by 6 frame; pixel 40 is the end.
+        let row = lit_pixels(&[(0, 32), (640, 32)], 1, true, 48, 6);
+        assert_eq!(row, on.iter().map(|x| (*x, 2)).collect::<Vec<_>>());
+        // Two pixels wide: the copy one row down.
+        let thick = lit_pixels(&[(0, 32), (640, 32)], 2, true, 48, 6);
+        let want: Vec<(u32, u32)> = [2, 3]
+            .iter()
+            .flat_map(|y| on.iter().map(move |x| (*x, *y)))
+            .collect();
+        assert_eq!(thick, want);
+        // The same polyline solid lights every pixel from 0 to 40.
+        let solid = lit_pixels(&[(0, 32), (640, 32)], 1, false, 48, 6);
+        assert_eq!(solid, (0..=40).map(|x| (x, 2)).collect::<Vec<_>>());
+        // Vertical down column 2 of a 6 by 32 frame: rows 0 to 7, 14 to 21, and 28 to 30.
+        let col = lit_pixels(&[(32, 0), (32, 480)], 1, true, 6, 32);
+        let rows: Vec<u32> = [run(0, 7), run(14, 21), run(28, 30)].concat();
+        assert_eq!(col, rows.iter().map(|y| (2, *y)).collect::<Vec<_>>());
+        // 45 degrees: a pixel is x >> 4, so the end points 0, 79, 158, 238, 317 and 336 are
+        // pixels 0, 4, 9, 14, 19 and 21: the diagonal (i, i) for i 0 to 4, 9 to 14 and 19 to 21.
+        let diag = lit_pixels(&[(0, 0), (336, 336)], 1, true, 24, 24);
+        let ids: Vec<u32> = [run(0, 4), run(9, 14), run(19, 21)].concat();
+        assert_eq!(diag, ids.iter().map(|i| (*i, *i)).collect::<Vec<_>>());
+        // Across a corner the pattern carries on: the leg down starts 160 into the pattern, so
+        // its lit rows are 4 to 10 (pixels 64 to 160 over 16), then the rest of the dash.
+        let corner = lit_pixels(&[(0, 0), (160, 0), (160, 160)], 1, true, 16, 16);
+        let mut want: Vec<(u32, u32)> = (0..=7).map(|x| (x, 0)).collect();
+        want.extend((4..=10).map(|y| (10, y)));
+        want.sort_by_key(|(x, y)| (*y, *x));
+        assert_eq!(corner, want);
     }
 
     // REQ: OA-DSP-024
