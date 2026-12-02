@@ -1255,36 +1255,102 @@ pub fn flight_driver_has_key(driver: &FlightDriver, key: oa_flight::FlightKey) -
     flight_get(&driver.table, &key).is_some()
 }
 
+/// What the ownership line says for one held flight, and the identity it names the flight by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlightOwnership {
+    pub line: oa_display::core::ownership::OwnershipLine,
+    /// The callsign, or the hex address when there is none: what the data block shows.
+    pub ident: [u8; 8],
+}
+
 /// The ownership line the display draws for one flight, read from the authoritative table record
-/// (never from a transport acknowledgment) without touching any query counter. `None` when the
-/// flight is not held, has no stated callsign or owner, or its owner or handoff is in doubt
-/// (OA-FLT-045): the line then says nothing rather than a value the source called unknown.
-/// The owner shown is always the record's; a handoff pending in it is offered or accepted.
-pub fn flight_ownership_status(
+/// (never from a transport acknowledgment) without touching any query counter. `None` only when
+/// the flight is not held. The owner shown is always the record's; a handoff pending in it is
+/// offered or accepted. A field the source called unknown (OA-FLT-045) is marked, not dropped:
+/// the owner reads `SECTOR1?` or `?`, the handoff reads `?`, and an owner never stated reads `NONE`.
+pub fn flight_ownership(
     driver: &FlightDriver,
     key: oa_flight::FlightKey,
-) -> Option<oa_display::core::ownership::OwnershipStatus> {
-    use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+) -> Option<FlightOwnership> {
+    use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
     let flight = flight_get(&driver.table, &key)?;
-    if flight.owner == [0; 8]
-        || flight.callsign == [0; 8]
-        || flight.doubt & DOUBT_OWNER != 0
-        || flight.doubt & DOUBT_HANDOFF != 0
-    {
-        return None;
-    }
-    let phase = match flight.ho_state {
-        HO_OFFERED => OwnershipPhase::Offered { to: flight.ho_to },
-        HO_ACCEPTED => OwnershipPhase::Accepted {
-            by: flight.ho_accepted_by,
-        },
-        _ => OwnershipPhase::Current,
+    let ident = flight_ident(&flight);
+    // An owner the display cannot draw reads as an owner in doubt with no value: `OWNER ?`.
+    let owner_drawn = drawable_unit(&flight.owner);
+    let owner = match (
+        flight.owner == [0; 8],
+        flight.doubt & DOUBT_OWNER != 0 || !owner_drawn,
+    ) {
+        (false, false) => OwnerField::Stated(flight.owner),
+        (false, true) if owner_drawn => OwnerField::Doubtful(Some(flight.owner)),
+        (_, true) => OwnerField::Doubtful(None),
+        (true, false) => OwnerField::Unstated,
     };
-    Some(OwnershipStatus {
-        callsign: flight.callsign,
-        current_owner: flight.owner,
-        phase,
+    let pending_drawn = match flight.ho_state {
+        HO_OFFERED => drawable_unit(&flight.ho_to),
+        HO_ACCEPTED => drawable_unit(&flight.ho_accepted_by),
+        _ => true,
+    };
+    let handoff = if flight.doubt & DOUBT_HANDOFF != 0 || !pending_drawn {
+        HandoffField::Doubtful
+    } else {
+        HandoffField::Phase(match flight.ho_state {
+            HO_OFFERED => OwnershipPhase::Offered { to: flight.ho_to },
+            HO_ACCEPTED => OwnershipPhase::Accepted {
+                by: flight.ho_accepted_by,
+            },
+            _ => OwnershipPhase::Current,
+        })
+    };
+    Some(FlightOwnership {
+        line: OwnershipLine::Flight {
+            callsign: ident,
+            owner,
+            handoff,
+        },
+        ident,
     })
+}
+
+/// Whether the ownership line can draw this unit: uppercase letters and digits, zero padded on
+/// the right, at least one. An all-zero unit is not stated, which is a different thing.
+fn drawable_unit(unit: &[u8; 8]) -> bool {
+    let used = unit.iter().position(|&c| c == 0).unwrap_or(unit.len());
+    let (head, tail) = unit.split_at(used);
+    head.iter()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && tail.iter().all(|&c| c == 0)
+        && (used > 0 || tail.len() == unit.len())
+}
+
+/// The data block's identity for a flight: the callsign without its padding, else the six-digit
+/// hex address (a callsign the line cannot draw is treated as none).
+fn flight_ident(flight: &Flight) -> [u8; 8] {
+    let used = flight
+        .callsign
+        .iter()
+        .rposition(|&c| c != 0 && c != b' ')
+        .map_or(0, |i| i + 1);
+    let mut ident = [0u8; 8];
+    let callsign = flight.callsign.get(..used).unwrap_or(&[]);
+    if callsign
+        .iter()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && used > 0
+    {
+        if let Some(head) = ident.get_mut(..used) {
+            head.copy_from_slice(callsign);
+        }
+        return ident;
+    }
+    for (slot, shift) in ident.iter_mut().zip([20u32, 16, 12, 8, 4, 0]) {
+        let digit = u8::try_from((flight.address >> shift) & 0xf).unwrap_or(0);
+        *slot = b"0123456789ABCDEF"
+            .get(usize::from(digit))
+            .copied()
+            .unwrap_or(b'0');
+    }
+    ident
 }
 
 /// Maximum index probes one exact-key lookup can perform in this driver's allocated key index.

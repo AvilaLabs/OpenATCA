@@ -8,7 +8,8 @@
 
 use oa_display::list::{list_new, DisplayList, ALIGN_RIGHT};
 use oa_display::ownership::{
-    build_ownership_status, ownership_caps, OwnershipPhase, OwnershipStatus, LAYER_OWNERSHIP,
+    build_ownership_line, build_ownership_status, ownership_caps, ownership_line_fits,
+    HandoffField, OwnerField, OwnershipLine, OwnershipPhase, OwnershipStatus, LAYER_OWNERSHIP,
     OWNERSHIP_ID_BYTES, OWNERSHIP_TEXT_BYTES,
 };
 use oa_display::palette;
@@ -150,4 +151,116 @@ fn the_one_row_budget_covers_the_maximum_ids_and_refuses_bad_input_atomically() 
     let too_narrow = status(OwnershipPhase::StaleOffer { to: id("ZAU12") }, "ZMP34");
     assert!(build_ownership_status(&mut list, &projection(320), &too_narrow).is_err());
     assert_eq!(list, before, "a clipped line is refused before drawing");
+}
+
+fn drawn(line: &OwnershipLine) -> (String, u8) {
+    let mut list = list_new(ownership_caps()).unwrap();
+    build_ownership_line(&mut list, &projection(SCREEN.width), line).unwrap();
+    (text(&list).to_owned(), list.texts.colour[0])
+}
+
+fn flight(owner: OwnerField, handoff: HandoffField) -> OwnershipLine {
+    OwnershipLine::Flight {
+        callsign: id("ABC101"),
+        owner,
+        handoff,
+    }
+}
+
+#[test]
+fn doubt_absence_and_a_flight_not_in_view_are_marked_in_the_alert_colour() {
+    let current = HandoffField::Phase(OwnershipPhase::Current);
+    let one = id("SECTOR1");
+    for (line, expected, colour) in [
+        (
+            flight(OwnerField::Stated(one), current),
+            "FLIGHT ABC101 OWNER SECTOR1 | CURRENT",
+            palette::TARGET,
+        ),
+        (
+            flight(OwnerField::Doubtful(Some(one)), current),
+            "FLIGHT ABC101 OWNER SECTOR1? | CURRENT",
+            palette::ALERT,
+        ),
+        (
+            flight(OwnerField::Doubtful(None), current),
+            "FLIGHT ABC101 OWNER ? | CURRENT",
+            palette::ALERT,
+        ),
+        (
+            flight(OwnerField::Unstated, current),
+            "FLIGHT ABC101 OWNER NONE",
+            palette::ALERT,
+        ),
+        (
+            flight(OwnerField::Stated(one), HandoffField::Doubtful),
+            "FLIGHT ABC101 OWNER SECTOR1 | HANDOFF ?",
+            palette::ALERT,
+        ),
+        (
+            flight(OwnerField::Doubtful(Some(one)), HandoffField::Doubtful),
+            "FLIGHT ABC101 OWNER SECTOR1? | HANDOFF ?",
+            palette::ALERT,
+        ),
+        (
+            flight(
+                OwnerField::Doubtful(None),
+                HandoffField::Phase(OwnershipPhase::Offered { to: id("SECTOR2") }),
+            ),
+            "FLIGHT ABC101 OWNER ? | OFFERED TO SECTOR2",
+            palette::ALERT,
+        ),
+        (
+            OwnershipLine::NotInView {
+                callsign: id("ABC101"),
+            },
+            "FLIGHT ABC101 NOT IN VIEW",
+            palette::ALERT,
+        ),
+    ] {
+        assert_eq!(drawn(&line), (expected.to_owned(), colour), "{expected}");
+    }
+}
+
+#[test]
+fn a_status_and_its_line_form_draw_the_same_and_unusable_ids_are_refused() {
+    let status = status(OwnershipPhase::Accepted { by: id("ZMP34") }, "ZAU12");
+    let (a, _) = draw(&status);
+    assert_eq!(drawn(&OwnershipLine::from(status)).0, text(&a));
+    let proj = projection(SCREEN.width);
+    let mut list = list_new(ownership_caps()).unwrap();
+    for bad in [
+        flight(OwnerField::Stated(id("sector1")), HandoffField::Doubtful),
+        flight(
+            OwnerField::Unstated,
+            HandoffField::Phase(OwnershipPhase::Offered { to: [0; 8] }),
+        ),
+        OwnershipLine::NotInView { callsign: [0; 8] },
+    ] {
+        assert!(ownership_line_fits(&proj, &bad).is_err());
+        assert!(build_ownership_line(&mut list, &proj, &bad).is_err());
+    }
+    assert!(list.texts.x.is_empty());
+    // Room: a frame too short or too narrow reports no fit rather than failing.
+    let line = flight(OwnerField::Unstated, HandoffField::Doubtful);
+    for (height, fits) in [(153, false), (154, true)] {
+        let proj = projection_new(
+            419_786_000,
+            -879_048_000,
+            20.0,
+            800,
+            height,
+            LEGEND_STRIP_PX,
+        )
+        .unwrap();
+        assert_eq!(
+            ownership_line_fits(&proj, &line),
+            Ok(fits),
+            "height {height}"
+        );
+    }
+    let narrow =
+        projection_new(419_786_000, -879_048_000, 20.0, 100, 200, LEGEND_STRIP_PX).unwrap();
+    assert_eq!(ownership_line_fits(&narrow, &line), Ok(false));
+    assert_eq!(ownership_line_fits(&proj, &line), Ok(true));
 }

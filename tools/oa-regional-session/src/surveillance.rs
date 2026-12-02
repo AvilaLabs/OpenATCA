@@ -18,7 +18,9 @@ use oa_ca::{
 };
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
-use oa_display::core::ownership::{build_ownership_status, ownership_status_fits, OwnershipStatus};
+use oa_display::core::ownership::{
+    build_ownership_line, ownership_line_fits, OwnershipLine, OwnershipStatus,
+};
 use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
@@ -367,7 +369,7 @@ pub struct Surveillance {
     ownership_clipped: bool,
     /// The selected flight's ownership, set by the runtime before each control redraw; none draws
     /// no line. It is overlay input only: the observed frame and its base never carry it.
-    ownership: Option<OwnershipStatus>,
+    ownership: Option<OwnershipLine>,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
@@ -5088,9 +5090,9 @@ fn surveillance_present_controls_inner(
     // fit, or whose identifiers the display cannot draw, is left out and counted, never an error.
     s.ownership_clipped = false;
     if let Some(status) = s.ownership {
-        match ownership_status_fits(&s.scope.view.proj, &status) {
+        match ownership_line_fits(&s.scope.view.proj, &status) {
             Ok(true) => {
-                build_ownership_status(&mut s.scope.list, &s.scope.view.proj, &status)
+                build_ownership_line(&mut s.scope.list, &s.scope.view.proj, &status)
                     .map_err(err)?;
             }
             Ok(false) => s.ownership_clipped = true,
@@ -5159,8 +5161,48 @@ fn surveillance_present_controls_inner(
 }
 
 /// Sets the ownership line the next control redraw draws; none removes it.
-pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option<OwnershipStatus>) {
+pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option<OwnershipLine>) {
     s.ownership = ownership;
+}
+
+/// Test view of layer 13: the ownership line's ink box and those of every other text on it, as
+/// `[x0, y0, x1, y1]` (the renderer's conservative text bounds less their two-pixel margin).
+#[cfg(test)]
+pub(crate) fn surveillance_layer_ink_for_test(
+    s: &Surveillance,
+) -> (Option<[i32; 4]>, Vec<[i32; 4]>) {
+    let list = &s.scope.list;
+    let mut line = None;
+    let mut others = Vec::new();
+    for (row, &layer) in list.texts.layer.iter().enumerate() {
+        if layer != oa_display::core::ownership::LAYER_OWNERSHIP {
+            continue;
+        }
+        let text = text_at(list, row);
+        let (Some(&x), Some(&y), Some(&size), Some(&align)) = (
+            list.texts.x.get(row),
+            list.texts.y.get(row),
+            list.texts.size.get(row),
+            list.texts.align.get(row),
+        ) else {
+            continue;
+        };
+        let bounds = oa_display::core::font::text_block_bounds_px(
+            (x, y),
+            size,
+            align,
+            text.chars().count(),
+            1,
+            0,
+        );
+        let ink = [bounds.x0 + 2, bounds.y0 + 2, bounds.x1 - 2, bounds.y1 - 2];
+        if text.starts_with("FLIGHT ") {
+            line = Some(ink);
+        } else {
+            others.push(ink);
+        }
+    }
+    (line, others)
 }
 
 /// Test view of the control frame: the ownership line's text, and whether one was left out.
@@ -10128,7 +10170,7 @@ mod tests {
             current_owner: *b"SECTOR1\0",
             phase: OwnershipPhase::Offered { to: *b"SECTOR2\0" },
         };
-        surveillance_set_ownership(&mut s, Some(status));
+        surveillance_set_ownership(&mut s, Some(status.into()));
         let shown = surveillance_present_controls(&mut s, &interaction, "").expect("with line");
         assert_ne!(shown, plain, "the line is on the raster");
         assert_eq!(
@@ -10165,12 +10207,12 @@ mod tests {
             phase: OwnershipPhase::Current,
         };
         // Identifiers the display cannot draw leave no line and fail nothing.
-        surveillance_set_ownership(&mut s, Some(line(b"abc101\0\0")));
+        surveillance_set_ownership(&mut s, Some(line(b"abc101\0\0").into()));
         let lower = surveillance_present_controls(&mut s, &interaction, "").expect("redraw");
         assert_eq!(lower, plain);
         assert_eq!(surveillance_ownership_line_for_test(&s), (None, false));
         // A frame with no room for the row leaves it out and says so.
-        surveillance_set_ownership(&mut s, Some(line(b"ABC101\0\0")));
+        surveillance_set_ownership(&mut s, Some(line(b"ABC101\0\0").into()));
         let height = s.scope.view.proj.height;
         s.scope.view.proj.height = 40;
         let clipped = surveillance_present_controls(&mut s, &interaction, "").expect("redraw");

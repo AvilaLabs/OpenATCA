@@ -46,6 +46,50 @@ pub struct OwnershipStatus {
     pub phase: OwnershipPhase,
 }
 
+/// How the owner reads on the line. A value the source called unknown is marked, never dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold display input, one per rendered scope frame.
+pub enum OwnerField {
+    /// The record's owner.
+    Stated([u8; OWNERSHIP_ID_BYTES]),
+    /// The owner is in doubt: the last held value if there is one (`OWNER SECTOR1?`), else `OWNER ?`.
+    Doubtful(Option<[u8; OWNERSHIP_ID_BYTES]>),
+    /// No owner has been stated: `OWNER NONE`.
+    Unstated,
+}
+
+/// How the handoff reads on the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold display input, one per rendered scope frame.
+pub enum HandoffField {
+    Phase(OwnershipPhase),
+    /// The handoff is in doubt: `HANDOFF ?`.
+    Doubtful,
+}
+
+/// What the line says, including the cases where the record cannot give a plain owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold display input, one per rendered scope frame.
+pub enum OwnershipLine {
+    Flight {
+        callsign: [u8; OWNERSHIP_ID_BYTES],
+        owner: OwnerField,
+        handoff: HandoffField,
+    },
+    /// The flight the controller is watching is no longer held: `FLIGHT ABC101 NOT IN VIEW`.
+    NotInView { callsign: [u8; OWNERSHIP_ID_BYTES] },
+}
+
+impl From<OwnershipStatus> for OwnershipLine {
+    fn from(status: OwnershipStatus) -> Self {
+        Self::Flight {
+            callsign: status.callsign,
+            owner: OwnerField::Stated(status.current_owner),
+            handoff: HandoffField::Phase(status.phase),
+        }
+    }
+}
+
 /// Capacity for one ownership line; add this to the map's existing caps.
 pub const fn ownership_caps() -> ListCaps {
     ListCaps {
@@ -65,42 +109,71 @@ pub fn ownership_status_fits(
     proj: &Projection,
     status: &OwnershipStatus,
 ) -> Result<bool, DisplayError> {
-    let phase_id = match status.phase {
-        OwnershipPhase::Current => None,
-        OwnershipPhase::Offered { to } | OwnershipPhase::StaleOffer { to } => Some(to),
-        OwnershipPhase::Accepted { by } => Some(by),
-    };
-    if !valid_identifier(&status.callsign)
-        || !valid_identifier(&status.current_owner)
-        || phase_id.is_some_and(|id| !valid_identifier(&id))
-    {
-        return Err(DisplayError::BadView(
-            "ownership identifiers must be uppercase ASCII",
-        ));
-    }
+    ownership_line_fits(proj, &OwnershipLine::from(*status))
+}
+
+/// [`ownership_status_fits`] for any line.
+pub fn ownership_line_fits(proj: &Projection, line: &OwnershipLine) -> Result<bool, DisplayError> {
+    check_identifiers(line)?;
     if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
         < i64::from(proj.top_inset) + 8
     {
         return Ok(false);
     }
-
     let mut text = text_new();
-    status_text(status, &mut text);
+    line_text(line, &mut text);
     let content = text_str(&text);
     if text_clipped(&text) || content.len() > OWNERSHIP_TEXT_BYTES {
         return Err(DisplayError::BadView(
             "ownership status exceeds its text budget",
         ));
     }
-    let text_width16 = text_width_units(content.len())
+    Ok(left16(proj, content.len()) >= 0)
+}
+
+fn check_identifiers(line: &OwnershipLine) -> Result<(), DisplayError> {
+    let ok = match *line {
+        OwnershipLine::NotInView { callsign } => valid_identifier(&callsign),
+        OwnershipLine::Flight {
+            callsign,
+            owner,
+            handoff,
+        } => {
+            let owner_ok = match owner {
+                OwnerField::Stated(id) | OwnerField::Doubtful(Some(id)) => valid_identifier(&id),
+                OwnerField::Doubtful(None) | OwnerField::Unstated => true,
+            };
+            let phase_ok = match handoff {
+                HandoffField::Doubtful | HandoffField::Phase(OwnershipPhase::Current) => true,
+                HandoffField::Phase(
+                    OwnershipPhase::Offered { to }
+                    | OwnershipPhase::StaleOffer { to }
+                    | OwnershipPhase::Accepted { by: to },
+                ) => valid_identifier(&to),
+            };
+            valid_identifier(&callsign) && owner_ok && phase_ok
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(DisplayError::BadView(
+            "ownership identifiers must be uppercase ASCII",
+        ))
+    }
+}
+
+/// Sixteenths of a pixel left of the text's left edge at the right margin; negative: too wide.
+fn left16(proj: &Projection, len: usize) -> i32 {
+    let text_width16 = text_width_units(len)
         .saturating_mul(i32::from(STATUS_SIZE))
         .saturating_mul(16)
         / CAP_HEIGHT;
-    let right16 = i32::try_from(proj.width)
+    i32::try_from(proj.width)
         .unwrap_or(i32::MAX)
         .saturating_mul(16)
-        .saturating_sub(RIGHT_PAD_PX * 16);
-    Ok(right16.saturating_sub(text_width16) >= 0)
+        .saturating_sub(RIGHT_PAD_PX * 16)
+        .saturating_sub(text_width16)
 }
 
 fn valid_identifier(id: &[u8; OWNERSHIP_ID_BYTES]) -> bool {
@@ -127,12 +200,56 @@ fn add_identifier(b: &mut TextBuf, id: &[u8; OWNERSHIP_ID_BYTES]) {
     }
 }
 
-fn status_text(s: &OwnershipStatus, b: &mut TextBuf) -> u8 {
+fn line_text(line: &OwnershipLine, b: &mut TextBuf) -> u8 {
     text_push_str(b, "FLIGHT ");
-    add_identifier(b, &s.callsign);
-    text_push_str(b, " OWNER ");
-    add_identifier(b, &s.current_owner);
-    match s.phase {
+    match *line {
+        OwnershipLine::NotInView { callsign } => {
+            add_identifier(b, &callsign);
+            text_push_str(b, " NOT IN VIEW");
+            palette::ALERT
+        }
+        OwnershipLine::Flight {
+            callsign,
+            owner,
+            handoff,
+        } => {
+            add_identifier(b, &callsign);
+            text_push_str(b, " OWNER ");
+            let mut colour = palette::TARGET;
+            match owner {
+                OwnerField::Stated(id) => add_identifier(b, &id),
+                OwnerField::Doubtful(value) => {
+                    if let Some(id) = value {
+                        add_identifier(b, &id);
+                    }
+                    text_push_char(b, b'?');
+                    colour = palette::ALERT;
+                }
+                OwnerField::Unstated => {
+                    text_push_str(b, "NONE");
+                    return palette::ALERT;
+                }
+            }
+            match handoff {
+                HandoffField::Doubtful => {
+                    text_push_str(b, " | HANDOFF ?");
+                    palette::ALERT
+                }
+                HandoffField::Phase(phase) => {
+                    let phase_colour = phase_text(phase, b);
+                    if colour == palette::ALERT {
+                        colour
+                    } else {
+                        phase_colour
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn phase_text(phase: OwnershipPhase, b: &mut TextBuf) -> u8 {
+    match phase {
         OwnershipPhase::Current => {
             text_push_str(b, " | CURRENT");
             palette::TARGET
@@ -163,19 +280,16 @@ pub fn build_ownership_status(
     proj: &Projection,
     status: &OwnershipStatus,
 ) -> Result<(), DisplayError> {
-    let phase_id = match status.phase {
-        OwnershipPhase::Current => None,
-        OwnershipPhase::Offered { to } | OwnershipPhase::StaleOffer { to } => Some(to),
-        OwnershipPhase::Accepted { by } => Some(by),
-    };
-    if !valid_identifier(&status.callsign)
-        || !valid_identifier(&status.current_owner)
-        || phase_id.is_some_and(|id| !valid_identifier(&id))
-    {
-        return Err(DisplayError::BadView(
-            "ownership identifiers must be uppercase ASCII",
-        ));
-    }
+    build_ownership_line(l, proj, &OwnershipLine::from(*status))
+}
+
+/// [`build_ownership_status`] for any line.
+pub fn build_ownership_line(
+    l: &mut DisplayList,
+    proj: &Projection,
+    line: &OwnershipLine,
+) -> Result<(), DisplayError> {
+    check_identifiers(line)?;
     if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
         < i64::from(proj.top_inset) + 8
     {
@@ -183,30 +297,24 @@ pub fn build_ownership_status(
             "frame leaves no room for ownership status row",
         ));
     }
-
     let mut text = text_new();
-    let colour = status_text(status, &mut text);
+    let colour = line_text(line, &mut text);
     let content = text_str(&text);
     if text_clipped(&text) || content.len() > OWNERSHIP_TEXT_BYTES {
         return Err(DisplayError::BadView(
             "ownership status exceeds its text budget",
         ));
     }
-    let text_width16 = text_width_units(content.len())
-        .saturating_mul(i32::from(STATUS_SIZE))
-        .saturating_mul(16)
-        / CAP_HEIGHT;
-    let right16 = i32::try_from(proj.width)
-        .unwrap_or(i32::MAX)
-        .saturating_mul(16)
-        .saturating_sub(RIGHT_PAD_PX * 16);
-    let left16 = right16.saturating_sub(text_width16);
+    let left16 = left16(proj, content.len());
     if left16 < 0 {
         return Err(DisplayError::BadView(
             "frame is too narrow for ownership status line",
         ));
     }
-
+    let right16 = i32::try_from(proj.width)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(16)
+        .saturating_sub(RIGHT_PAD_PX * 16);
     let text_y = i32::try_from(proj.height)
         .unwrap_or(i32::MAX)
         .saturating_sub(STATUS_TEXT_FROM_BOTTOM_PX)

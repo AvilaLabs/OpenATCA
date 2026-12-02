@@ -808,25 +808,42 @@ fn owned_flight(owner: Option<&[u8; 8]>) -> oa_regional_session::flight::FlightD
 
 fn status(
     table: &oa_regional_session::flight::FlightDriver,
-) -> Option<oa_display::core::ownership::OwnershipStatus> {
-    oa_regional_session::flight::flight_ownership_status(table, own_key())
+) -> Option<oa_regional_session::flight::FlightOwnership> {
+    oa_regional_session::flight::flight_ownership(table, own_key())
+}
+
+fn line(
+    callsign: [u8; 8],
+    owner: oa_display::core::ownership::OwnerField,
+    handoff: oa_display::core::ownership::HandoffField,
+) -> oa_display::core::ownership::OwnershipLine {
+    oa_display::core::ownership::OwnershipLine::Flight {
+        callsign,
+        owner,
+        handoff,
+    }
 }
 
 // REQ: OA-UI-022
 #[test]
 fn ownership_line_is_the_records_owner_and_handoff_phase() {
-    use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+    use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipPhase};
     let one = *b"SECTOR1\0";
     let two = *b"SECTOR2\0";
     let mut table = owned_flight(Some(&one));
-    let expected = |current_owner, phase| {
-        Some(OwnershipStatus {
-            callsign: *b"ABC101\0\0",
-            current_owner,
-            phase,
-        })
+    let expected = |owner, phase| {
+        Some(line(
+            *b"ABC101\0\0",
+            OwnerField::Stated(owner),
+            HandoffField::Phase(phase),
+        ))
     };
-    assert_eq!(status(&table), expected(one, OwnershipPhase::Current));
+    let shown = |table: &_| status(table).map(|record| record.line);
+    assert_eq!(shown(&table), expected(one, OwnershipPhase::Current));
+    assert_eq!(
+        status(&table).map(|record| record.ident),
+        Some(*b"ABC101\0\0")
+    );
     own(
         &mut table,
         130,
@@ -837,7 +854,7 @@ fn ownership_line_is_the_records_owner_and_handoff_phase() {
         },
     );
     assert_eq!(
-        status(&table),
+        shown(&table),
         expected(one, OwnershipPhase::Offered { to: two })
     );
     own(
@@ -850,7 +867,7 @@ fn ownership_line_is_the_records_owner_and_handoff_phase() {
         },
     );
     assert_eq!(
-        status(&table),
+        shown(&table),
         expected(one, OwnershipPhase::Accepted { by: two })
     );
     own(
@@ -862,50 +879,144 @@ fn ownership_line_is_the_records_owner_and_handoff_phase() {
             unit: two,
         },
     );
-    assert_eq!(status(&table), expected(two, OwnershipPhase::Current));
+    assert_eq!(shown(&table), expected(two, OwnershipPhase::Current));
 }
 
 // REQ: OA-UI-022
 #[test]
-fn no_ownership_line_without_a_flight_an_owner_a_callsign_or_with_either_in_doubt() {
-    let table = driver(4, 16, 16);
-    assert_eq!(status(&table), None, "no such flight");
-    assert_eq!(status(&owned_flight(None)), None, "no owner stated");
-    assert!(status(&owned_flight(Some(b"SECTOR1\0"))).is_some());
-
-    let mut no_callsign = driver(4, 16, 16);
-    let [plan, address] = active_plan(OWN_GUFI, ADDRESS, 100, 1);
-    apply(&mut no_callsign, plan);
-    apply(&mut no_callsign, address);
+fn doubt_and_absence_are_marked_on_the_line_never_dropped() {
+    use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipPhase};
+    let one = *b"SECTOR1\0";
+    let current = HandoffField::Phase(OwnershipPhase::Current);
+    let ident = *b"ABC101\0\0";
+    // Not held: no record, so nothing to say here (the runtime says NOT IN VIEW).
+    assert_eq!(status(&driver(4, 16, 16)), None);
+    // No owner stated.
+    assert_eq!(
+        status(&owned_flight(None)).map(|r| r.line),
+        Some(line(ident, OwnerField::Unstated, current))
+    );
+    // Owner in doubt keeps the value it still holds, marked; handoff in doubt is marked.
+    let doubt = |mask| {
+        let mut table = owned_flight(Some(&one));
+        own(&mut table, 125, 5, FlightOperation::SetDoubt { mask });
+        status(&table).map(|r| r.line)
+    };
+    assert_eq!(
+        doubt(oa_flight::DOUBT_OWNER),
+        Some(line(ident, OwnerField::Doubtful(Some(one)), current))
+    );
+    assert_eq!(
+        doubt(oa_flight::DOUBT_HANDOFF),
+        Some(line(ident, OwnerField::Stated(one), HandoffField::Doubtful))
+    );
+    assert_eq!(
+        doubt(oa_flight::DOUBT_OWNER | oa_flight::DOUBT_HANDOFF),
+        Some(line(
+            ident,
+            OwnerField::Doubtful(Some(one)),
+            HandoffField::Doubtful
+        ))
+    );
+    // An unrelated doubt changes nothing; an owner in doubt with none held reads `?`.
+    assert_eq!(
+        doubt(oa_flight::DOUBT_INTERIM),
+        Some(line(ident, OwnerField::Stated(one), current))
+    );
+    let mut none_held = owned_flight(None);
     own(
-        &mut no_callsign,
+        &mut none_held,
+        125,
+        5,
+        FlightOperation::SetDoubt {
+            mask: oa_flight::DOUBT_OWNER,
+        },
+    );
+    assert_eq!(
+        status(&none_held).map(|r| r.line),
+        Some(line(ident, OwnerField::Doubtful(None), current))
+    );
+}
+
+// REQ: OA-UI-022
+#[test]
+fn a_flight_without_a_callsign_is_named_by_its_hex_address_like_the_data_block() {
+    use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipPhase};
+    let mut table = driver(4, 16, 16);
+    let [plan, address] = active_plan(OWN_GUFI, ADDRESS, 100, 1);
+    apply(&mut table, plan);
+    apply(&mut table, address);
+    own(
+        &mut table,
         120,
         3,
         FlightOperation::SetOwner {
             unit: *b"SECTOR1\0",
         },
     );
-    assert_eq!(status(&no_callsign), None, "no callsign stated");
-
-    for (mask, label) in [
-        (oa_flight::DOUBT_OWNER, "owner"),
-        (oa_flight::DOUBT_HANDOFF, "handoff"),
-    ] {
-        let mut doubtful = owned_flight(Some(b"SECTOR1\0"));
-        own(&mut doubtful, 125, 5, FlightOperation::SetDoubt { mask });
-        assert_eq!(status(&doubtful), None, "{label} in doubt");
-    }
-    let mut other = owned_flight(Some(b"SECTOR1\0"));
+    assert_eq!(
+        status(&table),
+        Some(oa_regional_session::flight::FlightOwnership {
+            line: line(
+                *b"ABCDEF\0\0",
+                OwnerField::Stated(*b"SECTOR1\0"),
+                HandoffField::Phase(OwnershipPhase::Current)
+            ),
+            ident: *b"ABCDEF\0\0",
+        })
+    );
+    // A callsign the line cannot draw is named the same way.
     own(
-        &mut other,
-        125,
-        5,
-        FlightOperation::SetDoubt {
-            mask: oa_flight::DOUBT_INTERIM,
+        &mut table,
+        130,
+        4,
+        FlightOperation::SetIdentity {
+            callsign: *b"abc-1\0\0\0",
+            departure: [0; 12],
+            arrival: [0; 12],
         },
     );
-    assert!(
-        status(&other).is_some(),
-        "an unrelated doubt draws the line"
+    assert_eq!(status(&table).map(|r| r.ident), Some(*b"ABCDEF\0\0"));
+}
+
+// REQ: OA-UI-022
+#[test]
+fn a_unit_the_line_cannot_draw_reads_as_in_doubt_not_as_no_line() {
+    use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipPhase};
+    let ident = *b"ABC101\0\0";
+    let current = HandoffField::Phase(OwnershipPhase::Current);
+    // Lowercase, a dash, a gap before the end: none can be drawn.
+    for owner in [b"sector1\0", b"SEC-TOR1", b"SEC\0TOR1", b"SECTOR12"] {
+        let table = owned_flight(Some(owner));
+        let expected = if owner == b"SECTOR12" {
+            OwnerField::Stated(*owner)
+        } else {
+            OwnerField::Doubtful(None)
+        };
+        assert_eq!(
+            status(&table).map(|r| r.line),
+            Some(line(ident, expected, current)),
+            "{:?}",
+            String::from_utf8_lossy(owner)
+        );
+    }
+    // An offer to a unit it cannot draw marks the handoff, not the owner.
+    let mut table = owned_flight(Some(b"SECTOR1\0"));
+    own(
+        &mut table,
+        130,
+        5,
+        FlightOperation::Handoff {
+            operation: HandoffOperation::Offer,
+            unit: *b"sector2\0",
+        },
+    );
+    assert_eq!(
+        status(&table).map(|r| r.line),
+        Some(line(
+            ident,
+            OwnerField::Stated(*b"SECTOR1\0"),
+            HandoffField::Doubtful
+        ))
     );
 }

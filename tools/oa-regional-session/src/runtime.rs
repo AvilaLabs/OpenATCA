@@ -17,7 +17,7 @@ use crate::session::{
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
 use oa_airspace::core::model::Model;
-use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
 use oa_flight::trajectory::{PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput};
 use oa_quarantine::{
     queue_acknowledge, queue_front, route_input, source_stats, Disposition, InputIdentity,
@@ -293,9 +293,19 @@ pub struct RegionalRuntime {
     /// The offer an operator entry made this cutoff that was refused as stale, for the ownership
     /// line; replaced or cleared by the next cutoff.
     stale_offer: Option<StaleOffer>,
-    /// The flight the operator selected with `regional_select`; the ownership line follows it.
-    /// A selection a controller entry makes while it is dispatched is not this one.
-    selected_flight: Option<oa_display::interaction::FlightIdentity>,
+    /// The flight the operator selected with `regional_select`; the ownership line follows it from
+    /// frame to frame until another is selected, the operator deselects, input is lost or the
+    /// flight is gone. Display only: no command is ever targeted from it.
+    ownership_flight: Option<OwnershipFlight>,
+}
+
+/// The flight the ownership line follows: its gufi, the identity the data block shows it by, and
+/// the frame at which it was first found gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OwnershipFlight {
+    gufi: u128,
+    ident: [u8; 8],
+    gone_in_frame: Option<u64>,
 }
 
 /// A refused-as-stale offer: the flight it named and the unit it offered to.
@@ -424,7 +434,7 @@ impl RegionalRuntime {
             over_budget_refusals: self.over_budget_refusals,
             cutoff_events: Vec::new(),
             stale_offer: self.stale_offer,
-            selected_flight: self.selected_flight,
+            ownership_flight: self.ownership_flight,
         })
     }
 }
@@ -1575,26 +1585,44 @@ pub(crate) fn regional_ownership_line_for_test(
     surveillance::surveillance_ownership_line_for_test(&runtime.surveillance)
 }
 
-/// The selected flight's ownership line, from the flight table's record. Only a bound flight
-/// selection has one; a flight that is gone, or has no usable record, has none.
-fn selected_ownership(runtime: &RegionalRuntime) -> Option<OwnershipStatus> {
-    let identity = runtime.selected_flight?;
-    // Another selection (a controller entry's own) has replaced it: the operator's is gone.
-    if oa_display::interaction::selected_identity(&runtime.interaction) != Some(identity) {
-        return None;
-    }
-    let gufi = u128::from_be_bytes(identity.gufi);
-    if gufi == 0 {
-        return None;
-    }
-    let status = flight::flight_ownership_status(&runtime.flights, oa_flight::key_gufi(gufi))?;
+/// The ownership line for the flight being followed, from the flight table's record. A flight
+/// that is no longer held reads `NOT IN VIEW` for the rest of the frame it was found gone in, then
+/// the line clears and the flight is no longer followed.
+fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
+    let mut followed = runtime.ownership_flight?;
+    let key = oa_flight::key_gufi(followed.gufi);
+    let Some(record) = flight::flight_ownership(&runtime.flights, key) else {
+        match followed.gone_in_frame {
+            Some(frame) if runtime.frame_sequence > frame => {
+                runtime.ownership_flight = None;
+                return None;
+            }
+            Some(_) => {}
+            None => followed.gone_in_frame = Some(runtime.frame_sequence),
+        }
+        runtime.ownership_flight = Some(followed);
+        return Some(OwnershipLine::NotInView {
+            callsign: followed.ident,
+        });
+    };
+    followed.gone_in_frame = None;
+    followed.ident = record.ident;
+    runtime.ownership_flight = Some(followed);
     // A refused-as-stale offer shows only while the record holds no handoff of its own.
-    match (runtime.stale_offer, status.phase) {
-        (Some(stale), OwnershipPhase::Current) if stale.gufi == gufi => Some(OwnershipStatus {
-            phase: OwnershipPhase::StaleOffer { to: stale.to },
-            ..status
+    match (runtime.stale_offer, record.line) {
+        (
+            Some(stale),
+            OwnershipLine::Flight {
+                callsign,
+                owner: owner @ OwnerField::Stated(_),
+                handoff: HandoffField::Phase(OwnershipPhase::Current),
+            },
+        ) if stale.gufi == followed.gufi => Some(OwnershipLine::Flight {
+            callsign,
+            owner,
+            handoff: HandoffField::Phase(OwnershipPhase::StaleOffer { to: stale.to }),
         }),
-        _ => Some(status),
+        _ => Some(record.line),
     }
 }
 
@@ -2165,7 +2193,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         over_budget_refusals: 0,
         cutoff_events: Vec::new(),
         stale_offer: None,
-        selected_flight: None,
+        ownership_flight: None,
     })
 }
 
@@ -3212,10 +3240,18 @@ pub fn regional_select(
         identity,
     );
     if matches!(outcome, oa_display::interaction::InteractionResult::Applied) {
-        runtime.selected_flight = identity;
+        // A raw track, or a flight with no gufi, has no ownership line to follow.
+        runtime.ownership_flight = identity
+            .map(|identity| u128::from_be_bytes(identity.gufi))
+            .filter(|&gufi| gufi != 0)
+            .map(|gufi| OwnershipFlight {
+                gufi,
+                ident: [0; 8],
+                gone_in_frame: None,
+            });
     } else {
         oa_display::interaction::clear_selection(&mut runtime.interaction);
-        runtime.selected_flight = None;
+        runtime.ownership_flight = None;
     }
     let digest = present_runtime_controls(runtime)?;
     match outcome {
@@ -3243,20 +3279,28 @@ pub fn regional_console_overlay(
     present_runtime_controls(runtime)
 }
 
-/// Whether the scope holds a selection (display-only or a bound flight).
+/// Whether the scope holds a selection or follows a flight's ownership.
 pub fn regional_has_selection(runtime: &RegionalRuntime) -> bool {
     oa_display::interaction::selection_kind(&runtime.interaction)
         != oa_display::interaction::SelectionKind::None
+        || runtime.ownership_flight.is_some()
 }
 
 /// Clear only operator selection; captured authority requests retain their own full identity.
+/// The flight whose ownership is shown stays followed: every frame clears the selection so that
+/// no command can use an old one, and the line must outlive that.
 pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     if runtime.failed || runtime.frame_sequence == 0 {
         return Err("selection clearing requires a completed regional frame".into());
     }
     oa_display::interaction::clear_selection(&mut runtime.interaction);
-    runtime.selected_flight = None;
     present_runtime_controls(runtime)
+}
+
+/// The operator deselects (or input is lost): the selection goes, and so does the ownership line.
+pub fn regional_deselect(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
+    runtime.ownership_flight = None;
+    regional_clear_selection(runtime)
 }
 
 pub fn regional_enable_msaw(
@@ -5434,6 +5478,159 @@ mod transaction_tests {
         regional_select(&mut runtime, target.address, target.generation, identity)
             .expect("selection renders at the minimum height");
         regional_clear_selection(&mut runtime).expect("clear redraw renders at minimum height");
+    }
+
+    /// A rendered runtime with the seeded population and its first flight selected.
+    fn followed_runtime(height: u32) -> (RegionalRuntime, oa_display::interaction::FlightIdentity) {
+        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+        profile.surveillance.frame_height = height;
+        let mut runtime = try_runtime_with_profile(profile).expect("profile is admitted");
+        let frame = seed_low_altitude_population(&mut runtime);
+        let target = frame
+            .controller_views
+            .iter()
+            .copied()
+            .find(|view| view.identity_present == 1)
+            .expect("runtime retained a bound full-key view");
+        regional_select(
+            &mut runtime,
+            target.address,
+            target.generation,
+            Some(target.identity),
+        )
+        .expect("selection renders");
+        (runtime, target.identity)
+    }
+
+    fn own_line(runtime: &RegionalRuntime) -> Option<String> {
+        regional_ownership_line_for_test(runtime).0
+    }
+
+    fn set_owner(runtime: &mut RegionalRuntime, gufi: [u8; 16], unit: &str) {
+        let line = format!(
+            "v1\t5000000000\t5000000000\t4\tFLIGHT\t{:032x}\t000abc\tZAU1\tFLIGHT\tOWNER\t{unit}",
+            u128::from_be_bytes(gufi)
+        );
+        let event = parse_event_line(&line).expect("owner row parses");
+        flight::flight_apply_event(&mut runtime.flights, &event).expect("owner is applied");
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn the_line_names_what_the_record_lacks_and_the_flight_it_no_longer_holds() {
+        let (mut runtime, identity) = followed_runtime(356);
+        // The seeded flight has a callsign and no owner stated.
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT N123AB OWNER NONE")
+        );
+        set_owner(&mut runtime, identity.gufi, "SECTOR1");
+        regional_clear_selection(&mut runtime).expect("redraw");
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT N123AB OWNER SECTOR1 | CURRENT")
+        );
+
+        // A flight the table no longer holds reads NOT IN VIEW for the rest of that frame.
+        let held = runtime.ownership_flight;
+        let gone = OwnershipFlight {
+            gufi: 0x77,
+            ident: *b"ABC101\0\0",
+            gone_in_frame: None,
+        };
+        runtime.ownership_flight = Some(gone);
+        regional_clear_selection(&mut runtime).expect("redraw");
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT ABC101 NOT IN VIEW")
+        );
+        regional_clear_selection(&mut runtime).expect("redraw in the same frame");
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT ABC101 NOT IN VIEW")
+        );
+        assert_eq!(
+            runtime.ownership_flight.map(|f| f.gone_in_frame),
+            Some(Some(runtime.frame_sequence))
+        );
+        // The next frame clears it, and it is no longer followed.
+        runtime.frame_sequence += 1;
+        regional_clear_selection(&mut runtime).expect("redraw in the next frame");
+        assert_eq!(own_line(&runtime), None);
+        assert_eq!(runtime.ownership_flight, None);
+
+        // A flight that comes back before then is followed again, with the mark cleared.
+        runtime.ownership_flight = held.map(|f| OwnershipFlight {
+            gone_in_frame: Some(runtime.frame_sequence),
+            ..f
+        });
+        regional_clear_selection(&mut runtime).expect("redraw");
+        assert!(own_line(&runtime).is_some_and(|line| line.contains("OWNER SECTOR1")));
+        assert_eq!(
+            runtime.ownership_flight.map(|f| f.gone_in_frame),
+            Some(None)
+        );
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn a_stale_offer_shows_only_on_the_flight_it_was_made_for() {
+        let (mut runtime, identity) = followed_runtime(356);
+        set_owner(&mut runtime, identity.gufi, "SECTOR1");
+        let mine = u128::from_be_bytes(identity.gufi);
+        let to = *b"SECTOR2\0";
+        runtime.stale_offer = Some(StaleOffer { gufi: mine + 1, to });
+        regional_clear_selection(&mut runtime).expect("redraw");
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT N123AB OWNER SECTOR1 | CURRENT")
+        );
+        runtime.stale_offer = Some(StaleOffer { gufi: mine, to });
+        regional_clear_selection(&mut runtime).expect("redraw");
+        assert_eq!(
+            own_line(&runtime).as_deref(),
+            Some("FLIGHT N123AB OWNER SECTOR1 | STALE OFFER TO SECTOR2")
+        );
+    }
+
+    /// Text rows of the ownership layer as ink boxes (the renderer's conservative bounds, less its
+    /// two-pixel margin): the ownership line, and every other row on that layer.
+    fn ink_boxes(runtime: &RegionalRuntime) -> (Option<[i32; 4]>, Vec<[i32; 4]>) {
+        let (line, others) = surveillance::surveillance_layer_ink_for_test(&runtime.surveillance);
+        (line, others)
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn the_ownership_line_never_overlaps_the_selection_marker_at_minimum_and_default_sizes() {
+        let default_height = DEFAULT_REGIONAL_RUN_PROFILE.surveillance.frame_height;
+        for height in [356, default_height] {
+            let (mut runtime, identity) = followed_runtime(height);
+            set_owner(&mut runtime, identity.gufi, "SECTOR1");
+            let target = runtime
+                .views
+                .iter()
+                .copied()
+                .find(|v| v.identity == identity);
+            let target = target.expect("the flight is still in view");
+            regional_select(
+                &mut runtime,
+                target.address,
+                target.generation,
+                Some(identity),
+            )
+            .expect("selection renders");
+            let (line, others) = ink_boxes(&runtime);
+            let line = line.expect("the ownership line is drawn");
+            assert!(others.len() >= 2, "the selection marker and command status");
+            for other in others {
+                let apart = line[2] <= other[0]
+                    || other[2] <= line[0]
+                    || line[3] <= other[1]
+                    || other[3] <= line[1];
+                assert!(apart, "height {height}: {line:?} overlaps {other:?}");
+            }
+        }
     }
 
     // Mutation killed: allow the MSAW provider to exceed the profile's marker rows, then fail
