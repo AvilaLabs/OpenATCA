@@ -12,7 +12,10 @@
 use oa_adsb::{reports_push, Reports, ROW_EMPTY};
 use oa_asterix::{decode_block_at, encode_block, Block, ErrorKind};
 use oa_sensorsim::geom::offset_geodesic_deg;
-use oa_sensorsim::plots::{plots_len, plots_row, to_cat048, NONE_ADDR, NONE_ALT, NONE_CODE};
+use oa_sensorsim::plots::{
+    plots_len, plots_row, to_cat048, KIND_FALSE, KIND_FRUIT, KIND_GHOST, KIND_RING, KIND_TRUE,
+    NONE_ADDR, NONE_ALT, NONE_CODE,
+};
 use oa_sensorsim::profile::*;
 use oa_sensorsim::radar::{simulate_radar, RadarSite as SimSite};
 use oa_track::cat048::*;
@@ -749,4 +752,130 @@ fn a_block_refused_for_an_item_gives_no_plots_and_no_counts() {
     assert_eq!(c.malformed, Some(err));
     assert_eq!((c.records, c.plots, c.malformed_blocks), (1, 1, 1));
     assert_eq!(c.malformed_bytes_unread, b.len() as u64);
+}
+
+// REQ: OA-AST-009
+#[test]
+fn realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exactly() {
+    let t0 = 1_700_000_000_000_000_000i64;
+    let mut reports = Reports::default();
+    // Thirty aircraft in a loose cluster 40 km north of the radar, where some replies overlap and
+    // garble and others do not.
+    for k in 0..30u32 {
+        let f = f64::from(k);
+        straight_track(
+            &mut reports,
+            0xA10000 + k,
+            (41.36 + 0.02 * (f % 5.0), -88.0 + 0.04 * (f / 5.0).floor()),
+            (150.0, 30.0),
+            12_000 + 300 * k as i32,
+        );
+    }
+    // Eight slow aircraft 2 to 5 km south-east of the radar: inside its ring-around range and
+    // between it and the 135 degree reflector wall, so they are also seen as ghosts.
+    for k in 0..8u32 {
+        let f = f64::from(k);
+        straight_track(
+            &mut reports,
+            0xA20000 + k,
+            (40.975 - 0.002 * f, -87.972 + 0.002 * f),
+            (8.0, 8.0),
+            5_000 + 100 * k as i32,
+        );
+    }
+    let truth = build_truth(&reports, &DEFAULT_CONFIG).unwrap().0;
+    let s = SimSite {
+        lat_deg: 41.0,
+        lon_deg: -88.0,
+        height_m: 30.0,
+        rotation_period_s: SCAN_TERMINAL_S,
+        initial_az_deg: 10.0,
+        epoch_ns: t0,
+        coverage_range_m: 150_000.0,
+        earth_k: EARTH_K_STANDARD,
+        profile: REALISTIC_MSSR,
+        bias_range_m: 0.0,
+        bias_az_deg: 0.0,
+        split_dr_m: 400.0,
+        split_daz_deg: 0.3,
+        sac: 7,
+        sic: 9,
+    };
+    let (plots, st) = simulate_radar(&truth, &s, 4, t0, t0 + 121_000_000_000).unwrap();
+    let n = plots_len(&plots);
+    let sim_of = |k: u8| (0..n).filter(|&i| plots.kind[i] == k).count() as u64;
+    // Every label the brief names is present, and the run's own counts agree with the table.
+    assert_eq!(sim_of(KIND_TRUE), st.detected);
+    assert_eq!(sim_of(KIND_FALSE), st.false_plots);
+    assert_eq!(sim_of(KIND_GHOST), st.ghost_plots);
+    assert_eq!(sim_of(KIND_FRUIT), st.fruit_plots);
+    assert_eq!(sim_of(KIND_RING), st.ring_plots);
+    let garbled = (0..n).filter(|&i| plots.garbled[i]).count() as u64;
+    assert_eq!(garbled, st.garbled_plots);
+    assert!(st.detected > 500 && st.garbled_plots > 0, "{st:?}");
+    assert!(
+        st.false_plots > 0 && st.ghost_plots > 0 && st.fruit_plots > 0 && st.ring_plots > 0,
+        "{st:?}"
+    );
+    assert!(st.garbled_plots < st.detected, "{st:?}");
+
+    let bytes = to_cat048(&plots, oa_asterix::SourceId { sac: 7, sic: 9 }).unwrap();
+    let sites = RadarSiteTable::new(&[spec(7, 9, 5)]).unwrap();
+    let win = SessionWindow::new(t0 + 60_000_000_000, 3_600_000_000_000).unwrap();
+    let mut out = vec![SensorPlot::EMPTY; n];
+    let c = cat048_to_plots(&bytes, &sites, &win, &mut out);
+    assert_eq!(c.records, n as u64);
+    assert_eq!(c.malformed_blocks + c.output_full + c.outside_window, 0);
+    // A plot under 500 m (rho under 70 counts) is the tracker's cone of silence: refused as out
+    // of range, and that is the only reason any plot is refused here.
+    let kept: Vec<usize> = (0..n)
+        .filter(|&i| ((plots.range_m[i] / 1852.0 * 256.0).round() as u32) >= 70)
+        .collect();
+    assert_eq!(c.plots as usize, kept.len());
+    assert_eq!(c.out_of_range as usize, n - kept.len());
+    let mut by_kind = [0u64; 7];
+    let mut codes_dropped = 0;
+    let mut alt_dropped = 0;
+    for (j, &i) in kept.iter().enumerate() {
+        let o = &out[j].plot;
+        let rho = (plots.range_m[i] / 1852.0 * 256.0).round();
+        assert_eq!(o.range_m, rho * 1852.0 / 256.0, "range {i}");
+        let theta = (plots.az_deg[i] / 360.0 * 65_536.0).round() as u32 % 65_536;
+        assert_eq!(o.az_deg, f64::from(theta) * 360.0 / 65_536.0, "az {i}");
+        let want_addr = if plots.addr[i] == NONE_ADDR {
+            NO_ADDR
+        } else {
+            plots.addr[i]
+        };
+        assert_eq!(o.addr, want_addr, "addr {i}");
+        // A garbled reply loses its code and altitude; any other keeps them exactly.
+        if plots.garbled[i] {
+            assert_eq!(o.mode_a, P_NONE_CODE, "garbled mode a {i}");
+            assert_eq!(o.alt_ft, P_NONE_ALT, "garbled alt {i}");
+            codes_dropped += u64::from(plots.mode_a[i] != NONE_CODE);
+            alt_dropped += u64::from(plots.alt_ft[i] != NONE_ALT);
+        } else {
+            assert_eq!(o.mode_a, plots.mode_a[i], "mode a {i}");
+            assert_eq!(o.alt_ft, plots.alt_ft[i], "alt {i}");
+        }
+        by_kind[usize::from(plots.kind[i])] += 1;
+    }
+    assert_eq!(c.mode_a_unusable, codes_dropped);
+    assert_eq!(c.altitude_unusable, alt_dropped);
+    // Sim's garbled count is of plots, and a garbled plot can have lost its code (or altitude)
+    // to a missed reply: the codes dropped are the garbled plots that carried one, so the
+    // dropped codes plus the garbled plots without one are exactly sim's garbled count.
+    let kept_garbled = kept.iter().filter(|&&i| plots.garbled[i]).count() as u64;
+    let no_code = kept
+        .iter()
+        .filter(|&&i| plots.garbled[i] && plots.mode_a[i] == NONE_CODE)
+        .count() as u64;
+    assert!(no_code > 0 && c.mode_a_unusable > 100);
+    assert_eq!(c.mode_a_unusable + no_code, kept_garbled);
+    for k in [KIND_TRUE, KIND_FALSE, KIND_GHOST, KIND_FRUIT, KIND_RING] {
+        let lost = (0..n)
+            .filter(|i| plots.kind[*i] == k && !kept.contains(i))
+            .count() as u64;
+        assert_eq!(by_kind[usize::from(k)] + lost, sim_of(k), "kind {k}");
+    }
 }
