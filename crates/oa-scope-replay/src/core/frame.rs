@@ -208,6 +208,9 @@ pub struct ReplaySafety<'a> {
     pub use_reserved_status_header: bool,
     /// Optional regional per-target detail policy derived from the same frame's flight views.
     pub traffic_block_policies: Option<&'a [TrafficBlockPolicy]>,
+    /// Addresses of both aircraft of every pair whose conflict alert a controller suppressed; each
+    /// target carries the `CI` tag. Empty draws nothing new.
+    pub ca_inhibited: &'a [u32],
 }
 
 /// What one frame build drew and left out. A7.2: cold struct (one per frame).
@@ -576,6 +579,13 @@ pub fn replay_build_prepared(
     marks: Option<&BlockMarks<'_>>,
 ) -> Result<FrameInfo, ReplayError> {
     let convert = *convert;
+    if let Some(inhibited) = safety.map(|s| s.ca_inhibited).filter(|a| !a.is_empty()) {
+        oa_display::core::traffic::targets_mark(
+            &mut r.set,
+            inhibited,
+            oa_display::core::traffic::T_CA_INHIBITED,
+        );
+    }
     let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
     let policy = safety.and_then(|s| s.traffic_block_policies);
     let traffic = if let Some(marks) = marks {

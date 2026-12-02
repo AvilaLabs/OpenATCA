@@ -1068,6 +1068,7 @@ fn safety_overlay_keeps_each_feed_outage_independent_of_track_freshness() {
         frozen_limit_ns: 5 * S,
         use_reserved_status_header: false,
         traffic_block_policies: None,
+        ca_inhibited: &[],
     };
     replay_build_with_overlays(
         &mut replay,

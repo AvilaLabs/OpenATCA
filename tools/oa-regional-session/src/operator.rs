@@ -57,6 +57,10 @@ pub enum Action {
     Undo,
     /// The second keystroke that confirms a pending take.
     Enter,
+    /// Suppress conflict alert between the selected flight and this other one (one pair only).
+    CaSuppress(u32),
+    /// End the pair suppression with this id now.
+    CaRestore(u32),
     Quit,
 }
 
@@ -275,6 +279,19 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
             }
             Ok(Action::Select(parsed))
         }
+        ["CA_SUPPRESS", address] => {
+            let address = address.strip_prefix("0x").unwrap_or(address);
+            let parsed =
+                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
+            if parsed == 0 || parsed > 0x01ff_ffff {
+                return Err("CA_SUPPRESS requires a positive full address".into());
+            }
+            Ok(Action::CaSuppress(parsed))
+        }
+        ["CA_RESTORE", id] => Ok(Action::CaRestore(
+            id.parse::<u32>()
+                .map_err(|_| "CA_RESTORE requires a suppression number")?,
+        )),
         ["ACTOR", unit] => {
             let parsed = unit.parse::<u32>().map_err(|_| "ACTOR must be 1 or 2")?;
             if !(1..=2).contains(&parsed) {
@@ -708,6 +725,8 @@ impl SessionRunner {
             Action::Preview(intent) => self.preview_entry(intent, ordinal, stamp)?,
             Action::Undo => self.undo(ordinal, stamp)?,
             Action::Enter => self.enter(ordinal, stamp)?,
+            Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
+            Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -830,6 +849,77 @@ impl SessionRunner {
         ));
         self.current_frame = Some(frame);
         Ok(())
+    }
+
+    /// A conflict-alert suppression (`other` is the second flight) or its removal (`id`) for the
+    /// selected flight's pair, taken as the actor unit. The reason is audited with the command; a
+    /// refusal says why on the console row.
+    fn ca_control(
+        &mut self,
+        other: Option<u32>,
+        id: u32,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::alert_control::{
+            AlertControlCommand, AlertControlKind, AlertControlRequest, CA_SUPPRESS_NS,
+        };
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "CA control requires a completed current frame");
+        };
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "CA control requires an ACTOR");
+        };
+        let time_ns =
+            u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
+        let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
+        let (request, text) = if let Some(other) = other {
+            let Some(selected) = self.selected else {
+                return self.refusal(ordinal, "CA_SUPPRESS requires a selected flight");
+            };
+            let first = selected.identity.aircraft_address;
+            if selected_target(&frame.controller_views, other, view_sequence).is_err() {
+                return self.refusal(ordinal, "CA_SUPPRESS: unknown flight");
+            }
+            (
+                AlertControlRequest::PairSuppress {
+                    addr_a: first,
+                    addr_b: other,
+                    duration_ns: CA_SUPPRESS_NS,
+                },
+                format!("CA_SUPPRESS {first:08X} {other:08X}"),
+            )
+        } else {
+            (
+                AlertControlRequest::Remove {
+                    kind: AlertControlKind::Pair,
+                    id,
+                },
+                format!("CA_RESTORE {id}"),
+            )
+        };
+        let command = AlertControlCommand {
+            principal: u64::from(unit),
+            time_ns,
+            reason: "CONTROLLER ENTRY".into(),
+            request,
+        };
+        let outcome = crate::runtime::regional_ca_control(&mut self.runtime, &command);
+        let line = match outcome {
+            Ok(receipt) => format!(
+                "{text} ACCEPTED {} AUDIT {}",
+                receipt.id, receipt.audit_sequence
+            ),
+            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "CA_CONTROL\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
     }
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
@@ -2550,6 +2640,14 @@ mod entry_console_tests {
             Ok(Action::Preview(Intent::SetAssignedAltitude(31_000)))
         );
         assert_eq!(parse_action("UNDO"), Ok(Action::Undo));
+        assert_eq!(
+            parse_action("CA_SUPPRESS ac0001"),
+            Ok(Action::CaSuppress(0xac0001))
+        );
+        assert_eq!(parse_action("CA_RESTORE 7"), Ok(Action::CaRestore(7)));
+        assert!(parse_action("CA_SUPPRESS 0").is_err());
+        assert!(parse_action("CA_SUPPRESS zz").is_err());
+        assert!(parse_action("CA_RESTORE -1").is_err());
         assert_eq!(parse_action("ENTER"), Ok(Action::Enter));
         assert!(parse_action("PREVIEW").is_err());
         assert!(parse_action("PREVIEW NEXT").is_err());

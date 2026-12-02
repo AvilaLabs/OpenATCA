@@ -1900,6 +1900,24 @@ pub fn regional_alert_control(
     surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
 }
 
+/// Takes one conflict-alert control command on the session's own entry chain: the controller
+/// console's path to [`regional_alert_control`]. Refused, unaudited, when the session keeps no
+/// chain.
+pub fn regional_ca_control(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(crate::alert_control::AlertControlRefusal {
+            reason: "no audit chain for this session".into(),
+            audited: false,
+        });
+    };
+    let result = regional_alert_control(runtime, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
+}
+
 /// Returns the immutable validated capacities selected at construction.
 pub fn regional_profile_limits(runtime: &RegionalRuntime) -> RegionalRunProfile {
     runtime.profile

@@ -35,6 +35,10 @@ pub const NOTICE_MAX_CHARS: usize = 40;
 /// How long a control that ended stays counted on the strip: the window for its review.
 pub const ENDED_NOTICE_NS: i64 = 60 * SECOND_NS;
 
+/// How long a console pair suppression lasts: two minutes from the entry. GUESS: no FAA figure is
+/// in `refs/` or `docs/`; the facility preset's maximum still caps it.
+pub const CA_SUPPRESS_NS: i64 = 120 * SECOND_NS;
+
 /// Ended controls held for the strip. A control past this count is lost to the record and counted
 /// into the safety banner's event losses.
 pub const ENDED_CAP: usize = 64;
@@ -169,6 +173,31 @@ pub fn policy_from_preset(preset: Option<&oa_ca::CaPreset>) -> InhibitConfig {
 pub fn alert_controls_text(suppressions: u32, inhibits: u32, ended: u32) -> Option<String> {
     (suppressions > 0 || inhibits > 0 || ended > 0)
         .then(|| format!("CA SUPPRESSIONS {suppressions} INHIBITS {inhibits} ENDED {ended}"))
+}
+
+/// The addresses of both aircraft of every pair whose open alert a controller suppressed and whose
+/// suppression is in force at `now_ns`, sorted and without repeats: the aircraft whose data blocks
+/// carry the `CI` mark. A pair counts only while its alert instance is still open, so a pair whose
+/// track was lost (the alert closed) is no longer marked, and a later alert between the same two
+/// aircraft is a new instance the suppression does not cover.
+pub fn inhibited_addresses(table: &InhibitTable, open: &[oa_ca::Alert], now_ns: i64) -> Vec<u32> {
+    let mut out = Vec::new();
+    for control in pair_suppressions(table)
+        .iter()
+        .filter(|c| c.start_ns <= now_ns && now_ns < c.end_ns)
+    {
+        let live = open.iter().any(|a| {
+            a.addr_a.min(a.addr_b) == control.addr_a
+                && a.addr_a.max(a.addr_b) == control.addr_b
+                && a.start_ns == control.alert_start_ns
+        });
+        if live {
+            out.extend([control.addr_a, control.addr_b]);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// One control that ended: which kind, its id, and when.

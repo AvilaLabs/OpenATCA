@@ -1952,7 +1952,7 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     t.flags = T_CS_CONFLICT;
     assert!(targets_push(&mut set, &t).is_ok());
     // Bit 9 (`FP?`) is the policy's; bits 10 and 11 are the measurement-age flags.
-    for bit in [9, 12, 13, 14, 15] {
+    for bit in [9, 13, 14, 15] {
         t.flags = 1 << bit;
         assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
     }
@@ -2104,6 +2104,7 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
         T_GROUND_UNKNOWN,
         T_MEASUREMENT_OLD,
         T_MEASUREMENT_AGE_UNKNOWN,
+        T_CA_INHIBITED,
     ];
     t.meas_age_s = MEAS_OLD_S;
     for bit in 0..16 {
@@ -2114,20 +2115,20 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
     t.flags = known.iter().fold(0, |a, f| a | f) & !T_MEASUREMENT_AGE_UNKNOWN;
     assert!(accepted(&t));
     // The doubt set: every flag but the callsign conflict, the policy's `FP?` included.
-    assert_eq!(DOUBT_FLAGS, 0x0FFB);
+    assert_eq!(DOUBT_FLAGS, 0x1FFB);
     for bit in 0..16 {
         assert_eq!(
             doubt_tags_present(1 << bit),
-            (1u16 << bit) & 0x0FFB != 0,
+            (1u16 << bit) & 0x1FFB != 0,
             "bit {bit}"
         );
-        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x0FFB != 0);
+        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x1FFB != 0);
     }
     let mut b = text_new();
     doubt_tags_text(&mut b, !0, MEAS_OLD_S, false);
     assert_eq!(
         text_str(&b),
-        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND?"
+        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND? CI"
     );
 }
 
@@ -3556,4 +3557,23 @@ fn the_span_builder_applies_the_block_policy() {
     };
     assert!(rows(None) >= 2);
     assert_eq!(rows(Some(&policy)), 0);
+}
+
+// REQ: OA-CA-014
+#[test]
+fn the_ca_inhibited_mark_is_a_tag_at_every_block_level_and_marks_only_named_addresses() {
+    assert_eq!(tags_aged(T_CA_INHIBITED, 0), "CI");
+    assert!(doubt_tags_present(T_CA_INHIBITED));
+    assert!(is_tag_line("CST CI"));
+    let mut set = targets_new(8).unwrap();
+    for addr in [0xA1, 0xA2, 0xA3] {
+        let mut t = plain(ORD.0, ORD.1);
+        t.addr = addr;
+        assert!(targets_push(&mut set, &t).is_ok());
+    }
+    assert_eq!(targets_mark(&mut set, &[0xA1, 0xA3], T_CA_INHIBITED), 2);
+    assert_eq!(targets_mark(&mut set, &[], T_CA_INHIBITED), 0);
+    let cols = targets_columns(&set);
+    let marked: Vec<bool> = cols.flags.iter().map(|f| f & T_CA_INHIBITED != 0).collect();
+    assert_eq!(marked, [true, false, true]);
 }

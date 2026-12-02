@@ -959,3 +959,27 @@ fn a_command_does_not_drop_an_end_it_has_not_recorded() {
         (AlertControlKind::Pair, pair_id, 8 * S)
     );
 }
+
+fn ci_tag_rows(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .filter(|row| row.text.split(' ').any(|word| word == "CI"))
+        .count()
+}
+
+// Derivation: the pair (0,1) is suppressed over [5 s, 8 s). While it is in force both data blocks
+// carry the `CI` tag and the open alert is still the same instance; at 8 s the window is over and
+// no block carries it. Another pair's aircraft are not marked by it.
+// REQ: OA-CA-035, OA-CA-060
+#[test]
+fn both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    assert_eq!(ci_tag_rows(&f.runtime), 0, "nothing marked before an entry");
+    control(&mut f, &command(51, 5, pair_request(0, 3)));
+    step(&mut f.runtime, 6);
+    assert_eq!(ci_tag_rows(&f.runtime), 2);
+    step(&mut f.runtime, 8);
+    assert_eq!(ci_tag_rows(&f.runtime), 0);
+}

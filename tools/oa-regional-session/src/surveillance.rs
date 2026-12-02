@@ -3267,6 +3267,11 @@ fn render_scope_frame(
         }
     }
     let newest_track = tracker_newest_update_ns(&s.tracker);
+    let ca_inhibited = crate::alert_control::inhibited_addresses(
+        &s.inhibits,
+        context.ca_suppressed_open,
+        context.time_ns,
+    );
     let info = replay_build_with_overlays(
         &mut s.scope,
         &store,
@@ -3281,6 +3286,7 @@ fn render_scope_frame(
             frozen_limit_ns: s.profile.frozen_limit_ns,
             use_reserved_status_header: true,
             traffic_block_policies: context.traffic_block_policies,
+            ca_inhibited: &ca_inhibited,
         }),
         context.ownership,
     )

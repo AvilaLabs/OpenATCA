@@ -26,6 +26,7 @@
 //! | flight plan in doubt  | a flight plan claims the aircraft but is not shown; the data block tag `FP?` ([`T_FLIGHT_PLAN_DOUBT`], set by the block policy, never by a target) |
 //! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
 //! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
+//! | conflict alert inhibited | a controller suppressed conflict alert for a pair this aircraft is in: the tag `CI` on both blocks ([`T_CA_INHIBITED`], set by the shell) |
 //! | measurement old       | the newest measurement is [`MEAS_OLD_S`] seconds old or more: the tag `OLD nn` (whole seconds, `OLD 99+` from 100 s) ([`T_MEASUREMENT_OLD`], [`Target::meas_age_s`]) |
 //! | measurement age unknown | the measurement time is missing, later than the frame or not computable: the tag `OLD?` ([`T_MEASUREMENT_AGE_UNKNOWN`]) |
 //!
@@ -167,6 +168,10 @@ pub const T_MEASUREMENT_OLD: u16 = 1024;
 /// The age of the newest measurement is not known (no measurement time, one later than the frame,
 /// or an age that cannot be computed); tag `OLD?`. Never read as fresh.
 pub const T_MEASUREMENT_AGE_UNKNOWN: u16 = 2048;
+/// Conflict alert is inhibited for a pair this aircraft is in (a controller suppression in force);
+/// tag `CI`. Set on both aircraft of the pair by the shell, never by a target's own report, so a
+/// suppressed pair is never invisible.
+pub const T_CA_INHIBITED: u16 = 4096;
 /// A measurement this old, whole seconds, is shown as old.
 pub const MEAS_OLD_S: u16 = 30;
 /// [`Target::meas_age_s`] when the age is 100 s or more: the tag reads `99+`.
@@ -175,12 +180,12 @@ pub const MEAS_AGE_99_PLUS: u16 = 100;
 /// Bits 1 to 256 (the nine flags, none missing) and the two measurement-age flags, 1024 and 2048;
 /// not bit 512 (`FP?`, the policy's). Written as one number: the flags are disjoint bits, so a
 /// computed union could not be told from a different operator on it. A test pins every bit.
-const FLAGS_KNOWN: u16 = 0x0DFF;
+const FLAGS_KNOWN: u16 = 0x1DFF;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
 /// Every flag bit but the callsign conflict (4): bits 1, 2, 8 to 512 and the two measurement-age
 /// flags. One number for the same reason as [`FLAGS_KNOWN`]; a test pins every bit.
-pub const DOUBT_FLAGS: u16 = 0x0FFB;
+pub const DOUBT_FLAGS: u16 = 0x1FFB;
 
 /// Largest velocity vector, minutes.
 pub const MAX_VECTOR_MIN: f64 = 30.0;
@@ -1080,6 +1085,19 @@ pub fn doubt_tags_present(flags: u16) -> bool {
     flags & DOUBT_FLAGS != 0
 }
 
+/// Sets `flag` on every target whose address is in `addrs` (sorted not required); returns how many
+/// targets it marked. Only the marks the shell owns (such as [`T_CA_INHIBITED`]) are set this way.
+pub fn targets_mark(set: &mut TargetSet, addrs: &[u32], flag: u16) -> usize {
+    let mut marked = 0;
+    for (addr, flags) in set.addr.iter().zip(set.flags.iter_mut()) {
+        if addrs.contains(addr) {
+            *flags |= flag;
+            marked += 1;
+        }
+    }
+    marked
+}
+
 /// No velocity vector, five history dots, a reacquired mark for ten seconds.
 pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
     vector_min: 0.0,
@@ -1588,6 +1606,7 @@ pub fn tags_text(
         (flags & T_LOW_QUALITY != 0, "LQ"),
         (flags & T_ON_GROUND != 0, "GND"),
         (flags & T_GROUND_UNKNOWN != 0, "GND?"),
+        (flags & T_CA_INHIBITED != 0, "CI"),
         (r95_unknown, "R95?"),
         (reacquired, "REACQ"),
     ] {
@@ -1619,8 +1638,8 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
 }
 
 /// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 13] = [
-    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "R95?",
+const TAG_WORDS: [&str; 14] = [
+    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "CI", "R95?",
     "REACQ",
 ];
 
