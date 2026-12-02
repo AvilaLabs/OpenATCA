@@ -86,7 +86,7 @@ use crate::fusion_params::{
     MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
     MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
     MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
-    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
+    NETWORK_NOTE_CELLS, NETWORK_PENDING_MAX, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
     RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
     REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M,
     REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS,
@@ -488,6 +488,9 @@ pub struct FusionStats {
     pub cand_same_scan_kept: u64,
     /// Scan notes not stored because the table was full.
     pub plot_scan_full: u64,
+    /// Most plot notes (a track and a radar that took a plot of it) held at once (network sizing
+    /// evidence).
+    pub plot_notes_peak: u64,
     /// Tracks put on the wide list (a coarse window above [`COARSE_STD_M`]), summed over the
     /// radar-buckets, and those refused because the list was full (left out of that association).
     pub wide_tracks_sum: u64,
@@ -838,20 +841,17 @@ struct HoldRun {
     bucket: i64,
 }
 
-/// Radars that noted a plot of one key, newest note time. A7.2: cold, per-key.
+/// One plot note: radar `radar` last took a plot of a key at `time_ns`; `next` is the place of
+/// the key's next note in the pool ([`NOTE_NIL`] at the end). A7.2: cold, per (key, radar).
 #[derive(Debug, Clone, Copy)]
-struct SeenRadars {
-    /// Radars listed, or [`SEEN_OVER`] when more than [`SEEN_MAX`] noted the key.
-    n: u8,
-    last_ns: i64,
-    radars: [u16; SEEN_MAX],
+struct NoteCell {
+    radar: u16,
+    next: u32,
+    time_ns: i64,
 }
 
-/// Radars listed per key: a track is seen by a few radars at once.
-const SEEN_MAX: usize = 6;
-/// `SeenRadars::n` of a key more radars noted than can be listed (its expected interval is
-/// found by visiting every radar).
-const SEEN_OVER: u8 = u8::MAX;
+/// The end of a chain of notes, and of the free list.
+const NOTE_NIL: u32 = u32::MAX;
 
 /// A pending plot with its radar.
 #[derive(Debug, Clone, Copy)]
@@ -994,13 +994,18 @@ pub struct Fusion {
     /// periods set the track's expected interval are those with a plot this recent.
     /// Plot freshness maps; network profile keeps one unchanged-capacity map per physical source,
     /// while legacy keeps its original single global map.
-    plot_scan: Vec<FixedMap<(u32, u16), i64>>,
-    /// Network profile: for each key the radars that noted it in `plot_scan`, so that its expected
-    /// interval visits those and not every radar. Entries older than the notes can matter are
-    /// pruned with them.
-    plot_seen: FixedMap<u32, SeenRadars>,
-    /// The table above filled, so it no longer lists every radar: every radar is visited.
-    seen_lossy: bool,
+    /// For each key the radars that took a plot of it and when (the expected interval, and the
+    /// candidates' freshness, read it).
+    notes: FixedMap<u32, u32>,
+    /// The notes, in chains from the place `notes` gives for a key; made at start with the
+    /// capacity of the profile and never grown. Freed cells are chained from `note_free`.
+    note_cells: Vec<NoteCell>,
+    note_cells_max: usize,
+    note_free: u32,
+    note_used: usize,
+    /// Test builds: every note, unbounded, to check `notes` against.
+    #[cfg(test)]
+    notes_ref: std::collections::HashMap<(u32, u16), i64>,
     /// The earliest bucket of any pending input; `i64::MAX` with none (so a call that finds
     /// nothing ready is constant time, not a scan of a long queue).
     pend_min_bucket: i64,
@@ -1137,9 +1142,8 @@ fn fusion_new_profile(
         u8::try_from(work_units).map_err(|_| FusionError::BadConfig("work-unit count width"))?;
     let network_reg_history_per_source_limit = u32::try_from(reg_history_max)
         .map_err(|_| FusionError::BadConfig("registration history width"))?;
-    let plot_scan_maps = if network_profile { sites.len() } else { 1 };
-    let plot_scan_slots = if network_profile {
-        NETWORK_PLOT_SCAN_SLOTS
+    let note_cells_max = if network_profile {
+        NETWORK_NOTE_CELLS
     } else {
         KEY_TABLE_SLOTS
     };
@@ -1158,9 +1162,6 @@ fn fusion_new_profile(
     } else {
         MAX_BUCKET_PAIRS
     };
-    let network_plot_scan_slots = u64::try_from(plot_scan_maps)
-        .map_err(|_| FusionError::BadConfig("plot-scan map count width"))?
-        .saturating_mul(plot_scan_slots as u64);
     let stats = FusionStats {
         network_radars,
         network_units,
@@ -1168,7 +1169,7 @@ fn fusion_new_profile(
         network_polar_work_limit: (MAX_BUCKET_POLAR_WORK as u64).saturating_mul(work_units as u64),
         network_init_work_limit: (MAX_INIT_WORK as u64).saturating_mul(work_units as u64),
         network_reg_history_per_source_limit,
-        network_plot_scan_slots,
+        network_plot_scan_slots: KEY_TABLE_SLOTS as u64,
         ..FusionStats::default()
     };
     let mut fusion = Fusion {
@@ -1218,11 +1219,13 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
-        plot_scan: (0..plot_scan_maps)
-            .map(|_| FixedMap::new(plot_scan_slots))
-            .collect(),
-        plot_seen: FixedMap::new(if network_profile { KEY_TABLE_SLOTS } else { 1 }),
-        seen_lossy: !network_profile,
+        notes: FixedMap::new(KEY_TABLE_SLOTS),
+        note_cells: Vec::with_capacity(note_cells_max),
+        note_cells_max,
+        note_free: NOTE_NIL,
+        note_used: 0,
+        #[cfg(test)]
+        notes_ref: std::collections::HashMap::new(),
         pend_min_bucket: i64::MAX,
         assoc: if cfg.association_forensics {
             assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
@@ -1331,11 +1334,8 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
     add::<Option<((u32, u16), HoldRun)>>(&mut total, hold_slots);
-    add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
-    add::<Option<((u32, u16), i64)>>(
-        &mut total,
-        f.plot_scan.iter().map(FixedMap::slot_count).sum(),
-    );
+    add::<Option<(u32, u32)>>(&mut total, f.notes.slot_count());
+    add::<NoteCell>(&mut total, f.note_cells.capacity());
     total = total.saturating_add(u128::from(assoc_scratch_storage_bytes(&f.assoc)));
     add::<Pair>(&mut total, f.pairs_buf.capacity());
     add::<Measurement>(&mut total, f.ms_buf.capacity());
@@ -1356,7 +1356,6 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (keyinfo_addr, keyinfo_slots) = fixed_map_buffer(&f.keyinfo);
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
-    add::<Option<(u32, SeenRadars)>>(&mut total, f.plot_seen.slot_count());
     add::<Cand>(&mut total, f.cands.list.capacity());
     add::<u16>(&mut total, f.cands.radars.capacity());
     add::<u32>(&mut total, f.cands.addrs.capacity());
@@ -1526,8 +1525,8 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
         point_grid_radix_buffer(&f.init_grid),
         fixed_map_buffer(&f.keyinfo),
     ]);
-    v.push((f.plot_scan.as_ptr() as usize, f.plot_scan.capacity()));
-    v.extend(f.plot_scan.iter().map(fixed_map_buffer));
+    v.push(fixed_map_buffer(&f.notes));
+    v.push((f.note_cells.as_ptr() as usize, f.note_cells.capacity()));
     v.extend(f.pairs_bufs.iter().map(of));
     v.extend(f.infos_bufs.iter().map(of));
     v.extend(f.reg_hist.iter().map(of));
@@ -3957,55 +3956,104 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     }
 }
 
-/// Notes that radar `radar`'s plot at `t_ns` was taken by the track `key`.
+/// Notes that radar `radar`'s plot at `t_ns` was taken by the track `key`: over the radar's
+/// earlier note of it, else in a free cell, else in the cell of a note that can no longer matter
+/// (its radar not heard from for three of its periods). With none, the note is refused and
+/// counted (`plot_scan_full`).
 fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     if scan_of(f, radar, t_ns).is_none() {
         return;
     }
     let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
-    let map_index = if f.network_profile { radar } else { 0 };
-    let Some(scan_map) = f.plot_scan.get_mut(map_index) else {
-        f.stats.plot_scan_full = f.stats.plot_scan_full.saturating_add(1);
-        return;
-    };
-    if let Some(s) = scan_map.get_mut(&(key, r8)) {
+    #[cfg(test)]
+    {
+        let s = f.notes_ref.entry((key, r8)).or_insert(t_ns);
         *s = (*s).max(t_ns);
-    } else if !scan_map.insert((key, r8), t_ns) {
-        f.stats.plot_scan_full += 1;
-        return;
     }
-    note_seen(f, key, r8, t_ns);
-}
-
-/// Lists `radar` among the radars that noted `key`.
-fn note_seen(f: &mut Fusion, key: u32, radar: u16, t_ns: i64) {
-    if f.seen_lossy {
-        return;
+    if f.note_free == NOTE_NIL && f.note_cells.len() >= f.note_cells_max {
+        prune_plot_scan(f, t_ns);
     }
-    if let Some(e) = f.plot_seen.get_mut(&key) {
-        e.last_ns = e.last_ns.max(t_ns);
-        let n = usize::from(e.n);
-        if e.n != SEEN_OVER && !e.radars.iter().take(n).any(|&r| r == radar) {
-            if let Some(slot) = e.radars.get_mut(n) {
-                *slot = radar;
-                e.n += 1;
+    let head = f.notes.get(&key).copied();
+    // The radar's own note, else the first stale one.
+    let (mut own, mut stale) = (None, None);
+    let mut at = head.unwrap_or(NOTE_NIL);
+    while let Some(c) = f.note_cells.get(at as usize) {
+        if c.radar == r8 {
+            own = Some(at);
+            break;
+        }
+        let old = f.sites.get(usize::from(c.radar)).is_none_or(|s| {
+            t_ns.saturating_sub(c.time_ns) > s.period_ns.saturating_mul(EXPECT_PERIODS)
+        });
+        if old && stale.is_none() {
+            stale = Some(at);
+        }
+        at = c.next;
+    }
+    if let Some(i) = own.or(stale) {
+        if let Some(c) = f.note_cells.get_mut(i as usize) {
+            // A note of the same radar keeps the later time; a stale cell is the radar's now.
+            c.time_ns = if c.radar == r8 {
+                c.time_ns.max(t_ns)
             } else {
-                e.n = SEEN_OVER;
-            }
+                t_ns
+            };
+            c.radar = r8;
         }
         return;
     }
-    let mut radars = [0u16; SEEN_MAX];
-    radars[0] = radar;
-    if !f.plot_seen.insert(
-        key,
-        SeenRadars {
-            n: 1,
-            last_ns: t_ns,
-            radars,
-        },
-    ) {
-        f.seen_lossy = true;
+    let Some(i) = note_alloc(f) else {
+        f.stats.plot_scan_full += 1;
+        return;
+    };
+    if let Some(c) = f.note_cells.get_mut(i as usize) {
+        *c = NoteCell {
+            radar: r8,
+            next: head.unwrap_or(NOTE_NIL),
+            time_ns: t_ns,
+        };
+    }
+    let kept = match f.notes.get_mut(&key) {
+        Some(h) => {
+            *h = i;
+            true
+        }
+        None => f.notes.insert(key, i),
+    };
+    if !kept {
+        note_free(f, i);
+        f.stats.plot_scan_full += 1;
+    }
+    f.stats.plot_notes_peak = f.stats.plot_notes_peak.max(f.note_used as u64);
+}
+
+/// A free cell of the pool, if any.
+fn note_alloc(f: &mut Fusion) -> Option<u32> {
+    let i = if f.note_free != NOTE_NIL {
+        let i = f.note_free;
+        f.note_free = f.note_cells.get(i as usize)?.next;
+        i
+    } else if f.note_cells.len() < f.note_cells_max {
+        let i = u32::try_from(f.note_cells.len()).ok()?;
+        f.note_cells.push(NoteCell {
+            radar: 0,
+            next: NOTE_NIL,
+            time_ns: 0,
+        });
+        i
+    } else {
+        return None;
+    };
+    f.note_used += 1;
+    Some(i)
+}
+
+/// Gives the cell `i` back to the pool.
+fn note_free(f: &mut Fusion, i: u32) {
+    if let Some(c) = f.note_cells.get_mut(i as usize) {
+        c.next = f.note_free;
+        f.note_free = i;
+        f.note_used = f.note_used.saturating_sub(1);
     }
 }
 
@@ -4013,70 +4061,73 @@ fn note_seen(f: &mut Fusion, key: u32, radar: u16, t_ns: i64) {
 /// period among the radars that updated it within their last three periods; none such leaves it
 /// to the configured interval.
 fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
-    let best = match f.plot_seen.get(&key) {
-        _ if f.seen_lossy => expected_over(f, key, t_ns, 0..f.sites.len()),
-        None => i64::MAX,
-        Some(e) if e.n == SEEN_OVER => expected_over(f, key, t_ns, 0..f.sites.len()),
-        Some(e) => {
-            let listed = e.radars;
-            let n = usize::from(e.n);
-            listed
-                .iter()
-                .take(n)
-                .map(|&r| expected_over(f, key, t_ns, usize::from(r)..usize::from(r) + 1))
-                .min()
-                .unwrap_or(i64::MAX)
+    let mut best = i64::MAX;
+    let mut at = f.notes.get(&key).copied().unwrap_or(NOTE_NIL);
+    while let Some(c) = f.note_cells.get(at as usize) {
+        if let Some(s) = f.sites.get(usize::from(c.radar)) {
+            if t_ns.saturating_sub(c.time_ns) <= s.period_ns.saturating_mul(EXPECT_PERIODS) {
+                best = best.min(s.period_ns);
+            }
         }
-    };
+        at = c.next;
+    }
+    // The test build checks every answer against all notes ever made (none refused).
     #[cfg(test)]
-    assert_eq!(best, expected_over(f, key, t_ns, 0..f.sites.len()));
+    if f.stats.plot_scan_full == 0 {
+        let mut want = i64::MAX;
+        for (r, s) in f.sites.iter().enumerate() {
+            let r8 = u16::try_from(r).unwrap_or(u16::MAX);
+            if f.notes_ref.get(&(key, r8)).is_some_and(|&lt| {
+                t_ns.saturating_sub(lt) <= s.period_ns.saturating_mul(EXPECT_PERIODS)
+            }) {
+                want = want.min(s.period_ns);
+            }
+        }
+        assert_eq!(best, want);
+    }
     let ns = if best == i64::MAX { 0 } else { best };
     tracker_set_expected_interval(&mut f.tracker, key, ns);
 }
 
-/// The shortest scan period among `radars` that noted `key` within their last three periods.
-fn expected_over(f: &Fusion, key: u32, t_ns: i64, radars: core::ops::Range<usize>) -> i64 {
-    let mut best = i64::MAX;
-    for r in radars {
-        let Some(s) = f.sites.get(r) else { continue };
-        let r8 = u16::try_from(r).unwrap_or(u16::MAX);
-        let map_index = if f.network_profile { r } else { 0 };
-        let near = f
-            .plot_scan
-            .get(map_index)
-            .and_then(|map| map.get(&(key, r8)))
-            .is_some_and(|&lt| {
-                t_ns.saturating_sub(lt) <= s.period_ns.saturating_mul(EXPECT_PERIODS)
-            });
-        if near {
-            best = best.min(s.period_ns);
-        }
-    }
-    best
-}
-
-/// Drops the plot notes older than [`RADAR_INIT_N`] + 2 scans before `t_ns` once the table is half
-/// full (a note that old can matter to neither candidates, which are at most that many scans old,
-/// nor the expected interval, which looks back three periods).
+/// Drops the keys whose plot notes are all older than [`RADAR_INIT_N`] + 2 scans of their radar
+/// before `t_ns` once the table is half full (a note that old can matter to neither candidates,
+/// which are at most that many scans old, nor the expected interval, which looks back three
+/// periods).
 fn prune_plot_scan(f: &mut Fusion, t_ns: i64) {
-    if f.plot_seen.len() >= f.plot_seen.slot_count() / 2 {
-        // A key last noted longer ago than every radar's pruning age has no note that counts.
-        let oldest = f.sites.iter().map(|s| s.period_ns).max().unwrap_or(0);
-        let before = t_ns.saturating_sub(oldest.saturating_mul(i64::from(RADAR_INIT_N) + 2));
-        f.plot_seen.retain(|_, e| e.last_ns >= before);
+    if f.notes.len() < f.notes.slot_count() / 2 && f.note_used < f.note_cells_max {
+        return;
     }
-    let sites = &f.sites;
-    for map in &mut f.plot_scan {
-        if map.len() < map.slot_count() / 2 {
-            continue;
-        }
-        map.retain(|k, s| {
-            sites.get(usize::from(k.1)).is_some_and(|site| {
-                *s >= t_ns
-                    .saturating_sub(site.period_ns.saturating_mul(i64::from(RADAR_INIT_N) + 2))
+    let (sites, cells) = (&f.sites, &mut f.note_cells);
+    let (mut free, mut freed) = (f.note_free, 0usize);
+    f.notes.retain(|_, head| {
+        let fresh = |c: &NoteCell| {
+            sites.get(usize::from(c.radar)).is_some_and(|site| {
+                c.time_ns
+                    >= t_ns
+                        .saturating_sub(site.period_ns.saturating_mul(i64::from(RADAR_INIT_N) + 2))
             })
-        })
-    }
+        };
+        let mut at = *head;
+        let mut any = false;
+        while let Some(c) = cells.get(at as usize) {
+            any |= fresh(c);
+            at = c.next;
+        }
+        if !any {
+            // Every note of the key is old: its cells go back to the pool.
+            let mut at = *head;
+            while let Some(c) = cells.get_mut(at as usize) {
+                let next = c.next;
+                c.next = free;
+                free = at;
+                freed += 1;
+                at = next;
+            }
+        }
+        any
+    });
+    f.note_free = free;
+    f.note_used = f.note_used.saturating_sub(freed);
 }
 
 fn publish_registration(f: &mut Fusion, radar: usize, t_ns: i64) {
@@ -5357,36 +5408,6 @@ mod tests {
         full.push(cand(2));
         full.make_room(5);
         assert_eq!(full.list.len(), 2);
-    }
-
-    // REQ: OA-TRK-420
-    #[test]
-    fn the_noted_radars_of_a_key_are_pruned_only_past_the_oldest_age_and_only_when_half_full() {
-        let sites: Vec<RadarSite> = (1..=2u16)
-            .map(|sensor| RadarSite {
-                sensor,
-                period_ns: i64::from(sensor) * 4_000_000_000,
-                ..SITE
-            })
-            .collect();
-        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
-        let mut f = fusion_new_network(&cfg, &sites).unwrap();
-        let half = f.plot_seen.slot_count() / 2;
-        let age = 8_000_000_000i64 * (i64::from(RADAR_INIT_N) + 2);
-        let now = 1_000 * NS_PER_S;
-        // One short of half full: nothing is pruned, however old.
-        for k in 0..half as u32 - 1 {
-            note_seen(&mut f, k, 0, 0);
-        }
-        prune_plot_scan(&mut f, now);
-        assert_eq!(f.plot_seen.len(), half - 1);
-        // Half full: a key noted exactly at the age stays, one nanosecond older goes.
-        note_seen(&mut f, 1_000_000, 0, now - age);
-        note_seen(&mut f, 1_000_001, 0, now - age - 1);
-        prune_plot_scan(&mut f, now);
-        assert!(f.plot_seen.get(&1_000_000).is_some());
-        assert!(f.plot_seen.get(&1_000_001).is_none());
-        assert_eq!(f.plot_seen.len(), 1);
     }
 
     // REQ: OA-TRK-325
@@ -7748,7 +7769,7 @@ mod tests {
         assert_eq!(fusion_stats(&fusion).network_units, 2);
         assert_eq!(
             fusion_stats(&fusion).network_plot_scan_slots,
-            ((MAX_RADARS + 1) * NETWORK_PLOT_SCAN_SLOTS) as u64
+            KEY_TABLE_SLOTS as u64
         );
         assert_eq!(
             fusion_stats(&fusion).network_bucket_tests_limit,
@@ -7839,10 +7860,7 @@ mod tests {
         let stats = fusion_stats(&fusion);
         assert_eq!(stats.network_radars as usize, MAX_NETWORK_RADARS);
         assert_eq!(stats.network_units as usize, MAX_RADAR_NETWORK_UNITS);
-        assert_eq!(
-            stats.network_plot_scan_slots,
-            (MAX_NETWORK_RADARS * NETWORK_PLOT_SCAN_SLOTS) as u64
-        );
+        assert_eq!(stats.network_plot_scan_slots, KEY_TABLE_SLOTS as u64);
         assert_eq!(stats.plots_source_refused, 0, "{stats:?}");
         assert_eq!(stats.bucket_plot_overflow, 0, "{stats:?}");
         assert_eq!(stats.pending_overflow, 0, "{stats:?}");
@@ -7889,41 +7907,55 @@ mod tests {
         assert_eq!(fusion_stats(&f).pending_peak, NETWORK_PENDING_MAX as u64);
     }
 
-    // REQ: OA-TRK-291, OA-TRK-421
+    /// The notes of `key`, as `(radar, time)` in chain order.
+    fn notes_of(f: &Fusion, key: u32) -> Vec<(u16, i64)> {
+        let mut v = Vec::new();
+        let mut at = f.notes.get(&key).copied().unwrap_or(NOTE_NIL);
+        while let Some(c) = f.note_cells.get(at as usize) {
+            v.push((c.radar, c.time_ns));
+            at = c.next;
+        }
+        v
+    }
+
+    // REQ: OA-TRK-421
     #[test]
-    fn the_expected_interval_visits_the_listed_radars_and_all_when_the_list_overflows_or_fills() {
-        let sites: Vec<RadarSite> = (1..=8u16)
+    fn a_keys_notes_chain_per_radar_and_a_full_pool_reuses_only_stale_notes() {
+        let sites: Vec<RadarSite> = (1..=4u16)
             .map(|sensor| RadarSite {
                 sensor,
-                period_ns: 4_000_000_000 + i64::from(sensor) * 100_000_000,
+                period_ns: 4 * NS_PER_S,
                 ..SITE
             })
             .collect();
         let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
         let mut f = fusion_new_network(&cfg, &sites).unwrap();
-        for r in 0..SEEN_MAX {
-            note_plot_scan(&mut f, 7, r, 10 * NS_PER_S);
-            refresh_expected(&mut f, 7, 10 * NS_PER_S);
+        let t = 100 * NS_PER_S;
+        for r in 0..3 {
+            note_plot_scan(&mut f, 7, r, t + r as i64);
+            refresh_expected(&mut f, 7, t + r as i64);
         }
-        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_MAX as u8));
-        // A repeat note lists nothing new; the seventh radar overflows the list.
-        note_plot_scan(&mut f, 7, 0, 11 * NS_PER_S);
-        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_MAX as u8));
-        note_plot_scan(&mut f, 7, 7, 11 * NS_PER_S);
-        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_OVER));
-        refresh_expected(&mut f, 7, 11 * NS_PER_S);
-        // A key nobody noted has none; a full table falls back to every radar.
-        refresh_expected(&mut f, 99, 11 * NS_PER_S);
-        f.seen_lossy = true;
-        refresh_expected(&mut f, 7, 11 * NS_PER_S);
-        // Old keys are pruned once the table is half full.
-        f.seen_lossy = false;
-        let half = f.plot_seen.slot_count() / 2;
-        for k in 0..half as u32 {
-            note_seen(&mut f, 1_000 + k, 0, 10 * NS_PER_S);
-        }
-        prune_plot_scan(&mut f, 1_000 * NS_PER_S);
-        assert!(f.plot_seen.is_empty());
+        // A repeat note of a radar keeps the later time and adds no cell.
+        note_plot_scan(&mut f, 7, 1, t + 50);
+        note_plot_scan(&mut f, 7, 1, t + 10);
+        let mut got = notes_of(&f, 7);
+        got.sort();
+        assert_eq!(got, vec![(0, t), (1, t + 50), (2, t + 2)]);
+        assert_eq!(f.note_used, 3);
+        assert_eq!(f.stats.plot_notes_peak, 3);
+        // Fill the pool with other keys' fresh notes: the next note is refused and counted.
+        f.note_cells_max = 4;
+        note_plot_scan(&mut f, 8, 0, t);
+        assert_eq!(f.note_used, 4);
+        note_plot_scan(&mut f, 9, 0, t);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert!(f.notes.get(&9).is_none());
+        // Past the pruning age (six periods) the old keys give their cells back.
+        let late = t + 6 * 4 * NS_PER_S + 100;
+        note_plot_scan(&mut f, 9, 0, late);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert_eq!(notes_of(&f, 9), vec![(0, late)]);
+        assert!(f.notes.get(&7).is_none());
     }
 
     // REQ: OA-TRK-421
@@ -9650,11 +9682,27 @@ mod tests {
         );
     }
 
-    /// A map of `n` entries `(key, radar 0) -> t`, `t` from `times` in turn, in radar 0's table.
+    /// Adds a note of `radar` at `t` to `key`'s chain, as the pool allows.
+    fn put_note(f: &mut Fusion, key: u32, radar: u16, t: i64) {
+        let i = note_alloc(f).unwrap();
+        let head = f.notes.get(&key).copied().unwrap_or(NOTE_NIL);
+        f.note_cells[i as usize] = NoteCell {
+            radar,
+            next: head,
+            time_ns: t,
+        };
+        assert!(f.notes.insert(key, i));
+    }
+
+    /// `n` keys noted by radar 0 at `t` from `times` in turn.
     fn fill_plot_scan(f: &mut Fusion, times: &[i64], n: usize) {
         for key in 0..n {
-            let t = times.get(key).copied().unwrap_or(i64::MAX / 2);
-            assert!(f.plot_scan[0].insert((key as u32, 0), t));
+            put_note(
+                f,
+                key as u32,
+                0,
+                times.get(key).copied().unwrap_or(i64::MAX / 2),
+            );
         }
     }
 
@@ -9665,42 +9713,56 @@ mod tests {
         // Six periods: RADAR_INIT_N (4) + 2 scans of the site's 4.8 s.
         let edge = NOW - 6 * SITE.period_ns;
         assert_eq!(edge, 1_000_000_000_000 - 28_800_000_000);
-        let half = f.plot_scan[0].slot_count() / 2;
+        let half = f.notes.slot_count() / 2;
         // Exactly half full: the pass runs; at, just after and just before the edge.
         fill_plot_scan(&mut f, &[edge, edge + 1, edge - 1, NOW], half);
         prune_plot_scan(&mut f, NOW);
-        let m = &f.plot_scan[0];
-        assert_eq!(m.get(&(0, 0)), Some(&edge), "at the edge is kept");
-        assert_eq!(m.get(&(1, 0)), Some(&(edge + 1)), "just inside is kept");
-        assert_eq!(m.get(&(2, 0)), None, "just outside is dropped");
-        assert_eq!(m.get(&(3, 0)), Some(&NOW));
-        assert_eq!(m.get(&(4, 0)), Some(&(i64::MAX / 2)));
-        assert_eq!(m.len(), half - 1);
+        let at = |k: u32| notes_of(&f, k).first().map(|n| n.1);
+        assert_eq!(at(0), Some(edge), "at the edge is kept");
+        assert_eq!(at(1), Some(edge + 1), "just inside is kept");
+        assert_eq!(at(2), None, "just outside is dropped");
+        assert_eq!(at(3), Some(NOW));
+        assert_eq!(at(4), Some(i64::MAX / 2));
+        assert_eq!(f.notes.len(), half - 1);
+        assert_eq!(f.note_used, half - 1);
     }
 
     #[test]
     fn the_plot_scan_prune_leaves_a_table_below_half_full_alone() {
         const NOW: i64 = 1_000_000_000_000;
         let mut f = make_fusion(|_| {});
-        let half = f.plot_scan[0].slot_count() / 2;
+        let half = f.notes.slot_count() / 2;
         // One short of half: every note stays, however old.
         fill_plot_scan(&mut f, &[0, 1, 2], half - 1);
         prune_plot_scan(&mut f, NOW);
-        assert_eq!(f.plot_scan[0].len(), half - 1);
-        assert_eq!(f.plot_scan[0].get(&(0, 0)), Some(&0));
-        assert_eq!(f.plot_scan[0].get(&(2, 0)), Some(&2));
+        assert_eq!(f.notes.len(), half - 1);
+        assert_eq!(notes_of(&f, 0), vec![(0, 0)]);
+        assert_eq!(notes_of(&f, 2), vec![(0, 2)]);
     }
 
     #[test]
-    fn the_plot_scan_prune_drops_a_note_of_a_radar_the_site_list_lacks() {
+    fn the_plot_scan_prune_drops_a_key_noted_only_by_a_radar_the_site_list_lacks() {
         const NOW: i64 = 1_000_000_000_000;
         let mut f = make_fusion(|_| {});
-        let half = f.plot_scan[0].slot_count() / 2;
+        let half = f.notes.slot_count() / 2;
         fill_plot_scan(&mut f, &[], half - 1);
-        assert!(f.plot_scan[0].insert((9, 5), NOW));
+        put_note(&mut f, 9_999_999, 5, NOW);
         prune_plot_scan(&mut f, NOW);
-        assert_eq!(f.plot_scan[0].get(&(9, 5)), None);
-        assert_eq!(f.plot_scan[0].len(), half - 1);
+        assert!(f.notes.get(&9_999_999).is_none());
+        assert_eq!(f.notes.len(), half - 1);
+    }
+
+    #[test]
+    fn a_key_stays_while_any_one_of_its_notes_is_fresh() {
+        const NOW: i64 = 1_000_000_000_000;
+        let mut f = make_fusion(|_| {});
+        let half = f.notes.slot_count() / 2;
+        fill_plot_scan(&mut f, &[0], half - 1);
+        put_note(&mut f, 9_999_999, 0, 0);
+        put_note(&mut f, 9_999_999, 0, NOW);
+        prune_plot_scan(&mut f, NOW);
+        assert_eq!(notes_of(&f, 9_999_999).len(), 2);
+        assert!(f.notes.get(&0).is_none());
     }
 
     #[test]
@@ -9757,12 +9819,8 @@ mod tests {
             f.keyinfo.slots.as_ptr() as usize,
             f.keyinfo.slots.capacity(),
         ));
-        want.push(of(&f.plot_scan));
-        want.extend(
-            f.plot_scan
-                .iter()
-                .map(|m| (m.slots.as_ptr() as usize, m.slots.capacity())),
-        );
+        want.push((f.notes.slots.as_ptr() as usize, f.notes.slots.capacity()));
+        want.push(of(&f.note_cells));
         for v in &f.pairs_bufs {
             want.push(of(v));
         }
