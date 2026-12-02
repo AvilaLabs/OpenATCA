@@ -1298,6 +1298,9 @@ struct SessionRequest<'a> {
     performance: Option<&'a Path>,
     options: RegionalSessionOptions,
     quarantine_release: Option<&'a QuarantineReleaseOptions>,
+    /// The radar half of a version-2 recording, if it is one. The session reads
+    /// [`RadarSide::core_text`], not `bytes`, so radar cannot change what it computes.
+    radar: Option<&'a crate::radar_input::RadarSide>,
 }
 
 struct RuntimeConstruction {
@@ -1357,6 +1360,7 @@ struct SessionAdmission<'a> {
     admitted_event_total: u64,
     warmup_event_total: u64,
     first_receipt_ns: i64,
+    radar: Option<&'a crate::radar_input::RadarSide>,
 }
 
 struct SessionAuxiliary {
@@ -1383,6 +1387,8 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     hour_summary: RecordedHourSummary,
     processed_frames: usize,
     processed_warmup_frames: usize,
+    /// Per-sensor radar counts and feed state, published each frame; `None` with no radar.
+    radar: Option<crate::radar_input::RadarFrames<'input>>,
 }
 
 fn validate_session_request(request: &SessionRequest<'_>) -> Result<(), String> {
@@ -1609,7 +1615,10 @@ fn admit_session_input<'a>(
     profile: RegionalRunProfile,
     budget: CutoffBudget,
 ) -> Result<SessionAdmission<'a>, String> {
-    let text = std::str::from_utf8(request.bytes).map_err(|_| "input not UTF-8")?;
+    let text = match request.radar {
+        Some(side) => side.core_text(),
+        None => std::str::from_utf8(request.bytes).map_err(|_| "input not UTF-8")?,
+    };
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
     }
@@ -1663,6 +1672,7 @@ fn admit_session_input<'a>(
         admitted_event_total,
         warmup_event_total,
         first_receipt_ns,
+        radar: request.radar,
     })
 }
 
@@ -1853,6 +1863,13 @@ fn build_session_settings(
             oa_sha256::to_hex(&sha)
         ));
     }
+    if let Some(side) = request.radar {
+        settings.push_str(&format!(
+            "radar_sites_sha256\t{}\nradar_rows\t{}\nradar_use\tCOUNTED_NOT_TRACKED\n",
+            oa_sha256::to_hex(&side.sites_sha256()),
+            side.row_count()
+        ));
+    }
     if let Some(data) = performance_data {
         settings.push_str(&format!(
             "vertical_profile\tEXPLICIT_PERFORMANCE\nperformance_sha256\t{}\n",
@@ -1953,6 +1970,7 @@ fn render_session_frames<'runtime, 'input, 'data>(
         hour_summary: RecordedHourSummary::default(),
         processed_frames: 0,
         processed_warmup_frames: 0,
+        radar: admission.radar.map(crate::radar_input::RadarFrames::new),
     };
     if options.recorded_hour.is_some() {
         crate::runtime::regional_enable_ca_onsets(context.runtime)?;
@@ -1963,6 +1981,14 @@ fn render_session_frames<'runtime, 'input, 'data>(
         render_session_batch(&mut context, batch)?;
     }
     write_recorded_hour_outputs(&mut context)?;
+    if let Some(radar) = context.radar.take() {
+        let table = radar.finish();
+        write_new(&output.join("radar-frames.tsv"), table.as_bytes())?;
+        context.manifest.push_str(&format!(
+            "radar_frames\tradar-frames.tsv\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(table.as_bytes()))
+        ));
+    }
     Ok(SessionOutput {
         manifest: context.manifest,
         processor_report,
@@ -2030,6 +2056,11 @@ fn render_session_batch(
         return Ok(());
     }
     let step_ns = elapsed_ns(step_started);
+    if let Some(radar) = context.radar.as_mut() {
+        radar
+            .publish_frame(frame.sequence, batch.receipt_ns)
+            .map_err(|error| error.to_string())?;
+    }
     let name = format!("frame-{:04}.txt", frame.sequence);
     let legacy_evidence = if context.hour_rows.is_none() {
         let evidence = format!("OA_REGIONAL_FRAME\t1\n{frame:#?}\n");
@@ -2384,14 +2415,47 @@ pub fn run_session_with_options_and_quarantine_release(
     options: RegionalSessionOptions,
     quarantine_release: Option<&QuarantineReleaseOptions>,
 ) -> Result<(), String> {
-    let request = SessionRequest {
-        bytes,
+    run_session_with_radar(
+        SessionInput { bytes, radar: None },
         output,
         source,
         safety,
         performance,
         options,
         quarantine_release,
+    )
+}
+
+/// The input of a session: the whole file and, for a version-2 recording, its radar split.
+// A7.2: cold shell struct.
+#[derive(Clone, Copy)]
+pub struct SessionInput<'a> {
+    /// The whole file; its digest is the manifest's `input_sha256`.
+    pub bytes: &'a [u8],
+    /// The split of a version-2 recording. The session computes from its ordinary rows alone
+    /// and also publishes `radar-frames.tsv`.
+    pub radar: Option<&'a crate::radar_input::RadarSide>,
+}
+
+/// As [`run_session_with_options_and_quarantine_release`], with the input's radar split.
+pub fn run_session_with_radar(
+    input: SessionInput<'_>,
+    output: &Path,
+    source: &ModelSource,
+    safety: &MsawSource,
+    performance: Option<&Path>,
+    options: RegionalSessionOptions,
+    quarantine_release: Option<&QuarantineReleaseOptions>,
+) -> Result<(), String> {
+    let request = SessionRequest {
+        bytes: input.bytes,
+        output,
+        source,
+        safety,
+        performance,
+        options,
+        quarantine_release,
+        radar: input.radar,
     };
     validate_session_request(&request)?;
     let mut setup = prepare_session_runtime(&request)?;
@@ -2587,6 +2651,7 @@ mod recorded_hour_tests {
                 performance: None,
                 options,
                 quarantine_release: None,
+                radar: None,
             };
 
             validate_session_request(&request).expect("valid session request");
@@ -3135,6 +3200,7 @@ mod recorded_hour_tests {
             hour_summary: RecordedHourSummary::default(),
             processed_frames: 0,
             processed_warmup_frames: 0,
+            radar: None,
         };
         let frame = run_session_cutoff(&mut context, &batch)?
             .ok_or("recorded-hour source-only cutoff did not retain its scheduled tick")?;

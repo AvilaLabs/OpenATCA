@@ -1,0 +1,870 @@
+//! Radar plots in the regional session's input (R3). Shell (B1, B3, B7).
+//!
+//! A recording that carries radar is an `OA-RS<TAB>2` file. Its second line binds the radar site
+//! table by digest, and its radar rows are separate from the ordinary `v1` rows:
+//!
+//! ```text
+//! OA-RS<TAB>2
+//! RADAR_SITES<TAB><sha256 of the table, 64 lower-case hex digits><TAB><file name beside this file>
+//! v1<TAB>...                                  ordinary rows, unchanged
+//! RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB>hex of one CAT048 block holding one record
+//! ```
+//!
+//! The radar row carries the record as the sensor sent it, in a block of one record, so the one
+//! CAT048 decoder (`oa_track::cat048`) reads it at admission and there is no second plot format.
+//! The row does not carry a source time or a sequence number: the record has its own time of day,
+//! and rows are ordered by their position in the file.
+//!
+//! A version-2 file is split before the session reads it: the radar rows leave, the header is
+//! written back as `OA-RS<TAB>1`, and every other row stays byte for byte. The session therefore
+//! reads exactly the text a recording without radar would give it, so its frames, tracks and
+//! alerts cannot differ with radar present or absent. The radar side is admitted on its own
+//! (decoded, validated and counted per sensor) and published each frame in `radar-frames.tsv`.
+//! Nothing here reaches the tracker: that is fusion (R4).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use oa_track::cat048::{cat048_to_plots, RadarSiteTable, SensorPlot, SessionWindow, SiteSpec};
+use oa_track::radar::RadarSite;
+
+/// The header of a recording with no radar.
+pub const RS1_HEADER: &str = "OA-RS\t1";
+/// The header of a recording that may carry radar rows.
+pub const RS2_HEADER: &str = "OA-RS\t2";
+/// First field of the row that binds the site table.
+pub const SITES_TAG: &str = "RADAR_SITES";
+/// First field of a radar row.
+pub const ROW_TAG: &str = "RADAR";
+/// First line of the site table (the format `oa-sensorsim --grid` writes as `sites.tsv`).
+pub const SITES_HEADER: &str =
+    "sac\tsic\tname\tlat_deg\tlon_deg\theight_m\tperiod_s\tcoverage_nm\tbias_range_m\tbias_az_deg";
+/// First line of `radar-frames.tsv`.
+pub const FRAMES_HEADER: &str = "OA_REGIONAL_RADAR_FRAMES\t1";
+
+/// Most radar rows in one session. A whole-US hour is about 7 million plots (a 10-minute
+/// 543-site run made 1.17 million); this is 2^23, 1.2 times that, and one row is about 85 bytes.
+pub const MAX_RADAR_ROWS: u64 = 8_388_608;
+/// Most bytes in one radar row's CAT048 block (a plot record is under 30).
+pub const MAX_RADAR_BLOCK_BYTES: usize = 256;
+/// Most sites in a table (SAC and SIC are one octet each; the grid writer's limit).
+pub const MAX_RADAR_TABLE_SITES: usize = 4096;
+/// Most bytes in a site table.
+pub const MAX_SITE_TABLE_BYTES: usize = 512 * 1024;
+/// Most bytes in `radar-frames.tsv`.
+pub const MAX_RADAR_FRAMES_BYTES: usize = 256 * 1024 * 1024;
+/// How far a record's time of day may be from the receipt of its row, nanoseconds. GUESS: 10 s,
+/// a little over one en-route scan (12 s) either side; no source states a plot latency bound.
+pub const RADAR_TIME_WINDOW_NS: i64 = 10_000_000_000;
+/// A sensor is lost when more than this many of its scans have passed with no plot. GUESS: 3, the
+/// number of consecutive missed scans after which radar trackers commonly coast a track to
+/// nothing; no source for the value. Every revolution of a site with no aircraft in its coverage
+/// also has no plot, so a lost sensor may be an empty one: the feed carries plots only.
+pub const RADAR_LOSS_SCANS: i64 = 3;
+
+/// Placeholders in the tracker's `RadarSite` for fields a site table does not carry. R3 decodes
+/// and counts; it does not read them. Fusion (R4) must replace them with sensor-profile values.
+const PLACEHOLDER_SIGMA_RANGE_M: f64 = 100.0;
+const PLACEHOLDER_SIGMA_AZ_DEG: f64 = 0.1;
+const PLACEHOLDER_ALT_QUANTUM_FT: u16 = 25;
+
+/// Why radar input was refused. Each refusal names what and where; nothing is repaired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RadarInputError {
+    /// The first line is not `OA-RS<TAB>2`.
+    BadHeader,
+    /// A version-2 file with no `RADAR_SITES` row on its second line.
+    MissingSitesRow,
+    /// The `RADAR_SITES` row is malformed: its digest, its file name or its field count.
+    BadSitesRow(&'static str),
+    /// The site table's SHA-256 differs from the one the recording names.
+    DigestMismatch { expected: String, actual: String },
+    /// The site table could not be read.
+    SitesFile(String),
+    /// The site table is malformed on `line` (1 is its header).
+    BadSites { line: usize, why: &'static str },
+    /// Two sites have the same SAC and SIC.
+    DuplicateSite { sac: u8, sic: u8 },
+    /// More sites than [`MAX_RADAR_TABLE_SITES`].
+    TooManySites { sites: usize, limit: usize },
+    /// A radar row is malformed.
+    BadRow { line: usize, why: &'static str },
+    /// A radar row is longer than the protocol's line limit.
+    RowTooLong { line: usize, bytes: usize },
+    /// A radar row's receipt time is before the previous radar row's.
+    ReceiptRegression { line: usize },
+    /// A radar row's receipt time is in a sealed window.
+    SealedTimestamp { line: usize },
+    /// More radar rows than the cap.
+    TooManyRows { rows: u64, limit: u64 },
+    /// The per-frame radar table would pass its byte cap.
+    FramesFull {
+        bytes: usize,
+        limit: usize,
+        frame: u64,
+    },
+}
+
+impl fmt::Display for RadarInputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadHeader => write!(f, "radar recording header is not OA-RS<TAB>2"),
+            Self::MissingSitesRow => write!(f, "radar recording has no RADAR_SITES row on line 2"),
+            Self::BadSitesRow(w) => write!(f, "RADAR_SITES row: {w}"),
+            Self::DigestMismatch { expected, actual } => write!(
+                f,
+                "radar site table digest differs: recording names {expected}, file is {actual}"
+            ),
+            Self::SitesFile(e) => write!(f, "radar site table: {e}"),
+            Self::BadSites { line, why } => write!(f, "radar site table line {line}: {why}"),
+            Self::DuplicateSite { sac, sic } => {
+                write!(f, "radar site table repeats SAC/SIC {sac}/{sic}")
+            }
+            Self::TooManySites { sites, limit } => {
+                write!(
+                    f,
+                    "radar site table has {sites} sites, the limit is {limit}"
+                )
+            }
+            Self::BadRow { line, why } => write!(f, "radar row on line {line}: {why}"),
+            Self::RowTooLong { line, bytes } => {
+                write!(f, "radar row on line {line} is {bytes} bytes")
+            }
+            Self::ReceiptRegression { line } => {
+                write!(f, "radar row on line {line}: receipt time moved backward")
+            }
+            Self::SealedTimestamp { line } => {
+                write!(f, "radar row on line {line}: sealed receipt time refused")
+            }
+            Self::TooManyRows { rows, limit } => {
+                write!(f, "radar rows: {rows} would pass the limit of {limit}")
+            }
+            Self::FramesFull {
+                bytes,
+                limit,
+                frame,
+            } => write!(
+                f,
+                "radar frame table reached {bytes} bytes (limit {limit}) at frame {frame}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RadarInputError {}
+
+/// One site of the table, as written (`sites.tsv`). A7.2: cold struct.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SiteRow {
+    pub sac: u8,
+    pub sic: u8,
+    pub name: String,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub height_m: f64,
+    pub period_s: f64,
+    pub coverage_nm: f64,
+    pub bias_range_m: f64,
+    pub bias_az_deg: f64,
+}
+
+/// The parsed, checked site table. A7.2: cold struct (one per session).
+#[derive(Debug, Clone)]
+pub struct RadarSites {
+    rows: Vec<SiteRow>,
+    /// One decoder table per SAC (a table holds at most 256 sites, one per SIC); the sensor
+    /// number of a site is its index in `rows`.
+    tables: Vec<(u8, RadarSiteTable)>,
+    index: BTreeMap<(u8, u8), usize>,
+}
+
+fn finite(text: &str) -> Option<f64> {
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Parses and checks a site table: the exact header, ten tab-separated fields per site, finite
+/// numbers, a period of 0.1 to 600 s, a coverage of 0 to 256 NM (the CAT048 range limit), no
+/// repeated SAC/SIC, at least one and at most [`MAX_RADAR_TABLE_SITES`] sites.
+pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
+    if bytes.len() > MAX_SITE_TABLE_BYTES {
+        return Err(RadarInputError::BadSites {
+            line: 0,
+            why: "table exceeds its byte limit",
+        });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| RadarInputError::BadSites {
+        line: 0,
+        why: "not UTF-8",
+    })?;
+    let mut lines = text.split('\n');
+    if lines.next() != Some(SITES_HEADER) {
+        return Err(RadarInputError::BadSites {
+            line: 1,
+            why: "header is not the sites.tsv header",
+        });
+    }
+    let mut rows: Vec<SiteRow> = Vec::new();
+    let mut index = BTreeMap::new();
+    let mut remaining = lines.peekable();
+    let mut line_no = 1usize;
+    while let Some(line) = remaining.next() {
+        line_no += 1;
+        if line.is_empty() && remaining.peek().is_none() {
+            break; // the final newline
+        }
+        let bad = |why| RadarInputError::BadSites { line: line_no, why };
+        let f: Vec<&str> = line.split('\t').collect();
+        let [sac, sic, name, lat, lon, height, period, coverage, br, baz] = f.as_slice() else {
+            return Err(bad("not ten fields"));
+        };
+        let sac: u8 = sac.parse().map_err(|_| bad("SAC is not 0 to 255"))?;
+        let sic: u8 = sic.parse().map_err(|_| bad("SIC is not 0 to 255"))?;
+        if !name.is_ascii() || name.len() > 8 {
+            return Err(bad("name is not up to 8 ASCII bytes"));
+        }
+        let row = SiteRow {
+            sac,
+            sic,
+            name: (*name).to_owned(),
+            lat_deg: finite(lat).ok_or_else(|| bad("latitude is not a finite number"))?,
+            lon_deg: finite(lon).ok_or_else(|| bad("longitude is not a finite number"))?,
+            height_m: finite(height).ok_or_else(|| bad("height is not a finite number"))?,
+            period_s: finite(period).ok_or_else(|| bad("period is not a finite number"))?,
+            coverage_nm: finite(coverage).ok_or_else(|| bad("coverage is not a finite number"))?,
+            bias_range_m: finite(br).ok_or_else(|| bad("range bias is not a finite number"))?,
+            bias_az_deg: finite(baz).ok_or_else(|| bad("azimuth bias is not a finite number"))?,
+        };
+        if !(0.1..=600.0).contains(&row.period_s) {
+            return Err(bad("period is not 0.1 to 600 s"));
+        }
+        if !(row.coverage_nm > 0.0 && row.coverage_nm <= 256.0) {
+            return Err(bad("coverage is not above 0 and at most 256 NM"));
+        }
+        if rows.len() >= MAX_RADAR_TABLE_SITES {
+            return Err(RadarInputError::TooManySites {
+                sites: rows.len() + 1,
+                limit: MAX_RADAR_TABLE_SITES,
+            });
+        }
+        if index.insert((sac, sic), rows.len()).is_some() {
+            return Err(RadarInputError::DuplicateSite { sac, sic });
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Err(RadarInputError::BadSites {
+            line: 2,
+            why: "no site",
+        });
+    }
+    let mut by_sac: BTreeMap<u8, Vec<SiteSpec>> = BTreeMap::new();
+    for (sensor, row) in rows.iter().enumerate() {
+        let site = RadarSite {
+            lat_deg: row.lat_deg,
+            lon_deg: row.lon_deg,
+            height_m: row.height_m,
+            sigma_range_m: PLACEHOLDER_SIGMA_RANGE_M,
+            sigma_az_deg: PLACEHOLDER_SIGMA_AZ_DEG,
+            range_quantum_m: 1852.0 / 256.0,
+            alt_quantum_ft: PLACEHOLDER_ALT_QUANTUM_FT,
+            period_ns: (row.period_s * 1e9).round() as i64,
+            epoch_ns: 0,
+            sensor: u16::try_from(sensor).map_err(|_| RadarInputError::TooManySites {
+                sites: rows.len(),
+                limit: MAX_RADAR_TABLE_SITES,
+            })?,
+        };
+        by_sac.entry(row.sac).or_default().push(SiteSpec {
+            sac: row.sac,
+            sic: row.sic,
+            site,
+        });
+    }
+    let mut tables = Vec::with_capacity(by_sac.len());
+    for (sac, specs) in by_sac {
+        let table = RadarSiteTable::new(&specs).map_err(|_| RadarInputError::BadSites {
+            line: 0,
+            why: "a site is outside the tracker's site limits",
+        })?;
+        tables.push((sac, table));
+    }
+    Ok(RadarSites {
+        rows,
+        tables,
+        index,
+    })
+}
+
+impl RadarSites {
+    /// The sites, in table order (the sensor number of a site is its index).
+    pub fn rows(&self) -> &[SiteRow] {
+        &self.rows
+    }
+
+    /// The sensor number of SAC/SIC `sac`/`sic`, if it is in the table.
+    pub fn sensor(&self, sac: u8, sic: u8) -> Option<usize> {
+        self.index.get(&(sac, sic)).copied()
+    }
+
+    fn table(&self, sac: u8) -> Option<&RadarSiteTable> {
+        self.tables.iter().find(|(s, _)| *s == sac).map(|(_, t)| t)
+    }
+
+    /// The period of sensor `sensor`, nanoseconds.
+    fn period_ns(&self, sensor: usize) -> i64 {
+        self.rows
+            .get(sensor)
+            .map_or(i64::MAX, |r| (r.period_s * 1e9).round() as i64)
+    }
+}
+
+/// One radar row, decoded from its line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadarRow {
+    pub receipt_ns: i64,
+    pub sac: u8,
+    pub sic: u8,
+    /// One CAT048 block holding one record.
+    pub block: Vec<u8>,
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Writes one radar row (without its line ending). The hex is lower case.
+pub fn serialize_row(row: &RadarRow) -> String {
+    let mut s = format!("{ROW_TAG}\t{}\t{}\t{}\t", row.receipt_ns, row.sac, row.sic);
+    for b in &row.block {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Parses one radar line (no line ending). The receipt is a non-negative decimal, SAC and SIC are
+/// decimal octets, the block is 3 to [`MAX_RADAR_BLOCK_BYTES`] bytes of lower-case hex.
+pub fn parse_row(line: &str, line_no: usize) -> Result<RadarRow, RadarInputError> {
+    let bad = |why| RadarInputError::BadRow { line: line_no, why };
+    if line.len() > crate::input::MAX_EVENT_LINE_BYTES {
+        return Err(RadarInputError::RowTooLong {
+            line: line_no,
+            bytes: line.len(),
+        });
+    }
+    let f: Vec<&str> = line.split('\t').collect();
+    let [tag, receipt, sac, sic, hex] = f.as_slice() else {
+        return Err(bad("not five fields"));
+    };
+    if *tag != ROW_TAG {
+        return Err(bad("not a RADAR row"));
+    }
+    if receipt.is_empty() || !receipt.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad("receipt is not a non-negative decimal"));
+    }
+    let receipt_ns: i64 = receipt
+        .parse()
+        .map_err(|_| bad("receipt exceeds 64 bits"))?;
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(sac) || !digits(sic) {
+        return Err(bad("SAC or SIC is not decimal"));
+    }
+    let sac: u8 = sac.parse().map_err(|_| bad("SAC is not 0 to 255"))?;
+    let sic: u8 = sic.parse().map_err(|_| bad("SIC is not 0 to 255"))?;
+    let h = hex.as_bytes();
+    if h.len() % 2 != 0 || h.len() < 6 || h.len() / 2 > MAX_RADAR_BLOCK_BYTES {
+        return Err(bad("block is not 3 to 256 bytes of hex"));
+    }
+    let mut block = Vec::with_capacity(h.len() / 2);
+    for pair in h.chunks_exact(2) {
+        let (Some(&hi), Some(&lo)) = (pair.first(), pair.get(1)) else {
+            return Err(bad("block hex"));
+        };
+        let (Some(hi), Some(lo)) = (hex_nibble(hi), hex_nibble(lo)) else {
+            return Err(bad("block is not lower-case hex"));
+        };
+        block.push(hi << 4 | lo);
+    }
+    Ok(RadarRow {
+        receipt_ns,
+        sac,
+        sic,
+        block,
+    })
+}
+
+/// Counts of the rows a sensor sent. Every row is in `plots` or in exactly one refusal count:
+/// `rows == plots + unknown_source + missing_position + missing_time + out_of_range +
+/// outside_window + source_mismatch + not_one_record + malformed_blocks + other_category`.
+/// A7.2: cold struct (one per site).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SensorCounts {
+    pub rows: u64,
+    pub plots: u64,
+    /// The record names a SAC/SIC that is not in the table.
+    pub unknown_source: u64,
+    pub missing_position: u64,
+    pub missing_time: u64,
+    /// Time of day past a day, range outside 500 m to 600 km, or altitude outside -2 000 to
+    /// 100 000 ft.
+    pub out_of_range: u64,
+    /// Time of day further from the row's receipt than [`RADAR_TIME_WINDOW_NS`].
+    pub outside_window: u64,
+    /// The record's own SAC/SIC is another site's, not the row's.
+    pub source_mismatch: u64,
+    /// The block holds no record or several, not exactly one.
+    pub not_one_record: u64,
+    /// The block is not a well-formed CAT048 block.
+    pub malformed_blocks: u64,
+    /// The block is CAT021 or CAT062.
+    pub other_category: u64,
+    /// Plots admitted without a Mode 3/A code because it was garbled or not validated.
+    pub mode_a_unusable: u64,
+    /// Plots admitted without an altitude because the flight level was garbled or not validated.
+    pub altitude_unusable: u64,
+}
+
+impl SensorCounts {
+    /// Rows refused, for any reason.
+    pub fn refused(&self) -> u64 {
+        self.rows.saturating_sub(self.plots)
+    }
+}
+
+/// The feed state of one sensor at a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorFeed {
+    /// No row has arrived from it yet.
+    Unseen,
+    /// Its latest row is no more than [`RADAR_LOSS_SCANS`] periods old.
+    Up,
+    /// Its latest row is more than [`RADAR_LOSS_SCANS`] periods old.
+    Lost,
+}
+
+impl SensorFeed {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unseen => "UNSEEN",
+            Self::Up => "UP",
+            Self::Lost => "LOST",
+        }
+    }
+}
+
+/// The feed state of a sensor with the given scan `period_ns` and latest row receipt `last`, at
+/// `now_ns`: lost when strictly more than [`RADAR_LOSS_SCANS`] periods have passed.
+pub fn feed_state(last: Option<i64>, period_ns: i64, now_ns: i64) -> SensorFeed {
+    match last {
+        None => SensorFeed::Unseen,
+        Some(t) => {
+            if now_ns.saturating_sub(t) > period_ns.saturating_mul(RADAR_LOSS_SCANS) {
+                SensorFeed::Lost
+            } else {
+                SensorFeed::Up
+            }
+        }
+    }
+}
+
+/// Scans that have passed since the latest row (whole periods, never negative).
+pub fn missed_scans(last: Option<i64>, period_ns: i64, now_ns: i64) -> i64 {
+    match last {
+        Some(t) if period_ns > 0 => now_ns.saturating_sub(t).max(0) / period_ns,
+        _ => 0,
+    }
+}
+
+/// Decodes one row into `counts` (the one CAT048 decoder, then the row-level checks). Returns
+/// true if the row became a plot.
+fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> bool {
+    counts.rows += 1;
+    let (Some(table), Some(sensor)) = (sites.table(row.sac), sites.sensor(row.sac, row.sic)) else {
+        // The caller checks the sensor first; a row for no table site is counted as unknown.
+        counts.unknown_source += 1;
+        return false;
+    };
+    let Ok(window) = SessionWindow::new(row.receipt_ns, RADAR_TIME_WINDOW_NS) else {
+        counts.outside_window += 1;
+        return false;
+    };
+    let mut out = [SensorPlot::EMPTY; 1];
+    let c = cat048_to_plots(&row.block, table, &window, &mut out);
+    if c.malformed_blocks > 0 {
+        counts.malformed_blocks += 1;
+    } else if c.other_category_records > 0 {
+        counts.other_category += 1;
+    } else if c.records != 1 {
+        counts.not_one_record += 1;
+    } else if let (1, Some(plot)) = (c.plots, out.first()) {
+        if usize::from(plot.sensor) == sensor {
+            counts.plots += 1;
+            counts.mode_a_unusable += c.mode_a_unusable;
+            counts.altitude_unusable += c.altitude_unusable;
+            return true;
+        }
+        counts.source_mismatch += 1;
+    } else {
+        counts.unknown_source += c.unknown_source;
+        counts.missing_position += c.missing_position;
+        counts.missing_time += c.missing_time;
+        counts.out_of_range += c.out_of_range;
+        counts.outside_window += c.outside_window;
+    }
+    false
+}
+
+/// A radar row held by position: its receipt, its sensor claim and its block's place in the arena.
+#[derive(Debug, Clone, Copy)]
+struct RowRef {
+    receipt_ns: i64,
+    sac: u8,
+    sic: u8,
+    len: u16,
+    offset: u32,
+}
+
+/// The radar half of a version-2 recording: the sites, the rows (held compactly) and the text the
+/// session reads. A7.2: cold struct (one per session).
+#[derive(Debug)]
+pub struct RadarSide {
+    sites: RadarSites,
+    sites_sha256: [u8; 32],
+    sites_name: String,
+    core: String,
+    rows: Vec<RowRef>,
+    arena: Vec<u8>,
+}
+
+/// A file name with no directory part, so the table is always beside the recording.
+fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Splits a version-2 recording. `load_sites` is given the table's file name and returns its
+/// bytes (the caller resolves it beside the recording and applies the sealed-path guard).
+pub fn split(
+    text: &str,
+    load_sites: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<RadarSide, RadarInputError> {
+    let mut pieces = text.split_inclusive('\n');
+    if pieces.next().map(|p| p.trim_end_matches(['\r', '\n'])) != Some(RS2_HEADER) {
+        return Err(RadarInputError::BadHeader);
+    }
+    let sites_line = pieces
+        .next()
+        .ok_or(RadarInputError::MissingSitesRow)?
+        .trim_end_matches(['\r', '\n']);
+    let f: Vec<&str> = sites_line.split('\t').collect();
+    let [tag, digest, name] = f.as_slice() else {
+        return Err(if f.first() == Some(&SITES_TAG) {
+            RadarInputError::BadSitesRow("not three fields")
+        } else {
+            RadarInputError::MissingSitesRow
+        });
+    };
+    if *tag != SITES_TAG {
+        return Err(RadarInputError::MissingSitesRow);
+    }
+    if digest.len() != 64 || !digest.bytes().all(|b| hex_nibble(b).is_some()) {
+        return Err(RadarInputError::BadSitesRow(
+            "digest is not 64 lower-case hex digits",
+        ));
+    }
+    if !is_plain_file_name(name) {
+        return Err(RadarInputError::BadSitesRow(
+            "file name is not a plain name of letters, digits, dot, dash and underscore",
+        ));
+    }
+    let bytes = load_sites(name).map_err(RadarInputError::SitesFile)?;
+    let actual = oa_sha256::to_hex(&oa_sha256::sha256(&bytes));
+    if actual != *digest {
+        return Err(RadarInputError::DigestMismatch {
+            expected: (*digest).to_owned(),
+            actual,
+        });
+    }
+    let sites = parse_sites(&bytes)?;
+    let sites_sha256 = oa_sha256::sha256(&bytes);
+
+    let mut core = String::with_capacity(text.len());
+    core.push_str(RS1_HEADER);
+    core.push('\n');
+    let mut rows: Vec<RowRef> = Vec::new();
+    let mut arena: Vec<u8> = Vec::new();
+    let mut prior = 0i64;
+    let mut line_no = 2usize;
+    for piece in pieces {
+        line_no += 1;
+        let line = piece.trim_end_matches(['\r', '\n']);
+        if !line.starts_with(ROW_TAG) || line.as_bytes().get(ROW_TAG.len()) != Some(&b'\t') {
+            core.push_str(piece);
+            continue;
+        }
+        let row = parse_row(line, line_no)?;
+        if oa_sealed::in_sealed_window(row.receipt_ns) {
+            return Err(RadarInputError::SealedTimestamp { line: line_no });
+        }
+        if row.receipt_ns < prior {
+            return Err(RadarInputError::ReceiptRegression { line: line_no });
+        }
+        prior = row.receipt_ns;
+        if rows.len() as u64 >= MAX_RADAR_ROWS {
+            return Err(RadarInputError::TooManyRows {
+                rows: rows.len() as u64 + 1,
+                limit: MAX_RADAR_ROWS,
+            });
+        }
+        let offset = u32::try_from(arena.len()).map_err(|_| RadarInputError::TooManyRows {
+            rows: rows.len() as u64 + 1,
+            limit: MAX_RADAR_ROWS,
+        })?;
+        let len = u16::try_from(row.block.len()).map_err(|_| RadarInputError::BadRow {
+            line: line_no,
+            why: "block length",
+        })?;
+        arena.extend_from_slice(&row.block);
+        rows.push(RowRef {
+            receipt_ns: row.receipt_ns,
+            sac: row.sac,
+            sic: row.sic,
+            len,
+            offset,
+        });
+    }
+    Ok(RadarSide {
+        sites,
+        sites_sha256,
+        sites_name: (*name).to_owned(),
+        core,
+        rows,
+        arena,
+    })
+}
+
+/// Reads and splits the recording `bytes` that was read from `input`, if it is version 2; a
+/// version-1 recording (or any other text) gives `Ok(None)` and is for the ordinary reader. The
+/// site table is read from the recording's own directory through the sealed-path guard.
+pub fn prepare(bytes: &[u8], input: &Path) -> Result<Option<RadarSide>, String> {
+    let head = bytes.get(..RS2_HEADER.len()).unwrap_or(&[]);
+    if head != RS2_HEADER.as_bytes() || !matches!(bytes.get(RS2_HEADER.len()), Some(b'\n' | b'\r'))
+    {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "input not UTF-8".to_owned())?;
+    let dir = input.parent().unwrap_or(Path::new("."));
+    split(text, |name| {
+        crate::cli::read_guarded(&dir.join(name), MAX_SITE_TABLE_BYTES)
+    })
+    .map(Some)
+    .map_err(|e| e.to_string())
+}
+
+impl RadarSide {
+    /// The text the session reads: `OA-RS<TAB>1` and every ordinary row, byte for byte.
+    pub fn core_text(&self) -> &str {
+        &self.core
+    }
+
+    /// Radar rows in the recording.
+    pub fn row_count(&self) -> u64 {
+        self.rows.len() as u64
+    }
+
+    /// The SHA-256 of the site table.
+    pub fn sites_sha256(&self) -> [u8; 32] {
+        self.sites_sha256
+    }
+
+    /// The table's file name as the recording names it.
+    pub fn sites_name(&self) -> &str {
+        &self.sites_name
+    }
+
+    /// The site table.
+    pub fn sites(&self) -> &RadarSites {
+        &self.sites
+    }
+
+    /// Every row admitted: the final counts of each site (seen or not), one line each, after a
+    /// header, and a last line with the rows that name no site. For input-only staging, which has
+    /// no frames.
+    pub fn totals_tsv(&self) -> String {
+        let mut f = RadarFrames::new(self);
+        f.admit_through(i64::MAX);
+        let mut out = String::from("OA_REGIONAL_RADAR_INPUT\t1\nsac\tsic\trows\tplots\tunknown_source\tmissing_position\tmissing_time\tout_of_range\toutside_window\tsource_mismatch\tnot_one_record\tmalformed_blocks\tother_category\tmode_a_unusable\taltitude_unusable\n");
+        for (site, c) in self.sites.rows.iter().zip(&f.counts) {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                site.sac,
+                site.sic,
+                c.rows,
+                c.plots,
+                c.unknown_source,
+                c.missing_position,
+                c.missing_time,
+                c.out_of_range,
+                c.outside_window,
+                c.source_mismatch,
+                c.not_one_record,
+                c.malformed_blocks,
+                c.other_category,
+                c.mode_a_unusable,
+                c.altitude_unusable
+            ));
+        }
+        out.push_str(&format!(
+            "END\t{}\t{}\n",
+            self.rows.len(),
+            f.unknown_sensor_rows
+        ));
+        out
+    }
+
+    fn row(&self, i: usize) -> Option<RadarRow> {
+        let r = self.rows.get(i)?;
+        let start = r.offset as usize;
+        let block = self.arena.get(start..start + usize::from(r.len))?.to_vec();
+        Some(RadarRow {
+            receipt_ns: r.receipt_ns,
+            sac: r.sac,
+            sic: r.sic,
+            block,
+        })
+    }
+}
+
+/// Admits the radar rows in receipt order as frames pass and publishes each sensor's counts and
+/// feed state at each frame. A7.2: cold struct (one per session).
+#[derive(Debug)]
+pub struct RadarFrames<'a> {
+    side: &'a RadarSide,
+    next: usize,
+    counts: Vec<SensorCounts>,
+    last: Vec<Option<i64>>,
+    unknown_sensor_rows: u64,
+    out: String,
+    frames: u64,
+}
+
+impl<'a> RadarFrames<'a> {
+    pub fn new(side: &'a RadarSide) -> Self {
+        let n = side.sites.rows.len();
+        let mut out = String::from(FRAMES_HEADER);
+        out.push('\n');
+        out.push_str("sequence\treceipt_ns\tsac\tsic\tfeed\tlast_receipt_ns\tmissed_scans\trows\tplots\tunknown_source\tmissing_position\tmissing_time\tout_of_range\toutside_window\tsource_mismatch\tnot_one_record\tmalformed_blocks\tother_category\tmode_a_unusable\taltitude_unusable\n");
+        Self {
+            side,
+            next: 0,
+            counts: vec![SensorCounts::default(); n],
+            last: vec![None; n],
+            unknown_sensor_rows: 0,
+            out,
+            frames: 0,
+        }
+    }
+
+    fn admit_through(&mut self, receipt_ns: i64) {
+        while let Some(r) = self.side.rows.get(self.next) {
+            if r.receipt_ns > receipt_ns {
+                break;
+            }
+            if let (Some(row), Some(sensor)) = (
+                self.side.row(self.next),
+                self.side.sites.sensor(r.sac, r.sic),
+            ) {
+                if let (Some(c), Some(l)) = (self.counts.get_mut(sensor), self.last.get_mut(sensor))
+                {
+                    admit_row(&self.side.sites, &row, c);
+                    *l = Some(r.receipt_ns);
+                }
+            } else {
+                self.unknown_sensor_rows += 1;
+            }
+            self.next += 1;
+        }
+    }
+
+    /// Admits every radar row received at or before `receipt_ns` (a row at the frame's own
+    /// receipt time is counted in that frame, after the ordinary events of that receipt), then
+    /// writes one line for each sensor that has sent a row.
+    pub fn publish_frame(&mut self, sequence: u64, receipt_ns: i64) -> Result<(), RadarInputError> {
+        self.admit_through(receipt_ns);
+        self.frames += 1;
+        for (sensor, site) in self.side.sites.rows.iter().enumerate() {
+            let (Some(c), Some(&last)) = (self.counts.get(sensor), self.last.get(sensor)) else {
+                continue;
+            };
+            if last.is_none() {
+                continue;
+            }
+            let period = self.side.sites.period_ns(sensor);
+            let feed = feed_state(last, period, receipt_ns);
+            let missed = missed_scans(last, period, receipt_ns);
+            let last_text = last.map_or_else(|| "-".to_owned(), |t| t.to_string());
+            self.out.push_str(&format!(
+                "{sequence}\t{receipt_ns}\t{}\t{}\t{}\t{last_text}\t{missed}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                site.sac,
+                site.sic,
+                feed.name(),
+                c.rows,
+                c.plots,
+                c.unknown_source,
+                c.missing_position,
+                c.missing_time,
+                c.out_of_range,
+                c.outside_window,
+                c.source_mismatch,
+                c.not_one_record,
+                c.malformed_blocks,
+                c.other_category,
+                c.mode_a_unusable,
+                c.altitude_unusable,
+            ));
+        }
+        if self.out.len() > MAX_RADAR_FRAMES_BYTES {
+            return Err(RadarInputError::FramesFull {
+                bytes: self.out.len(),
+                limit: MAX_RADAR_FRAMES_BYTES,
+                frame: sequence,
+            });
+        }
+        Ok(())
+    }
+
+    /// Closes the table: the rows no frame reached are admitted and counted, then a trailer line
+    /// `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>rows_unknown_sensor<TAB>
+    /// sensors_seen<TAB>sensors_unseen`. Returns the table's text.
+    pub fn finish(mut self) -> String {
+        let before = self.next as u64;
+        self.admit_through(i64::MAX);
+        let after = self.next as u64 - before;
+        let seen = self.last.iter().filter(|l| l.is_some()).count();
+        let unseen = self.last.len() - seen;
+        self.out.push_str(&format!(
+            "END\t{}\t{}\t{after}\t{}\t{seen}\t{unseen}\n",
+            self.frames,
+            self.side.rows.len(),
+            self.unknown_sensor_rows
+        ));
+        self.out
+    }
+
+    /// The counts so far, in table order.
+    pub fn counts(&self) -> &[SensorCounts] {
+        &self.counts
+    }
+}
+
+#[cfg(test)]
+#[path = "radar_input_tests.rs"]
+mod tests;

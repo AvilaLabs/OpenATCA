@@ -795,9 +795,16 @@ fn run() -> Result<(), CliError> {
         oa_sealed::refuse_io(&request.audit_log).map_err(CliError::Io)?;
     }
     let bytes = read_input(&input, input_byte_limit(options.profile))?;
+    // A version-2 recording carries radar rows; the session reads its other rows exactly as
+    // they would be without them.
+    let radar =
+        oa_regional_session::radar_input::prepare(&bytes, &input).map_err(CliError::Runtime)?;
     match model {
-        Some(source) => oa_regional_session::cli::run_session_with_options_and_quarantine_release(
-            &bytes,
+        Some(source) => oa_regional_session::cli::run_session_with_radar(
+            oa_regional_session::cli::SessionInput {
+                bytes: &bytes,
+                radar: radar.as_ref(),
+            },
             &output,
             &source,
             &safety,
@@ -825,12 +832,31 @@ fn run() -> Result<(), CliError> {
             };
             let mut altitude_out_of_range = 0;
             let frames = parse_input_counted(
-                &bytes,
+                radar
+                    .as_ref()
+                    .map_or(bytes.as_slice(), |r| r.core_text().as_bytes()),
                 max_events,
                 max_events_per_receipt,
                 &mut altitude_out_of_range,
             )?;
-            write_report(&output, &frames, altitude_out_of_range)
+            write_report(&output, &frames, altitude_out_of_range)?;
+            if let Some(side) = &radar {
+                let path = output.join("radar-input.tsv");
+                oa_sealed::refuse_io(&path).map_err(CliError::Io)?;
+                // seal-allow: create-new staging output beside the report after its path passed the sealed guard
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(CliError::Io)?;
+                oa_sealed::Sealed::production()
+                    .verify_open(&path, &file)
+                    .map_err(CliError::Io)?;
+                file.write_all(side.totals_tsv().as_bytes())
+                    .and_then(|()| file.sync_all())
+                    .map_err(CliError::Io)?;
+            }
+            Ok(())
         }
     }
 }

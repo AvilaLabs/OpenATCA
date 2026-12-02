@@ -1,0 +1,322 @@
+//! Radar rows in a session's input (R3): the session computes the same with and without them,
+//! publishes per-sensor counts and feed state each frame, and refuses a wrong site table before
+//! it creates any output.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+use common::RunCopiedBinary;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use oa_asterix::cat048::{Cat048, FlightLevel048, Polar, Trd048};
+use oa_asterix::{encode_block, ms_to_time128, Block, Mode3a, SourceId};
+use oa_regional_session::radar_input::{serialize_row, RadarRow, SITES_HEADER};
+
+static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const SITES: &str = "sac\tsic\tname\tlat_deg\tlon_deg\theight_m\tperiod_s\tcoverage_nm\tbias_range_m\tbias_az_deg\n1\t0\t\t41.00000\t-87.00000\t30.0\t1\t200\t0.000\t0.00000\n1\t1\tORD\t41.50000\t-87.50000\t30.0\t1\t60\t0.000\t0.00000\n";
+
+fn scratch(tag: &str) -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("oa-radar-{tag}-{}-{nonce}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+fn block(sac: u8, sic: u8, time_ns: i64, rho: u16, code: Option<(u16, bool)>) -> Vec<u8> {
+    let ms = u32::try_from(time_ns / 1_000_000).unwrap();
+    let rec = Cat048 {
+        source: SourceId { sac, sic },
+        time_of_day: Some(ms_to_time128(ms)),
+        descriptor: Some(Trd048 {
+            typ: 2,
+            simulated: true,
+            ..Trd048::default()
+        }),
+        polar: Some(Polar { rho, theta: 4000 }),
+        mode3a: code.map(|(code, garbled)| Mode3a {
+            code,
+            garbled,
+            ..Mode3a::default()
+        }),
+        flight_level: Some(FlightLevel048 {
+            not_validated: false,
+            garbled: false,
+            raw: 400,
+        }),
+        ..Cat048::default()
+    };
+    encode_block(&Block::Cat048(vec![rec])).unwrap()
+}
+
+fn radar_row(t: i64, sac: u8, sic: u8, rho: u16, code: Option<(u16, bool)>) -> String {
+    serialize_row(&RadarRow {
+        receipt_ns: t,
+        sac,
+        sic,
+        block: block(sac, sic, t, rho, code),
+    })
+}
+
+const BASE: &str = include_str!("../examples/synthetic-session.tsv");
+
+/// The base recording with radar rows placed among its receipt groups (1 s to 8 s): after the
+/// events at 1 s (at 1.5 s), at the same receipt as the events at 2 s (the tie), a garbled
+/// code, an unknown source, and one after the last frame.
+fn v2_text(digest: &str) -> String {
+    let radar = [
+        radar_row(1_500_000_000, 1, 0, 3000, Some((0o1200, false))),
+        radar_row(2_000_000_000, 1, 1, 900, Some((0o7777, true))),
+        radar_row(2_000_000_000, 1, 0, 3001, None),
+        radar_row(4_500_000_000, 1, 0, 3002, None),
+        radar_row(5_000_000_000, 9, 9, 3000, None),
+        radar_row(60_000_000_000, 1, 1, 900, None),
+    ];
+    let mut out = format!("OA-RS\t2\nRADAR_SITES\t{digest}\tsites.tsv\n");
+    let mut pending = radar.iter().peekable();
+    for line in BASE.lines().skip(1) {
+        let receipt: i64 = line.split('\t').nth(1).unwrap().parse().unwrap();
+        // Radar rows strictly before an ordinary row come first; those at its receipt follow
+        // the ordinary rows of that receipt.
+        while let Some(r) = pending.next_if(|r| radar_receipt(r) < receipt) {
+            out.push_str(r);
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    for r in pending {
+        out.push_str(r);
+        out.push('\n');
+    }
+    out
+}
+
+fn radar_receipt(row: &str) -> i64 {
+    row.split('\t').nth(1).unwrap().parse().unwrap()
+}
+
+fn digest() -> String {
+    oa_sha256::to_hex(&oa_sha256::sha256(SITES.as_bytes()))
+}
+
+fn install(root: &Path) -> PathBuf {
+    let exe = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &exe).unwrap();
+    exe
+}
+
+fn run(exe: &Path, args: &[&str], input: &Path, out: &Path) -> std::process::Output {
+    Command::new(exe)
+        .args(args)
+        .arg("--input")
+        .arg(input)
+        .arg("--out")
+        .arg(out)
+        .output_retrying()
+        .unwrap()
+}
+
+#[test]
+fn the_ordinary_rows_of_a_radar_recording_are_the_base_recording_byte_for_byte() {
+    // The tie rule of the fixture: the radar rows at 2 s follow the ordinary rows of 2 s.
+    let text = v2_text(&digest());
+    let lines: Vec<&str> = text.lines().collect();
+    let pos = |f: &str| lines.iter().rposition(|l| l.contains(f)).unwrap();
+    assert!(pos("RADAR\t2000000000\t1\t1") > pos("\t2000000000\t2000000000\t4\tSURVEILLANCE"));
+    let side =
+        oa_regional_session::radar_input::split(&text, |_| Ok(SITES.as_bytes().to_vec())).unwrap();
+    assert_eq!(side.core_text(), BASE);
+    assert_eq!(side.row_count(), 6);
+    let _ = SITES_HEADER;
+}
+
+#[test]
+fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("same");
+    let exe = install(&root);
+    let v1 = root.join("base.tsv");
+    fs::write(&v1, BASE).unwrap();
+    let v2_dir = root.join("with");
+    fs::create_dir(&v2_dir).unwrap();
+    let v2 = v2_dir.join("radar.tsv");
+    fs::write(&v2, v2_text(&digest())).unwrap();
+    fs::write(v2_dir.join("sites.tsv"), SITES).unwrap();
+
+    let (a, b) = (root.join("a"), root.join("b"));
+    for (input, out) in [(&v1, &a), (&v2, &b)] {
+        let r = run(&exe, &["run", "--synthetic-model"], input, out);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    }
+    // Every frame, picture and report the base run wrote, the radar run wrote identically.
+    let mut compared = 0;
+    for entry in fs::read_dir(&a).unwrap() {
+        let name = entry.unwrap().file_name();
+        let n = name.to_string_lossy().to_string();
+        if matches!(n.as_str(), "manifest.tsv" | "COMPLETE" | "settings.tsv") {
+            continue;
+        }
+        assert_eq!(
+            fs::read(a.join(&name)).unwrap(),
+            fs::read(b.join(&name)).unwrap(),
+            "{n}"
+        );
+        compared += 1;
+    }
+    assert!(compared > 10, "{compared}");
+    // The radar run has one more file; the settings differ by the radar lines alone.
+    let extra: Vec<String> = fs::read_dir(&b)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| !a.join(n).exists())
+        .collect();
+    assert_eq!(extra, ["radar-frames.tsv"]);
+    let sa = fs::read_to_string(a.join("settings.tsv")).unwrap();
+    let sb = fs::read_to_string(b.join("settings.tsv")).unwrap();
+    let radar_lines = format!(
+        "radar_sites_sha256\t{}\nradar_rows\t6\nradar_use\tCOUNTED_NOT_TRACKED\n",
+        digest()
+    );
+    assert_eq!(sb.replace(&radar_lines, ""), sa);
+    assert_ne!(sb, sa);
+    // The manifest binds the whole file (radar rows included) and the radar table; the marker
+    // binds the manifest.
+    let m = fs::read_to_string(b.join("manifest.tsv")).unwrap();
+    let frames = fs::read(b.join("radar-frames.tsv")).unwrap();
+    assert!(m.contains(&format!(
+        "input_sha256\t{}\n",
+        oa_sha256::to_hex(&oa_sha256::sha256(&fs::read(&v2).unwrap()))
+    )));
+    assert!(m.contains(&format!(
+        "radar_frames\tradar-frames.tsv\t{}\n",
+        oa_sha256::to_hex(&oa_sha256::sha256(&frames))
+    )));
+    assert_eq!(
+        fs::read_to_string(b.join("COMPLETE")).unwrap().trim(),
+        oa_sha256::to_hex(&oa_sha256::sha256(m.as_bytes()))
+    );
+    assert!(!fs::read_to_string(a.join("manifest.tsv"))
+        .unwrap()
+        .contains("radar"));
+
+    // The per-frame table: header, one line per seen sensor per frame, a trailer.
+    let table = String::from_utf8(frames).unwrap();
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .skip(2)
+        .map(|l| l.split('\t').collect())
+        .collect();
+    let at = |receipt: &str, sic: &str| {
+        rows.iter()
+            .find(|r| r[1] == receipt && r[3] == sic && r[2] == "1")
+            .map(|r| r.to_vec())
+    };
+    // 1 s: no row yet. 2 s: the 1.5 s row and the two at 2 s (equal receipt counted in that
+    // frame): sensor 1/0 has 2 rows, 1/1 has 1 (garbled code dropped).
+    assert_eq!(at("1000000000", "0"), None);
+    let s10 = at("2000000000", "0").unwrap();
+    assert_eq!(s10[4..9], ["UP", "2000000000", "0", "2", "2"]);
+    let s11 = at("2000000000", "1").unwrap();
+    assert_eq!(s11[4..9], ["UP", "2000000000", "0", "1", "1"]);
+    assert_eq!(s11[18], "1"); // mode_a_unusable
+                              // 8 s: 1/0's latest row was 4.5 s (3.5 s ago, 3 periods of 1 s: lost) and 1/1's 2 s (6 s
+                              // ago: lost, 6 missed scans).
+    assert_eq!(at("8000000000", "0").unwrap()[4], "LOST");
+    assert_eq!(at("8000000000", "0").unwrap()[6], "3");
+    assert_eq!(at("8000000000", "1").unwrap()[4], "LOST");
+    assert_eq!(at("8000000000", "1").unwrap()[6], "6");
+    // 4 s: 1/0's latest row was at 2 s: 2 s ago, up with 2 missed scans.
+    assert_eq!(at("4000000000", "0").unwrap()[4], "UP");
+    assert_eq!(at("4000000000", "0").unwrap()[6], "2");
+    // Trailer: 6 rows; the 60 s row is after the last frame, the 9/9 row names no site.
+    let end = table.lines().last().unwrap();
+    assert_eq!(
+        end.split('\t').collect::<Vec<_>>()[2..],
+        ["6", "1", "1", "2", "0"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_wrong_malformed_or_duplicate_site_table_refuses_the_session_before_any_output() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("refuse");
+    let exe = install(&root);
+    let dup = format!("{SITES}1\t0\t\t41.00000\t-87.00000\t30.0\t1\t200\t0.000\t0.00000\n");
+    let cases: [(&str, String, &str); 4] = [
+        (
+            "wrong digest",
+            SITES.replace("ORD", "ORX"),
+            "digest differs",
+        ),
+        ("malformed", "not a table".to_owned(), "line 1"),
+        ("duplicate", dup, "repeats SAC/SIC 1/0"),
+        ("missing", String::new(), "radar site table"),
+    ];
+    for (i, (why, table, expect)) in cases.iter().enumerate() {
+        let dir = root.join(format!("c{i}"));
+        fs::create_dir(&dir).unwrap();
+        let named = match *why {
+            "wrong digest" | "missing" => digest(),
+            _ => oa_sha256::to_hex(&oa_sha256::sha256(table.as_bytes())),
+        };
+        let input = dir.join("radar.tsv");
+        fs::write(&input, v2_text(&named)).unwrap();
+        if *why != "missing" {
+            fs::write(dir.join("sites.tsv"), table).unwrap();
+        }
+        let out = dir.join("out");
+        let r = run(&exe, &["run", "--synthetic-model"], &input, &out);
+        assert!(!r.status.success(), "{why}");
+        let err = String::from_utf8_lossy(&r.stderr);
+        assert!(err.contains(expect), "{why}: {err}");
+        assert!(!out.exists(), "{why}: no partial output");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn input_staging_reports_the_same_and_adds_the_radar_totals() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("stage");
+    let exe = install(&root);
+    let v1 = root.join("base.tsv");
+    fs::write(&v1, BASE).unwrap();
+    let dir = root.join("with");
+    fs::create_dir(&dir).unwrap();
+    let v2 = dir.join("radar.tsv");
+    fs::write(&v2, v2_text(&digest())).unwrap();
+    fs::write(dir.join("sites.tsv"), SITES).unwrap();
+    let (a, b) = (root.join("a"), root.join("b"));
+    for (input, out) in [(&v1, &a), (&v2, &b)] {
+        let r = run(&exe, &["stage"], input, out);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    }
+    assert_eq!(
+        fs::read(a.join("session-report.tsv")).unwrap(),
+        fs::read(b.join("session-report.tsv")).unwrap()
+    );
+    let totals = fs::read_to_string(b.join("radar-input.tsv")).unwrap();
+    let lines: Vec<&str> = totals.lines().collect();
+    assert_eq!(lines[0], "OA_REGIONAL_RADAR_INPUT\t1");
+    // Sensor 1/0 sent 3 rows (all plots), 1/1 sent 2 (a garbled code dropped), and one row names
+    // no site.
+    assert_eq!(
+        lines[2].split('\t').collect::<Vec<_>>()[..4],
+        ["1", "0", "3", "3"]
+    );
+    assert_eq!(
+        lines[3].split('\t').collect::<Vec<_>>()[..4],
+        ["1", "1", "2", "2"]
+    );
+    assert_eq!(lines[3].split('\t').nth(13), Some("1"));
+    assert_eq!(lines[4], "END\t6\t1");
+    fs::remove_dir_all(root).unwrap();
+}
