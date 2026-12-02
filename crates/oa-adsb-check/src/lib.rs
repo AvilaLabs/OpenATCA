@@ -784,17 +784,15 @@ impl<const N: usize> CheckTable<N> {
     /// Where `address` is, or where it would go.
     fn locate(&self, address: u32) -> Result<usize, usize> {
         let live = self.slots.get(..self.len).unwrap_or(&[]);
-        let mut pos = 0;
-        for slot in live {
+        for (pos, slot) in live.iter().enumerate() {
             if slot.address == address {
                 return Ok(pos);
             }
             if slot.address > address {
-                break;
+                return Err(pos);
             }
-            pos += 1;
         }
-        Err(pos)
+        Err(live.len())
     }
 
     /// The index of the entry for `address`, made if there is none. A full table gives way only
@@ -854,6 +852,12 @@ impl<const N: usize> CheckTable<N> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
 

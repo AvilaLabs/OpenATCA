@@ -218,7 +218,7 @@ fn fields() -> Vec<Field> {
         2000.0,
     );
     radius.bad_high_reason = RadiusImplausible;
-    vec![
+    let mut all = vec![
         positive(
             |i, v| i.c.gate_sigmas = v,
             ConfigGateNotFinite,
@@ -281,6 +281,14 @@ fn fields() -> Vec<Field> {
             MAX_SPEED_MPS,
         ),
         radius,
+    ];
+    all.extend(plot_fields());
+    all
+}
+
+fn plot_fields() -> Vec<Field> {
+    use Refusal::*;
+    vec![
         closed(
             |i, v| i.p.site_latitude_deg = v,
             SitePositionNotFinite,

@@ -297,7 +297,7 @@ fn the_oldest_stale_entry_is_replaced_and_the_lower_address_wins_a_tie() {
         obs(&mut t, a, T0, true, &c).unwrap();
     }
     obs(&mut t, 25, past, true, &c).unwrap();
-    assert_eq!(addresses(&t), vec![20, 25, 30]);
+    assert_eq!(addresses(&t), [20, 25, 30]);
     assert_eq!(t.state(10, past, &c), None);
     // The oldest goes, whatever its address: 30 is oldest.
     let mut t = CheckTable::<3>::new();
@@ -305,21 +305,21 @@ fn the_oldest_stale_entry_is_replaced_and_the_lower_address_wins_a_tie() {
     obs(&mut t, 20, T0 + 3 * SEC, true, &c).unwrap();
     obs(&mut t, 30, T0, true, &c).unwrap();
     obs(&mut t, 15, T0 + 70 * SEC, true, &c).unwrap();
-    assert_eq!(addresses(&t), vec![10, 15, 20]);
+    assert_eq!(addresses(&t), [10, 15, 20]);
     // A tie for oldest between 20 and 30: 20 goes, not the younger 10.
     let mut t = CheckTable::<3>::new();
     obs(&mut t, 10, T0 + SEC, true, &c).unwrap();
     obs(&mut t, 20, T0, true, &c).unwrap();
     obs(&mut t, 30, T0, true, &c).unwrap();
     obs(&mut t, 99, T0 + 70 * SEC, true, &c).unwrap();
-    assert_eq!(addresses(&t), vec![10, 30, 99]);
+    assert_eq!(addresses(&t), [10, 30, 99]);
     // The same tie, entered in the other order.
     let mut t = CheckTable::<3>::new();
     obs(&mut t, 30, T0, true, &c).unwrap();
     obs(&mut t, 20, T0, true, &c).unwrap();
     obs(&mut t, 10, T0 + SEC, true, &c).unwrap();
     obs(&mut t, 5, T0 + 70 * SEC, true, &c).unwrap();
-    assert_eq!(addresses(&t), vec![5, 10, 30]);
+    assert_eq!(addresses(&t), [5, 10, 30]);
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn a_suspect_is_never_replaced_even_when_stale() {
     let later = T0 + 61 * SEC;
     // Only 20 is stale and not suspect.
     obs(&mut t, 5, later, true, &c).unwrap();
-    assert_eq!(addresses(&t), vec![5, 10, 30]);
+    assert_eq!(addresses(&t), [5, 10, 30]);
     assert_eq!(t.state(10, later, &c), Some(State::Stale));
     assert_eq!(t.state(30, later, &c), Some(State::Stale));
     // Now every other entry is suspect or fresh: the next new address is refused.
@@ -365,7 +365,7 @@ fn a_suspect_is_never_replaced_even_when_stale() {
     let much_later = later + 1_000 * SEC;
     assert!(obs(&mut t, 7, much_later, true, &c).is_ok());
     // (5 went stale, was not suspect, and was replaced; 10 and 30 stay.)
-    assert_eq!(addresses(&t), vec![7, 10, 30]);
+    assert_eq!(addresses(&t), [7, 10, 30]);
     assert_eq!(
         obs(&mut t, 8, much_later, true, &c),
         Err(Refusal::TableFull)
@@ -386,7 +386,7 @@ fn a_suspect_that_recovers_may_be_replaced_once_stale() {
     assert_eq!(t.state(10, T0, &c), Some(State::Agrees));
     let past = T0 + 60 * SEC + 1;
     assert!(obs(&mut t, 20, past, true, &c).is_ok());
-    assert_eq!(addresses(&t), vec![20]);
+    assert_eq!(addresses(&t), [20]);
 }
 
 struct Rng(u64);
@@ -461,7 +461,7 @@ fn the_replacement_choice_does_not_depend_on_the_order_of_the_calls() {
         }
         obs(&mut t, 99, T0 + 61 * SEC, true, &c).unwrap();
         let now = addresses(&t);
-        assert_eq!(now, vec![20, 30, 40, 99]);
+        assert_eq!(now, [20, 30, 40, 99]);
         if let Some(f) = &first {
             assert_eq!(f, &now);
         }

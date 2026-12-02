@@ -89,7 +89,8 @@ fn the_report_altitude_wins_over_the_plot_height_and_the_plot_height_fills_in() 
     assert_near(r.predicted_range_m, NORTH_RANGE, RANGE_TOL);
     plot.height_ft = Some(30_000.0);
     let r = run(&rep, &plot, &config());
-    assert!((r.predicted_range_m - NORTH_RANGE).abs() > 1000.0);
+    // 30 000 ft instead of 10 000 ft puts the target 388 m farther.
+    assert_near(r.predicted_range_m, 111029.92480912466, RANGE_TOL);
 }
 
 #[test]

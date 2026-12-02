@@ -110,56 +110,73 @@ fn wrap(d: f64) -> f64 {
     }
 }
 
-#[test]
-fn twenty_thousand_aircraft_against_the_separate_reference() {
-    let mut rng = Rng(0x0AD5_B202_6001);
-    let mut cfg = config();
-    cfg.max_age_ns = 30 * SEC;
-    let k = RADIUS_95_PER_SIGMA;
-    let (mut range_in, mut range_out, mut az_in, mut az_out) = (0, 0, 0, 0);
-    let (mut both_in, mut ambiguous) = (0, 0);
-    let mut moving = 0;
-    let mut from_plot_height = 0;
-    for n in 0..COUNT {
-        let site_lat = rng.between(-60.0, 60.0);
-        let site_lon = rng.between(-179.0, 179.0);
-        let site_h = rng.between(0.0, 1500.0);
-        let sign = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
-        let lat = site_lat + sign * rng.between(0.05, 2.5);
-        let mut lon = site_lon + rng.between(-2.5, 2.5);
-        if lon > 180.0 {
-            lon -= 360.0;
-        } else if lon < -180.0 {
-            lon += 360.0;
-        }
-        let alt_ft = rng.between(0.0, 45_000.0);
-        let has_velocity = rng.unit() < 0.5;
-        let (velocity, dt_s) = if has_velocity {
-            moving += 1;
-            (
-                Some(Velocity {
-                    east_mps: rng.between(-300.0, 300.0),
-                    north_mps: rng.between(-300.0, 300.0),
-                }),
-                rng.between(-20.0, 20.0),
-            )
-        } else {
-            (None, rng.between(-4.0, 4.0))
+/// One synthetic aircraft, its plot and the reference values for them.
+struct Case {
+    report: Report,
+    plot: Plot,
+    ref_range: f64,
+    ref_az: f64,
+    ref_range_bound: f64,
+    ref_az_bound: f64,
+    sigma: f64,
+    plot_height_used: bool,
+}
+
+fn make_case(rng: &mut Rng, n: usize) -> Case {
+    let site_lat = rng.between(-60.0, 60.0);
+    let site_lon = rng.between(-179.0, 179.0);
+    let site_h = rng.between(0.0, 1500.0);
+    let sign = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+    let lat = site_lat + sign * rng.between(0.05, 2.5);
+    let mut lon = site_lon + rng.between(-2.5, 2.5);
+    if lon > 180.0 {
+        lon -= 360.0;
+    } else if lon < -180.0 {
+        lon += 360.0;
+    }
+    let alt_ft = rng.between(0.0, 45_000.0);
+    let (velocity, dt_s) = if rng.unit() < 0.5 {
+        let v = Velocity {
+            east_mps: rng.between(-300.0, 300.0),
+            north_mps: rng.between(-300.0, 300.0),
         };
-        let plot_ns = (T0 as i64 + (dt_s * 1e9).round() as i64) as u64;
-        let report_altitude = rng.unit() < 0.7;
-        let plot_height = if report_altitude {
-            (rng.unit() < 0.5).then(|| rng.between(0.0, 45_000.0))
-        } else {
-            from_plot_height += 1;
-            Some(alt_ft)
-        };
-        let radius = rng.between(5.0, 1500.0);
-        let range_sigma = rng.between(10.0, 150.0);
-        let az_sigma = rng.between(2.0e-4, 3.0e-3);
-        let range_bias = rng.between(0.0, 50.0);
-        let az_bias = rng.between(0.0, 1.0e-3);
-        let report = Report {
+        (Some(v), rng.between(-20.0, 20.0))
+    } else {
+        (None, rng.between(-4.0, 4.0))
+    };
+    let plot_ns = (T0 as i64 + (dt_s * 1e9).round() as i64) as u64;
+    let report_altitude = rng.unit() < 0.7;
+    let plot_height = if report_altitude {
+        (rng.unit() < 0.5).then(|| rng.between(0.0, 45_000.0))
+    } else {
+        Some(alt_ft)
+    };
+    let radius = rng.between(5.0, 1500.0);
+    let range_sigma = rng.between(10.0, 150.0);
+    let az_sigma = rng.between(2.0e-4, 3.0e-3);
+    let range_bias = rng.between(0.0, 50.0);
+    let az_bias = rng.between(0.0, 1.0e-3);
+    // The reference's age is the integer difference of the times, as the crate takes it.
+    let age_s = (plot_ns as i64 - T0 as i64) as f64 / 1e9;
+    let carry = velocity.map_or((0.0, 0.0), |v| (v.east_mps * age_s, v.north_mps * age_s));
+    let (ref_range, ref_az, ground) = reference(
+        [site_lat, site_lon, site_h],
+        [lat, lon, alt_ft * 0.3048],
+        carry,
+    );
+    // The bounds, from the formulas written out again.
+    let sigma = radius / RADIUS_95_PER_SIGMA;
+    let ref_range_bound = 3.0 * (range_sigma * range_sigma + sigma * sigma).sqrt() + range_bias;
+    let t = (sigma / ground).min(PI);
+    let ref_az_bound = 3.0 * (az_sigma * az_sigma + t * t).sqrt() + az_bias;
+    // The plot is off by up to 1.5 bounds either way.
+    let range_m = (ref_range + rng.between(-1.0, 1.0) * 1.5 * ref_range_bound).max(1.0);
+    let mut az = (ref_az + rng.between(-1.0, 1.0) * 1.5 * ref_az_bound).rem_euclid(TAU);
+    if az >= TAU {
+        az = 0.0;
+    }
+    Case {
+        report: Report {
             address: (n as u32) & MAX_ADDRESS,
             time_ns: T0,
             latitude_deg: lat,
@@ -167,27 +184,8 @@ fn twenty_thousand_aircraft_against_the_separate_reference() {
             altitude_ft: report_altitude.then_some(alt_ft),
             velocity,
             radius_95_m: Some(radius),
-        };
-        // The reference's age is the integer difference of the times, as the crate takes it.
-        let age_s = (plot_ns as i64 - T0 as i64) as f64 / 1e9;
-        let carry = velocity.map_or((0.0, 0.0), |v| (v.east_mps * age_s, v.north_mps * age_s));
-        let (ref_range, ref_az, ground) = reference(
-            [site_lat, site_lon, site_h],
-            [lat, lon, alt_ft * 0.3048],
-            carry,
-        );
-        // The bounds, from the formulas written out again.
-        let s = radius / k;
-        let ref_range_bound = 3.0 * (range_sigma * range_sigma + s * s).sqrt() + range_bias;
-        let t = (s / ground).min(PI);
-        let ref_az_bound = 3.0 * (az_sigma * az_sigma + t * t).sqrt() + az_bias;
-        let range_m = (ref_range + rng.between(-1.0, 1.0) * 1.5 * ref_range_bound).max(1.0);
-        let off = rng.between(-1.0, 1.0) * 1.5 * ref_az_bound;
-        let mut az = (ref_az + off).rem_euclid(TAU);
-        if az >= TAU {
-            az = 0.0;
-        }
-        let plot = Plot {
+        },
+        plot: Plot {
             site_latitude_deg: site_lat,
             site_longitude_deg: site_lon,
             site_height_m: site_h,
@@ -199,91 +197,96 @@ fn twenty_thousand_aircraft_against_the_separate_reference() {
             azimuth_sigma_rad: az_sigma,
             range_bias_bound_m: range_bias,
             azimuth_bias_bound_rad: az_bias,
-        };
-        let r = residual(&report, &plot, &cfg).unwrap_or_else(|e| panic!("aircraft {n}: {e:?}"));
-
-        assert!(
-            (r.predicted_range_m - ref_range).abs() <= 1e-6,
-            "aircraft {n}"
-        );
-        assert!(
-            wrap(r.predicted_azimuth_rad - ref_az).abs() <= 1e-9,
-            "aircraft {n}"
-        );
-        let ref_range_diff = range_m - ref_range;
-        let ref_az_diff = wrap(az - ref_az);
-        assert!(
-            (r.range_diff_m - ref_range_diff).abs() <= 1e-6,
-            "aircraft {n}"
-        );
-        assert!(
-            wrap(r.azimuth_diff_rad - ref_az_diff).abs() <= 1e-9,
-            "aircraft {n}"
-        );
-        assert!(
-            (r.range_bound_m - ref_range_bound).abs() <= 1e-9 * ref_range_bound,
-            "aircraft {n}"
-        );
-        assert!(
-            (r.azimuth_bound_rad - ref_az_bound).abs() <= 1e-9 * ref_az_bound,
-            "aircraft {n}"
-        );
-        assert!((r.position_sigma_m - s).abs() <= 1e-12 * s, "aircraft {n}");
-        assert!(r.azimuth_diff_rad.abs() <= PI);
-
-        // The flags follow the reference except within the tolerance of a bound.
-        let range_margin = (ref_range_diff.abs() - ref_range_bound).abs();
-        let az_margin = (ref_az_diff.abs() - ref_az_bound).abs();
-        if range_margin > 1e-6 {
-            assert_eq!(
-                r.range_inside,
-                ref_range_diff.abs() <= ref_range_bound,
-                "aircraft {n}"
-            );
-        } else {
-            ambiguous += 1;
-        }
-        if az_margin > 1e-9 {
-            assert_eq!(
-                r.azimuth_inside,
-                ref_az_diff.abs() <= ref_az_bound,
-                "aircraft {n}"
-            );
-        } else {
-            ambiguous += 1;
-        }
-        assert_eq!(r.inside(), r.range_inside && r.azimuth_inside);
-        if r.range_inside {
-            range_in += 1;
-        } else {
-            range_out += 1;
-        }
-        if r.azimuth_inside {
-            az_in += 1;
-        } else {
-            az_out += 1;
-        }
-        if r.inside() {
-            both_in += 1;
-        }
+        },
+        ref_range,
+        ref_az,
+        ref_range_bound,
+        ref_az_bound,
+        sigma,
+        plot_height_used: !report_altitude,
     }
-    // The offsets are 1.5 bounds wide, so a third of the plots should be outside in each axis.
+}
+
+/// Checks the crate's residual of `c` against the reference. Returns the number of flags that
+/// were too close to a bound to compare.
+fn check_case(n: usize, c: &Case, r: &Residual) -> usize {
     assert!(
-        range_in >= 10_000 && range_out >= 5_000,
-        "range {range_in} in, {range_out} out"
+        (r.predicted_range_m - c.ref_range).abs() <= 1e-6,
+        "aircraft {n}"
     );
     assert!(
-        az_in >= 10_000 && az_out >= 5_000,
-        "azimuth {az_in} in, {az_out} out"
+        wrap(r.predicted_azimuth_rad - c.ref_az).abs() <= 1e-9,
+        "aircraft {n}"
+    );
+    let ref_range_diff = c.plot.range_m - c.ref_range;
+    let ref_az_diff = wrap(c.plot.azimuth_rad - c.ref_az);
+    assert!(
+        (r.range_diff_m - ref_range_diff).abs() <= 1e-6,
+        "aircraft {n}"
+    );
+    assert!(
+        wrap(r.azimuth_diff_rad - ref_az_diff).abs() <= 1e-9,
+        "aircraft {n}"
+    );
+    let (rb, ab) = (c.ref_range_bound, c.ref_az_bound);
+    assert!((r.range_bound_m - rb).abs() <= 1e-9 * rb, "aircraft {n}");
+    assert!(
+        (r.azimuth_bound_rad - ab).abs() <= 1e-9 * ab,
+        "aircraft {n}"
+    );
+    assert!(
+        (r.position_sigma_m - c.sigma).abs() <= 1e-12 * c.sigma,
+        "aircraft {n}"
+    );
+    assert!(r.azimuth_diff_rad.abs() <= PI);
+    // The flags follow the reference except within the tolerance of a bound.
+    let mut close = 0;
+    if (ref_range_diff.abs() - rb).abs() > 1e-6 {
+        assert_eq!(r.range_inside, ref_range_diff.abs() <= rb, "aircraft {n}");
+    } else {
+        close += 1;
+    }
+    if (ref_az_diff.abs() - ab).abs() > 1e-9 {
+        assert_eq!(r.azimuth_inside, ref_az_diff.abs() <= ab, "aircraft {n}");
+    } else {
+        close += 1;
+    }
+    assert_eq!(r.inside(), r.range_inside && r.azimuth_inside);
+    close
+}
+
+#[test]
+fn twenty_thousand_aircraft_against_the_separate_reference() {
+    let mut rng = Rng(0x0AD5_B202_6001);
+    let mut cfg = config();
+    cfg.max_age_ns = 30 * SEC;
+    let (mut range_in, mut az_in, mut both_in) = (0_usize, 0_usize, 0_usize);
+    let (mut close, mut moving, mut from_plot_height) = (0_usize, 0_usize, 0_usize);
+    for n in 0..COUNT {
+        let c = make_case(&mut rng, n);
+        let r =
+            residual(&c.report, &c.plot, &cfg).unwrap_or_else(|e| panic!("aircraft {n}: {e:?}"));
+        close += check_case(n, &c, &r);
+        range_in += usize::from(r.range_inside);
+        az_in += usize::from(r.azimuth_inside);
+        both_in += usize::from(r.inside());
+        moving += usize::from(c.report.velocity.is_some());
+        from_plot_height += usize::from(c.plot_height_used);
+    }
+    // The offsets are 1.5 bounds wide, so a third of the plots are outside in each axis.
+    assert!(
+        range_in >= 10_000 && COUNT - range_in >= 5_000,
+        "range {range_in} in"
+    );
+    assert!(
+        az_in >= 10_000 && COUNT - az_in >= 5_000,
+        "azimuth {az_in} in"
     );
     assert!(
         (6_000..=COUNT - 8_000).contains(&both_in),
         "{both_in} inside both"
     );
-    assert!(
-        ambiguous <= 5,
-        "{ambiguous} flags within the tolerance of a bound"
-    );
+    assert!(close <= 5, "{close} flags within the tolerance of a bound");
     assert!((9_000..=11_000).contains(&moving), "{moving} moving");
     assert!(
         from_plot_height >= 5_000,
