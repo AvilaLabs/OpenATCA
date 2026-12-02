@@ -410,7 +410,7 @@ pub fn icao_route_revision(
     })
 }
 
-fn valid_refusal_key(key: t::FlightKey) -> bool {
+pub(crate) fn valid_refusal_key(key: t::FlightKey) -> bool {
     key.gufi.iter().any(|&byte| byte != 0)
         && (1..=0x00ff_ffff).contains(&key.aircraft_address)
         && crate::input::is_valid_centre_code(&key.centre)
@@ -539,8 +539,10 @@ pub(crate) fn route_admit_batch(
             continue;
         };
         let key = event_key(event, plan_id);
+        // A route with no usable full key is quarantined by the step without a fence; it can
+        // match no stored route, so it takes no revision or fence slot and never refuses the batch.
         if !valid_refusal_key(key) {
-            return Err("cannot process filed route without a valid full flight key".into());
+            continue;
         }
         filed += 1;
         if !store
@@ -587,7 +589,9 @@ pub fn route_stage_event(
             let refuse =
                 |reason| refuse_filed_route(store, event, plan_id, &text, text_len, reason);
             if !valid_refusal_key(event_key(event, plan_id)) {
-                return Err("cannot process filed route without a valid full flight key".into());
+                // No key, so no stored route to shadow and nothing to fence: quarantine the item
+                // alone (a bad plan is set aside, never a reason to stop the step).
+                return Ok(cursor_refusal(oa_quarantine::REASON_INPUT_INVALID));
             }
             if event.source != SourceKind::Route {
                 return refuse(oa_quarantine::REASON_INPUT_INVALID);
@@ -838,7 +842,7 @@ pub fn flight_key(view: &SharedFlightView) -> t::FlightKey {
     }
 }
 
-fn event_key(event: &NormalizedEvent, plan_id: [u8; 12]) -> t::FlightKey {
+pub(crate) fn event_key(event: &NormalizedEvent, plan_id: [u8; 12]) -> t::FlightKey {
     t::FlightKey {
         gufi: event.identity.flight_gufi.to_be_bytes(),
         aircraft_address: event.identity.aircraft_address,
@@ -2011,17 +2015,19 @@ mod admit_batch_tests {
 
     // REQ: OA-REG-018
     #[test]
-    fn a_filed_route_without_a_full_key_is_refused_whatever_the_room() {
-        let store = route_store_new_with_capacity([0; 32], 4, false);
+    fn a_filed_route_without_a_full_key_takes_no_room_and_does_not_refuse_the_batch() {
+        let store = route_store_new_with_capacity([0; 32], 1, false);
         let mut event = filed(1, 1);
         event.identity.flight_gufi = 0;
-        assert_eq!(
-            route_admit_batch(&store, &[event]).unwrap_err(),
-            "cannot process filed route without a valid full flight key"
-        );
+        // Room for one fenced route remains whatever number of keyless routes are offered.
+        assert!(route_admit_batch(&store, &[event, event, filed(1, 1)]).is_ok());
         let mut event = filed(1, 1);
         event.identity.aircraft_address = 0;
-        assert!(route_admit_batch(&store, &[event]).is_err());
+        assert!(route_admit_batch(&store, &[event]).is_ok());
+        assert!(matches!(
+            route_stage_event(&store, &crate::cli::synthetic_model().unwrap(), &event),
+            Ok(RouteStage::Refusal { fence: None, .. })
+        ));
         assert!(route_admit_batch(&store, &[]).is_ok());
     }
 }

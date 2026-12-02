@@ -44,7 +44,11 @@ fn native_zau_route_key_reaches_consumer_and_malformed_centres_refuse() {
     for centre in [*b"Z\0AU", [0; 4], *b"ZA!0"] {
         let mut invalid = file_route(gufi, PLAN, 2, 2_000, 2_000, ROUTE_TEXT);
         invalid.centre = centre;
-        assert!(route_stage_event(&store, &model, &invalid).is_err());
+        // No usable key: set aside alone with no fence, never an error that stops the step.
+        assert!(matches!(
+            route_stage_event(&store, &model, &invalid),
+            Ok(oa_regional_session::route::RouteStage::Refusal { fence: None, .. })
+        ));
         assert_eq!(store.revisions.len(), admitted_revisions);
     }
 }

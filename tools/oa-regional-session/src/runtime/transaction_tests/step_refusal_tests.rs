@@ -181,24 +181,8 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
         "this runtime transaction slice has no quarantine source mapping"
     );
 
-    // A filed route without a full flight key.
-    let error = refused_then_continued(
-        runtime,
-        &first(),
-        &batch(
-            2,
-            vec![position(2, 1, 0xabc), {
-                let mut event = filed_route(2, 1, 1);
-                event.identity.flight_gufi = 0;
-                event
-            }],
-        ),
-        &next,
-    );
-    assert_eq!(
-        error,
-        "cannot process filed route without a valid full flight key"
-    );
+    // A filed route without a full flight key is no longer a step refusal: it is set aside alone
+    // (see `a_filed_route_without_a_full_key_is_quarantined_and_its_batch_commits`).
 
     // A frame time off the second grid and one more than a minute after the last frame.
     let error = refused_then_continued(
@@ -549,4 +533,53 @@ fn the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items() {
         regional_step(&mut engine, &batch(1, events)).unwrap_err(),
         "cutoff accounting: ReceiptGroupFull"
     );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn the_strip_line_names_the_flight_and_the_reason_and_is_absent_when_nothing_was_refused() {
+    assert_eq!(refused_input_notice(&[]), None);
+    let route = filed_route(1, 1, 7);
+    assert_eq!(
+        refused_item_line(&route, oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
+        "PLAN00000001 ROUTE REFUSED"
+    );
+    assert_eq!(
+        refused_item_line(&route, oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS),
+        "PLAN00000001 AMBIGUOUS FIX"
+    );
+    let line = refused_item_line(&route, oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID);
+    assert_eq!(
+        refused_input_notice(std::slice::from_ref(&line)).as_deref(),
+        Some("REFUSED PLAN00000001 ROUTE REFUSED")
+    );
+    assert_eq!(
+        refused_input_notice(&[line.clone(), line.clone(), line]).as_deref(),
+        Some("REFUSED PLAN00000001 ROUTE REFUSED +2")
+    );
+    // A flight operation is named by its aircraft.
+    let operation = flight_line(1, 1, 7, "ADDRESS");
+    assert_eq!(
+        refused_item_name(&operation),
+        format!("{:06X}", operation.identity.aircraft_address)
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_filed_route_without_a_full_key_is_quarantined_and_its_batch_commits() {
+    let mut engine = runtime();
+    regional_step(&mut engine, &tick(1)).unwrap();
+    let mut keyless = filed_route(2, 1, 1);
+    keyless.identity.flight_gufi = 0;
+    let frame =
+        regional_step(&mut engine, &batch(2, vec![position(2, 1, 0xabc), keyless])).unwrap();
+    assert!(!engine.failed);
+    assert_eq!(frame.quarantine.records.len(), 1);
+    assert_eq!(
+        frame.quarantine.records.first().unwrap().reasons.0,
+        oa_quarantine::REASON_INPUT_INVALID
+    );
+    // The healthy neighbour was applied in the same frame.
+    assert_eq!(frame.quarantine.source_stats[1].accepted, 1);
 }

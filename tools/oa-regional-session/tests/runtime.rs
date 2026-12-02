@@ -1779,3 +1779,263 @@ fn profile_table_equality_is_content_and_overflow_never_the_reserve() {
     small.store(profile);
     assert_ne!(small, large, "different overflow counts");
 }
+
+// ---- One bad input never stops the facility (tracker row w2-55) ----
+//
+// Fixtures are synthetic. The facts taken from the public record are only these. ERAM, Los Angeles
+// Center, 2014: one U-2 flight plan at high altitude drove the software through an extreme number
+// of sectors and used up its memory (FAA statements and press). NATS, August 2023: one valid but
+// rare plan carried a waypoint name that stood for two different points, and flight plan
+// processing stopped on the primary and then the backup (NATS independent review; CAA Independent
+// Review, 2024). Every fix name, region and coordinate below is invented for the test.
+
+/// A model whose airway V1 runs from FIXA to FIXB through `inner` synthetic intermediate fixes.
+fn long_airway_model(inner: usize) -> oa_airspace::core::model::Model {
+    use oa_airspace::core::model as m;
+
+    let mut model = synthetic_model().unwrap();
+    let region = intern(&mut model, "K1");
+    let airway = intern(&mut model, "V1");
+    for n in 0..inner {
+        let ident = intern(&mut model, &format!("S{n:04}"));
+        let points = &mut model.points;
+        points.kind.push(m::point_kind::FIX);
+        points
+            .lat
+            .push(410_000_000 + i32::try_from(n).unwrap() * 1_000);
+        points
+            .lon
+            .push(-870_000_000 + i32::try_from(n).unwrap() * 1_000);
+        points.elev_ft.push(m::ELEV_NONE);
+        points.ident.push(ident);
+        points.alt_ident.push(m::StrIx::NONE);
+        points.region.push(region);
+        points.scope.push(m::StrIx::NONE);
+        points.name.push(m::StrIx::NONE);
+        for (column, value) in [
+            (&mut points.src_nasr, false),
+            (&mut points.src_cifp, false),
+            (&mut points.in_area, true),
+            (&mut points.cls_b, false),
+            (&mut points.cls_c, false),
+            (&mut points.cls_d, false),
+            (&mut points.cls_e, false),
+        ] {
+            m::bit_push(column, value);
+        }
+    }
+    // Points 0 and 1 are FIXA and FIXB; the synthetic fixes follow from index 2.
+    let chain: Vec<u32> = std::iter::once(0)
+        .chain((0..inner).map(|n| u32::try_from(n + 2).unwrap()))
+        .chain(std::iter::once(1))
+        .collect();
+    model.airways.designator.push(airway);
+    model.airways.location.push(b'C');
+    model.airways.legs.push(m::Span {
+        start: m::AirwayLegIx::new(0),
+        len: u32::try_from(chain.len() - 1).unwrap(),
+    });
+    for pair in chain.windows(2) {
+        let legs = &mut model.airway_legs;
+        legs.from.push(m::PointIx::new(pair[0]));
+        legs.to.push(m::PointIx::new(pair[1]));
+        legs.mea_ft.push(m::ALT_NONE);
+        legs.mea_opp_ft.push(m::ALT_NONE);
+        legs.gps_mea_ft.push(m::ALT_NONE);
+        legs.mea_dir.push(m::compass::NONE);
+        legs.gps_mea_dir.push(m::compass::NONE);
+        m::bit_push(&mut legs.gap, false);
+        m::bit_push(&mut legs.signal_gap, false);
+        m::bit_push(&mut legs.dogleg, false);
+    }
+    model
+}
+
+/// The U-2-style plan: the filed airway leg runs through more fixes than the route bound (256),
+/// at 60,000 ft, the altitude the public accounts give for the 2014 flight.
+const U2_STYLE_ROUTE: &str = "AWY:V1:C:FIXA:K1:1:-:FIXB:K1:1:-:60000";
+/// The NATS-style plan: one airway filed between an entry and an exit name that two different
+/// synthetic points both satisfy (`ambiguous_airway_model`: FIXC and FIXD each lie between FIXA and
+/// FIXB), so a lookup by name alone cannot say which is meant. The adaptation model refuses two
+/// points with an identical full key, so the repeat is expressed this way; the names are invented.
+const NATS_STYLE_ROUTE: &str = "AWY:V1:C:FIXA:K1:1:-:FIXB:K1:1:-:12000";
+
+fn bad_plan_row(
+    second: i64,
+    gufi: u128,
+    address: u32,
+    route: &str,
+) -> oa_regional_session::NormalizedEvent {
+    row(
+        second * SECOND,
+        5,
+        "ROUTE",
+        gufi,
+        address,
+        &format!("FILED_ROUTE\tPLAN00000003\tFIXB\t{route}"),
+    )
+}
+
+fn traffic_step(second: i64, extra: Vec<oa_regional_session::NormalizedEvent>) -> ReceiptBatch {
+    let t = second * SECOND;
+    let mut events = vec![
+        row(
+            t,
+            5,
+            "SURVEILLANCE",
+            1,
+            0xabc101,
+            &format!(
+                "POS\t410000000\t{}\t10000\t100000\t0\t0",
+                -869_988_000 + second * 1000
+            ),
+        ),
+        row(
+            t,
+            6,
+            "SURVEILLANCE",
+            2,
+            0xabc102,
+            &format!(
+                "POS\t410000000\t{}\t10000\t-100000\t0\t0",
+                -869_912_000 - second * 1000
+            ),
+        ),
+    ];
+    events.extend(extra);
+    ReceiptBatch {
+        receipt_ns: t,
+        source_clock_regressions: 0,
+        events,
+    }
+}
+
+/// Digest of everything the two healthy flights produce: their tracks and flight rows.
+fn healthy_flights_digest(frame: &oa_regional_session::runtime::RegionalFrame) -> String {
+    let text = format!(
+        "{:#?}\n{:#?}\n{:#?}",
+        frame.surveillance.tracks, frame.flight_data, frame.flight_operations
+    );
+    oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes()))
+}
+
+fn run_with_and_without(
+    model: oa_airspace::core::model::Model,
+    bad: oa_regional_session::NormalizedEvent,
+    expected_reason: u16,
+) {
+    let mut clean = runtime_with_model(model.clone());
+    let mut dirty = runtime_with_model(model);
+    confirmed(&mut clean);
+    confirmed(&mut dirty);
+    for second in 3..=6_i64 {
+        let bad_now = (second == 3).then_some(bad);
+        let healthy = regional_step(&mut clean, &traffic_step(second, Vec::new())).unwrap();
+        let frame = regional_step(
+            &mut dirty,
+            &traffic_step(second, bad_now.into_iter().collect()),
+        )
+        .expect("a bad plan never stops the session from stepping");
+        assert_eq!(
+            healthy_flights_digest(&healthy),
+            healthy_flights_digest(&frame)
+        );
+        assert_eq!(healthy.flights.len(), frame.flights.len());
+        assert_eq!(healthy.quarantine.source_stats[0].queued, 0);
+        if second == 3 {
+            // Quarantined, with its reason, counted by reason, and shown on the strip.
+            assert_eq!(frame.quarantine.records.len(), 1);
+            assert_eq!(frame.quarantine.records[0].reasons.0, expected_reason);
+            let stats = frame.quarantine.source_stats[0];
+            assert_eq!(stats.queued, 1);
+            assert_eq!(stats.reason_counts.iter().sum::<u64>(), 1);
+            assert_ne!(
+                healthy.surveillance.frame_sha256, frame.surveillance.frame_sha256,
+                "the refused plan is drawn on the status strip"
+            );
+        } else {
+            assert!(frame.quarantine.records.is_empty());
+            assert_eq!(frame.quarantine.source_stats[0].queued, 1);
+            assert_eq!(
+                healthy.surveillance.frame_sha256, frame.surveillance.frame_sha256,
+                "the strip line lasts one frame and the picture returns to the clean run's"
+            );
+        }
+    }
+}
+
+// REQ: OA-REG-018
+#[test]
+fn u2_style_plan_through_too_many_fixes_is_quarantined_and_others_run_unchanged() {
+    run_with_and_without(
+        long_airway_model(300),
+        bad_plan_row(3, 3, 0xabc103, U2_STYLE_ROUTE),
+        oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged() {
+    run_with_and_without(
+        ambiguous_airway_model(),
+        bad_plan_row(3, 3, 0xabc103, NATS_STYLE_ROUTE),
+        oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS,
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn unresolvable_fix_and_unusable_key_are_set_aside_without_losing_the_batch() {
+    for (route, gufi, reason) in [(
+        "FIX:NOSUCH:K1:1:- DCT:FIXB:K1:1:-",
+        3_u128,
+        oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
+    )] {
+        run_with_and_without(
+            synthetic_model().unwrap(),
+            bad_plan_row(3, gufi, 0xabc103, route),
+            reason,
+        );
+    }
+    // A route with no usable full key (the row parser refuses a zero identifier, so a caller that
+    // builds the event itself): set aside alone, with no fence, and the batch is not refused.
+    let mut keyless = bad_plan_row(3, 3, 0xabc103, ROUTE);
+    keyless.identity.flight_gufi = 0;
+    run_with_and_without(
+        synthetic_model().unwrap(),
+        keyless,
+        oa_quarantine::REASON_INPUT_INVALID,
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn quarantine_table_is_bounded_and_overflow_is_counted_not_fatal() {
+    let mut engine = runtime();
+    confirmed(&mut engine);
+    let mut refused = 0_u64;
+    for second in 3..(3 + 140_i64) {
+        let frame = regional_step(
+            &mut engine,
+            &traffic_step(
+                second,
+                vec![row(
+                    second * SECOND,
+                    5,
+                    "ROUTE",
+                    1,
+                    0xabc101,
+                    "FILED_ROUTE\tPLAN00000001\tFIXB\tNOT A ROUTE",
+                )],
+            ),
+        );
+        let Ok(frame) = frame else { break };
+        refused += u64::try_from(frame.quarantine.records.len()).unwrap();
+    }
+    let frame = regional_step(&mut engine, &traffic_step(200, Vec::new()))
+        .expect("the session is still stepping after the quarantine filled");
+    let stats = frame.quarantine.source_stats[0];
+    assert!(refused > 0);
+    assert_eq!(stats.queued, 128.min(refused));
+}

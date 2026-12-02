@@ -1311,6 +1311,59 @@ fn runtime_item_outcome(
     })
 }
 
+/// The name the strip gives a set-aside item: the plan id of a filed route, else the aircraft.
+fn refused_item_name(event: &crate::input::NormalizedEvent) -> String {
+    if let crate::input::EventKind::FiledRoute { plan_id, .. } = event.kind {
+        let end = plan_id
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(plan_id.len());
+        let name: String = plan_id
+            .get(..end)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|b| b.is_ascii_graphic())
+            .map(|b| char::from(*b))
+            .collect();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    format!("{:06X}", event.identity.aircraft_address & 0x00ff_ffff)
+}
+
+fn refused_reason_word(reasons: u16) -> &'static str {
+    if reasons & oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS != 0 {
+        "AMBIGUOUS FIX"
+    } else if reasons & oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID != 0 {
+        "ROUTE REFUSED"
+    } else if reasons & oa_quarantine::REASON_RESOURCE_LIMIT != 0 {
+        "TABLE FULL"
+    } else if reasons & oa_quarantine::REASON_IDENTITY_OR_LOCATION_CONFLICT != 0 {
+        "CONFLICT"
+    } else {
+        "INPUT INVALID"
+    }
+}
+
+fn refused_item_line(event: &crate::input::NormalizedEvent, reasons: u16) -> String {
+    format!(
+        "{} {}",
+        refused_item_name(event),
+        refused_reason_word(reasons)
+    )
+}
+
+/// The strip line for the items set aside this frame: the first one by name and reason, and how
+/// many more. `None` when nothing was refused, so a clean frame draws exactly what it always did.
+fn refused_input_notice(lines: &[String]) -> Option<String> {
+    let first = lines.first()?;
+    Some(match lines.len() {
+        1 => format!("REFUSED {first}"),
+        more => format!("REFUSED {first} +{}", more - 1),
+    })
+}
+
 fn quarantine_runtime_item(
     runtime: &mut RegionalRuntime,
     event: &crate::input::NormalizedEvent,
@@ -2385,6 +2438,8 @@ fn execute(
     let batch_ordinal = next_frame_sequence;
     let processing_started = Instant::now();
     let mut quarantine_records = Vec::new();
+    // The flight name and reason of each set-aside item, for the status strip.
+    let mut refused_lines: Vec<String> = Vec::new();
     quarantine_records
         .try_reserve_exact(budget.limit().min(batch.events.len()))
         .map_err(|_| "runtime quarantine output allocation refused")?;
@@ -2593,8 +2648,11 @@ fn execute(
         if reasons != 0 {
             let fence =
                 route::route_rejection_fence(&runtime.routes, event, &route_stage, reasons)?;
-            if matches!(event.kind, crate::input::EventKind::FiledRoute { .. }) && fence.is_none() {
-                return Err("refused filed route lacks an availability fence".into());
+            if let crate::input::EventKind::FiledRoute { plan_id, .. } = event.kind {
+                // Only a route with no usable full key goes unfenced (it shadows nothing).
+                if fence.is_none() && route::valid_refusal_key(route::event_key(event, plan_id)) {
+                    return Err("refused filed route lacks an availability fence".into());
+                }
             }
             let record = quarantine_runtime_item(
                 runtime,
@@ -2606,6 +2664,7 @@ fn execute(
                 item_started,
             )?;
             quarantine_records.push(record);
+            refused_lines.push(refused_item_line(event, reasons));
             if let Some(fence) = fence {
                 route::route_commit_refusal(&mut runtime.routes, fence)?;
             }
@@ -2658,6 +2717,10 @@ fn execute(
     let input = summarize_input_batch_with_budget(&prepared_batch, budget)
         .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
     runtime.cutoff_events = prepared_batch.events;
+    surveillance::set_refused_input_notice(
+        &mut runtime.surveillance,
+        refused_input_notice(&refused_lines),
+    );
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.

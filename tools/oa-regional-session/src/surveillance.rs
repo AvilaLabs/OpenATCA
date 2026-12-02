@@ -411,6 +411,8 @@ pub struct Surveillance {
     /// The not-shown count and the lost alerting tracks the current frame's strip carries.
     notice_tracks_not_shown: u32,
     notice_lost_tracks: Vec<LostAlertTrack>,
+    /// The refused-input line the current frame's strip carries; none when nothing was refused.
+    notice_refused_inputs: Option<String>,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -751,6 +753,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
+        notice_refused_inputs: source.notice_refused_inputs.clone(),
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -1535,6 +1538,7 @@ pub fn surveillance_new_with_profile_and_ca(
         loss: TrackLossState::default(),
         notice_tracks_not_shown: 0,
         notice_lost_tracks: Vec::new(),
+        notice_refused_inputs: None,
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -1989,6 +1993,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.data_blocks_not_placed = 0;
     s.notice_tracks_not_shown = 0;
     s.notice_lost_tracks.clear();
+    s.notice_refused_inputs = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -3451,7 +3456,10 @@ fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>),
     } else {
         None
     };
-    let mut loss = Vec::with_capacity(3);
+    let mut loss = Vec::with_capacity(4);
+    if let Some(text) = &s.notice_refused_inputs {
+        loss.push(text.clone());
+    }
     if s.notice_tracks_not_shown > 0 {
         loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
     }
@@ -3534,9 +3542,24 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     if !loss.is_empty() {
-        push_strip_notice(s, StatusStripRow::TrackLoss, &loss.join(" | "))?;
+        let mut text = loss.join(" | ");
+        if s.notice_refused_inputs.is_some() {
+            // The refused-input line leads the row and the row is cut to its width, so a refusal
+            // can never push the frame past its bounds.
+            let max = regional_status_plan()?
+                .row(StatusStripRow::TrackLoss)
+                .ok_or("track-loss notice row is unavailable")?
+                .max_chars();
+            text.truncate(max);
+        }
+        push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     }
     Ok(())
+}
+
+/// Sets the line naming the inputs set aside this frame (drawn on the status strip).
+pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_refused_inputs = text;
 }
 
 /// What one active MSAW alert shows on the scope.
