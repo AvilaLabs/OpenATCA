@@ -78,77 +78,18 @@ stubs. A bound is part of the result: a proof says nothing about a longer input.
 function with a contract, and it is sound only where that function is proved or tested against the
 contract separately.
 
-**Splitting a proof to fit the runner.** (Retired: the 24 `large-move-decision-rejected-snapshot-*`
-proofs and the nine `large-move-decision-rejected-{category,state-and-counts,first-times,
-last-time-and-updates,other-counters,current-filter,current-filter-horizontal,ring,anchor-filter}`
-splits; `large-move-decision-rejected` stays, and the seeded sweep
-`refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases` checks the snapshot.) A CI runner has 16 GiB. The large-move rejected proofs
-(OA-TRK-354) peaked near it, because each ended by comparing the whole pool snapshot bit for bit
-(two filters, the 12-entry ring and the scalar columns), and a bit-for-bit comparison of one
-structure costs several GiB however few of its inputs are symbolic. Two changes brought every one
-under 6 GiB with the same claim:
-- The bit-equality helpers assert one accumulated boolean per structure instead of one assertion
-  per field. Every field is still compared bit for bit.
-- The whole-snapshot assertion moved into three harnesses per symbolic group: the current filter
-  (`cur`), the anchor filter (`anchor`) and the ring with the scalar columns (`ring`). The
-  conjunction of the three is the old assertion (`assert_snap_bits`).
+**Retired proofs.** Proofs that repeated a test or split one concrete scenario are removed, and a
+test checks each property:
+- **Refused report during a large move (OA-TRK-354).** `large-move-decision-rejected` stays. The
+  pool snapshot and the track's other columns are checked by the seeded test
+  `a_report_that_is_not_applied_leaves_the_whole_pool_snapshot_and_the_track_unchanged`
+  (`oa-track-core`), and from outside the crate by
+  `refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases` (`oa-track`).
+- **Late-replay rollback (OA-TRK-335).** The two
+  `numerical_failure_after_partial_late_replay_*` tests in `oa-track-core` check the rollback with
+  room in the output table and with the table full.
 
-The scenario has eight groups, one of them symbolic in each harness (`Part` in `proofs.rs`): the
-move and counters, the last-update time and update count, the first and confirmation times, the
-state and counts, the category, the current filter, the anchor filter, and the first ring entry.
-The old proofs took exactly these eight, and so do the new ones; no group was added, dropped or
-narrowed. Each new harness runs the same scenario with the same stubs, and ends in the one
-comparison of its structure.
-
-| Old proof (group) | Old snapshot assertion | New harnesses, whose conjunction implies it |
-|---|---|---|
-| `large-move-decision-rejected` (moves) | snapshot unchanged: current filter, anchor filter, ring, scalars | `large-move-decision-rejected-snapshot-{cur,anchor,ring}-moves` |
-| `-last-time-and-updates` | same | `-snapshot-{cur,anchor,ring}-last-time-and-updates` |
-| `-first-times` | same | `-snapshot-{cur,anchor,ring}-first-times` |
-| `-state-and-counts` | same | `-snapshot-{cur,anchor,ring}-state-and-counts` |
-| `-category` | same | `-snapshot-{cur,anchor,ring}-category` |
-| `-current-filter-snapshot` (current filter) | same, whole snapshot | `-snapshot-{cur,anchor,ring}-current-filter` |
-| `-anchor-filter-snapshot` (anchor filter) | same, whole snapshot | `-snapshot-{cur,anchor,ring}-anchor-filter` |
-| `-ring` (first ring entry) | ring as before, then the same snapshot assertion | `-snapshot-{cur,anchor,ring}-ring-entry`; the ring claim stays in `-ring` |
-
-Each old proof keeps its own non-snapshot claim in its own harness (the counters, times, filter or
-ring after the update); only the snapshot assertion moved. `large-move-decision-rejected-other-counters`,
-`-current-filter`, `-current-filter-horizontal` and `-anchor-filter` never asserted the snapshot
-and are unchanged in claim. The `cur` harness compares `TrackSnap.cur`; `anchor` compares
-`TrackSnap.anchor`; `ring` compares `TrackSnap.ring` and every scalar field (`first_ns`,
-`confirmed_ns`, `last_ns`, `cat`, `updates`, `state`, `hits`, `ring_len`, `ring_head`).
-
-Checked by `test_the_snapshot_harnesses_cover_every_group_and_every_snapshot_field_exactly_once`
-in `tools/test_rust_proof_suite.py`, on every CI run: the `Part` selector has exactly the eight
-groups above; each (group, structure) pair has exactly one harness that runs that group and calls
-that structure's check; all 24 are in the registry; and the three checks together cover every
-field of `TrackSnap` once.
-
-**Late-replay projections.** (Retired: all 22 `late-{append,overflow}-*` proofs; the unit tests
-`numerical_failure_after_partial_late_replay_*` check the rollback.) The OA-TRK-335 late-replay rollback is proved as a conjunction of
-projections of one concrete scenario (`run_late_replay_case`), for an append and an overflow case.
-The scenario alone peaks near 3.5 GiB, so a projection that compares a whole filter or the output
-row did not fit 6 GiB. The two filter projections and the output projection are each split in two,
-and the conjunction is unchanged:
-
-| Old proof | Old assertion | New harnesses |
-|---|---|---|
-| `late-{append,overflow}-current-filter-projection` | the current filter equals its value before the update, bit for bit | `-current-filter-horizontal-projection` (both models' state, covariance and weight), `-current-filter-rest-projection` (vertical filter, trigonometry, every scalar) |
-| `late-{append,overflow}-anchor-filter-projection` | the anchor filter equals its value before the update, bit for bit | `-anchor-filter-horizontal-projection`, `-anchor-filter-rest-projection` |
-| `late-{append,overflow}-output-projection` | the output's column lengths, overflow count and capacity are as before, one row is held, and it is the sentinel bit for bit | `-output-lens-projection` (lengths, overflow, capacity, one row held), `-output-row-projection` (one row held, equal to the sentinel) |
-
-`late-append-anchor-filter-horizontal-projection` stays at 6,222 MiB (6.08 GiB), 78 MiB over
-6 GiB, and is accepted as it is. Splitting it by model was tried and measured 6,157 MiB for each
-half, a saving of about 1%: the cost is in the append scenario's anchor-filter setup, not in the
-comparison, so the split only added proofs. The memory train's redesign of the transaction and
-snapshot (an undo log in place of the snapshot pool) will rewrite these proofs.
-
-The horizontal and rest halves of a filter are the two functions `filter_bits_same_horizontal`
-and `filter_bits_same_rest`, whose conjunction is `filter_bits_same`; no field is in neither. The
-ring, metadata, stats and reachability projections are unchanged, and the combined proofs
-(`late-*-combined`, disabled) still call the whole `assert_late_*_projection` set. The test
-`test_late_rollback_conjunction_has_every_component_and_reachability_case` checks that each mode
-has exactly the nine projections and the reachability proof, with the same stubs and loop bounds.
+These tests run concrete cases. They do not cover every state, and no requirement says they do.
 
 **Results.** Results are the CI and local runs recorded by the runner, stored with the evidence.
 This page does not copy them, because copies go stale.
@@ -195,9 +136,9 @@ proved.
 ## Tracker transactions
 
 Kani proofs cover the tracker's output table, decision dispatch and numerical-refusal rollback.
-They run on bounded fixtures: an in-order caller projection, and a late replay of two events at
-each output capacity. They do not prove rollback from arbitrary state or arbitrary histories.
-Transactional runtime tests cover those cases. A restoration proof compares against an
+They run on bounded fixtures: an in-order caller projection. They do not prove rollback from
+arbitrary state or arbitrary histories, and the late replay is tested, not proved. Transactional
+runtime tests cover those cases. A restoration proof compares against an
 independent pre-state with non-default values, so the expected state never shares a mutation with
 the transaction under test.
 
