@@ -155,7 +155,7 @@ fn owner(frame: &RegionalFrame) -> [u8; 8] {
     frame
         .flights
         .first()
-        .and_then(|row| row.view)
+        .and_then(|row| row.view.as_deref().copied())
         .expect("flight view")
         .owner_unit
 }
@@ -231,7 +231,7 @@ fn flight_command_flight_interleaving_validates_against_prior_state() {
     assert_eq!(
         next.flights
             .first()
-            .and_then(|f| f.view)
+            .and_then(|f| f.view.as_deref().copied())
             .expect("view")
             .assigned
             .a_ft,
@@ -251,7 +251,16 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
     assert!(wrong_actor.controller_dispatches[0]
         .refusal
         .contains("authority"));
-    assert_eq!(wrong_actor.flights[0].view.unwrap().assigned.a_ft, 12000);
+    assert_eq!(
+        wrong_actor.flights[0]
+            .view
+            .as_deref()
+            .copied()
+            .unwrap()
+            .assigned
+            .a_ft,
+        12000
+    );
 
     let old_frame = command(&frame, 4 * SECOND, 11, 1, "ASSIGNED", Some("15000"));
     let old_view_batch = ReceiptBatch {
@@ -303,7 +312,16 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
         stale.surveillance.tracker_stats,
         stale.quarantine.records
     );
-    assert_eq!(stale.flights[0].view.unwrap().assigned.a_ft, 12000);
+    assert_eq!(
+        stale.flights[0]
+            .view
+            .as_deref()
+            .copied()
+            .unwrap()
+            .assigned
+            .a_ft,
+        12000
+    );
 
     let (mut reused_engine, old) = ready(true);
     let changed = parse_event_line(&format!(
@@ -339,7 +357,16 @@ fn unowned_flight_cannot_be_bootstrapped_by_an_interactive_command() {
     );
     assert_eq!(refused.controller_outcome, CommandOutcome::Refused);
     assert_eq!(owner(&refused), [0; 8]);
-    assert_eq!(refused.flights[0].view.unwrap().assigned.a_ft, 12000);
+    assert_eq!(
+        refused.flights[0]
+            .view
+            .as_deref()
+            .copied()
+            .unwrap()
+            .assigned
+            .a_ft,
+        12000
+    );
 }
 
 // ---- Entry preview, undo and the durable entry record (LS-603) ----
@@ -394,7 +421,7 @@ fn view_of(frame: &RegionalFrame) -> oa_regional_session::flight::SharedFlightVi
     frame
         .flights
         .first()
-        .and_then(|row| row.view)
+        .and_then(|row| row.view.as_deref().copied())
         .expect("flight view")
 }
 

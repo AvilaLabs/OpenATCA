@@ -121,7 +121,7 @@ pub fn current_views(
     };
     let mut out = Vec::with_capacity(capacity);
     for flight in flights {
-        let bound = flight.view.map(|view| identity(&view));
+        let bound = flight.view.as_deref().map(identity);
         let claims = u16::try_from(flight.claimants)
             .map_err(|_| "controller identity claimant count overflow")?;
         let mut row = TargetView {
@@ -173,7 +173,7 @@ pub(crate) fn current_views_scan(
     };
     let mut out = Vec::with_capacity(capacity);
     for flight in flights {
-        let bound = flight.view.map(|view| identity(&view));
+        let bound = flight.view.as_deref().map(identity);
         let claims = u16::try_from(flight.claimants)
             .map_err(|_| "controller identity claimant count overflow")?;
         let mut row = TargetView {
@@ -926,12 +926,29 @@ mod tests {
         FlightEvidence {
             address,
             claimants: [0usize, 1, 1, 2][g.below(4) as usize],
-            view: (g.below(3) != 0).then_some(bound),
+            view: (g.below(3) != 0).then(|| Box::new(bound)),
             trajectory: None,
             vertical_profile: crate::runtime::NO_VERTICAL_PROFILE,
             vertical_note: crate::runtime::VerticalNote::None,
             refusal: None,
         }
+    }
+
+    // REQ: OA-REG-064
+    #[test]
+    fn a_row_holding_its_view_on_the_heap_prints_and_compares_as_one_holding_it_inline() {
+        let mut g = Lcg(7);
+        for address in 0..64 {
+            let row = evidence_row(&mut g, address);
+            // The row as it was before the view was boxed: the value inline.
+            let inline = row.view.as_deref().copied();
+            assert_eq!(format!("{:?}", row.view), format!("{inline:?}"));
+            assert_eq!(row.view.is_some(), inline.is_some());
+            let copy = row.clone();
+            assert_eq!(copy, row);
+            assert_eq!(copy.view.as_deref().copied(), inline);
+        }
+        assert!(core::mem::size_of::<FlightEvidence>() < 128);
     }
 
     // REQ: OA-REG-061

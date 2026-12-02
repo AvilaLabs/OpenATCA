@@ -756,9 +756,9 @@ fn actual_tracker_flight_route_ca_and_scope_share_one_cutoff() {
     assert_eq!(frame.flights.len(), 2);
     for flight in &frame.flights {
         assert!(flight.refusal.is_none(), "{}", flight.refusal_text());
-        let view = flight.view.unwrap();
+        let view = flight.view.as_deref().copied().unwrap();
         assert_eq!(view.address, flight.address);
-        let forecast = flight.trajectory.unwrap();
+        let forecast = *flight.trajectory.as_deref().unwrap();
         assert_eq!(forecast.key.aircraft_address, flight.address);
         assert_eq!(forecast.cutoff_ms, 2000);
         assert_eq!(
@@ -1020,7 +1020,7 @@ fn staged_flight_adapter_refusal_does_not_advance_or_block_following_operation()
         .iter()
         .find(|flight| flight.address == 0xabc101)
         .unwrap();
-    let view = flight.view.unwrap();
+    let view = flight.view.as_deref().copied().unwrap();
     assert_eq!(view.owner_unit, *b"SECTOR1\0");
     assert_eq!(view.assigned.form, oa_flight::ALT_SIMPLE);
     assert_eq!(view.assigned.a_ft, 13_000);
@@ -1045,7 +1045,13 @@ fn replayed_prefix_is_identical_and_future_amendments_do_not_change_it() {
     };
     let later = regional_step(&mut first, &amendment).unwrap();
     assert_eq!(
-        later.flights[0].view.unwrap().assigned.form,
+        later.flights[0]
+            .view
+            .as_deref()
+            .copied()
+            .unwrap()
+            .assigned
+            .form,
         oa_flight::ALT_NIL
     );
     let independently_reconstructed = confirmed(&mut runtime());

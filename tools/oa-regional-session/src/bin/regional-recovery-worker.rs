@@ -263,7 +263,7 @@ fn run() -> Result<(), String> {
                     .flights
                     .iter()
                     .find(|flight| flight.address == 0xABC101)
-                    .and_then(|flight| flight.view);
+                    .and_then(|flight| flight.view.as_deref().copied());
                 let handoff_state = selected.map_or(u8::MAX, |view| view.handoff_state);
                 let owner = selected.as_ref().map_or("-", |view| {
                     std::str::from_utf8(&view.owner_unit)

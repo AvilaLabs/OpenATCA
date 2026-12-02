@@ -640,17 +640,20 @@ pub(crate) fn automation_status_label(status: RegionalAutomationStatus) -> &'sta
 pub struct FlightEvidence {
     pub address: u32,
     pub claimants: usize,
-    pub view: Option<SharedFlightView>,
-    pub trajectory: Option<TrajectoryIssueOutput>,
+    /// Held on the heap, only for a flight that matched a plan: a track with none keeps the row
+    /// small. Prints, compares and clones as the value it holds.
+    pub view: Option<Box<SharedFlightView>>,
+    pub trajectory: Option<Box<TrajectoryIssueOutput>>,
     /// Index into the frame's `VerticalProfileTable`, or `NO_VERTICAL_PROFILE`.
     pub vertical_profile: u32,
     pub vertical_note: VerticalNote,
     pub refusal: Option<RouteRefusal>,
 }
-// A7.2: budget 760 = 336-byte view + 328-byte trajectory + 56-byte refusal + 24-byte note + 16
-// for address, claimants and the profile index; 752 measured. The 8,352-byte inline profile and the
-// two `String`s are gone (was 9,088). Growth past 760 needs a stated reason.
-const _: () = assert!(core::mem::size_of::<FlightEvidence>() == 752);
+// A7.2: budget 112 = two 8-byte boxes (view, trajectory) + 72 bytes of refusal and note + 16 for
+// address, claimants and the profile index; 104 measured. The 336-byte view and 328-byte
+// trajectory are held only for a flight that matched a plan, so ten thousand tracks with none are
+// not ten thousand 752-byte rows. Growth past 112 needs a stated reason.
+const _: () = assert!(core::mem::size_of::<FlightEvidence>() == 104);
 
 /// Sentinel `FlightEvidence::vertical_profile` for a flight with no stored profile.
 pub const NO_VERTICAL_PROFILE: u32 = u32::MAX;
@@ -2695,7 +2698,7 @@ fn execute(
                 "address candidate lacks co-timed callsign corroboration",
             ));
         } else if let Some(view) = current.view.as_ref() {
-            row.view = Some(*view);
+            row.view = Some(Box::new(*view));
             if view.plan_state != oa_flight::ST_ACTIVE && view.plan_state != oa_flight::ST_DEPARTED
             {
                 row.refusal = Some(RouteRefusal::Static("flight plan is not active/departed"));
@@ -2718,7 +2721,7 @@ fn execute(
                         batch.receipt_ns,
                         runtime.frame_sequence,
                     ) {
-                        Ok(trajectory) => row.trajectory = Some(trajectory),
+                        Ok(trajectory) => row.trajectory = Some(Box::new(trajectory)),
                         Err(reason) => row.refusal = Some(reason),
                     }
                 } else if let Some(envelope) = selected_performance.0 {
@@ -2731,7 +2734,7 @@ fn execute(
                         envelope,
                     ) {
                         Ok((trajectory, vertical_profile)) => {
-                            row.trajectory = Some(trajectory);
+                            row.trajectory = Some(Box::new(trajectory));
                             let refusal = vertical_profile.refusal;
                             row.vertical_profile = vertical_profiles.store(vertical_profile);
                             row.vertical_note = if row.vertical_profile == NO_VERTICAL_PROFILE {
@@ -2755,7 +2758,7 @@ fn execute(
                         batch.receipt_ns,
                         runtime.frame_sequence,
                     ) {
-                        Ok(trajectory) => row.trajectory = Some(trajectory),
+                        Ok(trajectory) => row.trajectory = Some(Box::new(trajectory)),
                         Err(reason) => {
                             row.vertical_note = VerticalNote::RouteInputUnavailable;
                             row.refusal = Some(reason);
