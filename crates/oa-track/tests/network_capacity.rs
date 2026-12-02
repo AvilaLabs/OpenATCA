@@ -427,6 +427,9 @@ struct Run {
     out_overflow: u64,
     identity: Identity,
     rss_mib: f64,
+    /// Radar-only targets: the time of the third plot of the first track (its confirmation), s,
+    /// as (mean, worst, how many had one).
+    first_track: (f64, f64, usize),
     /// Per target, the ADS-B reports the full pending queue refused.
     adsb_lost: Vec<u32>,
     /// Only for a diagnostic run: the assignment log, the forensics and each live track's place
@@ -518,12 +521,41 @@ fn run_world(
         identity: identity_audit(&f, ts, feed),
         rss_mib: peak_rss_mib(),
         adsb_lost,
+        first_track: first_track_times(&f, ts, feed),
         diag: diag.then(|| Diag {
             assign: fusion_assign_log(&f).clone(),
             forensics: fusion_forensics(&f).clone(),
             trail,
         }),
     }
+}
+
+/// When each radar-only target's first track confirmed: the time of the third plot of the first key
+/// its plots went to.
+fn first_track_times(f: &Fusion, ts: &[Target], feed: &Feed) -> (f64, f64, usize) {
+    let log = fusion_assign_log(f);
+    let mut seen: BTreeMap<u32, (u32, usize, i64)> = BTreeMap::new();
+    for i in 0..log.key.len() {
+        let e = seen.entry(log.label[i]).or_insert((log.key[i], 0, 0));
+        if e.0 == log.key[i] && e.1 < 3 {
+            e.1 += 1;
+            e.2 = log.t_ns[i];
+        }
+    }
+    let times: Vec<f64> = seen
+        .iter()
+        .filter(|(l, e)| e.1 == 3 && ts[feed.radar_target[**l as usize]].kind == Kind::RadarOnly)
+        .map(|(_, e)| e.2 as f64 / 1e9)
+        .collect();
+    let worst = times
+        .iter()
+        .copied()
+        .fold(0.0, |a: f64, b| if b > a { b } else { a });
+    (
+        times.iter().sum::<f64>() / times.len().max(1) as f64,
+        worst,
+        times.len(),
+    )
 }
 
 fn record_trail(f: &Fusion, w: &World, t_ns: i64, trail: &mut Vec<(i64, u32, f64, f64)>) {
@@ -634,6 +666,10 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
         r.stats.adsb_in,
         r.adsb_lost.iter().filter(|&&c| c as i64 * 10 >= run_s * 9).count(),
         run_s * 9 / 10,
+    );
+    s += &format!(
+        "radar-only targets: first track confirmed at mean {:.2} s, worst {:.2} s ({} of {radar})\n",
+        r.first_track.0, r.first_track.1, r.first_track.2
     );
     for sn in &r.snaps {
         s += &format!(

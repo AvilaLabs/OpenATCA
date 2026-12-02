@@ -739,6 +739,8 @@ struct NewTrack {
     radar: u16,
     /// The time of the confirming hit, ns: the time `row` is for.
     t_ns: i64,
+    /// The newest Mode A code its hits carried, or [`NO_IDENT`] (a forecast row has none).
+    ident: u16,
     row: OutRow,
 }
 
@@ -4528,7 +4530,7 @@ fn initiate_candidates(
 
 /// Remembers the track `key` just made by `radar`, for the comparison of later confirmations of
 /// other radars in this bucket (see [`plan_holds`]).
-fn note_new_track(f: &mut Fusion, radar: usize, key: u32, t_ns: i64) {
+fn note_new_track(f: &mut Fusion, radar: usize, key: u32, t_ns: i64, ident: u16) {
     let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, key, t_ns) else {
         return;
     };
@@ -4539,6 +4541,7 @@ fn note_new_track(f: &mut Fusion, radar: usize, key: u32, t_ns: i64) {
     f.new_tracks.push(NewTrack {
         radar: u16::try_from(radar).unwrap_or(u16::MAX),
         t_ns,
+        ident,
         row,
     });
 }
@@ -4555,7 +4558,7 @@ fn mode_a_discrete(code: u16) -> bool {
 /// nothing.
 fn hit_agreement(nt: &NewTrack, m: &Measurement) -> Option<f64> {
     let row = &nt.row;
-    if mode_a_discrete(m.ident) && mode_a_discrete(row.ident) && m.ident != row.ident {
+    if mode_a_discrete(m.ident) && mode_a_discrete(nt.ident) && m.ident != nt.ident {
         return None;
     }
     let dt = m.toa_ns.saturating_sub(nt.t_ns) as f64 / NS_PER_S as f64;
@@ -4900,7 +4903,12 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     }
     f.stats.cand_confirmed += 1;
     f.stats.init_held_confirmed += u64::from(c.hold_n != 0);
-    note_new_track(f, radar, key, decision_ns);
+    let ident = c
+        .meas
+        .get(..n)
+        .and_then(|hits| hits.iter().rev().map(|m| m.ident).find(|&i| i != NO_IDENT))
+        .unwrap_or(NO_IDENT);
+    note_new_track(f, radar, key, decision_ns, ident);
     for i in 0..n {
         let Some(m) = c.meas.get(i) else { continue };
         let label = c.label.get(i).copied().unwrap_or(NO_ADDR);
