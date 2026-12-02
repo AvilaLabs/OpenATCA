@@ -96,6 +96,8 @@ pub struct QuarantineReleaseOptions {
     pub audit_log: PathBuf,
     pub audit_checkpoint: oa_audit_core::Checkpoint,
     pub principal_registry: oa_audit_core::PrincipalRegistry,
+    /// The registry file's bytes, which the pin covers; the input log carries them.
+    pub registry_text: Vec<u8>,
     pub principal: u64,
     pub time_ns: u64,
 }
@@ -1754,7 +1756,7 @@ fn load_session_auxiliary(
                 return Err("MSAW startup evidence exceeds 2 MiB".into());
             }
             safety_data = Some(evidence);
-            match log.as_deref_mut() {
+            match log {
                 Some(log) => {
                     let cutoff_ms = first_render_receipt_ns / 1_000_000;
                     let side = log.side_mut();
@@ -2083,9 +2085,21 @@ pub fn replay_input_log(
         input_log: None,
     };
     let (cfg, profile) = session_profile_and_config(&request);
-    let mut runtime = construct_session_runtime(&request, cfg, profile)?.runtime;
+    let runtime = construct_session_runtime(&request, cfg, profile)?.runtime;
+    replay_runtime_log(runtime, log, safety, check)
+}
+
+/// Replays the log at `log` into `runtime`, which the caller built the way the live run did.
+pub(crate) fn replay_runtime_log(
+    mut runtime: crate::runtime::RegionalRuntime,
+    log: &Path,
+    safety: &MsawSource,
+    check: Option<&Path>,
+) -> Result<String, String> {
     let bytes = read_guarded(log, crate::input_log_file::MAX_LOG_FILE_BYTES)?;
-    let dir = std::env::temp_dir().join(format!("oa-replay-{}", std::process::id()));
+    static REPLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = REPLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oa-replay-{}-{serial}", std::process::id()));
     std::fs::create_dir(&dir).map_err(|error| format!("replay audit directory: {error}"))?;
     let mut side = crate::input_log::InputSide::in_dir(&dir);
     if let MsawSource::Manifest(path) = safety {
@@ -2456,19 +2470,14 @@ fn write_recorded_hour_outputs(
     Ok(())
 }
 
-fn publish_session_output(
-    request: &SessionRequest<'_>,
-    setup: &mut SessionRuntimeSetup,
-    output: SessionOutput,
-) -> Result<(), String> {
-    let runtime = &mut setup.runtime;
-    let activation = &setup.activation;
-    let output_path = request.output;
-    let quarantine_release = request.quarantine_release;
-    let mut manifest = output.manifest;
-    let mut processor_report = output.processor_report;
-    if let Some(request) = quarantine_release {
-        let receipt = regional_acknowledge_quarantine_before_commit(
+/// The manual quarantine handoff, through the input log when there is one.
+fn acknowledge_quarantine(
+    request: &QuarantineReleaseOptions,
+    runtime: &mut crate::runtime::RegionalRuntime,
+    log: Option<&mut FileLog>,
+) -> Result<crate::runtime::QuarantineMaintenanceReceipt, String> {
+    let Some(log) = log else {
+        return regional_acknowledge_quarantine_before_commit(
             runtime,
             QuarantineMaintenanceRequest {
                 source: request.source,
@@ -2480,7 +2489,39 @@ fn publish_session_output(
                 time_ns: request.time_ns,
                 manual_handoff_ref: &request.manual_handoff_ref,
             },
-        )?;
+        );
+    };
+    let side = log.side_mut();
+    side.quarantine_audit_path = Some(request.audit_log.clone());
+    side.quarantine_chain = Some(request.audit_checkpoint);
+    let ack = crate::input_log_more::QuarantineAck {
+        identity: request.identity,
+        principal: request.principal,
+        time_ns: request.time_ns,
+        manual_handoff_ref: request.manual_handoff_ref.clone(),
+        registry: request.registry_text.clone(),
+    };
+    let applied = log.apply_strict(runtime, &LogInput::QuarantineAck(Box::new(ack)))?;
+    match applied.outcome {
+        crate::input_log::Outcome::Ack(receipt) => Ok(receipt),
+        _ => Err("quarantine handoff returned no receipt".into()),
+    }
+}
+
+fn publish_session_output(
+    request: &SessionRequest<'_>,
+    setup: &mut SessionRuntimeSetup,
+    output: SessionOutput,
+    log: Option<&mut FileLog>,
+) -> Result<(), String> {
+    let runtime = &mut setup.runtime;
+    let activation = &setup.activation;
+    let output_path = request.output;
+    let quarantine_release = request.quarantine_release;
+    let mut manifest = output.manifest;
+    let mut processor_report = output.processor_report;
+    if let Some(request) = quarantine_release {
+        let receipt = acknowledge_quarantine(request, runtime, log)?;
         let stats = regional_quarantine_stats(runtime)?;
         let report = format!(
             "OA_REGIONAL_QUARANTINE_MAINTENANCE\t1\nsource\t{:?}\nsource_instance\t{}\nitem_id\t{}\nreasons\t{}\nclock_domain_id\t{}\ncompleted_at_ns\t{}\nmanual_handoff_ref\t{}\naudit_count\t{}\naudit_tail\t{}\nsource_stats\t{stats:?}\n",
@@ -2647,6 +2688,7 @@ pub fn run_session_with_radar(
         output,
         log.as_mut(),
     )?;
+    let published = publish_session_output(&request, &mut setup, rendered, log.as_mut());
     if let Some(log) = log {
         let summary = log.finish()?;
         eprintln!(
@@ -2654,7 +2696,7 @@ pub fn run_session_with_radar(
             summary.records, summary.syncs, summary.failures
         );
     }
-    publish_session_output(&request, &mut setup, rendered)
+    published
 }
 
 #[cfg(test)]

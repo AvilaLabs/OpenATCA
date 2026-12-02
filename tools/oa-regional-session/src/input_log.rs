@@ -20,21 +20,29 @@ use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
     encode_ctl, encode_envelopes, encode_input_error,
 };
+use crate::input_log_more::{
+    apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
+    decode_entry, decode_nam_config, decode_nam_local, decode_nam_receive, encode_ack,
+    encode_entry, encode_nam_config, encode_nam_local, encode_nam_receive, EntryLog, NamLocalEvent,
+    NamReceive, QuarantineAck,
+};
 use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
+use crate::nam_flight::NamFlightResult;
+use crate::nam_handoff::NamIngressResult;
 use crate::runtime::{
     regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
     regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_pixels,
     regional_refuse_row, regional_refuse_unlisted_rows, regional_select, regional_set_entry_audit,
     regional_step_optional, regional_step_with_performance_optional, regional_take_arm,
-    regional_take_cancel, regional_take_confirm, regional_take_expire, RegionalFrame,
-    RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
+    regional_take_cancel, regional_take_confirm, regional_take_expire,
+    QuarantineMaintenanceReceipt, RegionalFrame, RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::ReceiptBatch;
 use oa_display::core::ctl_tools::CtlCommand;
-use oa_display::interaction::FlightIdentity;
+use oa_display::interaction::{FlightIdentity, PendingTake, TakeConfirm};
 use oa_flight::trajectory::PerformanceEnvelope;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,6 +112,19 @@ pub enum LogInput {
     EnableMsaw {
         cutoff_ms: i64,
     },
+    /// One controller-entry audit record appended to the entry chain (an expired take).
+    RecordEntry(EntryLog),
+    /// Configures the NAM peer session: setup, logged once before the first NAM input.
+    NamPeer(oa_nam::session::Config),
+    /// A local event of the NAM peer session.
+    NamLocal {
+        event: NamLocalEvent,
+        now_ms: u64,
+    },
+    /// One framed NAM message as the flight runtime consumes it.
+    NamReceive(Box<NamReceive>),
+    /// A manual quarantine handoff by a named principal.
+    QuarantineAck(Box<QuarantineAck>),
 }
 
 /// Which audit chain a [`LogInput::SetAudit`] starts.
@@ -207,6 +228,33 @@ fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.i64(*cutoff_ms);
             17
         }
+        other => encode_extra(enc, other)?,
+    })
+}
+
+/// The record kinds from 18: entry audit, NAM peer session and quarantine handoff.
+fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
+    Ok(match input {
+        LogInput::RecordEntry(entry) => {
+            encode_entry(enc, entry)?;
+            18
+        }
+        LogInput::NamPeer(config) => {
+            encode_nam_config(enc, config);
+            19
+        }
+        LogInput::NamLocal { event, now_ms } => {
+            encode_nam_local(enc, event, *now_ms);
+            20
+        }
+        LogInput::NamReceive(message) => {
+            encode_nam_receive(enc, message)?;
+            21
+        }
+        LogInput::QuarantineAck(ack) => {
+            encode_ack(enc, ack)?;
+            22
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -280,6 +328,14 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         17 => LogInput::EnableMsaw {
             cutoff_ms: dec.i64()?,
         },
+        18 => LogInput::RecordEntry(decode_entry(dec)?),
+        19 => LogInput::NamPeer(decode_nam_config(dec)?),
+        20 => {
+            let (event, now_ms) = decode_nam_local(dec)?;
+            LogInput::NamLocal { event, now_ms }
+        }
+        21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
+        22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -624,6 +680,24 @@ fn one_line(text: &str) -> String {
 pub struct Applied {
     pub evidence: Evidence,
     pub frame: Option<Box<RegionalFrame>>,
+    /// The typed result a caller needs beyond the evidence digest.
+    pub outcome: Outcome,
+}
+
+/// What an input returned that its evidence line does not carry.
+// A7.2: cold enum, size guard waived; one per input.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    None,
+    /// The pending take that waited out its window, when one did.
+    Expired(Option<PendingTake>),
+    Confirm(TakeConfirm),
+    /// Whether a pending take was cancelled.
+    Cancel(bool),
+    /// What the NAM peer session and the flight runtime made of one message.
+    Nam(Box<(NamIngressResult, Option<NamFlightResult>)>),
+    /// The audited quarantine handoff.
+    Ack(QuarantineMaintenanceReceipt),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -639,6 +713,11 @@ pub struct InputSide {
     /// MSAW data and manifest digest the caller already loaded; used once instead of reading the
     /// manifest again, so a live session loads it a single time.
     pub msaw_loaded: Option<(RegionalData, [u8; 32])>,
+    /// Where the quarantine-handoff chain lives, and its position (genesis when `None`).
+    pub quarantine_audit_path: Option<PathBuf>,
+    pub quarantine_chain: Option<oa_audit_core::Checkpoint>,
+    /// The NAM peer session, once a `NamPeer` record configured it.
+    pub nam_ingress: Option<crate::nam_handoff::NamSessionIngress>,
     alert_audit: Option<AlertControlAudit>,
 }
 
@@ -653,6 +732,7 @@ impl InputSide {
         Self {
             alert_audit_path: Some(dir.join("alert-control.audit")),
             entry_audit_path: Some(dir.join("entry.audit")),
+            quarantine_audit_path: Some(dir.join("quarantine.audit")),
             ..Self::default()
         }
     }
@@ -685,6 +765,7 @@ fn control_evidence(result: Result<[u8; 32], String>) -> Applied {
     Applied {
         evidence,
         frame: None,
+        outcome: Outcome::None,
     }
 }
 
@@ -696,6 +777,7 @@ fn done_evidence(result: Result<String, String>) -> Applied {
     Applied {
         evidence,
         frame: None,
+        outcome: Outcome::None,
     }
 }
 
@@ -707,14 +789,17 @@ fn step_evidence(
         Ok(Some(frame)) => Applied {
             evidence: frame_evidence(runtime, &frame),
             frame: Some(Box::new(frame)),
+            outcome: Outcome::None,
         },
         Ok(None) => Applied {
             evidence: Evidence::NoFrame,
             frame: None,
+            outcome: Outcome::None,
         },
         Err(reason) => Applied {
             evidence: Evidence::Refused(reason),
             frame: None,
+            outcome: Outcome::None,
         },
     }
 }
@@ -754,6 +839,11 @@ pub fn apply_with(
             done_evidence(regional_enable_synthetic_msaw(runtime).map(|()| "msaw synthetic".into()))
         }
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
+        LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
+        LogInput::NamPeer(config) => apply_nam_peer(side, config),
+        LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
+        LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
+        LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
         other => apply_controller(runtime, other),
     }
 }
@@ -775,22 +865,28 @@ fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied 
             now_micros,
         } => {
             regional_take_arm(runtime, *identity, *generation, *unit, *now_micros);
-            take_evidence("armed".into())
+            take_evidence("armed".into(), Outcome::None)
         }
         LogInput::TakeConfirm { now_micros } => {
-            take_evidence(format!("{:?}", regional_take_confirm(runtime, *now_micros)))
+            let result = regional_take_confirm(runtime, *now_micros);
+            take_evidence(format!("{result:?}"), Outcome::Confirm(result))
         }
         LogInput::TakeExpire { now_micros } => {
-            take_evidence(format!("{:?}", regional_take_expire(runtime, *now_micros)))
+            let result = regional_take_expire(runtime, *now_micros);
+            take_evidence(format!("{result:?}"), Outcome::Expired(result))
         }
-        _ => take_evidence(format!("{}", regional_take_cancel(runtime))),
+        _ => {
+            let cancelled = regional_take_cancel(runtime);
+            take_evidence(format!("{cancelled}"), Outcome::Cancel(cancelled))
+        }
     }
 }
 
-fn take_evidence(text: String) -> Applied {
+fn take_evidence(text: String, outcome: Outcome) -> Applied {
     Applied {
         evidence: Evidence::Take(text),
         frame: None,
+        outcome,
     }
 }
 

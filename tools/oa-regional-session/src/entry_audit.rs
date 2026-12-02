@@ -14,6 +14,11 @@ use std::fmt::Write as _;
 /// Local development principals: unit 1 and unit 2 are principals 1 and 2, role `operate`.
 const LOCAL_UNIT_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
 
+/// The text form of [`local_unit_registry`], which the input log carries.
+pub fn local_unit_registry_text() -> &'static [u8] {
+    LOCAL_UNIT_REGISTRY
+}
+
 /// The registry for the two local development units.
 pub fn local_unit_registry() -> Result<PrincipalRegistry, String> {
     oa_audit_core::parse_principal_registry(LOCAL_UNIT_REGISTRY)

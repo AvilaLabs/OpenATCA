@@ -27,6 +27,15 @@ fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
 }
 
 fn run_logged(bytes: &[u8], dir: &std::path::Path, profile: RegionalCliProfile) -> PathBuf {
+    run_logged_with(bytes, dir, profile, &MsawSource::Disabled)
+}
+
+fn run_logged_with(
+    bytes: &[u8],
+    dir: &std::path::Path,
+    profile: RegionalCliProfile,
+    safety: &MsawSource,
+) -> PathBuf {
     let log = dir.join("input.oalog");
     run_session_with_radar(
         SessionInput {
@@ -36,7 +45,7 @@ fn run_logged(bytes: &[u8], dir: &std::path::Path, profile: RegionalCliProfile) 
         },
         &dir.join("out"),
         &ModelSource::Synthetic,
-        &MsawSource::Disabled,
+        safety,
         None,
         options(profile),
         None,
@@ -174,5 +183,144 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
         .filter(|line| line.contains("\tframe\t"))
         .count();
     assert!(frames >= 15, "{frames} frames; {report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
+    use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
+    use oa_regional_session::recordings_reader::{RecordingInput, RecordingSource};
+    const FROM_NS: i64 = 1_794_690_000 * SECOND;
+    let dir = temp("excerpt-300");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf");
+    let sfdps = dir.join("status.oaf");
+    let mut status = vec![0; oa_feed::HEADER_LEN + oa_feed::TRAILER_LEN + 16];
+    let len = oa_feed::encode_frame(
+        &mut status,
+        oa_feed::Kind::Status as u8,
+        0,
+        0,
+        FROM_NS,
+        FROM_NS / 1_000_000,
+        b"synthetic status",
+    )
+    .unwrap();
+    status.truncate(len);
+    std::fs::write(&sfdps, status).unwrap();
+    let converted = convert_recorded_hour_window_scoped(
+        &[
+            RecordingInput {
+                source: RecordingSource::Adsb,
+                path,
+            },
+            RecordingInput {
+                source: RecordingSource::Sfdps,
+                path: sfdps,
+            },
+        ],
+        *b"ZAU1",
+        (FROM_NS, FROM_NS + 300 * SECOND),
+        None,
+    )
+    .expect("the committed excerpt converts");
+    let profile = RegionalCliProfile::RecordedHourRendered;
+    let window = RecordedHourWindow::new(FROM_NS, FROM_NS + 300 * SECOND).unwrap();
+    let hour = RegionalSessionOptions {
+        profile,
+        recorded_hour: Some(window),
+        review_view: None,
+    };
+    let log = dir.join("input.oalog");
+    run_session_with_radar(
+        SessionInput {
+            bytes: converted.normalized_tsv.as_bytes(),
+            radar: None,
+            input_log: Some(&log),
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        hour,
+        None,
+    )
+    .expect("the excerpt runs through the CLI with its log");
+    let evidence = evidence_path(&log);
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        hour,
+        Some(&evidence),
+    )
+    .expect("the excerpt replays identically from its file");
+    let frames = std::fs::read_to_string(&evidence)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("\tframe\t"))
+        .count();
+    assert!(frames >= 200, "{frames} frames; {report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The log of a run with MSAW attached holds the attachment as a record, and the replay rebuilds
+/// the same MSAW state: every frame digest matches.
+fn assert_msaw_log_replays(dir: &std::path::Path, safety: &MsawSource, setup: &str) {
+    let log = run_logged_with(
+        synthetic_rows().as_bytes(),
+        dir,
+        RegionalCliProfile::Default,
+        safety,
+    );
+    let evidence = evidence_path(&log);
+    let lines = std::fs::read_to_string(&evidence).unwrap();
+    assert!(lines.contains(setup), "{lines}");
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        safety,
+        options(RegionalCliProfile::Default),
+        Some(&evidence),
+    )
+    .expect("replay matches the live MSAW evidence");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_synthetic_msaw_path_replays_identically_from_its_log() {
+    let dir = temp("msaw-synthetic");
+    assert_msaw_log_replays(&dir, &MsawSource::Synthetic, "msaw synthetic");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_manifest_msaw_path_replays_identically_from_its_log() {
+    let dir = temp("msaw-manifest");
+    std::fs::write(
+        dir.join("config.cfg"),
+        include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("max_tracks = 8192", "max_tracks = 32")
+            .replace("max_open = 4096", "max_open = 32")
+            .replace("track_budget = 2048", "track_budget = 32")
+            .replace("alert_log_capacity = 262144", "alert_log_capacity = 128")
+            .replace("skip_log_capacity = 262144", "skip_log_capacity = 128"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("metar.json"),
+        r#"[{"icaoId":"KMNM","receiptTime":"1970-01-01T00:00:00.500Z","obsTime":1,"reportTime":"1970-01-01T00:00:00.500Z","temp":6.1,"dewp":-0.6,"wdir":330,"wspd":9,"visib":"10+","altim":1023.8,"slp":1024.3,"qcField":14,"metarType":"METAR","rawOb":"METAR KMNM 010000Z AUTO 33009KT 10SM CLR 06/M01 A3023 RMK AO2","lat":45.126,"lon":-87.639,"elev":188,"name":"Menominee","cover":"CLR","clouds":[],"fltCat":"VFR"}]"#,
+    )
+    .unwrap();
+    let manifest = dir.join("msaw-inputs.tsv");
+    std::fs::write(
+        &manifest,
+        "OA-MSAW-INPUTS\t1\nCONFIG\tconfig.cfg\nMETAR\t500\tmetar.json\n",
+    )
+    .unwrap();
+    assert_msaw_log_replays(&dir, &MsawSource::Manifest(manifest), "msaw manifest");
     let _ = std::fs::remove_dir_all(&dir);
 }

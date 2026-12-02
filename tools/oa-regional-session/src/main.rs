@@ -332,6 +332,7 @@ fn arguments() -> Result<Arguments, CliError> {
             principal,
             audit_role,
         )?;
+        let registry_text = read_pinned_registry_text(&audit_registry_path, registry_pin)?;
         Some(oa_regional_session::cli::QuarantineReleaseOptions {
             source,
             identity: oa_quarantine::InputIdentity {
@@ -346,6 +347,7 @@ fn arguments() -> Result<Arguments, CliError> {
                 tail: audit_tail.ok_or(CliError::Usage)?,
             },
             principal_registry,
+            registry_text,
             principal,
             time_ns: audit_time_ns.ok_or(CliError::Usage)?,
         })
@@ -544,6 +546,19 @@ fn load_quarantine_principal_registry(
         ));
     }
     Ok(registry)
+}
+
+/// The registry file's bytes, which the pin covers, for the input log.
+fn read_pinned_registry_text(path: &Path, pin: [u8; 32]) -> Result<Vec<u8>, CliError> {
+    let bytes =
+        oa_regional_session::cli::read_guarded(path, oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES)
+            .map_err(CliError::Runtime)?;
+    if oa_sha256::sha256(&bytes) != pin {
+        return Err(CliError::Runtime(
+            "quarantine principal registry changed after it was pinned".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {

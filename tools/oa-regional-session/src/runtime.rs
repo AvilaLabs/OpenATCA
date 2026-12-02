@@ -2415,6 +2415,16 @@ pub fn regional_quarantine_stats(
     quarantine_stats(&runtime.quarantine_queue)
 }
 
+/// The identity of the oldest pending quarantine item of `source`, the one a manual handoff names.
+pub fn regional_quarantine_front(
+    runtime: &RegionalRuntime,
+    source: InputSource,
+) -> Result<Option<InputIdentity>, String> {
+    queue_front(&runtime.quarantine_queue, source)
+        .map(|front| front.map(|event| event.identity))
+        .map_err(|error| format!("quarantine front: {error:?}"))
+}
+
 /// The conflict-alert settings the session runs on: facility preset or development settings.
 pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRunSettings {
     surveillance::surveillance_ca_run_settings(&runtime.surveillance)

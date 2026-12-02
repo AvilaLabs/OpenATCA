@@ -160,7 +160,7 @@ pub fn decode_identity(dec: &mut Dec<'_>) -> Result<FlightIdentity, CodecError> 
     })
 }
 
-fn encode_key(enc: &mut Enc, key: &FlightKey) {
+pub(crate) fn encode_key(enc: &mut Enc, key: &FlightKey) {
     enc.u128(key.gufi);
     enc.raw(&key.callsign);
     enc.raw(&key.dep);
@@ -168,7 +168,7 @@ fn encode_key(enc: &mut Enc, key: &FlightKey) {
     enc.u8(key.kind);
 }
 
-fn decode_key(dec: &mut Dec<'_>) -> Result<FlightKey, CodecError> {
+pub(crate) fn decode_key(dec: &mut Dec<'_>) -> Result<FlightKey, CodecError> {
     Ok(FlightKey {
         gufi: dec.u128()?,
         callsign: dec.arr()?,
@@ -345,7 +345,7 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
     })
 }
 
-fn encode_intent(enc: &mut Enc, intent: &Intent) {
+pub(crate) fn encode_intent(enc: &mut Enc, intent: &Intent) {
     match *intent {
         Intent::SetAssignedAltitude(feet) => {
             enc.u8(0);
@@ -377,7 +377,7 @@ fn encode_intent(enc: &mut Enc, intent: &Intent) {
     }
 }
 
-fn decode_intent(dec: &mut Dec<'_>) -> Result<Intent, CodecError> {
+pub(crate) fn decode_intent(dec: &mut Dec<'_>) -> Result<Intent, CodecError> {
     let tag = dec.u8()?;
     Ok(match tag {
         0 => Intent::SetAssignedAltitude(dec.i32()?),

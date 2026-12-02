@@ -24,6 +24,7 @@ pub mod input_log;
 mod input_log_codec;
 mod input_log_codec_ext;
 pub mod input_log_file;
+pub mod input_log_more;
 #[cfg(test)]
 mod input_log_tests;
 mod map;
