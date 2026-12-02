@@ -7,7 +7,7 @@ use oa_audit_core::{
     Digest, Event, PrincipalRegistry, Record, RegistryError, MAX_PRINCIPAL_REGISTRY_BYTES,
 };
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -185,6 +185,20 @@ pub fn append_receipt(
     ))
 }
 
+/// Append one record after checking the log against its trusted checkpoint.
+///
+/// Append verifies only what it must, in constant work per call:
+/// - the file length is exactly `expected.count` records, so a truncation, a partial record or an
+///   extension by anyone else is refused;
+/// - the last record decodes, re-hashes to its own digest and carries the checkpoint's tail
+///   digest (genesis for count 0), so a replaced or altered tail is refused.
+///
+/// Append does NOT re-read the older records. A modified record in the middle of the log, with
+/// the length and the last record intact, is accepted here and is detected by the full-chain
+/// walk that `verify`, `read_records` and `oa-audit-verify` run over every record.
+///
+/// Only the first append (the one that creates the file) syncs the parent directory; the file
+/// itself is synced on every append, so each record is durable before it is returned.
 fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Record, LogError> {
     if expected.count > MAX_RECORDS {
         return Err(LogError::Audit(AuditError::LogLimitReached));
@@ -204,14 +218,72 @@ fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Reco
         }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    verify_file(&mut file, expected, &mut |_| {})?;
+    verify_tail(&mut file, expected)?;
     let record = chain(expected, event)?;
     let mut bytes = [0u8; RECORD_BYTES];
     encode(&record, &mut bytes)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
-    directory.sync_all()?;
+    // The directory entry is new only when this append created the file (count 0 means the
+    // verified length is zero); a later append writes into an entry that is already durable.
+    if expected.count == 0 {
+        directory.sync_all()?;
+    }
     Ok(record)
+}
+
+/// Check the length and the last record of an append descriptor against the trusted checkpoint.
+fn verify_tail(file: &mut File, expected: Checkpoint) -> Result<(), LogError> {
+    let record_bytes = u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
+    let want = expected
+        .count
+        .checked_mul(record_bytes)
+        .ok_or(LogError::CheckpointMismatch)?;
+    let len = file.metadata()?.len();
+    let next = expected.count.saturating_add(1);
+    if len < want {
+        let sequence = (len / record_bytes).saturating_add(1);
+        return Err(if len % record_bytes == 0 {
+            LogError::Truncated { sequence }
+        } else {
+            LogError::IncompleteRecord { sequence }
+        });
+    }
+    if len > want {
+        return Err(if len - want < record_bytes {
+            LogError::IncompleteRecord { sequence: next }
+        } else {
+            LogError::CheckpointMismatch
+        });
+    }
+    if expected.count == 0 {
+        return if expected == oa_audit_core::genesis() {
+            Ok(())
+        } else {
+            Err(LogError::CheckpointMismatch)
+        };
+    }
+    file.seek(SeekFrom::Start(want - record_bytes))?;
+    let mut bytes = [0u8; RECORD_BYTES];
+    file.read_exact(&mut bytes)?;
+    let sequence = expected.count;
+    let broken = |error| LogError::BrokenRecord { sequence, error };
+    let record = decode(&bytes).map_err(broken)?;
+    let rehashed = chain(
+        Checkpoint {
+            count: sequence.saturating_sub(1),
+            tail: record.previous,
+        },
+        record.event,
+    )
+    .map_err(broken)?;
+    if record.sequence != rehashed.sequence || record.digest != rehashed.digest {
+        return Err(broken(AuditError::InvalidChain));
+    }
+    if record.digest != expected.tail {
+        return Err(LogError::CheckpointMismatch);
+    }
+    Ok(())
 }
 
 /// Durably write the intent before invoking a caller's commit operation. An audit error never
@@ -649,5 +721,306 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         drop(locked);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // The previous append, kept as the oracle: it re-reads and re-hashes the whole chain and
+    // syncs the directory on every append.
+    fn append_record_full(
+        path: &Path,
+        expected: Checkpoint,
+        event: Event,
+    ) -> Result<Record, LogError> {
+        let parent = path
+            .parent()
+            .filter(|candidate| !candidate.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let directory = open_directory(parent)?;
+        let mut file = open_log_append_at(path, &directory)?;
+        file.try_lock().unwrap();
+        verify_file(&mut file, expected, &mut |_| {})?;
+        let record = chain(expected, event)?;
+        let mut bytes = [0u8; RECORD_BYTES];
+        encode(&record, &mut bytes)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        directory.sync_all()?;
+        Ok(record)
+    }
+
+    fn numbered_event(index: u64) -> Event {
+        let mut next = event(Action::Certification);
+        next.principal = index + 1;
+        next.time_ns = index * 7 + 1;
+        next
+    }
+
+    fn three_record_log(tag: &str) -> (std::path::PathBuf, Checkpoint, Vec<u8>) {
+        let file = path(tag);
+        let _ = std::fs::remove_file(&file);
+        let mut checkpoint = oa_audit_core::genesis();
+        for index in 0..3 {
+            checkpoint = append(&file, checkpoint, numbered_event(index)).unwrap();
+        }
+        let data = std::fs::read(&file).unwrap();
+        assert_eq!(data.len(), RECORD_BYTES * 3);
+        (file, checkpoint, data)
+    }
+
+    // REQ: OA-AUDIT-003, OA-AUDIT-004
+    #[test]
+    fn append_output_is_byte_identical_to_the_full_verify_oracle() {
+        let reference = path("equiv-reference");
+        let fast = path("equiv-fast");
+        let oracle = path("equiv-oracle");
+        for file in [&reference, &fast, &oracle] {
+            let _ = std::fs::remove_file(file);
+        }
+        let mut expected_bytes = Vec::new();
+        let mut checkpoints = Vec::new();
+        let mut state = oa_audit_core::genesis();
+        for index in 0..2000 {
+            let record = chain(state, numbered_event(index)).unwrap();
+            let mut bytes = [0u8; RECORD_BYTES];
+            encode(&record, &mut bytes).unwrap();
+            expected_bytes.extend_from_slice(&bytes);
+            state = checkpoint(&record);
+            checkpoints.push(state);
+        }
+        let mut fast_state = oa_audit_core::genesis();
+        for (index, want) in checkpoints.iter().enumerate() {
+            let (next, receipt) =
+                append_receipt(&fast, fast_state, numbered_event(index as u64)).unwrap();
+            assert_eq!(next, *want);
+            assert_eq!(receipt.sequence, want.count);
+            assert_eq!(receipt.digest, want.tail);
+            fast_state = next;
+        }
+        assert_eq!(std::fs::read(&fast).unwrap(), expected_bytes);
+        assert_eq!(verify(&fast, state).unwrap(), state);
+
+        // The oracle itself is quadratic; run it on the first 100 records and compare.
+        let mut oracle_state = oa_audit_core::genesis();
+        for (index, want) in checkpoints.iter().take(100).enumerate() {
+            let record =
+                append_record_full(&oracle, oracle_state, numbered_event(index as u64)).unwrap();
+            oracle_state = checkpoint(&record);
+            assert_eq!(oracle_state, *want);
+        }
+        assert_eq!(
+            std::fs::read(&oracle).unwrap(),
+            expected_bytes[..RECORD_BYTES * 100]
+        );
+        for file in [&reference, &fast, &oracle] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn append_refuses_truncation_and_extension_of_the_log() {
+        let (file, checkpoint, data) = three_record_log("tail-length");
+        let next = || numbered_event(9);
+        let cases: [(Vec<u8>, bool); 7] = [
+            (data[..data.len() - 1].to_vec(), false),
+            (data[..RECORD_BYTES * 2].to_vec(), false),
+            (data[..RECORD_BYTES * 2 + 1].to_vec(), false),
+            ([&data[..], &[0u8][..]].concat(), false),
+            (
+                [&data[..], &vec![0u8; RECORD_BYTES - 1][..]].concat(),
+                false,
+            ),
+            ([&data[..], &vec![0u8; RECORD_BYTES][..]].concat(), false),
+            ([&data[..], &data[..RECORD_BYTES]].concat(), false),
+        ];
+        for (index, (bytes, _)) in cases.iter().enumerate() {
+            std::fs::write(&file, bytes).unwrap();
+            let result = append(&file, checkpoint, next());
+            match index {
+                0 => assert!(matches!(
+                    result,
+                    Err(LogError::IncompleteRecord { sequence: 3 })
+                )),
+                1 => assert!(matches!(result, Err(LogError::Truncated { sequence: 3 }))),
+                2 => assert!(matches!(
+                    result,
+                    Err(LogError::IncompleteRecord { sequence: 3 })
+                )),
+                3 | 4 => assert!(matches!(
+                    result,
+                    Err(LogError::IncompleteRecord { sequence: 4 })
+                )),
+                _ => assert!(matches!(result, Err(LogError::CheckpointMismatch))),
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), *bytes, "case {index}");
+            assert!(verify(&file, checkpoint).is_err(), "case {index}");
+        }
+        let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn append_refuses_a_changed_last_record_or_wrong_tail() {
+        let (file, checkpoint, data) = three_record_log("tail-last");
+        let last = RECORD_BYTES * 2;
+        let digest_byte = RECORD_BYTES * 3 - 1;
+        // Principal field, sequence field, stored digest, and the domain prefix.
+        for (offset, sequence_case) in [
+            (last + 40, false),
+            (last + 19, true),
+            (digest_byte, false),
+            (last, false),
+        ] {
+            let mut bytes = data.clone();
+            bytes[offset] ^= 1;
+            std::fs::write(&file, &bytes).unwrap();
+            let result = append(&file, checkpoint, numbered_event(9));
+            assert!(
+                matches!(result, Err(LogError::BrokenRecord { sequence: 3, .. })),
+                "offset {offset} sequence_case {sequence_case}: {result:?}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        }
+        std::fs::write(&file, &data).unwrap();
+        let mut wrong = checkpoint;
+        wrong.tail[0] ^= 1;
+        assert!(matches!(
+            append(&file, wrong, numbered_event(9)),
+            Err(LogError::CheckpointMismatch)
+        ));
+        assert_eq!(std::fs::read(&file).unwrap(), data);
+        let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn middle_record_change_is_left_to_the_full_verify() {
+        let (file, checkpoint, data) = three_record_log("tail-middle");
+        let mut bytes = data;
+        bytes[RECORD_BYTES + 40] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        let after = append(&file, checkpoint, numbered_event(3)).unwrap();
+        assert_eq!(after.count, 4);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len() as usize,
+            RECORD_BYTES * 4
+        );
+        assert!(matches!(
+            verify(&file, after),
+            Err(LogError::BrokenRecord { sequence: 2, .. })
+        ));
+        assert!(matches!(
+            read_records(&file, after, &mut |_| {}),
+            Err(LogError::BrokenRecord { sequence: 2, .. })
+        ));
+        assert!(matches!(
+            verify_file(&mut File::open(&file).unwrap(), after, &mut |_| {}),
+            Err(LogError::BrokenRecord { sequence: 2, .. })
+        ));
+        let _ = std::fs::remove_file(file);
+    }
+
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn append_at_count_zero_needs_a_missing_or_empty_log() {
+        let file = path("tail-zero");
+        let genesis = oa_audit_core::genesis();
+        let _ = std::fs::remove_file(&file);
+        let first = append(&file, genesis, numbered_event(0)).unwrap();
+        assert_eq!(first.count, 1);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len() as usize,
+            RECORD_BYTES
+        );
+
+        std::fs::write(&file, b"").unwrap();
+        append(&file, genesis, numbered_event(0)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len() as usize,
+            RECORD_BYTES
+        );
+
+        let full = std::fs::read(&file).unwrap();
+        assert!(matches!(
+            append(&file, genesis, numbered_event(0)),
+            Err(LogError::CheckpointMismatch)
+        ));
+        assert_eq!(std::fs::read(&file).unwrap(), full);
+
+        std::fs::write(&file, b"").unwrap();
+        let mut bad_tail = genesis;
+        bad_tail.tail[0] = 1;
+        assert!(matches!(
+            append(&file, bad_tail, numbered_event(0)),
+            Err(LogError::CheckpointMismatch)
+        ));
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        let _ = std::fs::remove_file(file);
+    }
+
+    // Manual before/after timing: cargo test --release -p oa-audit-log append_timing -- --ignored --nocapture
+    #[test]
+    #[ignore = "timing harness"]
+    fn append_timing() {
+        for count in [1u64, 100, 300, 1000, 10_000] {
+            for old in [true, false] {
+                if old && count > 300 {
+                    continue;
+                }
+                let file = path("timing");
+                let _ = std::fs::remove_file(&file);
+                let mut state = oa_audit_core::genesis();
+                let start = std::time::Instant::now();
+                for index in 0..count {
+                    let record = if old {
+                        append_record_full(&file, state, numbered_event(index)).unwrap()
+                    } else {
+                        append_record(&file, state, numbered_event(index)).unwrap()
+                    };
+                    state = checkpoint(&record);
+                }
+                let total = start.elapsed();
+                println!(
+                    "{} appends={count} total={total:?}",
+                    if old { "old" } else { "new" }
+                );
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+
+    // The verify part alone, without any fsync, on a 10,000-record log.
+    #[test]
+    #[ignore = "timing harness"]
+    fn append_verify_part_timing() {
+        let file = path("timing-verify");
+        let _ = std::fs::remove_file(&file);
+        let mut state = oa_audit_core::genesis();
+        let mut all = Vec::new();
+        for index in 0..10_000 {
+            let record = chain(state, numbered_event(index)).unwrap();
+            let mut bytes = [0u8; RECORD_BYTES];
+            encode(&record, &mut bytes).unwrap();
+            all.extend_from_slice(&bytes);
+            state = checkpoint(&record);
+        }
+        std::fs::write(&file, &all).unwrap();
+        let mut handle = File::open(&file).unwrap();
+        let start = std::time::Instant::now();
+        verify_file(&mut handle, state, &mut |_| {}).unwrap();
+        println!("old verify part at 10000 records: {:?}", start.elapsed());
+        let mut handle = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&file)
+            .unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            verify_tail(&mut handle, state).unwrap();
+        }
+        println!(
+            "new verify part at 10000 records: {:?} per call",
+            start.elapsed() / 1000
+        );
+        let _ = std::fs::remove_file(&file);
     }
 }
