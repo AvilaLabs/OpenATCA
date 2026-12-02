@@ -2814,6 +2814,49 @@ fn render_ca_overlay_and_list(
     Ok(Some(stats))
 }
 
+/// Each displayed target is a track of the session, at the track's position. The first track of
+/// an address is the one compared, and the first displayed target to fail names the error.
+fn check_displayed_tracks(
+    addr: &[u32],
+    lat_e7: &[i32],
+    lon_e7: &[i32],
+    tracks: &[ObservedTrack],
+) -> Result<(), String> {
+    let mut first: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
+    for track in tracks {
+        first
+            .entry(track.address)
+            .or_insert((track.lat_e7, track.lon_e7));
+    }
+    for (i, address) in addr.iter().enumerate() {
+        let (lat, lon) = first.get(address).ok_or("scope/CA identity mismatch")?;
+        if required(lat_e7, i)? != *lat || required(lon_e7, i)? != *lon {
+            return Err("scope/CA position mismatch".into());
+        }
+    }
+    Ok(())
+}
+
+/// The scan this replaced, kept as the oracle of its test.
+#[cfg(test)]
+fn check_displayed_tracks_scan(
+    addr: &[u32],
+    lat_e7: &[i32],
+    lon_e7: &[i32],
+    tracks: &[ObservedTrack],
+) -> Result<(), String> {
+    for (i, &address) in addr.iter().enumerate() {
+        let track = tracks
+            .iter()
+            .find(|track| track.address == address)
+            .ok_or("scope/CA identity mismatch")?;
+        if required(lat_e7, i)? != track.lat_e7 || required(lon_e7, i)? != track.lon_e7 {
+            return Err("scope/CA position mismatch".into());
+        }
+    }
+    Ok(())
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -2877,18 +2920,12 @@ fn render_scope_frame(
         return Err("scope lost or could not represent current evidence".into());
     }
     let displayed = targets_columns(&s.scope.set);
-    for (i, &address) in displayed.addr.iter().enumerate() {
-        let track = context
-            .tracks
-            .iter()
-            .find(|track| track.address == address)
-            .ok_or("scope/CA identity mismatch")?;
-        if required(displayed.lat_e7, i)? != track.lat_e7
-            || required(displayed.lon_e7, i)? != track.lon_e7
-        {
-            return Err("scope/CA position mismatch".into());
-        }
-    }
+    check_displayed_tracks(
+        displayed.addr,
+        displayed.lat_e7,
+        displayed.lon_e7,
+        context.tracks,
+    )?;
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
     s.symbol_only_targets.extend(blockless_targets(
@@ -5257,6 +5294,101 @@ mod tests {
             mu_h: [1.0, 0.0],
             mu_v: [1.0, 0.0],
             flags,
+        }
+    }
+
+    fn track_at(address: u32, lat_e7: i32, lon_e7: i32) -> ObservedTrack {
+        ObservedTrack {
+            state_ns: 0,
+            newest_source_ns: 0,
+            address,
+            lat_e7,
+            lon_e7,
+            altitude_ft: 0,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_displayed_target_check_names_each_failure_exactly_as_the_scan_did() {
+        let tracks = [
+            track_at(5, 10, 20),
+            track_at(5, 11, 21),
+            track_at(7, 30, 40),
+        ];
+        // The first track of an address is the one compared.
+        assert_eq!(check_displayed_tracks(&[5], &[10], &[20], &tracks), Ok(()));
+        let position = Err("scope/CA position mismatch".to_owned());
+        assert_eq!(
+            check_displayed_tracks(&[5], &[11], &[21], &tracks),
+            position
+        );
+        assert_eq!(
+            check_displayed_tracks(&[5], &[10], &[21], &tracks),
+            position
+        );
+        assert_eq!(
+            check_displayed_tracks(&[5], &[11], &[20], &tracks),
+            position
+        );
+        let identity = Err("scope/CA identity mismatch".to_owned());
+        assert_eq!(
+            check_displayed_tracks(&[6], &[10], &[20], &tracks),
+            identity
+        );
+        assert_eq!(check_displayed_tracks(&[], &[], &[], &tracks), Ok(()));
+        assert_eq!(check_displayed_tracks(&[5], &[10], &[20], &[]), identity);
+        // A column shorter than the address column, after the identity is found.
+        let short = Err("inconsistent tracker output columns".to_owned());
+        assert_eq!(
+            check_displayed_tracks(&[5, 7], &[10], &[20], &tracks),
+            short
+        );
+        assert_eq!(check_displayed_tracks(&[5], &[10], &[], &tracks), short);
+        // The first failure in display order is the one named.
+        assert_eq!(
+            check_displayed_tracks(&[6, 5], &[0, 0], &[0, 0], &tracks),
+            identity
+        );
+        assert_eq!(
+            check_displayed_tracks(&[5, 6], &[0, 0], &[0, 0], &tracks),
+            position
+        );
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_displayed_target_check_equals_the_scan_over_10000_random_cases() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as u32
+        };
+        for _ in 0..10_000 {
+            let tracks: Vec<_> = (0..next(9))
+                .map(|_| track_at(next(6), next(3) as i32, next(3) as i32))
+                .collect();
+            let shown = next(6) as usize;
+            let addr: Vec<u32> = (0..shown).map(|_| next(7)).collect();
+            let columns = |next: &mut dyn FnMut(u64) -> u32| -> Vec<i32> {
+                let len = if next(8) == 0 {
+                    shown.saturating_sub(1)
+                } else {
+                    shown
+                };
+                (0..len).map(|_| next(3) as i32).collect()
+            };
+            let (lat, lon) = (columns(&mut next), columns(&mut next));
+            assert_eq!(
+                check_displayed_tracks(&addr, &lat, &lon, &tracks),
+                check_displayed_tracks_scan(&addr, &lat, &lon, &tracks)
+            );
         }
     }
 
