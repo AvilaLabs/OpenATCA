@@ -5168,9 +5168,13 @@ pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option
 pub(crate) fn surveillance_ownership_line_for_test(s: &Surveillance) -> (Option<String>, bool) {
     let list = &s.scope.list;
     // The selection marker shares the layer; the status line is the one that begins `FLIGHT `.
-    let line = (0..list.texts.layer.len())
-        .filter(|&row| list.texts.layer[row] == oa_display::core::ownership::LAYER_OWNERSHIP)
-        .map(|row| text_at(list, row))
+    let line = list
+        .texts
+        .layer
+        .iter()
+        .enumerate()
+        .filter(|&(_, &layer)| layer == oa_display::core::ownership::LAYER_OWNERSHIP)
+        .map(|(row, _)| text_at(list, row))
         .find(|text| text.starts_with("FLIGHT "))
         .map(str::to_owned);
     (line, s.ownership_clipped)

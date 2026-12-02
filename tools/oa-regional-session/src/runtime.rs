@@ -293,6 +293,9 @@ pub struct RegionalRuntime {
     /// The offer an operator entry made this cutoff that was refused as stale, for the ownership
     /// line; replaced or cleared by the next cutoff.
     stale_offer: Option<StaleOffer>,
+    /// The flight the operator selected with `regional_select`; the ownership line follows it.
+    /// A selection a controller entry makes while it is dispatched is not this one.
+    selected_flight: Option<oa_display::interaction::FlightIdentity>,
 }
 
 /// A refused-as-stale offer: the flight it named and the unit it offered to.
@@ -421,6 +424,7 @@ impl RegionalRuntime {
             over_budget_refusals: self.over_budget_refusals,
             cutoff_events: Vec::new(),
             stale_offer: self.stale_offer,
+            selected_flight: self.selected_flight,
         })
     }
 }
@@ -1574,7 +1578,11 @@ pub(crate) fn regional_ownership_line_for_test(
 /// The selected flight's ownership line, from the flight table's record. Only a bound flight
 /// selection has one; a flight that is gone, or has no usable record, has none.
 fn selected_ownership(runtime: &RegionalRuntime) -> Option<OwnershipStatus> {
-    let identity = oa_display::interaction::selected_identity(&runtime.interaction)?;
+    let identity = runtime.selected_flight?;
+    // Another selection (a controller entry's own) has replaced it: the operator's is gone.
+    if oa_display::interaction::selected_identity(&runtime.interaction) != Some(identity) {
+        return None;
+    }
     let gufi = u128::from_be_bytes(identity.gufi);
     if gufi == 0 {
         return None;
@@ -2157,6 +2165,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         over_budget_refusals: 0,
         cutoff_events: Vec::new(),
         stale_offer: None,
+        selected_flight: None,
     })
 }
 
@@ -3202,8 +3211,11 @@ pub fn regional_select(
         generation,
         identity,
     );
-    if !matches!(outcome, oa_display::interaction::InteractionResult::Applied) {
+    if matches!(outcome, oa_display::interaction::InteractionResult::Applied) {
+        runtime.selected_flight = identity;
+    } else {
         oa_display::interaction::clear_selection(&mut runtime.interaction);
+        runtime.selected_flight = None;
     }
     let digest = present_runtime_controls(runtime)?;
     match outcome {
@@ -3243,6 +3255,7 @@ pub fn regional_clear_selection(runtime: &mut RegionalRuntime) -> Result<[u8; 32
         return Err("selection clearing requires a completed regional frame".into());
     }
     oa_display::interaction::clear_selection(&mut runtime.interaction);
+    runtime.selected_flight = None;
     present_runtime_controls(runtime)
 }
 
