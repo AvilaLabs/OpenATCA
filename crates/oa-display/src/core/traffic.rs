@@ -1455,7 +1455,7 @@ pub fn altitude_line_text(
         return clamps;
     }
     let known = vrate_fpm != NO_VRATE;
-    if off > 0 {
+    if off.is_positive() {
         if known && vrate_fpm >= TREND_FPM {
             text_push_char(b, b'+');
         } else {

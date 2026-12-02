@@ -1908,7 +1908,7 @@ fn legend(
             .saturating_add(legend_width16(3));
     }
     // Normal colour: a dropped label is expected on a busy screen, not a fault.
-    if v.diagnostics && st.labels + st.labels_dropped > 0 {
+    if v.diagnostics && (st.labels > 0 || st.labels_dropped > 0) {
         let mut t = label();
         write!(t, "LABELS DROPPED: {}", st.labels_dropped).map_err(legend_format_full)?;
         legend_text(l, st, width16, (nx, y), palette::TEXT, label_str(&t))?;
@@ -1917,7 +1917,7 @@ fn legend(
             .saturating_add(legend_width16(3));
     }
     // The alert colour is for what needs attention: data the map tried to place and could not.
-    if v.diagnostics && st.points_unplaced + st.legs_unplaced + st.edges_unplaced > 0 {
+    if v.diagnostics && (st.points_unplaced > 0 || st.legs_unplaced > 0 || st.edges_unplaced > 0) {
         let mut t = label();
         write!(
             t,

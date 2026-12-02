@@ -3308,3 +3308,58 @@ fn source_entries_must_be_address_sorted_and_others_are_ignored() {
     assert_eq!(lines_of(&l), lines_of(&draw_sourced(&[], moving()).0));
     assert_eq!(st.adsb_only_tracks, 0);
 }
+
+// A frame that clamps an altitude shown against an assigned one counts it, once for each altitude
+// written; the assigned altitude and the reported one are both counted.
+// REQ: OA-DSP-086
+#[test]
+fn an_altitude_line_with_an_assigned_altitude_counts_each_clamped_altitude() {
+    let count = |alt_ft: i32, assigned: i32, interim: Option<i32>| {
+        let a = AssignedAltitude {
+            address: 1,
+            assigned_ft: assigned,
+            interim_ft: interim,
+        };
+        let mut b = text_new();
+        altitude_line_text(&mut b, alt_ft, 0, Some(&a))
+    };
+    assert_eq!(count(35_000, 35_000, None), 0);
+    assert_eq!(count(120_000, 35_000, None), 1);
+    assert_eq!(count(120_000, 130_000, None), 2);
+    assert_eq!(count(35_000, 130_000, None), 1);
+    assert_eq!(count(130_000, 35_000, Some(110_000)), 2);
+    assert_eq!(count(35_000, 35_000, Some(110_000)), 1);
+}
+
+// The lists of a frame hold as many entries as there are possible targets and no more.
+// REQ: OA-DSP-040
+#[test]
+fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
+    let build = |n: usize| {
+        let alerts: Vec<BlockAlertMark> = (0..n as u32)
+            .map(|address| BlockAlertMark {
+                address,
+                conflict: AlertState::Unacknowledged,
+                terrain: AlertState::None,
+            })
+            .collect();
+        let mut set = targets_new(1).unwrap();
+        targets_push(&mut set, &moving()).unwrap();
+        let mut spans = block_spans_new(1);
+        let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+        build_traffic_marked(
+            &mut l,
+            &proj(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            &mut spans,
+            &BlockMarks {
+                alerts: &alerts,
+                ..BlockMarks::default()
+            },
+        )
+    };
+    assert!(build(MAX_TARGETS).is_ok());
+    assert!(build(MAX_TARGETS + 1).is_err());
+}

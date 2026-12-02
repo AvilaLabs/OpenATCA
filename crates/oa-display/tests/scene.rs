@@ -2014,6 +2014,10 @@ fn compact_hidden_legend_uses_nine_pixel_text_and_fits_its_full_line() {
             .iter()
             .position(|text| *text == expected)
             .expect("complete hidden legend row is present");
+        // Nothing was labelled or dropped on this scene, so the readout is not drawn.
+        assert_eq!(stats.labels + stats.labels_dropped, 0);
+        assert!(!texts(&list).iter().any(|t| t.starts_with("LABELS DROPPED")));
+        assert!(!texts(&list).iter().any(|t| t.starts_with("NOT PLACED")));
         assert_eq!(list.texts.size[row], 9);
         assert_eq!((list.texts.x[row], list.texts.y[row]), (8 * 16, 84 * 16));
         assert_eq!(stats.legend_cut, expected_cuts);
