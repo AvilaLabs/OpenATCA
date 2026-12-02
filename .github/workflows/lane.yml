@@ -1,0 +1,75 @@
+name: lane
+# Runs a builder's build, tests or a public-data run on GitHub instead of the laptop. Dispatch it on
+# a branch with the crates to test; synthetic data root only, so nothing FAA-derived is read.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test
+        required: true
+      crates:
+        description: Space-separated packages to test (cargo test -p each)
+        required: true
+      filter:
+        description: Optional test name filter passed to cargo test
+        required: false
+        default: ''
+      release:
+        description: Build and test in release mode
+        type: boolean
+        default: false
+      clippy:
+        description: Also run clippy on the same packages with warnings denied
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal --component clippy && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-lane-${{ inputs.release }}-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Test the named packages
+        env:
+          CRATES: ${{ inputs.crates }}
+          FILTER: ${{ inputs.filter }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          args=(--locked)
+          [[ "$RELEASE" == true ]] && args+=(--release)
+          pkgs=()
+          for c in $CRATES; do
+            [[ "$c" =~ ^[a-z0-9_-]+$ ]] || { echo "bad package name: $c"; exit 2; }
+            pkgs+=(-p "$c")
+          done
+          if [[ -n "$FILTER" ]]; then
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "$FILTER"
+          else
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}"
+          fi
+      - name: Clippy on the named packages
+        if: inputs.clippy
+        env:
+          CRATES: ${{ inputs.crates }}
+        run: |
+          set -euo pipefail
+          pkgs=()
+          for c in $CRATES; do pkgs+=(-p "$c"); done
+          cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}" -- -D warnings

@@ -7,9 +7,10 @@ on:
 permissions:
   contents: read
 env:
-  # About 40 mutants at ~15 s each is ~10 min per shard; the plan job uses ceil(count / 40) shards.
+  # About 40 mutants at ~15 s each is ~10 min per shard; the plan job uses ceil(count / 40) shards,
+  # up to 40 shards (the Team plan allows 60 concurrent jobs, which leaves room for other runs).
   MUTANTS_PER_SHARD: 40
-  MUTANTS_MAX_SHARDS: 12
+  MUTANTS_MAX_SHARDS: 40
 jobs:
   commit-hygiene:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/') || startsWith(github.ref, 'refs/heads/wip/') || startsWith(github.ref, 'refs/tags/')
