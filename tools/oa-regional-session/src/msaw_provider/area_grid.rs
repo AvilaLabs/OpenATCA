@@ -54,13 +54,8 @@ pub struct AreaGrid {
 type Span = (usize, usize, usize, usize);
 
 fn cell(v: f64, origin: f64, n: usize) -> usize {
-    // A float cast saturates, so the fold into the grid needs no range check.
-    let i = ((v - origin) / CELL_DEG).floor();
-    if i < 0.0 {
-        0
-    } else {
-        (i as usize).min(n.saturating_sub(1))
-    }
+    // A float cast saturates (below zero and NaN to 0), so the fold into the grid needs no more.
+    (((v - origin) / CELL_DEG).floor() as usize).min(n.saturating_sub(1))
 }
 
 fn span(south: f64, north: f64, west: f64, east: f64) -> Span {
@@ -87,7 +82,7 @@ fn area_box(area: &Area) -> Option<(f64, f64, f64, f64)> {
             let cos = la.to_radians().cos().abs();
             if !(la.is_finite() && lo.is_finite() && r.is_finite())
                 || *r < 0.0
-                || cos < MIN_CIRCLE_COS
+                || !circle_cos_fits(cos)
             {
                 return None;
             }
@@ -113,6 +108,11 @@ fn area_box(area: &Area) -> Option<(f64, f64, f64, f64)> {
         }
     };
     Some((s - PAD_DEG, n + PAD_DEG, w - PAD_DEG, e + PAD_DEG))
+}
+
+/// True if a circle whose centre has this |cosine of latitude| may be gridded.
+fn circle_cos_fits(cos: f64) -> bool {
+    cos >= MIN_CIRCLE_COS
 }
 
 fn index(row: usize, col: usize) -> usize {
@@ -206,52 +206,253 @@ impl AreaGrid {
     /// The highest `ft` of the `areas` (the slice this grid was built from) whose circle overlap
     /// holds; [`FLOOR_NONE`] if none does.
     pub fn highest(&self, areas: &[(Area, i32)], lat: f64, lon: f64, rad: f64) -> i32 {
-        let linear = || {
-            let mut best = FLOOR_NONE;
-            for (a, ft) in areas {
-                if *ft > best && a.overlaps(lat, lon, rad) {
-                    best = *ft;
-                }
-            }
-            best
-        };
-        if !(lat.is_finite() && lon.is_finite() && rad.is_finite() && rad >= 0.0)
-            || self.starts.is_empty()
-        {
-            return linear();
-        }
-        let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
-        let half_lat = rad * (1.0 + 1e-9) / M + PAD_DEG;
-        let half_lon = rad * (1.0 + 1e-9) / (M * cos) + PAD_DEG;
-        let (r0, r1, c0, c1) = span(
-            lat - half_lat,
-            lat + half_lat,
-            lon - half_lon,
-            lon + half_lon,
-        );
-        let cells = (r1 - r0 + 1).saturating_mul(c1 - c0 + 1);
-        if cells > areas.len() {
-            return linear();
-        }
         let mut best = FLOOR_NONE;
         let mut test = |k: u32| {
             if let Some((a, ft)) = areas.get(k as usize) {
-                if *ft > best && a.overlaps(lat, lon, rad) {
-                    best = *ft;
+                if a.overlaps(lat, lon, rad) {
+                    best = best.max(*ft);
                 }
             }
         };
+        match query_span(areas.len(), lat, lon, rad).filter(|_| !self.starts.is_empty()) {
+            None => (0..areas.len()).for_each(|k| test(k as u32)),
+            Some(sp) => self.candidates(sp, &mut test),
+        }
+        best
+    }
+
+    /// Calls `f` with the position of every area the grid keeps for the cells of `sp`, and every
+    /// area checked always (an area in several cells is given more than once).
+    fn candidates(&self, (r0, r1, c0, c1): Span, f: &mut impl FnMut(u32)) {
         for &k in &self.always {
-            test(k);
+            f(k);
         }
         for r in r0..=r1 {
             let (from, to) = (index(r, c0), index(r, c1).saturating_add(1));
             let lo = self.starts.get(from).copied().unwrap_or(0) as usize;
             let hi = self.starts.get(to).copied().unwrap_or(0) as usize;
             for &k in self.items.get(lo..hi).unwrap_or(&[]) {
-                test(k);
+                f(k);
             }
         }
-        best
+    }
+}
+
+/// The cells a query circle can reach, widened as the module comment says; `None` where the whole
+/// list of areas is to be scanned instead (a query that is not a finite circle, or one whose box
+/// holds more cells than there are areas).
+fn query_span(n_areas: usize, lat: f64, lon: f64, rad: f64) -> Option<Span> {
+    if !(lat.is_finite() && lon.is_finite() && rad.is_finite() && rad >= 0.0) {
+        return None;
+    }
+    let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
+    let half_lat = rad * (1.0 + 1e-9) / M + PAD_DEG;
+    let half_lon = rad * (1.0 + 1e-9) / (M * cos) + PAD_DEG;
+    let sp = span(
+        lat - half_lat,
+        lat + half_lat,
+        lon - half_lon,
+        lon + half_lon,
+    );
+    let cells = (sp.1 - sp.0 + 1).saturating_mul(sp.3 - sp.2 + 1);
+    (cells <= n_areas).then_some(sp)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation
+    )]
+    use super::*;
+
+    const NAN: f64 = f64::NAN;
+
+    fn visited(g: &AreaGrid, sp: Span) -> Vec<u32> {
+        let mut v = Vec::new();
+        g.candidates(sp, &mut |k| v.push(k));
+        v.sort_unstable();
+        v
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_box_of_each_area_is_the_region_its_overlap_can_reach_plus_the_pad() {
+        let p = PAD_DEG;
+        assert_eq!(
+            area_box(&Area::Box(1.0, 2.0, 3.0, 5.0)),
+            Some((1.0 - p, 2.0 + p, 3.0 - p, 5.0 + p))
+        );
+        // A box of no extent is still a box.
+        assert!(area_box(&Area::Box(1.0, 1.0, 3.0, 3.0)).is_some());
+        // The circle: radius over metres per degree in latitude, widened by the cosine in longitude.
+        let cos = 60.0f64.to_radians().cos().abs();
+        assert_eq!(
+            area_box(&Area::Circle(60.0, 10.0, 20_000.0)),
+            Some((
+                60.0 - 20_000.0 / M - p,
+                60.0 + 20_000.0 / M + p,
+                10.0 - 20_000.0 / (M * cos) - p,
+                10.0 + 20_000.0 / (M * cos) + p
+            ))
+        );
+        assert!(area_box(&Area::Circle(60.0, 10.0, 0.0)).is_some());
+        assert_eq!(
+            area_box(&Area::Polygon(vec![(1.0, 9.0), (4.0, 2.0), (-3.0, 5.0)])),
+            Some((-3.0 - p, 4.0 + p, 2.0 - p, 9.0 + p))
+        );
+        // One vertex is a box of no extent.
+        assert_eq!(
+            area_box(&Area::Polygon(vec![(1.0, 2.0)])),
+            Some((1.0 - p, 1.0 + p, 2.0 - p, 2.0 + p))
+        );
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn an_area_with_a_bad_bound_has_no_box_and_is_checked_always() {
+        for bad in [
+            Area::Box(NAN, 2.0, 3.0, 5.0),
+            Area::Box(1.0, NAN, 3.0, 5.0),
+            Area::Box(1.0, 2.0, NAN, 5.0),
+            Area::Box(1.0, 2.0, 3.0, NAN),
+            Area::Box(1.0, f64::INFINITY, 3.0, 5.0),
+            Area::Box(1.0, 2.0, 3.0, f64::INFINITY),
+            Area::Box(2.0, 1.0, 3.0, 5.0),
+            Area::Box(1.0, 2.0, 5.0, 3.0),
+            Area::Circle(NAN, 0.0, 1.0),
+            Area::Circle(0.0, NAN, 1.0),
+            Area::Circle(0.0, 0.0, NAN),
+            Area::Circle(0.0, 0.0, -0.5),
+            Area::Circle(0.0, f64::INFINITY, 1.0),
+            Area::Polygon(Vec::new()),
+            Area::Polygon(vec![(NAN, 1.0)]),
+            Area::Polygon(vec![(1.0, 1.0), (2.0, NAN)]),
+            Area::Polygon(vec![(f64::INFINITY, 1.0)]),
+        ] {
+            assert_eq!(area_box(&bad), None, "{bad:?}");
+        }
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn a_circle_is_gridded_from_a_cosine_of_a_fifth_up() {
+        assert!(circle_cos_fits(MIN_CIRCLE_COS));
+        assert!(circle_cos_fits(0.200_000_000_000_000_1));
+        assert!(!circle_cos_fits(0.199_999_999_999_999_9));
+        assert!(circle_cos_fits(1.0));
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_cells_fold_into_the_grid_at_both_ends() {
+        assert_eq!(cell(-90.0, -90.0, ROWS), 0);
+        assert_eq!(cell(-88.1, -90.0, ROWS), 0);
+        assert_eq!(cell(-88.0, -90.0, ROWS), 1);
+        assert_eq!(cell(89.9, -90.0, ROWS), 89);
+        assert_eq!(cell(90.0, -90.0, ROWS), 89);
+        assert_eq!(cell(500.0, -90.0, ROWS), 89);
+        assert_eq!(cell(-500.0, -90.0, ROWS), 0);
+        assert_eq!(cell(NAN, -90.0, ROWS), 0);
+        assert_eq!(cell(-180.0, -180.0, COLS), 0);
+        assert_eq!(cell(179.9, -180.0, COLS), 179);
+        assert_eq!(cell(-178.1, -180.0, COLS), 0);
+        assert_eq!(cell(-177.9, -180.0, COLS), 1);
+        assert_eq!(cell(-176.0, -180.0, COLS), 2);
+        assert_eq!(cell(359.0, -180.0, COLS), 179);
+        assert_eq!(cell(1e9, -180.0, COLS), 179);
+        assert_eq!(span(-90.0, 90.0, -180.0, 180.0), (0, 89, 0, 179));
+        assert_eq!(
+            (index(0, 0), index(0, 1), index(1, 0), index(2, 3)),
+            (0, 1, 180, 363)
+        );
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn a_query_visits_the_areas_of_its_cells_and_those_checked_always_only() {
+        let areas = vec![
+            (Area::Box(10.5, 10.9, 20.5, 20.9), 1),
+            (Area::Box(10.5, 10.9, 24.5, 24.9), 2),
+            (Area::Box(-40.9, -40.5, 100.5, 100.9), 3),
+            (Area::Box(NAN, 0.0, 0.0, 0.0), 4),
+            (Area::Box(10.5, 10.9, 20.5, 20.9), 5),
+        ];
+        let g = AreaGrid::build(&areas);
+        assert_eq!(g.sizes(), (1, 3 + 1));
+        let at = |lat: f64, lon: f64, rad: f64| {
+            visited(&g, query_span(areas.len(), lat, lon, rad).unwrap())
+        };
+        assert_eq!(at(10.7, 20.7, 0.0), vec![0, 3, 4]);
+        assert_eq!(at(10.7, 24.7, 0.0), vec![1, 3]);
+        assert_eq!(at(-40.7, 100.7, 0.0), vec![2, 3]);
+        assert_eq!(at(60.0, 60.0, 0.0), vec![3]);
+        // A circle of 30 km reaches 1.35 degrees of longitude here (the cosine is floored at a
+        // fifth for the grid), so a point 1.8 degrees east of the area still takes its cell, and
+        // one 2.3 degrees east takes the next cell too.
+        assert_eq!(at(10.7, 22.5, 30_000.0), vec![0, 3, 4]);
+        assert_eq!(at(10.7, 23.0, 30_000.0), vec![0, 1, 3, 4]);
+        assert_eq!(at(11.9, 20.7, 0.0), vec![0, 3, 4]);
+        assert_eq!(at(12.1, 20.7, 0.0), vec![3]);
+        assert_eq!(at(12.1, 20.7, 20_000.0), vec![0, 3, 4]);
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn a_query_with_more_cells_than_areas_or_no_circle_scans_every_area() {
+        // 1 cell: a point query.
+        assert!(query_span(1, 10.7, 20.7, 0.0).is_some());
+        assert_eq!(query_span(1, 10.7, 20.7, 0.0), Some((50, 50, 100, 100)));
+        // 0.54 degrees of latitude and 2.7 of longitude: 2 rows by 2 columns.
+        let sp = query_span(4, 10.0, 20.0, 30_000.0).unwrap();
+        assert_eq!(sp, (49, 50, 99, 100));
+        assert_eq!(query_span(5, 10.0, 20.0, 30_000.0), Some(sp));
+        assert_eq!(query_span(3, 10.0, 20.0, 30_000.0), None);
+        for bad in [
+            (NAN, 0.0, 1.0),
+            (0.0, NAN, 1.0),
+            (0.0, 0.0, NAN),
+            (0.0, 0.0, f64::INFINITY),
+            (f64::INFINITY, 0.0, 1.0),
+            (0.0, f64::INFINITY, 1.0),
+            (0.0, 0.0, -1.0),
+        ] {
+            assert_eq!(query_span(1_000_000, bad.0, bad.1, bad.2), None, "{bad:?}");
+        }
+        // On a cell edge the pad takes both cells: four of them.
+        assert_eq!(query_span(3, 0.0, 0.0, 0.0), None);
+        assert_eq!(query_span(4, 0.0, 0.0, 0.0), Some((44, 45, 89, 90)));
+        // The empty grid scans.
+        let g = AreaGrid::empty();
+        let areas = vec![(Area::Box(0.0, 1.0, 0.0, 1.0), 77)];
+        assert_eq!(g.highest(&areas, 0.5, 0.5, 0.0), 77);
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_highest_overlapped_clearance_wins_on_the_grid_and_on_the_scan() {
+        let areas = vec![
+            (Area::Box(0.0, 1.0, 0.0, 1.0), 900),
+            (Area::Box(0.0, 1.0, 0.0, 1.0), 300),
+            (Area::Circle(0.5, 0.5, 100.0), 500),
+            (Area::Box(5.0, 6.0, 5.0, 6.0), 4_000),
+        ];
+        let g = AreaGrid::build(&areas);
+        // On the grid (4 areas, one cell) and, with a huge radius, on the scan.
+        assert_eq!(g.highest(&areas, 0.5, 0.5, 0.0), 900);
+        assert_eq!(g.highest(&areas, 0.5, 0.5, 1e12), 4_000);
+        assert_eq!(g.highest(&areas, 5.5, 5.5, 0.0), 4_000);
+        assert_eq!(g.highest(&areas, 3.0, 3.0, 0.0), FLOOR_NONE);
+        let low = vec![
+            (Area::Box(0.0, 1.0, 0.0, 1.0), 300),
+            (Area::Box(0.0, 1.0, 0.0, 1.0), 900),
+        ];
+        assert_eq!(AreaGrid::build(&low).highest(&low, 0.5, 0.5, 0.0), 900);
+        assert_eq!(
+            AreaGrid::build(&low).highest(&low, 0.5, 0.5, f64::NAN),
+            FLOOR_NONE
+        );
     }
 }

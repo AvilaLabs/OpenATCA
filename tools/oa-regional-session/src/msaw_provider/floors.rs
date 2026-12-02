@@ -1046,28 +1046,25 @@ impl Floors {
 
     /// True if reading the tiles under the coarse-cell box (`i0, i1, j0, j1`) would pass the tile
     /// budget: the tiles tried so far plus those of the box not yet tried. The box's tiles are
-    /// distinct, so they are counted as they are visited, stopping once the count passes
-    /// `max_tiles + 1` (the count never needs to go further); nothing is allocated.
+    /// distinct and few (under ten degrees a side), so they are counted as they are visited and
+    /// nothing is allocated. The old code stopped counting once the box held more tiles than the
+    /// budget; that cannot change the answer (the tiles counted by then are, with those tried,
+    /// already more than the budget), so nothing stops here.
     fn tile_budget_refuses(
         &self,
         limits: TerrainServiceLimits,
         (i0, i1, j0, j1): (i32, i32, i32, i32),
     ) -> bool {
         let per_deg = CELLS_PER_DEG as i32;
-        let cap = limits.max_tiles.saturating_add(1);
-        let (mut seen, mut new_needed) = (0usize, 0usize);
-        'scan: for la in i0.div_euclid(per_deg)..=i1.div_euclid(per_deg) {
+        let mut new_needed = 0usize;
+        for la in i0.div_euclid(per_deg)..=i1.div_euclid(per_deg) {
             for lo in j0.div_euclid(per_deg)..=j1.div_euclid(per_deg) {
                 let c = (la, lo);
-                seen += 1;
                 if !self.loaded.contains(&c)
                     && !self.absent.contains(&c)
                     && !self.refused.contains(&c)
                 {
                     new_needed += 1;
-                }
-                if seen > cap {
-                    break 'scan;
                 }
             }
         }
@@ -2089,5 +2086,221 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             hashing.as_secs_f64() * 1e6 / q.len() as f64,
             100.0 * hashing.as_secs_f64() / whole.as_secs_f64()
         );
+    }
+
+    /// The old `obstacle_top`: the corridors that count held as references in a fresh `Vec`.
+    fn obstacle_top_old(f: &Floors, lat: f64, lon: f64, radius_m: f64, track_deg: i16) -> i32 {
+        let Some(ix) = f.obstacles.as_ref() else {
+            return FLOOR_NONE;
+        };
+        let (Some(cfg), Some(cidx)) = (f.corridors.as_deref(), f.cidx.as_ref()) else {
+            return ix.highest_within(lat, lon, radius_m);
+        };
+        let (la, lo) = ((lat * 1e7).round() as i32, (lon * 1e7).round() as i32);
+        let mut holding: Vec<&Corridor> = Vec::new();
+        for k in cidx.near(la, lo, radius_m) {
+            let Some(c) = cfg.corridors.get(usize::from(k)) else {
+                continue;
+            };
+            if c.kind == CK_DEPARTURE {
+                if reaches(c, lat, lon, radius_m) {
+                    return ix.highest_within(lat, lon, radius_m);
+                }
+            } else if corridor_hit_for(c, la, lo, radius_m, track_deg, cfg).is_some() {
+                holding.push(c);
+            }
+        }
+        if holding.is_empty() {
+            return ix.highest_within(lat, lon, radius_m);
+        }
+        let rise_ft = holding
+            .iter()
+            .filter(|c| c.kind == CK_APPROACH)
+            .map(|c| oa_math::tan(c.path_angle_deg.to_radians()) * radius_m / 0.3048)
+            .fold(0.0, f64::max);
+        if rise_ft > f64::from(cfg.approach_allowance_ft) {
+            return ix.highest_within(lat, lon, radius_m);
+        }
+        ix.highest_where(lat, lon, radius_m, &|ola, olo, top| {
+            let surface = holding
+                .iter()
+                .filter_map(|c| corridor_hit_ft(c, ola, olo, 0.0, cfg).and_then(|h| h.surface_ft))
+                .max();
+            surface.is_none_or(|s| top > s)
+        })
+    }
+
+    fn corridor(kind: u8, lat: f64, lon: f64, bearing: f64) -> Corridor {
+        Corridor {
+            kind,
+            thr_lat_e7: (lat * 1e7) as i32,
+            thr_lon_e7: (lon * 1e7) as i32,
+            out_bearing_deg: bearing,
+            length_m: 20_000.0,
+            near_half_width_m: 3_000.0,
+            far_half_width_m: 4_000.0,
+            thr_elev_ft: 0,
+            faf_alt_ft: 3_000,
+            land_from_m: 0.0,
+            pave_half_m: 0.0,
+            far_elev_ft: 0,
+            path_angle_deg: 3.0,
+            tch_ft: 50,
+        }
+    }
+
+    fn msaw_config(corridors: Vec<Corridor>) -> MsawConfig {
+        MsawConfig {
+            max_tracks: 64,
+            max_open: 8,
+            track_budget: 32,
+            look_ahead_s: 60.0,
+            warning_s: 20.0,
+            samples: 13,
+            hysteresis_ns: 5_000_000_000,
+            terrain_clearance_ft: 500,
+            obstacle_clearance_ft: 500,
+            max_speed_mps: 400.0,
+            wide_degrade_share: 0.5,
+            approach_allowance_ft: 300,
+            approach_min_clearance_ft: 100,
+            departure_min_clearance_ft: 100,
+            velocity_uncertainty_mps: 5.0,
+            max_altitude_age_s: 12.0,
+            stale_hold_s: 30.0,
+            altitude_loss_degrade_share: 0.5,
+            terminal_lookahead_s: 15.0,
+            capture_heading_deg: 30.0,
+            corridors: corridors.into_boxed_slice(),
+        }
+    }
+
+    /// Obstacles `(lat, lon, top_ft)`.
+    fn obstacle_floors(obstacles: &[(f64, f64, i32)], cfg: &MsawConfig) -> Floors {
+        let mut ix = ObstacleIndex::default();
+        for &(la, lo, top) in obstacles {
+            ix.cells
+                .entry((cell_of(la, OBST_CELL_DEG), cell_of(lo, OBST_CELL_DEG)))
+                .or_default()
+                .push((
+                    (la * 1e7).round() as i32,
+                    (lo * 1e7).round() as i32,
+                    top,
+                    0,
+                    5,
+                ));
+            ix.count += 1;
+        }
+        let mut f = Floors::new(None, Some(ix), None);
+        f.set_corridors(cfg);
+        f
+    }
+
+    /// The point `along_m` out of the threshold on an eastward centreline at 30 N, -88 W.
+    fn east_of_threshold(along_m: f64) -> (f64, f64) {
+        let cos = 30.0f64.to_radians().cos();
+        (30.0, -88.0 + along_m / (METRES_PER_DEG * cos))
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_obstacle_top_under_an_approach_surface_is_left_out_and_all_count_when_the_circle_is_wide(
+    ) {
+        // An approach flown westward onto a threshold with the strip running east: its surface
+        // is (50 + 0.1719 ft per m) - 300 ft over the threshold, so 560 ft at 5 km.
+        let cfg = msaw_config(vec![corridor(CK_APPROACH, 30.0, -88.0, 90.0)]);
+        let (la5, lo5) = east_of_threshold(5_000.0);
+        let (_, lo5b) = east_of_threshold(5_100.0);
+        let mut f = obstacle_floors(&[(la5, lo5, 400), (la5, lo5b, 900)], &cfg);
+        let mut holding = Vec::new();
+        let mut top = |f: &Floors, lat: f64, lon: f64, rad: f64, trk: i16| {
+            let (new, old) = (
+                f.obstacle_top(lat, lon, rad, trk, &mut holding),
+                obstacle_top_old(f, lat, lon, rad, trk),
+            );
+            assert_eq!(new, old, "{lat} {lon} {rad} {trk}");
+            new
+        };
+        // Only the 400 ft obstacle: under the surface, so left out.
+        assert_eq!(top(&f, la5, lo5, 20.0, 270), FLOOR_NONE);
+        // Both in reach: the one above the surface counts.
+        assert_eq!(top(&f, la5, (lo5 + lo5b) / 2.0, 200.0, 270), 900);
+        // A track that is not aligned with the approach is not held by it: every obstacle counts.
+        assert_eq!(top(&f, la5, lo5, 20.0, 0), 400);
+        // A circle so wide that the surface may not stand for the obstacles: all count (the
+        // rise over 2 km is 344 ft against the 300 ft allowance).
+        assert_eq!(top(&f, la5, lo5, 2_000.0, 270), 900);
+        assert_eq!(top(&f, la5, lo5, 1_700.0, 270), 900);
+        // Where the rise is just inside the allowance the surface still stands for them.
+        let narrow = {
+            let (la, lo) = east_of_threshold(5_000.0);
+            f.set_corridors(&msaw_config(vec![corridor(CK_APPROACH, 30.0, -88.0, 90.0)]));
+            top(&f, la, lo, 1_700.0, 270)
+        };
+        assert_eq!(narrow, 900);
+        // The count of corridors that hold stays in the scratch, not across calls.
+        assert!(holding.is_empty() || holding.len() == 1);
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_obstacle_top_with_corridors_equals_the_old_lookup() {
+        let mut r = Rng(0x0B57);
+        let cfg = msaw_config(vec![
+            corridor(CK_APPROACH, 30.0, -88.0, 90.0),
+            corridor(CK_APPROACH, 30.05, -88.0, 100.0),
+            corridor(CK_DEPARTURE, 29.9, -88.0, 270.0),
+            corridor(1, 30.0, -88.0, 90.0),
+        ]);
+        let obstacles: Vec<(f64, f64, i32)> = (0..400)
+            .map(|_| {
+                (
+                    r.range(29.8, 30.2),
+                    r.range(-88.3, -87.7),
+                    r.pick(2_000) as i32,
+                )
+            })
+            .collect();
+        let f = obstacle_floors(&obstacles, &cfg);
+        let mut holding = Vec::new();
+        let mut distinct = std::collections::BTreeSet::new();
+        for _ in 0..6_000 {
+            let (la, lo) = (r.range(29.8, 30.2), r.range(-88.3, -87.7));
+            let rad = [10.0, 100.0, 1_000.0, 1_700.0, 2_500.0][r.pick(5)];
+            let trk = [270i16, 280, 90, 0, -1][r.pick(5)];
+            let new = f.obstacle_top(la, lo, rad, trk, &mut holding);
+            assert_eq!(
+                new,
+                obstacle_top_old(&f, la, lo, rad, trk),
+                "{la} {lo} {rad} {trk}"
+            );
+            distinct.insert(new);
+        }
+        assert!(distinct.len() > 20, "{}", distinct.len());
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_stage_clocks_all_count_time() {
+        let dir = tile_dir("clocks", 100.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        let p = SamplePoint {
+            lat_e7: 305_000_000,
+            lon_e7: -885_000_000,
+            radius_m: 50.0,
+            track_deg: -1,
+        };
+        f.floor_at(&p).unwrap();
+        let mut grew = (false, false, false);
+        for _ in 0..200 {
+            let before = (f.stats.ns_chart, f.stats.ns_terrain, f.stats.ns_obstacle);
+            f.floor_at(&p).unwrap();
+            grew.0 |= f.stats.ns_chart > before.0;
+            grew.1 |= f.stats.ns_terrain > before.1;
+            grew.2 |= f.stats.ns_obstacle > before.2;
+        }
+        assert_eq!(grew, (true, true, true));
+        assert!(f.stats.ns_tile_read > 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
