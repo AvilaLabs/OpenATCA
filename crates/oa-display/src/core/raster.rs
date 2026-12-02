@@ -413,12 +413,11 @@ fn visible_span(w: i64, h: i64, a: (i64, i64), b: (i64, i64)) -> Option<(Frac, F
 /// visible part is no longer than the sum of the two sides, and a dash starts every period, plus
 /// the one before the first visible point and the one after the last.
 fn max_dashes(w: i64, h: i64) -> i128 {
-    i128::from(w)
+    let span = i128::from(w)
         .saturating_add(i128::from(h))
         .saturating_add(2)
-        .saturating_mul(16)
-        .div_euclid(DASH_PERIOD)
-        .saturating_add(3)
+        .saturating_mul(16);
+    i128::div_euclid(span, DASH_PERIOD).saturating_add(3)
 }
 
 /// Calls `dash` with the end points of every dash of the polyline `xs`, `ys` (1/16 pixel) that can
