@@ -54,11 +54,9 @@ fn touch_slots(size: usize, spare_slots: usize, set: &mut dyn FnMut(usize)) -> u
     }
     let stride = stride_slots(size);
     let mut writes = 0;
-    let mut index = 0;
-    while index < spare_slots {
+    for index in (0..spare_slots).step_by(stride) {
         set(index);
         writes += 1;
-        index += stride;
     }
     // The final slot closes the tail page when the stride skipped past it.
     if (spare_slots - 1) % stride != 0 {
@@ -111,6 +109,18 @@ pub fn parse_cgroup_path(text: &str) -> Option<&str> {
 /// The byte limit in the text of a cgroup `memory.max` file; `max` (no limit) and junk are `None`.
 pub fn parse_cgroup_ceiling(memory_max: &str) -> Option<u64> {
     memory_max.trim().parse::<u64>().ok()
+}
+
+/// The ceiling of the cgroup that `proc_cgroup` (a `/proc/<pid>/cgroup` file) names, read under
+/// `cgroup_root`; `None` when either file is missing or the cgroup has no limit.
+pub fn cgroup_ceiling_of(
+    proc_cgroup: &std::path::Path,
+    cgroup_root: &std::path::Path,
+) -> Option<u64> {
+    // seal-allow: a /proc file naming the process's own cgroup; it holds no sealed data.
+    let cgroups = std::fs::read_to_string(proc_cgroup).ok()?;
+    let path = parse_cgroup_path(&cgroups)?;
+    read_cgroup_ceiling(&cgroup_root.join(path.trim_start_matches('/')))
 }
 
 /// The ceiling in `<cgroup_dir>/memory.max`; `None` when the file is missing, unreadable, `max`
@@ -396,6 +406,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // Missing.
         assert_eq!(read_cgroup_ceiling(&dir), None);
+    }
+
+    #[test]
+    fn ceiling_follows_the_proc_cgroup_file() {
+        let dir = std::env::temp_dir().join(format!("oa-memguard-proc-{}", std::process::id()));
+        let unit = dir.join("root/system.slice/oa.service");
+        std::fs::create_dir_all(&unit).unwrap();
+        std::fs::write(unit.join("memory.max"), "4096\n").unwrap();
+        let proc_file = dir.join("cgroup");
+        std::fs::write(&proc_file, "0::/system.slice/oa.service\n").unwrap();
+        assert_eq!(cgroup_ceiling_of(&proc_file, &dir.join("root")), Some(4096));
+        std::fs::write(&proc_file, "12:cpu:/x\n").unwrap();
+        assert_eq!(cgroup_ceiling_of(&proc_file, &dir.join("root")), None);
+        assert_eq!(
+            cgroup_ceiling_of(&dir.join("absent"), &dir.join("root")),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
