@@ -828,9 +828,6 @@ impl CandList {
         self.addrs.truncate(kept);
         self.gone = 0;
     }
-    fn capacity(&self) -> usize {
-        self.list.capacity()
-    }
 }
 
 /// A run of held plots of one radar on one track. A7.2: cold, per-key.
@@ -1348,7 +1345,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
     add::<Option<(u32, SeenRadars)>>(&mut total, f.plot_seen.slot_count());
-    add::<Cand>(&mut total, f.cands.capacity());
+    add::<Cand>(&mut total, f.cands.list.capacity());
     add::<u16>(&mut total, f.cands.radars.capacity());
     add::<u32>(&mut total, f.cands.addrs.capacity());
     add::<RadarTrackRec>(&mut total, f.tracks.capacity());
@@ -1973,6 +1970,22 @@ fn plot_sector(plots: &[RadarPlot]) -> Option<PlotSector> {
     })
 }
 
+/// Whether a point `e` metres east and `n` north of the radar lies outside `sector` widened by
+/// the angle a distance `reach` subtends there. Seen from the radar, a point at ground range `g`
+/// from which a plot is within `reach` is no more than `asin(reach / g)` off it; `g` is taken
+/// 10 % short to cover the difference between the flat ground range here and the arc the gate
+/// uses. A point nearer than that (`reach >= 0.9 g`) is never outside.
+fn outside_sector(sec: &PlotSector, e: f64, n: f64, reach: f64) -> bool {
+    let ground = oa_ieee::sqrt(e * e + n * n);
+    let x = reach / (0.9 * ground);
+    if x >= 1.0 {
+        return false;
+    }
+    let cos_off = (e * sec.mid[0] + n * sec.mid[1]) / ground;
+    let cos_edge = sec.cos_half * oa_ieee::sqrt(1.0 - x * x) - sec.sin_half * x;
+    cos_off < cos_edge
+}
+
 /// [`tracks_at_within`] also leaving out the tracks that lie outside `sector` of the radar: a
 /// track passes a plot's coarse window only if its cross-range to the plot is within the window
 /// width, so a track whose place at the snapshot time, moved by the most it can travel, is
@@ -2031,14 +2044,8 @@ fn tracks_at_sector(
                         + SNAP_MARGIN_M;
                     let e = d[0] * g.east[0] + d[1] * g.east[1] + d[2] * g.east[2];
                     let n = d[0] * g.north[0] + d[1] * g.north[1] + d[2] * g.north[2];
-                    let ground = oa_ieee::sqrt(e * e + n * n);
-                    let x = reach / (0.9 * ground);
-                    if x < 1.0 && ground > 0.0 {
-                        let cos_off = (e * sec.mid[0] + n * sec.mid[1]) / ground;
-                        let cos_edge = sec.cos_half * oa_ieee::sqrt(1.0 - x * x) - sec.sin_half * x;
-                        if cos_off < cos_edge - 1.0e-9 {
-                            continue;
-                        }
+                    if outside_sector(sec, e, n, reach) {
+                        continue;
                     }
                 }
             }
@@ -4329,25 +4336,17 @@ fn initiate_candidates(
     if let Some(now) = plots.first().and_then(|p| scan_of(f, radar, p.time_ns)) {
         let window = i64::from(f.cfg.init_n);
         let before = f.cands.len();
-        let old = f.cands.places_of(radar).any(|i| {
-            f.cands
+        // The radar's own candidates only; the list is not compacted until the next batch.
+        cand_ix.extend(f.cands.places_of(radar));
+        for &i in &cand_ix {
+            if f.cands
                 .get(i)
                 .is_some_and(|c| now.saturating_sub(c.first_scan) > window)
-        });
-        if old {
-            let mut mine = std::mem::take(&mut f.cand_ix);
-            mine.clear();
-            mine.extend(f.cands.places_of(radar));
-            for &i in &mine {
-                if f.cands
-                    .get(i)
-                    .is_some_and(|c| now.saturating_sub(c.first_scan) > window)
-                {
-                    f.cands.mark_gone(i);
-                }
+            {
+                f.cands.mark_gone(i);
             }
-            f.cand_ix = mine;
         }
+        cand_ix.clear();
         f.stats.cand_expired += (before - f.cands.len()) as u64;
     }
     // Candidate plots: unassigned (not held, not refused).
@@ -5254,6 +5253,89 @@ mod tests {
         let after = fusion_stats(&f);
         assert_eq!(after.hard_no_track, before.hard_no_track + 1);
         assert_eq!(after.prediction_refused, before.prediction_refused);
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
+    fn a_candidate_exactly_a_window_old_still_takes_a_hit_and_one_older_does_not() {
+        let joined = |extra_scans: i64| {
+            let mut f = make_fusion(|_| {});
+            let window = i64::from(f.cfg.init_n);
+            f.cands.push(Cand {
+                radar: 0,
+                addr: 0xA00001,
+                n: 1,
+                first_scan: -extra_scans,
+                last_scan: -extra_scans,
+                meas: [adsb_fix(0xA00001, 0); 4],
+                label: [7; 4],
+            });
+            let plot = mode_s_plot_at(0xA00001, window * SITE.period_ns, 0);
+            let _ = run(&mut f, &[plot], &[]);
+            fusion_stats(&f).cand_joined
+        };
+        assert_eq!(joined(0), 1);
+        assert_eq!(joined(1), 0);
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
+    fn the_candidate_list_compacts_only_when_a_batch_would_not_fit() {
+        let cand = |radar: u16| Cand {
+            radar,
+            addr: NO_ADDR,
+            n: 1,
+            first_scan: 0,
+            last_scan: 0,
+            meas: [adsb_fix(0xA00001, 0); 4],
+            label: [0; 4],
+        };
+        let mut l = CandList::with_capacity(4);
+        for r in [1, 2, 3] {
+            l.push(cand(r));
+        }
+        l.mark_gone(0);
+        // Three records are held and one is gone: one more fits without a removal, two do not.
+        l.make_room(1);
+        assert_eq!(l.list.len(), 3);
+        l.make_room(2);
+        assert_eq!((l.list.len(), l.len()), (2, 2));
+        // Nothing gone: nothing to remove however full.
+        let mut full = CandList::with_capacity(2);
+        full.push(cand(1));
+        full.push(cand(2));
+        full.make_room(5);
+        assert_eq!(full.list.len(), 2);
+    }
+
+    // REQ: OA-TRK-420
+    #[test]
+    fn the_noted_radars_of_a_key_are_pruned_only_past_the_oldest_age_and_only_when_half_full() {
+        let sites: Vec<RadarSite> = (1..=2u16)
+            .map(|sensor| RadarSite {
+                sensor,
+                period_ns: i64::from(sensor) * 4_000_000_000,
+                ..SITE
+            })
+            .collect();
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        let half = f.plot_seen.slot_count() / 2;
+        let age = 8_000_000_000i64 * (i64::from(RADAR_INIT_N) + 2);
+        let now = 1_000 * NS_PER_S;
+        // One short of half full: nothing is pruned, however old.
+        for k in 0..half as u32 - 1 {
+            note_seen(&mut f, k, 0, 0);
+        }
+        prune_plot_scan(&mut f, now);
+        assert_eq!(f.plot_seen.len(), half - 1);
+        // Half full: a key noted exactly at the age stays, one nanosecond older goes.
+        note_seen(&mut f, 1_000_000, 0, now - age);
+        note_seen(&mut f, 1_000_001, 0, now - age - 1);
+        prune_plot_scan(&mut f, now);
+        assert!(f.plot_seen.get(&1_000_000).is_some());
+        assert!(f.plot_seen.get(&1_000_001).is_none());
+        assert_eq!(f.plot_seen.len(), 1);
     }
 
     // REQ: OA-TRK-325

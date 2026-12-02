@@ -305,3 +305,67 @@ fn a_track_outside_the_azimuth_sector_of_the_radars_plots_is_left_out() {
     f.prefilter_off = true;
     assert_eq!(kept(&[plot_at_az(180.0)], &f, &mut v).len(), 3);
 }
+
+fn sector_of(az: &[f64]) -> PlotSector {
+    let plots: Vec<RadarPlot> = az.iter().map(|&a| plot_at_az(a)).collect();
+    plot_sector(&plots).unwrap()
+}
+
+// REQ: OA-TRK-420
+#[test]
+fn the_sector_is_the_plots_azimuths_widened_by_the_registration_turn() {
+    // 350 to 20 degrees (across north), then 80 to 100: widths 30 and 20 degrees plus 2 either side.
+    for (az, mid, half) in [
+        (vec![350.0, 5.0, 20.0], 5.0f64, 15.0f64 + REG_LIMIT_AZ_DEG),
+        (vec![100.0, 80.0, 90.0], 90.0, 10.0 + REG_LIMIT_AZ_DEG),
+        (vec![200.0], 200.0, REG_LIMIT_AZ_DEG),
+    ] {
+        let s = sector_of(&az);
+        let m = mid.to_radians();
+        assert!((s.mid[0] - m.sin()).abs() < 1e-12 && (s.mid[1] - m.cos()).abs() < 1e-12);
+        assert!((s.cos_half - half.to_radians().cos()).abs() < 1e-12);
+        assert!((s.sin_half - half.to_radians().sin()).abs() < 1e-12);
+    }
+    // A sector of 80 degrees or more either side, or a plot with no azimuth, is no sector.
+    assert!(plot_sector(&[plot_at_az(0.0), plot_at_az(156.0)]).is_none());
+    assert!(plot_sector(&[plot_at_az(0.0), plot_at_az(155.0)]).is_some());
+    assert!(plot_sector(&[plot_at_az(0.0), plot_at_az(f64::NAN)]).is_none());
+}
+
+// REQ: OA-TRK-420
+#[test]
+fn a_point_is_outside_the_sector_exactly_past_the_angle_its_reach_subtends() {
+    for (centre, width) in [(0.0f64, 0.0f64), (90.0, 20.0), (250.0, 6.0)] {
+        let s = sector_of(&[centre - width / 2.0, centre + width / 2.0]);
+        let half = width / 2.0 + REG_LIMIT_AZ_DEG;
+        for (ground, reach) in [
+            (100_000.0f64, 20_000.0f64),
+            (60_000.0, 30_000.0),
+            (200_000.0, 1_000.0),
+        ] {
+            let edge = half + (reach / (0.9 * ground)).asin().to_degrees();
+            for side in [-1.0, 1.0] {
+                let at = |off_deg: f64| {
+                    let a = (centre + side * off_deg).to_radians();
+                    (ground * a.sin(), ground * a.cos())
+                };
+                let (e, n) = at(edge - 0.01);
+                assert!(
+                    !outside_sector(&s, e, n, reach),
+                    "{centre} {ground} {reach}"
+                );
+                let (e, n) = at(edge + 0.01);
+                assert!(outside_sector(&s, e, n, reach), "{centre} {ground} {reach}");
+            }
+        }
+    }
+    // The track straight behind is outside; a reach of 0.9 of the ground range or more leaves
+    // every point in (at exactly 0.9 too).
+    let s = sector_of(&[0.0]);
+    assert!(outside_sector(&s, 0.0, -100_000.0, 1_000.0));
+    let ground = 50_000.0;
+    let reach = 0.9 * ground;
+    assert!(!outside_sector(&s, 0.0, -ground, reach));
+    assert!(!outside_sector(&s, 0.0, -ground, reach + 1.0));
+    assert!(outside_sector(&s, 0.0, -ground, reach - 1.0));
+}
