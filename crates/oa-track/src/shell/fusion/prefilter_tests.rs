@@ -322,9 +322,12 @@ fn the_sector_is_the_plots_azimuths_widened_by_the_registration_turn() {
     ] {
         let s = sector_of(&az);
         let m = mid.to_radians();
-        assert!((s.mid[0] - m.sin()).abs() < 1e-12 && (s.mid[1] - m.cos()).abs() < 1e-12);
-        assert!((s.cos_half - half.to_radians().cos()).abs() < 1e-12);
-        assert!((s.sin_half - half.to_radians().sin()).abs() < 1e-12);
+        assert!(
+            (s.mid[0] - oa_math::sin(m)).abs() < 1e-12
+                && (s.mid[1] - oa_math::cos(m)).abs() < 1e-12
+        );
+        assert!((s.cos_half - oa_math::cos(half.to_radians())).abs() < 1e-12);
+        assert!((s.sin_half - oa_math::sin(half.to_radians())).abs() < 1e-12);
     }
     // A sector of 80 degrees or more either side, or a plot with no azimuth, is no sector.
     assert!(plot_sector(&[plot_at_az(0.0), plot_at_az(156.0)]).is_none());
@@ -343,11 +346,11 @@ fn a_point_is_outside_the_sector_exactly_past_the_angle_its_reach_subtends() {
             (60_000.0, 30_000.0),
             (200_000.0, 1_000.0),
         ] {
-            let edge = half + (reach / (0.9 * ground)).asin().to_degrees();
+            let edge = half + oa_math::asin(reach / (0.9 * ground)).to_degrees();
             for side in [-1.0, 1.0] {
                 let at = |off_deg: f64| {
                     let a = (centre + side * off_deg).to_radians();
-                    (ground * a.sin(), ground * a.cos())
+                    (ground * oa_math::sin(a), ground * oa_math::cos(a))
                 };
                 let (e, n) = at(edge - 0.01);
                 assert!(
