@@ -1,3 +1,4 @@
+pub mod area_grid;
 pub mod chart_raster;
 pub mod coarse;
 pub mod config;

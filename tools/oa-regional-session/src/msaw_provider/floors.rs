@@ -36,12 +36,15 @@ use oa_sealed::Sealed;
 use oa_sha256::sha256;
 use oa_tiff::{Grid, TileSet, METRES_PER_FOOT};
 
+use crate::msaw_provider::area_grid::AreaGrid;
 use crate::msaw_provider::chart_raster::ChartRaster;
 use crate::msaw_provider::coarse::{Coarse, CoarseTerrain, CELLS_PER_DEG};
 use crate::msaw_provider::guard::{open_guarded, OpenFail};
 
 /// The obstacle index cell, degrees.
 const OBST_CELL_DEG: f64 = 0.1;
+/// Metres per degree of latitude (the airport area distances).
+const METRES_PER_DEG: f64 = 111_194.926_644_558_74;
 /// Metres per degree of latitude, the smallest anywhere (at the equator).
 const M_PER_DEG_LAT_MIN: f64 = 110_500.0;
 
@@ -535,7 +538,14 @@ pub struct Floors {
     obstacles: Option<ObstacleIndex>,
     chart: Option<ChartRaster>,
     areas: Vec<(Area, i32)>,
+    /// The grid over `areas`, rebuilt whenever they are set.
+    area_grid: AreaGrid,
+    /// Sorted by latitude (the caller's order is kept).
     airports: Vec<AirportArea>,
+    /// The largest airport radius, in degrees of latitude: set with `airports`, never stale.
+    airport_reach_deg: f64,
+    /// The corridors that count for the point being looked up (indices), reused by every point.
+    holding: Vec<u16>,
     /// The corridors of the net, for the obstacles an approach surface stands for.
     corridors: Option<Box<MsawConfig>>,
     /// The grid index of those corridors.
@@ -572,8 +582,11 @@ impl Floors {
                 None => None,
             },
             areas: crate::checkpoint::clone_vec(&areas, self.areas.capacity()).ok()?,
+            area_grid: self.area_grid.checkpoint()?,
             airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())
                 .ok()?,
+            airport_reach_deg: self.airport_reach_deg,
+            holding: Vec::new(),
             corridors: self.corridors.clone(),
             cidx: match &self.cidx {
                 Some(index) => Some(index.checkpoint()?),
@@ -721,7 +734,10 @@ impl Floors {
             obstacles,
             chart: chart.map(ChartRaster::new),
             areas: Vec::new(),
+            area_grid: AreaGrid::empty(),
             airports: Vec::new(),
+            airport_reach_deg: 0.0,
+            holding: Vec::new(),
             corridors: None,
             cidx: None,
             stats: FloorStats::default(),
@@ -788,7 +804,15 @@ impl Floors {
     /// The highest obstacle top for the lookup circle at (`lat`, `lon`) of `radius_m`, for a track
     /// with ground track `track_deg` (whole degrees, -1: none): the approach corridors and runway
     /// strips that count are those the track is aligned with.
-    fn obstacle_top(&self, lat: f64, lon: f64, radius_m: f64, track_deg: i16) -> i32 {
+    fn obstacle_top(
+        &self,
+        lat: f64,
+        lon: f64,
+        radius_m: f64,
+        track_deg: i16,
+        holding: &mut Vec<u16>,
+    ) -> i32 {
+        holding.clear();
         let Some(ix) = self.obstacles.as_ref() else {
             return FLOOR_NONE;
         };
@@ -796,7 +820,6 @@ impl Floors {
             return ix.highest_within(lat, lon, radius_m);
         };
         let (la, lo) = ((lat * 1e7).round() as i32, (lon * 1e7).round() as i32);
-        let mut holding: Vec<&Corridor> = Vec::new();
         for k in cidx.near(la, lo, radius_m) {
             let Some(c) = cfg.corridors.get(usize::from(k)) else {
                 continue;
@@ -806,7 +829,7 @@ impl Floors {
                     return ix.highest_within(lat, lon, radius_m);
                 }
             } else if corridor_hit_for(c, la, lo, radius_m, track_deg, cfg).is_some() {
-                holding.push(c);
+                holding.push(k);
             }
         }
         if holding.is_empty() {
@@ -816,8 +839,10 @@ impl Floors {
         // the surface at the centre by the tangent of the angle times the radius. Only where the
         // allowance covers that over this lookup's whole radius may the surface stand for the
         // obstacles under it; otherwise every obstacle counts.
+        let held = |k: &u16| cfg.corridors.get(usize::from(*k));
         let rise_ft = holding
             .iter()
+            .filter_map(held)
             .filter(|c| c.kind == CK_APPROACH)
             .map(|c| oa_math::tan(c.path_angle_deg.to_radians()) * radius_m / 0.3048)
             .fold(0.0, f64::max);
@@ -827,6 +852,7 @@ impl Floors {
         ix.highest_where(lat, lon, radius_m, &|ola, olo, top| {
             let surface = holding
                 .iter()
+                .filter_map(held)
                 .filter_map(|c| corridor_hit_ft(c, ola, olo, 0.0, cfg).and_then(|h| h.surface_ft))
                 .max();
             surface.is_none_or(|s| top > s)
@@ -834,17 +860,26 @@ impl Floors {
     }
 
     pub fn set_areas(&mut self, areas: Vec<(Area, i32)>) {
+        self.area_grid = AreaGrid::build(&areas);
         self.areas = areas;
+    }
+
+    /// Sets the airport areas, which must be sorted by latitude (the lookup bisects on it), and the
+    /// reach the lookup bisects by: the one place `airports` changes after construction.
+    pub fn set_airports(&mut self, airports: Vec<AirportArea>) {
+        self.airport_reach_deg =
+            airports.iter().map(|a| a.radius_m).fold(0.0, f64::max) / METRES_PER_DEG;
+        self.airports = airports;
     }
 
     /// The airport area clearance and ceiling over a lookup circle (the cell's centre and the
     /// radius that covers the point's query circle): the areas that hold the whole circle, so that
     /// a point near an edge errs toward the general clearance; [`FLOOR_NONE`] twice if none.
     fn apt_at(&self, clat: f64, clon: f64, radius_m: f64) -> (i32, i32) {
-        const M: f64 = 111_194.926_644_558_74;
+        const M: f64 = METRES_PER_DEG;
         let mut best: Option<(i32, i32)> = None;
         // The areas are sorted by latitude: only those within the largest radius are looked at.
-        let reach = self.airports.iter().map(|a| a.radius_m).fold(0.0, f64::max) / M;
+        let reach = self.airport_reach_deg;
         let from = self.airports.partition_point(|a| a.lat < clat - reach);
         let to = self.airports.partition_point(|a| a.lat <= clat + reach);
         for a in self.airports.get(from..to).unwrap_or(&[]) {
@@ -865,13 +900,7 @@ impl Floors {
     /// The clearance of the areas over a lookup circle: the highest of those it overlaps at all (an
     /// area that raises the floor errs to the high side); [`FLOOR_NONE`] if none does.
     fn gtm_at(&self, clat: f64, clon: f64, radius_m: f64) -> i32 {
-        let mut best = FLOOR_NONE;
-        for (a, ft) in &self.areas {
-            if *ft > best && a.overlaps(clat, clon, radius_m) {
-                best = *ft;
-            }
-        }
-        best
+        self.area_grid.highest(&self.areas, clat, clon, radius_m)
     }
 
     pub fn has_chart(&self) -> bool {
@@ -993,13 +1022,57 @@ impl Floors {
         Ok(())
     }
 
+    #[cfg(test)]
     fn terrain_ft(&mut self, lat: f64, lon: f64, radius_m: f64) -> Result<i32, String> {
-        let t0 = Instant::now();
+        self.terrain_timed(lat, lon, radius_m, Instant::now()).0
+    }
+
+    /// The terrain lookup, timed from `t0` (the clock read the caller already has); the clock at
+    /// its end is handed back for the next stage.
+    fn terrain_timed(
+        &mut self,
+        lat: f64,
+        lon: f64,
+        radius_m: f64,
+        t0: Instant,
+    ) -> (Result<i32, String>, Instant) {
         let tile0 = self.stats.ns_tile_read;
         let r = self.terrain_query(lat, lon, radius_m);
-        let spent = t0.elapsed().as_nanos() as u64;
+        let t1 = Instant::now();
+        let spent = t1.duration_since(t0).as_nanos() as u64;
         self.stats.ns_terrain += spent.saturating_sub(self.stats.ns_tile_read - tile0);
-        r
+        (r, t1)
+    }
+
+    /// True if reading the tiles under the coarse-cell box (`i0, i1, j0, j1`) would pass the tile
+    /// budget: the tiles tried so far plus those of the box not yet tried. The box's tiles are
+    /// distinct, so they are counted as they are visited, stopping once the count passes
+    /// `max_tiles + 1` (the count never needs to go further); nothing is allocated.
+    fn tile_budget_refuses(
+        &self,
+        limits: TerrainServiceLimits,
+        (i0, i1, j0, j1): (i32, i32, i32, i32),
+    ) -> bool {
+        let per_deg = CELLS_PER_DEG as i32;
+        let cap = limits.max_tiles.saturating_add(1);
+        let (mut seen, mut new_needed) = (0usize, 0usize);
+        'scan: for la in i0.div_euclid(per_deg)..=i1.div_euclid(per_deg) {
+            for lo in j0.div_euclid(per_deg)..=j1.div_euclid(per_deg) {
+                let c = (la, lo);
+                seen += 1;
+                if !self.loaded.contains(&c)
+                    && !self.absent.contains(&c)
+                    && !self.refused.contains(&c)
+                {
+                    new_needed += 1;
+                }
+                if seen > cap {
+                    break 'scan;
+                }
+            }
+        }
+        let attempts = self.loaded.len() + self.absent.len() + self.refused.len();
+        attempts.saturating_add(new_needed) > limits.max_tiles
     }
 
     fn terrain_query(&mut self, lat: f64, lon: f64, radius_m: f64) -> Result<i32, String> {
@@ -1023,30 +1096,7 @@ impl Floors {
         let per_deg = CELLS_PER_DEG as i32;
         if !self.preloaded && (i1 - i0 + 1).max(j1 - j0 + 1) < 10 * per_deg {
             if let Some(limits) = self.terrain_limits {
-                let (la0, la1) = (i0.div_euclid(per_deg), i1.div_euclid(per_deg));
-                let (lo0, lo1) = (j0.div_euclid(per_deg), j1.div_euclid(per_deg));
-                let mut candidates = BTreeSet::new();
-                for la in la0..=la1 {
-                    for lo in lo0..=lo1 {
-                        candidates.insert((la, lo));
-                        if candidates.len() > limits.max_tiles.saturating_add(1) {
-                            break;
-                        }
-                    }
-                    if candidates.len() > limits.max_tiles.saturating_add(1) {
-                        break;
-                    }
-                }
-                let attempts = self.loaded.len() + self.absent.len() + self.refused.len();
-                let new_needed = candidates
-                    .iter()
-                    .filter(|c| {
-                        !self.loaded.contains(c)
-                            && !self.absent.contains(c)
-                            && !self.refused.contains(c)
-                    })
-                    .count();
-                if attempts.saturating_add(new_needed) > limits.max_tiles {
+                if self.tile_budget_refuses(limits, (i0, i1, j0, j1)) {
                     self.stats.terrain_absent += 1;
                     self.stats.terrain_refused += 1;
                     self.stats.terrain_budget_refused += 1;
@@ -1103,17 +1153,21 @@ impl Floors {
         self.stats.points += 1;
         let (lat, lon) = (f64::from(p.lat_e7) / 1e7, f64::from(p.lon_e7) / 1e7);
         let radius = f64::from(p.radius_m);
+        // One clock read between stages: each stage ends where the next begins.
         let t0 = Instant::now();
         let mva_ft = self.chart_ft(lat, lon);
-        self.stats.ns_chart += t0.elapsed().as_nanos() as u64;
-        let terrain_ft = if self.tile_dir.is_some() {
-            self.terrain_ft(lat, lon, radius)?
-        } else {
-            FLOOR_NONE
-        };
         let t1 = Instant::now();
-        let obstacle_ft = self.obstacle_top(lat, lon, radius, p.track_deg);
-        self.stats.ns_obstacle += t1.elapsed().as_nanos() as u64;
+        self.stats.ns_chart += t1.duration_since(t0).as_nanos() as u64;
+        let (terrain_ft, t2) = if self.tile_dir.is_some() {
+            let (r, t2) = self.terrain_timed(lat, lon, radius, t1);
+            (r?, t2)
+        } else {
+            (FLOOR_NONE, t1)
+        };
+        let mut holding = std::mem::take(&mut self.holding);
+        let obstacle_ft = self.obstacle_top(lat, lon, radius, p.track_deg, &mut holding);
+        self.holding = holding;
+        self.stats.ns_obstacle += t2.elapsed().as_nanos() as u64;
         let gtm_clearance_ft = self.gtm_at(lat, lon, radius);
         let (apt_clearance_ft, apt_ceiling_ft) = self.apt_at(lat, lon, radius);
         Ok(FloorSample {
@@ -1506,5 +1560,534 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             assert_eq!((f.stats.tiles_loaded, f.stats.tiles_refused), (1, 0));
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    // ---- Terrain-warning lookups: the old code is the oracle of the new. ----
+
+    /// The old `apt_at`: the reach recomputed on every call.
+    fn apt_at_old(f: &Floors, clat: f64, clon: f64, radius_m: f64) -> (i32, i32) {
+        const M: f64 = 111_194.926_644_558_74;
+        let mut best: Option<(i32, i32)> = None;
+        let reach = f.airports.iter().map(|a| a.radius_m).fold(0.0, f64::max) / M;
+        let from = f.airports.partition_point(|a| a.lat < clat - reach);
+        let to = f.airports.partition_point(|a| a.lat <= clat + reach);
+        for a in f.airports.get(from..to).unwrap_or(&[]) {
+            let (dy, dx) = (
+                (a.lat - clat) * M,
+                (a.lon - clon) * M * a.lat.to_radians().cos(),
+            );
+            if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
+                best = Some(match best {
+                    None => (a.clearance_ft, a.ceiling_ft),
+                    Some((c0, k0)) => (c0.min(a.clearance_ft), k0.min(a.ceiling_ft)),
+                });
+            }
+        }
+        best.unwrap_or((FLOOR_NONE, FLOOR_NONE))
+    }
+
+    /// The old `gtm_at`: every area, in order.
+    fn gtm_at_old(f: &Floors, clat: f64, clon: f64, radius_m: f64) -> i32 {
+        let mut best = FLOOR_NONE;
+        for (a, ft) in &f.areas {
+            if *ft > best && a.overlaps(clat, clon, radius_m) {
+                best = *ft;
+            }
+        }
+        best
+    }
+
+    /// The old tile budget check, with its `BTreeSet`.
+    fn tile_budget_refuses_old(
+        f: &Floors,
+        limits: TerrainServiceLimits,
+        (i0, i1, j0, j1): (i32, i32, i32, i32),
+    ) -> bool {
+        let per_deg = CELLS_PER_DEG as i32;
+        let (la0, la1) = (i0.div_euclid(per_deg), i1.div_euclid(per_deg));
+        let (lo0, lo1) = (j0.div_euclid(per_deg), j1.div_euclid(per_deg));
+        let mut candidates = BTreeSet::new();
+        for la in la0..=la1 {
+            for lo in lo0..=lo1 {
+                candidates.insert((la, lo));
+                if candidates.len() > limits.max_tiles.saturating_add(1) {
+                    break;
+                }
+            }
+            if candidates.len() > limits.max_tiles.saturating_add(1) {
+                break;
+            }
+        }
+        let attempts = f.loaded.len() + f.absent.len() + f.refused.len();
+        let new_needed = candidates
+            .iter()
+            .filter(|c| !f.loaded.contains(c) && !f.absent.contains(c) && !f.refused.contains(c))
+            .count();
+        attempts.saturating_add(new_needed) > limits.max_tiles
+    }
+
+    /// A fixed-seed generator (splitmix64).
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.unit()
+        }
+        fn pick(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// A random centre: anywhere, near the poles, or across the antimeridian.
+    fn centre(r: &mut Rng) -> (f64, f64) {
+        match r.pick(6) {
+            0 => (r.range(88.0, 90.0), r.range(-180.0, 180.0)),
+            1 => (r.range(-90.0, -88.0), r.range(-180.0, 180.0)),
+            2 => (r.range(-60.0, 60.0), r.range(178.0, 182.0)),
+            3 => (r.range(-60.0, 60.0), r.range(-182.0, -178.0)),
+            _ => (r.range(-90.0, 90.0), r.range(-180.0, 180.0)),
+        }
+    }
+
+    fn random_area(r: &mut Rng) -> Area {
+        let (la, lo) = centre(r);
+        // Tiny, ordinary, large and very large, by half-size in degrees.
+        let half = match r.pick(5) {
+            0 => r.range(1e-6, 1e-4),
+            1 | 2 => r.range(0.01, 0.5),
+            3 => r.range(1.0, 6.0),
+            _ => r.range(10.0, 60.0),
+        };
+        match r.pick(3) {
+            0 => Area::Box(
+                la - half,
+                la + half,
+                lo - half,
+                lo + half * r.range(0.5, 2.0),
+            ),
+            1 => Area::Circle(la, lo, half * 111_000.0 * r.range(0.5, 1.5)),
+            _ => {
+                let n = 3 + r.pick(5);
+                Area::Polygon(
+                    (0..n)
+                        .map(|k| {
+                            let a = k as f64 * core::f64::consts::TAU / n as f64;
+                            let m = half * r.range(0.4, 1.0);
+                            (la + m * a.sin(), lo + m * a.cos())
+                        })
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    fn random_radius(r: &mut Rng) -> f64 {
+        match r.pick(4) {
+            0 => 0.0,
+            1 => r.range(0.0, 100.0),
+            2 => r.range(0.0, 5_000.0),
+            _ => r.range(0.0, 60_000.0),
+        }
+    }
+
+    /// Queries on and about the edges of `areas`: corners and sides of boxes, the rim of circles
+    /// at the exact distance and a hair either side, the vertices of polygons.
+    fn edge_queries(areas: &[(Area, i32)]) -> Vec<(f64, f64, f64)> {
+        const M: f64 = 111_194.926_644_558_74;
+        let mut q = Vec::new();
+        for (a, _) in areas {
+            match a {
+                Area::Box(s, n, w, e) => {
+                    for (la, lo) in [(*s, *w), (*n, *e), (*s, *e), (*n, *w), ((s + n) / 2.0, *w)] {
+                        q.push((la, lo, 0.0));
+                        q.push((la, lo, 250.0));
+                        q.push((la + 1e-3, lo, 0.0));
+                        q.push((la, lo - 1e-3, 0.0));
+                    }
+                    let cos = ((s + n) / 2.0).to_radians().cos().max(0.01);
+                    q.push((*s - 500.0 / M, (w + e) / 2.0, 500.0));
+                    q.push((*s - 500.0 / M, (w + e) / 2.0, 499.999));
+                    q.push(((s + n) / 2.0, *e + 500.0 / (M * cos), 500.0));
+                }
+                Area::Circle(la, lo, rr) => {
+                    let cos = la.to_radians().cos();
+                    for k in [0.999_999, 1.0, 1.000_001] {
+                        q.push((la + rr * k / M, *lo, 0.0));
+                        if cos > 1e-6 {
+                            q.push((*la, lo + rr * k / (M * cos), 0.0));
+                        }
+                        q.push((la - rr * k / M, *lo, 10.0));
+                    }
+                }
+                Area::Polygon(v) => {
+                    for &(y, x) in v {
+                        q.push((y, x, 0.0));
+                        q.push((y + 100.0 / M, x, 99.9));
+                        q.push((y - 100.0 / M, x, 100.0));
+                    }
+                }
+            }
+        }
+        q
+    }
+
+    fn floors_with(areas: Vec<(Area, i32)>) -> Floors {
+        let mut f = Floors::new(None, None, None);
+        f.set_areas(areas);
+        f
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_gridded_area_lookup_equals_the_scan_of_every_area() {
+        let mut r = Rng(0x00A5_EA01);
+        for count in [1usize, 7, 100, 400] {
+            let mut areas: Vec<(Area, i32)> = (0..count)
+                .map(|_| (random_area(&mut r), 100 + r.pick(5_000) as i32))
+                .collect();
+            // Degenerate and odd areas, which the grid must not lose.
+            areas.push((Area::Polygon(Vec::new()), 9_000));
+            areas.push((Area::Polygon(vec![(10.0, 10.0)]), 9_001));
+            areas.push((Area::Polygon(vec![(10.0, 10.0), (11.0, 12.0)]), 9_002));
+            areas.push((Area::Circle(90.0, 0.0, 50_000.0), 9_003));
+            areas.push((Area::Circle(-89.99, 45.0, 5.0), 9_004));
+            areas.push((Area::Circle(30.0, 179.9, 80_000.0), 9_005));
+            areas.push((Area::Box(-91.0, 91.0, -200.0, 200.0), 9_006));
+            areas.push((Area::Circle(10.0, 10.0, -1.0), 9_008));
+            let f = floors_with(areas);
+            let mut cases = edge_queries(&f.areas);
+            for _ in 0..8_000 {
+                let (la, lo) = centre(&mut r);
+                cases.push((la, lo, random_radius(&mut r)));
+            }
+            assert!(cases.len() >= 5_000, "{}", cases.len());
+            for (la, lo, rad) in cases {
+                assert_eq!(
+                    f.gtm_at(la, lo, rad),
+                    gtm_at_old(&f, la, lo, rad),
+                    "{count} areas, at {la} {lo} radius {rad}"
+                );
+            }
+        }
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_gridded_area_lookup_is_the_scan_for_odd_queries() {
+        let f = floors_with(vec![
+            (Area::Box(0.0, 1.0, 0.0, 1.0), 500),
+            (Area::Circle(0.5, 0.5, 100.0), 700),
+            (Area::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.5)]), 600),
+        ]);
+        let radii = [-5.0, f64::NAN, f64::INFINITY, 1e12, 0.0];
+        for rad in radii {
+            for (la, lo) in [
+                (0.5, 0.5),
+                (f64::NAN, 0.5),
+                (0.5, f64::INFINITY),
+                (1e9, 0.0),
+            ] {
+                assert_eq!(f.gtm_at(la, lo, rad), gtm_at_old(&f, la, lo, rad));
+            }
+        }
+        // Exact values: inside, on the edge, a hair outside, far.
+        assert_eq!(f.gtm_at(0.5, 0.5, 0.0), 700);
+        assert_eq!(f.gtm_at(0.0, 0.0, 0.0), 600);
+        assert_eq!(f.gtm_at(-1e-9, 0.5, 0.0), FLOOR_NONE);
+        assert_eq!(f.gtm_at(40.0, 40.0, 10.0), FLOOR_NONE);
+        // The empty grid is the empty scan.
+        assert_eq!(floors_with(Vec::new()).gtm_at(0.0, 0.0, 10.0), FLOOR_NONE);
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn a_wide_or_odd_area_is_checked_always_and_a_small_one_is_gridded() {
+        let g = |a: Area| AreaGrid::build(&[(a, 1)]);
+        let small = g(Area::Box(10.5, 10.9, 20.5, 20.9));
+        assert_eq!(small.sizes(), (0, 1));
+        // Eight cells wide is gridded, nine is not.
+        let eight = g(Area::Box(10.5, 10.9, 20.5, 35.9));
+        assert_eq!(eight.sizes(), (0, 8));
+        let nine = g(Area::Box(10.5, 10.9, 20.5, 37.9));
+        assert_eq!(nine.sizes(), (1, 0));
+        let ok_tall = g(Area::Box(10.5, 24.9, 20.5, 20.9));
+        assert_eq!(ok_tall.sizes(), (0, 8));
+        let tall = g(Area::Box(10.5, 26.9, 20.5, 20.9));
+        assert_eq!(tall.sizes().0, 1);
+        for odd in [
+            Area::Box(f64::NAN, 1.0, 0.0, 1.0),
+            Area::Box(2.0, 1.0, 0.0, 1.0),
+            Area::Box(0.0, 1.0, 5.0, 4.0),
+            Area::Circle(89.0, 0.0, 10.0),
+            Area::Circle(10.0, 0.0, -1.0),
+            Area::Circle(10.0, f64::INFINITY, 1.0),
+            Area::Polygon(Vec::new()),
+            Area::Polygon(vec![(1.0, f64::NAN)]),
+        ] {
+            let grid = g(odd.clone());
+            assert_eq!(grid.sizes().0, 1, "{odd:?}");
+        }
+        // A circle at 78 degrees (cosine 0.208) is gridded, at 79 (0.191) it is not.
+        assert_eq!(g(Area::Circle(78.0, 0.0, 100.0)).sizes().0, 0);
+        assert_eq!(g(Area::Circle(79.0, 0.0, 100.0)).sizes().0, 1);
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_area_grid_checkpoint_answers_as_the_grid_does() {
+        let mut r = Rng(7);
+        let f = floors_with((0..50).map(|_| (random_area(&mut r), 300)).collect());
+        let c = f.checkpoint().unwrap();
+        for _ in 0..500 {
+            let (la, lo) = centre(&mut r);
+            let rad = random_radius(&mut r);
+            assert_eq!(c.gtm_at(la, lo, rad), gtm_at_old(&f, la, lo, rad));
+        }
+    }
+
+    fn airport(
+        lat: f64,
+        lon: f64,
+        radius_m: f64,
+        clearance_ft: i32,
+        ceiling_ft: i32,
+    ) -> AirportArea {
+        AirportArea {
+            lat,
+            lon,
+            radius_m,
+            ceiling_ft,
+            clearance_ft,
+        }
+    }
+
+    // REQ: OA-MSAW-059
+    #[test]
+    fn the_stored_airport_reach_equals_the_old_lookup_and_follows_the_airports() {
+        let mut r = Rng(0xA1B2);
+        let mut f = Floors::new(None, None, None);
+        assert_eq!(f.apt_at(1.0, 1.0, 0.0), (FLOOR_NONE, FLOOR_NONE));
+        for round in 0..4 {
+            let n = [3usize, 30, 500, 1][round];
+            let mut ports: Vec<AirportArea> = (0..n)
+                .map(|_| {
+                    let (la, lo) = centre(&mut r);
+                    airport(
+                        la,
+                        lo,
+                        r.range(100.0, 80_000.0),
+                        r.pick(900) as i32,
+                        r.pick(9_000) as i32,
+                    )
+                })
+                .collect();
+            ports.sort_by(|a, b| a.lat.total_cmp(&b.lat));
+            let biggest = ports.iter().map(|a| a.radius_m).fold(0.0, f64::max);
+            f.set_airports(ports);
+            assert_eq!(f.airport_reach_deg, biggest / METRES_PER_DEG);
+            let mut cases = Vec::new();
+            for a in &f.airports {
+                cases.push((a.lat, a.lon, 0.0));
+                cases.push((a.lat, a.lon, a.radius_m));
+                cases.push((a.lat, a.lon, a.radius_m + 1e-6));
+                cases.push((a.lat + a.radius_m / METRES_PER_DEG, a.lon, 0.0));
+            }
+            for _ in 0..6_000 {
+                let (la, lo) = centre(&mut r);
+                cases.push((la, lo, random_radius(&mut r)));
+            }
+            for (la, lo, rad) in cases {
+                assert_eq!(
+                    f.apt_at(la, lo, rad),
+                    apt_at_old(&f, la, lo, rad),
+                    "{la} {lo} {rad}"
+                );
+            }
+        }
+        // A reach that follows the change: the second set holds a larger airport and the first
+        // is replaced, not added to.
+        f.set_airports(vec![airport(10.0, 10.0, 1_000.0, 50, 2_000)]);
+        assert_eq!(f.apt_at(10.0, 10.0, 0.0), (50, 2_000));
+        assert_eq!(f.airport_reach_deg, 1_000.0 / METRES_PER_DEG);
+        f.set_airports(vec![
+            airport(10.0, 10.0, 1_000.0, 50, 2_000),
+            airport(10.3, 10.0, 40_000.0, 70, 3_000),
+        ]);
+        assert_eq!(f.airport_reach_deg, 40_000.0 / METRES_PER_DEG);
+        // Latitude 10.0 is 0.3 degrees (33 km) from the large one: reach decides the slice.
+        assert_eq!(f.apt_at(10.0, 10.0, 0.0), (50, 2_000));
+        assert_eq!(f.apt_at(10.0, 10.0, 6_000.0), (70, 3_000));
+        f.set_airports(Vec::new());
+        assert_eq!(f.airport_reach_deg, 0.0);
+        assert_eq!(f.apt_at(10.0, 10.0, 0.0), (FLOOR_NONE, FLOOR_NONE));
+        // The checkpoint carries the reach.
+        f.set_airports(vec![airport(10.0, 10.0, 1_000.0, 50, 2_000)]);
+        let c = f.checkpoint().unwrap();
+        assert_eq!(c.airport_reach_deg, 1_000.0 / METRES_PER_DEG);
+        assert_eq!(c.apt_at(10.0, 10.0, 0.0), (50, 2_000));
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_tile_budget_check_equals_the_old_set_based_one() {
+        let mut r = Rng(0x71_1E5);
+        let per_deg = CELLS_PER_DEG as i32;
+        for _ in 0..4_000 {
+            let mut f = Floors::new(None, None, None);
+            for set in [0, 1, 2] {
+                for _ in 0..r.pick(6) {
+                    let c = (r.pick(8) as i32 - 4, r.pick(8) as i32 - 4);
+                    match set {
+                        0 => f.loaded.insert(c),
+                        1 => f.absent.insert(c),
+                        _ => f.refused.insert(c),
+                    };
+                }
+            }
+            let mut l = limits();
+            l.max_tiles = [0, 1, 3, 6, 12, usize::MAX][r.pick(6)];
+            let (la, lo) = (r.pick(8) as i32 - 4, r.pick(8) as i32 - 4);
+            let (h, w) = (r.pick(5) as i32, r.pick(5) as i32);
+            let b = (
+                la * per_deg + r.pick(per_deg as usize) as i32,
+                (la + h) * per_deg + r.pick(per_deg as usize) as i32,
+                lo * per_deg + r.pick(per_deg as usize) as i32,
+                (lo + w) * per_deg + r.pick(per_deg as usize) as i32,
+            );
+            assert_eq!(
+                f.tile_budget_refuses(l, b),
+                tile_budget_refuses_old(&f, l, b),
+                "{b:?} {} {:?} {:?} {:?}",
+                l.max_tiles,
+                f.loaded,
+                f.absent,
+                f.refused
+            );
+        }
+    }
+
+    /// Times old against new per point; `cargo test --release -- --ignored lookup_timing --nocapture`.
+    #[test]
+    #[ignore]
+    fn lookup_timing() {
+        use std::hint::black_box;
+        let mut r = Rng(99);
+        let ports = |r: &mut Rng, n: usize| {
+            let mut p: Vec<AirportArea> = (0..n)
+                .map(|_| {
+                    let (la, lo) = (r.range(25.0, 49.0), r.range(-125.0, -67.0));
+                    airport(la, lo, r.range(2_000.0, 40_000.0), 200, 4_000)
+                })
+                .collect();
+            p.sort_by(|a, b| a.lat.total_cmp(&b.lat));
+            p
+        };
+        for n_areas in [100usize, 1_000] {
+            let areas: Vec<(Area, i32)> = (0..n_areas)
+                .map(|_| {
+                    let (la, lo) = (r.range(25.0, 49.0), r.range(-125.0, -67.0));
+                    let half = r.range(0.01, 0.3);
+                    let a = match r.pick(3) {
+                        0 => Area::Box(la - half, la + half, lo - half, lo + half),
+                        1 => Area::Circle(la, lo, half * 100_000.0),
+                        _ => Area::Polygon(vec![
+                            (la - half, lo - half),
+                            (la + half, lo - half),
+                            (la, lo + half),
+                        ]),
+                    };
+                    (a, 100 + r.pick(3_000) as i32)
+                })
+                .collect();
+            let mut f = floors_with(areas);
+            f.set_airports(ports(&mut r, 500));
+            let q: Vec<(f64, f64, f64)> = (0..20_000)
+                .map(|_| {
+                    (
+                        r.range(25.0, 49.0),
+                        r.range(-125.0, -67.0),
+                        r.range(0.0, 4_000.0),
+                    )
+                })
+                .collect();
+            let t = Instant::now();
+            let mut acc = 0i64;
+            for &(la, lo, rad) in &q {
+                acc += i64::from(gtm_at_old(&f, la, lo, rad));
+                let a = apt_at_old(&f, la, lo, rad);
+                acc += i64::from(a.0) + i64::from(a.1);
+            }
+            let old = t.elapsed();
+            let t = Instant::now();
+            let mut acc2 = 0i64;
+            for &(la, lo, rad) in &q {
+                acc2 += i64::from(f.gtm_at(la, lo, rad));
+                let a = f.apt_at(la, lo, rad);
+                acc2 += i64::from(a.0) + i64::from(a.1);
+            }
+            let new = t.elapsed();
+            assert_eq!(black_box(acc), black_box(acc2));
+            let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / q.len() as f64;
+            println!(
+                "{n_areas} areas, 500 airports: old {:.3} us/point, new {:.3} us/point",
+                per(old),
+                per(new)
+            );
+        }
+        // Per-cell hashing: SipHash lookups against the whole obstacle lookup.
+        let mut ix = ObstacleIndex::default();
+        for _ in 0..200_000 {
+            let (la, lo) = (r.range(25.0, 49.0), r.range(-125.0, -67.0));
+            let key = (cell_of(la, OBST_CELL_DEG), cell_of(lo, OBST_CELL_DEG));
+            ix.cells.entry(key).or_default().push((
+                (la * 1e7) as i32,
+                (lo * 1e7) as i32,
+                500,
+                0,
+                10,
+            ));
+        }
+        let q: Vec<(f64, f64, f64)> = (0..50_000)
+            .map(|_| {
+                (
+                    r.range(25.0, 49.0),
+                    r.range(-125.0, -67.0),
+                    r.range(100.0, 4_000.0),
+                )
+            })
+            .collect();
+        let t = Instant::now();
+        let mut acc = 0i64;
+        for &(la, lo, rad) in &q {
+            acc += i64::from(ix.highest_within(la, lo, rad));
+        }
+        let whole = t.elapsed();
+        let t = Instant::now();
+        let mut hits = 0usize;
+        for &(la, lo, rad) in &q {
+            let cos = la.to_radians().cos().max(0.01);
+            let (dlat, dlon) = (rad / M_PER_DEG_LAT_MIN, rad / (M_PER_DEG_LAT_MIN * cos));
+            for a in cell_of(la - dlat, OBST_CELL_DEG)..=cell_of(la + dlat, OBST_CELL_DEG) {
+                for b in cell_of(lo - dlon, OBST_CELL_DEG)..=cell_of(lo + dlon, OBST_CELL_DEG) {
+                    hits += usize::from(black_box(ix.cells.get(&(a, b))).is_some());
+                }
+            }
+        }
+        let hashing = t.elapsed();
+        println!(
+            "obstacle lookup {:.3} us/point, of which cell lookups {:.3} us/point ({:.1}%) [{acc} {hits}]",
+            whole.as_secs_f64() * 1e6 / q.len() as f64,
+            hashing.as_secs_f64() * 1e6 / q.len() as f64,
+            100.0 * hashing.as_secs_f64() / whole.as_secs_f64()
+        );
     }
 }
