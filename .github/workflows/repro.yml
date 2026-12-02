@@ -2,6 +2,8 @@ name: cross-host reproducible build
 # Builds every product binary (and the wasm demo) in release mode on two runner images, from
 # different checkout paths and home directories, then compares the SHA-256 of each. A mismatch
 # fails the run and prints, per binary, the ELF sections and first byte offsets that differ.
+# The release artifact is the static musl build (no glibc version dependency), so only musl is
+# compared; the glibc build stays a developer build and is built by ci.yml.
 # The same-host cold-clone replay is recorded separately; this is the cross-host check.
 # The compile itself runs in one fixed directory with one fixed cargo home on both hosts:
 # oa-sealed embeds the build directory through CARGO_MANIFEST_DIR, and the path-remap flags name
@@ -21,8 +23,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {host: a, target: x86_64-unknown-linux-gnu, image: ubuntu-22.04, path: repro-a/openatca, build_home: ''}
-          - {host: b, target: x86_64-unknown-linux-gnu, image: ubuntu-24.04, path: deeper/tree/for/the/second/host/checkout, build_home: /tmp/repro-home-b}
           - {host: a, target: x86_64-unknown-linux-musl, image: ubuntu-22.04, path: repro-a/openatca, build_home: ''}
           - {host: b, target: x86_64-unknown-linux-musl, image: ubuntu-24.04, path: deeper/tree/for/the/second/host/checkout, build_home: /tmp/repro-home-b}
     runs-on: ${{ matrix.image }}
@@ -66,37 +66,19 @@ jobs:
           test -x "$gcc_ld/ld.lld"
           remap="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup"
           link="-C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld -C link-arg=-Wl,--build-id=none"
-          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
-            # std's weak pidfd_spawnp/pidfd_getpid bind to the host libc at link time: unversioned on
-            # glibc 2.35, GLIBC_2.39 on 2.39 (which then refuses to load on anything older). Renaming
-            # the references leaves them unresolved weak on both hosts, so std takes the
-            # fork/posix_spawn path, the one an older glibc takes.
-            link="$link -C link-arg=-Wl,--wrap=pidfd_spawnp -C link-arg=-Wl,--wrap=pidfd_getpid"
-          fi
           export RUSTFLAGS="$remap $link"
           echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME checkout=$GITHUB_WORKSPACE/$CHECKOUT"
           cargo +1.89.0 build --workspace --release --locked --offline --bins --target "$TARGET"
           out="$RUNNER_TEMP/repro-out"
           mkdir -p "$out"
-          while read -r bin; do
-            if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
-              # The glibc crt objects carry the image's gcc banner in .comment (a text note, not code).
-              # objcopy is the image's own binutils.
-              objcopy --remove-section .comment "target/$TARGET/release/$bin" "$out/$bin"
-            else
-              cp "target/$TARGET/release/$bin" "$out/$bin"
-            fi
-          done < <(python3 .github/scripts/repro_xhost.py bins)
-          extra=()
-          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
-            asset=crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd
-            RUSTFLAGS="$remap" OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
-              OA_DEMO_SCENARIO_ASSET_SHA256="$(sha256sum "$asset" | cut -d' ' -f1)" \
-              OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
-              cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
-            cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
-            extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm")
-          fi
+          while read -r bin; do cp "target/$TARGET/release/$bin" "$out/$bin"; done < <(python3 .github/scripts/repro_xhost.py bins)
+          asset=crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd
+          RUSTFLAGS="$remap" OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
+            OA_DEMO_SCENARIO_ASSET_SHA256="$(sha256sum "$asset" | cut -d' ' -f1)" \
+            OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
+            cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
+          extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm")
           python3 .github/scripts/repro_xhost.py hash --release-dir "$out" --out "$out/hashes.json" "${extra[@]}" | tee "$out/hashes.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -110,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl]
+        target: [x86_64-unknown-linux-musl]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
