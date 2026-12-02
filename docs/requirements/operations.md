@@ -94,9 +94,11 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   provides no login, credential check, authenticated origin or authority validation.
 - **OA-AUDIT-003** The shell log uses fixed-size records and an OS-held nonblocking exclusive
   lock on the opened log descriptor. Lock contention fails closed; closing the descriptor releases
-  the lock, so no stale sidecar lock needs recovery. The shell verifies the supplied count and tail
-  before appending, writes only at EOF, syncs the record and containing directory before returning
-  a plain receipt value, and fails closed on I/O, lock or sync errors. A privileged mutation must
+  the lock, so no stale sidecar lock needs recovery. Before appending, the shell checks that the log
+  is exactly the supplied count of records long and that its last record is intact and carries the
+  supplied tail; a change to an earlier record is found by full-chain verification when the log is
+  read or verified. It writes only at EOF, syncs the record before returning a plain receipt value
+  (and the containing directory on the append that creates the log), and fails closed on I/O, lock or sync errors. A privileged mutation must
   consume the matching receipt value before commit; audit failure cannot invoke or commit that
   mutation. The value is not unforgeable or authenticated; principal and role claims remain caller
   inputs.
