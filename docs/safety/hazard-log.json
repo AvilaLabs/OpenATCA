@@ -3116,73 +3116,73 @@
       "id": "OA-SIM-050",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A profile with every `Realism` effect off (the three sourced profiles) draws what the simulation drew before the effects existed: its CAT048 bytes for a fixed clip and seed are pinned by digest, and the realism effects draw from streams of their own so switching one on moves no other effect's draws."
+      "register_clause": "Every realism effect is opt-in and off in the three sourced profiles, whose CAT048 bytes for a fixed clip and seed stay those recorded before the effects existed. Each effect draws from its own random stream, so turning one on changes no other effect's draws."
     },
     {
       "id": "OA-SIM-051",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Misses in runs and detection falling with range are opt-in. A `Fade` is a two-state (Gilbert-Elliott) chain per aircraft whose long-run detection probability is its `pd` and whose fades have the stated mean length in scans; a `PdRange` multiplies the detection chance by 1 out to a fraction of the coverage range and then linearly down to an edge factor at the coverage range."
+      "register_clause": "Misses come in runs when a fade is set: a two-state chain per aircraft, stepped once per revolution in coverage, whose long-run detection probability and mean fade length in scans are its parameters. Detection can also fall with range: a factor of 1 out to a knee, then linear to an edge factor at the coverage range."
     },
     {
       "id": "OA-SIM-052",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A `Reflector` (a flat surface facing the radar at an azimuth and range, with a half width) gives a real plot between the radar and the surface a ghost plot at its mirror image, in the plane of the measured range and azimuth, when the line from the radar to the image crosses the surface and the ghost's own detection chance succeeds. The ghost is timed at its own azimuth, carries the real aircraft's codes and address, and is labelled as no aircraft."
+      "register_clause": "A reflector (a flat surface facing the radar, with an azimuth, range and half width) gives a real plot between the radar and the surface a ghost at its mirror image, with its own beam time and its own detection chance. The ghost carries the real aircraft's codes and address."
     },
     {
       "id": "OA-SIM-053",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A target above the cone-of-silence elevation limit, or below the terrain horizon of its azimuth sector, is not detected and is counted in `blind`, not in `in_coverage`; a target exactly at a limit is seen. No terrain source is in the crate: `TerrainMask` is the hook for a horizon table."
+      "register_clause": "A target above the cone-of-silence elevation, or below the terrain horizon of its azimuth sector, is not detected and is counted as blind, not as in coverage; a target exactly at either limit is seen. The crate holds no terrain: the horizon table is filled by the caller."
     },
     {
       "id": "OA-SIM-054",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A true plot whose reply overlaps another true plot's in the same revolution (within `dr_m` in range and `daz_deg` in azimuth, both inclusive, also across north) is garbled with a chance that rises with the number of overlapping neighbours: its Mode A code is corrupted, its altitude moved by one to five quanta, its `garbled` flag set, and the G bit of I048/070 and I048/090 written."
+      "register_clause": "Only Mode A/C replies garble. A Mode A/C plot whose reply overlaps another Mode A/C reply within the range and azimuth windows (both inclusive, across north too) is garbled with a chance that rises with the number of overlapping replies: its Mode A code is corrupted, its altitude moved by 1 to 5 quanta and its G bit set. A Mode S aircraft replies in Mode A/C at a stated share; its other replies neither garble nor count as overlapping. The address is never corrupted."
     },
     {
       "id": "OA-SIM-055",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Clutter is generated from clusters, not uniformly: ground clusters fixed near the site, weather cells that drift with a wind vector from the first revolution of the run, and anomalous-propagation patches present in a revolution with a stated probability. Counts, sizes and ranges are parameters; each plot is a `KIND_CLUTTER` plot labelled as no aircraft."
+      "register_clause": "False targets come from their physical sources, not uniformly. For a secondary radar: replies to other interrogators left after the defruiter (a real aircraft's Mode A code at a random range and azimuth), and side-lobe ring-around (a close aircraft's plot copied at its range over adjacent azimuths, falling to none at a stated range). For a primary radar only: ground clusters near the site, weather cells drifting with a wind, and anomalous-propagation patches."
     },
     {
       "id": "OA-SIM-056",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Two sites with different registration biases misalign the same aircraft by exactly the difference of their biases; a `Drift` adds a range and azimuth drift that grows linearly with the time since the site's epoch, on top of the constant bias."
+      "register_clause": "Two sites with different registration biases place the same aircraft apart by exactly the difference of their biases; a drift adds range and azimuth error growing linearly from the site's epoch."
     },
     {
       "id": "OA-SIM-057",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Timing jitter adds a normally distributed offset of the stated sigma to each true plot's time of applicability and nothing else; the plots stay in time order."
+      "register_clause": "Timing jitter moves each true plot's time of applicability by a normally distributed amount of the stated sigma and changes nothing else; the plots stay in time order."
     },
     {
       "id": "OA-SIM-058",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "Every false, ghost and clutter plot is labelled as not real (`truth_addr` is `NONE_ADDR`, true range and azimuth 0); only true and split plots carry the aircraft."
+      "register_clause": "Every plot that is not a detection of an aircraft (false, clutter, reflection ghost, defruiter residue, ring-around) is labelled as no aircraft for scoring, with no true range or azimuth."
     },
     {
       "id": "OA-SIM-059",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "`realistic_mssr` is the MSSR_EUROCONTROL_1997 profile with every effect on; each effect's value is cited to a public source in a comment beside it, or marked GUESS with why, and the crate README lists them with their sources."
+      "register_clause": "The `realistic_mssr` profile is the MSSR_EUROCONTROL_1997 profile with every secondary-radar effect on and the primary-radar clutter off. Each value cites a public source beside it or is marked GUESS with the reason, and the crate README lists them all with their sources."
     },
     {
       "id": "OA-SIM-060",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A realism value that is not finite or is out of its stated range (fade length below 1 scan, a probability outside its interval, a cone outside 0 to 90 degrees, an empty terrain table, too many clusters, a garble window outside 0 to 90 degrees, a jitter outside 0 to 10 s) is refused by `simulate_radar` with `SimError::BadSite` naming it; the edge values are accepted."
+      "register_clause": "A realism value that is not finite or is outside its stated range is refused by `simulate_radar` with `SimError::BadSite` naming the field; the edge values are accepted."
     },
     {
       "id": "OA-SIM-061",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "On one fixed clip and seed, the plot counts by kind, the histogram of miss-run lengths and the garbled count of the independent-miss profile and of `realistic_mssr` are pinned; the realistic profile shows misses in runs of three or more scans, clutter, ghosts and garbled plots, and the old profile shows none of the last three."
+      "register_clause": "On one fixed clip and seed, the plot counts by kind, the miss-run histogram and the garbled count of the independent-miss profile and of `realistic_mssr` are pinned: the realistic profile has misses in runs of three or more scans, ghosts, defruiter residue and garbled plots, and the independent-miss profile has none of the last three."
     },
     {
       "id": "OA-TAR-001",
@@ -3739,8 +3739,8 @@
     {
       "id": "OA-TRC-265",
       "function": "workspace_static_boundary_verification",
-      "rationale": "This pins the shape checked for a build script; it does not alter the generated runtime logic. Register clause: `oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker\u2019s pinned source and negative regressions.",
-      "register_clause": "`oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker\u2019s pinned source and negative regressions."
+      "rationale": "This pins the shape checked for a build script; it does not alter the generated runtime logic. Register clause: `oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker’s pinned source and negative regressions.",
+      "register_clause": "`oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker’s pinned source and negative regressions."
     },
     {
       "id": "OA-TRC-266",
@@ -13391,7 +13391,7 @@
       "id": "OA-CA-034",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
-      "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: What is proved and what is tested for OA-CA-033: - Nothing in it is proved. Tested by deterministic random pairs in `grid::tests`: - the squared chord of two vectors with components in [-1, 1] is finite and not negative; - the chord is never longer than the exact distance the evaluation uses, on 200,000 pairs up to 85 degrees and 400 km apart, the smallest ratio being 1.000000068; - where the flat test is valid it accepts every pair the exact projection accepts; - the chord is symmetric and zero for one point; - the flat test's validity only narrows as a tangent or the radius grows. A proof of this did not finish in ten minutes. - Tested in `tests/ca.rs` through the full grid and cycle against an exact oracle: - a pair at its reach at the tangent point, up to 85 degrees, both hemispheres, three band sizes; - pairs across \u00b1180 degrees at 60, 75 and 84.9 degrees, found at 0.99 of their reach and not at 1.05. - The cell-search reach is shown numerically and by these tests, not by an analytic proof."
+      "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: What is proved and what is tested for OA-CA-033: - Nothing in it is proved. Tested by deterministic random pairs in `grid::tests`: - the squared chord of two vectors with components in [-1, 1] is finite and not negative; - the chord is never longer than the exact distance the evaluation uses, on 200,000 pairs up to 85 degrees and 400 km apart, the smallest ratio being 1.000000068; - where the flat test is valid it accepts every pair the exact projection accepts; - the chord is symmetric and zero for one point; - the flat test's validity only narrows as a tangent or the radius grows. A proof of this did not finish in ten minutes. - Tested in `tests/ca.rs` through the full grid and cycle against an exact oracle: - a pair at its reach at the tangent point, up to 85 degrees, both hemispheres, three band sizes; - pairs across ±180 degrees at 60, 75 and 84.9 degrees, found at 0.99 of their reach and not at 1.05. - The cell-search reach is shown numerically and by these tests, not by an analytic proof."
     },
     {
       "id": "OA-CA-035",
@@ -15503,7 +15503,7 @@
       "id": "OA-MIG-101",
       "function": "migration_selector_and_rollback",
       "hazard_id": "HZ-CUTOVER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: The pure bounded lifecycle evaluator binds every swap unit, numeric evidence item, dependency receipt, approval and audit event to the exact function/scope/window, policy version and source-epoch digest. Metric evidence has a distinct observation interval, allowing valid prior S0/S1 observations to qualify an S2 window; sample counts cannot exceed denominators. For S2\u2013S5 measured exposure, evidence also binds the origin unit, actual stage activation and, when continued, exact prior-unit receipt; intervals cannot predate activation or exceed the origin window. S0\u2192S1 may be prepared before the window; S2\u2013S5 activations require the half-open declared unit window. Longer S3/S4 exposure uses a new unit window and an embedded dependency receipt from an opaque successful prior transition. It advances only adjacent S0\u2013S5 rungs; missing, stale, out-of-scope, failed or over-cap evidence and missing/rejected authority refuse without advancing the rung. Promotion requires distinct facility-supervisor and independent-assessor principals; S5 also requires a separate facility-retirement authority and cannot occur from a timer alone. S3 and S4 require unit windows of at least 48 hours and 7 days; leaving S3 and S4 requires evidence of at least 48 hours and 7 days, respectively. Each transition policy declares rollback triggers for blocking differences, controller requests, and health faults, plus permitted roles and a response-time target; M1 never asserts that an output switch occurred. The caller supplies deterministic evaluation time and retains returned audit events in bounded storage. Handles identify external records; they do not prove their contents or authenticate a principal, and the framework never connects to a live system or selects an output."
+      "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: The pure bounded lifecycle evaluator binds every swap unit, numeric evidence item, dependency receipt, approval and audit event to the exact function/scope/window, policy version and source-epoch digest. Metric evidence has a distinct observation interval, allowing valid prior S0/S1 observations to qualify an S2 window; sample counts cannot exceed denominators. For S2–S5 measured exposure, evidence also binds the origin unit, actual stage activation and, when continued, exact prior-unit receipt; intervals cannot predate activation or exceed the origin window. S0→S1 may be prepared before the window; S2–S5 activations require the half-open declared unit window. Longer S3/S4 exposure uses a new unit window and an embedded dependency receipt from an opaque successful prior transition. It advances only adjacent S0–S5 rungs; missing, stale, out-of-scope, failed or over-cap evidence and missing/rejected authority refuse without advancing the rung. Promotion requires distinct facility-supervisor and independent-assessor principals; S5 also requires a separate facility-retirement authority and cannot occur from a timer alone. S3 and S4 require unit windows of at least 48 hours and 7 days; leaving S3 and S4 requires evidence of at least 48 hours and 7 days, respectively. Each transition policy declares rollback triggers for blocking differences, controller requests, and health faults, plus permitted roles and a response-time target; M1 never asserts that an output switch occurred. The caller supplies deterministic evaluation time and retains returned audit events in bounded storage. Handles identify external records; they do not prove their contents or authenticate a principal, and the framework never connects to a live system or selects an output."
     },
     {
       "id": "OA-MIG-202",
@@ -15521,7 +15521,7 @@
       "id": "OA-MIG-204",
       "function": "migration_selector_and_rollback",
       "hazard_id": "HZ-CUTOVER-001",
-      "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: A readiness token binds the exact unit/policy, both source epochs, state versions and sequences. An accepted opaque M1 S1 Advisory \u2192 S2 Window result creates one reusable window grant bound to the same unit, policy/source digests and evidence/approval handles. Every candidate re-entry requires a new replay-checked M2 intent bound to a current readiness generation; the M1 lifecycle transition is not repeated for each switch. Rollback requires a fresh legacy mirror and typed, role-allowed rollback event with an explicit current legacy-health and source-availability observation bound to the mirrored epoch/version/sequence. These supplied observations are not authenticated by the core and do not certify live source health; no caller Boolean or count alone certifies readiness."
+      "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: A readiness token binds the exact unit/policy, both source epochs, state versions and sequences. An accepted opaque M1 S1 Advisory → S2 Window result creates one reusable window grant bound to the same unit, policy/source digests and evidence/approval handles. Every candidate re-entry requires a new replay-checked M2 intent bound to a current readiness generation; the M1 lifecycle transition is not repeated for each switch. Rollback requires a fresh legacy mirror and typed, role-allowed rollback event with an explicit current legacy-health and source-availability observation bound to the mirrored epoch/version/sequence. These supplied observations are not authenticated by the core and do not certify live source health; no caller Boolean or count alone certifies readiness."
     },
     {
       "id": "OA-MIG-205",
@@ -15719,7 +15719,7 @@
       "id": "OA-MSAW-039",
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
-      "rationale": "Engineering safety candidate: the retained test checks warning preservation and degraded/recovered net status during a terrain gap. The removed shell test\u2019s broader no-coverage, missing-altitude and over-budget listing/output behavior is historical source only and receives no current verification credit."
+      "rationale": "Engineering safety candidate: the retained test checks warning preservation and degraded/recovered net status during a terrain gap. The removed shell test’s broader no-coverage, missing-altitude and over-budget listing/output behavior is historical source only and receives no current verification credit."
     },
     {
       "id": "OA-MSAW-042",
@@ -16955,13 +16955,13 @@
       "id": "OA-SAF-021",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
-      "rationale": "Engineering safety candidate: a malformed, stale, or overly broad pair suppression could remove a conflict warning from presentation. Exact alert-instance identity, canonical addresses, finite exclusive expiry, and refusal/counting constrain that effect. Reason, author and facility authorization remain caller claims, not authenticated evidence. Register clause: A pair suppression names two distinct nonzero aircraft addresses, one existing alert\u2019s exact start time, a finite start/end window, reason and author. Addresses are canonicalized; only that alert instance is suppressed. Invalid or overlong requests and a full bounded table are refused and counted; expiry is exclusive at the end instant."
+      "rationale": "Engineering safety candidate: a malformed, stale, or overly broad pair suppression could remove a conflict warning from presentation. Exact alert-instance identity, canonical addresses, finite exclusive expiry, and refusal/counting constrain that effect. Reason, author and facility authorization remain caller claims, not authenticated evidence. Register clause: A pair suppression names two distinct nonzero aircraft addresses, one existing alert’s exact start time, a finite start/end window, reason and author. Addresses are canonicalized; only that alert instance is suppressed. Invalid or overlong requests and a full bounded table are refused and counted; expiry is exclusive at the end instant."
     },
     {
       "id": "OA-SAF-022",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
-      "rationale": "Engineering safety candidate: an unauthorized group rule could suppress valid conflict warnings for aircraft outside the intended operation. The feature is limited to a caller-provided enabled facility adaptation and military-special-operation purpose, suppresses only pairs wholly inside the bounded member set, and refuses invalid, disabled, or nonmatching cases. Adaptation issuance, purpose, and caller authority are not independently authenticated here; operator policy and authorization evidence remain open. Register clause: Group suppression is available only when the facility\u2019s issued adaptation enables it and its purpose is a military special operation. Its bounded member set contains distinct nonzero addresses; an alert is suppressed only when both endpoints belong to that set, so every outsider pair remains active. Other purposes, a disabled facility policy, an invalid set or a full table are refused and counted."
+      "rationale": "Engineering safety candidate: an unauthorized group rule could suppress valid conflict warnings for aircraft outside the intended operation. The feature is limited to a caller-provided enabled facility adaptation and military-special-operation purpose, suppresses only pairs wholly inside the bounded member set, and refuses invalid, disabled, or nonmatching cases. Adaptation issuance, purpose, and caller authority are not independently authenticated here; operator policy and authorization evidence remain open. Register clause: Group suppression is available only when the facility’s issued adaptation enables it and its purpose is a military special operation. Its bounded member set contains distinct nonzero addresses; an alert is suppressed only when both endpoints belong to that set, so every outsider pair remains active. Other purposes, a disabled facility policy, an invalid set or a full table are refused and counted."
     },
     {
       "id": "OA-SAF-023",
@@ -18623,7 +18623,7 @@
       "id": "OA-WS-004",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
-      "rationale": "Engineering safety candidate: Incorrectly shared position preferences or misleading shared annotations/voice status can produce an incomplete or misunderstood display. This is a prototype display-state contract, not a deployed workstation presentation claim. Register clause: Display range and per-position data-block preferences remain local to each position, while the prototype annotation and voice status use their shared coordination state. Position preference storage is fixed at 32 records. Source test: `position_preferences_are_separate_while_annotations_are_shared`. ## M5 \u2014 Minimum safe altitude warning (oa-msaw, tools/oa-msaw) Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain, obstacles and charts cross as plain values. Every configured value is a development value, not an FAA value."
+      "rationale": "Engineering safety candidate: Incorrectly shared position preferences or misleading shared annotations/voice status can produce an incomplete or misunderstood display. This is a prototype display-state contract, not a deployed workstation presentation claim. Register clause: Display range and per-position data-block preferences remain local to each position, while the prototype annotation and voice status use their shared coordination state. Position preference storage is fixed at 32 records. Source test: `position_preferences_are_separate_while_annotations_are_shared`. ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw) Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain, obstacles and charts cross as plain values. Every configured value is a development value, not an FAA value."
     },
     {
       "id": "OA-XML-001",

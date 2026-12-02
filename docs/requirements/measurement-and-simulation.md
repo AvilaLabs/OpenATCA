@@ -241,18 +241,46 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-SIM-031** A radar site's `epoch_ns` outside half the signed 64-bit nanosecond range is refused by
   `simulate_radar` with `SimError::BadSite("epoch")`, and the scan index, the scan start and the beam
   azimuth use checked or widened arithmetic, so no epoch or window overflows.
-- **OA-SIM-050** A profile with every `Realism` effect off (the three sourced profiles) draws what the simulation drew before the effects existed: its CAT048 bytes for a fixed clip and seed are pinned by digest, and the realism effects draw from streams of their own so switching one on moves no other effect's draws.
-- **OA-SIM-051** Misses in runs and detection falling with range are opt-in. A `Fade` is a two-state (Gilbert-Elliott) chain per aircraft whose long-run detection probability is its `pd` and whose fades have the stated mean length in scans; a `PdRange` multiplies the detection chance by 1 out to a fraction of the coverage range and then linearly down to an edge factor at the coverage range.
-- **OA-SIM-052** A `Reflector` (a flat surface facing the radar at an azimuth and range, with a half width) gives a real plot between the radar and the surface a ghost plot at its mirror image, in the plane of the measured range and azimuth, when the line from the radar to the image crosses the surface and the ghost's own detection chance succeeds. The ghost is timed at its own azimuth, carries the real aircraft's codes and address, and is labelled as no aircraft.
-- **OA-SIM-053** A target above the cone-of-silence elevation limit, or below the terrain horizon of its azimuth sector, is not detected and is counted in `blind`, not in `in_coverage`; a target exactly at a limit is seen. No terrain source is in the crate: `TerrainMask` is the hook for a horizon table.
-- **OA-SIM-054** A true plot whose reply overlaps another true plot's in the same revolution (within `dr_m` in range and `daz_deg` in azimuth, both inclusive, also across north) is garbled with a chance that rises with the number of overlapping neighbours: its Mode A code is corrupted, its altitude moved by one to five quanta, its `garbled` flag set, and the G bit of I048/070 and I048/090 written.
-- **OA-SIM-055** Clutter is generated from clusters, not uniformly: ground clusters fixed near the site, weather cells that drift with a wind vector from the first revolution of the run, and anomalous-propagation patches present in a revolution with a stated probability. Counts, sizes and ranges are parameters; each plot is a `KIND_CLUTTER` plot labelled as no aircraft.
-- **OA-SIM-056** Two sites with different registration biases misalign the same aircraft by exactly the difference of their biases; a `Drift` adds a range and azimuth drift that grows linearly with the time since the site's epoch, on top of the constant bias.
-- **OA-SIM-057** Timing jitter adds a normally distributed offset of the stated sigma to each true plot's time of applicability and nothing else; the plots stay in time order.
-- **OA-SIM-058** Every false, ghost and clutter plot is labelled as not real (`truth_addr` is `NONE_ADDR`, true range and azimuth 0); only true and split plots carry the aircraft.
-- **OA-SIM-059** `realistic_mssr` is the MSSR_EUROCONTROL_1997 profile with every effect on; each effect's value is cited to a public source in a comment beside it, or marked GUESS with why, and the crate README lists them with their sources.
-- **OA-SIM-060** A realism value that is not finite or is out of its stated range (fade length below 1 scan, a probability outside its interval, a cone outside 0 to 90 degrees, an empty terrain table, too many clusters, a garble window outside 0 to 90 degrees, a jitter outside 0 to 10 s) is refused by `simulate_radar` with `SimError::BadSite` naming it; the edge values are accepted.
-- **OA-SIM-061** On one fixed clip and seed, the plot counts by kind, the histogram of miss-run lengths and the garbled count of the independent-miss profile and of `realistic_mssr` are pinned; the realistic profile shows misses in runs of three or more scans, clutter, ghosts and garbled plots, and the old profile shows none of the last three.
+- **OA-SIM-050** Every realism effect is opt-in and off in the three sourced profiles, whose CAT048
+  bytes for a fixed clip and seed stay those recorded before the effects existed. Each effect draws
+  from its own random stream, so turning one on changes no other effect's draws.
+- **OA-SIM-051** Misses come in runs when a fade is set: a two-state chain per aircraft, stepped once
+  per revolution in coverage, whose long-run detection probability and mean fade length in scans are
+  its parameters. Detection can also fall with range: a factor of 1 out to a knee, then linear to an
+  edge factor at the coverage range.
+- **OA-SIM-052** A reflector (a flat surface facing the radar, with an azimuth, range and half width)
+  gives a real plot between the radar and the surface a ghost at its mirror image, with its own beam
+  time and its own detection chance. The ghost carries the real aircraft's codes and address.
+- **OA-SIM-053** A target above the cone-of-silence elevation, or below the terrain horizon of its
+  azimuth sector, is not detected and is counted as blind, not as in coverage; a target exactly at
+  either limit is seen. The crate holds no terrain: the horizon table is filled by the caller.
+- **OA-SIM-054** Only Mode A/C replies garble. A Mode A/C plot whose reply overlaps another Mode A/C
+  reply within the range and azimuth windows (both inclusive, across north too) is garbled with a
+  chance that rises with the number of overlapping replies: its Mode A code is corrupted, its
+  altitude moved by 1 to 5 quanta and its G bit set. A Mode S aircraft replies in Mode A/C at a stated
+  share; its other replies neither garble nor count as overlapping. The address is never corrupted.
+- **OA-SIM-055** False targets come from their physical sources, not uniformly. For a secondary
+  radar: replies to other interrogators left after the defruiter (a real aircraft's Mode A code at a
+  random range and azimuth), and side-lobe ring-around (a close aircraft's plot copied at its range
+  over adjacent azimuths, falling to none at a stated range). For a primary radar only: ground
+  clusters near the site, weather cells drifting with a wind, and anomalous-propagation patches.
+- **OA-SIM-056** Two sites with different registration biases place the same aircraft apart by
+  exactly the difference of their biases; a drift adds range and azimuth error growing linearly from
+  the site's epoch.
+- **OA-SIM-057** Timing jitter moves each true plot's time of applicability by a normally
+  distributed amount of the stated sigma and changes nothing else; the plots stay in time order.
+- **OA-SIM-058** Every plot that is not a detection of an aircraft (false, clutter, reflection
+  ghost, defruiter residue, ring-around) is labelled as no aircraft for scoring, with no true range or
+  azimuth.
+- **OA-SIM-059** The `realistic_mssr` profile is the MSSR_EUROCONTROL_1997 profile with every
+  secondary-radar effect on and the primary-radar clutter off. Each value cites a public source beside
+  it or is marked GUESS with the reason, and the crate README lists them all with their sources.
+- **OA-SIM-060** A realism value that is not finite or is outside its stated range is refused by
+  `simulate_radar` with `SimError::BadSite` naming the field; the edge values are accepted.
+- **OA-SIM-061** On one fixed clip and seed, the plot counts by kind, the miss-run histogram and the
+  garbled count of the independent-miss profile and of `realistic_mssr` are pinned: the realistic
+  profile has misses in runs of three or more scans, ghosts, defruiter residue and garbled plots, and
+  the independent-miss profile has none of the last three.
 - **OA-AST-025** A compound item kept as raw bytes may have a primary subfield whose last octet sets no bit
   (real trackers write one in I062/390) and goes back as it came; a compound item with no subitem is still
   refused; in a compound item decoded into fields the trailing zero octet is refused, naming its byte.
