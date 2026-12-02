@@ -1,0 +1,20 @@
+[package]
+name = "oa-cov-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Workspace crates only (RULESET F1): the tracker's public API and the synthetic sensor model.
+oa-track = { path = "../../crates/oa-track" }
+oa-sensorsim = { path = "../../crates/oa-sensorsim" }
+oa-geo = { path = "../../crates/oa-geo" }
+
+[package.metadata.openatca]
+class = "shell"

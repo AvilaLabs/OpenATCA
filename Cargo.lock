@@ -120,6 +120,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-cov-check"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-sensorsim",
+ "oa-track",
+]
+
+[[package]]
 name = "oa-csv"
 version = "0.0.1"
 
