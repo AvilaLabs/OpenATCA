@@ -34,11 +34,12 @@
 //! history trail of small [`palette::DIM_TEXT`] dots at the last [`TrafficStyle::trail_n`] positions,
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
-//! rounded down (never above the measured altitude), the vertical trend and the ground speed in
-//! knots over ten (`---` or `--` when absent), line 3 the state tags above when there are any, in
-//! the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, line 4 the Mode A code when
-//! one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500 ft/min,
-//! nothing between, and `?` when the rate is unknown.
+//! rounded down (never above the measured altitude) and the vertical trend, line 3 the computer ID
+//! ([`cid_of`], three characters, fixed for the life of the track) and the ground speed in whole
+//! knots, three digits (`K7M 486`, `---` when absent), then the state tags above when there are
+//! any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, then the Mode A
+//! code when one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500
+//! ft/min, nothing between, and `?` when the rate is unknown.
 //!
 //! An altitude-only block is the altitude and trend and, when any is active, a tag line of the
 //! doubt tags ([`DOUBT_FLAGS`]: everything but `CS?` and `REACQ`). A symbol-only block is that tag
@@ -212,11 +213,13 @@ const NOTICE_FROM_BOTTOM: i32 = 22;
 const NOTICE_PITCH: i32 = 14;
 /// Notices a frame can carry: targets not drawn, targets malformed.
 const NOTICES: usize = 2;
-/// Block lines: the alert tag, then four.
-const MAX_BLOCK_LINES: usize = 5;
-/// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a callsign) or 7 (a hex address), line 2 at
-/// most 11 (`999+` and a 3-byte arrow and ` 99`), line 3 at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV?
-/// ID? FP? LQ GND? R95? REACQ`), line 4 at most 27 (`MODE A 7777 AGE 4294967295s`); 104 in all, 128 allowed.
+/// Block lines: the alert tag, then callsign, altitude, ID and speed, tags and Mode A.
+const MAX_BLOCK_LINES: usize = 6;
+/// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a
+/// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
+/// at most 8 (`K7M 999+`), the tag line at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
+/// GND? R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 117 in all, 128
+/// allowed.
 const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;
 
@@ -847,6 +850,8 @@ pub struct TrafficStats {
     pub trail_dropped: u32,
     /// Altitudes beyond what the data block can show, written `999+` or `-99-`: shown, not lost.
     pub alt_display_clamped: u32,
+    /// Ground speeds of 1 000 kt or more, written `999+`: shown, not lost.
+    pub gs_display_clamped: u32,
     /// LOSS: targets whose position is not on the globe (cannot happen through [`targets_push`]);
     /// not the scope's edge.
     pub invalid_position: u32,
@@ -983,14 +988,51 @@ pub fn trend_text(b: &mut TextBuf, vrate_fpm: i16) {
     }
 }
 
-/// Writes the ground speed as the data block shows it into `b`: knots over ten, rounded to the
-/// nearest, two digits; `--` when absent.
-pub fn speed_text(b: &mut TextBuf, gs_dkt: u16) {
+/// Writes the ground speed as the data block shows it into `b`: whole knots to the nearest, three
+/// digits (`042`, `486`); `---` when absent. A speed of 1 000 kt or more is written `999+`, and
+/// the call returns true so that it is counted: a garbage speed is never a plausible one (E6).
+pub fn gs_text(b: &mut TextBuf, gs_dkt: u16) -> bool {
     if gs_dkt == NO_U16 {
-        text_push_str(b, "--");
-        return;
+        text_push_str(b, "---");
+        return false;
     }
-    text_push_dec(b, (u64::from(gs_dkt) + 50) / 100, 2);
+    let kt = (u64::from(gs_dkt) + 5) / 10;
+    text_push_dec(b, kt.min(999), 3);
+    if kt > 999 {
+        text_push_char(b, b'+');
+        return true;
+    }
+    false
+}
+
+/// The characters of a computer ID: digits and letters without 0, 1, I and O, which are read as
+/// one another. 32 of them, so three make 32 768 IDs.
+const CID_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/// The three-character computer ID of the track with aircraft address `addr`. It is a fixed
+/// function of the address, so it is the same on every frame, in every run and on every machine
+/// for as long as the track exists, and it needs no table. Two addresses can share an ID (32 768
+/// IDs, up to 2^24 addresses); the block then still names the aircraft by its callsign.
+pub fn cid_of(addr: u32) -> [u8; 3] {
+    // A multiplicative hash (the golden-ratio constant), then the top 15 bits.
+    let h = addr.wrapping_mul(0x9E37_79B1) >> 17;
+    let pick = |shift: u32| {
+        CID_ALPHABET
+            .get(((h >> shift) & 31) as usize)
+            .copied()
+            .unwrap_or(b'?')
+    };
+    [pick(10), pick(5), pick(0)]
+}
+
+/// Writes line 3 of a full data block into `b`: the computer ID, a space and the ground speed in
+/// whole knots (`K7M 486`). Returns true when the speed was shown as `999+`.
+pub fn cid_gs_text(b: &mut TextBuf, addr: u32, gs_dkt: u16) -> bool {
+    for c in cid_of(addr) {
+        text_push_char(b, c);
+    }
+    text_push_char(b, b' ');
+    gs_text(b, gs_dkt)
 }
 
 /// Writes line 1 of the data block into `b`: the callsign without its padding, or the hex address
@@ -1508,12 +1550,16 @@ fn draw_data_block(
         stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(1);
     }
     trend_text(&mut text, target.vrate);
-    if detail == TrafficBlockDetail::Full {
-        text_push_char(&mut text, b' ');
-        speed_text(&mut text, target.gs);
-    }
     block_line(list, &mut at, &text, stats)?;
     text_clear(&mut text);
+    // Line 3 of a full block: the computer ID and the ground speed.
+    if detail == TrafficBlockDetail::Full {
+        if cid_gs_text(&mut text, target.addr, target.gs) {
+            stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
+        }
+        block_line(list, &mut at, &text, stats)?;
+        text_clear(&mut text);
+    }
     // The tags come before the Mode A line so that a placer that has to shorten the block can
     // drop the Mode A line without moving a tag.
     if detail == TrafficBlockDetail::Full {

@@ -806,7 +806,8 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // draw "110 23" and "020 06" as before.
 // It changed again when the HIDDEN row went behind `--diagnostics`: the frame is the controller
 // frame, the same targets and furniture without that row.
-const GOLDEN: &str = "08c766d43ade87113a43f81ba97b35fb15aa180bd44cde22091c4eb0be396220";
+// And again when line 3 of the block became the computer ID and the ground speed in whole knots.
+const GOLDEN: &str = "2a3c263cbcbed0e29e955db5d15253cd3cbf17ba478b52ae40e697275829d2b1";
 
 // REQ: OA-DSP-072
 #[test]

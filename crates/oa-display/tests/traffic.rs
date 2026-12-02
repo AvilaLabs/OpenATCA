@@ -316,9 +316,13 @@ fn alt(a: i32) -> String {
     text_str(&b).to_string()
 }
 
+fn cid(addr: u32) -> String {
+    String::from_utf8(cid_of(addr).to_vec()).unwrap()
+}
+
 fn speed(g: u16) -> String {
     let mut b = text_new();
-    speed_text(&mut b, g);
+    gs_text(&mut b, g);
     text_str(&b).to_string()
 }
 
@@ -378,7 +382,12 @@ fn a_tracking_target_is_a_square_with_a_centre_dot_and_no_leader() {
         texts_of(&l),
         vec![
             ("UAL123".to_string(), off(c, 14, -30), pal::TARGET),
-            ("350 42".to_string(), off(c, 14, -16), pal::TARGET),
+            ("350".to_string(), off(c, 14, -16), pal::TARGET),
+            (
+                format!("{} 420", cid(0xA1B2C3)),
+                off(c, 14, -2),
+                pal::TARGET
+            ),
         ]
     );
     assert_eq!(
@@ -608,13 +617,21 @@ fn data_block_text_rounds_and_shows_what_is_missing() {
     assert_eq!(alt(i32::MAX), "999+");
     assert_eq!(alt(-9_900), "-99");
     assert_eq!(alt(-9_901), "-99-");
-    assert_eq!(speed(4_200), "42");
-    assert_eq!(speed(4_249), "42");
-    assert_eq!(speed(4_250), "43");
-    assert_eq!(speed(0), "00");
-    assert_eq!(speed(60), "01");
-    assert_eq!(speed(NO_U16 - 1), "655");
-    assert_eq!(speed(NO_U16), "--");
+    // Whole knots to the nearest, three digits: 0.1 kt units.
+    assert_eq!(speed(4_200), "420");
+    assert_eq!(speed(4_864), "486");
+    assert_eq!(speed(4_865), "487");
+    assert_eq!(speed(0), "000");
+    assert_eq!(speed(4), "000");
+    assert_eq!(speed(5), "001");
+    assert_eq!(speed(9_994), "999");
+    assert_eq!(
+        speed(9_995),
+        "999+",
+        "a thousand knots is marked, not shown as 999"
+    );
+    assert_eq!(speed(NO_U16 - 1), "999+");
+    assert_eq!(speed(NO_U16), "---");
     assert_eq!(ident(&callsign("DAL9"), 1), "DAL9");
     assert_eq!(ident(&callsign("DAL9   "), 1), "DAL9");
     assert_eq!(ident(&callsign("AAL1234T"), 1), "AAL1234T");
@@ -645,7 +662,12 @@ fn a_target_without_a_callsign_or_altitude_shows_its_hex_address_and_dashes() {
         texts_of(&l),
         vec![
             ("A1B2C3".to_string(), off(c, 14, -30), pal::TARGET),
-            ("--- --".to_string(), off(c, 14, -16), pal::TARGET),
+            ("---".to_string(), off(c, 14, -16), pal::TARGET),
+            (
+                format!("{} ---", cid(0xA1B2C3)),
+                off(c, 14, -2),
+                pal::TARGET
+            ),
         ]
     );
 }
@@ -843,7 +865,9 @@ fn the_synthetic_scene_is_deterministic_and_matches_its_golden_hash() {
     assert_eq!(a, GOLDEN, "the synthetic traffic frame changed");
 }
 
-const GOLDEN: &str = "2069f5a641515639f69c5d8c50d255103afd6a2229efc581820e5178ce7caa95";
+// Re-recorded when line 3 became the computer ID and the ground speed in whole knots, and the
+// speed left line 2.
+const GOLDEN: &str = "41adc00367c75c254c988768eb9d3cf5fd2f9901d12ff16e77ef3675b3fc5e0a";
 
 // REQ: OA-DSP-045
 #[test]
@@ -999,8 +1023,9 @@ fn the_longest_data_block_fits_the_per_target_text_budget_and_is_never_clipped()
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let tx = texts_of(&l);
     assert_eq!(tx[0].0, "1FFFFFF");
-    assert_eq!(tx[1].0, "-99- 655");
-    assert_eq!(tx[2].0, "CST UNC CS? RADAR? R95? REACQ");
+    assert_eq!(tx[1].0, "-99-");
+    assert_eq!(tx[2].0, format!("{} 999+", cid(0x1FF_FFFF)));
+    assert_eq!(tx[3].0, "CST UNC CS? RADAR? R95? REACQ");
     assert!(l.text.len() <= 64, "{} bytes", l.text.len());
     assert_eq!(st.text_clipped, 0);
 }
@@ -1011,7 +1036,7 @@ fn an_altitude_beyond_the_data_block_is_marked_and_counted() {
     let mut t = plain(ORD.0, ORD.1);
     t.alt_ft = 250_000;
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
-    assert_eq!(texts_of(&l)[1].0, "999+ --");
+    assert_eq!(texts_of(&l)[1].0, "999+");
     assert_eq!(st.alt_display_clamped, 1);
     assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
     t.alt_ft = 35_000;
@@ -1291,10 +1316,10 @@ fn a_non_emergency_code_changes_no_block_text() {
 // REQ: OA-DSP-084
 #[test]
 fn traffic_capacity_holds_the_emergency_word_row_for_every_target() {
-    // n targets need n * (1 alert tag row + 4 block rows + 1 emergency row) + 2 notices text rows:
-    // 3 * 6 + 2 = 20 (17 before the alert tag row).
+    // n targets need n * (1 alert tag row + 5 block rows + 1 emergency row) + 2 notices text rows:
+    // 3 * 7 + 2 = 23 (17 before the alert tag row and the ID row).
     let caps = traffic_caps(3, &DEFAULT_STYLE).unwrap();
-    assert_eq!(caps.texts, 20);
+    assert_eq!(caps.texts, 23);
     // Three emergency targets in a full-capacity set all draw their word and none is clipped.
     let ts: Vec<Target> = [0o7500, 0o7600, 0o7700]
         .iter()
@@ -1470,14 +1495,18 @@ fn the_trend_follows_the_altitude_on_the_block() {
     t.alt_ft = 35_000;
     t.gs_dkt = 4_200;
     for (vrate, shown) in [
-        (1_500, "350\u{2191} 42"),
-        (-1_500, "350\u{2193} 42"),
-        (0, "350 42"),
-        (NO_VRATE, "350? 42"),
+        (1_500, "350\u{2191}"),
+        (-1_500, "350\u{2193}"),
+        (0, "350"),
+        (NO_VRATE, "350?"),
     ] {
         t.vrate_fpm = vrate;
         let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::Airborne);
-        assert_eq!(block_lines(&l), ["UAL1", shown], "{vrate}");
+        assert_eq!(
+            block_lines(&l),
+            ["UAL1", shown, &format!("{} 420", cid(1))],
+            "{vrate}"
+        );
     }
     t.vrate_fpm = -700;
     let (l, _) = draw_with_policy(t, TrafficBlockDetail::AltitudeOnly, TrafficGround::Airborne);
@@ -1513,8 +1542,12 @@ fn every_doubt_flag_is_shown_at_every_block_level() {
         let mut t = measured(1);
         t.flags = flag;
         let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
-        // The speed is unknown (`--`) on this target.
-        assert_eq!(block_lines(&l), ["UAL1", "270 --", tag], "full {tag}");
+        // The speed is unknown (`---`) on this target.
+        assert_eq!(
+            block_lines(&l),
+            ["UAL1", "270", &format!("{} ---", cid(1)), tag],
+            "full {tag}"
+        );
         let (l, _) = draw_with_policy(
             t,
             TrafficBlockDetail::AltitudeOnly,
@@ -1555,7 +1588,7 @@ fn every_doubt_flag_is_shown_at_every_block_level() {
     let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
     assert_eq!(
         block_lines(&l), // No callsign is shown, so the address (1) is: six hex digits.
-        ["000001", "270 --", "CS?"]
+        ["000001", "270", &format!("{} ---", cid(1)), "CS?"]
     );
     let (l, _) = draw_with_policy(
         t,
@@ -1692,7 +1725,13 @@ fn a_full_block_puts_the_tags_before_the_mode_a_line() {
     let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::Airborne);
     assert_eq!(
         block_lines(&l),
-        ["UAL1", "270 --", "LQ", "MODE A 1200 AGE 3s"]
+        [
+            "UAL1",
+            "270",
+            &format!("{} ---", cid(1)),
+            "LQ",
+            "MODE A 1200 AGE 3s"
+        ]
     );
 }
 
@@ -1816,7 +1855,10 @@ fn the_policy_raises_fp_at_every_block_level() {
         TrafficGround::NotReported,
         true,
     );
-    assert_eq!(block_lines(&l), ["UAL1", "270 --", "ID? FP? LQ"]);
+    assert_eq!(
+        block_lines(&l),
+        ["UAL1", "270", &format!("{} ---", cid(1)), "ID? FP? LQ"]
+    );
     let (l, _) = draw_with_doubt(
         t,
         TrafficBlockDetail::AltitudeOnly,
@@ -1973,7 +2015,11 @@ fn the_measurement_age_tags_follow_cst_and_show_at_every_block_level() {
         t.flags = flags;
         t.meas_age_s = age;
         let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
-        assert_eq!(block_lines(&l), ["UAL1", "270 --", tag], "full {tag}");
+        assert_eq!(
+            block_lines(&l),
+            ["UAL1", "270", &format!("{} ---", cid(1)), tag],
+            "full {tag}"
+        );
         let (l, _) = draw_with_policy(
             t,
             TrafficBlockDetail::AltitudeOnly,
@@ -2359,4 +2405,79 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0, "CA");
     assert_eq!(block_span(&spans, 0), Some((0, 1)));
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn the_computer_id_is_three_characters_fixed_by_the_address() {
+    let alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    for addr in [0, 1, 2, 0xA1B2C3, 0xFF_FFFF, 0x1FF_FFFF, u32::MAX] {
+        let id = cid(addr);
+        assert_eq!(id.len(), 3);
+        assert!(id.chars().all(|c| alphabet.contains(c)), "{id}");
+        assert_eq!(id, cid(addr), "a function of the address alone");
+    }
+    // Pinned: a change of the mapping changes every track's ID, so it is a decision, not a drift.
+    assert_eq!(cid(1), "MSV");
+    assert_eq!(cid(0xA1B2C3), "MWR");
+    // Spread: a block of consecutive addresses (one operator's) keeps nearly all IDs apart.
+    let mut seen = std::collections::BTreeSet::new();
+    for addr in 0xF0_0100u32..0xF0_0100 + 4096 {
+        seen.insert(cid(addr));
+    }
+    assert!(seen.len() >= 4000, "{} distinct IDs of 4096", seen.len());
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_track() {
+    let mut t = measured(0xF0_0123);
+    t.callsign = callsign("UAL1");
+    t.gs_dkt = 4_864;
+    let at = |t: &Target| {
+        let (l, _) = draw_with_policy(*t, TrafficBlockDetail::Full, TrafficGround::Airborne);
+        block_lines(&l)
+    };
+    let first = at(&t);
+    assert_eq!(first[0], "UAL1");
+    assert_eq!(first[1], "270");
+    let id = cid(0xF0_0123);
+    assert_eq!(first[2], format!("{id} 486"));
+    // Moving, changing speed, altitude, callsign and flags do not change the ID.
+    t.lat_e7 += 30_000;
+    t.gs_dkt = 2_501;
+    t.alt_ft = 31_000;
+    t.callsign = callsign("DAL9");
+    t.flags = T_COAST;
+    assert_eq!(at(&t)[2], format!("{id} 250"));
+    // A different aircraft reads a different ID.
+    t.addr = 0xF0_0124;
+    assert_ne!(at(&t)[2][..3], id);
+    // The shorter blocks carry neither the ID nor the speed.
+    for detail in [
+        TrafficBlockDetail::AltitudeOnly,
+        TrafficBlockDetail::SymbolOnly,
+    ] {
+        let mut t = measured(0xF0_0123);
+        t.gs_dkt = 4_864;
+        if detail == TrafficBlockDetail::SymbolOnly {
+            t.alt_ft = NO_ALT;
+        }
+        let (l, _) = draw_with_policy(t, detail, TrafficGround::Airborne);
+        assert!(block_lines(&l).iter().all(|row| !row.contains("486")));
+        assert!(block_lines(&l).iter().all(|row| !row.starts_with(&id)));
+    }
+}
+
+// REQ: OA-DSP-046
+#[test]
+fn a_groundspeed_beyond_three_digits_is_marked_and_counted() {
+    let mut t = plain(ORD.0, ORD.1);
+    t.gs_dkt = 10_000;
+    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    assert!(texts_of(&l)[2].0.ends_with(" 999+"));
+    assert_eq!(st.gs_display_clamped, 1);
+    assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
+    t.gs_dkt = 4_864;
+    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.gs_display_clamped, 0);
 }

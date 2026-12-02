@@ -119,9 +119,12 @@ frame is state, then list, then pixels, as for the map. Targets are drawn in set
 All of it is in the target colour (index 12). Each target also has a velocity leader along its track
 (default 1 minute of flight, none without a velocity), history dots in the dim text colour (default
 the last 5 positions) and a data block 14 px right and 30 px above the symbol: callsign (hex address
-without one), altitude in hundreds of feet rounded down with its vertical trend, ground speed in
-knots over ten (`---` and `--` when absent), then the tags (`CST UNC CS? RADAR? MOV? ID? FP? LQ
-GND GND? R95? REACQ`; `FP?` marks a flight plan that claims the target but is held back). Every doubt tag is shown at every block detail. Data blocks do not yet avoid one another (LS-401).
+without one), altitude in hundreds of feet rounded down with its vertical trend, a line with a three-character
+computer ID (a fixed function of the aircraft address, so it holds for the life of the track) and
+the ground speed in whole knots, three digits (`K7M 486`; `---` when absent), then the tags (`CST UNC CS? RADAR? MOV? ID? FP? LQ
+GND GND? R95? REACQ`; `FP?` marks a flight plan that claims the target but is held back). A target in a conflict alert carries a red `CA` (`LA` for a terrain warning) a row above its block,
+flashing until acknowledged and solid after (`build_traffic_marked`); a static frame draws it solid.
+Every doubt tag is shown at every block detail. Data blocks do not yet avoid one another (LS-401).
 A frame allocates nothing: the data block text is written into a stack buffer, and the list's tables
 are sized once (checked by `validation/oa-alloc-check`).
 
