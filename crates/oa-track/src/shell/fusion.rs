@@ -9672,16 +9672,17 @@ mod tests {
             alt_ft: alt.unwrap_or(22_000),
             label,
         };
-        let (l1, l2) = (line(0.0, 0xA00001, alts.0), line(gap_m, 0xA00002, alts.1));
+        let l1 = || line(0.0, 0xA00001, alts.0);
+        let l2 = || line(gap_m, 0xA00002, alts.1);
         let (mut pa, mut pb) = if one_each {
             (
-                plots_of_site(&SITE, &[l1], 24, seed, false),
-                plots_of_site(&SITE_EAST, &[l2], 24, seed + 100, false),
+                plots_of_site(&SITE, &[l1()], 24, seed, false),
+                plots_of_site(&SITE_EAST, &[l2()], 24, seed + 100, false),
             )
         } else {
             (
-                plots_of_site(&SITE, &[l1, l2], 24, seed, false),
-                plots_of_site(&SITE_EAST, &[l1, l2], 24, seed + 100, false),
+                plots_of_site(&SITE, &[l1(), l2()], 24, seed, false),
+                plots_of_site(&SITE_EAST, &[l1(), l2()], 24, seed + 100, false),
             )
         };
         for p in pa.iter_mut().chain(pb.iter_mut()) {
