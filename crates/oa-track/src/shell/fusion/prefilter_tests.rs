@@ -180,7 +180,9 @@ fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
         }
     }
     fusion_advance(&mut f, 4 * NS_PER_S, &mut out);
-    f.rscratch[0].plots.push(RadarPlot {
+    assert_eq!(f.rscratch[0].n_plots, 0);
+    f.rscratch[0].n_plots = 1;
+    f.pool_plots[f.rscratch[0].start] = RadarPlot {
         time_ns: 6 * NS_PER_S,
         range_m: 50_000.0,
         az_deg: 0.0,
@@ -188,7 +190,7 @@ fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
         addr: NO_ADDR,
         label: 0,
         mode_a: NONE_CODE,
-    });
+    };
     f
 }
 

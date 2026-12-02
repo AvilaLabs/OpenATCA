@@ -974,17 +974,35 @@ struct PairInfo {
     row: OutRow,
 }
 
-/// One radar's lists in the association of a bucket (see the capacities in `fusion_params.rs`):
-/// made at start, taken out for the association and put back. A7.2: transient.
-#[derive(Default)]
+/// One radar's place in the bucket's shared plot and decision pools: its plots of the bucket, in
+/// time order (at most [`RADAR_PLOTS_MAX`]), start at `start` of both, and the decisions made
+/// for them (`n_dec`, none until the radar's association ran) are parallel to them. The pools
+/// hold [`NETWORK_PENDING_MAX`] entries in all, which the plots of a bucket never exceed.
+/// A7.2: transient.
+#[derive(Default, Clone, Copy)]
 struct RadarScratch {
-    /// The radar's plots of the bucket, in time order ([`RADAR_PLOTS_MAX`]).
-    plots: Vec<RadarPlot>,
-    dec: Vec<Decision>,
-    anon: Vec<usize>,
-    conv_own: Vec<Option<Converted>>,
-    hard: Vec<(u32, f64, usize, Decision)>,
-    taken: Vec<u32>,
+    start: usize,
+    n_plots: usize,
+    n_dec: usize,
+    /// Fill position while the bucket's plots are being grouped.
+    fill: usize,
+}
+
+impl RadarScratch {
+    fn plots<'a>(&self, pool: &'a [RadarPlot]) -> &'a [RadarPlot] {
+        pool.get(self.start..self.start.saturating_add(self.n_plots))
+            .unwrap_or(&[])
+    }
+
+    fn dec<'a>(&self, pool: &'a [Decision]) -> &'a [Decision] {
+        pool.get(self.start..self.start.saturating_add(self.n_dec))
+            .unwrap_or(&[])
+    }
+
+    fn dec_mut<'a>(&self, pool: &'a mut [Decision]) -> &'a mut [Decision] {
+        pool.get_mut(self.start..self.start.saturating_add(self.n_dec))
+            .unwrap_or(&mut [])
+    }
 }
 
 /// Large, transient association arrays reused by each eight-source work unit. A7.2: cold
@@ -994,10 +1012,21 @@ struct RadarWorkspace {
     tracks: Vec<TrackAt>,
     skip: Vec<bool>,
     wide: Vec<u32>,
+    /// The unit's source's plots and decisions, copied from the pools for its association and
+    /// the decisions copied back ([`RADAR_PLOTS_MAX`] each).
+    plots: Vec<RadarPlot>,
+    dec: Vec<Decision>,
+    anon: Vec<usize>,
+    conv_own: Vec<Option<Converted>>,
+    hard: Vec<(u32, f64, usize, Decision)>,
+    taken: Vec<u32>,
 }
 
-fn radar_scratch_new(cap: usize) -> RadarScratch {
-    RadarScratch {
+fn radar_workspace_new(max_tracks: usize, cap: usize) -> RadarWorkspace {
+    RadarWorkspace {
+        tracks: Vec::with_capacity(max_tracks),
+        skip: Vec::with_capacity(max_tracks),
+        wide: Vec::with_capacity(WIDE_TRACKS_MAX.min(max_tracks)),
         plots: Vec::with_capacity(cap),
         dec: Vec::with_capacity(cap),
         anon: Vec::with_capacity(cap),
@@ -1007,11 +1036,43 @@ fn radar_scratch_new(cap: usize) -> RadarScratch {
     }
 }
 
-fn radar_workspace_new(max_tracks: usize) -> RadarWorkspace {
-    RadarWorkspace {
-        tracks: Vec::with_capacity(max_tracks),
-        skip: Vec::with_capacity(max_tracks),
-        wide: Vec::with_capacity(WIDE_TRACKS_MAX.min(max_tracks)),
+/// A decision that has not been made, for the pool's unused entries.
+fn blank_decision() -> Decision {
+    Decision {
+        kind: D_UNASSIGNED,
+        key: NO_ADDR,
+        how: HOW_ASSOC,
+        m: Measurement {
+            toa_ns: 0,
+            pos_cov_m2: [1.0, 0.0, 1.0],
+            vel_cov_m2s2: [0.0; 3],
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            lat_e7: 0,
+            lon_e7: 0,
+            alt_ft: NONE_I32,
+            vrate_fpm: NONE_I32,
+            addr: NO_ADDR,
+            alt_quant_ft: 0,
+            sensor: 0,
+            ident: crate::types::NO_IDENT,
+            flags: 0,
+            category: 0,
+            vel_lag_s: 0.0,
+        },
+        resid: None,
+    }
+}
+
+fn blank_plot() -> RadarPlot {
+    RadarPlot {
+        time_ns: 0,
+        range_m: 0.0,
+        az_deg: 0.0,
+        alt_ft: NONE_ALT,
+        addr: NO_ADDR,
+        label: NO_ADDR,
+        mode_a: NONE_CODE,
     }
 }
 
@@ -1062,6 +1123,10 @@ pub struct Fusion {
     ready_p: Vec<PendPlot>,
     /// Per radar, the scratch of its association of a bucket.
     rscratch: Vec<RadarScratch>,
+    /// The bucket's plots and decisions of every source, a range each ([`RadarScratch`]), each
+    /// `pending_max` long.
+    pool_plots: Vec<RadarPlot>,
+    pool_dec: Vec<Decision>,
     /// Eight large track/index workspaces reused by successive network units.
     workspaces: Vec<RadarWorkspace>,
     /// The time-ordered events of a bucket, sized from pending inputs and configured sources.
@@ -1296,12 +1361,11 @@ fn fusion_new_profile(
         sort_p: Vec::with_capacity(pending_max),
         ready_a: Vec::with_capacity(pending_max),
         ready_p: Vec::with_capacity(pending_max),
-        rscratch: sites
-            .iter()
-            .map(|_| radar_scratch_new(radar_plots_max))
-            .collect(),
+        rscratch: sites.iter().map(|_| RadarScratch::default()).collect(),
+        pool_plots: vec![blank_plot(); pending_max],
+        pool_dec: vec![blank_decision(); pending_max],
         workspaces: (0..sites.len().min(MAX_RADARS))
-            .map(|_| radar_workspace_new(cfg.tracker.max_tracks))
+            .map(|_| radar_workspace_new(cfg.tracker.max_tracks, radar_plots_max))
             .collect(),
         evs: Vec::with_capacity(
             pending_max.saturating_add(sites.len().saturating_mul(radar_plots_max)),
@@ -1513,18 +1577,18 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<[f32; 2]>(&mut total, f.scratch.mu_h.capacity());
     add::<[f32; 2]>(&mut total, f.scratch.mu_v.capacity());
     add::<u8>(&mut total, f.scratch.flags.capacity());
-    for source in &f.rscratch {
-        add::<RadarPlot>(&mut total, source.plots.capacity());
-        add::<Decision>(&mut total, source.dec.capacity());
-        add::<usize>(&mut total, source.anon.capacity());
-        add::<Option<Converted>>(&mut total, source.conv_own.capacity());
-        add::<(u32, f64, usize, Decision)>(&mut total, source.hard.capacity());
-        add::<u32>(&mut total, source.taken.capacity());
-    }
+    add::<RadarPlot>(&mut total, f.pool_plots.capacity());
+    add::<Decision>(&mut total, f.pool_dec.capacity());
     for workspace in &f.workspaces {
         add::<TrackAt>(&mut total, workspace.tracks.capacity());
         add::<bool>(&mut total, workspace.skip.capacity());
         add::<u32>(&mut total, workspace.wide.capacity());
+        add::<RadarPlot>(&mut total, workspace.plots.capacity());
+        add::<Decision>(&mut total, workspace.dec.capacity());
+        add::<usize>(&mut total, workspace.anon.capacity());
+        add::<Option<Converted>>(&mut total, workspace.conv_own.capacity());
+        add::<(u32, f64, usize, Decision)>(&mut total, workspace.hard.capacity());
+        add::<u32>(&mut total, workspace.taken.capacity());
     }
     u64::try_from(total).unwrap_or(u64::MAX)
 }
@@ -1637,21 +1701,18 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
     v.extend(f.pairs_bufs.iter().map(of));
     v.extend(f.infos_bufs.iter().map(of));
     v.extend(f.reg_hist.iter().map(of));
-    for r in &f.rscratch {
-        v.extend([
-            of(&r.plots),
-            of(&r.dec),
-            of(&r.anon),
-            of(&r.conv_own),
-            of(&r.hard),
-            of(&r.taken),
-        ]);
-    }
+    v.extend([of(&f.pool_plots), of(&f.pool_dec)]);
     for workspace in &f.workspaces {
         v.extend([
             of(&workspace.tracks),
             of(&workspace.skip),
             of(&workspace.wide),
+            of(&workspace.plots),
+            of(&workspace.dec),
+            of(&workspace.anon),
+            of(&workspace.conv_own),
+            of(&workspace.hard),
+            of(&workspace.taken),
         ]);
     }
     v.extend([
@@ -2396,46 +2457,26 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
     {
         return None;
     }
-    let RadarScratch {
-        plots,
+    let RadarWorkspace {
+        mut tracks,
+        mut skip,
+        mut wide,
+        mut plots,
         mut dec,
         mut anon,
         mut conv_own,
         mut hard,
         mut taken,
-    } = std::mem::take(f.rscratch.get_mut(radar)?);
-    let RadarWorkspace {
-        mut tracks,
-        mut skip,
-        mut wide,
     } = std::mem::take(f.workspaces.get_mut(radar % MAX_RADARS)?);
+    // The source's plots from the pool; at most `RADAR_PLOTS_MAX` of them.
+    plots.clear();
+    if let Some(src) = f.rscratch.get(radar) {
+        plots.extend_from_slice(src.plots(&f.pool_plots));
+    }
     // A source ordinal is below MAX_NETWORK_RADARS; its physical ID remains in the site.
     let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
-    let blank = Measurement {
-        toa_ns: 0,
-        pos_cov_m2: [1.0, 0.0, 1.0],
-        vel_cov_m2s2: [0.0; 3],
-        vel_east_mps: 0.0,
-        vel_north_mps: 0.0,
-        lat_e7: 0,
-        lon_e7: 0,
-        alt_ft: NONE_I32,
-        vrate_fpm: NONE_I32,
-        addr: NO_ADDR,
-        alt_quant_ft: 0,
-        sensor: s.sensor,
-        ident: crate::types::NO_IDENT,
-        flags: 0,
-        category: 0,
-        vel_lag_s: 0.0,
-    };
-    let none = Decision {
-        kind: D_UNASSIGNED,
-        key: NO_ADDR,
-        how: HOW_ASSOC,
-        m: blank,
-        resid: None,
-    };
+    let mut none = blank_decision();
+    none.m.sensor = s.sensor;
     // At most `plots.len()` (below `RADAR_PLOTS_MAX`) of each list below.
     dec.clear();
     dec.resize(plots.len(), none);
@@ -2849,7 +2890,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
     pairs.clear();
     infos.clear();
     let anon_len = anon.len();
-    if let Some(slot) = f.rscratch.get_mut(radar) {
+    if let Some(slot) = f.workspaces.get_mut(workspace) {
         slot.hard = hard;
         slot.taken = taken;
     }
@@ -3560,16 +3601,23 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
     if let Some(slot) = f.infos_bufs.get_mut(workspace) {
         *slot = infos;
     }
-    if let Some(slot) = f.rscratch.get_mut(radar) {
-        slot.plots = plots;
-        slot.dec = dec;
-        slot.anon = anon;
-        slot.conv_own = conv_own;
+    // The decisions go back to the pool, parallel to the plots there.
+    if let Some(src) = f.rscratch.get_mut(radar) {
+        src.n_dec = dec.len().min(src.n_plots);
+        let n = src.n_dec;
+        let (start, end) = (src.start, src.start.saturating_add(n));
+        if let (Some(to), Some(from)) = (f.pool_dec.get_mut(start..end), dec.get(..n)) {
+            to.copy_from_slice(from);
+        }
     }
     if let Some(slot) = f.workspaces.get_mut(radar % MAX_RADARS) {
         slot.tracks = tracks;
         slot.skip = skip;
         slot.wide = wide;
+        slot.plots = plots;
+        slot.dec = dec;
+        slot.anon = anon;
+        slot.conv_own = conv_own;
     }
 }
 
@@ -3594,7 +3642,7 @@ fn associate_bucket(f: &mut Fusion) {
                 f.stats.scratch_full = f.stats.scratch_full.saturating_add(1);
                 continue;
             };
-            if scratch.plots.is_empty() {
+            if scratch.n_plots == 0 {
                 continue;
             }
             let Some(slot) = ras.get_mut(local) else {
@@ -3662,7 +3710,7 @@ fn snapshot_tracks(f: &mut Fusion) {
     let Some(first) = f
         .rscratch
         .iter()
-        .filter_map(|rs| rs.plots.first())
+        .filter_map(|rs| rs.plots(&f.pool_plots).first())
         .map(|p| p.time_ns)
         .min()
     else {
@@ -3698,15 +3746,15 @@ fn snapshot_tracks(f: &mut Fusion) {
 /// ordinal. This is an internal-capacity failure, not a default source or a partial gate.
 fn refuse_association_source(f: &mut Fusion, radar: usize) {
     f.stats.scratch_full = f.stats.scratch_full.saturating_add(1);
-    let Some(scratch) = f.rscratch.get_mut(radar) else {
+    let Some(scratch) = f.rscratch.get(radar).copied() else {
         return;
     };
     let anonymous = scratch
-        .plots
+        .plots(&f.pool_plots)
         .iter()
         .filter(|plot| plot.addr == NO_ADDR)
         .count() as u64;
-    for decision in &mut scratch.dec {
+    for decision in scratch.dec_mut(&mut f.pool_dec) {
         decision.kind = D_REFUSED;
     }
     f.stats.assoc_incomplete_batches = f.stats.assoc_incomplete_batches.saturating_add(1);
@@ -3925,15 +3973,16 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     f.stats.processed += (adsb.len() + plots.len()) as u64;
     // Group plots by radar, keeping time order, in each radar's scratch.
     for rs in &mut f.rscratch {
-        rs.plots.clear();
-        rs.dec.clear();
+        *rs = RadarScratch::default();
     }
+    // Count each source's plots (the first `radar_plots_max`), give each a range of the pools,
+    // then fill the ranges in time order.
     for p in plots {
         let Some(rs) = f.rscratch.get_mut(usize::from(p.radar)) else {
             continue;
         };
-        if rs.plots.len() < f.radar_plots_max {
-            rs.plots.push(p.plot);
+        if rs.n_plots < f.radar_plots_max {
+            rs.n_plots += 1;
         } else {
             f.stats.bucket_plot_overflow += 1;
             if let Some(n) = f
@@ -3943,6 +3992,22 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             {
                 *n = n.saturating_add(1);
             }
+        }
+    }
+    let mut next_start = 0usize;
+    for rs in &mut f.rscratch {
+        rs.start = next_start;
+        next_start = next_start.saturating_add(rs.n_plots);
+    }
+    for p in plots {
+        let Some(rs) = f.rscratch.get_mut(usize::from(p.radar)) else {
+            continue;
+        };
+        if rs.fill < rs.n_plots {
+            if let Some(slot) = f.pool_plots.get_mut(rs.start + rs.fill) {
+                *slot = p.plot;
+            }
+            rs.fill += 1;
         }
     }
     f.stats.buckets += 1;
@@ -3963,7 +4028,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         full += u64::from(!push_within(&mut evs, ev));
     }
     for (r, rs) in f.rscratch.iter().enumerate() {
-        for (j, dj) in rs.dec.iter().enumerate() {
+        for (j, dj) in rs.dec(&f.pool_dec).iter().enumerate() {
             if dj.kind == D_APPLY {
                 let ev = Ev {
                     t: dj.m.toa_ns,
@@ -3994,7 +4059,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             let Some(rs) = f.rscratch.get(r) else {
                 continue;
             };
-            let (Some(&dj), Some(&p)) = (rs.dec.get(j), rs.plots.get(j)) else {
+            let (Some(&dj), Some(&p)) =
+                (rs.dec(&f.pool_dec).get(j), rs.plots(&f.pool_plots).get(j))
+            else {
                 continue;
             };
             tracker_update(&mut f.tracker, &dj.m, out);
@@ -4029,35 +4096,43 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             refuse_initiation_unit(f, unit_start, unit_end);
             continue;
         };
-        let mut radars_left = unit_scratch
-            .iter()
-            .filter(|rs| !rs.plots.is_empty())
-            .count();
+        let mut radars_left = unit_scratch.iter().filter(|rs| rs.n_plots != 0).count();
         for r in unit_start..unit_end {
-            let Some(rs) = f.rscratch.get_mut(r).map(std::mem::take) else {
+            let Some(rs) = f.rscratch.get(r).copied() else {
                 f.stats.scratch_full = f.stats.scratch_full.saturating_add(1);
                 continue;
             };
-            if !rs.plots.is_empty() {
+            if rs.n_plots != 0 {
+                // The source's plots and decisions are copied into its unit's workspace, which
+                // the initiation does not use (`RADAR_PLOTS_MAX` each, within its capacity).
+                let (mut plots_here, mut dec_here) = match f.workspaces.get_mut(r % MAX_RADARS) {
+                    Some(w) => (std::mem::take(&mut w.plots), std::mem::take(&mut w.dec)),
+                    None => (Vec::new(), Vec::new()),
+                };
+                plots_here.clear();
+                plots_here.extend_from_slice(rs.plots(&f.pool_plots));
+                dec_here.clear();
+                dec_here.extend_from_slice(rs.dec(&f.pool_dec));
                 if f.cfg.registration {
-                    for (j, dj) in rs.dec.iter().enumerate() {
-                        if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
+                    for (j, dj) in dec_here.iter().enumerate() {
+                        if let (Some(z), Some(p)) = (dj.resid, plots_here.get(j)) {
                             if let Some(st) = f.reg.get_mut(r) {
                                 reg_offer(st, p.time_ns, dj.key, &z);
                             }
                         }
                     }
-                    publish_registration(f, r, rs.plots.last().map_or(0, |p| p.time_ns));
+                    publish_registration(f, r, plots_here.last().map_or(0, |p| p.time_ns));
                 }
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
                 f.init_work_left = share;
-                initiate(f, r, &rs.plots, &rs.dec, out);
+                initiate(f, r, &plots_here, &dec_here, out);
                 f.init_work_left += held_for_later_radars;
                 radars_left = radars_left.saturating_sub(1);
-            }
-            if let Some(slot) = f.rscratch.get_mut(r) {
-                *slot = rs;
+                if let Some(w) = f.workspaces.get_mut(r % MAX_RADARS) {
+                    w.plots = plots_here;
+                    w.dec = dec_here;
+                }
             }
         }
     }
@@ -5084,13 +5159,13 @@ fn mark_init_capped(f: &mut Fusion, radar: usize) {
 fn refuse_initiation_unit(f: &mut Fusion, unit_start: usize, unit_end: usize) {
     f.stats.scratch_full = f.stats.scratch_full.saturating_add(1);
     for radar in unit_start..unit_end {
-        let Some(scratch) = f.rscratch.get_mut(radar) else {
+        let Some(scratch) = f.rscratch.get(radar).copied() else {
             f.stats.scratch_full = f.stats.scratch_full.saturating_add(1);
             continue;
         };
-        let visits = scratch.dec.len() as u64;
+        let visits = scratch.n_dec as u64;
         let mut refused = 0u64;
-        for decision in &mut scratch.dec {
+        for decision in scratch.dec_mut(&mut f.pool_dec) {
             if decision.kind == D_UNASSIGNED {
                 decision.kind = D_REFUSED;
                 refused = refused.saturating_add(1);
@@ -7047,7 +7122,7 @@ mod tests {
                 .any(|pair| pair.track as usize == own_track),
             "the nearest own track was not tested: {st:?}"
         );
-        assert_eq!(f.rscratch[0].dec[0].kind, D_DEFERRED, "{st:?}");
+        assert_eq!(f.rscratch[0].dec(&f.pool_dec)[0].kind, D_DEFERRED, "{st:?}");
         assert_eq!(st.applied_assoc, 0, "{st:?}");
         assert_eq!(st.assoc_incomplete_batches, 1, "{st:?}");
         assert_eq!(st.assoc_incomplete_deferred, 1, "{st:?}");
@@ -8599,7 +8674,7 @@ mod tests {
     /// The plots of the radar's last bucket that were left ungated.
     fn deferred(f: &Fusion) -> Vec<usize> {
         f.rscratch[0]
-            .dec
+            .dec(&f.pool_dec)
             .iter()
             .enumerate()
             .filter(|(_, d)| d.kind == D_DEFERRED)
@@ -8657,7 +8732,7 @@ mod tests {
         assert_eq!(st.applied_assoc, 0, "{st:?}");
         assert_eq!(st.cand_started + st.cand_joined, 0, "{st:?}");
         assert!(f.rscratch[0]
-            .dec
+            .dec(&f.pool_dec)
             .iter()
             .all(|decision| decision.kind == D_DEFERRED));
         assert_eq!(fusion_assoc_buffers(&f), buffers_before);
@@ -8706,7 +8781,7 @@ mod tests {
         let gated = |f: &Fusion| {
             let mut plots: Vec<usize> = f.pairs_bufs[0]
                 .iter()
-                .filter_map(|pair| f.rscratch[0].anon.get(pair.plot as usize).copied())
+                .filter_map(|pair| f.workspaces[0].anon.get(pair.plot as usize).copied())
                 .collect();
             plots.sort_unstable();
             plots.dedup();
@@ -9071,7 +9146,7 @@ mod tests {
         assert_eq!(st.assoc_incomplete_deferred, at.len() as u64, "{st:?}");
         assert_eq!(st.applied_assoc, 0, "{st:?}");
         assert!(f.rscratch[0]
-            .dec
+            .dec(&f.pool_dec)
             .iter()
             .all(|decision| decision.kind == D_DEFERRED));
         assert_eq!(st.scratch_full, 0, "{st:?}");
@@ -10022,18 +10097,19 @@ mod tests {
         for v in &f.reg_hist {
             want.push(of(v));
         }
-        for r in &f.rscratch {
-            want.extend([
-                of(&r.plots),
-                of(&r.dec),
-                of(&r.anon),
-                of(&r.conv_own),
-                of(&r.hard),
-                of(&r.taken),
-            ]);
-        }
+        want.extend([of(&f.pool_plots), of(&f.pool_dec)]);
         for w in &f.workspaces {
-            want.extend([of(&w.tracks), of(&w.skip), of(&w.wide)]);
+            want.extend([
+                of(&w.tracks),
+                of(&w.skip),
+                of(&w.wide),
+                of(&w.plots),
+                of(&w.dec),
+                of(&w.anon),
+                of(&w.conv_own),
+                of(&w.hard),
+                of(&w.taken),
+            ]);
         }
         want.extend([
             of(&f.log.t_ns),
