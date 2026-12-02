@@ -133,7 +133,7 @@ fn out() -> TrackOutput {
     output_new(1 << 16)
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_perfect_tracker_scores_zero_error_and_no_faults() {
     let ps = [
@@ -164,7 +164,7 @@ fn a_perfect_tracker_scores_zero_error_and_no_faults() {
     assert_eq!(c.horizontal_m.n, 51 + 51 + 41);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn the_order_of_the_truth_does_not_change_the_card() {
     let ps = [path(1, 0.0, 0, 120), path(2, 20_000.0, 0, 120)];
@@ -180,7 +180,7 @@ fn the_order_of_the_truth_does_not_change_the_card() {
     assert!((a.horizontal_m.p50 - 5.0).abs() < 0.05, "{a:?}");
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_planted_identity_swap_is_one_swap() {
     // Aircraft 1 flies the first half and 2 the second, 20 km apart; one track follows 1, then 2.
@@ -196,7 +196,7 @@ fn a_planted_identity_swap_is_one_swap() {
     assert_eq!((c.tracked, c.never_tracked), (2, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn two_tracks_that_exchange_aircraft_are_two_swaps() {
     let ps = [path(1, 0.0, 0, 300), path(2, 20_000.0, 0, 300)];
@@ -209,7 +209,7 @@ fn two_tracks_that_exchange_aircraft_are_two_swaps() {
     assert_eq!((c.swaps, c.drops, c.false_tracks), (2, 0, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn one_scoring_time_of_flicker_is_not_a_swap() {
     let ps = [path(1, 0.0, 0, 300), path(2, 20_000.0, 0, 300)];
@@ -224,7 +224,7 @@ fn one_scoring_time_of_flicker_is_not_a_swap() {
     assert_eq!(c.swaps, 0, "{c:?}");
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_planted_ghost_is_one_false_track() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -237,7 +237,7 @@ fn a_planted_ghost_is_one_false_track() {
     assert_eq!((c.swaps, c.drops, c.duplicate_tracks), (0, 0, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_at_the_wrong_altitude_is_false() {
     let ps = [path(1, 0.0, 0, 120)];
@@ -247,7 +247,7 @@ fn a_track_at_the_wrong_altitude_is_false() {
     assert_eq!((c.false_tracks, c.never_tracked), (1, 1));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_planted_gap_is_one_drop() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -259,7 +259,7 @@ fn a_planted_gap_is_one_drop() {
     assert_eq!((c.drops, c.false_tracks, c.swaps, c.tracked), (1, 0, 0, 1));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_gap_of_three_scans_or_less_is_not_a_drop() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -276,7 +276,7 @@ fn a_gap_of_three_scans_or_less_is_not_a_drop() {
     assert_eq!(score(&ps, &o).drops, 1);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_lost_for_good_is_one_drop_and_a_hole_in_the_truth_is_none() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -292,7 +292,7 @@ fn a_track_lost_for_good_is_one_drop_and_a_hole_in_the_truth_is_none() {
     assert_eq!((c.drops, c.false_tracks), (0, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_planted_duplicate_is_one_duplicate_and_not_a_false_track() {
     let ps = [path(1, 0.0, 0, 300), path(2, 20_000.0, 0, 300)];
@@ -316,7 +316,7 @@ fn a_planted_duplicate_is_one_duplicate_and_not_a_false_track() {
     assert!(c.horizontal_m.p99 < 0.02, "{c:?}");
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_that_replaces_another_after_a_drop_is_not_a_duplicate() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -330,7 +330,7 @@ fn a_track_that_replaces_another_after_a_drop_is_not_a_duplicate() {
     );
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn position_error_and_time_to_first_track_have_the_planted_values() {
     let ps = [path(1, 0.0, 0, 300)];
@@ -358,7 +358,7 @@ fn position_error_and_time_to_first_track_have_the_planted_values() {
     );
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn percentiles_are_nearest_rank() {
     let p = percentiles((1..=100).rev().map(f64::from).collect());
@@ -368,7 +368,7 @@ fn percentiles_are_nearest_rank() {
     assert_eq!(percentiles(Vec::new()), Default::default());
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn the_card_renders_every_metric() {
     let ps = [path(1, 0.0, 0, 60)];
@@ -388,7 +388,7 @@ fn the_card_renders_every_metric() {
     }
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn the_quoted_parameters_are_the_stated_ones() {
     let p = DEFAULT_PARAMS;
@@ -400,7 +400,7 @@ fn the_quoted_parameters_are_the_stated_ones() {
     assert_eq!((p.gate_m, p.gate_alt_ft), (1_852.0, 500.0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_row_is_advanced_by_its_velocity_to_the_scoring_time() {
     // Rows every 4 s, so at the 6 s scoring times the newest row is 2 s old (a 400 m move).
@@ -418,7 +418,7 @@ fn a_row_is_advanced_by_its_velocity_to_the_scoring_time() {
     assert_eq!((c.tracked, c.horizontal_m.n, c.vertical_ft.n), (1, 21, 21));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_is_alive_for_exactly_the_stale_time() {
     // Rows at 0 s and 2 s; scoring times 0 s and 6 s. The newest row is 4 s old at 6 s.
@@ -434,7 +434,7 @@ fn a_track_is_alive_for_exactly_the_stale_time() {
     assert_eq!(score_tracks(&t, &o, &params(3)).horizontal_m.n, 1);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_that_lives_between_two_scoring_times_is_unsampled_and_not_false() {
     let p = path(1, 0.0, 0, 18);
@@ -450,7 +450,7 @@ fn a_track_that_lives_between_two_scoring_times_is_unsampled_and_not_false() {
     assert_eq!((c.tracks, c.unsampled_tracks, c.false_tracks), (3, 1, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_row_without_an_altitude_claims_by_position_alone() {
     let p = path(1, 0.0, 0, 120);
@@ -463,7 +463,7 @@ fn a_row_without_an_altitude_claims_by_position_alone() {
     assert_eq!(c.vertical_ft.n, 0);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_truth_without_an_altitude_claims_by_position_alone() {
     let p = path(1, 0.0, 0, 60);
@@ -477,7 +477,7 @@ fn a_truth_without_an_altitude_claims_by_position_alone() {
     assert_eq!((c.tracked, c.vertical_ft.n), (1, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_lost_before_a_hole_in_the_truth_is_one_drop_counted_at_the_hole() {
     // The truth flies 0..96 s and 204..300 s. The track is last tracked at 60 s (the row's
@@ -497,7 +497,7 @@ fn a_track_lost_before_a_hole_in_the_truth_is_one_drop_counted_at_the_hole() {
     assert_eq!(over.drops, 1, "{over:?}");
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_lost_at_the_limit_before_the_truth_ends_is_not_a_drop_one_step_later_it_is() {
     let p = path(1, 0.0, 0, 96);
@@ -509,7 +509,7 @@ fn a_track_lost_at_the_limit_before_the_truth_ends_is_not_a_drop_one_step_later_
     assert_eq!(score(&[p], &o).drops, 1);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn duplicates_count_once_per_aircraft_at_their_peak() {
     let ps = [
@@ -534,7 +534,7 @@ fn duplicates_count_once_per_aircraft_at_their_peak() {
     assert_eq!(score(&ps, &out()).duplicates_per_aircraft, 0.0);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn a_track_claims_only_the_nearest_of_two_aircraft_at_one_time() {
     // Two aircraft side by side 1 km apart; the one track follows aircraft 1.
@@ -546,7 +546,7 @@ fn a_track_claims_only_the_nearest_of_two_aircraft_at_one_time() {
     assert_eq!((c.swaps, c.false_tracks, c.duplicate_tracks), (0, 0, 0));
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn equal_distances_go_to_the_lower_aircraft_id() {
     // Two aircraft at one place, 100 ft apart in altitude; the track is level with one of them.
@@ -565,7 +565,7 @@ fn equal_distances_go_to_the_lower_aircraft_id() {
     assert_eq!(altitude_error(7, 3).p99, 100.0);
 }
 
-// REQ: OA-TRK-025
+// REQ: OA-TRK-422
 #[test]
 fn the_gates_include_their_own_value() {
     let p = path(1, 0.0, 0, 0);

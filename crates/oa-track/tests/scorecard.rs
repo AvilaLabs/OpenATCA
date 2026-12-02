@@ -424,7 +424,7 @@ fn synthetic_scene(
     }
 }
 
-// REQ: OA-TRK-025, OA-TRK-055
+// REQ: OA-TRK-423, OA-TRK-055
 #[test]
 fn the_three_modes_score_one_synthetic_input_and_radar_only_has_no_addresses() {
     // 4 x 4 sites (two work units), 16 aircraft, 4 minutes.
@@ -471,7 +471,7 @@ fn the_three_modes_score_one_synthetic_input_and_radar_only_has_no_addresses() {
 
 /// The 120-site grid (12 x 10 sites, 15 work units), 100 aircraft, 10 minutes, in the clean
 /// sourced Mode S profile and in the realistic one (fades, FRUIT, ring-around, garble).
-// REQ: OA-TRK-025, OA-TRK-055
+// REQ: OA-TRK-423, OA-TRK-055
 #[test]
 #[ignore = "the 120-site scorecard: release mode, prints the cards"]
 fn scorecard_120_sites_synthetic() {

@@ -148,6 +148,24 @@
   pairs per source per bucket. Registration history keeps 10,080 samples, a full day plus a margin.
   An input over any of these caps is refused and counted per source, and the pending and pair peaks
   are published, so a busier hour shows before it overflows.
+- **OA-TRK-422** The track scorecard compares published track rows with true flight paths every 6 s
+  and reports horizontal and vertical position error (p50, p95, p99, nearest rank), time to first
+  track, drops, false tracks, identity swaps and duplicate tracks per aircraft.
+  - **Claim.** A track alive at a scoring time (latest row at most 5 s old, advanced by its own
+    velocity and vertical rate) claims the nearest true aircraft within 1,852 m horizontally and,
+    when both carry an altitude, 500 ft vertically. Ties go to the lower aircraft id. The nearest
+    claimant is the primary; the others are duplicates.
+  - **Faults.** A drop is a gap of more than 3 scans between tracked times within one stretch of
+    truth; a hole in the truth starts a new stretch. A false track is alive at a scoring time and
+    never claims an aircraft. A swap is a change of claimed aircraft between runs of at least
+    2 scoring times. Duplicates count once per aircraft, at their peak.
+  - **Inputs.** The scorer reads only output rows and truth, never a plot's label or the
+    tracker's own assignments. The gates and limits are placeholders until a sourced value
+    replaces them.
+- **OA-TRK-423** The scorecard runs three modes on the same truth and the same simulated plots:
+  ADS-B only, with no plots; radar only, with every Mode S address stripped and no ADS-B, where
+  every output key must be a radar handle; and fused, with the plots as simulated plus ADS-B. A run
+  on a recorded hour prints aggregates only and refuses any row inside a sealed window.
 
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
   and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three
