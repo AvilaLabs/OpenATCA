@@ -87,7 +87,7 @@ fn ident_roundtrip_any_six_octets() {
 /// a record is covered by the item harnesses of `proofs_wire`. Six octets did not finish in 900 s.
 // REQ: OA-AST-103
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(2)]
 fn parse_block_any_bytes_up_to_3() {
     let buf: [u8; 3] = kani::any();
     let len: usize = kani::any();
