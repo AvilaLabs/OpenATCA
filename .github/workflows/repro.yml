@@ -68,9 +68,10 @@ jobs:
           link="-C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld -C link-arg=-Wl,--build-id=none"
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
             # std's weak pidfd_spawnp/pidfd_getpid bind to the host libc at link time: unversioned on
-            # glibc 2.35, GLIBC_2.39 on 2.39 (which then refuses to load on anything older). Defining
-            # them as null keeps both hosts on std's fork/posix_spawn path, the one older glibc takes.
-            link="$link -C link-arg=-Wl,--defsym=pidfd_spawnp=0 -C link-arg=-Wl,--defsym=pidfd_getpid=0"
+            # glibc 2.35, GLIBC_2.39 on 2.39 (which then refuses to load on anything older). Renaming
+            # the references leaves them unresolved weak on both hosts, so std takes the
+            # fork/posix_spawn path, the one an older glibc takes.
+            link="$link -C link-arg=-Wl,--wrap=pidfd_spawnp -C link-arg=-Wl,--wrap=pidfd_getpid"
           fi
           export RUSTFLAGS="$remap $link"
           echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME checkout=$GITHUB_WORKSPACE/$CHECKOUT"
