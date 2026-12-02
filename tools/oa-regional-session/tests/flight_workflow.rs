@@ -824,7 +824,7 @@ fn line(
     }
 }
 
-// REQ: OA-UI-022
+// REQ: OA-UI-022, OA-DSP-112
 #[test]
 fn ownership_line_is_the_records_owner_and_handoff_phase() {
     use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipPhase};

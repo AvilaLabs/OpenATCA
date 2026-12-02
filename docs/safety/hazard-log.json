@@ -1077,7 +1077,11 @@
     "OA-DSP-108",
     "OA-DSP-109",
     "OA-DSP-110",
-    "OA-DSP-111"
+    "OA-DSP-111",
+    "OA-REG-065",
+    "OA-REG-066",
+    "OA-REG-067",
+    "OA-DSP-112"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -1174,7 +1178,7 @@
       "id": "OA-AST-004",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A block that is shorter than its header, has a LEN below three or past the input, holds no record, or is of a category other than 021, 048 and 062 is refused with a typed error naming the category and byte offset; an error in the second record names record index 1 and a stream-absolute offset."
+      "register_clause": "A block that is shorter than its header, has a LEN below three or past the input, holds no record, or is of a category other than 021, 034, 048 and 062 is refused with a typed error naming the category and byte offset; an error in the second record names record index 1 and a stream-absolute offset."
     },
     {
       "id": "OA-AST-005",
@@ -4337,6 +4341,18 @@
       "function": "runtime_resource_bounds",
       "register_clause": "Memory is written as it is used, never ahead of it, and every table is sized from measured peaks. Written on use. The tracker's rollback snapshot pool and the flight table write an entry the first time it is issued, not at start, and the tracker's filter, anchor and measurement ring tables write a slot when a track first begins in it. Each gives the same entries, output rows, refusals, digests and audits as tables written whole. Evidence rows. A flight evidence row holds its flight view and trajectory only when the track matched a plan, so a row is at most 112 bytes; its text and comparisons are unchanged. Sizes. The scale profile's candidate-pair table holds the smaller of the pairs one cycle can find and 1,048,576. A full table keeps the nearest pairs and counts the rest as dropped. Its open-alert table holds 32,768. Both are more than 4 times the peaks of the densest measured 10,000-aircraft load. Reused buffers. The step's event buffer and the frame's snapshot, alert and terrain rows are kept by the runtime between steps and emptied before reuse, with the same capacities and refusals as new ones. Evidence. On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to 52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest unchanged.",
       "rationale": "This bounds memory only. Outputs are held identical by oracle tests against the tables written whole, the scale output and the recorded frame digests; a full table refuses and counts under the existing counters."
+    },
+    {
+      "id": "OA-REG-068",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "register_clause": "The recording importer merges radar into a version-2 recording from a site table and its CAT048 files, builds the recording and its evidence before writing anything, and refuses the import when the table is bad, a radar option is repeated or incomplete, or a file is past its size limit (268,435,456 bytes, at most 4,096 files). Leaving out ADS-B removes the surveillance rows, so a radar-only recording can be made.",
+      "rationale": "Offline tooling: it builds recordings for test and replay, and the session checks every recording it reads (OA-REG-065)."
+    },
+    {
+      "id": "OA-AST-114",
+      "function": "synthetic_truth_and_offline_scoring",
+      "register_clause": "CAT034 (monoradar service messages, Ed 1.29) decodes and encodes the data source, message type (1 north marker, 2 sector crossing, others kept as sent), time of day, sector number and antenna rotation period; its other items come back as the bytes put in. A record with the compound system status items I034/050 or I034/060 is refused, never half read.",
+      "rationale": "Decoding only: radar liveness decisions use it under OA-REG-067, which carries the safety assessment."
     }
   ],
   "unclassified_requirement_policy": {
@@ -6956,7 +6972,8 @@
         "OA-UI-023",
         "OA-UI-024",
         "OA-UI-025",
-        "OA-UI-026"
+        "OA-UI-026",
+        "OA-DSP-112"
       ],
       "source_refs": [
         {
@@ -7114,6 +7131,21 @@
           "requirement_id": "OA-UI-026",
           "file": "tools/oa-regional-session/src/operator.rs",
           "test_name": "console_take_needs_a_second_entry_and_expires_after_five_seconds"
+        },
+        {
+          "requirement_id": "OA-DSP-112",
+          "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+          "test_name": "ownership_line_is_the_records_owner_and_handoff_phase"
+        },
+        {
+          "requirement_id": "OA-DSP-112",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_ownership_line_is_overlay_only_and_leaves_the_frame_digest_alone_without_it"
+        },
+        {
+          "requirement_id": "OA-DSP-112",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "an_ownership_line_that_does_not_fit_is_left_out_and_reported_not_an_error"
         }
       ],
       "proof_refs": []
@@ -11167,7 +11199,10 @@
         "OA-REG-039",
         "OA-REG-025",
         "OA-REG-026",
-        "OA-TRK-415"
+        "OA-TRK-415",
+        "OA-REG-065",
+        "OA-REG-066",
+        "OA-REG-067"
       ],
       "source_refs": [
         {
@@ -11505,6 +11540,41 @@
           "requirement_id": "OA-TRK-415",
           "file": "crates/oa-track/tests/cat048_plots.rs",
           "test_name": "realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exactly"
+        },
+        {
+          "requirement_id": "OA-REG-065",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "a_radar_row_round_trips_and_is_canonical"
+        },
+        {
+          "requirement_id": "OA-REG-065",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "each_malformed_radar_row_is_refused_with_its_line_number"
+        },
+        {
+          "requirement_id": "OA-REG-065",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "a_version_two_recording_splits_into_the_exact_v1_text_and_its_radar_rows"
+        },
+        {
+          "requirement_id": "OA-REG-066",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds"
+        },
+        {
+          "requirement_id": "OA-REG-067",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact"
+        },
+        {
+          "requirement_id": "OA-REG-067",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "a_site_with_no_plots_and_regular_markers_stays_up_for_an_hour"
+        },
+        {
+          "requirement_id": "OA-REG-067",
+          "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+          "test_name": "a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume"
         }
       ],
       "proof_refs": [
@@ -19411,6 +19481,30 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "A position from one source alone is weaker evidence; colour is kept for ownership and alerts."
+    },
+    {
+      "id": "OA-REG-065",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A radar recording that changed what the session computes, or a row read wrongly, would alter tracks and alerts without anyone seeing why; the split keeps the session text identical and every refusal names its line."
+    },
+    {
+      "id": "OA-REG-066",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A plot refused or admitted without a per-sensor count would hide a failing radar from the operator."
+    },
+    {
+      "id": "OA-REG-067",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A radar that has failed must show as lost, and one over empty sky must not; reading liveness from plots would get both wrong."
+    },
+    {
+      "id": "OA-DSP-112",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A controller who misreads who owns a flight, or whether a handoff went through, may act on traffic that is not theirs or leave traffic unworked."
     }
   ],
   "unresolved_requirement_assessments": []

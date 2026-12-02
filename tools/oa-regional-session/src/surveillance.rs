@@ -10153,7 +10153,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-UI-022
+    // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn the_ownership_line_is_overlay_only_and_leaves_the_frame_digest_alone_without_it() {
         use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
@@ -10191,7 +10191,7 @@ mod tests {
         assert_eq!(surveillance_ownership_line_for_test(&s), (None, false));
     }
 
-    // REQ: OA-UI-022
+    // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn an_ownership_line_that_does_not_fit_is_left_out_and_reported_not_an_error() {
         use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};

@@ -1267,7 +1267,7 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   extended and repetitive subitems) is walked from its constant table entry, and the untyped items of a
   record come back as exactly the bytes that were put in.
 - **OA-AST-004** A block that is shorter than its header, has a LEN below three or past the input, holds no
-  record, or is of a category other than 021, 048 and 062 is refused with a typed error naming the
+  record, or is of a category other than 021, 034, 048 and 062 is refused with a typed error naming the
   category and byte offset; an error in the second record names record index 1 and a stream-absolute
   offset.
 - **OA-AST-005** An FSPEC that is empty, ends with an all-zero octet that is not the only one, runs past

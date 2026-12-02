@@ -22,7 +22,7 @@ fn dec(bytes: &[u8]) -> AsterixError {
 // 0x40 (sector 64, 90 degrees); I034/041 is 0x0600 = 1536 counts, 12 s.
 const NORTH: [u8; 13] = [34, 0, 13, 0xF8, 7, 9, 1, 0x01, 0x23, 0x45, 0x40, 0x06, 0x00];
 
-// REQ: OA-AST-001
+// REQ: OA-AST-001, OA-AST-114
 #[test]
 fn a_hand_built_north_marker_decodes_to_its_values_and_encodes_back() {
     let b = NORTH.to_vec();
@@ -68,7 +68,7 @@ fn the_other_carried_items_are_kept_raw_and_round_trip() {
     assert_eq!(encode_block(&b).unwrap(), bytes);
 }
 
-// REQ: OA-AST-004
+// REQ: OA-AST-004, OA-AST-114
 #[test]
 fn each_cat034_rule_is_broken_once() {
     // Without the message type (FRN 2), which is mandatory with the source.

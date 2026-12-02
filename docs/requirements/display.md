@@ -953,6 +953,14 @@ frame of their feed has been fed (as the ADS-B table is).
   colour: ADS-B only adds a 3 px tick above the symbol and beacon replies only a tick below it, inside
   the space kept clear around the symbol. A track with several sources, or an unknown one, keeps the
   plain symbol.
+- **OA-DSP-112** The flight the operator selected has one ownership line, read from the flight
+  table and never from a transport acknowledgment: `FLIGHT <callsign> OWNER <unit> | CURRENT`,
+  `OFFERED TO <unit>`, `ACCEPTED BY <unit>`, or an offer refused as stale for its frame. An owner or
+  handoff in doubt, an owner never stated, a unit that cannot be drawn and a flight no longer held
+  read `OWNER <unit>?`, `OWNER ?`, `OWNER NONE`, `HANDOFF ?` and `NOT IN VIEW`, never a missing line.
+  The line follows the flight across frames until another is selected, the operator deselects, input
+  is lost or the flight is gone; commands still need a fresh selection. It is an overlay only: a frame
+  without a selection is the same bits, and a line that does not fit is left out and reported.
 
 ## Controller interaction (oa-display)
 

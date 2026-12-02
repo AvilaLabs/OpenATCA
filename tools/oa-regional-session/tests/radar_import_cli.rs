@@ -353,7 +353,7 @@ fn import_plain(f: &Fixture, out: &str) -> PathBuf {
     f.scratch.join(out)
 }
 
-// REQ: OA-REG-013
+// REQ: OA-REG-013, OA-REG-068
 #[test]
 fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_import() {
     let f = fixture();
@@ -399,7 +399,7 @@ fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_im
     fs::remove_dir_all(&f.scratch).unwrap();
 }
 
-// REQ: OA-REG-013
+// REQ: OA-REG-013, OA-REG-068
 #[test]
 fn a_repeated_or_incomplete_radar_option_is_a_usage_error_before_any_output() {
     let f = fixture();

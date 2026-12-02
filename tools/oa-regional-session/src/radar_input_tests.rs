@@ -92,7 +92,7 @@ fn recording(table: &str, digest: &str, rows: &[String]) -> String {
     s
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-REG-065
 #[test]
 fn a_radar_row_round_trips_and_is_canonical() {
     let r = row(
@@ -109,7 +109,7 @@ fn a_radar_row_round_trips_and_is_canonical() {
     assert!(parse_row(&line.to_uppercase(), 3).is_err());
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-REG-065
 #[test]
 fn each_malformed_radar_row_is_refused_with_its_line_number() {
     let good = serialize_row(&row(T0, 1, 0, block(1, 0, T0, 2000, None)));
@@ -256,7 +256,7 @@ fn loader(table: &str) -> impl FnOnce(&str) -> Result<Vec<u8>, String> + '_ {
     }
 }
 
-// REQ: OA-REG-021
+// REQ: OA-REG-021, OA-REG-065
 #[test]
 fn a_version_two_recording_splits_into_the_exact_v1_text_and_its_radar_rows() {
     let table = sites_text(&[A, B, C]);
@@ -402,7 +402,7 @@ fn every_refusal_stops_the_session_before_it_starts() {
     assert!(split(&recording(&table, &good, &[r1.clone(), r1]), loader(&table)).is_ok());
 }
 
-// REQ: OA-REG-017
+// REQ: OA-REG-017, OA-REG-066
 #[test]
 fn each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds() {
     let s = sites();
@@ -528,7 +528,7 @@ fn each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds() {
 
 // Derivation: a sensor of period P is lost when the latest row is more than 3 P old. At exactly
 // 3 P it is still up; 1 ns later it is lost. Before any row it is unseen, never lost.
-// REQ: OA-REG-007
+// REQ: OA-REG-007, OA-REG-067
 #[test]
 fn a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact() {
     let p = 12_000_000_000i64;
@@ -833,7 +833,7 @@ fn rows_the_decoder_cannot_place_are_counted_in_the_field_that_names_why() {
     );
 }
 
-// REQ: OA-REG-008
+// REQ: OA-REG-008, OA-REG-065
 #[test]
 fn a_line_that_only_starts_like_a_radar_row_is_an_ordinary_line() {
     let table = sites_text(&[A]);
@@ -925,7 +925,7 @@ fn frames_of(table: &str, rows: &[String]) -> RadarSide {
     .unwrap()
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-REG-067
 #[test]
 fn a_site_with_no_plots_and_regular_markers_stays_up_for_an_hour() {
     let table = sites_text(&[A]);
@@ -949,7 +949,7 @@ fn a_site_with_no_plots_and_regular_markers_stays_up_for_an_hour() {
     assert!(!text.contains("LOST") && !text.contains("DEGRADED"));
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-REG-067
 #[test]
 fn a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume() {
     let table = sites_text(&[A]);
@@ -976,7 +976,7 @@ fn a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume() {
     assert!(lost.ends_with(&format!("\t{}\t3", s(24))), "{lost}");
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-REG-067
 #[test]
 fn markers_with_every_plot_refused_make_the_sensor_degraded_until_plots_are_good_again() {
     let table = sites_text(&[A]);

@@ -2356,7 +2356,7 @@ mod entry_console_tests {
         (runner, output)
     }
 
-    // REQ: OA-UI-022
+    // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn one_select_follows_the_flight_through_offer_accept_and_take_across_frames() {
         let (mut runner, output) = recorded_runner("ownership-follow");
@@ -2430,7 +2430,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    // REQ: OA-UI-022
+    // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn deselecting_selecting_another_or_losing_input_ends_the_line() {
         let (mut runner, output) = runner("ownership-end");
@@ -2476,7 +2476,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    // REQ: OA-UI-022
+    // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn an_offer_refused_as_stale_shows_as_stale_for_its_frame_while_the_owner_stays() {
         // The next receipt is 6 s after the 8 s one, so an entry typed before it has aged out.
@@ -2515,7 +2515,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    // REQ: OA-REG-016
+    // REQ: OA-REG-016, OA-DSP-112
     #[test]
     fn input_lost_before_any_frame_has_no_selection_to_clear() {
         let (mut runner, output) = runner("ownership-lost-early");

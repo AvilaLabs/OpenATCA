@@ -130,6 +130,29 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
     52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest
     unchanged.
+- **OA-REG-065** A recording that carries radar is an `OA-RS 2` file. Its second line binds the
+  radar site table by SHA-256 and file name, and each radar row carries a receipt time, the
+  sensor's SAC and SIC, and one CAT048 block of one record as the sensor sent it. Before the session
+  reads it, the radar rows are taken out and the header is written back as `OA-RS 1`, every other row
+  byte for byte, so frames, tracks and alerts are the same bits with radar present or absent. A
+  malformed radar row is refused with its line number; a line that only starts like one is an
+  ordinary line. At most 8,388,608 radar rows, 256-byte blocks and 4,096 sites are read.
+- **OA-REG-066** The radar side is admitted on its own: each row is decoded by the one CAT048
+  decoder, its time of day checked to within 10 s of its receipt (a placeholder until a source gives
+  a plot latency bound), and every outcome counted once per sensor. Each frame publishes per sensor
+  its admitted and refused counts and its state in `radar-frames.tsv`, as state changes, minute totals
+  and frame totals.
+- **OA-REG-067** A radar's liveness comes from its CAT034 north markers, one per antenna
+  revolution, never from its plots, so a healthy radar over empty sky stays up. A sensor is lost when
+  more than 3 of its scan periods pass with no north marker, and up again when markers resume. It is
+  degraded over a window of 10 scan periods with at least 10 plot rows when more than half of them
+  were refused, until its plots are good again. The 3, 10, 10 and half are placeholders until
+  sourced.
+- **OA-REG-068** The recording importer merges radar into a version-2 recording from a site table
+  and its CAT048 files, builds the recording and its evidence before writing anything, and refuses
+  the import when the table is bad, a radar option is repeated or incomplete, or a file is past its
+  size limit (268,435,456 bytes, at most 4,096 files). Leaving out ADS-B removes the surveillance rows,
+  so a radar-only recording can be made.
 
 ## Recorded-day streaming (oa-regional-session)
 

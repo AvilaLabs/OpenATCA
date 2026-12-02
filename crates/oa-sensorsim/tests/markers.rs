@@ -55,7 +55,7 @@ fn plot_in_scan(scan: i64) -> Plot {
     }
 }
 
-// REQ: OA-SIM-062
+// REQ: OA-SIM-062, OA-REG-067
 #[test]
 fn an_empty_sky_still_gets_one_north_marker_per_revolution() {
     let s = site();
@@ -79,7 +79,7 @@ fn an_empty_sky_still_gets_one_north_marker_per_revolution() {
     }
 }
 
-// REQ: OA-SIM-062
+// REQ: OA-SIM-062, OA-REG-067
 #[test]
 fn a_marker_comes_before_the_plots_of_its_revolution_and_only_the_window_has_markers() {
     let s = site();
