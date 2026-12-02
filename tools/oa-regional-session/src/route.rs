@@ -2113,3 +2113,116 @@ mod route_refusal_text_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod static_refusal_fence_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn valid_key() -> t::FlightKey {
+        t::FlightKey {
+            gufi: 1u128.to_be_bytes(),
+            aircraft_address: 0x00ab_cdef,
+            centre: *b"ZAU1",
+            plan_id: *b"PLAN00000001",
+        }
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn the_history_expiry_budget_is_exact_at_the_capacity_edge() {
+        let mut store = route_store_new_with_capacity([0; 32], 1, true);
+        store.history_expiries.push(RouteHistoryExpiry {
+            key: valid_key(),
+            from_available_ms: 0,
+            until_available_ms: 10,
+            until_inclusive: false,
+        });
+        let mut other = valid_key();
+        other.plan_id[0] ^= 1;
+        assert_eq!(route_history_expired(&store, other, 5), Ok(false));
+        store.history_expiries.push(RouteHistoryExpiry {
+            key: other,
+            from_available_ms: 0,
+            until_available_ms: 10,
+            until_inclusive: false,
+        });
+        assert_eq!(
+            route_history_expired(&store, other, 5),
+            Err("route history-expiry budget exceeded")
+        );
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn exact_millisecond_conversion_refuses_negative_and_fractional_times() {
+        const EXACT: &str = "trajectory evidence requires exact whole milliseconds";
+        assert_eq!(ms(1_000_000_000), Ok(1_000));
+        assert_eq!(ms(0), Ok(0));
+        assert_eq!(ms(-1_000_000), Err(EXACT), "negative whole milliseconds");
+        assert_eq!(ms(1_000_000_001), Err(EXACT), "positive fractional");
+        assert_eq!(ms(-1), Err(EXACT), "negative fractional");
+    }
+
+    fn two_point_route(source: u8, path_term: u8, connected: u8) -> ConvertedRoute {
+        let mut route = empty_converted_route();
+        route.len = 2;
+        route.source[0] = RouteSource::DirectFix as u8;
+        route.source[1] = source;
+        route.path_term[1] = path_term;
+        route.connected[1] = connected;
+        route
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn route_point_capacity_is_exact_at_the_edge() {
+        const FULL: &str = "converted route exceeds trajectory capacity";
+        let mut route = empty_converted_route();
+        route.len = u16::try_from(t::MAX_ROUTE_POINTS).unwrap();
+        assert_ne!(trajectory_points(&route).err(), Some(FULL));
+        route.len += 1;
+        assert_eq!(trajectory_points(&route).err(), Some(FULL));
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn path_terms_are_refused_for_each_non_procedure_source_on_its_own() {
+        const MSG: &str = "non-procedure route point has a procedure path term";
+        let direct_fix = two_point_route(RouteSource::DirectFix as u8, PATH_DF, 1);
+        assert_eq!(trajectory_points(&direct_fix).err(), Some(MSG));
+        let airway = two_point_route(RouteSource::Airway as u8, PATH_DF, 1);
+        assert_eq!(trajectory_points(&airway).err(), Some(MSG));
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn each_source_and_path_term_pair_maps_to_its_own_geometry() {
+        let geometry = |source: RouteSource, path_term: u8| {
+            let route = two_point_route(source as u8, path_term, 1);
+            trajectory_points(&route).map(|points| points[1].geometry)
+        };
+        let none = oa_airspace::core::model::path_term::NONE;
+        assert_eq!(
+            geometry(RouteSource::Airway, none),
+            Ok(t::PathGeometry::GreatCircleLeg)
+        );
+        assert_eq!(
+            geometry(RouteSource::Procedure, PATH_TF),
+            Ok(t::PathGeometry::GreatCircleLeg)
+        );
+        assert_eq!(
+            geometry(RouteSource::Procedure, PATH_DF),
+            Ok(t::PathGeometry::DirectTo)
+        );
+        assert_eq!(
+            geometry(RouteSource::DirectConnector, PATH_DF),
+            Ok(t::PathGeometry::DirectTo)
+        );
+        assert_eq!(
+            geometry(RouteSource::Procedure, PATH_IF),
+            Err("IF procedure leg cannot claim a connected incoming path")
+        );
+    }
+}
