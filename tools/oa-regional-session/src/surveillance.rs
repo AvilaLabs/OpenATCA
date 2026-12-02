@@ -4123,6 +4123,103 @@ fn place_block_bounds(
         y1: 0,
     };
     let mut best_cost = None;
+    let score_candidate = |dx: i32, dy: i32, distance: i32, best_cost: Option<(i64, i64, i64)>| {
+        let x0 = x + dx * distance
+            - if dx < 0 {
+                width
+            } else if dx == 0 {
+                width / 2
+            } else {
+                0
+            };
+        let y0 = y + dy * distance
+            - if dy < 0 {
+                height
+            } else if dy == 0 {
+                height / 2
+            } else {
+                0
+            };
+        let candidate = TextBounds {
+            x0,
+            y0,
+            x1: x0.saturating_add(width),
+            y1: y0.saturating_add(height),
+        };
+        let outside =
+            overlap_area(candidate, candidate).saturating_sub(overlap_area(candidate, view));
+        let priority_overlap = scene.priority_overlap(candidate);
+        let outside = outside.saturating_mul(1000);
+        // The costs compare in order, so a candidate that already loses on the first two cannot
+        // win and need not have the third measured.
+        if let Some(best) = best_cost {
+            if (priority_overlap, outside) > (best.0, best.1) {
+                return None;
+            }
+        }
+        let ordinary_overlap = scene.ordinary_overlap(candidate, with_map);
+        // Warning text is a hard exclusion; ordinary scene collisions remain soft costs.
+        let cost = (priority_overlap, outside, ordinary_overlap);
+        Some((candidate, cost))
+    };
+    for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
+        for distance in BLOCK_PLACEMENT_BASE_DISTANCES_PX {
+            let Some((candidate, cost)) = score_candidate(dx, dy, distance, best_cost) else {
+                continue;
+            };
+            if best_cost.is_none_or(|best| cost < best) {
+                best = candidate;
+                best_cost = Some(cost);
+            }
+        }
+    }
+    // A clear base placement is unchanged; unresolved text/symbol overlap gets one bounded ring.
+    if best_cost.is_some_and(|cost| cost != (0, 0, 0)) {
+        for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
+            let Some((candidate, cost)) =
+                score_candidate(dx, dy, BLOCK_PLACEMENT_FALLBACK_PX, best_cost)
+            else {
+                continue;
+            };
+            if best_cost.is_none_or(|best| cost < best) {
+                best = candidate;
+                best_cost = Some(cost);
+            }
+        }
+    }
+    best
+}
+
+/// The placement that costs every candidate in full, as the tests state it.
+#[cfg(test)]
+fn place_block_bounds_all_costs(
+    center: (i32, i32),
+    width: i32,
+    height: i32,
+    scene: &impl BlockObstacles,
+    with_map: bool,
+    projection: &Projection,
+) -> TextBounds {
+    let (x, y) = (center.0 / 16, center.1 / 16);
+    let view = TextBounds {
+        x0: 2,
+        y0: i32::try_from(projection.top_inset)
+            .unwrap_or(i32::MAX)
+            .saturating_add(2),
+        x1: i32::try_from(projection.width)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(2),
+        y1: i32::try_from(projection.height)
+            .unwrap_or(i32::MAX)
+            .saturating_sub(2),
+    };
+    let mut best = TextBounds {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+    let mut best_cost = None;
     let score_candidate = |dx: i32, dy: i32, distance: i32| {
         let x0 = x + dx * distance
             - if dx < 0 {
@@ -12437,6 +12534,66 @@ mod tests {
     // and group records equal those of the exhaustive placement after each of three passes. The
     // scenes together place blocks in all eight directions, shorten some, leave some unplaced
     // and yield map labels, so each branch of the choice is compared.
+    // The placement that stops costing a candidate once it cannot win chooses what the one that
+    // costs every candidate does, on scenes crowded enough for ties and empty enough for none.
+    // REQ: OA-REG-019
+    #[test]
+    fn placing_without_costing_losing_candidates_equals_costing_every_candidate() {
+        let projection = block_projection();
+        let mut state = 0x5eed_u64;
+        for scene_no in 0..400usize {
+            let crowd = 1 + scene_no % 40;
+            let mut boxes = |count: usize| -> Vec<TextBounds> {
+                (0..count)
+                    .map(|_| {
+                        let x0 = lcg_range(&mut state, -50, 850);
+                        let y0 = lcg_range(&mut state, 0, 650);
+                        TextBounds {
+                            x0,
+                            y0,
+                            x1: x0 + lcg_range(&mut state, 1, 120),
+                            y1: y0 + lcg_range(&mut state, 1, 40),
+                        }
+                    })
+                    .collect()
+            };
+            let priority = boxes(crowd % 7);
+            let placed = boxes(crowd);
+            let symbols: Vec<(i32, i32)> = boxes(crowd)
+                .iter()
+                .map(|b| (b.x0 * 16, b.y0 * 16))
+                .collect();
+            let labels: Vec<(usize, TextBounds)> = boxes(crowd).into_iter().enumerate().collect();
+            let scene = BruteScene {
+                obstacles: BlockPlacementObstacles {
+                    placed: &placed,
+                    priority: &priority,
+                },
+                symbols: &symbols,
+                labels: &labels,
+            };
+            for _ in 0..8 {
+                let center = (
+                    lcg_range(&mut state, -20, 820) * 16,
+                    lcg_range(&mut state, 100, 620) * 16,
+                );
+                let (w, h) = (
+                    lcg_range(&mut state, 20, 190),
+                    lcg_range(&mut state, 10, 60),
+                );
+                for with_map in [false, true] {
+                    let fast = place_block_bounds(center, w, h, &scene, with_map, &projection);
+                    let all =
+                        place_block_bounds_all_costs(center, w, h, &scene, with_map, &projection);
+                    assert_eq!(
+                        (fast.x0, fast.y0, fast.x1, fast.y1),
+                        (all.x0, all.y0, all.x1, all.y1)
+                    );
+                }
+            }
+        }
+    }
+
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn the_indexed_layout_equals_the_exhaustive_layout_on_synthetic_scenes() {
