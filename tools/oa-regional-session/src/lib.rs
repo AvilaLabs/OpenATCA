@@ -22,6 +22,10 @@ pub mod flight;
 pub mod input;
 pub mod input_log;
 mod input_log_codec;
+mod input_log_codec_ext;
+pub mod input_log_file;
+#[cfg(test)]
+mod input_log_tests;
 mod map;
 pub mod memory_guard;
 pub mod msaw_bridge;

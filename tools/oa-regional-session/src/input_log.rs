@@ -11,19 +11,33 @@
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
 //! the 40 header bytes.
 
+use crate::alert_control::{AlertControlAudit, AlertControlCommand};
+use crate::input::InputError;
 use crate::input_log_codec::{
     decode_batch, decode_identity, encode_batch, encode_identity, CodecError, Dec, Enc,
 };
+use crate::input_log_codec_ext::{
+    decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
+    encode_ctl, encode_envelopes, encode_input_error,
+};
+use crate::msaw_bridge::load_msaw_manifest;
+use crate::msaw_provider::regional::RegionalData;
 use crate::runtime::{
-    regional_adaptation_sha256, regional_clear_selection, regional_console_overlay,
-    regional_deselect, regional_pixels, regional_select, regional_step_optional, regional_take_arm,
+    regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
+    regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
+    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_pixels,
+    regional_refuse_row, regional_refuse_unlisted_rows, regional_select, regional_set_entry_audit,
+    regional_step_optional, regional_step_with_performance_optional, regional_take_arm,
     regional_take_cancel, regional_take_confirm, regional_take_expire, RegionalFrame,
-    RegionalRuntime,
+    RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::ReceiptBatch;
+use oa_display::core::ctl_tools::CtlCommand;
 use oa_display::interaction::FlightIdentity;
+use oa_flight::trajectory::PerformanceEnvelope;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"OAINLOG1";
 const HEADER_BYTES: usize = 40;
@@ -61,6 +75,45 @@ pub enum LogInput {
         now_micros: u64,
     },
     TakeCancel,
+    /// A cutoff stepped with caller-supplied performance envelopes.
+    StepPerformance {
+        batch: ReceiptBatch,
+        envelopes: Vec<PerformanceEnvelope>,
+    },
+    /// One conflict-alert control command, applied to the alert chain set by `SetAudit`.
+    AlertControl(AlertControlCommand),
+    /// One controller-tool entry.
+    CtlApply(CtlCommand),
+    /// Starts an audit chain from genesis with the principal registry given as its text form.
+    SetAudit {
+        chain: AuditChain,
+        registry: Vec<u8>,
+    },
+    /// One input row set aside as invalid.
+    RefuseRow {
+        line: u64,
+        kind: InputError,
+    },
+    /// `rows` more set-aside rows whose line numbers are no longer held.
+    RefuseUnlisted {
+        rows: u64,
+    },
+    /// Attaches the synthetic-terrain MSAW service.
+    EnableSyntheticMsaw,
+    /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
+    EnableMsaw {
+        cutoff_ms: i64,
+    },
+}
+
+/// Which audit chain a [`LogInput::SetAudit`] starts.
+// A7.2: cold enum, size guard waived; two values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditChain {
+    /// The conflict-alert control chain, held beside the runtime.
+    Alert,
+    /// The controller-entry chain, held by the runtime.
+    Entry,
 }
 
 fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -113,8 +166,49 @@ fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
             8
         }
         LogInput::TakeCancel => 9,
+        other => encode_more(&mut enc, other)?,
     };
     Ok((kind, enc.bytes))
+}
+
+/// The record kinds from 10: the inputs beyond the controller and cutoff set.
+fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
+    Ok(match input {
+        LogInput::StepPerformance { batch, envelopes } => {
+            encode_batch(enc, batch)?;
+            encode_envelopes(enc, envelopes)?;
+            10
+        }
+        LogInput::AlertControl(command) => {
+            encode_alert_command(enc, command)?;
+            11
+        }
+        LogInput::CtlApply(command) => {
+            encode_ctl(enc, command);
+            12
+        }
+        LogInput::SetAudit { chain, registry } => {
+            enc.u8(u8::from(*chain == AuditChain::Entry));
+            enc.u32(u32::try_from(registry.len()).map_err(|_| CodecError::BadValue("count"))?);
+            enc.raw(registry);
+            13
+        }
+        LogInput::RefuseRow { line, kind } => {
+            enc.u64(*line);
+            encode_input_error(enc, *kind);
+            14
+        }
+        LogInput::RefuseUnlisted { rows } => {
+            enc.u64(*rows);
+            15
+        }
+        LogInput::EnableSyntheticMsaw => 16,
+        LogInput::EnableMsaw { cutoff_ms } => {
+            enc.i64(*cutoff_ms);
+            17
+        }
+        _ => return Err(CodecError::BadValue("input kind")),
+    })
 }
 
 fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
@@ -162,10 +256,48 @@ fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
             now_micros: dec.u64()?,
         },
         9 => LogInput::TakeCancel,
-        _ => return Err(CodecError::UnknownTag("input", kind)),
+        _ => decode_more(&mut dec, kind)?,
     };
     dec.finish()?;
     Ok(input)
+}
+
+fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
+    Ok(match kind {
+        10 => LogInput::StepPerformance {
+            batch: decode_batch(dec, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)?,
+            envelopes: decode_envelopes(dec, MAX_PERFORMANCE_ENVELOPES)?,
+        },
+        11 => LogInput::AlertControl(decode_alert_command(dec)?),
+        12 => LogInput::CtlApply(decode_ctl(dec)?),
+        13 => decode_set_audit(dec)?,
+        14 => LogInput::RefuseRow {
+            line: dec.u64()?,
+            kind: decode_input_error(dec)?,
+        },
+        15 => LogInput::RefuseUnlisted { rows: dec.u64()? },
+        16 => LogInput::EnableSyntheticMsaw,
+        17 => LogInput::EnableMsaw {
+            cutoff_ms: dec.i64()?,
+        },
+        _ => return Err(CodecError::UnknownTag("input", kind)),
+    })
+}
+
+fn decode_set_audit(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
+    let chain = match dec.u8()? {
+        0 => AuditChain::Alert,
+        1 => AuditChain::Entry,
+        tag => return Err(CodecError::UnknownTag("audit chain", tag)),
+    };
+    let len = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
+    if len > oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES {
+        return Err(CodecError::BadValue("registry length"));
+    }
+    Ok(LogInput::SetAudit {
+        chain,
+        registry: dec.rest(len)?.to_vec(),
+    })
 }
 
 /// Why the log refused an append.
@@ -212,6 +344,7 @@ pub struct InputLogWriter<W: Write> {
     max_records: u64,
     max_bytes: u64,
     failures: u64,
+    syncs: u64,
     closed: bool,
 }
 
@@ -234,6 +367,7 @@ impl<W: Write> InputLogWriter<W> {
             max_records,
             max_bytes,
             failures: 0,
+            syncs: 0,
             closed: false,
         })
     }
@@ -270,7 +404,11 @@ impl<W: Write> InputLogWriter<W> {
         record.extend_from_slice(&self.tail);
         let digest = oa_sha256::sha256(&record);
         record.extend_from_slice(&digest);
-        if let Err(error) = self.sink.write_all(&record) {
+        if let Err(error) = self
+            .sink
+            .write_all(&record)
+            .and_then(|()| self.sink.flush())
+        {
             self.closed = true;
             return Err(LogWriteError::Sink(error.to_string()));
         }
@@ -288,6 +426,25 @@ impl<W: Write> InputLogWriter<W> {
             self.failures = self.failures.saturating_add(1);
             LogWriteError::Sink(error.to_string())
         })
+    }
+
+    /// Makes the log durable with `make_durable` (counted); a failure is counted and closes it.
+    pub fn sync_with(
+        &mut self,
+        make_durable: fn(&mut W) -> std::io::Result<()>,
+    ) -> Result<(), LogWriteError> {
+        make_durable(&mut self.sink).map_err(|error| {
+            self.closed = true;
+            self.failures = self.failures.saturating_add(1);
+            LogWriteError::Sink(error.to_string())
+        })?;
+        self.syncs = self.syncs.saturating_add(1);
+        Ok(())
+    }
+
+    /// How many times the log was made durable.
+    pub fn syncs(&self) -> u64 {
+        self.syncs
     }
 
     pub fn records(&self) -> u64 {
@@ -412,6 +569,8 @@ pub enum Evidence {
         pixels: [u8; 32],
         state: [u8; 32],
         alerts: [u8; 32],
+        /// Tail digest of the controller-entry audit chain (zero when the session keeps none).
+        entry: [u8; 32],
     },
     /// The cutoff published no frame (source-only phase candidates).
     NoFrame,
@@ -421,6 +580,43 @@ pub enum Evidence {
     Refused(String),
     /// Result of a take-state command, as text.
     Take(String),
+    /// Result of a setup, set-aside or audited input, as text; audited ones carry the chain tail.
+    Done(String),
+}
+
+impl Evidence {
+    /// One line of text, the same for a live run and its replay, for the evidence files.
+    pub fn line(&self) -> String {
+        use oa_sha256::to_hex;
+        match self {
+            Self::Frame {
+                sequence,
+                frame,
+                pixels,
+                state,
+                alerts,
+                entry,
+            } => format!(
+                "frame\t{sequence}\t{}\t{}\t{}\t{}\t{}",
+                to_hex(frame),
+                to_hex(pixels),
+                to_hex(state),
+                to_hex(alerts),
+                to_hex(entry)
+            ),
+            Self::NoFrame => "no-frame".into(),
+            Self::Control(digest) => format!("control\t{}", to_hex(digest)),
+            Self::Refused(why) => format!("refused\t{}", one_line(why)),
+            Self::Take(text) => format!("take\t{}", one_line(text)),
+            Self::Done(text) => format!("done\t{}", one_line(text)),
+        }
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// One applied input: its evidence, and the frame when it published one.
@@ -428,6 +624,43 @@ pub enum Evidence {
 pub struct Applied {
     pub evidence: Evidence,
     pub frame: Option<Box<RegionalFrame>>,
+}
+
+/// State an input needs beside the runtime: where the audit chains live, the alert chain (the
+/// runtime holds the entry chain) and where the MSAW manifest is. A live session and its replay
+/// each give their own paths: the chains are rebuilt from genesis and compared by digest, not
+/// reused, so a replay never writes into the live audit files.
+// A7.2: cold struct, size guard waived; one per session.
+#[derive(Default)]
+pub struct InputSide {
+    pub alert_audit_path: Option<PathBuf>,
+    pub entry_audit_path: Option<PathBuf>,
+    pub msaw_manifest: Option<PathBuf>,
+    /// MSAW data and manifest digest the caller already loaded; used once instead of reading the
+    /// manifest again, so a live session loads it a single time.
+    pub msaw_loaded: Option<(RegionalData, [u8; 32])>,
+    alert_audit: Option<AlertControlAudit>,
+}
+
+impl InputSide {
+    /// No audit paths and no MSAW manifest: audit and manifest inputs are refused.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Audit chains as files `alert-control.audit` and `entry.audit` in `dir`.
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
+            alert_audit_path: Some(dir.join("alert-control.audit")),
+            entry_audit_path: Some(dir.join("entry.audit")),
+            ..Self::default()
+        }
+    }
+
+    /// The alert chain's position, when one was started.
+    pub fn alert_checkpoint(&self) -> Option<oa_audit_core::Checkpoint> {
+        self.alert_audit.as_ref().map(|audit| audit.checkpoint)
+    }
 }
 
 fn frame_evidence(runtime: &RegionalRuntime, frame: &RegionalFrame) -> Evidence {
@@ -440,6 +673,7 @@ fn frame_evidence(runtime: &RegionalRuntime, frame: &RegionalFrame) -> Evidence 
         pixels,
         state: oa_sha256::sha256(format!("{frame:?}").as_bytes()),
         alerts: oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()),
+        entry: regional_entry_checkpoint(runtime).map_or([0; 32], |checkpoint| checkpoint.tail),
     }
 }
 
@@ -454,24 +688,78 @@ fn control_evidence(result: Result<[u8; 32], String>) -> Applied {
     }
 }
 
+fn done_evidence(result: Result<String, String>) -> Applied {
+    let evidence = match result {
+        Ok(text) => Evidence::Done(text),
+        Err(reason) => Evidence::Refused(reason),
+    };
+    Applied {
+        evidence,
+        frame: None,
+    }
+}
+
+fn step_evidence(
+    runtime: &RegionalRuntime,
+    result: Result<Option<RegionalFrame>, String>,
+) -> Applied {
+    match result {
+        Ok(Some(frame)) => Applied {
+            evidence: frame_evidence(runtime, &frame),
+            frame: Some(Box::new(frame)),
+        },
+        Ok(None) => Applied {
+            evidence: Evidence::NoFrame,
+            frame: None,
+        },
+        Err(reason) => Applied {
+            evidence: Evidence::Refused(reason),
+            frame: None,
+        },
+    }
+}
+
+/// Applies one input that needs nothing beside the runtime (audit and manifest inputs are
+/// refused). Kept for sessions and tests that use none.
+pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    apply_with(runtime, &mut InputSide::none(), input)
+}
+
 /// Applies one input. The live session and the replay both call this, so they cannot differ in
 /// how an input is applied.
-pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+pub fn apply_with(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    input: &LogInput,
+) -> Applied {
     match input {
-        LogInput::Step(batch) => match regional_step_optional(runtime, batch) {
-            Ok(Some(frame)) => Applied {
-                evidence: frame_evidence(runtime, &frame),
-                frame: Some(Box::new(frame)),
-            },
-            Ok(None) => Applied {
-                evidence: Evidence::NoFrame,
-                frame: None,
-            },
-            Err(reason) => Applied {
-                evidence: Evidence::Refused(reason),
-                frame: None,
-            },
-        },
+        LogInput::Step(batch) => {
+            let result = regional_step_optional(runtime, batch);
+            step_evidence(runtime, result)
+        }
+        LogInput::StepPerformance { batch, envelopes } => {
+            let result = regional_step_with_performance_optional(runtime, batch, envelopes);
+            step_evidence(runtime, result)
+        }
+        LogInput::AlertControl(command) => apply_alert_control(runtime, side, command),
+        LogInput::CtlApply(command) => control_evidence(regional_ctl_apply(runtime, *command)),
+        LogInput::SetAudit { chain, registry } => set_audit(runtime, side, *chain, registry),
+        LogInput::RefuseRow { line, kind } => done_evidence(
+            regional_refuse_row(runtime, *line, *kind).map(|()| "row set aside".into()),
+        ),
+        LogInput::RefuseUnlisted { rows } => done_evidence(
+            regional_refuse_unlisted_rows(runtime, *rows).map(|()| "rows counted".into()),
+        ),
+        LogInput::EnableSyntheticMsaw => {
+            done_evidence(regional_enable_synthetic_msaw(runtime).map(|()| "msaw synthetic".into()))
+        }
+        LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
+        other => apply_controller(runtime, other),
+    }
+}
+
+fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    match input {
         LogInput::Select {
             address,
             generation,
@@ -495,7 +783,7 @@ pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
         LogInput::TakeExpire { now_micros } => {
             take_evidence(format!("{:?}", regional_take_expire(runtime, *now_micros)))
         }
-        LogInput::TakeCancel => take_evidence(format!("{}", regional_take_cancel(runtime))),
+        _ => take_evidence(format!("{}", regional_take_cancel(runtime))),
     }
 }
 
@@ -506,34 +794,135 @@ fn take_evidence(text: String) -> Applied {
     }
 }
 
-/// A runtime whose every input is logged before it is applied.
-// A7.2: cold struct, size guard waived; one per session.
-pub struct LoggedSession<W: Write> {
-    pub runtime: RegionalRuntime,
-    log: InputLogWriter<W>,
+fn chain_text(audit: &AlertControlAudit) -> String {
+    format!(
+        "chain={}:{}",
+        audit.checkpoint.count,
+        oa_sha256::to_hex(&audit.checkpoint.tail)
+    )
 }
 
-impl<W: Write> LoggedSession<W> {
+/// Audit side of replay: the alert chain is rebuilt from genesis in the replay's own file and
+/// every record's evidence carries the chain position, so a replay that audits differently from
+/// the live session differs at that record.
+fn apply_alert_control(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    command: &AlertControlCommand,
+) -> Applied {
+    let Some(audit) = side.alert_audit.as_mut() else {
+        return done_evidence(Err("no alert-control audit chain was started".into()));
+    };
+    let result = regional_alert_control(runtime, audit, command);
+    let chain = chain_text(audit);
+    done_evidence(match result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    })
+}
+
+fn set_audit(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    chain: AuditChain,
+    registry: &[u8],
+) -> Applied {
+    let path = match chain {
+        AuditChain::Alert => side.alert_audit_path.clone(),
+        AuditChain::Entry => side.entry_audit_path.clone(),
+    };
+    let Some(audit_log) = path else {
+        return done_evidence(Err("no audit file path for this chain".into()));
+    };
+    let registry = match oa_audit_core::parse_principal_registry(registry) {
+        Ok(registry) => registry,
+        Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),
+    };
+    let audit = AlertControlAudit {
+        audit_log,
+        checkpoint: oa_audit_core::genesis(),
+        registry,
+    };
+    match chain {
+        AuditChain::Alert => side.alert_audit = Some(audit),
+        AuditChain::Entry => regional_set_entry_audit(runtime, audit),
+    }
+    done_evidence(Ok(format!("audit chain {chain:?} started")))
+}
+
+fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i64) -> Applied {
+    let loaded = match (side.msaw_loaded.take(), side.msaw_manifest.as_deref()) {
+        (Some(loaded), _) => Ok(loaded),
+        (None, Some(path)) => load_msaw_manifest(path, cutoff_ms),
+        (None, None) => Err("no MSAW manifest path for this session".to_owned()),
+    };
+    done_evidence(loaded.and_then(|(data, manifest_sha)| {
+        regional_enable_msaw(runtime, data)
+            .map(|()| format!("msaw manifest {}", oa_sha256::to_hex(&manifest_sha)))
+    }))
+}
+
+/// A sink that can make what it holds durable (an fsync for a file).
+pub trait Durable: Write {
+    fn make_durable(&mut self) -> std::io::Result<()>;
+}
+
+impl Durable for std::fs::File {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        self.sync_data()
+    }
+}
+
+impl Durable for Vec<u8> {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// True for the inputs that close a cutoff and publish a frame: the log is made durable at these.
+fn closes_cutoff(input: &LogInput) -> bool {
+    matches!(input, LogInput::Step(_) | LogInput::StepPerformance { .. })
+}
+
+/// The log and the state beside the runtime: every input goes to the log, then is applied.
+// A7.2: cold struct, size guard waived; one per session.
+pub struct SessionLog<W: Write> {
+    log: InputLogWriter<W>,
+    pub side: InputSide,
+    durable: Option<fn(&mut W) -> std::io::Result<()>>,
+}
+
+impl<W: Write> SessionLog<W> {
+    /// A log with no durability step (a memory or test sink).
     pub fn new(
-        runtime: RegionalRuntime,
+        adaptation: [u8; 32],
         sink: W,
         max_records: u64,
         max_bytes: u64,
     ) -> Result<Self, LogWriteError> {
-        let log = InputLogWriter::new(
-            sink,
-            regional_adaptation_sha256(&runtime),
-            max_records,
-            max_bytes,
-        )?;
-        Ok(Self { runtime, log })
+        Ok(Self {
+            log: InputLogWriter::new(sink, adaptation, max_records, max_bytes)?,
+            side: InputSide::none(),
+            durable: None,
+        })
     }
 
-    /// Logs `input`, then applies it. A log failure leaves the runtime untouched and is returned;
-    /// the log stays closed, so the session takes no further input (rebuild from the log).
-    pub fn apply(&mut self, input: &LogInput) -> Result<Applied, LogWriteError> {
+    /// Logs `input`, then applies it to `runtime`. At a frame cutoff the log is made durable
+    /// before the cutoff is applied. A log failure leaves the runtime untouched and is returned;
+    /// the log stays closed, so the session takes no further input.
+    pub fn apply(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+    ) -> Result<Applied, LogWriteError> {
         self.log.append(input)?;
-        Ok(apply_input(&mut self.runtime, input))
+        if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
+            self.log.sync_with(make_durable)?;
+        }
+        Ok(apply_with(runtime, &mut self.side, input))
     }
 
     pub fn log(&self) -> &InputLogWriter<W> {
@@ -549,14 +938,84 @@ impl<W: Write> LoggedSession<W> {
     }
 }
 
+impl<W: Durable> SessionLog<W> {
+    /// As [`SessionLog::new`], and the log is fsynced at every frame cutoff (counted).
+    pub fn durable(
+        adaptation: [u8; 32],
+        sink: W,
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        let mut session = Self::new(adaptation, sink, max_records, max_bytes)?;
+        session.durable = Some(W::make_durable);
+        Ok(session)
+    }
+}
+
+/// A runtime whose every input is logged before it is applied.
+// A7.2: cold struct, size guard waived; one per session.
+pub struct LoggedSession<W: Write> {
+    pub runtime: RegionalRuntime,
+    session: SessionLog<W>,
+}
+
+impl<W: Write> LoggedSession<W> {
+    pub fn new(
+        runtime: RegionalRuntime,
+        sink: W,
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        let session = SessionLog::new(
+            regional_adaptation_sha256(&runtime),
+            sink,
+            max_records,
+            max_bytes,
+        )?;
+        Ok(Self { runtime, session })
+    }
+
+    /// Logs `input`, then applies it. A log failure leaves the runtime untouched and is returned;
+    /// the log stays closed, so the session takes no further input (rebuild from the log).
+    pub fn apply(&mut self, input: &LogInput) -> Result<Applied, LogWriteError> {
+        self.session.apply(&mut self.runtime, input)
+    }
+
+    /// The paths and manifest the audit and MSAW inputs use.
+    pub fn side_mut(&mut self) -> &mut InputSide {
+        &mut self.session.side
+    }
+
+    pub fn log(&self) -> &InputLogWriter<W> {
+        self.session.log()
+    }
+
+    pub fn log_mut(&mut self) -> &mut InputLogWriter<W> {
+        self.session.log_mut()
+    }
+
+    pub fn into_log(self) -> InputLogWriter<W> {
+        self.session.into_log()
+    }
+}
+
 /// Builds the evidence of a fresh runtime from the log alone. Stops at the first faulty record
 /// with its position and reason; evidence of the records before it is not returned.
 pub fn replay_log(runtime: &mut RegionalRuntime, bytes: &[u8]) -> Result<Vec<Evidence>, LogFault> {
+    replay_log_with(runtime, &mut InputSide::none(), bytes)
+}
+
+/// As [`replay_log`], with the audit paths and manifest an audited log needs.
+pub fn replay_log_with(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    bytes: &[u8],
+) -> Result<Vec<Evidence>, LogFault> {
     let adaptation = regional_adaptation_sha256(runtime);
     let mut reader = LogReader::new(bytes, &adaptation)?;
     let mut out = Vec::new();
     while let Some((_, input)) = reader.next_record()? {
-        out.push(apply_input(runtime, &input).evidence);
+        out.push(apply_with(runtime, side, &input).evidence);
     }
     Ok(out)
 }
