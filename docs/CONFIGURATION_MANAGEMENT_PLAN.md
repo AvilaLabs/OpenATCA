@@ -163,6 +163,32 @@ structured method for issuing them. Ours:
   current build ([EXIT_PLAN.md](EXIT_PLAN.md)).
 - Each release states the commit, toolchain and build host, so a third party can repeat the
   build and compare digests with the release attachments.
+- **Cross-host check** (`.github/workflows/repro.yml`, on dispatch, weekly and on pushes to
+  `train/**`). It builds every workspace binary in release mode with toolchain 1.89.0 on
+  ubuntu-22.04 and on ubuntu-24.04, from different checkout paths and home directories, for
+  `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl`, plus the wasm demo, and compares the
+  SHA-256 of each. The binary list is read from the member manifests
+  (`.github/scripts/repro_xhost.py`), and a test fails if a binary on disk is missing from it. A
+  mismatch fails the run and prints, per binary, the ELF sections and first byte offsets that
+  differ. In run 46819528628 (commit 8d2503f) all 17 binaries matched on both hosts for both
+  targets, and the wasm demo matched.
+  - What the two builds share: the build directory (`/opt/openatca-build/src`, a clone of the
+    checkout), the cargo home, and therefore the `RUSTFLAGS`. `oa-sealed` embeds the build
+    directory through `CARGO_MANIFEST_DIR` (its default data root and the sealed-list path), so a
+    binary depends on the directory it was built in; a release build must use a fixed directory.
+    The checkout paths, home directories and runner images differ.
+  - Both hosts link with the lld inside the pinned toolchain, with `--build-id=none` and
+    `--remap-path-prefix` for the build directory, cargo home and rustup home. The system linkers
+    (binutils 2.38 and 2.42) ordered and merged strings differently.
+  - The glibc binaries are compared after `objcopy --remove-section .comment`, which holds the
+    image's gcc banner from the glibc start-up objects. The `pidfd_spawnp` and `pidfd_getpid`
+    references of the standard library are renamed at link time: left alone they bind to the
+    host's glibc (unversioned on 2.35, `GLIBC_2.39` on 2.39), so `oa-feed` differed, and the
+    24.04 build would not load on an older glibc. The musl binaries are compared as built.
+  - Not covered: the same user name on both hosts (`runner`), one machine architecture
+    (x86_64), and no check that a rebuild on a third-party machine matches a release
+    attachment. The build is not hermetic: both runners use the GitHub-provided rustup and
+    `cc`.
 
 ## 8. Releases and the version description document
 
