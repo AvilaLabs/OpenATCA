@@ -305,6 +305,9 @@ struct Snap {
     p50_m: f64,
     p95_m: f64,
     worst_m: f64,
+    /// The first few untracked targets: index, kind, keys, age of the newest update.
+    untracked: String,
+    worst_who: String,
 }
 
 fn percentile(sorted: &[f64], pct: usize) -> f64 {
@@ -340,6 +343,7 @@ fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Sna
         }
     }
     let mut errs = Vec::new();
+    let (mut untracked, mut untracked_n) = (String::new(), 0);
     for (i, t) in ts.iter().enumerate() {
         let fresh = keys_of[i].iter().find_map(|&k| {
             let (row, true, last) = tracker_predict(fusion_tracker(f), k, t_ns)? else {
@@ -347,16 +351,38 @@ fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Sna
             };
             (t_ns - last <= FRESH_NS).then_some(row)
         });
-        let Some(row) = fresh else { continue };
+        let Some(row) = fresh else {
+            if untracked_n < 6 {
+                untracked_n += 1;
+                let ages: Vec<String> = keys_of[i]
+                    .iter()
+                    .map(|&k| match tracker_predict(fusion_tracker(f), k, t_ns) {
+                        Some((_, c, last)) => {
+                            format!("{k}:confirmed {c} age {:.1}s", (t_ns - last) as f64 / 1e9)
+                        }
+                        None => format!("{k}:no track"),
+                    })
+                    .collect();
+                untracked += &format!(" [{i} {:?} {}]", t.kind, ages.join(","));
+            }
+            continue;
+        };
         let (x, y) = project(
             &w.frame,
             f64::from(row.lat_e7) / 1e7,
             f64::from(row.lon_e7) / 1e7,
         );
         let (tx, ty) = t.flight.at(t_ns as f64 / 1e9);
-        errs.push(((x - tx).powi(2) + (y - ty).powi(2)).sqrt());
+        errs.push((((x - tx).powi(2) + (y - ty).powi(2)).sqrt(), i));
     }
-    errs.sort_by(f64::total_cmp);
+    errs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let worst_who = errs.last().map_or(String::new(), |&(e, i)| {
+        format!(
+            "{e:.0} m: target {i} {:?} keys {:?}",
+            ts[i].kind, keys_of[i]
+        )
+    });
+    let errs: Vec<f64> = errs.iter().map(|e| e.0).collect();
     Snap {
         t_s: t_ns / NS,
         tracked: errs.len(),
@@ -364,6 +390,8 @@ fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Sna
         p50_m: percentile(&errs, 50),
         p95_m: percentile(&errs, 95),
         worst_m: errs.last().copied().unwrap_or(f64::NAN),
+        untracked,
+        worst_who,
     }
 }
 
@@ -695,6 +723,10 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
             sn.p50_m,
             sn.p95_m,
             sn.worst_m
+        );
+        s += &format!(
+            "  worst error: {}\n  untracked:{}\n",
+            sn.worst_who, sn.untracked
         );
     }
     for (name, v) in loss_counters(r) {
