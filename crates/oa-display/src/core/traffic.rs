@@ -501,6 +501,9 @@ fn malformed(t: &Target) -> Option<&'static str> {
     if t.flags & T_MEASUREMENT_OLD != 0 && t.flags & T_MEASUREMENT_AGE_UNKNOWN != 0 {
         return Some("measurement age both old and unknown");
     }
+    if t.flags & T_MEASUREMENT_OLD != 0 && t.meas_age_s < MEAS_OLD_S {
+        return Some("old measurement younger than the old boundary");
+    }
     if t.meas_age_s > MEAS_AGE_99_PLUS {
         return Some("measurement age above the largest shown");
     }

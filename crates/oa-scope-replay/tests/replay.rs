@@ -3595,10 +3595,11 @@ fn a_short_measurement_column_is_a_length_error() {
     );
 }
 
-// The three times of a conversion are refused below zero, each alone, and accepted at zero.
+// The trail step and stale time are refused below zero, accepted at zero; the old-measurement time
+// is refused below the 30 s boundary the display needs, accepted at it.
 // REQ: OA-DSP-099
 #[test]
-fn a_negative_trail_step_stale_or_old_time_is_refused_and_zero_is_not() {
+fn a_negative_time_or_an_old_time_below_the_boundary_is_refused() {
     let with = |trail: i64, stale: i64, old: i64| {
         convert_check(&ConvertConfig {
             trail_step_ns: trail,
@@ -3607,21 +3608,23 @@ fn a_negative_trail_step_stale_or_old_time_is_refused_and_zero_is_not() {
             ..DEFAULT_CONVERT
         })
     };
-    assert!(with(0, 0, 0).is_ok());
-    assert!(with(1, 1, 1).is_ok());
+    let old = 30 * S;
+    assert!(with(0, 0, old).is_ok());
+    assert!(with(1, 1, old + 1).is_ok());
     assert!(with(i64::MAX, i64::MAX, i64::MAX).is_ok());
     for (name, bad) in [
-        ("trail", with(-1, 0, 0)),
-        ("stale", with(0, -1, 0)),
-        ("old", with(0, 0, -1)),
-        ("all", with(-1, -1, -1)),
+        ("trail", with(-1, 0, old)),
+        ("stale", with(0, -1, old)),
+        ("both", with(-1, -1, old)),
+        ("old", with(0, 0, old - 1)),
+        ("zero", with(0, 0, 0)),
+        ("negative", with(0, 0, -1)),
         ("min", with(0, 0, i64::MIN)),
     ] {
         assert!(bad.is_err(), "{name}");
     }
-    assert!(with(5, -1, 5).is_err());
-    assert!(with(-1, 5, 5).is_err());
-    assert!(with(5, 5, -1).is_err());
+    assert!(with(5, -1, old).is_err());
+    assert!(with(-1, 5, old).is_err());
     // The trail length keeps its own bound: at the maximum is fine, one more is not.
     let trail = |n: usize| {
         convert_check(&ConvertConfig {

@@ -28,10 +28,10 @@
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
     map_position, position_valid, targets_push, MapPos, Target, TargetSet, IDENT_CONFLICT,
-    IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS, NO_ALT, NO_IDENT,
-    NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
-    T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD, T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES,
-    T_UNCERTAIN,
+    IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS, MEAS_OLD_S,
+    NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT,
+    T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
+    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -395,7 +395,7 @@ pub struct ConvertConfig {
     pub reacq_window_s: u16,
     /// A track whose newest measurement is this old (ns before the time asked) or older carries
     /// the `OLD nn` tag. Not a profile field: one boundary for every profile (design note
-    /// ca-coast-age, 2026-12-01, OA-DSP-099). Not negative.
+    /// ca-coast-age, 2026-12-01, OA-DSP-099). Not below 30 s (`MEAS_OLD_S`).
     pub meas_old_ns: i64,
 }
 
@@ -414,9 +414,13 @@ pub fn convert_check(cfg: &ConvertConfig) -> Result<(), RowsError> {
     if usize::from(cfg.trail_n) > MAX_TRAIL {
         return Err(RowsError::Config("trail length above the maximum"));
     }
-    if cfg.trail_step_ns < 0 || cfg.stale_ns < 0 || cfg.meas_old_ns < 0 {
+    if cfg.trail_step_ns < 0 || cfg.stale_ns < 0 {
+        return Err(RowsError::Config("a trail step or stale time below zero"));
+    }
+    // The old mark carries a whole-second age of at least `MEAS_OLD_S` (the display refuses less).
+    if cfg.meas_old_ns < i64::from(MEAS_OLD_S) * NS_PER_S {
         return Err(RowsError::Config(
-            "a trail step, stale time or old-measurement time below zero",
+            "an old-measurement time below the old boundary (30 s)",
         ));
     }
     if cfg.reacq_window_s > MAX_REACQ_AGE_S {

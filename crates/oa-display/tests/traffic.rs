@@ -1889,6 +1889,7 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     }
     for flag in [T_MEASUREMENT_OLD, T_MEASUREMENT_AGE_UNKNOWN] {
         t.flags = flag;
+        t.meas_age_s = MEAS_OLD_S;
         assert!(targets_push(&mut set, &t).is_ok(), "{flag}");
     }
 }
@@ -2031,6 +2032,7 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
         T_MEASUREMENT_OLD,
         T_MEASUREMENT_AGE_UNKNOWN,
     ];
+    t.meas_age_s = MEAS_OLD_S;
     for bit in 0..16 {
         t.flags = 1 << bit;
         assert_eq!(accepted(&t), known.contains(&(1 << bit)), "bit {bit}");
@@ -2069,4 +2071,34 @@ fn only_a_real_old_age_follows_old_in_a_tag_line() {
     ] {
         assert!(!is_tag_line(&format!("OLD {bad}")), "{bad:?}");
     }
+}
+
+// A target flagged old is at least as old as the boundary and no older than `99+`; the age of
+// 29 is refused, 30 accepted, 100 accepted, 101 refused. An age beyond the field is drawn `99+`.
+// REQ: OA-DSP-099
+#[test]
+fn the_old_flag_needs_an_age_from_the_boundary_to_the_largest() {
+    assert_eq!((MEAS_OLD_S, MEAS_AGE_99_PLUS), (30, 100));
+    let mut t = measured(1);
+    t.flags = T_MEASUREMENT_OLD;
+    for (age, ok) in [
+        (0, false),
+        (29, false),
+        (30, true),
+        (31, true),
+        (99, true),
+        (100, true),
+        (101, false),
+        (u16::MAX, false),
+    ] {
+        t.meas_age_s = age;
+        assert_eq!(accepted(&t), ok, "{age}");
+    }
+    assert_eq!(tags_aged(T_MEASUREMENT_OLD, u16::MAX), "OLD 99+");
+    // Without the old flag the age is not looked at.
+    t.flags = T_COAST;
+    t.meas_age_s = 0;
+    assert!(accepted(&t));
+    t.flags = T_MEASUREMENT_AGE_UNKNOWN;
+    assert!(accepted(&t));
 }
