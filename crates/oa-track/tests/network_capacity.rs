@@ -450,6 +450,7 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
+    cfg.hold_same_bucket = true;
     fusion_new_network(&cfg, sites).unwrap()
 }
 

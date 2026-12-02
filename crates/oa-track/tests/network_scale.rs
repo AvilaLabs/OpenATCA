@@ -518,7 +518,7 @@ fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun 
             }
         }
     }
-    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut f = network_fusion_with(&w.sites, true, 4096, true);
     let mut out = big_output();
     drive(&mut f, &w, &plots, t_end_s, &mut out);
     TwoUnitRun {

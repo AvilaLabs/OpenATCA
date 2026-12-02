@@ -190,6 +190,10 @@ pub struct FusionConfig {
     pub association_diagnostics: bool,
     /// Write the bounded, decision-inert association-forensics sidecar.
     pub association_forensics: bool,
+    /// Hold, once, the confirmation of an anonymous candidate that agrees with a track another
+    /// radar made in the same bucket (see `plan_holds`). Off by default: OA-TRK-323 keeps both
+    /// source hypotheses of two radars that start cold, and its tests say so.
+    pub hold_same_bucket: bool,
 }
 
 /// The design's values on a tracker configuration.
@@ -208,6 +212,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
+        hold_same_bucket: false,
     }
 }
 
@@ -4596,7 +4601,7 @@ fn candidate_agreement(nt: &NewTrack, c: &Cand) -> Option<f64> {
 /// as it always did, and is counted. Charged to the initiation budget.
 fn plan_holds(f: &mut Fusion, radar: usize, now_scan: Option<i64>) {
     f.hold_plan.clear();
-    if f.new_tracks.is_empty() {
+    if !f.cfg.hold_same_bucket || f.new_tracks.is_empty() {
         return;
     }
     let (init_m, init_n) = (f.cfg.init_m, i64::from(f.cfg.init_n));
@@ -9507,6 +9512,7 @@ mod tests {
     /// Radar 0's candidate confirmed in this bucket; returns the fusion and the output.
     fn fusion_with_a_new_track() -> (Fusion, TrackOutput) {
         let mut f = make_fusion_radars(2);
+        f.cfg.hold_same_bucket = true;
         let mut out = output_new(1 << 12);
         f.init_work_left = MAX_INIT_WORK;
         assert!(confirm(&mut f, 0, &flying_cand(0, 0), &mut out).is_some());

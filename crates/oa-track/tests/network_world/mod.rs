@@ -148,12 +148,23 @@ pub fn site_plots(
 }
 
 pub fn network_fusion(sites: &[RadarSite], log: bool, max_tracks: usize) -> Fusion {
+    network_fusion_with(sites, log, max_tracks, false)
+}
+
+/// The same with the same-bucket confirmation hold on or off.
+pub fn network_fusion_with(
+    sites: &[RadarSite],
+    log: bool,
+    max_tracks: usize,
+    hold_same_bucket: bool,
+) -> Fusion {
     let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
     tc.out_capacity = 1 << 18;
     tc.max_tracks = max_tracks;
     let mut cfg = fusion_config(tc);
     cfg.registration = false;
     cfg.log_assign = log;
+    cfg.hold_same_bucket = hold_same_bucket;
     fusion_new_network(&cfg, sites).unwrap()
 }
 
