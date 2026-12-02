@@ -1,0 +1,324 @@
+//! Start-time memory guard. Every preallocated table is written once, a page at a time, before
+//! the first input is admitted, so a machine short of memory fails at start and not mid-shift.
+//! Linux commits physical pages on first write; reserving capacity alone proves nothing.
+//!
+//! Safe Rust only: the spare capacity of a `Vec` is written with zeroed `MaybeUninit` values.
+//! Existing elements and `len` are never touched. A failed page commit cannot be caught in the
+//! process; the cgroup ceiling in the deployment unit turns it into a visible start failure.
+
+use std::mem::{size_of, MaybeUninit};
+
+/// Page size assumed for the stride. 4 KiB is the smallest page in use; a larger real page is
+/// only touched more often than needed.
+pub const PAGE_BYTES: usize = 4096;
+
+/// Run-time switch, carried beside the run profile until it can live inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryGuardProfile {
+    /// Write every page of every reserved table before admitting input.
+    pub prefault_at_start: bool,
+    /// Cgroup `MemoryMax` of the session unit, when known, for the start-time line.
+    pub ceiling_bytes: Option<u64>,
+}
+
+impl Default for MemoryGuardProfile {
+    fn default() -> Self {
+        Self {
+            prefault_at_start: false,
+            ceiling_bytes: None,
+        }
+    }
+}
+
+/// What one table reserved and what was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableReport {
+    /// Bytes of the whole reservation (`capacity * size_of::<T>()`).
+    pub reserved_bytes: usize,
+    /// Bytes of spare capacity, the part prefault writes over.
+    pub spare_bytes: usize,
+    /// Pages covered: `ceil(spare_bytes / PAGE_BYTES)`.
+    pub pages: usize,
+    /// Slot writes issued to cover those pages.
+    pub writes: usize,
+}
+
+/// A table that can be prefaulted.
+pub trait Prefault {
+    /// Bytes reserved by the table, measured from its capacity; writes nothing.
+    fn reserved_bytes(&self) -> usize;
+    fn prefault(&mut self) -> TableReport;
+}
+
+/// Slots between writes so that every page of the spare region holds at least one written byte.
+fn stride_slots(size: usize) -> usize {
+    (PAGE_BYTES / size).max(1)
+}
+
+impl<T> Prefault for Vec<T> {
+    fn reserved_bytes(&self) -> usize {
+        self.capacity().saturating_mul(size_of::<T>())
+    }
+
+    fn prefault(&mut self) -> TableReport {
+        let size = size_of::<T>();
+        let reserved_bytes = self.capacity().saturating_mul(size);
+        let spare_bytes = (self.capacity() - self.len()).saturating_mul(size);
+        let pages = spare_bytes.div_ceil(PAGE_BYTES);
+        let mut writes = 0;
+        if size != 0 {
+            let spare = self.spare_capacity_mut();
+            let last = spare.len();
+            let stride = stride_slots(size);
+            let mut index = 0;
+            while index < last {
+                spare[index] = MaybeUninit::zeroed();
+                writes += 1;
+                index += stride;
+            }
+            // The final slot closes the tail page when the stride skipped past it.
+            if last > 0 && (last - 1) % stride != 0 {
+                spare[last - 1] = MaybeUninit::zeroed();
+                writes += 1;
+            }
+        }
+        TableReport {
+            reserved_bytes,
+            spare_bytes,
+            pages,
+            writes,
+        }
+    }
+}
+
+/// Owner of preallocated tables: lists each one, by name, to the visitor. The memory report of
+/// the scale tool reads the same list.
+pub trait ReservedTables {
+    fn visit_tables(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn Prefault));
+}
+
+/// Totals across every table, with per-table lines in visit order.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PrefaultReport {
+    pub tables: Vec<(&'static str, TableReport)>,
+    pub reserved_bytes: usize,
+    pub prefaulted_bytes: usize,
+}
+
+/// Total reserved bytes, without writing anything.
+pub fn reserved_bytes(owner: &mut dyn ReservedTables) -> usize {
+    let mut total = 0usize;
+    owner.visit_tables(&mut |_, table| {
+        total = total.saturating_add(table.reserved_bytes());
+    });
+    total
+}
+
+/// Write every page of every table once. Call after the runtime is built, before input.
+pub fn prefault_all(owner: &mut dyn ReservedTables) -> PrefaultReport {
+    let mut report = PrefaultReport::default();
+    owner.visit_tables(&mut |name, table| {
+        let table_report = table.prefault();
+        report.reserved_bytes = report
+            .reserved_bytes
+            .saturating_add(table_report.reserved_bytes);
+        report.prefaulted_bytes = report
+            .prefaulted_bytes
+            .saturating_add(table_report.spare_bytes);
+        report.tables.push((name, table_report));
+    });
+    report
+}
+
+/// One start-time line for the technician: reserved, prefaulted, ceiling and headroom.
+pub fn start_line(report: &PrefaultReport, profile: &MemoryGuardProfile) -> String {
+    let ceiling = match profile.ceiling_bytes {
+        Some(bytes) => format!("ceiling={bytes}"),
+        None => "ceiling=unknown".to_string(),
+    };
+    let headroom = match profile.ceiling_bytes {
+        Some(bytes) => format!(
+            " headroom={}",
+            i128::from(bytes) - report.reserved_bytes as i128
+        ),
+        None => String::new(),
+    };
+    format!(
+        "memory: reserved={} prefaulted={} {ceiling}{headroom}",
+        report.reserved_bytes, report.prefaulted_bytes
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_with(cap: usize, len: usize) -> Vec<u64> {
+        let mut v = Vec::with_capacity(cap);
+        v.extend((0..len as u64).map(|i| i * 3 + 1));
+        v
+    }
+
+    #[test]
+    fn profile_default_is_off() {
+        let p = MemoryGuardProfile::default();
+        assert!(!p.prefault_at_start);
+        assert_eq!(p.ceiling_bytes, None);
+    }
+
+    #[test]
+    fn page_counts_at_and_around_each_boundary() {
+        // u64 slots: 512 per page.
+        for (spare, pages) in [
+            (0, 0),
+            (1, 1),
+            (511, 1),
+            (512, 1),
+            (513, 2),
+            (1024, 2),
+            (1025, 3),
+        ] {
+            let mut v = vec_with(spare, 0);
+            let cap = v.capacity();
+            let r = v.prefault();
+            assert_eq!(r.spare_bytes, cap * 8);
+            assert_eq!(r.pages, (cap * 8).div_ceil(PAGE_BYTES));
+            if cap == spare {
+                assert_eq!(r.pages, pages);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_pages_for_known_spare() {
+        let mut v: Vec<u8> = Vec::with_capacity(3 * PAGE_BYTES);
+        let cap = v.capacity();
+        let r = v.prefault();
+        assert_eq!(r.spare_bytes, cap);
+        assert_eq!(r.pages, cap.div_ceil(PAGE_BYTES));
+        let mut w: Vec<u8> = Vec::with_capacity(PAGE_BYTES + 1);
+        let r = w.prefault();
+        assert_eq!(r.pages, w.capacity().div_ceil(PAGE_BYTES));
+        assert!(r.pages >= 2);
+    }
+
+    #[test]
+    fn full_vec_and_zero_capacity_touch_nothing() {
+        let mut full = vec_with(100, 0);
+        full.extend(0..full.capacity() as u64);
+        assert_eq!(full.len(), full.capacity());
+        let r = full.prefault();
+        assert_eq!((r.spare_bytes, r.pages, r.writes), (0, 0, 0));
+        assert_eq!(r.reserved_bytes, full.capacity() * 8);
+
+        let mut empty: Vec<u64> = Vec::new();
+        let r = empty.prefault();
+        assert_eq!(
+            r,
+            TableReport {
+                reserved_bytes: 0,
+                spare_bytes: 0,
+                pages: 0,
+                writes: 0
+            }
+        );
+    }
+
+    #[test]
+    fn len_and_contents_are_unchanged() {
+        let mut v = vec_with(5000, 1234);
+        let before = v.clone();
+        let cap = v.capacity();
+        let r = v.prefault();
+        assert_eq!(v, before);
+        assert_eq!(v.len(), 1234);
+        assert_eq!(v.capacity(), cap);
+        assert_eq!(r.spare_bytes, (cap - 1234) * 8);
+    }
+
+    #[test]
+    fn writes_cover_stride_and_tail() {
+        // 512 u64 slots a page: 1 spare slot -> 1 write; 513 -> slots 0, 512 -> 2.
+        let mut v: Vec<u64> = Vec::with_capacity(513);
+        let cap = v.capacity();
+        let r = v.prefault();
+        // writes at 0, 512, ... plus the tail slot when it is not on the stride.
+        let expect = (cap - 1) / 512 + 1 + usize::from((cap - 1) % 512 != 0);
+        assert_eq!(r.writes, expect);
+        let mut one: Vec<u64> = Vec::with_capacity(1);
+        assert_eq!(one.prefault().writes, 1);
+    }
+
+    #[test]
+    fn large_elements_are_written_every_slot() {
+        let mut v: Vec<[u8; 8192]> = Vec::with_capacity(3);
+        let cap = v.capacity();
+        let r = v.prefault();
+        assert_eq!(r.writes, cap);
+        assert_eq!(r.pages, cap * 2);
+    }
+
+    #[test]
+    fn zero_sized_elements_touch_nothing() {
+        let mut v: Vec<()> = Vec::with_capacity(10);
+        let r = v.prefault();
+        assert_eq!(
+            (r.reserved_bytes, r.spare_bytes, r.pages, r.writes),
+            (0, 0, 0, 0)
+        );
+    }
+
+    struct Owner {
+        a: Vec<u64>,
+        b: Vec<u8>,
+    }
+
+    impl ReservedTables for Owner {
+        fn visit_tables(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn Prefault)) {
+            visit("a", &mut self.a);
+            visit("b", &mut self.b);
+        }
+    }
+
+    #[test]
+    fn totals_sum_across_tables() {
+        let mut o = Owner {
+            a: vec_with(1000, 10),
+            b: Vec::with_capacity(5000),
+        };
+        let (ca, cb) = (o.a.capacity(), o.b.capacity());
+        let r = prefault_all(&mut o);
+        assert_eq!(r.tables.len(), 2);
+        assert_eq!(r.tables[0].0, "a");
+        assert_eq!(r.reserved_bytes, ca * 8 + cb);
+        assert_eq!(r.prefaulted_bytes, (ca - 10) * 8 + cb);
+        assert_eq!(reserved_bytes(&mut o), ca * 8 + cb);
+        assert_eq!(o.a.len(), 10);
+    }
+
+    #[test]
+    fn start_line_text() {
+        let report = PrefaultReport {
+            tables: Vec::new(),
+            reserved_bytes: 1000,
+            prefaulted_bytes: 900,
+        };
+        let known = MemoryGuardProfile {
+            prefault_at_start: true,
+            ceiling_bytes: Some(1250),
+        };
+        assert_eq!(
+            start_line(&report, &known),
+            "memory: reserved=1000 prefaulted=900 ceiling=1250 headroom=250"
+        );
+        assert_eq!(
+            start_line(&report, &MemoryGuardProfile::default()),
+            "memory: reserved=1000 prefaulted=900 ceiling=unknown"
+        );
+        let tight = MemoryGuardProfile {
+            prefault_at_start: true,
+            ceiling_bytes: Some(900),
+        };
+        assert!(start_line(&report, &tight).ends_with("headroom=-100"));
+    }
+}

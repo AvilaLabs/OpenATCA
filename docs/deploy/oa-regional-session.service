@@ -1,0 +1,19 @@
+# Systemd unit for the regional session. Install under /etc/systemd/system/ and edit the
+# placeholders. See docs/MEMORY_GUARD.md.
+[Unit]
+Description=OpenATCA regional session
+After=network.target
+
+[Service]
+Type=simple
+# PLACEHOLDER: the installed binary and its arguments.
+ExecStart=/usr/local/bin/oa-regional-session
+Restart=no
+
+# Memory ceiling. PLACEHOLDER values: set MemoryMax to the measured peak resident size of the
+# session plus 25 percent, and MemoryHigh a little below it (about 95 percent of MemoryMax).
+# Example for a 4 GiB measured peak: MemoryMax=5G, MemoryHigh=4750M.
+MemoryMax=8G
+MemoryHigh=7600M
+# No swap: the session's pages stay in RAM, as mlockall would keep them, without unsafe code.
+MemorySwapMax=0

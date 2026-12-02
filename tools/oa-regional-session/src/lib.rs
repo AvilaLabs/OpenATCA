@@ -21,6 +21,7 @@ pub mod final_monitor;
 pub mod flight;
 pub mod input;
 mod map;
+pub mod memory_guard;
 pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;
