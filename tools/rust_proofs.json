@@ -2218,6 +2218,7 @@
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
       "memory_mib": 15360,
+      "solver": "minisat",
       "tier": "nightly",
       "ci_seconds": 170,
       "ci_seconds_source": "ci"
@@ -2242,6 +2243,7 @@
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
       "memory_mib": 15360,
+      "solver": "minisat",
       "tier": "nightly",
       "ci_seconds": 169,
       "ci_seconds_source": "ci"
