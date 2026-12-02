@@ -342,17 +342,37 @@ fn parse_anchor(text: &str) -> Result<Anchor, String> {
     let Some((lat, lon)) = text.split_once(',') else {
         return Ok(Anchor::Target(parse_address(text, "RBL")?));
     };
-    let e7 = |s: &str, limit: f64| {
-        s.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && v.abs() <= limit)
-            .map(|v| (v * 1e7).round() as i32)
-            .ok_or_else(|| "RBL point must be lat,lon in decimal degrees".to_owned())
+    let bad = || "RBL point must be lat,lon in decimal degrees".to_owned();
+    let (lat_e7, lon_e7) = (
+        parse_degrees_e7(lat, 90).ok_or_else(bad)?,
+        parse_degrees_e7(lon, 180).ok_or_else(bad)?,
+    );
+    Ok(Anchor::Point { lat_e7, lon_e7 })
+}
+
+/// Decimal degrees as 1e-7 degree, by integer arithmetic (no float is read): an optional sign, at
+/// least one digit, and up to seven fraction digits; no more than `limit` degrees.
+fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    Ok(Anchor::Point {
-        lat_e7: e7(lat, 90.0)?,
-        lon_e7: e7(lon, 180.0)?,
-    })
+    let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || frac.len() > 7
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<i32>().ok()?;
+    let mut fraction = 0i32;
+    for (i, b) in frac.bytes().enumerate() {
+        let place = 10i32.pow(6 - u32::try_from(i).ok()?);
+        fraction += i32::from(b - b'0') * place;
+    }
+    let value = whole.checked_mul(10_000_000)?.checked_add(fraction)?;
+    (value <= limit.checked_mul(10_000_000)?).then_some(if negative { -value } else { value })
 }
 
 /// A halo radius in nautical miles, to 0.1, as tenths.
