@@ -1519,7 +1519,7 @@ fn not_applied_scenario(
     } else {
         kani::any()
     };
-    t.snaps[0] = snap_take(t, PROOF_SLOT);
+    t.snaps.push(snap_take(t, PROOF_SLOT));
     t.snap_free.clear();
     t.mv_snap[PROOF_SLOT] = 0;
     let original = t.snaps[0];
@@ -1896,7 +1896,7 @@ fn snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns
     let snap = snap_of_txn(&track_txn(&t, PROOF_SLOT));
     t.mv_on[PROOF_SLOT] = 1;
     t.mv_live = 1;
-    t.snaps[0] = snap;
+    t.snaps.push(snap);
     t.snap_free.clear();
     t.mv_snap[PROOF_SLOT] = 0;
     // The move changes every column of the track; the fusion layer writes its two columns.

@@ -162,10 +162,15 @@ pub struct Tracker {
     mv_resync_until_ns: Vec<i64>,
     /// The pool entry holding the state from before the move, [`NO_SNAP`] if there is none.
     mv_snap: Vec<u32>,
-    /// The pool of rollback snapshots: `confirm_pool` entries (at most `max_tracks`).
+    /// The pool of rollback snapshots: room reserved for `confirm_pool` entries (at most
+    /// `max_tracks`), written one at a time as moves first need them, so `snaps.len()` is the
+    /// number of entries ever issued and a pool nobody has used touches none of its pages.
     snaps: Vec<TrackSnap>,
-    /// Free pool entries (a stack, so reuse order is fixed).
+    /// Pool entries given back (a stack, so reuse order is fixed): issued again before any
+    /// entry that was never issued.
     snap_free: Vec<u32>,
+    /// The pool's size: the most entries `snaps` can hold, reserved at construction.
+    snap_pool: usize,
     /// Tracks with an unconfirmed move now.
     mv_live: usize,
     /// The large-move rule is on for the decision being made: only the first decision of an
@@ -221,8 +226,9 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
             t.mv_resync_until_ns.len(),
         )?,
         mv_snap: crate::checkpoint_vec(&t.mv_snap, t.mv_snap.len())?,
-        snaps: crate::checkpoint_vec(&t.snaps, t.snaps.len())?,
-        snap_free: crate::checkpoint_vec(&t.snap_free, t.snaps.len())?,
+        snaps: crate::checkpoint_vec(&t.snaps, t.snap_pool)?,
+        snap_free: crate::checkpoint_vec(&t.snap_free, t.snap_pool)?,
+        snap_pool: t.snap_pool,
         mv_live: t.mv_live,
         hold_on: t.hold_on,
         free: crate::checkpoint_vec(&t.free, t.key.len())?,
@@ -332,8 +338,9 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         mv_old_vote_ns: vec![NO_VOTE_NS; n],
         mv_resync_until_ns: vec![i64::MIN; n],
         mv_snap: vec![NO_SNAP; n],
-        snaps: vec![blank_snap(); pool_n],
-        snap_free: (0..pool_n as u32).rev().collect(),
+        snaps: Vec::with_capacity(pool_n),
+        snap_free: Vec::with_capacity(pool_n),
+        snap_pool: pool_n,
         mv_live: 0,
         hold_on: false,
         // Popped from the end: slot 0 first.
@@ -1278,6 +1285,22 @@ fn move_snap_ix(t: &Tracker, slot: usize) -> Option<usize> {
     }
 }
 
+/// The next pool entry: the one given back last, else the lowest never issued (the order an
+/// eagerly filled free stack gave, `OracleSnapPool` in the tests), `None` with the pool full. A
+/// never-issued entry is written blank here, inside the capacity reserved at construction, so
+/// nothing allocates and the pages of entries no move ever needed are never written.
+fn snap_acquire(t: &mut Tracker) -> Option<u32> {
+    if let Some(i) = t.snap_free.pop() {
+        return Some(i);
+    }
+    if t.snaps.len() < t.snap_pool {
+        let i = t.snaps.len() as u32;
+        t.snaps.push(blank_snap());
+        return Some(i);
+    }
+    None
+}
+
 /// Gives the track's snapshot back to the pool.
 fn release_snap(t: &mut Tracker, slot: usize) {
     if let Some(i) = move_snap_ix(t, slot) {
@@ -1341,7 +1364,7 @@ fn start_move(
     put(&mut t.mv_on, slot, 1);
     t.mv_live += 1;
     t.stats.moves_peak_active = t.stats.moves_peak_active.max(t.mv_live as u64);
-    match t.snap_free.pop() {
+    match snap_acquire(t) {
         Some(i) => {
             if let Some(e) = t.snaps.get_mut(i as usize) {
                 *e = *before;
@@ -3148,10 +3171,65 @@ mod tests {
         // under 0.04 bytes per track; the rollback pool is explicitly zero here. This is a bound
         // on initialized Vec element payload, not allocator reservation or process memory.
         assert!(per_track(large, 38_000) < 2_323.0);
-        assert_eq!(
-            payload(4096, CONFIRM_POOL) - small,
-            CONFIRM_POOL * (core::mem::size_of::<TrackSnap>() + core::mem::size_of::<u32>())
-        );
+        // The pool is reserved, not written: no entry holds a payload until a move takes it.
+        assert_eq!(payload(4096, CONFIRM_POOL), small);
+    }
+
+    /// The pool as it was built before entries were written on first use: every entry written at
+    /// construction and a free stack filled in descending order, so entry 0 came out first.
+    struct OracleSnapPool {
+        free: Vec<u32>,
+    }
+
+    impl OracleSnapPool {
+        fn new(n: usize) -> Self {
+            Self {
+                free: (0..n as u32).rev().collect(),
+            }
+        }
+    }
+
+    // REQ: OA-TRK-042
+    #[test]
+    fn the_lazily_written_snapshot_pool_issues_the_entries_the_eager_pool_did() {
+        for n in [0usize, 1, 3, 64] {
+            let mut t = tracker_new(&TrackerConfig {
+                max_tracks: 64,
+                out_capacity: 16,
+                log_capacity: 16,
+                confirm_pool: n,
+                ..DEFAULT_CONFIG
+            })
+            .unwrap();
+            let mut oracle = OracleSnapPool::new(n.min(64));
+            let mut held: Vec<u32> = Vec::new();
+            let mut x = 0x2545_f491_4f6c_dd1du64 ^ n as u64;
+            let mut empties = 0;
+            for _ in 0..5_000 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                if x % 5 < 3 {
+                    let (got, want) = (snap_acquire(&mut t), oracle.free.pop());
+                    assert_eq!(got, want);
+                    match got {
+                        Some(i) => held.push(i),
+                        None => empties += 1,
+                    }
+                } else if !held.is_empty() {
+                    let i = held.swap_remove((x >> 8) as usize % held.len());
+                    t.snap_free.push(i);
+                    oracle.free.push(i);
+                }
+                // Entries are written only as issued, never past the reserved room.
+                assert!(t.snaps.len() <= n);
+                assert!(t.snaps.capacity() >= n);
+            }
+            // A pool that ran dry said so on every extra ask, for the move to count.
+            assert!(n == 64 || empties > 0);
+        }
+        let t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        assert!(t.snaps.is_empty() && t.snap_free.is_empty());
     }
 
     // REQ: OA-TRK-355
