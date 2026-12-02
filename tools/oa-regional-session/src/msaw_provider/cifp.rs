@@ -27,14 +27,19 @@
 //! has a SID (a runway transition of one) or is the reverse of an approach end, a departure corridor
 //! runs 5 NM from the departure end along the runway heading, 0.3 NM either side widening to 2 NM.
 //!
+//! The file is read as a stream ([`Held::read`]): each record is reduced to what the build needs as it
+//! is decoded (an approach to its runway, final approach fix and angle; a fix to its position) and
+//! dropped, so the memory held is that of the reductions, not of the file.
+//!
 //! Nothing is repaired and nothing is dropped silently: every record or runway end left out is
 //! counted under its reason in [`CifpCounts`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
 
 use oa_arinc424::{
-    altitude_feet, runway_designator, AltitudeDescription, Cifp, FixRef, Leg, Position, Procedure,
-    ProcedureKind, Runway,
+    altitude_feet, runway_designator, AltitudeDescription, FixRef, Item, Leg, Position, Procedure,
+    ProcedureKind, Runway, WaypointKind,
 };
 use oa_msaw::{Corridor, CK_APPROACH, CK_DEPARTURE, CK_RUNWAY};
 
@@ -108,9 +113,12 @@ pub struct CifpCounts {
     pub refused_corridor_capacity: u64,
     /// Approach corridors whose final approach fix the file does not place: 5 NM is taken.
     pub default_fix_unplaced: u64,
-    /// Approach corridors whose final approach fix is placed outside 1 to 5 NM of the threshold:
+    /// Approach corridors whose final approach fix is placed nearer than 1 NM to the threshold:
     /// 5 NM is taken.
-    pub default_fix_out_of_range: u64,
+    pub default_fix_too_near: u64,
+    /// Approach corridors whose final approach fix is placed farther than 5 NM from the threshold:
+    /// 5 NM is taken (the box is not made longer than the capture rule allows).
+    pub default_fix_beyond_5_nm: u64,
     /// Approach corridors with no published final approach angle (3 degrees taken) and none
     /// with a threshold crossing height (50 ft taken).
     pub default_path_angle: u64,
@@ -236,123 +244,249 @@ fn leg_floor_ft(leg: &Leg) -> Option<i32> {
     alt.and_then(altitude_feet)
 }
 
-/// The file's records by airport and fix, built once: the lookups below are by key, not by scan.
+/// One approach, reduced to what a corridor needs: the runway it names, the altitude at its final
+/// approach fix and the fix, the lowest published angle of its final approach legs.
 // A7.2: cold struct, size guard waived
-struct Index<'a> {
-    airports: BTreeMap<&'a str, &'a oa_arinc424::Airport>,
-    runways: BTreeMap<&'a str, Vec<&'a Runway>>,
-    approaches: BTreeMap<&'a str, Vec<&'a Procedure>>,
-    sids: BTreeMap<&'a str, Vec<&'a Procedure>>,
-    terminal_waypoints: BTreeMap<(&'a str, &'a str), Position>,
-    enroute_waypoints: BTreeMap<(&'a str, &'a str), Position>,
-    terminal_ndbs: BTreeMap<(&'a str, &'a str), Position>,
-    ndbs: BTreeMap<(&'a str, &'a str), Position>,
-    vors: BTreeMap<(&'a str, &'a str), Position>,
+#[derive(Debug, Clone, PartialEq)]
+struct Approach {
+    /// `None` for an approach that names no runway (`VOR-A`).
+    runway: Option<String>,
+    faf: Option<Faf>,
+    angle_deg: Option<f64>,
 }
 
-impl<'a> Index<'a> {
-    fn new(c: &'a Cifp) -> Self {
-        let mut ix = Index {
-            airports: BTreeMap::new(),
-            runways: BTreeMap::new(),
-            approaches: BTreeMap::new(),
-            sids: BTreeMap::new(),
-            terminal_waypoints: BTreeMap::new(),
-            enroute_waypoints: BTreeMap::new(),
-            terminal_ndbs: BTreeMap::new(),
-            ndbs: BTreeMap::new(),
-            vors: BTreeMap::new(),
+/// The first leg of an approach coded as its final approach fix that gives an altitude as a floor.
+// A7.2: cold struct, size guard waived
+#[derive(Debug, Clone, PartialEq)]
+struct Faf {
+    floor_ft: i32,
+    fix: Option<FixRef>,
+}
+
+/// What a fix key names: the table a fix is looked up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FixKind {
+    TerminalWaypoint,
+    EnrouteWaypoint,
+    TerminalNdb,
+    Ndb,
+    Vor,
+}
+
+/// A fix as it is looked up: its table and the two parts of its name (airport and identifier for
+/// the terminal ones, identifier and region for the others), padded to five bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct FixKey {
+    kind: FixKind,
+    first: [u8; 5],
+    second: [u8; 5],
+}
+
+impl FixKey {
+    fn new(kind: FixKind, first: &str, second: &str) -> Self {
+        let pad = |s: &str| {
+            let mut out = [b' '; 5];
+            for (o, b) in out.iter_mut().zip(s.bytes()) {
+                *o = b;
+            }
+            out
         };
-        for a in &c.airports {
-            ix.airports.entry(a.ident.as_str()).or_insert(a);
+        FixKey {
+            kind,
+            first: pad(first),
+            second: pad(second),
         }
-        for r in &c.runways {
-            ix.runways
-                .entry(r.airport_ident.as_str())
+    }
+}
+
+/// What the build keeps of the file, reduced as the file is read: the airports, their runways, each
+/// approach as a few values, the runways the SIDs name, and the positions of the fixes. The file's
+/// records are never held, so the whole country takes a few megabytes, not the file's bulk.
+// A7.2: cold struct, size guard waived
+#[derive(Debug, Default)]
+pub struct Held {
+    airports: Vec<oa_arinc424::Airport>,
+    /// The first record of each airport ident, an index into `airports`.
+    first_airport: BTreeMap<String, usize>,
+    runways: BTreeMap<String, Vec<Runway>>,
+    approaches: BTreeMap<String, Vec<Approach>>,
+    /// The runway numbers the SIDs of an airport name by a runway transition (`27L`, `27R`).
+    sid_runways: BTreeMap<String, BTreeSet<String>>,
+    /// Every fix with a position, sorted by key (the first of equal keys is the one the file lists
+    /// first).
+    fixes: Vec<(FixKey, Position)>,
+    refused_records: u64,
+}
+
+impl Held {
+    /// Reads a CIFP from a reader without holding it: see [`oa_arinc424::parse_reader_with`] for
+    /// what is decoded and refused.
+    pub fn read<R: BufRead>(reader: R, source: &str) -> Result<Held, oa_arinc424::Error> {
+        let mut held = Held::default();
+        let cifp = oa_arinc424::parse_reader_with(reader, source, &mut |i| held.absorb(i))?;
+        held.refused_records = (cifp.errors.len() + cifp.errors_dropped) as u64;
+        // Stable, so equal keys stay in the file's order and the first is the one found.
+        held.fixes.sort_by_key(|(k, _)| *k);
+        held.fixes.dedup_by_key(|(k, _)| *k);
+        held.fixes.shrink_to_fit();
+        Ok(held)
+    }
+
+    /// True if the file held at least one airport.
+    pub fn has_airport(&self) -> bool {
+        !self.airports.is_empty()
+    }
+
+    /// The idents of the airports the file marks as having an instrument approach, in file order
+    /// (the real-file run names them).
+    #[cfg(test)]
+    pub(crate) fn ifr_idents(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        self.airports
+            .iter()
+            .filter(|a| a.ifr_capable && seen.insert(a.ident.as_str()))
+            .map(|a| a.ident.clone())
+            .collect()
+    }
+
+    fn absorb(&mut self, item: Item) {
+        match item {
+            Item::Airport(a) => {
+                self.first_airport
+                    .entry(a.ident.clone())
+                    .or_insert(self.airports.len());
+                self.airports.push(a);
+            }
+            Item::Runway(r) => self
+                .runways
+                .entry(r.airport_ident.clone())
                 .or_default()
-                .push(r);
-        }
-        for p in &c.procedures {
-            let by = match p.kind {
-                ProcedureKind::Approach => &mut ix.approaches,
-                ProcedureKind::Sid => &mut ix.sids,
-                ProcedureKind::Star => continue,
-            };
-            by.entry(p.airport_ident.as_str()).or_default().push(p);
-        }
-        for w in &c.terminal_waypoints {
-            ix.terminal_waypoints
-                .entry((w.area.as_str(), w.ident.as_str()))
-                .or_insert(w.position);
-        }
-        for w in &c.enroute_waypoints {
-            ix.enroute_waypoints
-                .entry((w.ident.as_str(), w.icao_region.as_str()))
-                .or_insert(w.position);
-        }
-        for n in &c.terminal_ndbs {
-            if let Some(a) = n.airport_ident.as_deref() {
-                ix.terminal_ndbs
-                    .entry((a, n.ident.as_str()))
-                    .or_insert(n.position);
+                .push(r),
+            Item::VhfNavaid(v) => {
+                if let Some(p) = v.vor_position {
+                    self.fixes
+                        .push((FixKey::new(FixKind::Vor, &v.ident, &v.icao_region), p));
+                }
             }
-        }
-        for n in &c.ndbs {
-            ix.ndbs
-                .entry((n.ident.as_str(), n.icao_region.as_str()))
-                .or_insert(n.position);
-        }
-        for v in &c.vhf_navaids {
-            if let Some(p) = v.vor_position {
-                ix.vors
-                    .entry((v.ident.as_str(), v.icao_region.as_str()))
-                    .or_insert(p);
+            Item::Ndb(n) => self.fixes.push((
+                FixKey::new(FixKind::Ndb, &n.ident, &n.icao_region),
+                n.position,
+            )),
+            Item::TerminalNdb(n) => {
+                if let Some(a) = n.airport_ident.as_deref() {
+                    self.fixes
+                        .push((FixKey::new(FixKind::TerminalNdb, a, &n.ident), n.position));
+                }
             }
+            Item::Waypoint(w) => {
+                let key = match w.kind {
+                    WaypointKind::Enroute => {
+                        FixKey::new(FixKind::EnrouteWaypoint, &w.ident, &w.icao_region)
+                    }
+                    WaypointKind::Terminal => {
+                        FixKey::new(FixKind::TerminalWaypoint, &w.area, &w.ident)
+                    }
+                };
+                self.fixes.push((key, w.position));
+            }
+            Item::Procedure(p) => match p.kind {
+                ProcedureKind::Approach => self
+                    .approaches
+                    .entry(p.airport_ident.clone())
+                    .or_default()
+                    .push(summarize(&p)),
+                ProcedureKind::Sid => {
+                    let named = sid_runways_of(&p);
+                    if !named.is_empty() {
+                        self.sid_runways
+                            .entry(p.airport_ident.clone())
+                            .or_default()
+                            .extend(named);
+                    }
+                }
+                ProcedureKind::Star => {}
+            },
         }
-        ix
     }
 
     /// The position of the fix a leg names, from the terminal waypoints of the airport, the
     /// enroute waypoints, the NDBs and the VORs; `None` if the CIFP does not place it.
     fn fix_position(&self, airport: &str, fix: &FixRef) -> Option<Position> {
         let (id, region) = (fix.ident.as_str(), fix.icao_region.as_str());
-        match (fix.section, fix.subsection) {
-            ('P', 'C') => self.terminal_waypoints.get(&(airport, id)).copied(),
-            ('E', 'A') => self.enroute_waypoints.get(&(id, region)).copied(),
-            ('P', 'N') => self.terminal_ndbs.get(&(airport, id)).copied(),
-            ('D', 'B') => self.ndbs.get(&(id, region)).copied(),
-            ('D', _) => self.vors.get(&(id, region)).copied(),
-            _ => None,
-        }
+        let key = match (fix.section, fix.subsection) {
+            ('P', 'C') => FixKey::new(FixKind::TerminalWaypoint, airport, id),
+            ('E', 'A') => FixKey::new(FixKind::EnrouteWaypoint, id, region),
+            ('P', 'N') => FixKey::new(FixKind::TerminalNdb, airport, id),
+            ('D', 'B') => FixKey::new(FixKind::Ndb, id, region),
+            ('D', _) => FixKey::new(FixKind::Vor, id, region),
+            _ => return None,
+        };
+        let at = self.fixes.binary_search_by_key(&key, |(k, _)| *k).ok()?;
+        self.fixes.get(at).map(|(_, p)| *p)
     }
 
-    fn runways_at(&self, airport: &str) -> &[&'a Runway] {
+    fn runways_at(&self, airport: &str) -> &[Runway] {
         self.runways.get(airport).map_or(&[], Vec::as_slice)
     }
 
-    fn approaches_at(&self, airport: &str) -> &[&'a Procedure] {
+    fn approaches_at(&self, airport: &str) -> &[Approach] {
         self.approaches.get(airport).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// An approach as the build needs it. Its final approach segment is from the final approach fix
+/// leg on (the legs before it carry step-down angles); the angle is the lowest descent angle of a
+/// usable size there.
+fn summarize(p: &Procedure) -> Approach {
+    let mut angle_deg: Option<f64> = None;
+    for rt in &p.routes {
+        let Some(from) = rt.legs.iter().position(|l| l.description[3] == 'F') else {
+            continue;
+        };
+        for a in rt
+            .legs
+            .iter()
+            .skip(from)
+            .filter_map(|l| l.vertical_angle_deg)
+            .filter(|a| (MIN_PATH_ANGLE_DEG..=MAX_PATH_ANGLE_DEG).contains(&-*a))
+        {
+            angle_deg = Some(angle_deg.map_or(-a, |b| b.min(-a)));
+        }
+    }
+    let faf = p
+        .routes
+        .iter()
+        .flat_map(|rt| rt.legs.iter())
+        .filter(|l| l.description[3] == 'F')
+        .find_map(|l| {
+            leg_floor_ft(l).map(|floor_ft| Faf {
+                floor_ft,
+                fix: l.fix.clone(),
+            })
+        });
+    Approach {
+        runway: approach_runway(&p.ident),
+        faf,
+        angle_deg,
     }
 }
 
 /// The runway numbers a SID names by a runway transition (`RW27L` gives `27L`; `RW27B`, both
 /// parallel runways, gives `27L`, `27R` and `27C`).
-fn sid_runways(ix: &Index<'_>, airport: &str) -> BTreeSet<String> {
+fn sid_runways_of(p: &Procedure) -> BTreeSet<String> {
     let mut v = BTreeSet::new();
-    for p in ix.sids.get(airport).map_or(&[][..], Vec::as_slice) {
-        for rt in &p.routes {
-            let Some(rw) = rt.transition.strip_prefix("RW") else {
-                continue;
-            };
-            let rw = rw.trim();
-            if let Some(n) = rw.strip_suffix('B') {
-                for side in ["L", "R", "C"] {
-                    v.insert(format!("{n}{side}"));
-                }
-                v.insert(n.to_string());
-            } else {
-                v.insert(rw.to_string());
+    for rt in &p.routes {
+        let Some(rw) = rt.transition.strip_prefix("RW") else {
+            continue;
+        };
+        let rw = rw.trim();
+        if let Some(n) = rw.strip_suffix('B') {
+            for side in ["L", "R", "C"] {
+                v.insert(format!("{n}{side}"));
             }
+            v.insert(n.to_string());
+        } else {
+            v.insert(rw.to_string());
         }
     }
     v
@@ -361,7 +495,7 @@ fn sid_runways(ix: &Index<'_>, airport: &str) -> BTreeSet<String> {
 /// The direction a runway end lands toward, degrees true: toward the other end's threshold where
 /// the file has it, else the magnetic bearing and the airport's variation.
 fn landing_course(
-    ix: &Index<'_>,
+    ix: &Held,
     airport: &oa_arinc424::Airport,
     r: &Runway,
     designator: &str,
@@ -387,48 +521,32 @@ struct Finals {
     angle_deg: Option<f64>,
 }
 
-fn finals(ix: &Index<'_>, airport: &str, r: &Runway, designator: &str) -> Finals {
+fn finals(ix: &Held, airport: &str, r: &Runway, designator: &str) -> Finals {
     let mut out = Finals {
         any: false,
         fix_altitude_ft: None,
         angle_deg: None,
     };
     for p in ix.approaches_at(airport) {
-        if approach_runway(&p.ident).as_deref() != Some(designator) {
+        if p.runway.as_deref() != Some(designator) {
             continue;
         }
         out.any = true;
-        // The final approach segment only: from the final approach fix leg on (the legs before it
-        // carry step-down angles), a descent angle of a usable size.
-        for rt in &p.routes {
-            let Some(from) = rt.legs.iter().position(|l| l.description[3] == 'F') else {
-                continue;
-            };
-            for a in rt
-                .legs
-                .iter()
-                .skip(from)
-                .filter_map(|l| l.vertical_angle_deg)
-                .filter(|a| (MIN_PATH_ANGLE_DEG..=MAX_PATH_ANGLE_DEG).contains(&-*a))
-            {
-                out.angle_deg = Some(out.angle_deg.map_or(-a, |b| b.min(-a)));
-            }
+        if let Some(a) = p.angle_deg {
+            out.angle_deg = Some(out.angle_deg.map_or(a, |b| b.min(a)));
         }
-        let faf = p
-            .routes
-            .iter()
-            .flat_map(|rt| rt.legs.iter())
-            .filter(|l| l.description[3] == 'F')
-            .find_map(|l| leg_floor_ft(l).map(|ft| (ft, l)));
-        if let Some((ft, leg)) = faf {
-            let dist = leg
+        if let Some(faf) = &p.faf {
+            let dist = faf
                 .fix
                 .as_ref()
                 .and_then(|f| ix.fix_position(airport, f))
                 .map(|pos| distance_m(&r.threshold, &pos));
             // The lowest altitude wins; its distance goes with it.
-            if out.fix_altitude_ft.is_none_or(|(low, _)| ft < low) {
-                out.fix_altitude_ft = Some((ft, dist));
+            if out
+                .fix_altitude_ft
+                .is_none_or(|(low, _)| faf.floor_ft < low)
+            {
+                out.fix_altitude_ft = Some((faf.floor_ft, dist));
             }
         }
     }
@@ -459,7 +577,7 @@ impl Maker<'_> {
     }
 
     /// The corridors of one airport; `full` adds the departure corridors.
-    fn airport(&mut self, ix: &Index<'_>, apt: &oa_arinc424::Airport, full: bool) {
+    fn airport(&mut self, ix: &Held, apt: &oa_arinc424::Airport, full: bool) {
         let airport = apt.ident.as_str();
         self.counts.airports_in_scope += 1;
         let mut with_approach: BTreeSet<String> = BTreeSet::new();
@@ -483,8 +601,11 @@ impl Maker<'_> {
             };
             let faf_nm = match dist.map(|d| d / NM_M) {
                 Some(nm) if (FAF_MIN_NM..=DEFAULT_FAF_NM).contains(&nm) => nm,
-                Some(_) => {
-                    self.counts.default_fix_out_of_range += 1;
+                Some(nm) => {
+                    match nm.partial_cmp(&FAF_MIN_NM) {
+                        Some(core::cmp::Ordering::Less) => self.counts.default_fix_too_near += 1,
+                        _ => self.counts.default_fix_beyond_5_nm += 1,
+                    }
                     DEFAULT_FAF_NM
                 }
                 None => {
@@ -525,7 +646,7 @@ impl Maker<'_> {
         }
         // An approach that names no runway cannot be given a capture box.
         for p in ix.approaches_at(airport) {
-            if approach_runway(&p.ident).is_none() {
+            if p.runway.is_none() {
                 self.counts.refused_approach_no_runway += 1;
             }
         }
@@ -535,26 +656,27 @@ impl Maker<'_> {
     /// The strips along runways and, for a named airport, the departure corridors.
     fn strips_and_departures(
         &mut self,
-        ix: &Index<'_>,
+        ix: &Held,
         apt: &oa_arinc424::Airport,
         full: bool,
         with_approach: &BTreeSet<String>,
     ) {
         let airport = apt.ident.as_str();
+        let no_sids = BTreeSet::new();
         let sids = if full {
-            sid_runways(ix, airport)
+            ix.sid_runways.get(airport).unwrap_or(&no_sids)
         } else {
-            BTreeSet::new()
+            &no_sids
         };
-        let any_approach: BTreeSet<String> = ix
+        let any_approach: BTreeSet<&str> = ix
             .approaches_at(airport)
             .iter()
-            .filter_map(|p| approach_runway(&p.ident))
+            .filter_map(|p| p.runway.as_deref())
             .collect();
         for r in ix.runways_at(airport) {
             let designator = runway_designator(r);
             let reverse_of_approach =
-                opposite_designator(designator).is_some_and(|o| any_approach.contains(&o));
+                opposite_designator(designator).is_some_and(|o| any_approach.contains(o.as_str()));
             let departs = full && (reverse_of_approach || sids.contains(designator));
             if !(departs || with_approach.contains(designator)) {
                 continue;
@@ -641,7 +763,7 @@ fn e7(deg: f64) -> i32 {
 }
 
 /// The terminal areas of every airport with an approach, sorted by latitude.
-fn airport_areas(c: &Cifp, p: &CifpParams<'_>, counts: &mut CifpCounts) -> Vec<AirportArea> {
+fn airport_areas(c: &Held, p: &CifpParams<'_>, counts: &mut CifpCounts) -> Vec<AirportArea> {
     let mut out: Vec<AirportArea> = Vec::new();
     for a in c.airports.iter().filter(|a| a.ifr_capable) {
         counts.airports_with_approach += 1;
@@ -667,15 +789,14 @@ fn airport_areas(c: &Cifp, p: &CifpParams<'_>, counts: &mut CifpCounts) -> Vec<A
     out
 }
 
-/// The airport areas and corridors of `c`. A named airport the file does not hold is an error: a
+/// The airport areas and corridors of what was read. A named airport the file does not hold is an error: a
 /// configuration naming it would otherwise run with no corridors, silently.
-pub fn build(c: &Cifp, p: &CifpParams<'_>) -> Result<CifpBuild, String> {
+pub fn build(c: &Held, p: &CifpParams<'_>) -> Result<CifpBuild, String> {
     let mut counts = CifpCounts {
-        refused_records: (c.errors.len() + c.errors_dropped) as u64,
+        refused_records: c.refused_records,
         ..CifpCounts::default()
     };
     let airports = airport_areas(c, p, &mut counts);
-    let ix = Index::new(c);
     let mut maker = Maker {
         half_width_nm: p.approach_half_width_nm,
         accepts: p.accepts,
@@ -684,10 +805,14 @@ pub fn build(c: &Cifp, p: &CifpParams<'_>) -> Result<CifpBuild, String> {
         counts,
     };
     for name in p.named {
-        let Some(apt) = ix.airports.get(name.as_str()) else {
+        let Some(apt) = c
+            .first_airport
+            .get(name.as_str())
+            .and_then(|&i| c.airports.get(i))
+        else {
             return Err(format!("the CIFP has no airport {name}"));
         };
-        maker.airport(&ix, apt, true);
+        maker.airport(c, apt, true);
     }
     if let Some((s, n, w, e)) = p.area {
         for a in &c.airports {
@@ -699,7 +824,7 @@ pub fn build(c: &Cifp, p: &CifpParams<'_>) -> Result<CifpBuild, String> {
             {
                 continue;
             }
-            maker.airport(&ix, a, false);
+            maker.airport(c, a, false);
         }
     }
     Ok(CifpBuild {
@@ -980,8 +1105,8 @@ mod tests {
         v
     }
 
-    fn parse(lines: &[String]) -> Cifp {
-        oa_arinc424::parse_bytes(&file(lines), "test").unwrap()
+    fn parse(lines: &[String]) -> Held {
+        Held::read(file(lines).as_slice(), "test").unwrap()
     }
 
     fn params<'a>(named: &'a [String], accepts: &'a dyn Fn(&Corridor) -> bool) -> CifpParams<'a> {
@@ -1004,7 +1129,7 @@ mod tests {
 
     fn built(named: &[&str]) -> CifpBuild {
         let cifp = parse(&lines());
-        assert!(cifp.errors.is_empty(), "{:?}", cifp.errors);
+        assert_eq!(cifp.refused_records, 0);
         build(&cifp, &params(&names(named), &|_| true)).unwrap()
     }
 
@@ -1185,9 +1310,10 @@ mod tests {
         assert_eq!(
             (
                 b.counts.default_fix_unplaced,
-                b.counts.default_fix_out_of_range
+                b.counts.default_fix_too_near,
+                b.counts.default_fix_beyond_5_nm
             ),
-            (1, 0)
+            (1, 0, 0)
         );
     }
 
@@ -1209,9 +1335,10 @@ mod tests {
         assert_eq!(
             (
                 b.counts.default_fix_unplaced,
-                b.counts.default_fix_out_of_range
+                b.counts.default_fix_too_near,
+                b.counts.default_fix_beyond_5_nm
             ),
-            (1, 1)
+            (1, 0, 1)
         );
         let mut v = lines();
         v.retain(|l| !l.contains("L09"));
@@ -1224,9 +1351,10 @@ mod tests {
         assert_eq!(
             (
                 b.counts.default_fix_unplaced,
-                b.counts.default_fix_out_of_range
+                b.counts.default_fix_too_near,
+                b.counts.default_fix_beyond_5_nm
             ),
-            (1, 1)
+            (1, 1, 0)
         );
         let c = b
             .corridors
@@ -1376,7 +1504,7 @@ mod tests {
         v[1] = airport("KAAA", 'Y', "N4A000000", "W087000000", "00500");
         v.push(airport("KGGG", 'Y', "N4B000000", "W087000000", "00500"));
         let cifp = parse(&v);
-        assert_eq!(cifp.errors.len(), 2);
+        assert_eq!(cifp.refused_records, 2);
         let none: [String; 0] = [];
         let b = build(&cifp, &params(&none, &|_| true)).unwrap();
         assert_eq!(b.counts.refused_records, 2);
@@ -1392,7 +1520,7 @@ mod tests {
             v.push(airport("KBAD", 'Y', "N4A000000", "W087000000", "00500"));
         }
         let cifp = parse(&v);
-        assert_eq!((cifp.errors.len(), cifp.errors_dropped), (1000, 3));
+        assert_eq!(cifp.refused_records, 1003);
         let none: [String; 0] = [];
         let b = build(&cifp, &params(&none, &|_| true)).unwrap();
         assert_eq!(b.counts.refused_records, 1003);
@@ -1439,7 +1567,7 @@ mod tests {
     fn the_floor_of_a_leg_is_the_lower_bound_and_an_at_or_below_altitude_is_none() {
         use oa_arinc424::{Altitude, AltitudeDescription as D};
         let l = |d: Option<D>, a1: Option<Altitude>, a2: Option<Altitude>| {
-            let cifp = parse(&lines());
+            let cifp = oa_arinc424::parse_bytes(&file(&lines()), "test").unwrap();
             let mut leg = cifp.procedures[0].routes[0].legs[0].clone();
             leg.altitude_description = d;
             leg.altitude1 = a1;
@@ -1466,7 +1594,7 @@ mod tests {
 
     /// A file of one airport `KANG` (runway 36 at 40.0 N, its opposite end 18 at 40.1 N) with the
     /// approach legs given, each as a spec of `leg`.
-    fn kang(approach_legs: &[&str]) -> Cifp {
+    fn kang(approach_legs: &[&str]) -> Held {
         let mut v = vec![
             airport("KANG", 'Y', "N40030000", "W090000000", "00100"),
             runway("KANG 36 05000 - N40000000 W090000000 00100 50 100"),
@@ -1476,7 +1604,7 @@ mod tests {
         parse(&v)
     }
 
-    fn kang_corridors(c: &Cifp) -> CifpBuild {
+    fn kang_corridors(c: &Held) -> CifpBuild {
         let named = names(&["KANG"]);
         build(c, &params(&named, &|_| true)).unwrap()
     }
@@ -1633,9 +1761,10 @@ mod tests {
         assert_eq!(
             (
                 b.counts.default_fix_unplaced,
-                b.counts.default_fix_out_of_range
+                b.counts.default_fix_too_near,
+                b.counts.default_fix_beyond_5_nm
             ),
-            (0, 0)
+            (0, 0, 0)
         );
         let want = 0.05 * MPD;
         for c in b.corridors.iter().filter(|c| c.kind == CK_APPROACH) {
@@ -1687,5 +1816,57 @@ mod tests {
         assert_eq!(b.counts.refused_runway_no_direction, 1);
         assert_eq!(b.counts.refused_runway_no_elevation, 1);
         assert!(b.corridors.is_empty());
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_fix_is_found_by_its_airport_and_its_whole_name_and_the_first_of_a_name_is_taken() {
+        let mut v = Vec::new();
+        // Both airports have a fix FAF; KAAA's is 3 minutes of latitude (3.0 NM) north of its
+        // threshold, KBBB's 2 minutes. Each has a second FAF further out, and a longer name that
+        // begins with it, which are not the one the leg names.
+        for (apt, lon, minutes) in [("KAAA", "W090000000", 3), ("KBBB", "W080000000", 2)] {
+            v.push(airport(apt, 'Y', "N40000000", lon, "00100"));
+            v.push(runway(&format!(
+                "{apt} 36 05000 3600 N40000000 {lon} 00100 50 100"
+            )));
+            v.push(waypoint(apt, "FAF", &format!("N400{minutes}0000"), lon));
+            v.push(waypoint(apt, "FAF", "N40040000", lon));
+            v.push(waypoint(apt, "FAFAA", "N40010000", lon));
+            v.push(waypoint(apt, "FA", "N40010000", lon));
+            v.push(leg(&format!("{apt} F I36 I - 010 FAF E__F @ 02500 -")));
+        }
+        // A fix of another airport's own is not one of this airport's.
+        v.push(airport("KCCC", 'Y', "N40000000", "W070000000", "00100"));
+        v.push(runway(
+            "KCCC 36 05000 3600 N40000000 W070000000 00100 50 100",
+        ));
+        v.push(leg("KCCC F I36 I - 010 FAF E__F @ 02500 -"));
+        let named = names(&["KAAA", "KBBB", "KCCC"]);
+        let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+        let length_at = |lon_e7: i32| {
+            b.corridors
+                .iter()
+                .find(|c| c.kind == CK_APPROACH && c.thr_lon_e7 == lon_e7)
+                .unwrap()
+                .length_m
+        };
+        assert!(near(length_at(-900_000_000), 0.05 * M_PER_DEG, 1.0));
+        assert!(near(length_at(-800_000_000), 2.0 / 60.0 * M_PER_DEG, 1.0));
+        // KCCC's leg names a FAF it has no record of: 5 NM, counted.
+        assert!(near(length_at(-700_000_000), 5.0 * NM_M, 1e-9));
+        assert_eq!(b.counts.default_fix_unplaced, 1);
+    }
+
+    #[test]
+    fn a_fix_name_is_padded_to_five_bytes_and_cut_there() {
+        let k = FixKey::new(FixKind::Vor, "AB", "CD");
+        assert_eq!((&k.first, &k.second), (b"AB   ", b"CD   "));
+        let k = FixKey::new(FixKind::Ndb, "ABCDEFG", "");
+        assert_eq!((&k.first, &k.second), (b"ABCDE", b"     "));
+        assert!(FixKey::new(FixKind::Vor, "AB", "CD") < FixKey::new(FixKind::Vor, "AB", "CE"));
+        assert!(
+            FixKey::new(FixKind::TerminalWaypoint, "Z", "Z") < FixKey::new(FixKind::Vor, "A", "A")
+        );
     }
 }

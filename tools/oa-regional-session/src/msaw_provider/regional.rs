@@ -2,7 +2,7 @@
 //! decodes exact configuration, terrain, DOF and METAR inputs; runtime terrain reads remain
 //! lazily bounded by `Floors`.
 
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 
 use oa_dof::{parse_dof, Dof};
@@ -304,11 +304,28 @@ fn evidence(
     bytes: &[u8],
     available_at_ms: i64,
 ) -> RegionalSourceEvidence {
+    evidence_of(
+        kind,
+        path,
+        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        sha256(bytes),
+        available_at_ms,
+    )
+}
+
+/// The evidence of a source whose length and digest are known (one read as a stream).
+fn evidence_of(
+    kind: RegionalSourceKind,
+    path: &Path,
+    bytes: u64,
+    sha256: [u8; 32],
+    available_at_ms: i64,
+) -> RegionalSourceEvidence {
     RegionalSourceEvidence {
         kind,
         path: path.display().to_string(),
-        bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        sha256: sha256(bytes),
+        bytes,
+        sha256,
         available_at_ms,
     }
 }
@@ -784,11 +801,70 @@ pub(crate) fn corridor_room(existing: usize) -> usize {
     oa_msaw::MAX_CORRIDORS.saturating_sub(existing)
 }
 
-/// Reads the declared CIFP through the sealed guard, holds its bytes to the declared digest,
-/// parses it and builds the airport terminal areas and the corridors. The corridors are added to
-/// the configuration's own, which the core is then asked to check again. A file that is missing,
-/// whose digest differs, that is not a CIFP or that has no record at all is refused; a record the
-/// parser refuses is counted and its airport or runway end left out, never repaired.
+/// A buffered reader that hashes and counts every byte it hands on, and stops at `limit` bytes plus
+/// one (so that a file past the limit is seen to be). The digest is of the bytes the parser was
+/// given, not of a second read of the file.
+pub(crate) struct Hashed<R: Read> {
+    inner: std::io::BufReader<std::io::Take<R>>,
+    hasher: oa_sha256::Sha256,
+    len: u64,
+}
+
+impl<R: Read> Hashed<R> {
+    pub(crate) fn new(source: R, limit: u64) -> Self {
+        Hashed {
+            inner: std::io::BufReader::with_capacity(
+                64 * 1024,
+                source.take(limit.saturating_add(1)),
+            ),
+            hasher: oa_sha256::Sha256::new(),
+            len: 0,
+        }
+    }
+
+    /// Reads what is left of the file through the hash, and gives its length and digest.
+    pub(crate) fn finish(mut self) -> std::io::Result<(u64, [u8; 32])> {
+        std::io::copy(&mut self, &mut std::io::sink())?;
+        Ok((self.len, self.hasher.finalize()))
+    }
+}
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = {
+            let chunk = self.fill_buf()?;
+            let n = chunk.len().min(out.len());
+            if let (Some(dst), Some(src)) = (out.get_mut(..n), chunk.get(..n)) {
+                dst.copy_from_slice(src);
+            }
+            n
+        };
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: Read> BufRead for Hashed<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        let taken = self.inner.buffer().get(..amount).unwrap_or(&[]);
+        // A file past the limit of the hasher is refused by the size check before the digest is read.
+        let _ = self.hasher.update(taken);
+        self.len = self.len.saturating_add(taken.len() as u64);
+        self.inner.consume(amount);
+    }
+}
+
+/// Reads the declared CIFP through the sealed guard once, as a stream: the digest is taken of the
+/// bytes the parser reads, and only what the areas and corridors need is kept while it reads. A
+/// file that is missing, whose digest differs, that is not a CIFP or that has no airport is refused,
+/// before anything is built; a record the parser refuses is counted and its airport or runway end
+/// left out, never repaired. The areas and corridors are built, the corridors added to the
+/// configuration's own, which the core is then asked to check again; the file's reduced records are
+/// dropped when this returns.
 fn load_cifp(
     paths: &RegionalDataPaths,
     settings: &mut Settings,
@@ -798,27 +874,38 @@ fn load_cifp(
         return Ok((CifpBuild::default(), None));
     };
     let shown = source.path.display();
-    let bytes = read_bounded(&source.path, MAX_CIFP_FILE_BYTES)?;
-    let digest = sha256(&bytes);
+    let file = open_guarded(Sealed::production(), &source.path).map_err(|e| match e {
+        OpenFail::Refused(m) | OpenFail::Io(m) => m,
+    })?;
+    let mut reader = Hashed::new(file, MAX_CIFP_FILE_BYTES);
+    let read = cifp::Held::read(&mut reader, &shown.to_string());
+    // The rest of the file goes through the hash too, so that the digest is of the whole file and a
+    // file that is not the declared one is refused as that, not for what the parser made of it.
+    let (len, digest) = reader.finish().map_err(|e| format!("{shown}: {e}"))?;
+    if len > MAX_CIFP_FILE_BYTES {
+        return Err(format!(
+            "{shown}: source exceeds {MAX_CIFP_FILE_BYTES} bytes"
+        ));
+    }
     if oa_sha256::to_hex(&digest) != source.sha256_hex {
         return Err(format!(
             "{shown}: CIFP digest differs from the declared one"
         ));
     }
-    let cifp = oa_arinc424::parse_bytes(&bytes, &shown.to_string())
-        .map_err(|e| format!("{shown}: {e}"))?;
-    if cifp.airports.is_empty() {
+    let held = read.map_err(|e| format!("{shown}: {e}"))?;
+    if !held.has_airport() {
         return Err(format!("{shown}: CIFP holds no airport"));
     }
     let existing = settings.msaw.corridors.len();
-    let template = settings.msaw.clone();
+    // One copy of the core's settings, given each corridor in turn: the core's own check of it.
+    let probe = std::cell::RefCell::new(settings.msaw.clone());
     let accepts = |c: &oa_msaw::Corridor| {
-        let mut probe = template.clone();
+        let mut probe = probe.borrow_mut();
         probe.corridors = vec![*c].into_boxed_slice();
         oa_msaw::msaw_check(&probe).is_ok()
     };
     let build = cifp::build(
-        &cifp,
+        &held,
         &CifpParams {
             airport_area_nm: settings.airport_area_nm,
             airport_area_ceiling_ft_agl: settings.airport_area_ceiling_ft_agl,
@@ -832,6 +919,8 @@ fn load_cifp(
         },
     )
     .map_err(|e| format!("{shown}: {e}"))?;
+    drop(held);
+    drop(probe);
     let mut all = settings.msaw.corridors.to_vec();
     all.extend_from_slice(&build.corridors);
     settings.msaw.corridors = all.into_boxed_slice();
@@ -841,7 +930,13 @@ fn load_cifp(
         .path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    sources.push(evidence(RegionalSourceKind::Cifp, &source.path, &bytes, 0));
+    sources.push(evidence_of(
+        RegionalSourceKind::Cifp,
+        &source.path,
+        len,
+        digest,
+        0,
+    ));
     let identity = CifpIdentity {
         name,
         sha256: digest,

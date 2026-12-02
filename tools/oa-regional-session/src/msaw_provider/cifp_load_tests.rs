@@ -317,6 +317,39 @@ fn a_cifp_whose_digest_differs_is_refused_and_so_is_a_missing_one() {
 
 // REQ: OA-MSAW-090
 #[test]
+fn a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_cifp() {
+    use crate::msaw_provider::regional::Hashed;
+    use std::io::{BufRead, Read};
+    let fixture = Fixture::new("");
+    // The parser gives up at the first line; the digest is still of the whole file.
+    let mut not_cifp = b"this is not a CIFP\n".to_vec();
+    not_cifp.extend(std::iter::repeat_n(b'x', 200_000));
+    let mut source = fixture.cifp(&not_cifp);
+    let error = fixture.load(Some(source.clone())).err().unwrap();
+    assert!(!error.contains("digest differs"), "{error}");
+    source.sha256_hex = oa_sha256::to_hex(&oa_sha256::sha256(b"another file"));
+    let error = fixture.load(Some(source)).err().unwrap();
+    assert!(error.contains("digest differs"), "{error}");
+    // The reader hashes what it hands on and what is left, to the byte.
+    let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+    let mut reader = Hashed::new(&data[..], 1 << 20);
+    let mut first = [0u8; 100];
+    reader.read_exact(&mut first).unwrap();
+    assert_eq!(first[..], data[..100]);
+    assert_eq!(reader.fill_buf().unwrap().first(), Some(&data[100]));
+    let (len, digest) = reader.finish().unwrap();
+    assert_eq!(len, 70_000);
+    assert_eq!(digest, oa_sha256::sha256(&data));
+    // A file past the limit is seen to be: one byte more than the limit is read and counted.
+    let (len, digest) = Hashed::new(&data[..], 1000).finish().unwrap();
+    assert_eq!(len, 1001);
+    assert_eq!(digest, oa_sha256::sha256(&data[..1001]));
+    let (len, _) = Hashed::new(&data[..1000], 1000).finish().unwrap();
+    assert_eq!(len, 1000);
+}
+
+// REQ: OA-MSAW-090
+#[test]
 fn a_malformed_cifp_is_refused() {
     let fixture = Fixture::new("");
     // Not a CIFP at all.
@@ -427,84 +460,109 @@ fn the_manifest_declares_the_cifp_with_its_digest_and_refuses_a_bad_row() {
     }
 }
 
-/// Peak resident memory of this process so far, kibibytes.
-fn peak_rss_kib() -> u64 {
+/// A figure of this process's `/proc/self/status` in kibibytes: `VmHWM` (the peak resident memory so
+/// far) or `VmRSS` (the resident memory now).
+fn status_kib(name: &str) -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()
-                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .find_map(|l| l.strip_prefix(name))
                 .and_then(|v| v.split_whitespace().next()?.parse().ok())
         })
         .unwrap_or(0)
 }
 
-/// Loads the FAA's whole-country CIFP named by `OPENATCA_CIFP` and prints aggregates only (counts,
-/// time, memory), never a record. Run by hand: `OPENATCA_CIFP=<file> cargo test -p
-/// oa-regional-session --lib real_cifp -- --ignored --nocapture`.
+/// Loads the FAA's whole-country CIFP named by `OPENATCA_CIFP` through the loader a session uses,
+/// with the airports named by `OPENATCA_CIFP_AIRPORTS` (`3`: KORD, KMDW and KATL; `64`: the first 64
+/// with an approach, the most a configuration names; `all`: every one, built without the loader), and prints aggregates only (counts, time, memory), never a record.
+/// Run by hand, one per process so that the peak is its own: `OPENATCA_CIFP=<file> cargo test
+/// --release -p oa-regional-session --lib real_cifp -- --ignored --nocapture`.
 // REQ: OA-MSAW-059, OA-MSAW-060
 #[test]
 #[ignore = "needs OPENATCA_CIFP: the FAA's FAACIFP18"]
 fn real_cifp_aggregates() {
     let path = std::env::var("OPENATCA_CIFP").expect("OPENATCA_CIFP");
-    let bytes = std::fs::read(&path).unwrap();
-    let start = std::time::Instant::now();
-    let cifp = oa_arinc424::parse_bytes(&bytes, "real").unwrap();
-    let parse_s = start.elapsed().as_secs_f64();
-    let rss_parsed = peak_rss_kib();
-    let named: Vec<String> = cifp
-        .airports
+    let which = std::env::var("OPENATCA_CIFP_AIRPORTS").unwrap_or_else(|_| "3".into());
+    if which == "all" {
+        // Every airport with an approach named, built from the stream (a configuration names 64 at
+        // most, so this is not a session's path): the most the build ever holds.
+        let start = std::time::Instant::now();
+        let held = crate::msaw_provider::cifp::Held::read(
+            std::io::BufReader::new(std::fs::File::open(&path).unwrap()),
+            "real",
+        )
+        .unwrap();
+        let read_s = start.elapsed().as_secs_f64();
+        let named = held.ifr_idents();
+        let build = crate::msaw_provider::cifp::build(
+            &held,
+            &crate::msaw_provider::cifp::CifpParams {
+                airport_area_nm: 5.0,
+                airport_area_ceiling_ft_agl: 3000,
+                airport_area_clearance_ft: 200,
+                approach_half_width_nm: 1.0,
+                named: &named,
+                area: None,
+                room: usize::MAX,
+                max_airports: usize::MAX,
+                accepts: &|_| true,
+            },
+        )
+        .unwrap();
+        let peak = status_kib("VmHWM:");
+        drop(held);
+        println!(
+            "build with all {} airports named: read_s {read_s:.2} corridors {} peak_rss_mib {} \
+             steady_rss_mib {} counts {:?}",
+            named.len(),
+            build.corridors.len(),
+            peak / 1024,
+            status_kib("VmRSS:") / 1024,
+            build.counts
+        );
+        return;
+    }
+    let airports: Vec<String> = if which == "64" {
+        let held = crate::msaw_provider::cifp::Held::read(
+            std::io::BufReader::new(std::fs::File::open(&path).unwrap()),
+            "real",
+        )
+        .unwrap();
+        held.ifr_idents().into_iter().take(64).collect()
+    } else {
+        ["KORD", "KMDW", "KATL"].map(String::from).to_vec()
+    };
+    let config: String = airports
         .iter()
-        .filter(|a| a.ifr_capable)
-        .map(|a| a.ident.clone())
+        .map(|a| format!("cifp_airport = {a}\n"))
         .collect();
-    let start = std::time::Instant::now();
-    let all = crate::msaw_provider::cifp::build(
-        &cifp,
-        &crate::msaw_provider::cifp::CifpParams {
-            airport_area_nm: 5.0,
-            airport_area_ceiling_ft_agl: 3000,
-            airport_area_clearance_ft: 200,
-            approach_half_width_nm: 1.0,
-            named: &named,
-            area: None,
-            room: usize::MAX,
-            max_airports: usize::MAX,
-            accepts: &|_| true,
-        },
-    )
-    .unwrap();
-    let build_s = start.elapsed().as_secs_f64();
-    println!(
-        "bytes {} parse_s {parse_s:.2} build_s {build_s:.2}",
-        bytes.len()
-    );
-    println!(
-        "peak_rss_mib after parse {} after build {}",
-        rss_parsed / 1024,
-        peak_rss_kib() / 1024
-    );
-    println!("ifr airports {}, areas {}", named.len(), all.airports.len());
-    println!(
-        "all named: corridors {} {:?}",
-        all.corridors.len(),
-        all.counts
-    );
-    // Through the loader, with a few named airports, as a session would run.
-    let fixture = Fixture::new("cifp_airport = KORD\ncifp_airport = KMDW\ncifp_airport = KATL");
+    let fixture = Fixture::new(&config);
     let source = CifpSource {
         path: PathBuf::from(&path),
-        sha256_hex: oa_sha256::to_hex(&oa_sha256::sha256(&bytes)),
+        sha256_hex: sha256_file(&path),
     };
+    let before = status_kib("VmRSS:");
     let start = std::time::Instant::now();
     let data = fixture.load(Some(source)).unwrap();
     let load_s = start.elapsed().as_secs_f64();
+    let (peak, steady) = (status_kib("VmHWM:"), status_kib("VmRSS:"));
     println!(
-        "loader with 3 named airports: load_s {load_s:.2} corridors {} peak_rss_mib {} counts {:?}",
+        "loader with {which} airports ({} named): load_s {load_s:.2} corridors {} peak_rss_mib {} \
+         rss_before_mib {} steady_rss_mib {} counts {:?}",
+        airports.len(),
         data.settings.msaw.corridors.len(),
-        peak_rss_kib() / 1024,
+        peak / 1024,
+        before / 1024,
+        steady / 1024,
         data.provenance.cifp.unwrap().counts
     );
+}
+
+/// The lower-case hex SHA-256 of a file, read as a stream.
+fn sha256_file(path: &str) -> String {
+    let digest = oa_sha256::sha256_reader(std::fs::File::open(path).unwrap()).unwrap();
+    oa_sha256::to_hex(&digest)
 }
 
 // REQ: OA-MSAW-090
