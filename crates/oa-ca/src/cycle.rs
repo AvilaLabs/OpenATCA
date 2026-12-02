@@ -328,9 +328,6 @@ struct Seen {
     ground_either: bool,
 }
 
-/// The flags that widen a pair's vertical limit by the coast allowance.
-const UNSURE_BITS: u8 = F_COAST | F_UNCERTAIN;
-
 /// A separation, metres, within which every point of the chart of a frame is inside its domain
 /// (`aeqd` refuses a point at `rho > half` or `c >= PI - ANTIPODE_MARGIN_RAD`, `c = rho / r`;
 /// `r` is at least `a sqrt(1 - e2)`, 6.356e6 m, so the domain's radius is at least 1.99e7 m). It
@@ -393,7 +390,7 @@ fn evaluate(
     let h_eff = h_min + f64::from(oi.r95_m) + f64::from(oj.r95_m);
     let mut v_eff = v_min;
     for o in [&oi, &oj] {
-        if o.flags & UNSURE_BITS != 0 {
+        if o.flags & F_COAST != 0 || o.flags & F_UNCERTAIN != 0 {
             v_eff += COAST_V_ALLOWANCE_FT;
         }
     }

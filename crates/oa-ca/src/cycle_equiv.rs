@@ -951,3 +951,35 @@ fn the_partial_sort_compares_less_than_a_whole_sort_and_exactly_as_a_selection_t
     }
     assert!(counted(&|v, c| order_first(v, 7, c)) < whole);
 }
+
+// REQ: OA-CA-011
+#[test]
+fn a_coast_or_uncertain_track_widens_the_vertical_limit_by_the_allowance_once_per_track() {
+    // Level pair 2 km apart, 350 ft apart: outside the 300 ft limit, inside 400 ft (one track
+    // flagged) and 500 ft (both), the edges strict.
+    for (fa, fb, gap, conflict) in [
+        (0, 0, 350.0f32, false),
+        (F_COAST, 0, 350.0, true),
+        (0, F_COAST, 350.0, true),
+        (F_UNCERTAIN, 0, 350.0, true),
+        (0, F_UNCERTAIN, 350.0, true),
+        (F_COAST, 0, 400.0, false),
+        (F_COAST, 0, 399.0, true),
+        (F_COAST, F_UNCERTAIN, 500.0, false),
+        (F_COAST, F_UNCERTAIN, 499.0, true),
+        (F_COAST | F_UNCERTAIN, 0, 450.0, false),
+        (F_COAST | F_UNCERTAIN, 0, 399.0, true),
+    ] {
+        let mut g = Lcg(10);
+        let mut a = still(&mut g, 41.0, -88.0, 1, 9_000.0);
+        let mut b = still(&mut g, 41.018, -88.0, 2, 9_000.0 + gap);
+        a.flags = fa;
+        b.flags = fb;
+        let (_, out) = both(&tall_config(), &[a, b]);
+        assert_eq!(
+            out.stats.in_conflict,
+            u64::from(conflict),
+            "{fa} {fb} {gap}"
+        );
+    }
+}
