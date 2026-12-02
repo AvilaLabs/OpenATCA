@@ -11,12 +11,12 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | --- | --- | --- |
 | General and airspace | [docs/requirements/general-and-airspace.md](docs/requirements/general-and-airspace.md) | 248 |
 | Inputs | [docs/requirements/inputs.md](docs/requirements/inputs.md) | 441 |
-| Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 149 |
+| Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 150 |
 | Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 32 |
 | Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 213 |
 | Display | [docs/requirements/display.md](docs/requirements/display.md) | 279 |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 45 |
-| Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 154 |
+| Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 155 |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) | 12 |
 | Operations | [docs/requirements/operations.md](docs/requirements/operations.md) | 21 |
 | Migration | [docs/requirements/migration.md](docs/requirements/migration.md) | 13 |

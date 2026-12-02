@@ -179,7 +179,7 @@ fn assert_accounted(c: &Cat048Counts) {
 
 // ---- units ----
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn every_range_azimuth_and_flight_level_count_converts_exactly() {
     for rho in 0..=u16::MAX {
@@ -200,7 +200,7 @@ fn every_range_azimuth_and_flight_level_count_converts_exactly() {
     assert_eq!(alt_ft_of(-1), -25);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_record_becomes_the_plot_with_every_field_converted() {
     let x = R {
@@ -224,7 +224,7 @@ fn a_record_becomes_the_plot_with_every_field_converted() {
     assert_eq!(c.mode_a_unusable + c.altitude_unusable, 0);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn absent_codes_stay_absent_and_a_second_radar_is_routed_to_its_sensor() {
     let b = R { sic: 10, ..good() };
@@ -241,7 +241,7 @@ fn absent_codes_stay_absent_and_a_second_radar_is_routed_to_its_sensor() {
 
 // ---- garbled and invalid codes ----
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_garbled_or_unvalidated_code_is_not_copied_and_is_counted() {
     for (v, g, kept) in [
@@ -290,7 +290,7 @@ fn a_garbled_or_unvalidated_code_is_not_copied_and_is_counted() {
 
 // ---- refusals ----
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn an_unknown_sac_or_sic_is_refused_and_counted() {
     let recs = [
@@ -313,7 +313,7 @@ fn an_unknown_sac_or_sic_is_refused_and_counted() {
     assert_accounted(&c);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_record_without_a_position_or_a_time_is_refused_and_counted() {
     let recs = [
@@ -341,7 +341,7 @@ fn a_record_without_a_position_or_a_time_is_refused_and_counted() {
     assert_accounted(&c);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_time_of_day_past_the_last_count_of_a_day_is_out_of_range() {
     let win = SessionWindow::new(clock(11_059_199), 10 * TICK).unwrap();
@@ -358,7 +358,7 @@ fn a_time_of_day_past_the_last_count_of_a_day_is_out_of_range() {
     assert_eq!(out[0].plot.time_ns, clock(11_059_199));
 }
 
-// REQ: OA-TRK-030
+// REQ: OA-TRK-030, OA-TRK-415
 #[test]
 fn the_plot_range_limits_are_refused_just_outside_and_kept_at_the_limit() {
     // 69 counts is 499.2 m (under the 500 m of the cone of silence), 70 is 506.4 m.
@@ -374,7 +374,7 @@ fn the_plot_range_limits_are_refused_just_outside_and_kept_at_the_limit() {
     assert_eq!(out[1].plot.range_m, 65535.0 * 463.0 / 64.0);
 }
 
-// REQ: OA-TRK-030
+// REQ: OA-TRK-030, OA-TRK-415
 #[test]
 fn the_plot_altitude_limits_are_refused_just_outside_and_kept_at_the_limit() {
     let at = |raw: i16| R {
@@ -389,7 +389,7 @@ fn the_plot_altitude_limits_are_refused_just_outside_and_kept_at_the_limit() {
     assert_accounted(&c);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_time_outside_the_window_is_refused_at_the_edge_in_both_directions() {
     let w = 100 * TICK;
@@ -413,7 +413,7 @@ fn a_time_outside_the_window_is_refused_at_the_edge_in_both_directions() {
     assert_eq!((c.plots, c.outside_window), (1, 4));
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn a_full_output_refuses_the_rest_and_counts_them() {
     let recs = [good(), good(), good()];
@@ -431,7 +431,7 @@ fn a_full_output_refuses_the_rest_and_counts_them() {
     assert_eq!((c.plots, c.unknown_source, c.output_full), (1, 1, 1));
 }
 
-// REQ: OA-AST-004
+// REQ: OA-AST-004, OA-TRK-415
 #[test]
 fn a_malformed_block_is_counted_with_the_decoders_error_and_ends_the_pass() {
     let ok = block(&[good()]);
@@ -467,7 +467,7 @@ fn a_malformed_block_is_counted_with_the_decoders_error_and_ends_the_pass() {
     assert_eq!(run_bytes(&[], &wide(), 1).0, Cat048Counts::default());
 }
 
-// REQ: OA-AST-004
+// REQ: OA-AST-004, OA-TRK-415
 #[test]
 fn other_categories_are_counted_and_skipped_and_blocks_run_back_to_back() {
     let c21 = encode_block(&Block::Cat021(vec![
@@ -488,7 +488,7 @@ fn other_categories_are_counted_and_skipped_and_blocks_run_back_to_back() {
 
 // ---- midnight ----
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn the_time_of_day_is_placed_on_the_day_nearest_the_clock_across_midnight() {
     let w = 60 * 128; // 60 s in counts
@@ -517,7 +517,7 @@ fn the_time_of_day_is_placed_on_the_day_nearest_the_clock_across_midnight() {
     assert_eq!(out[0].plot.time_ns, day - 5 * 128 * TICK);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn the_session_window_refuses_what_would_be_ambiguous() {
     assert!(SessionWindow::new(0, 0).is_ok());
@@ -544,7 +544,7 @@ fn the_session_window_refuses_what_would_be_ambiguous() {
 
 // ---- the site table ----
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn the_site_table_refuses_duplicates_bad_sites_and_too_many() {
     let t = table();
@@ -611,7 +611,7 @@ fn straight_track(r: &mut Reports, addr: u32, from: (f64, f64), v: (f64, f64), a
     }
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn sensorsims_cat048_for_each_profile_decodes_to_the_encoders_quantised_values() {
     let t0 = 1_700_000_000_000_000_000i64;
@@ -732,7 +732,7 @@ fn sensorsims_cat048_for_each_profile_decodes_to_the_encoders_quantised_values()
     assert!(with_addr > 60 && with_addr < total);
 }
 
-// REQ: OA-AST-004
+// REQ: OA-AST-004, OA-TRK-415
 #[test]
 fn a_block_refused_for_an_item_gives_no_plots_and_no_counts() {
     // Record 0 is good; record 1 carries an identification with an invalid character.
@@ -754,7 +754,7 @@ fn a_block_refused_for_an_item_gives_no_plots_and_no_counts() {
     assert_eq!(c.malformed_bytes_unread, b.len() as u64);
 }
 
-// REQ: OA-AST-009
+// REQ: OA-AST-009, OA-TRK-415
 #[test]
 fn realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exactly() {
     let t0 = 1_700_000_000_000_000_000i64;

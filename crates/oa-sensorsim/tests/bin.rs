@@ -239,7 +239,7 @@ fn a_clip_whose_headers_claim_more_rows_than_the_cap_is_refused_before_decoding(
     assert!(e.contains("50000001 rows, over the cap of 50000000"), "{e}");
 }
 
-// REQ: OA-SIM-019
+// REQ: OA-SIM-019, OA-SIM-062
 #[test]
 fn grid_mode_writes_one_file_set_per_site_and_a_site_table_the_same_every_run() {
     let path = tmp("sensorsim_grid.oaf");

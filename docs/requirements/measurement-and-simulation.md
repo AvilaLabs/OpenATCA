@@ -281,6 +281,12 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   garbled count of the independent-miss profile and of `realistic_mssr` are pinned: the realistic
   profile has misses in runs of three or more scans, ghosts, defruiter residue and garbled plots, and
   the independent-miss profile has none of the last three.
+- **OA-SIM-062** The generated radar grid is a hex lattice at a stated spacing over an approximate
+  CONUS outline, using no external data. Each site has a unique SAC/SIC (never 0/0), a bias drawn
+  from its seed within stated bounds, and a stated period and range; the same seed gives the same
+  grid. At the default spacing every sampled point of the outline at FL100 and above is seen by at
+  least two sites, allowing for earth curvature and the cone of silence. A grid run builds truth
+  once and writes, per site, its CAT048 and labelled plots, plus one site table.
 - **OA-AST-025** A compound item kept as raw bytes may have a primary subfield whose last octet sets no bit
   (real trackers write one in I062/390) and goes back as it came; a compound item with no subitem is still
   refused; in a compound item decoded into fields the trailing zero octet is refused, naming its byte.

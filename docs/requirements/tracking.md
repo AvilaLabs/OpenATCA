@@ -105,6 +105,12 @@
   excerpt, at most 5 % of applied reports on confirmed tracks lie outside the 95 % radius of the
   predicted position covariance plus the measurement covariance, overall, per age bin and per
   source type.
+- **OA-TRK-415** CAT048 bytes become radar plots for the radar whose SAC/SIC is in the site table,
+  and every record is either a plot or counted under exactly one refusal: unknown source, no
+  position, no time, a value out of range, a time outside the session window, or a full output.
+  A malformed block is counted with the decoder's error and ends the pass. Range, azimuth, flight
+  level and time convert exactly from their CAT048 quanta. A Mode A code or flight level marked
+  garbled or not validated is not used and is counted. Decoding allocates nothing per call.
 - **OA-TRK-416** A track's speed never exceeds `max_speed_mps`: by default 1,000 kt (514.444 m/s),
   the largest ground speed the DO-260B subsonic velocity field can report.
   - **Repair.** When an update would give a higher speed, the velocity becomes the displacement from

@@ -999,6 +999,7 @@
     "OA-TRK-401",
     "OA-TRK-403",
     "OA-TRK-414",
+    "OA-TRK-415",
     "OA-UI-005",
     "OA-UI-006",
     "OA-UI-007",
@@ -3208,6 +3209,12 @@
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
       "register_clause": "On one fixed clip and seed, the plot counts by kind, the miss-run histogram and the garbled count of the independent-miss profile and of `realistic_mssr` are pinned: the realistic profile has misses in runs of three or more scans, ghosts, defruiter residue and garbled plots, and the independent-miss profile has none of the last three."
+    },
+    {
+      "id": "OA-SIM-062",
+      "function": "synthetic_truth_and_offline_scoring",
+      "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+      "register_clause": "The generated radar grid is a hex lattice at a stated spacing over an approximate CONUS outline, using no external data. Each site has a unique SAC/SIC (never 0/0), a bias drawn from its seed within stated bounds, and a stated period and range; the same seed gives the same grid. At the default spacing every sampled point of the outline at FL100 and above is seen by at least two sites, allowing for earth curvature and the cone of silence. A grid run builds truth once and writes, per site, its CAT048 and labelled plots, plus one site table."
     },
     {
       "id": "OA-TAR-001",
@@ -11159,7 +11166,8 @@
         "OA-REG-038",
         "OA-REG-039",
         "OA-REG-025",
-        "OA-REG-026"
+        "OA-REG-026",
+        "OA-TRK-415"
       ],
       "source_refs": [
         {
@@ -11492,6 +11500,11 @@
           "requirement_id": "OA-REG-039",
           "file": "tools/oa-regional-session/src/track_counts.rs",
           "test_name": "a_lost_alert_track_is_shown_to_exactly_ten_seconds_of_age"
+        },
+        {
+          "requirement_id": "OA-TRK-415",
+          "file": "crates/oa-track/tests/cat048_plots.rs",
+          "test_name": "realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exactly"
         }
       ],
       "proof_refs": [
@@ -18924,6 +18937,12 @@
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
       "rationale": "Resync behaviour and vertical-rate validity decide whether a track position or climb rate shown to controllers and used by the safety nets is correct, and whether an unknown rate is shown as known."
+    },
+    {
+      "id": "OA-TRK-415",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "Radar input that is silently dropped, mis-scaled, or carries a garbled code as identity would put wrong or missing targets in the tracker; every record is a plot or a counted refusal, and garbled codes never become identity."
     },
     {
       "id": "OA-UI-005",

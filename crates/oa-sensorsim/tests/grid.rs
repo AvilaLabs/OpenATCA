@@ -15,6 +15,7 @@ use oa_sensorsim::profile::EARTH_K_STANDARD;
 
 const SQUARE: [(f64, f64); 4] = [(30.0, -100.0), (30.0, -98.0), (32.0, -98.0), (32.0, -100.0)];
 
+// REQ: OA-SIM-062
 #[test]
 fn the_polygon_test_is_even_odd_on_a_square() {
     assert!(point_in_polygon(&SQUARE, 31.0, -99.0));
@@ -25,6 +26,7 @@ fn the_polygon_test_is_even_odd_on_a_square() {
     assert!(!point_in_polygon(&[], 31.0, -99.0));
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn the_polygon_has_its_stated_size_and_contains_known_places() {
     assert_eq!(CONUS_POLYGON.len(), 52);
@@ -48,6 +50,7 @@ fn the_polygon_has_its_stated_size_and_contains_known_places() {
     }
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn a_small_box_gives_an_exact_hex_grid() {
     // The lattice is global; clipped to a 2 degree box at 60 NM spacing the points are exact.
@@ -85,6 +88,7 @@ fn a_small_box_gives_an_exact_hex_grid() {
     assert!((off - off.round()).abs() < 1e-9, "{off}");
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn a_small_grid_is_laid_in_order_with_the_stated_fields() {
     let cfg = GridConfig::new(60.0, 5);
@@ -105,6 +109,7 @@ fn a_small_grid_is_laid_in_order_with_the_stated_fields() {
     );
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn the_same_seed_gives_the_same_grid_and_another_seed_other_biases() {
     let a = lay_grid(&CONUS_POLYGON, &GridConfig::new(DEFAULT_SPACING_NM, 1)).unwrap();
@@ -128,6 +133,7 @@ fn the_same_seed_gives_the_same_grid_and_another_seed_other_biases() {
     assert!(a.iter().any(|x| x.bias_az_deg > 0.05) && a.iter().any(|x| x.bias_az_deg < -0.05));
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn every_source_is_unique_and_never_zero_zero() {
     let mut cfg = GridConfig::new(60.0, 3);
@@ -143,6 +149,7 @@ fn every_source_is_unique_and_never_zero_zero() {
     );
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn terminal_sites_follow_the_grid_with_the_terminal_period() {
     let plain = lay_grid(&CONUS_POLYGON, &GridConfig::new(DEFAULT_SPACING_NM, 1)).unwrap();
@@ -158,6 +165,7 @@ fn terminal_sites_follow_the_grid_with_the_terminal_period() {
     assert!(plain.iter().all(|x| x.period_s == 12.0));
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn bad_configurations_are_refused() {
     let ok = GridConfig::new(DEFAULT_SPACING_NM, 1);
@@ -248,6 +256,7 @@ fn bad_configurations_are_refused() {
     .is_ok());
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn the_tsv_has_a_header_and_one_exact_line_per_site() {
     let s = lay_grid(&SQUARE, &GridConfig::new(60.0, 5)).unwrap();
@@ -265,6 +274,7 @@ fn the_tsv_has_a_header_and_one_exact_line_per_site() {
     assert_eq!(lines[1], want);
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn every_point_of_the_polygon_at_fl100_and_above_is_covered_twice() {
     let sites = lay_grid(&CONUS_POLYGON, &GridConfig::new(DEFAULT_SPACING_NM, 1)).unwrap();
@@ -297,6 +307,7 @@ fn every_point_of_the_polygon_at_fl100_and_above_is_covered_twice() {
     assert!(coverage_count(&sites, la, lo, 40_000.0, EARTH_K_STANDARD) >= worst);
 }
 
+// REQ: OA-SIM-062
 #[test]
 fn coverage_counts_are_exact_at_a_range_and_a_cone_boundary() {
     let site = GridSite {
