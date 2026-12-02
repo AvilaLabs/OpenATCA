@@ -69,6 +69,7 @@ impl Piece {
 pub(crate) fn check_layers(
     rings: &[Work<'_>],
     near_miss: u32,
+    filtered: bool,
     sink: &mut Sink<'_>,
 ) -> Result<(), Refusal> {
     let mut alts: Vec<i32> = Vec::new();
@@ -87,7 +88,7 @@ pub(crate) fn check_layers(
                 floor_ft: *lo,
                 ceiling_ft: *hi,
             };
-            check_layer(rings, layer, near_miss, sink)?;
+            check_layer(rings, layer, near_miss, filtered, sink)?;
         }
     }
     Ok(())
@@ -97,6 +98,7 @@ fn check_layer(
     rings: &[Work<'_>],
     layer: Layer,
     near_miss: u32,
+    filtered: bool,
     sink: &mut Sink<'_>,
 ) -> Result<(), Refusal> {
     let active: Vec<&Work<'_>> = rings
@@ -104,11 +106,11 @@ fn check_layer(
         .filter(|w| w.floor_ft <= layer.floor_ft && layer.ceiling_ft <= w.ceiling_ft)
         .collect();
     let edges = directed_edges(&active);
-    crossings(&edges, layer, sink);
-    let mut pieces = split(&edges, &active)?;
+    crossings(&edges, layer, filtered, sink);
+    let mut pieces = split(&edges, &active, filtered)?;
     cancel(&mut pieces, layer, sink);
     if near_miss > 0 {
-        near_misses(&active, layer, near_miss, sink);
+        near_misses(&active, layer, near_miss, filtered, sink);
     }
     Ok(())
 }
@@ -132,41 +134,86 @@ fn directed_edges(active: &[&Work<'_>]) -> Vec<Edge> {
     edges
 }
 
-/// Reports each pair of edges of different rings that cross at a point inside both.
-fn crossings(edges: &[Edge], layer: Layer, sink: &mut Sink<'_>) {
-    for (i, e1) in edges.iter().enumerate() {
-        for e2 in edges.iter().skip(i + 1) {
-            if e1.owner != e2.owner && proper_cross(e1.from, e1.to, e2.from, e2.to) {
-                sink.push(Finding::Crossing {
-                    layer,
-                    first: EdgeRef {
-                        owner: e1.owner,
-                        edge: e1.edge,
-                    },
-                    second: EdgeRef {
-                        owner: e2.owner,
-                        edge: e2.edge,
-                    },
-                });
+/// Reports each pair of edges of different rings that cross at a point inside both. `first` is
+/// the edge that comes first in the layer's edge list. With `filtered`, only pairs whose
+/// longitude and latitude ranges overlap are tested: two segments that cross share a point, so
+/// their ranges overlap, and the test on the pairs left is the same. The findings are the same
+/// either way; the sink orders them.
+fn crossings(edges: &[Edge], layer: Layer, filtered: bool, sink: &mut Sink<'_>) {
+    if !filtered {
+        for (i, e1) in edges.iter().enumerate() {
+            for e2 in edges.iter().skip(i + 1) {
+                report_crossing(e1, e2, layer, sink);
+            }
+        }
+        return;
+    }
+    let mut sorted: Vec<(usize, Edge)> = edges.iter().copied().enumerate().collect();
+    sorted.sort_unstable_by_key(|(_, e)| e.from.lon.min(e.to.lon));
+    for (a, (i, e1)) in sorted.iter().enumerate() {
+        let hi = e1.from.lon.max(e1.to.lon);
+        let lat = e1.from.lat.min(e1.to.lat)..=e1.from.lat.max(e1.to.lat);
+        for (j, e2) in sorted.iter().skip(a + 1) {
+            if e2.from.lon.min(e2.to.lon) > hi {
+                break;
+            }
+            let lat2 = e2.from.lat.min(e2.to.lat)..=e2.from.lat.max(e2.to.lat);
+            if lat.start() > lat2.end() || lat2.start() > lat.end() {
+                continue;
+            }
+            if i < j {
+                report_crossing(e1, e2, layer, sink);
+            } else {
+                report_crossing(e2, e1, layer, sink);
             }
         }
     }
 }
 
+fn report_crossing(e1: &Edge, e2: &Edge, layer: Layer, sink: &mut Sink<'_>) {
+    if e1.owner != e2.owner && proper_cross(e1.from, e1.to, e2.from, e2.to) {
+        sink.push(Finding::Crossing {
+            layer,
+            first: EdgeRef {
+                owner: e1.owner,
+                edge: e1.edge,
+            },
+            second: EdgeRef {
+                owner: e2.owner,
+                edge: e2.edge,
+            },
+        });
+    }
+}
+
 /// Splits every edge at every vertex of an active ring that lies strictly inside it.
-fn split(edges: &[Edge], active: &[&Work<'_>]) -> Result<Vec<Piece>, Refusal> {
+fn split(edges: &[Edge], active: &[&Work<'_>], filtered: bool) -> Result<Vec<Piece>, Refusal> {
     let mut pts: Vec<Point> = Vec::new();
     for w in active {
         pts.extend(w.pts.iter().copied());
     }
     pts.sort_unstable();
     pts.dedup();
+    // with `filtered`, an edge is tested only against the vertices in its longitude range and,
+    // of those, its latitude range: a vertex on the edge is in both
+    let mut by_lon = if filtered { pts.clone() } else { Vec::new() };
+    by_lon.sort_unstable_by_key(|p| (p.lon, p.lat));
     let mut pieces: Vec<Piece> = Vec::new();
     let mut on: Vec<(i128, Point)> = Vec::new();
     for e in edges {
         on.clear();
-        for p in &pts {
-            if strictly_inside(e.from, e.to, *p) {
+        let lon_lo = e.from.lon.min(e.to.lon);
+        let lon_hi = e.from.lon.max(e.to.lon);
+        let lat_box = e.from.lat.min(e.to.lat)..=e.from.lat.max(e.to.lat);
+        let scan: &[Point] = if filtered {
+            let s = by_lon.partition_point(|p| p.lon < lon_lo);
+            let t = by_lon.partition_point(|p| p.lon <= lon_hi);
+            by_lon.get(s..t).unwrap_or(&[])
+        } else {
+            &pts
+        };
+        for p in scan {
+            if (!filtered || lat_box.contains(&p.lat)) && strictly_inside(e.from, e.to, *p) {
                 on.push((dot(e.from, e.to, *p), *p));
             }
         }

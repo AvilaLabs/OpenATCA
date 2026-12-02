@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 
 use oa_sector_check::{
-    check, EdgeRef, Finding, Input, Layer, Owner, Point, Report, Sector, Verdict, Volume,
+    check, check_unfiltered, EdgeRef, Finding, Input, Layer, Owner, Point, Report, Sector, Verdict,
+    Volume,
 };
 
 /// The layer of the boundary and the volumes in most cases.
@@ -48,6 +49,11 @@ pub fn case(boundary: Vec<Point>, sectors: Vec<Sec>) -> Case {
 impl Case {
     /// Runs the check with a list of `room` entries and returns the report and the stored findings.
     pub fn run(&self, near: u32, room: usize) -> (Report, Vec<Finding>) {
+        self.run_mode(near, room, false)
+    }
+
+    /// As `run`, on the path without the range prefilters when `unfiltered`.
+    pub fn run_mode(&self, near: u32, room: usize, unfiltered: bool) -> (Report, Vec<Finding>) {
         let vols: Vec<Vec<Volume<'_>>> = self
             .sectors
             .iter()
@@ -79,7 +85,11 @@ impl Case {
             sectors: &secs,
         };
         let mut out = vec![Finding::FILLER; room];
-        let report = check(&input, near, &mut out);
+        let report = if unfiltered {
+            check_unfiltered(&input, near, &mut out)
+        } else {
+            check(&input, near, &mut out)
+        };
         out.truncate(report.stored);
         (report, out)
     }

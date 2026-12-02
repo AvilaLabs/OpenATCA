@@ -275,8 +275,20 @@ pub(crate) struct Work<'a> {
 /// degrees for a [`Finding::NearMiss`] (0 for none). The findings go into `out`, the first of
 /// them in the documented order; the rest are counted in the report.
 pub fn check(input: &Input<'_>, near_miss: u32, out: &mut [Finding]) -> Report {
+    check_with(input, near_miss, true, out)
+}
+
+/// The same check without the range prefilters: every pair of edges and every edge and vertex
+/// is tested. It gives the same report and findings as [`check`], only slower; it is here so a
+/// test can compare the two.
+#[doc(hidden)]
+pub fn check_unfiltered(input: &Input<'_>, near_miss: u32, out: &mut [Finding]) -> Report {
+    check_with(input, near_miss, false, out)
+}
+
+fn check_with(input: &Input<'_>, near_miss: u32, filtered: bool, out: &mut [Finding]) -> Report {
     let mut sink = Sink::new(out);
-    match run(input, near_miss, &mut sink) {
+    match run(input, near_miss, filtered, &mut sink) {
         Ok(tiled) => sink.report(tiled),
         Err(refusal) => Report {
             verdict: Verdict::Unchecked(refusal),
@@ -289,7 +301,12 @@ pub fn check(input: &Input<'_>, near_miss: u32, out: &mut [Finding]) -> Report {
     }
 }
 
-fn run(input: &Input<'_>, near_miss: u32, sink: &mut Sink<'_>) -> Result<bool, Refusal> {
+fn run(
+    input: &Input<'_>,
+    near_miss: u32,
+    filtered: bool,
+    sink: &mut Sink<'_>,
+) -> Result<bool, Refusal> {
     count_limits(input, near_miss, sink.room())?;
     let mut rings = build_rings(input);
     for w in &rings {
@@ -307,7 +324,7 @@ fn run(input: &Input<'_>, near_miss: u32, sink: &mut Sink<'_>) -> Result<bool, R
     if faulted {
         return Ok(false);
     }
-    tile::check_layers(&rings, near_miss, sink)?;
+    tile::check_layers(&rings, near_miss, filtered, sink)?;
     Ok(true)
 }
 
