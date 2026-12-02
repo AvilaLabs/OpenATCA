@@ -2479,7 +2479,7 @@ mod entry_console_tests {
         run(runner, 0, "SELECT ABC101");
         run(runner, 0, "ACTOR 1");
         run(runner, 0, "HO_OFFER 2");
-        run(runner, 0, "ACTOR 2");
+        run(runner, 0, "NEXT");
         run(runner, 0, "SELECT ABC101");
         run(runner, 0, "ACTOR 2");
     }
@@ -2512,7 +2512,13 @@ mod entry_console_tests {
         run(&mut runner, 9 * SECOND_US, "ASSIGNED 31000");
         run(&mut runner, 10 * SECOND_US, "HO_TAKE 2");
         let queued = runner.queue.len();
-        assert!(queued >= 1, "an entry is waiting for the next frame");
+        // The offer went out with the next frame; only the altitude entry waits (the take is
+        // held for its second entry, not queued).
+        assert_eq!(queued, 1);
+        assert_eq!(
+            runner.queue[0].request.intent,
+            Intent::SetAssignedAltitude(31_000)
+        );
         assert!(runner.selected.is_some() && runner.actor.is_some());
         runner
             .input_lost(77, "EVDEV", stamp(11 * SECOND_US))

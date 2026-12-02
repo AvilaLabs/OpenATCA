@@ -2907,11 +2907,7 @@ fn apply_cutoff(
             frame.cutoff_audit = executed.audit;
             Ok(Some(frame))
         }
-        None => {
-            // Entries recorded in this cutoff stay on the chain; keep the position it reached.
-            runtime.entry_audit = staged.entry_audit;
-            Ok(None)
-        }
+        None => Ok(None),
     }
 }
 
