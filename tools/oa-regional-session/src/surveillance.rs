@@ -3263,6 +3263,20 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
+/// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
+/// without a track in the session's list has none (0), which the scope shows as `OLD?`.
+fn measurement_times(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i64> {
+    let measured: BTreeMap<u32, i64> = tracks
+        .iter()
+        .map(|track| (track.address, track.newest_source_ns))
+        .collect();
+    snapshot
+        .addr
+        .iter()
+        .map(|address| measured.get(address).copied().unwrap_or(0))
+        .collect()
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -3271,19 +3285,7 @@ fn render_scope_frame(
     if context.include_surveillance {
         let mut buf = ColumnBuf::default();
         let mut cols = row_columns(context.snapshot, &mut buf);
-        // The time of the newest measurement applied to each track (OA-DSP-099); a row without a
-        // track in the session's list has none (0), which the scope shows as `OLD?`.
-        let measured: BTreeMap<u32, i64> = context
-            .tracks
-            .iter()
-            .map(|track| (track.address, track.newest_source_ns))
-            .collect();
-        let meas_ns: Vec<i64> = context
-            .snapshot
-            .addr
-            .iter()
-            .map(|address| measured.get(address).copied().unwrap_or(0))
-            .collect();
+        let meas_ns = measurement_times(context.snapshot, context.tracks);
         cols.meas_ns = Some(&meas_ns);
         let stats = store_add(&mut store, &cols, context.time_ns).map_err(err)?;
         if stats.kept != stats.rows_in || store_finish(&mut store) != 0 {
