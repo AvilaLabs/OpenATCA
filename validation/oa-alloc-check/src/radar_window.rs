@@ -73,7 +73,11 @@ fn record(r: &Rec) -> Vec<u8> {
         f1 |= 0x80;
         body.extend_from_slice(&a.to_be_bytes()[1..]);
     }
-    let mut v = if f1 == 0 { vec![f0 & !0x01] } else { vec![f0, f1] };
+    let mut v = if f1 == 0 {
+        vec![f0 & !0x01]
+    } else {
+        vec![f0, f1]
+    };
     v.extend_from_slice(&body);
     v
 }
