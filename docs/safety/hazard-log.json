@@ -11894,7 +11894,7 @@
         {
           "requirement_id": "OA-REG-061",
           "file": "tools/oa-regional-session/tests/scale_tracks.rs",
-          "test_name": "a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken"
+          "test_name": "a_gap_of_any_length_is_taken_on_a_table_of_one_cutoff"
         },
         {
           "requirement_id": "OA-TRK-416",
