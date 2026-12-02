@@ -3,6 +3,8 @@ name: cross-host reproducible build
 # different checkout paths and home directories, then compares the SHA-256 of each. A mismatch
 # fails the run and prints, per binary, the ELF sections and first byte offsets that differ.
 # The same-host cold-clone replay is recorded separately; this is the cross-host check.
+# The compile itself runs in one fixed directory on both hosts (oa-sealed embeds the build
+# directory through CARGO_MANIFEST_DIR); the checkouts, homes and images differ.
 on:
   workflow_dispatch:
   schedule:
@@ -13,19 +15,15 @@ permissions:
   contents: read
 jobs:
   build:
-    name: build (${{ matrix.host }})
+    name: build (${{ matrix.host }}, ${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - host: a
-            image: ubuntu-22.04
-            path: repro-a/openatca
-            build_home: ''
-          - host: b
-            image: ubuntu-24.04
-            path: deeper/tree/for/the/second/host/checkout
-            build_home: /tmp/repro-home-b
+          - {host: a, target: x86_64-unknown-linux-gnu, image: ubuntu-22.04, path: repro-a/openatca, build_home: ''}
+          - {host: b, target: x86_64-unknown-linux-gnu, image: ubuntu-24.04, path: deeper/tree/for/the/second/host/checkout, build_home: /tmp/repro-home-b}
+          - {host: a, target: x86_64-unknown-linux-musl, image: ubuntu-22.04, path: repro-a/openatca, build_home: ''}
+          - {host: b, target: x86_64-unknown-linux-musl, image: ubuntu-24.04, path: deeper/tree/for/the/second/host/checkout, build_home: /tmp/repro-home-b}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 90
     steps:
@@ -37,12 +35,13 @@ jobs:
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain
         run: |
-          rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown --target ${{ matrix.target }}
           rustup default 1.89.0
       - name: Build release binaries and the wasm demo
         env:
           CHECKOUT: ${{ matrix.path }}
           BUILD_HOME: ${{ matrix.build_home }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -52,44 +51,55 @@ jobs:
           fi
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           mkdir -p "$CARGO_HOME"
-          cd "$GITHUB_WORKSPACE/$CHECKOUT"
+          sudo mkdir -p /opt/openatca-build
+          sudo chown "$(id -u)" /opt/openatca-build
+          git clone -q --no-hardlinks "$GITHUB_WORKSPACE/$CHECKOUT" /opt/openatca-build/src
+          cd /opt/openatca-build/src
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export TZ=UTC LC_ALL=C
           export RUSTFLAGS="--remap-path-prefix=$PWD=/build/openatca --remap-path-prefix=$CARGO_HOME=/build/cargo --remap-path-prefix=$RUSTUP_HOME=/build/rustup"
-          echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME PWD=$PWD"
-          cargo +1.89.0 build --workspace --release --locked --offline --bins
-          asset=crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd
-          OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
-            OA_DEMO_SCENARIO_ASSET_SHA256="$(sha256sum "$asset" | cut -d' ' -f1)" \
-            OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
-            cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
+          echo "host: $(. /etc/os-release; echo "$PRETTY_NAME") user=$(id -un) HOME=$HOME checkout=$GITHUB_WORKSPACE/$CHECKOUT"
+          cargo +1.89.0 build --workspace --release --locked --offline --bins --target "$TARGET"
           out="$RUNNER_TEMP/repro-out"
           mkdir -p "$out"
-          while read -r bin; do cp "target/release/$bin" "$out/$bin"; done < <(python3 .github/scripts/repro_xhost.py bins)
-          cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
-          python3 .github/scripts/repro_xhost.py hash --release-dir "$out" --out "$out/hashes.json" \
-            --extra "oa-demo-wasm=$out/oa-demo-wasm" | tee "$out/hashes.txt"
-          echo "$RUNNER_TEMP/repro-out" > "$RUNNER_TEMP/repro-out.path"
+          while read -r bin; do cp "target/$TARGET/release/$bin" "$out/$bin"; done < <(python3 .github/scripts/repro_xhost.py bins)
+          extra=()
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            asset=crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd
+            OA_DEMO_SCENARIO_ASSET="$PWD/$asset" \
+              OA_DEMO_SCENARIO_ASSET_SHA256="$(sha256sum "$asset" | cut -d' ' -f1)" \
+              OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
+              cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
+            cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
+            extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm")
+          fi
+          python3 .github/scripts/repro_xhost.py hash --release-dir "$out" --out "$out/hashes.json" "${extra[@]}" | tee "$out/hashes.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repro-${{ matrix.host }}
+          name: repro-${{ matrix.host }}-${{ matrix.target }}
           path: ${{ runner.temp }}/repro-out
           retention-days: 7
   compare:
+    name: compare (${{ matrix.target }})
     needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: repro-a
+          name: repro-a-${{ matrix.target }}
           path: out-a
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: repro-b
+          name: repro-b-${{ matrix.target }}
           path: out-b
       - name: Compare host A (ubuntu-22.04) with host B (ubuntu-24.04)
         run: |
           set -euo pipefail
           python3 .github/scripts/test_repro_xhost.py
-          python3 .github/scripts/repro_xhost.py compare out-a out-b | tee "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/repro_xhost.py compare out-a out-b | tee -a "$GITHUB_STEP_SUMMARY"
