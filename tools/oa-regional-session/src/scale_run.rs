@@ -303,6 +303,24 @@ pub fn run(config: &RunConfig, sink: impl FnMut(&FrameSample)) -> Result<RunResu
     run_profile(config, profile_for(config.render), sink, None, &mut |_| {})
 }
 
+/// As [`run`], on the profile a session starts with by default (the load's tracks are refused
+/// above its track table): the measurement of what the default reserves and carries.
+pub fn run_default_profile(
+    config: &RunConfig,
+    memory: bool,
+    sink: impl FnMut(&FrameSample),
+) -> Result<(RunResult, Option<MemoryReport>), String> {
+    let mut sampler = memory.then(MemorySampler::new);
+    let result = run_profile(
+        config,
+        crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
+        sink,
+        sampler.as_mut(),
+        &mut |_| {},
+    )?;
+    Ok((result, sampler.map(MemorySampler::finish)))
+}
+
 /// As [`run`], reading the size of every structure after each frame (the per-structure memory
 /// report). The frames it computes are the frames [`run`] computes.
 pub fn run_with_report(

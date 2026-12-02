@@ -1917,7 +1917,8 @@ fn build_session_settings(
     let mut settings = match options.profile {
         // Keep the historical default configuration; append the selected view metadata below.
         RegionalCliProfile::Default => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t{}\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            profile.surveillance.max_tracks,
             budget.limit(),
             source.evidence_label()
         ),

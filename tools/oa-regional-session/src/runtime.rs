@@ -770,14 +770,31 @@ impl RegionalRunProfile {
     }
 }
 
+/// The default session carries the J1c load: the track table of [`RegionalRunProfile::scale_tracks`]
+/// (12,288, 1.23 times 10,000) with every table that hangs off it sized the same way (the output
+/// rows of one frame, the alert tables, the candidate-pair table, the conflict-alert work budget,
+/// the flight table, the receipt cutoff and the event total). It keeps the 512-frame retention and
+/// the drawn scope of the historic default. The memory it reserves is stated at each field's
+/// derivation, in `surveillance`.
 pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile {
-    surveillance: surveillance::DEFAULT_SURVEILLANCE_PROFILE,
-    max_flights: MAX_DRIVER_FLIGHTS,
+    surveillance: surveillance::SurveillanceProfile {
+        max_tracks: surveillance::MAX_OFFLINE_TRACKS,
+        max_drain_rows: surveillance::frame_drain_rows(surveillance::MAX_OFFLINE_TRACKS),
+        max_baro_evidence: surveillance::MAX_OFFLINE_BARO_EVIDENCE,
+        max_open_alerts: surveillance::SCALE_OPEN_ALERTS,
+        max_candidate_pairs: surveillance::required_candidate_capacity(
+            surveillance::MAX_OFFLINE_TRACKS,
+            surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+        ),
+        max_ca_work_per_frame: surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+        ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
+    },
+    max_flights: 8192,
     max_route_revisions: route::MAX_ROUTE_REVISIONS,
     reclaim_current_route_by_key: false,
     max_flight_log_entries: MAX_DRIVER_LOG_ENTRIES,
-    max_total_events: crate::session::MAX_SESSION_EVENTS,
-    max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+    max_total_events: crate::session::MAX_RECORDED_PROFILE_EVENTS,
+    max_events_per_receipt: RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
     prefault_at_start: false,
 };
 
@@ -5952,15 +5969,29 @@ mod transaction_tests {
     #[test]
     fn recorded_profile_is_separate_and_stays_within_predeclared_bounds() {
         let default = DEFAULT_REGIONAL_RUN_PROFILE;
-        assert_eq!(default.surveillance.max_tracks, surveillance::MAX_TRACKS);
+        // The default carries the J1c load: 10,000 simultaneous tracks fit with headroom.
+        assert_eq!(
+            default.surveillance.max_tracks,
+            surveillance::MAX_OFFLINE_TRACKS
+        );
+        assert!(default.surveillance.max_tracks > 10_000);
+        let mut scale = RegionalRunProfile::scale_tracks_rendered().surveillance;
+        scale.max_frames = surveillance::MAX_FRAMES;
+        assert_eq!(default.surveillance, scale);
         assert_eq!(default.surveillance.max_frames, surveillance::MAX_FRAMES);
         assert_eq!(
             default.surveillance.tracker_timing,
             surveillance::TrackerTimingProfile::DefaultV1
         );
-        assert_eq!(default.max_flights, MAX_DRIVER_FLIGHTS);
-        assert_eq!(default.max_total_events, crate::session::MAX_SESSION_EVENTS);
-        assert_eq!(default.max_events_per_receipt, MAX_EVENTS_PER_RECEIPT);
+        assert_eq!(default.max_flights, 8192);
+        assert_eq!(
+            default.max_total_events,
+            crate::session::MAX_RECORDED_PROFILE_EVENTS
+        );
+        assert_eq!(
+            default.max_events_per_receipt,
+            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
+        );
 
         let recorded = RegionalRunProfile::recorded_peak();
         assert_eq!(

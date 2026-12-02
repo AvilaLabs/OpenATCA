@@ -1,7 +1,7 @@
 //! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
 //!
 //! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
-//! [--seed N] [--render] [--msaw] [--memory] [--heap] [--stages] [--clip FILE ...] [--recovery DIR]` runs a deterministic synthetic ADS-B load through the real
+//! [--seed N] [--render] [--msaw] [--memory] [--heap] [--stages] [--default-profile] [--clip FILE ...] [--recovery DIR]` runs a deterministic synthetic ADS-B load through the real
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
@@ -10,12 +10,14 @@ use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_recovery;
 use oa_regional_session::scale_response::{self, ResponseConfig};
-use oa_regional_session::scale_run::{report, run, run_with_report, RunConfig};
+use oa_regional_session::scale_run::{
+    report, run, run_default_profile, run_with_report, RunConfig,
+};
 use oa_regional_session::scale_stages::stage_table;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -44,6 +46,7 @@ struct Args {
     hold_ahead_s: Option<i64>,
     /// Wall milliseconds between receipt cutoffs of `--input-response`.
     period_ms: u64,
+    default_profile: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -75,6 +78,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         hold_warn_s: None,
         hold_ahead_s: None,
         period_ms: 1000,
+        default_profile: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -111,6 +115,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--period-ms" => out.period_ms = number(args.next())?,
             "--memory" => out.memory = true,
             "--heap" => out.heap = true,
+            "--default-profile" => out.default_profile = true,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -319,7 +324,9 @@ fn main() -> ExitCode {
                 );
             }
         };
-        let result = if args.memory {
+        let result = if args.default_profile {
+            run_default_profile(&config, args.memory, show)
+        } else if args.memory {
             run_with_report(&config, show).map(|(result, memory)| (result, Some(memory)))
         } else {
             run(&config, show).map(|result| (result, None))
