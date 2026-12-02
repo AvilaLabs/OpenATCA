@@ -25,7 +25,7 @@ use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
     block_span, doubt_tags_present, is_tag_line, policy_flags, targets_columns, BlockSpans,
-    TrafficGround, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY,
+    TrafficGround, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY, MAX_BLOCK_LINES,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -3819,11 +3819,13 @@ struct BlockGroup {
     end: u32,
     center: (i32, i32),
     original: TextBounds,
-    original_lengths: [u8; 4],
+    original_lengths: [u8; MAX_BLOCK_LINES],
 }
-// A7: packed 40-byte per-target record; +4 bytes are four original u8 text lengths for redraw
-// restoration. At the selected-profile maximum of 4,096 groups this is 163,840 bytes per frame.
-const _: () = assert!(core::mem::size_of::<BlockGroup>() == 40);
+// A7: packed 44-byte per-target record; +8 bytes are the six original u8 text lengths (the most rows a
+// block has: the callsign, the altitude, the tags, line 3 and Mode A, and a row for the alert tag)
+// for redraw restoration, padded to the alignment. At the selected-profile maximum of 4,096 groups
+// this is 180,224 bytes per frame.
+const _: () = assert!(core::mem::size_of::<BlockGroup>() == 44);
 
 /// What one declutter pass did to the blocks: blocks left off the scope, blocks placed shortened,
 /// and the symbols (1/16 pixel) of the unplaced blocks that held a tag, which get the dashed mark
@@ -4180,13 +4182,14 @@ fn block_bounds_in_view(projection: &Projection, bounds: TextBounds) -> bool {
     bounds.x0 >= left && bounds.y0 >= top && bounds.x1 <= right && bounds.y1 <= bottom
 }
 
-/// A block shortened by the placer: the rows kept, and how much of the altitude row.
+/// A block shortened by the placer: the rows kept, and how much of the altitude row (all of it: it
+/// has no speed after it).
 #[derive(Clone, Copy)]
 struct Reduced {
     bounds: TextBounds,
     /// Rows kept, from the first: the callsign, the altitude and the tag line when there is one.
     kept: usize,
-    /// Bytes kept of the altitude row: the altitude and its trend, not the speed after them.
+    /// Bytes kept of the altitude row: the altitude and its trend or its assigned-altitude form.
     altitude_len: u32,
 }
 
@@ -4200,32 +4203,31 @@ fn tag_row(list: &DisplayList, group: &BlockGroup) -> Result<Option<usize>, Stri
         .map(|row| row - start))
 }
 
-/// The block without its speed and Mode A line, when it is a full one (a callsign row, then an
-/// altitude row with a speed after it). The altitude and every doubt tag stay. An altitude-only
-/// or symbol-only block has nothing but those, so it cannot be shortened.
+/// The block without line 3 (the ID and the speed) and its Mode A line, when it is a full one (a
+/// callsign row, then an altitude row, then the tag row when there is one, then more rows). The
+/// callsign, the altitude and every doubt tag stay. An altitude-only or symbol-only block has
+/// nothing but those, and a full block of no other rows has nothing more to drop, so neither can
+/// be shortened.
 fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
     let (start, end) = block_group_text_span(group)?;
-    if end.saturating_sub(start) < 2 {
+    let rows = end.saturating_sub(start);
+    if rows < 3 {
         return Ok(None);
     }
     let altitude_row = text_at(list, start + 1);
-    let Some(altitude_len) = altitude_row
-        .find(' ')
-        .filter(|_| !is_tag_line(altitude_row))
-    else {
+    if is_tag_line(altitude_row) {
         return Ok(None);
-    };
-    let kept = if end.saturating_sub(start) > 2 && is_tag_line(text_at(list, start + 2)) {
+    }
+    let kept = if is_tag_line(text_at(list, start + 2)) {
         3
     } else {
         2
     };
+    if rows <= kept {
+        return Ok(None);
+    }
     let first = text_row_bounds(list, start)?;
-    let altitude = text_row_bounds_for(
-        list,
-        start + 1,
-        altitude_row.get(..altitude_len).unwrap_or(""),
-    )?;
+    let altitude = text_row_bounds(list, start + 1)?;
     let mut bounds = TextBounds {
         x0: first.x0.min(altitude.x0),
         y0: first.y0.min(altitude.y0),
@@ -4244,7 +4246,7 @@ fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduce
     Ok(Some(Reduced {
         bounds,
         kept,
-        altitude_len: u32::try_from(altitude_len).map_err(|_| "altitude row is too long")?,
+        altitude_len: u32::try_from(altitude_row.len()).map_err(|_| "altitude row is too long")?,
     }))
 }
 
@@ -4288,12 +4290,12 @@ fn collect_block_groups(
             return Err("displayed target's data block is not in the display list".into());
         }
         let original = block_bounds(list, start, end)?;
-        let mut original_lengths = [0u8; 4];
+        let mut original_lengths = [0u8; MAX_BLOCK_LINES];
         for (offset, row) in (start..end).enumerate() {
             let len = *list.texts.len.get(row).ok_or("missing block row length")?;
             *original_lengths
                 .get_mut(offset)
-                .ok_or("traffic block has more than four rows")? =
+                .ok_or("traffic block has more rows than a block can")? =
                 u8::try_from(len).map_err(|_| "traffic block text row is too long")?;
         }
         groups.push(BlockGroup {
@@ -4460,7 +4462,7 @@ fn block_candidate_is_safe(
 enum BlockChoice {
     /// The whole block, at these bounds.
     Whole(TextBounds),
-    /// The block without its speed and Mode A line.
+    /// The block without line 3 and its Mode A line.
     Shortened(Reduced),
     /// Nowhere: no row is drawn, and a block that held a tag leaves a dashed outline on its symbol.
     NotPlaced,
@@ -4591,8 +4593,7 @@ fn hide_block_rows_from(
     Ok(())
 }
 
-/// Cuts the altitude row of a shortened block to the altitude and its trend, and hides the rows
-/// after the kept ones.
+/// Keeps the altitude row of a shortened block whole and hides the rows after the kept ones.
 fn apply_reduced(
     list: &mut DisplayList,
     group: &BlockGroup,
@@ -4743,7 +4744,7 @@ fn spans_by_pitch(
             continue;
         };
         let mut end = start;
-        while end < start + 4
+        while end < start + MAX_BLOCK_LINES
             && list.texts.layer.get(end) == Some(&LAYER_BLOCK)
             && list.texts.x.get(end) == Some(&old_x)
             && list.texts.y.get(end) == Some(&(old_y + i32::try_from(end - start).unwrap() * 224))
@@ -8207,8 +8208,8 @@ mod tests {
             "previously yielded map labels are not counted again"
         );
         assert_eq!(counts, BlockCounts::default());
-        let first_final = block_bounds(list, 0, 2).expect("first group survives second pass");
-        let second_final = block_bounds(list, 2, 4).expect("second group survives second pass");
+        let first_final = block_bounds(list, 0, 3).expect("first group survives second pass");
+        let second_final = block_bounds(list, 3, 6).expect("second group survives second pass");
         let warning = text_row_bounds(list, obstacle_start).expect("measured warning obstacle");
         assert_eq!(overlap_area(first_final, second_final), 0);
         assert_eq!(overlap_area(first_final, warning), 0);
@@ -8419,8 +8420,8 @@ mod tests {
             project(&projection, 410_000_000, -870_000_000).expect("first target projects"),
             project(&projection, 410_000_100, -870_000_000).expect("second target projects"),
         ];
-        let first_before = block_bounds(&list, 0, 2).expect("first measured block");
-        let second_before = block_bounds(&list, 2, 4).expect("second measured block");
+        let first_before = block_bounds(&list, 0, 3).expect("first measured block");
+        let second_before = block_bounds(&list, 3, 6).expect("second measured block");
         assert!(overlap_area(first_before, second_before) > 0);
         let map_label_row = list.texts.x.len();
         let label_x = centers[0].0.saturating_add(60 * 16 + 3 * 16);
@@ -8471,8 +8472,8 @@ mod tests {
                 );
             }
         }
-        let first_after = block_bounds(&list, 0, 2).expect("first block remains");
-        let second_after = block_bounds(&list, 2, 4).expect("second block remains");
+        let first_after = block_bounds(&list, 0, 3).expect("first block remains");
+        let second_after = block_bounds(&list, 3, 6).expect("second block remains");
         assert_eq!(overlap_area(first_after, second_after), 0);
         assert_eq!(
             list.texts.len.get(map_label_row),
@@ -11098,10 +11099,10 @@ mod tests {
 
     // Mutation killed: keep the speed or the Mode A line when shortening, drop the tag line or
     // the altitude, or size the shortened box from the whole block.
-    // The rows are `UAL1`, `270 42`, `LQ`, `MODE A 1200 AGE 3s`. At text size 10 a character
-    // advances 10 px and a row's bounds add 2 px of clearance on each side: the widest kept row,
-    // `UAL1`, is 4 * 10 + 4 = 44 px; the Mode A row is 18 * 10 + 4 = 184. Rows are 14 px apart
-    // and 16 px high with clearance: three rows are 2 * 14 + 16 = 44 px high, four are 58.
+    // The rows are `UAL1`, `270`, `LQ`, `Z98 420`, `MODE A 1200 AGE 3s`. At text size 10 a
+    // character advances 10 px and a row's bounds add 2 px of clearance on each side: the widest
+    // kept row, `UAL1`, is 4 * 10 + 4 = 44 px; the Mode A row is 18 * 10 + 4 = 184. Rows are 14 px
+    // apart and 16 px high with clearance: three rows are 2 * 14 + 16 = 44 px high, five are 72.
     // REQ: OA-REG-019, OA-DSP-085
     #[test]
     fn a_full_block_shortens_to_callsign_altitude_and_tags() {
@@ -11110,10 +11111,10 @@ mod tests {
         let group = groups[0];
         assert_eq!(
             block_rows(&list),
-            ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]
+            ["UAL1", "270", "LQ", "Z98 420", "MODE A 1200 AGE 3s"]
         );
         let whole = group.original;
-        assert_eq!((whole.x1 - whole.x0, whole.y1 - whole.y0), (184, 58));
+        assert_eq!((whole.x1 - whole.x0, whole.y1 - whole.y0), (184, 72));
         let reduced = reduced_block(&list, &group)
             .expect("measurable block")
             .expect("a full block can be shortened");
@@ -11127,7 +11128,7 @@ mod tests {
         );
         assert_eq!((reduced.bounds.x0, reduced.bounds.y0), (whole.x0, whole.y0));
         apply_reduced(&mut list, &group, reduced).expect("shorten");
-        assert_eq!(block_rows(&list), ["UAL1", "270", "LQ", ""]);
+        assert_eq!(block_rows(&list), ["UAL1", "270", "LQ", "", ""]);
         let (start, _) = block_group_text_span(&group).expect("span");
         assert_eq!(block_bounds(&list, start, start + 3), Ok(reduced.bounds));
     }
@@ -11214,7 +11215,7 @@ mod tests {
     // whole one does not, or report it placed when neither fits.
     // The view is 800 by 600. Four bands of priority text cover all of it except a hole the size
     // of the shortened block (44 by 44 px) at the first place the chooser tries for such a block:
-    // the whole block (184 by 58) overlaps a band wherever it goes, the shortened one fits the hole.
+    // the whole block (184 by 72) overlaps a band wherever it goes, the shortened one fits the hole.
     // REQ: OA-REG-019, OA-DSP-085
     #[test]
     fn the_placer_tries_the_whole_block_then_the_shortened_one_then_gives_up() {
@@ -11239,7 +11240,7 @@ mod tests {
         assert!(
             matches!(
                 choose(&[]),
-                BlockChoice::Whole(bounds) if (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) == (184, 58)
+                BlockChoice::Whole(bounds) if (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) == (184, 72)
             ),
             "nothing obstructs the whole block"
         );
@@ -11344,7 +11345,7 @@ mod tests {
     // Mutation killed: count an unplaced block as placed, leave a row of it drawn, forget the mark
     // of a block that held a tag, or fail to put the block back when the obstruction goes.
     // The whole scope is covered by warning text, so the block, which `build_traffic` drew with
-    // the rows `UAL1`, `270 42`, `LQ` and `MODE A 1200 AGE 3s`, cannot be placed whole or
+    // the rows `UAL1`, `270`, `LQ`, `Z98 420` and `MODE A 1200 AGE 3s`, cannot be placed whole or
     // shortened. It is counted NOT PLACED (and not DECLUTTERED), no row is drawn, and its symbol
     // is recorded for the dashed mark (it held the tag `LQ`). The second pass reuses the cached
     // groups and does the same; once the text is gone (a pass whose priority text starts after
@@ -11377,7 +11378,7 @@ mod tests {
             }
         );
         let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
-        assert_eq!(shown, ["", "", "", ""]);
+        assert_eq!(shown, ["", "", "", "", ""]);
         let moved: Vec<_> = (0..block_end)
             .map(|row| (list.texts.x[row], list.texts.y[row]))
             .collect();
@@ -11415,7 +11416,10 @@ mod tests {
         .expect("third pass");
         assert_eq!(clear, BlockCounts::default());
         let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
-        assert_eq!(shown, ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]);
+        assert_eq!(
+            shown,
+            ["UAL1", "270", "LQ", "Z98 420", "MODE A 1200 AGE 3s"]
+        );
         let x = list.texts.x[0];
         for row in 0..block_end {
             assert_eq!(list.texts.x[row], x);
@@ -11425,7 +11429,7 @@ mod tests {
 
     // Mutation killed: mark a block that held no tag, skip the mark of one that did, or draw the
     // mark outside the symbol's own footprint.
-    // The same unplaced block with and without a tag (flags 0 gives the rows `UAL1`, `270 42`,
+    // The same unplaced block with and without a tag (flags 0 gives the rows `UAL1`, `270`, `Z98 420`,
     // `MODE A ...`, no tag row): only the doubted one adds the dashes. They are
     // UNPLACED_MARK_LINES lines (3 dashes on each of 4 sides), every end inside `symbol_bounds`
     // (the footprint the placer reserves: 9 px up and left of the centre, 10 down and right).
@@ -11555,7 +11559,7 @@ mod tests {
             }
         );
         let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
-        assert_eq!(shown, ["UAL1", "270", "LQ", ""]);
+        assert_eq!(shown, ["UAL1", "270", "LQ", "", ""]);
 
         let cleared_from = list.texts.x.len();
         let mut clear = BlockCounts::default();
@@ -11571,7 +11575,10 @@ mod tests {
         .expect("second pass");
         assert_eq!(clear, BlockCounts::default());
         let shown: Vec<_> = (0..block_end).map(|row| text_at(&list, row)).collect();
-        assert_eq!(shown, ["UAL1", "270 42", "LQ", "MODE A 1200 AGE 3s"]);
+        assert_eq!(
+            shown,
+            ["UAL1", "270", "LQ", "Z98 420", "MODE A 1200 AGE 3s"]
+        );
     }
 
     // Mutation killed: treat every symbol-only target as blockless, ignore the policy's ground

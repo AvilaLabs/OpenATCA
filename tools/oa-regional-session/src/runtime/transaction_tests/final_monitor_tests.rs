@@ -871,6 +871,8 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // shows 7 aircraft that the plain window never confirmed and every other track is byte-identical
 // (checked by dumping both runs); the digest also takes the three new tracker counters in the
 // frame text.
+// Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
+// output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -878,10 +880,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "cd0cf1d1b29a004b7e76d313298b39e7986a9995cc8722b20b7cd80ab6e0fdf0"
+        "a0d48ab06220ba8a5c1050edd0c73784d0d4b5484f97ce39664f8f3913c9984b"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "b094dfc7c77947a510774a2c6572e7c275969f797ff27e05f28d40d9b81f4d70"
+        "b849f23b4db3f09051999277a2d044b7dd53b0ef2106cb75bc5d27173c49ccaf"
     );
 }

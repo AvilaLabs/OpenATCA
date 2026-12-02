@@ -639,13 +639,14 @@ fn target_of(
 /// that of the measurement, never of the predicted state, as for the `OLD` tag; it is `None` when
 /// the row has no measurement time. Tracks off the map are listed too: a track that lost
 /// surveillance is on the list wherever it is. `out` is cleared and filled in address order; it
-/// never grows past the capacity it has (a frame allocates nothing), and the tracks that did not
-/// fit are the count returned.
+/// never holds more than `limit` entries (the caller reserved that many, and a frame allocates
+/// nothing), and the tracks that did not fit are the count returned.
 pub fn coast_entries_at(
     store: &RowStore,
     calls: &Callsigns,
     t_ns: i64,
     cfg: &ConvertConfig,
+    limit: usize,
     out: &mut Vec<CoastEntry>,
 ) -> u32 {
     out.clear();
@@ -670,7 +671,7 @@ pub fn coast_entries_at(
             })
             .flatten()
             .map(|a| u32::try_from(a / NS_PER_S).unwrap_or(u32::MAX));
-        if out.len() >= out.capacity() {
+        if out.len() >= limit {
             omitted = omitted.saturating_add(1);
             continue;
         }

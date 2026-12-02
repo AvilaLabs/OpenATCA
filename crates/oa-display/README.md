@@ -127,10 +127,12 @@ for each block so that blocks do not cover one another or another symbol, keepin
 direction while it is clear. The velocity vector, a line along the ground track as long as the target
 flies in `TrafficStyle::vector_min` minutes (0, 1, 2, 4 or 8), is a separate control and off by default.
 The block holds: callsign (hex address
-without one), altitude in hundreds of feet rounded down with its vertical trend, a line with a three-character
-computer ID (a fixed function of the aircraft address, so it holds for the life of the track) and
-the ground speed in whole knots, three digits (`K7M 486`; `---` when absent), then the tags (`CST UNC CS? RADAR? MOV? ID? FP? LQ
-GND GND? R95? REACQ`; `FP?` marks a flight plan that claims the target but is held back). A target in a conflict alert carries a red `CA` (`LA` for a terrain warning) a row above its block,
+without one), altitude in hundreds of feet rounded down with its vertical trend, then the tags on a row of their own
+(`CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`; `FP?` marks a flight plan that claims the target
+but is held back; the row is absent with no tags, and a placer that must shorten a block keeps the callsign,
+the altitude and the tags), then line 3: a three-character computer ID (a fixed function of the aircraft
+address, so it holds for the life of the track) and the ground speed in whole knots, three digits
+(`K7M 486`; `---` when absent), then the Mode A line. A target in a conflict alert carries a red `CA` (`LA` for a terrain warning) a row above its block,
 flashing until acknowledged and solid after (`build_traffic_marked`); a static frame draws it solid.
 When flight data gives an assigned altitude (`BlockMarks::assigned`), the altitude line takes the ERAM
 forms: `350C` at the assigned level, `350↑280` and `350↓380` (assigned, direction, reported), `230+253`

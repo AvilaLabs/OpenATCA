@@ -417,7 +417,7 @@ fn a_coasting_target_has_an_x_through_the_square_instead_of_the_dot() {
     );
     assert!(l.rects.x0.is_empty(), "no centre dot");
     let tx = texts_of(&l);
-    assert_eq!(tx.last().unwrap().0, "CST");
+    assert_eq!(tx[2].0, "CST");
     assert_eq!(st.coasting, 1);
 }
 
@@ -444,7 +444,7 @@ fn an_uncertain_target_is_a_diamond_with_its_r95_circle_at_true_scale() {
     let got = f64::from(l.circles.r[0]);
     assert!((got - want_r).abs() < want_r * 1e-3, "{got} vs {want_r}");
     assert_eq!(l.circles.colour, vec![pal::TARGET]);
-    assert_eq!(texts_of(&l).last().unwrap().0, "UNC");
+    assert_eq!(texts_of(&l)[2].0, "UNC");
     assert_eq!(st.uncertain, 1);
 }
 
@@ -465,7 +465,7 @@ fn an_uncertain_coasting_target_has_the_diamond_the_x_and_both_tags() {
     // No usable r95: no circle, and still the diamond and the tag, never a guess; the data block
     // says the radius is missing and the frame counts it.
     assert!(l.circles.x.is_empty());
-    assert_eq!(texts_of(&l).last().unwrap().0, "CST UNC R95?");
+    assert_eq!(texts_of(&l)[2].0, "CST UNC R95?");
     assert_eq!(st.r95_unknown, 1);
 }
 
@@ -477,7 +477,7 @@ fn the_reacquired_mark_lasts_the_configured_seconds() {
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     assert_eq!(l.circles.r, vec![9 * 16]);
     assert_eq!(l.circles.colour, vec![pal::ALERT]);
-    assert_eq!(texts_of(&l).last().unwrap().0, "REACQ");
+    assert_eq!(texts_of(&l)[2].0, "REACQ");
     assert_eq!(st.reacquired, 1);
     t.reacq_age_s = 10;
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
@@ -879,7 +879,7 @@ fn the_synthetic_scene_is_deterministic_and_matches_its_golden_hash() {
 // speed left line 2.
 // Re-recorded when the velocity vector became its own control, off by default, and each block got
 // its leader line (east, length 1: the block where it was, a line to it).
-const GOLDEN: &str = "0f952079b833d19f595025cc0acedc5d713770db9da8fbe5d79f3fa1663fa66c";
+const GOLDEN: &str = "f62ba60796bafe493a91fbacb0f7c856411b3260e4cdb6891e3203fb53c01b69";
 
 // REQ: OA-DSP-045
 #[test]
@@ -963,7 +963,7 @@ fn a_callsign_conflict_shows_the_address_and_the_tag_not_either_callsign() {
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let tx = texts_of(&l);
     assert_eq!(tx[0].0, "A1B2C3");
-    assert_eq!(tx.last().unwrap().0, "CS?");
+    assert_eq!(tx[2].0, "CS?");
     assert_eq!(st.cs_conflict, 1);
     assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
 }
@@ -998,7 +998,7 @@ fn radar_disagreement_is_a_visible_tag_without_changing_the_track_symbol() {
     t.flags = T_RADAR_DISAGREES;
     let (l, st) = draw(&[t], &DEFAULT_STYLE);
     let tx = texts_of(&l);
-    assert_eq!(tx.last().unwrap().0, "RADAR?");
+    assert_eq!(tx[2].0, "RADAR?");
     assert_eq!((st.drawn, st.uncertain, st.coasting), (1, 0, 0));
     assert_eq!(
         traffic_loss(&st),
@@ -1042,8 +1042,8 @@ fn the_longest_data_block_fits_the_per_target_text_budget_and_is_never_clipped()
     let tx = texts_of(&l);
     assert_eq!(tx[0].0, "1FFFFFF");
     assert_eq!(tx[1].0, "-99-");
-    assert_eq!(tx[2].0, format!("{} 999+", cid(0x1FF_FFFF)));
-    assert_eq!(tx[3].0, "CST UNC CS? RADAR? R95? REACQ");
+    assert_eq!(tx[2].0, "CST UNC CS? RADAR? R95? REACQ");
+    assert_eq!(tx[3].0, format!("{} 999+", cid(0x1FF_FFFF)));
     assert!(l.text.len() <= 64, "{} bytes", l.text.len());
     assert_eq!(st.text_clipped, 0);
 }
@@ -1563,7 +1563,7 @@ fn every_doubt_flag_is_shown_at_every_block_level() {
         // The speed is unknown (`---`) on this target.
         assert_eq!(
             block_lines(&l),
-            ["UAL1", "270", &format!("{} ---", cid(1)), tag],
+            ["UAL1", "270", tag, &format!("{} ---", cid(1))],
             "full {tag}"
         );
         let (l, _) = draw_with_policy(
@@ -1606,7 +1606,7 @@ fn every_doubt_flag_is_shown_at_every_block_level() {
     let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
     assert_eq!(
         block_lines(&l), // No callsign is shown, so the address (1) is: six hex digits.
-        ["000001", "270", &format!("{} ---", cid(1)), "CS?"]
+        ["000001", "270", "CS?", &format!("{} ---", cid(1))]
     );
     let (l, _) = draw_with_policy(
         t,
@@ -1666,7 +1666,14 @@ fn the_ground_state_is_shown_as_gnd_or_gnd_unknown() {
         t.flags = own;
         for detail in [TrafficBlockDetail::Full, TrafficBlockDetail::AltitudeOnly] {
             let (l, _) = draw_with_policy(t, detail, ground);
-            assert_eq!(block_lines(&l).last().map(String::as_str), Some(shown));
+            // The tag row follows the altitude: the third row of a full block, the second of the
+            // altitude-only one.
+            let at = if detail == TrafficBlockDetail::Full {
+                2
+            } else {
+                1
+            };
+            assert_eq!(block_lines(&l).get(at).map(String::as_str), Some(shown));
         }
     }
     for (ground, own) in [
@@ -1730,8 +1737,9 @@ fn effective_flags_replace_only_the_ground_bits() {
     );
 }
 
-// A full block keeps its tag line before the Mode A line, so a placer that shortens the block can
-// drop the last row without moving a tag: callsign, altitude and speed, tags, Mode A.
+// A full block keeps its tag line right after the altitude, before line 3 and the Mode A line, so a
+// placer that shortens the block can keep the callsign, the altitude and the tags and drop the
+// rest without moving a tag: callsign, altitude, tags, CID and speed, Mode A.
 // REQ: OA-DSP-085
 #[test]
 fn a_full_block_puts_the_tags_before_the_mode_a_line() {
@@ -1746,8 +1754,8 @@ fn a_full_block_puts_the_tags_before_the_mode_a_line() {
         [
             "UAL1",
             "270",
-            &format!("{} ---", cid(1)),
             "LQ",
+            &format!("{} ---", cid(1)),
             "MODE A 1200 AGE 3s"
         ]
     );
@@ -1875,7 +1883,7 @@ fn the_policy_raises_fp_at_every_block_level() {
     );
     assert_eq!(
         block_lines(&l),
-        ["UAL1", "270", &format!("{} ---", cid(1)), "ID? FP? LQ"]
+        ["UAL1", "270", "ID? FP? LQ", &format!("{} ---", cid(1))]
     );
     let (l, _) = draw_with_doubt(
         t,
@@ -2035,7 +2043,7 @@ fn the_measurement_age_tags_follow_cst_and_show_at_every_block_level() {
         let (l, _) = draw_with_policy(t, TrafficBlockDetail::Full, TrafficGround::NotReported);
         assert_eq!(
             block_lines(&l),
-            ["UAL1", "270", &format!("{} ---", cid(1)), tag],
+            ["UAL1", "270", tag, &format!("{} ---", cid(1))],
             "full {tag}"
         );
         let (l, _) = draw_with_policy(
@@ -2474,10 +2482,12 @@ fn line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_
     t.alt_ft = 31_000;
     t.callsign = callsign("DAL9");
     t.flags = T_COAST;
-    assert_eq!(at(&t)[2], format!("{id} 250"));
+    // With a tag (the track coasts) the tag row is the third and line 3 follows it.
+    assert_eq!(at(&t)[2], "CST");
+    assert_eq!(at(&t)[3], format!("{id} 250"));
     // A different aircraft reads a different ID.
     t.addr = 0xF0_0124;
-    assert_ne!(at(&t)[2][..3], id);
+    assert_ne!(at(&t)[3][..3], id);
     // The shorter blocks carry neither the ID nor the speed.
     for detail in [
         TrafficBlockDetail::AltitudeOnly,

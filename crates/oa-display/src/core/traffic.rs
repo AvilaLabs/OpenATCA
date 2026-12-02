@@ -34,11 +34,12 @@
 //! history trail of small [`palette::DIM_TEXT`] dots at the last [`TrafficStyle::trail_n`] positions,
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
-//! rounded down (never above the measured altitude) and the vertical trend, line 3 the computer ID
-//! ([`cid_of`], three characters, fixed for the life of the track) and the ground speed in whole
-//! knots, three digits (`K7M 486`, `---` when absent), then the state tags above when there are
-//! any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`, then the Mode A
-//! code when one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500
+//! rounded down (never above the measured altitude) and the vertical trend, then the state tags when
+//! there are any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ` (on a
+//! row of their own, so that a block that has to be shortened keeps the callsign, the altitude and
+//! the tags), then line 3, the computer ID ([`cid_of`], three characters, fixed for the life of
+//! the track) and the ground speed in whole knots, three digits (`K7M 486`, `---` when absent),
+//! then the Mode A code when one was observed. The trend is an up arrow from +500 ft/min, a down arrow from -500
 //! ft/min, nothing between, and `?` when the rate is unknown.
 //!
 //! An altitude-only block is the altitude and trend and, when any is active, a tag line of the
@@ -223,8 +224,8 @@ const NOTICE_FROM_BOTTOM: i32 = 22;
 const NOTICE_PITCH: i32 = 14;
 /// Notices a frame can carry: targets not drawn, targets malformed.
 const NOTICES: usize = 2;
-/// Block lines: the alert tag, then callsign, altitude, ID and speed, tags and Mode A.
-const MAX_BLOCK_LINES: usize = 6;
+/// Block lines: the alert tag, then callsign, altitude, tags, ID and speed, and Mode A.
+pub const MAX_BLOCK_LINES: usize = 6;
 /// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a
 /// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
 /// at most 8 (`K7M 999+`), the tag line at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
@@ -1135,7 +1136,7 @@ pub const FLASH_HALF_PERIOD_NS: i64 = 500_000_000;
 /// on the one before it. A caller with no acknowledge input passes its frame time and the tags
 /// keep flashing; a caller with a still passes [`Flash::Static`].
 pub fn flash_at(t_ns: i64) -> Flash {
-    if t_ns.div_euclid(FLASH_HALF_PERIOD_NS) % 2 == 0 {
+    if i64::div_euclid(t_ns, FLASH_HALF_PERIOD_NS) % 2 == 0 {
         Flash::On
     } else {
         Flash::Off
@@ -1564,7 +1565,7 @@ pub fn ident_text(b: &mut TextBuf, callsign: &[u8; 8], addr: u32, conflict: bool
     }
 }
 
-/// Writes the state tags of line 3 into `b`, space separated; nothing for a plain tracking
+/// Writes the state tags row into `b`, space separated; nothing for a plain tracking
 /// target. `r95_unknown` is the uncertain target whose circle could not be drawn.
 pub fn tags_text(
     b: &mut TextBuf,
@@ -2056,16 +2057,9 @@ fn draw_data_block(
     text_clear(&mut text);
     // A track another position owns has the limited block: callsign, altitude and the tags.
     let limited = extras.owner == Some(Ownership::NotOwned);
-    // Line 3 of a full block: the computer ID and the ground speed.
-    if detail == TrafficBlockDetail::Full && !limited {
-        if cid_gs_text(&mut text, target.addr, target.gs) {
-            stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
-        }
-        block_line(list, &mut at, &text, ink, align, stats)?;
-        text_clear(&mut text);
-    }
-    // The tags come before the Mode A line so that a placer that has to shorten the block can
-    // drop the Mode A line without moving a tag.
+    // The tags come right after the altitude, before line 3 and the Mode A line, so that a placer
+    // that has to shorten the block can keep the callsign, the altitude and the tags and drop the
+    // rest without moving a tag. A block with no tags has no such row, and line 3 is the third.
     if detail == TrafficBlockDetail::Full {
         tags_text(
             &mut text,
@@ -2078,8 +2072,16 @@ fn draw_data_block(
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
     block_line(list, &mut at, &text, ink, align, stats)?;
+    text_clear(&mut text);
+    // Line 3 of a full block: the computer ID and the ground speed.
     if detail == TrafficBlockDetail::Full && !limited {
+        if cid_gs_text(&mut text, target.addr, target.gs) {
+            stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
+        }
+        block_line(list, &mut at, &text, ink, align, stats)?;
         text_clear(&mut text);
+    }
+    if detail == TrafficBlockDetail::Full && !limited {
         mode_a_text(
             &mut text,
             target.ident,
@@ -2151,7 +2153,7 @@ fn draw_target_markers(
         };
         push_line(
             list,
-            add(center, 0, px(tick.signum() * half)),
+            add(center, 0, px(i32::signum(tick) * half)),
             add(center, 0, px(tick)),
             ink,
             LAYER_SYMBOL,

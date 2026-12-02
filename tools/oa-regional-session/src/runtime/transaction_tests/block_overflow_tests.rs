@@ -552,7 +552,7 @@ fn block_rows_at(
         .filter(|row| {
             row.bounds.x0 == callsign.bounds.x0
                 && row.bounds.y0 >= callsign.bounds.y0
-                && row.bounds.y0 <= callsign.bounds.y0 + 3 * 14
+                && row.bounds.y0 <= callsign.bounds.y0 + 4 * 14
         })
         .cloned()
         .collect()
@@ -803,7 +803,7 @@ fn an_unplaced_block_that_held_a_tag_leaves_the_dashed_outline_on_its_symbol() {
 }
 
 // Mutation killed: count a block that fits only shortened as unplaced, or draw the dropped row.
-// The block has four rows (`N123AB`, `100 00`, `UNC LQ`, `MODE A 1200 AGE 0s`); its `MODE A` row
+// The block has five rows (`N123AB`, `100`, `UNC LQ`, `Z.. 000`, `MODE A 1200 AGE 0s`); its `MODE A` row
 // is 184 px wide against the 64 px of the others. Six warnings sit in the part of each candidate
 // that only the whole block covers, so the whole block is refused and the shortened block (the
 // callsign, the altitude without its speed and the tag) is placed: counted DECLUTTERED, never
@@ -827,7 +827,9 @@ fn a_block_that_fits_only_shortened_is_counted_decluttered_and_drops_the_extra_r
     assert!(rows.iter().any(|row| row.text == "N123AB"));
     assert!(rows.iter().any(|row| row.text == "UNC LQ"));
     assert!(rows.iter().all(|row| !row.text.starts_with("MODE A 1200")));
-    assert!(rows.iter().all(|row| row.text != "100 00"));
+    assert!(rows
+        .iter()
+        .all(|row| row.text.len() != 7 || !row.text.ends_with(" 000")));
     let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
     assert!(warnings.iter().any(|w| w == "DATA BLOCK +1 DECLUTTERED"));
     assert_eq!(scene.dashes_added(), 0, "a placed block leaves no mark");

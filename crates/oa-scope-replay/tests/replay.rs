@@ -808,7 +808,7 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN: &str = "6466fdcab227e286a647223ea8b7b787f0b968ddbd64f5b1833c6366fe53e99b";
+const GOLDEN: &str = "e7905d36b0921df7d60b8eab5a5698aa53a4029adb58ee4c828572914c46c708";
 
 // REQ: OA-DSP-072
 #[test]
@@ -3755,6 +3755,7 @@ fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
             &Callsigns::default(),
             t_ns,
             &DEFAULT_CONVERT,
+            8,
             &mut out,
         );
         assert_eq!(omitted, 0);
@@ -3840,12 +3841,12 @@ fn a_full_coast_list_counts_what_did_not_fit_and_never_grows() {
         &Callsigns::default(),
         T0,
         &DEFAULT_CONVERT,
+        2,
         &mut out,
     );
-    assert_eq!(out.capacity(), cap);
-    assert_eq!(out.len() + omitted as usize, 3);
-    assert_eq!(omitted as usize, 3 - cap.min(3));
-    assert!(out.iter().map(|e| e.addr).eq(1..=out.len() as u32));
+    assert_eq!(out.capacity(), cap, "no allocation");
+    assert_eq!((out.len(), omitted), (2, 1));
+    assert!(out.iter().map(|e| e.addr).eq(1..=2));
 }
 
 // Every count of a frame is added to the run's, once for each frame: two frames of distinct counts
@@ -3991,6 +3992,7 @@ fn a_coasting_track_is_listed_up_to_and_including_the_stale_time() {
             &Callsigns::default(),
             t_ns,
             &DEFAULT_CONVERT,
+            4,
             &mut out,
         );
         out.len()

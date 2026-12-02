@@ -138,6 +138,9 @@ pub struct Replay {
     pub coast: Vec<CoastEntry>,
     /// Coasting tracks that did not fit `coast`, counted on the list.
     pub coast_omitted: u32,
+    /// Whether the replay draws the coast list and the status area. An application that reserves
+    /// extra top rows ([`replay_new_with_top_inset`]) owns that furniture and gets neither.
+    pub furniture: bool,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -159,8 +162,9 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         list: oa_display::core::list::list_checkpoint(&source.list)?,
         set: oa_display::core::traffic::targets_checkpoint(&source.set)?,
         spans: block_spans_new(source.cfg.max_targets),
-        coast: Vec::with_capacity(source.coast.capacity()),
+        coast: Vec::with_capacity(source.cfg.max_targets),
         coast_omitted: source.coast_omitted,
+        furniture: source.furniture,
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -271,6 +275,7 @@ pub fn replay_new_with_top_inset(
         spans: block_spans_new(cfg.max_targets),
         coast: Vec::with_capacity(cfg.max_targets),
         coast_omitted: 0,
+        furniture: top_inset == LEGEND_STRIP_PX,
         view,
         model,
         index,
@@ -469,10 +474,10 @@ pub fn status_inputs(
     safety: Option<&SafetyStats>,
     traffic: &TrafficStats,
 ) -> StatusAreaInputs {
-    let day_s = (t_ns / NS_PER_S).rem_euclid(86_400);
+    let day_s = i64::rem_euclid(t_ns / NS_PER_S, 86_400);
     StatusAreaInputs {
         utc_seconds_of_day: u32::try_from(day_s).ok(),
-        range_nm: range_nm.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+        range_nm: oa_math::clamp_f64(oa_ieee::round(range_nm), 0.0, f64::from(u32::MAX)) as u32,
         altimeter_hundredths: None,
         filter_low_hundreds: None,
         filter_high_hundreds: None,
@@ -514,7 +519,19 @@ pub fn replay_prepare(
     t_ns: i64,
 ) -> ConvertStats {
     targets_clear(&mut r.set);
-    r.coast_omitted = coast_entries_at(store, calls, t_ns, &r.cfg.convert, &mut r.coast);
+    r.coast_omitted = if r.furniture {
+        coast_entries_at(
+            store,
+            calls,
+            t_ns,
+            &r.cfg.convert,
+            r.cfg.max_targets,
+            &mut r.coast,
+        )
+    } else {
+        r.coast.clear();
+        0
+    };
     targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set)
 }
 
@@ -576,12 +593,17 @@ pub fn replay_build_prepared(
     } else {
         None
     };
-    let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
-    build_status_area(
-        &mut r.list,
-        &r.view.proj,
-        &status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic),
-    )?;
+    let coast = if r.furniture {
+        let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
+        build_status_area(
+            &mut r.list,
+            &r.view.proj,
+            &status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic),
+        )?;
+        coast
+    } else {
+        CoastListStats::default()
+    };
     let ownership_clipped = if let Some(status) = ownership {
         if ownership_status_fits(&r.view.proj, status)? {
             build_ownership_status(&mut r.list, &r.view.proj, status)?;
