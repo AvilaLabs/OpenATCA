@@ -225,7 +225,10 @@ mod tests {
             )
             .ownership
         };
-        assert_eq!(mark(mine)[0].owner, Ownership::Owned);
-        assert_eq!(mark(other)[0].owner, Ownership::NotOwned);
+        assert_eq!(mark(mine).first().map(|m| m.owner), Some(Ownership::Owned));
+        assert_eq!(
+            mark(other).first().map(|m| m.owner),
+            Some(Ownership::NotOwned)
+        );
     }
 }
