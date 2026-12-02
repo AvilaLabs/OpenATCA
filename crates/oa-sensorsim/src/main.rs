@@ -32,7 +32,9 @@ use oa_asterix::SourceId;
 use oa_sensorsim::clip::read_clip_tallied;
 use oa_sensorsim::geom::{FT_M, NM_M};
 use oa_sensorsim::grid::{lay_grid, sites_tsv, GridConfig, CONUS_POLYGON};
-use oa_sensorsim::plots::{plots_len, plots_row, to_cat048, NONE_ADDR, NONE_ALT, NONE_CODE};
+use oa_sensorsim::plots::{
+    plots_len, plots_row, to_cat048, to_cat048_with_markers, NONE_ADDR, NONE_ALT, NONE_CODE,
+};
 use oa_sensorsim::profile::{
     profile_by_name, EARTH_K_STANDARD, MSSR_EUROCONTROL_1997, SCAN_EN_ROUTE_S, SCAN_TERMINAL_S,
 };
@@ -169,14 +171,9 @@ fn run_grid(
         // The plot table is capped at MAX_PLOTS; a site over it is an error naming the site.
         let (plots, st) = simulate_radar(&truth, &site, seed, first, last + 1)
             .map_err(|e| format!("site {}/{}: {e}", g.sac, g.sic))?;
-        let bytes = to_cat048(
-            &plots,
-            SourceId {
-                sac: g.sac,
-                sic: g.sic,
-            },
-        )
-        .map_err(|e| format!("site {}/{}: {e}", g.sac, g.sic))?;
+        // One CAT034 north marker per revolution rides in the same stream as the plots.
+        let bytes = to_cat048_with_markers(&plots, &site, (first, last + 1))
+            .map_err(|e| format!("site {}/{}: {e}", g.sac, g.sic))?;
         let name = format!("site-{}-{}", g.sac, g.sic);
         fs::write(base.join(format!("{name}.cat048")), &bytes).map_err(|e| e.to_string())?;
         fs::write(base.join(format!("{name}.plots.csv")), plots_csv(&plots))

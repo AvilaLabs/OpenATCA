@@ -227,6 +227,30 @@ pub fn uap_021(ed: Cat021Edition) -> &'static Uap {
     }
 }
 
+/// CAT034 Ed 1.29, section 5.3 (14 slots). I034/050 and I034/060 (FRN 6 and 7, compound items
+/// of the system status) are not carried and are left unused, so a record that has either is
+/// refused.
+pub static UAP_034: Uap = Uap {
+    cat: 34,
+    mandatory: &[1, 2],
+    slots: &[
+        item(10, fixed(2)),
+        item(0, fixed(1)),
+        item(30, fixed(3)),
+        item(20, fixed(1)),
+        item(41, fixed(2)),
+        Slot::Unused,
+        Slot::Unused,
+        item(70, rep(2)),
+        item(100, fixed(8)),
+        item(110, fixed(1)),
+        item(120, fixed(8)),
+        item(90, fixed(2)),
+        Slot::Re,
+        Slot::Sp,
+    ],
+};
+
 /// CAT048 Ed 1.32, Table 2 (28 slots).
 pub static UAP_048: Uap = Uap {
     cat: 48,
@@ -445,6 +469,7 @@ pub fn uap_for(cat: u8) -> Option<&'static Uap> {
 pub fn uap_for_edition(cat: u8, ed: Cat021Edition) -> Option<&'static Uap> {
     match cat {
         21 => Some(uap_021(ed)),
+        34 => Some(&UAP_034),
         48 => Some(&UAP_048),
         62 => Some(&UAP_062),
         _ => None,

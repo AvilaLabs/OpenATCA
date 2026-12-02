@@ -8,12 +8,14 @@
 //! quantisation (range 1/256 NM, azimuth 360/2^16 degree, flight level 1/4) applies on top of
 //! the profile's.
 
+use oa_asterix::cat034::{Cat034, NORTH_MARKER};
 use oa_asterix::cat048::{Cat048, FlightLevel048, Polar, Trd048};
 use oa_asterix::units::{CAT048_FL, CAT048_RHO_NM, CAT048_THETA_DEG};
 use oa_asterix::{encode_block, ms_to_time128, Block, Mode3a, SourceId};
 
 use crate::error::SimError;
 use crate::geom::NM_M;
+use crate::radar::{north_time_ns, period_ns, RadarSite};
 
 /// Limit: plots in one table, 64 Mi (a day over one terminal radar is a few million).
 pub const MAX_PLOTS: usize = 64 * 1024 * 1024;
@@ -212,6 +214,81 @@ fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
         rec.address = Some(r.addr);
     }
     Ok(rec)
+}
+
+/// One north-marker block: CAT034, one record (I034/010, I034/000 = 1, I034/030, I034/020 = 0 and
+/// I034/041 when the period fits two octets), the revolution's north crossing at `t_ns`.
+fn north_marker_block(source: SourceId, t_ns: i64, period_s: f64) -> Result<Vec<u8>, SimError> {
+    let ms_of_day = t_ns.div_euclid(1_000_000).rem_euclid(86_400_000) as u32;
+    let rec = Cat034 {
+        source,
+        message_type: NORTH_MARKER,
+        time_of_day: Some(ms_to_time128(ms_of_day) % (86_400 * 128)),
+        sector: Some(0),
+        rotation_period: u16::try_from((period_s * 128.0).round() as i64).ok(),
+        raw: Vec::new(),
+    };
+    encode_block(&Block::Cat034(vec![rec])).map_err(|e| SimError::Asterix(e.to_string()))
+}
+
+/// The plots as CAT048 blocks (see [`to_cat048`]) with one CAT034 north-marker block per
+/// revolution of `site` whose north crossing falls in `[from_ns, to_ns)`, each placed before the
+/// first plot block of its revolution (or the next one), so the stream is in time order. A
+/// revolution with no plot still has its marker: a radar over empty sky is alive.
+pub fn to_cat048_with_markers(
+    p: &Plots,
+    site: &RadarSite,
+    window: (i64, i64),
+) -> Result<Vec<u8>, SimError> {
+    if !columns_match(p) {
+        return Err(SimError::PlotColumns);
+    }
+    let source = SourceId {
+        sac: site.sac,
+        sic: site.sic,
+    };
+    let period = period_ns(site).max(1);
+    // The first revolution whose north crossing is not before the window.
+    let mut next_k = window.0.saturating_sub(site.epoch_ns).div_euclid(period) - 1;
+    while north_time_ns(site, next_k) < window.0 {
+        next_k += 1;
+    }
+    let mut out = Vec::new();
+    let mut batch: Vec<Cat048> = Vec::new();
+    let mut batch_scan = i64::MIN;
+    // Markers of revolutions up to and including `upto`, in order.
+    let markers = |next_k: &mut i64, upto: i64, out: &mut Vec<u8>| -> Result<(), SimError> {
+        while *next_k <= upto && north_time_ns(site, *next_k) < window.1 {
+            out.extend_from_slice(&north_marker_block(
+                source,
+                north_time_ns(site, *next_k),
+                site.rotation_period_s,
+            )?);
+            *next_k += 1;
+        }
+        Ok(())
+    };
+    let flush = |batch: &mut Vec<Cat048>, out: &mut Vec<u8>| -> Result<(), SimError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let b = encode_block(&Block::Cat048(std::mem::take(batch)))
+            .map_err(|e| SimError::Asterix(e.to_string()))?;
+        out.extend_from_slice(&b);
+        Ok(())
+    };
+    for i in 0..plots_len(p) {
+        let Some(r) = plots_row(p, i) else { break };
+        if r.scan != batch_scan || batch.len() >= RECORDS_PER_BLOCK {
+            flush(&mut batch, &mut out)?;
+            batch_scan = r.scan;
+            markers(&mut next_k, r.scan, &mut out)?;
+        }
+        batch.push(record_of(&r, source)?);
+    }
+    flush(&mut batch, &mut out)?;
+    markers(&mut next_k, i64::MAX, &mut out)?;
+    Ok(out)
 }
 
 /// The plots as CAT048 data blocks, concatenated, in table order: a new block at each change of

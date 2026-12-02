@@ -40,6 +40,13 @@ pub const CAT021_TAR_DEG_S: f64 = 1.0 / 32.0;
 /// I021/230 roll angle (5.2.37): 0.01 degree.
 pub const CAT021_ROLL_DEG: f64 = 0.01;
 
+// CAT034 Ed 1.29
+
+/// I034/030 time of day (5.2.4) and I034/041 rotation period (5.2.5): 2^-7 s.
+pub const CAT034_TIME_S: f64 = 1.0 / 128.0;
+/// I034/020 sector number (5.2.3): 360/2^8 degrees.
+pub const CAT034_SECTOR_DEG: f64 = 360.0 / 256.0;
+
 // CAT048 Ed 1.32
 
 /// I048/140 time of day (5.2.17): 2^-7 s.

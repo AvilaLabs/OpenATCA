@@ -71,6 +71,8 @@ fn row_fields(row: &OaAsterixRecord) -> u64 {
 
 fn check_projection(reference: &Block, row: &OaAsterixRecord, case: &str, index: usize) {
     match reference {
+        // The C surface does not carry CAT034: the decoder refuses it before a row exists.
+        Block::Cat034(_) => panic!("{case}: CAT034 is not projected"),
         Block::Cat021(records) => {
             let source = records.get(index).expect("CAT021 record");
             assert_eq!(
@@ -202,6 +204,7 @@ fn unused_row() -> OaAsterixRecord {
 fn raw_frn_mask(reference: &Block, index: usize) -> u64 {
     let raw = match reference {
         Block::Cat021(records) => records.get(index).map(|record| record.raw.as_slice()),
+        Block::Cat034(records) => records.get(index).map(|record| record.raw.as_slice()),
         Block::Cat048(records) => records.get(index).map(|record| record.raw.as_slice()),
         Block::Cat062(records) => records.get(index).map(|record| record.raw.as_slice()),
     }
@@ -415,4 +418,37 @@ fn c_abi_matches_the_language_neutral_asterix_vectors() {
     assert_eq!(NO_RECORD, u32::MAX);
     assert_eq!(NO_ITEM, 0);
     assert_eq!(NO_OFFSET, usize::MAX);
+}
+
+// The Rust codec reads CAT034 (north markers for a feed-liveness check); the C surface does not
+// carry it and refuses the block as an unsupported category, with nothing written.
+#[test]
+fn the_c_surface_refuses_a_cat034_block_the_rust_codec_reads() {
+    let input = [34u8, 0, 13, 0xF8, 7, 9, 1, 0x01, 0x23, 0x45, 0x40, 0x06, 0x00];
+    assert!(oa_asterix::decode_block(&input).is_ok());
+    let mut rows = [unused_row(); 2];
+    let mut counts = sentinel_counts();
+    let mut detail = sentinel_detail();
+    let mut generic = OaErrorInfo {
+        code: 201,
+        location_kind: 201,
+        location: 201,
+    };
+    // SAFETY: input is a live array; the output arrays and metadata are live, aligned, disjoint.
+    let status = unsafe {
+        oa_asterix_decode_block(
+            input.as_ptr(),
+            input.len() as u64,
+            0,
+            rows.as_mut_ptr(),
+            rows.len() as u64,
+            &mut counts,
+            &mut detail,
+            &mut generic,
+        )
+    };
+    assert_eq!(status, 12);
+    assert_eq!((detail.category, detail.kind), (34, 6));
+    assert_eq!(counts, sentinel_counts());
+    assert!(rows.iter().all(|row| *row == unused_row()));
 }

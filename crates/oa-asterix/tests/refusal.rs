@@ -38,8 +38,8 @@ fn block_level_refusals() {
     let e = dec(&[21, 0, 3]);
     assert_eq!((e.kind, e.offset), (ErrorKind::EmptyBlock, 3));
     // Category not carried.
-    let e = dec(&[34, 0, 6, 0x80, 1, 2]);
-    assert_eq!((e.kind, e.cat), (ErrorKind::UnsupportedCategory, 34));
+    let e = dec(&[35, 0, 6, 0x80, 1, 2]);
+    assert_eq!((e.kind, e.cat), (ErrorKind::UnsupportedCategory, 35));
     // The second record is the broken one: the error says so, with a stream offset.
     let good = rec(&[(1, &SRC)]);
     let bad = rec(&[(1, &[0x19])]);

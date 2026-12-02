@@ -808,6 +808,7 @@ fn project_062(rec: &Cat062, out: &mut OaAsterixRecord, uap: &Uap, projected: &m
 fn project_record(block: &Block, index: usize, edition: Cat021Edition) -> Option<OaAsterixRecord> {
     let (category, uap) = match block {
         Block::Cat021(_) => (21, uap::uap_021(edition)),
+        Block::Cat034(_) => return None,
         Block::Cat048(_) => (48, &uap::UAP_048),
         Block::Cat062(_) => (62, &uap::UAP_062),
     };
@@ -826,6 +827,7 @@ fn project_record(block: &Block, index: usize, edition: Cat021Edition) -> Option
     let mut projected = 0u64;
     match block {
         Block::Cat021(records) => project_021(records.get(index)?, &mut out, uap, &mut projected),
+        Block::Cat034(_) => return None,
         Block::Cat048(records) => project_048(records.get(index)?, &mut out, uap, &mut projected),
         Block::Cat062(records) => project_062(records.get(index)?, &mut out, uap, &mut projected),
     }
@@ -837,8 +839,21 @@ fn project_record(block: &Block, index: usize, edition: Cat021Edition) -> Option
 pub fn decode(input: &[u8], edition: Cat021Edition) -> Result<AsterixFlat, ProjectionFailure> {
     let (block, consumed) =
         oa_asterix::decode_block_with(input, edition).map_err(ProjectionFailure::Decode)?;
+    // The C surface carries CAT021, 048 and 062 only: a CAT034 block is refused here as it was
+    // before the codec read it.
+    if matches!(block, Block::Cat034(_)) {
+        return Err(ProjectionFailure::Decode(oa_asterix::AsterixError {
+            cat: 34,
+            record: oa_asterix::NO_RECORD,
+            item: oa_asterix::NO_ITEM,
+            sub: 0,
+            offset: 0,
+            kind: oa_asterix::ErrorKind::UnsupportedCategory,
+        }));
+    }
     let records_len = match &block {
         Block::Cat021(records) => records.len(),
+        Block::Cat034(_) => 0,
         Block::Cat048(records) => records.len(),
         Block::Cat062(records) => records.len(),
     };
@@ -854,6 +869,7 @@ pub fn decode(input: &[u8], edition: Cat021Edition) -> Result<AsterixFlat, Proje
     }
     let category = match &block {
         Block::Cat021(_) => 21,
+        Block::Cat034(_) => 34,
         Block::Cat048(_) => 48,
         Block::Cat062(_) => 62,
     };

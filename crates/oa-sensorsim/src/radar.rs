@@ -313,6 +313,12 @@ pub fn scan_start_ns(site: &RadarSite, k: i64) -> i64 {
         .saturating_add(k.saturating_mul(period_ns(site)))
 }
 
+/// The instant the beam crosses north in revolution `k`, Unix ns: the moment a real radar sends
+/// its north marker (CAT034 I034/000 message type 1).
+pub fn north_time_ns(site: &RadarSite, k: i64) -> i64 {
+    beam_time(site, scan_start_ns(site, k), 0.0)
+}
+
 /// The beam azimuth at `t_ns`, degrees in `[0, 360)`.
 pub fn beam_az_deg(site: &RadarSite, t_ns: i64) -> f64 {
     let p = period_ns(site);

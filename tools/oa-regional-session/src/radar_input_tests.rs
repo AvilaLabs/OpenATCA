@@ -55,6 +55,19 @@ fn block(sac: u8, sic: u8, time_ns: i64, rho: u16, mode_a: Option<(u16, bool)>) 
     encode_block(&Block::Cat048(vec![rec])).unwrap()
 }
 
+/// A one-record CAT034 block of site `sac`/`sic`: message type `msg`, time of day `time_ns`.
+fn marker(sac: u8, sic: u8, time_ns: i64, msg: u8) -> Vec<u8> {
+    let ms = u32::try_from(time_ns.div_euclid(1_000_000).rem_euclid(86_400_000)).unwrap();
+    let rec = oa_asterix::cat034::Cat034 {
+        source: SourceId { sac, sic },
+        message_type: msg,
+        time_of_day: Some(oa_asterix::ms_to_time128(ms) % (86_400 * 128)),
+        sector: Some(0),
+        ..Default::default()
+    };
+    encode_block(&Block::Cat034(vec![rec])).unwrap()
+}
+
 fn row(receipt_ns: i64, sac: u8, sic: u8, block: Vec<u8>) -> RadarRow {
     RadarRow {
         receipt_ns,
@@ -539,22 +552,26 @@ fn a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact() {
     assert_eq!(missed_scans(None, p, T0), 0);
 }
 
-// REQ: OA-REG-007
+// REQ: OA-REG-018
 #[test]
-fn frames_publish_each_seen_sensor_with_counts_and_state_and_the_trailer_accounts_for_all_rows() {
+fn frames_write_state_changes_minute_totals_and_frame_totals_and_the_trailer_accounts_for_all_rows()
+{
     let table = sites_text(&[A, B, C]);
     let t = |s: i64| T0 + s * 1_000_000_000;
-    let r = |at: i64, sac: u8, sic: u8| {
+    let m = |at: i64, sac: u8, sic: u8| {
+        serialize_row(&row(t(at), sac, sic, marker(sac, sic, t(at), 1)))
+    };
+    let plot = |at: i64, sac: u8, sic: u8| {
         serialize_row(&row(t(at), sac, sic, block(sac, sic, t(at), 2000, None)))
     };
     let rows = [
-        r(1, 1, 0),
-        r(2, 1, 1),
-        r(2, 1, 0),
-        r(30, 1, 0),
+        m(1, 1, 0),
+        m(2, 1, 1),
+        plot(2, 1, 0),
+        m(30, 1, 0),
         // A row for a SAC/SIC with no site, and one after the last frame.
-        r(31, 9, 9),
-        r(100, 2, 0),
+        m(31, 9, 9),
+        m(100, 2, 0),
     ];
     let side = split(
         &recording(&table, &sha_hex(table.as_bytes()), &rows),
@@ -562,45 +579,82 @@ fn frames_publish_each_seen_sensor_with_counts_and_state_and_the_trailer_account
     )
     .unwrap();
     let mut f = RadarFrames::new(&side);
-    // Frame at t(0): nothing admitted, nothing published. Frame at t(2): the rows at 1 and 2
-    // (a row at the frame's own receipt is in that frame).
-    f.publish_frame(1, t(0)).unwrap();
-    f.publish_frame(2, t(2)).unwrap();
-    f.publish_frame(3, t(20)).unwrap();
-    f.publish_frame(4, t(30)).unwrap();
-    f.publish_frame(5, t(40)).unwrap();
+    // T0 is 20 s into a minute, so frames at t(0)..t(30) share a minute and t(40) begins the next.
+    for (seq, at) in [(1, 0), (2, 2), (3, 20), (4, 30), (5, 40)] {
+        f.publish_frame(seq, t(at)).unwrap();
+    }
     let text = f.finish();
     let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
     assert_eq!(lines[0].join("\t"), FRAMES_HEADER);
-    assert_eq!(lines[1].len(), 20);
-    let body: Vec<&Vec<&str>> = lines[2..lines.len() - 1].iter().collect();
-    // Frame 2: sensors 1/0 (rows 2) and 1/1 (rows 1), both up with 0 missed scans.
-    let frame2: Vec<_> = body.iter().filter(|l| l[0] == "2").collect();
-    assert_eq!(frame2.len(), 2);
+    let of = |kind: &str| -> Vec<&Vec<&str>> { lines.iter().filter(|l| l[0] == kind).collect() };
+    // Column headers for the four kinds, then the body.
+    assert_eq!(lines[1][0], "#F");
+    assert_eq!(lines[1].len(), 13);
+    assert_eq!(lines[3].len(), 5 + 16);
+    // State lines: 1/0 and 1/1 become UP at frame 2; 1/1 becomes LOST at frame 3 with 3 whole
+    // missed scans (18 s of a 4.8 s period). Nothing else changes: no line for 1/0 afterwards.
+    let states = of("S");
+    assert_eq!(states.len(), 3, "{text}");
     assert_eq!(
-        frame2[0][2..8],
-        ["1", "0", "UP", &t(2).to_string(), "0", "2"]
+        states[0][1..],
+        [
+            "2",
+            &t(2).to_string(),
+            "1",
+            "0",
+            "UP",
+            &t(1).to_string(),
+            "0"
+        ]
     );
     assert_eq!(
-        frame2[1][2..8],
-        ["1", "1", "UP", &t(2).to_string(), "0", "1"]
+        states[1][1..],
+        [
+            "2",
+            &t(2).to_string(),
+            "1",
+            "1",
+            "UP",
+            &t(2).to_string(),
+            "0"
+        ]
     );
-    // Frame 3 (t=20): 1/1's latest row is 18 s old and its period 4.8 s: 3 periods is 14.4 s, so
-    // it is lost with 3 whole missed scans; 1/0 (12 s, 36 s) is up with 1 missed.
-    let frame3: Vec<_> = body.iter().filter(|l| l[0] == "3").collect();
-    assert_eq!(frame3[0][4], "UP");
-    assert_eq!(frame3[0][6], "1");
-    assert_eq!(frame3[1][4], "LOST");
-    assert_eq!(frame3[1][6], "3");
-    // Frame 4 (t=30): 1/0 has a row at exactly t=30 and is up with 0 missed.
-    let frame4: Vec<_> = body.iter().filter(|l| l[0] == "4").collect();
-    assert_eq!(frame4[0][4..7], ["UP", &t(30).to_string(), "0"]);
-    assert_eq!(frame4[0][7], "3");
-    // Frames 1 has no lines (no sensor had sent a row); sensor 2/0 never appears (its only row is
-    // after the last frame).
-    assert!(body.iter().all(|l| l[0] != "1" && l[2] != "2"));
-    // Trailer: 5 frames, 6 rows, 1 after the last frame, 1 unknown sensor; that last row makes the
-    // third sensor seen, so 3 seen and none unseen.
+    assert_eq!(
+        states[2][1..],
+        [
+            "3",
+            &t(20).to_string(),
+            "1",
+            "1",
+            "LOST",
+            &t(2).to_string(),
+            "3"
+        ]
+    );
+    // Minute totals: written at the first frame (when no sensor was seen yet, so no line) and at
+    // the first frame of the next minute, frame 5, one line per seen sensor.
+    let minutes = of("M");
+    assert_eq!(minutes.len(), 2, "{text}");
+    assert!(minutes.iter().all(|l| l[1] == "5"));
+    // 1/0: 3 rows, 1 plot, 2 markers.
+    assert_eq!(minutes[0][3..9], ["1", "0", "3", "1", "2", "0"]);
+    // Frame totals, one per frame: frame 1 sees no sensor.
+    let frames = of("F");
+    assert_eq!(frames.len(), 5);
+    assert_eq!(
+        frames[0][3..],
+        ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0"]
+    );
+    // Frame 2: two seen, both up, 3 rows, 1 plot, 2 markers.
+    assert_eq!(
+        frames[1][3..],
+        ["2", "2", "0", "0", "3", "1", "2", "0", "0", "0"]
+    );
+    // Frame 3: 1/1 is lost.
+    assert_eq!(frames[2][3..7], ["2", "1", "0", "1"]);
+    // Final totals for the three sensors, then the trailer: 5 frames, 6 rows, 1 after the last
+    // frame, 1 unknown sensor; that last row makes the third sensor seen.
+    assert_eq!(of("T").len(), 3);
     assert_eq!(
         lines[lines.len() - 1],
         ["END", "5", "6", "1", "1", "3", "0"]
@@ -846,4 +900,199 @@ fn the_frame_table_cap_is_exact_and_the_counts_and_trailer_are_whole() {
     assert_eq!((c[1].rows, c[2].rows), (0, 0));
     let text = exact.finish();
     assert!(text.ends_with("END\t1\t2\t0\t0\t1\t2\n"), "{text}");
+}
+
+/// The `S` lines of a frame table as (sequence, sac/sic text, state).
+fn state_lines(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter(|l| l.starts_with("S\t"))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (
+                f[1].to_owned(),
+                format!("{}/{}", f[3], f[4]),
+                f[5].to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn frames_of(table: &str, rows: &[String]) -> RadarSide {
+    split(
+        &recording(table, &sha_hex(table.as_bytes()), rows),
+        loader(table),
+    )
+    .unwrap()
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_site_with_no_plots_and_regular_markers_stays_up_for_an_hour() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    // One revolution every 12 s for an hour and a little more, no plot at all.
+    let rows: Vec<String> = (0..=300)
+        .map(|k| serialize_row(&row(s(12 * k), 1, 0, marker(1, 0, s(12 * k), 1))))
+        .collect();
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::new(&side);
+    for (i, at) in (0..=3600).step_by(10).enumerate() {
+        f.publish_frame(i as u64 + 1, s(at)).unwrap();
+    }
+    assert_eq!((f.counts()[0].markers, f.counts()[0].plots), (301, 0));
+    let text = f.finish();
+    // Up at the first marker and never any other state: one state line in the whole hour.
+    assert_eq!(
+        state_lines(&text),
+        [("1".to_owned(), "1/0".to_owned(), "UP".to_owned())]
+    );
+    assert!(!text.contains("LOST") && !text.contains("DEGRADED"));
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    let at = |k: i64| serialize_row(&row(s(k), 1, 0, marker(1, 0, s(k), 1)));
+    let rows = [at(0), at(12), at(24), at(100)];
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::new(&side);
+    // Exactly three periods (36 s) after the last marker (24 s) is still up; one nanosecond more
+    // is lost; the marker at 100 s brings it back.
+    f.publish_frame(1, s(24)).unwrap();
+    f.publish_frame(2, s(60)).unwrap();
+    f.publish_frame(3, s(60) + 1).unwrap();
+    f.publish_frame(4, s(99)).unwrap();
+    f.publish_frame(5, s(100)).unwrap();
+    let text = f.finish();
+    let want = |q: &str, st: &str| (q.to_owned(), "1/0".to_owned(), st.to_owned());
+    assert_eq!(
+        state_lines(&text),
+        [want("1", "UP"), want("3", "LOST"), want("5", "UP")]
+    );
+    // The lost line says 3 whole missed scans and names the last marker.
+    let lost = text.lines().find(|l| l.contains("\tLOST\t")).unwrap();
+    assert!(lost.ends_with(&format!("\t{}\t3", s(24))), "{lost}");
+}
+
+// REQ: OA-REG-018
+#[test]
+fn markers_with_every_plot_refused_make_the_sensor_degraded_until_plots_are_good_again() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    let mark = |k: i64| serialize_row(&row(s(k), 1, 0, marker(1, 0, s(k), 1)));
+    let good = |k: i64| serialize_row(&row(s(k), 1, 0, block(1, 0, s(k), 2000, None)));
+    let bad = |k: i64| serialize_row(&row(s(k), 1, 0, vec![48, 0, 9, 1, 2, 3]));
+    // Window 0 is 0 to 120 s (ten 12 s periods) and window 1 is 120 to 240 s.
+    let mut rows: Vec<String> = Vec::new();
+    for k in 0..30 {
+        rows.push(mark(12 * k));
+        if k < 10 {
+            rows.push(bad(12 * k + 1));
+            rows.push(bad(12 * k + 2));
+        } else if k < 20 {
+            rows.push(good(12 * k + 1));
+            rows.push(good(12 * k + 2));
+        }
+    }
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::new(&side);
+    for (i, at) in [10, 100, 125, 200, 245, 300].into_iter().enumerate() {
+        f.publish_frame(i as u64 + 1, s(at)).unwrap();
+    }
+    let text = f.finish();
+    let want = |q: &str, st: &str| (q.to_owned(), "1/0".to_owned(), st.to_owned());
+    // Up while window 0 is open; degraded once it closes with 20 of 20 plot rows refused (frame 3
+    // at 125 s); up again when window 1, all good, closes (frame 5 at 245 s).
+    assert_eq!(
+        state_lines(&text),
+        [want("1", "UP"), want("3", "DEGRADED"), want("5", "UP")]
+    );
+    // The plots still count as they were: 20 refused as malformed, 20 admitted.
+    let c = text.lines().find(|l| l.starts_with("T\t")).unwrap();
+    let f: Vec<&str> = c.split('\t').collect();
+    assert_eq!((f[5], f[6], f[7]), ("70", "20", "30"), "{c}");
+}
+
+// REQ: OA-REG-018
+#[test]
+fn the_degraded_threshold_is_exact_and_a_thin_window_is_not_judged() {
+    assert_eq!(
+        (
+            DEGRADED_MIN_PLOTS,
+            DEGRADED_REFUSED_PERCENT,
+            DEGRADED_WINDOW_SCANS
+        ),
+        (10, 50, 10)
+    );
+    // Exactly half refused is not degraded; one more is. Nine plot rows are too few to judge.
+    assert!(!window_degraded(10, 5));
+    assert!(window_degraded(10, 6));
+    assert!(window_degraded(10, 10));
+    assert!(!window_degraded(9, 9));
+    assert!(!window_degraded(0, 0));
+    assert!(!window_degraded(100, 50));
+    assert!(window_degraded(100, 51));
+}
+
+// REQ: OA-REG-017
+#[test]
+fn service_messages_are_counted_by_type_and_each_bad_one_by_its_reason() {
+    let s = sites();
+    let t = T0 + 60_000_000_000;
+    let mut c = SensorCounts::default();
+    let rec = |f: fn(&mut oa_asterix::cat034::Cat034)| {
+        let mut r = oa_asterix::cat034::Cat034 {
+            source: SourceId { sac: 1, sic: 0 },
+            message_type: 1,
+            time_of_day: Some(
+                oa_asterix::ms_to_time128(u32::try_from((t / 1_000_000) % 86_400_000).unwrap())
+                    % (86_400 * 128),
+            ),
+            ..Default::default()
+        };
+        f(&mut r);
+        r
+    };
+    let one = |r: oa_asterix::cat034::Cat034| encode_block(&Block::Cat034(vec![r])).unwrap();
+    let go = |b: Vec<u8>, c: &mut SensorCounts| admit_row(&s, &row(t, 1, 0, b), c);
+    assert!(go(one(rec(|_| {})), &mut c));
+    assert!(go(one(rec(|r| r.message_type = 2)), &mut c));
+    assert!(go(one(rec(|r| r.message_type = 2)), &mut c));
+    assert!(go(one(rec(|r| r.message_type = 7)), &mut c));
+    assert_eq!(
+        (c.markers, c.sector_crossings, c.service_other, c.plots),
+        (1, 2, 1, 0)
+    );
+    // Refused: another site's record, no time of day, an hour away, two records and a block with
+    // a trailing octet (neither is one record), and a block with no record (malformed).
+    assert!(!go(one(rec(|r| r.source.sic = 1)), &mut c));
+    assert!(!go(one(rec(|r| r.time_of_day = None)), &mut c));
+    assert!(!go(
+        one(rec(
+            |r| r.time_of_day = r.time_of_day.map(|x| (x + 3600 * 128) % (86_400 * 128))
+        )),
+        &mut c
+    ));
+    let two = encode_block(&Block::Cat034(vec![rec(|_| {}), rec(|_| {})])).unwrap();
+    assert!(!go(two, &mut c));
+    assert!(!go(vec![34, 0, 3], &mut c));
+    let mut trailing = one(rec(|_| {}));
+    trailing.push(0);
+    assert!(!go(trailing, &mut c));
+    assert_eq!(
+        (
+            c.source_mismatch,
+            c.missing_time,
+            c.outside_window,
+            c.not_one_record,
+            c.malformed_blocks
+        ),
+        (1, 1, 1, 2, 1),
+        "{c:?}"
+    );
+    // Every row is accepted or refused once.
+    assert_eq!(c.rows, c.accepted() + c.refused());
+    assert_eq!(c.refused(), 6);
 }

@@ -3,6 +3,7 @@
 //! item; the second types the items the tracker needs and keeps the rest as raw bytes.
 
 use crate::cat021::{self, Cat021};
+use crate::cat034::{self, Cat034};
 use crate::cat048::{self, Cat048};
 use crate::cat062::{self, Cat062};
 use crate::common::{ItemError, Items, RawItem};
@@ -18,6 +19,7 @@ use crate::wire::{
 // A7.2: cold struct, size guard waived
 pub enum Block {
     Cat021(Vec<Cat021>),
+    Cat034(Vec<Cat034>),
     Cat048(Vec<Cat048>),
     Cat062(Vec<Cat062>),
 }
@@ -53,10 +55,12 @@ fn type_block(
         });
     };
     let mut r21 = Vec::new();
+    let mut r34 = Vec::new();
     let mut r48 = Vec::new();
     let mut r62 = Vec::new();
     for (ri, rec) in raw.records.iter().enumerate() {
         let mut c21 = Cat021::default();
+        let mut c34 = Cat034::default();
         let mut c48 = Cat048::default();
         let mut c62 = Cat062::default();
         let mut raws: Vec<RawItem> = Vec::new();
@@ -77,6 +81,7 @@ fn type_block(
             };
             let typed = match cat {
                 21 => cat021::decode_item(&mut c21, s.frn, bytes),
+                34 => cat034::decode_item(&mut c34, s.frn, bytes),
                 48 => cat048::decode_item(&mut c48, s.frn, bytes),
                 _ => cat062::decode_item(&mut c62, s.frn, bytes),
             }
@@ -100,6 +105,10 @@ fn type_block(
                 c21.raw = raws;
                 r21.push(c21);
             }
+            34 => {
+                c34.raw = raws;
+                r34.push(c34);
+            }
             48 => {
                 c48.raw = raws;
                 r48.push(c48);
@@ -112,6 +121,7 @@ fn type_block(
     }
     Ok(match cat {
         21 => Block::Cat021(r21),
+        34 => Block::Cat034(r34),
         48 => Block::Cat048(r48),
         _ => Block::Cat062(r62),
     })
@@ -253,6 +263,7 @@ pub fn encode_block(block: &Block) -> Result<Vec<u8>, AsterixError> {
 pub fn encode_block_with(block: &Block, ed: Cat021Edition) -> Result<Vec<u8>, AsterixError> {
     let (cat, n) = match block {
         Block::Cat021(r) => (21, r.len()),
+        Block::Cat034(r) => (34, r.len()),
         Block::Cat048(r) => (48, r.len()),
         Block::Cat062(r) => (62, r.len()),
     };
@@ -289,6 +300,10 @@ pub fn encode_block_with(block: &Block, ed: Cat021Edition) -> Result<Vec<u8>, As
                         .map_err(|(frn, k)| enc_err(cat, i, uap, frn, k))?;
                     (cat021::encode_items(x), &x.raw)
                 }
+                None => continue,
+            },
+            Block::Cat034(r) => match r.get(i) {
+                Some(x) => (cat034::encode_items(x), &x.raw),
                 None => continue,
             },
             Block::Cat048(r) => match r.get(i) {

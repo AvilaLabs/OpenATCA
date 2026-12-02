@@ -277,17 +277,32 @@ RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block hol
   step). `manifest.tsv` binds the whole input file (radar rows included) and `radar-frames.tsv`;
   `settings.tsv` gains `radar_sites_sha256`, `radar_rows` and `radar_use` lines only when radar is
   present.
-* **`radar-frames.tsv`.** For every frame, one line per sensor that has sent a row: its feed state
-  (`UNSEEN` before any row, then `UP` or `LOST`), the receipt of its latest row, the whole scans
-  passed since, and its counts. Every row is a plot or exactly one refusal: `rows = plots +
+* **Service messages.** A row's block may also be one CAT034 record (category 34, one record, I034/010 source, I034/000 message type, I034/030 time of day; the codec is `oa_asterix::cat034`). A north marker (type 1, one per antenna revolution, as a real radar sends it) is what keeps a sensor alive: liveness is never taken from plots, because a healthy radar over empty sky sends none. A sector crossing (type 2) and any other type are counted and do not change liveness. A CAT034 row is refused, and counted under the same reasons as a plot row, if its record is another site's (`source_mismatch`), has no time of day (`missing_time`), has a time of day outside the 10 s window (`outside_window`), is not exactly one record (`not_one_record`) or is malformed (`malformed_blocks`). The records with I034/050 or I034/060 (the compound system status items) are not carried and are refused as malformed.
+* **`radar-frames.tsv`.** The table is small by construction (a whole-US hour at 543 sites is a few
+  MB, not 180). After the header and four `#` column lines it has four kinds of line. `S`: a
+  sensor's state line, written only when its state changes (`UP`, `DEGRADED`, `LOST`; a sensor with
+  no row yet has no line), with the latest north marker's receipt and the whole scans passed since.
+  `M`: one line per seen sensor, with all its counts, at the first frame of each minute of frame
+  receipt time. `F`: one line per frame, totals over all sensors (sensors seen, up, degraded, lost,
+  rows, plots, markers, sector crossings, other service messages, refused). `T`: each seen sensor's
+  final counts, then the last line `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>
+  rows_naming_no_site<TAB>sensors_seen<TAB>sensors_unseen`. Every row is a plot, a service message
+  or exactly one refusal: `rows = plots + markers + sector_crossings + service_other +
   unknown_source + missing_position + missing_time + out_of_range + outside_window +
   source_mismatch + not_one_record + malformed_blocks + other_category`; `mode_a_unusable` and
   `altitude_unusable` count plots admitted without a garbled or not-validated code or altitude. A
-  row at a frame's own receipt time is counted in that frame. The last line is
-  `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>rows_naming_no_site<TAB>sensors_seen<TAB>sensors_unseen`.
-* **Loss.** A sensor is `LOST` when its latest row is more than 3 of its own scan periods old
-  (`RADAR_LOSS_SCANS`; exactly 3 periods is still `UP`). GUESS: 3, no source. The feed carries
-  plots only, so a site with no aircraft in its coverage looks lost too.
+  row at a frame's own receipt time is counted in that frame.
+* **Loss.** A sensor is `UNSEEN` until its first north marker, `UP` while its latest marker is no
+  more than 3 of its own scan periods old (`RADAR_LOSS_SCANS`; exactly 3 periods is still `UP`),
+  and `LOST` past that. GUESS: 3, no public source found for the value. A site with plots but
+  never a marker stays `UNSEEN`: the feed must carry the service messages (the simulator's grid
+  run writes one per revolution into each site's stream).
+* **Degraded.** A sensor whose markers arrive but whose plots are refused is `DEGRADED`. The
+  sensor's rows are judged in windows of 10 scan periods laid on a grid from its first row
+  (`DEGRADED_WINDOW_SCANS`); a window with at least 10 plot rows (`DEGRADED_MIN_PLOTS`) of which
+  more than 50 percent were refused (`DEGRADED_REFUSED_PERCENT`) makes the next window's state
+  `DEGRADED`, and a window that is not degraded, or that has too few plot rows, clears it. GUESS:
+  all three numbers, no source. The state changes at the first row or frame after a window ends.
 * **Time.** A record's time of day must be within 10 s of its row's receipt (GUESS: a little
   over one en-route scan); otherwise it is counted `outside_window`.
 * **Caps.** At most 8,388,608 radar rows (2^23) and 256 MiB of `radar-frames.tsv`; either refuses
@@ -295,7 +310,7 @@ RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block hol
   input limit of 768 MiB. A whole-US hour of the 543-site grid is about 7.0 million rows: the
   measured 10-minute run is 1,170,682 rows in 79.8 MB (68.2 bytes a row), so an hour is about 479
   MB, which leaves about 326 MB for ordinary rows (the importer's own hour output limit is 256
-  MiB). `radar-frames.tsv` for such an hour is estimated at about 180 MB (543 sensors, 3,600 frames, about 90 bytes a line; not measured). The
+  MiB). `radar-frames.tsv`, measured on the 10-minute 543-site run (1,198,375 radar rows, 1,170,682 plots and 27,693 north markers, 600 frames at one a second): 512,270 bytes (543 state lines, 5,973 minute lines, 600 frame lines, 543 final lines), all 543 sensors UP throughout. The minute lines grow with time and the others do not, so an hour is about 2.6 MB (37.7 KB a minute, 63 bytes a frame, extrapolated from the measured sizes, not run) and a day about 61 MB. The
   default 16 MiB profile does not hold a whole-US hour of radar; the recorded-hour profile does.
 * **Importer.** `regional-recording-import ... --radar-sites sites.tsv --radar-cat048 FILE ...
   [--no-adsb]` also writes `radar-recording.tsv` (the version-2 recording), `radar-report.tsv`

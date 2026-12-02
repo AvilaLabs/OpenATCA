@@ -367,10 +367,10 @@ fn block_header_refusals_name_their_offset() {
         (e.kind, e.offset),
         (ErrorKind::BlockLengthExceedsInput, 1001)
     );
-    let e = decode_block_at(&[34, 0, 6, 0x80, 1, 2], 1000).unwrap_err();
+    let e = decode_block_at(&[35, 0, 6, 0x80, 1, 2], 1000).unwrap_err();
     assert_eq!(
         (e.kind, e.offset, e.cat),
-        (ErrorKind::UnsupportedCategory, 1000, 34)
+        (ErrorKind::UnsupportedCategory, 1000, 35)
     );
     let e = decode_block_at(&[21, 0, 3], 1000).unwrap_err();
     assert_eq!((e.kind, e.offset), (ErrorKind::EmptyBlock, 1003));

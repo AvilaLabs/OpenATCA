@@ -268,9 +268,7 @@ fn a_merge_that_cannot_be_trusted_is_refused() {
     assert!(go("OA-RS\t1\n", "sites.tsv", table.as_bytes(), f.clone()).contains("no rows"));
     assert!(go(&b, "../sites.tsv", table.as_bytes(), f.clone()).contains("plain file name"));
     assert!(go(&b, "sites.tsv", b"nope", f.clone()).contains("line 1"));
-    assert!(
-        go(&b, "sites.tsv", table.as_bytes(), vec![48, 0, 9, 1, 2, 3]).contains("CAT048 file 1")
-    );
+    assert!(go(&b, "sites.tsv", table.as_bytes(), vec![48, 0, 9, 1, 2, 3]).contains("file 1"));
     assert!(go("OA-RS\t1\nv1\tx\n", "sites.tsv", table.as_bytes(), f).contains("no receipt time"));
     // No files is a valid merge with no radar rows.
     let (text, r) = merge_recording(&b, "sites.tsv", table.as_bytes(), &[], false).unwrap();
@@ -302,5 +300,77 @@ fn other_categories_are_counted_and_the_merged_size_is_capped_exactly() {
     assert!(
         e.contains(&format!("{} bytes with 1 radar rows", text.len())),
         "{e}"
+    );
+}
+
+fn marker(sac: u8, sic: u8, time_ns: i64, msg: u8) -> oa_asterix::cat034::Cat034 {
+    let ms = u32::try_from(time_ns.div_euclid(1_000_000).rem_euclid(86_400_000)).unwrap();
+    oa_asterix::cat034::Cat034 {
+        source: SourceId { sac, sic },
+        message_type: msg,
+        time_of_day: Some(ms_to_time128(ms)),
+        ..Default::default()
+    }
+}
+
+// REQ: OA-REG-013
+#[test]
+fn north_markers_merge_with_plots_as_radar_rows_and_are_counted_apart() {
+    let s = |n: i64| T0 + n * 500_000_000; // half seconds
+    let mut f0 = Vec::new();
+    f0.extend(encode_block(&Block::Cat034(vec![marker(1, 0, s(2), 1)])).unwrap());
+    f0.extend(file(vec![vec![rec(1, 0, s(3), 2000)]]));
+    f0.extend(encode_block(&Block::Cat034(vec![marker(1, 0, s(8), 1)])).unwrap());
+    f0.extend(encode_block(&Block::Cat034(vec![marker(1, 0, s(5), 2)])).unwrap());
+    // A marker from a site not in the table, one with no time of day.
+    f0.extend(encode_block(&Block::Cat034(vec![marker(9, 9, s(4), 1)])).unwrap());
+    let mut no_time = marker(1, 0, s(4), 1);
+    no_time.time_of_day = None;
+    f0.extend(encode_block(&Block::Cat034(vec![no_time])).unwrap());
+    let b = base(&[
+        (T0 + 1_000_000_000, "FLIGHT", "GROUND"),
+        (T0 + 3_000_000_000, "FLIGHT", "GROUND"),
+    ]);
+    let table = sites_text();
+    let (text, report) = merge_recording(&b, "sites.tsv", table.as_bytes(), &[f0], false).unwrap();
+    // Rows in receipt order: marker 1 s, plot 1.5 s, sector crossing 2.5 s, marker 4 s.
+    let side = split(&text, |_| Ok(table.clone().into_bytes())).unwrap();
+    let times: Vec<i64> = (0..side.row_count() as usize)
+        .map(|i| side.row(i).unwrap().receipt_ns)
+        .collect();
+    assert_eq!(times, [s(2), s(3), s(5), s(8)]);
+    let first_byte = |i: usize| side.row(i).unwrap().block[0];
+    assert_eq!(
+        [first_byte(0), first_byte(1), first_byte(2), first_byte(3)],
+        [34, 48, 34, 34]
+    );
+    assert_eq!(side.core_text(), b);
+    assert_eq!(
+        (
+            report.blocks,
+            report.records,
+            report.service_records,
+            report.service_rows_written,
+            report.rows_written
+        ),
+        (6, 6, 5, 3, 4)
+    );
+    assert_eq!((report.unknown_source, report.missing_time), (1, 1));
+    // The identity: every record read is a row or a counted refusal.
+    assert_eq!(
+        report.records,
+        report.rows_written
+            + report.unknown_source
+            + report.missing_position
+            + report.missing_time
+            + report.out_of_range
+            + report.outside_window
+            + report.other_category_records
+    );
+    // And the report names both service counts.
+    let tsv = report.tsv("x", "sites.tsv");
+    assert!(
+        tsv.contains("\nservice_records\t5\nservice_rows_written\t3\n"),
+        "{tsv}"
     );
 }

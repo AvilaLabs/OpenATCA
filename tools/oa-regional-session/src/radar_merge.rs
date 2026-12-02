@@ -35,8 +35,12 @@ pub struct MergeReport {
     pub anchor_ns: i64,
     pub files: u64,
     pub blocks: u64,
-    /// CAT048 records read from the files.
+    /// CAT048 and CAT034 records read from the files.
     pub records: u64,
+    /// CAT034 service records read, and of those the rows written (north markers, sector
+    /// crossings and other types alike; both are included in `records` and `rows_written`).
+    pub service_records: u64,
+    pub service_rows_written: u64,
     /// Radar rows written. `records == rows_written` plus the refusals below.
     pub rows_written: u64,
     pub unknown_source: u64,
@@ -55,11 +59,13 @@ impl MergeReport {
     /// The report as a tab-separated file.
     pub fn tsv(&self, sites_sha256: &str, sites_name: &str) -> String {
         format!(
-            "OA_RADAR_MERGE_REPORT\t1\nsites_sha256\t{sites_sha256}\nsites_name\t{sites_name}\nanchor_ns\t{}\nfiles\t{}\nblocks\t{}\nrecords\t{}\nrows_written\t{}\nunknown_source\t{}\nmissing_position\t{}\nmissing_time\t{}\nout_of_range\t{}\noutside_window\t{}\nother_category_records\t{}\nbase_rows_kept\t{}\nbase_rows_dropped_surveillance\t{}\noutput_bytes\t{}\nrow_cap\t{MAX_RADAR_ROWS}\nbyte_cap\t{MAX_MERGED_BYTES}\n",
+            "OA_RADAR_MERGE_REPORT\t1\nsites_sha256\t{sites_sha256}\nsites_name\t{sites_name}\nanchor_ns\t{}\nfiles\t{}\nblocks\t{}\nrecords\t{}\nservice_records\t{}\nservice_rows_written\t{}\nrows_written\t{}\nunknown_source\t{}\nmissing_position\t{}\nmissing_time\t{}\nout_of_range\t{}\noutside_window\t{}\nother_category_records\t{}\nbase_rows_kept\t{}\nbase_rows_dropped_surveillance\t{}\noutput_bytes\t{}\nrow_cap\t{MAX_RADAR_ROWS}\nbyte_cap\t{MAX_MERGED_BYTES}\n",
             self.anchor_ns,
             self.files,
             self.blocks,
             self.records,
+            self.service_records,
+            self.service_rows_written,
             self.rows_written,
             self.unknown_source,
             self.missing_position,
@@ -91,6 +97,50 @@ fn receipt_of(line: &str) -> Result<i64, String> {
         .ok_or_else(|| "an ordinary row has no receipt time".to_owned())
 }
 
+/// Places one CAT034 record: its time of day resolved against the window, one record to a block.
+fn place_service(
+    sites: &RadarSites,
+    window: &SessionWindow,
+    record: oa_asterix::cat034::Cat034,
+    file: usize,
+    report: &mut MergeReport,
+    (placed, arena): (&mut Vec<Placed>, &mut Vec<u8>),
+) -> Result<(), String> {
+    report.records += 1;
+    report.service_records += 1;
+    let (sac, sic) = (record.source.sac, record.source.sic);
+    if sites.sensor(sac, sic).is_none() {
+        report.unknown_source += 1;
+        return Ok(());
+    }
+    let Some(tod) = record.time_of_day else {
+        report.missing_time += 1;
+        return Ok(());
+    };
+    let Some(receipt_ns) = window.resolve(tod) else {
+        report.outside_window += 1;
+        return Ok(());
+    };
+    let bytes = encode_block(&Block::Cat034(vec![record]))
+        .map_err(|e| format!("CAT034 file {}: record re-encode: {e}", file + 1))?;
+    if placed.len() as u64 >= MAX_RADAR_ROWS {
+        return Err(format!(
+            "radar rows: {} would pass the limit of {MAX_RADAR_ROWS}",
+            placed.len() + 1
+        ));
+    }
+    placed.push(Placed {
+        receipt_ns,
+        sac,
+        sic,
+        offset: arena.len(),
+        len: bytes.len(),
+    });
+    arena.extend_from_slice(&bytes);
+    report.service_rows_written += 1;
+    Ok(())
+}
+
 /// Places every record of `files` ([`decode_stream`] each) against `anchor_ns`.
 fn place_records(
     sites: &RadarSites,
@@ -104,10 +154,24 @@ fn place_records(
     let mut arena = Vec::new();
     for (n, file) in files.iter().enumerate() {
         report.files += 1;
-        let blocks = decode_stream(file).map_err(|e| format!("CAT048 file {}: {e}", n + 1))?;
+        let blocks =
+            decode_stream(file).map_err(|e| format!("CAT048/CAT034 file {}: {e}", n + 1))?;
         for block in blocks {
             report.blocks += 1;
             let records = match block {
+                Block::Cat034(records) => {
+                    for record in records {
+                        place_service(
+                            sites,
+                            &window,
+                            record,
+                            n,
+                            report,
+                            (&mut placed, &mut arena),
+                        )?;
+                    }
+                    continue;
+                }
                 Block::Cat048(records) => records,
                 Block::Cat021(r) => {
                     report.records += r.len() as u64;

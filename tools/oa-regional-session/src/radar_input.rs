@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use oa_asterix::Block;
 use oa_track::cat048::{cat048_to_plots, RadarSiteTable, SensorPlot, SessionWindow, SiteSpec};
 use oa_track::radar::RadarSite;
 
@@ -41,7 +42,7 @@ pub const ROW_TAG: &str = "RADAR";
 pub const SITES_HEADER: &str =
     "sac\tsic\tname\tlat_deg\tlon_deg\theight_m\tperiod_s\tcoverage_nm\tbias_range_m\tbias_az_deg";
 /// First line of `radar-frames.tsv`.
-pub const FRAMES_HEADER: &str = "OA_REGIONAL_RADAR_FRAMES\t1";
+pub const FRAMES_HEADER: &str = "OA_REGIONAL_RADAR_FRAMES\t2";
 
 /// Most radar rows in one session. A whole-US hour is about 7 million plots (a 10-minute
 /// 543-site run made 1.17 million); this is 2^23, 1.2 times that, and one row is about 85 bytes.
@@ -59,11 +60,22 @@ const CAT048_RANGE_QUANTUM_M: f64 = 7.234375;
 /// How far a record's time of day may be from the receipt of its row, nanoseconds. GUESS: 10 s,
 /// a little over one en-route scan (12 s) either side; no source states a plot latency bound.
 pub const RADAR_TIME_WINDOW_NS: i64 = 10_000_000_000;
-/// A sensor is lost when more than this many of its scans have passed with no plot. GUESS: 3, the
-/// number of consecutive missed scans after which radar trackers commonly coast a track to
-/// nothing; no source for the value. Every revolution of a site with no aircraft in its coverage
-/// also has no plot, so a lost sensor may be an empty one: the feed carries plots only.
+/// A sensor is lost when more than this many of its scan periods have passed with no north
+/// marker (CAT034 I034/000 message type 1, one per antenna revolution). GUESS: 3, the number of
+/// consecutive missed scans after which radar trackers commonly coast a track to nothing; no
+/// public source states a value. Liveness comes from the markers, never from plots: a healthy
+/// radar over empty sky sends no plots and must stay up.
 pub const RADAR_LOSS_SCANS: i64 = 3;
+/// A sensor is judged for DEGRADED over windows of this many scan periods, laid on a grid from
+/// its first row. GUESS: 10 (two minutes at 12 s), long enough to hold a few hundred plots at a
+/// busy site and short enough to clear within minutes.
+pub const DEGRADED_WINDOW_SCANS: i64 = 10;
+/// A window with fewer plot rows than this is not judged. GUESS: 10.
+pub const DEGRADED_MIN_PLOTS: u64 = 10;
+/// A window is degraded when more than this percentage of its plot rows were refused. GUESS: 50.
+pub const DEGRADED_REFUSED_PERCENT: u64 = 50;
+/// How often the per-sensor totals line is written, nanoseconds of frame receipt time.
+pub const FRAMES_TOTALS_INTERVAL_NS: i64 = 60_000_000_000;
 
 /// Placeholders in the tracker's `RadarSite` for fields a site table does not carry. R3 decodes
 /// and counts; it does not read them. Fusion (R4) must replace them with sensor-profile values.
@@ -325,7 +337,7 @@ impl RadarSites {
     fn period_ns(&self, sensor: usize) -> i64 {
         self.rows
             .get(sensor)
-            .map_or(i64::MAX, |r| (r.period_s * 1e9).round() as i64)
+            .map_or(i64::MAX, |r| period_to_ns(r.period_s))
     }
 }
 
@@ -407,14 +419,21 @@ pub fn parse_row(line: &str, line_no: usize) -> Result<RadarRow, RadarInputError
     })
 }
 
-/// Counts of the rows a sensor sent. Every row is in `plots` or in exactly one refusal count:
-/// `rows == plots + unknown_source + missing_position + missing_time + out_of_range +
-/// outside_window + source_mismatch + not_one_record + malformed_blocks + other_category`.
+/// Counts of the rows a sensor sent. Every row is in `plots`, in a service count or in exactly
+/// one refusal count: `rows == plots + markers + sector_crossings + service_other +
+/// unknown_source + missing_position + missing_time + out_of_range + outside_window +
+/// source_mismatch + not_one_record + malformed_blocks + other_category`.
 /// A7.2: cold struct (one per site).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SensorCounts {
     pub rows: u64,
     pub plots: u64,
+    /// CAT034 north markers (message type 1), the feed's liveness.
+    pub markers: u64,
+    /// CAT034 sector crossing messages (message type 2).
+    pub sector_crossings: u64,
+    /// CAT034 messages of another type, well formed and counted.
+    pub service_other: u64,
     /// The record names a SAC/SIC that is not in the table.
     pub unknown_source: u64,
     pub missing_position: u64,
@@ -439,20 +458,28 @@ pub struct SensorCounts {
 }
 
 impl SensorCounts {
-    /// Rows refused, for any reason.
+    /// Rows refused, for any reason (not plots and not accepted service messages).
     pub fn refused(&self) -> u64 {
-        self.rows.saturating_sub(self.plots)
+        self.rows.saturating_sub(self.accepted())
+    }
+
+    /// Rows admitted: plots and service messages.
+    pub fn accepted(&self) -> u64 {
+        self.plots + self.markers + self.sector_crossings + self.service_other
     }
 }
 
 /// The feed state of one sensor at a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensorFeed {
-    /// No row has arrived from it yet.
+    /// No north marker has arrived from it yet.
     Unseen,
-    /// Its latest row is no more than [`RADAR_LOSS_SCANS`] periods old.
+    /// Its latest north marker is no more than [`RADAR_LOSS_SCANS`] periods old.
     Up,
-    /// Its latest row is more than [`RADAR_LOSS_SCANS`] periods old.
+    /// Markers arrive, but the last judged window refused more than
+    /// [`DEGRADED_REFUSED_PERCENT`] percent of its plot rows.
+    Degraded,
+    /// Its latest north marker is more than [`RADAR_LOSS_SCANS`] periods old.
     Lost,
 }
 
@@ -461,12 +488,13 @@ impl SensorFeed {
         match self {
             Self::Unseen => "UNSEEN",
             Self::Up => "UP",
+            Self::Degraded => "DEGRADED",
             Self::Lost => "LOST",
         }
     }
 }
 
-/// The feed state of a sensor with the given scan `period_ns` and latest row receipt `last`, at
+/// The feed state of a sensor with the given scan `period_ns` and latest marker receipt `last`, at
 /// `now_ns`: lost when strictly more than [`RADAR_LOSS_SCANS`] periods have passed.
 pub fn feed_state(last: Option<i64>, period_ns: i64, now_ns: i64) -> SensorFeed {
     match last {
@@ -481,7 +509,7 @@ pub fn feed_state(last: Option<i64>, period_ns: i64, now_ns: i64) -> SensorFeed 
     }
 }
 
-/// Scans that have passed since the latest row (whole periods, never negative).
+/// Scans that have passed since the latest marker (whole periods, never negative).
 pub fn missed_scans(last: Option<i64>, period_ns: i64, now_ns: i64) -> i64 {
     match last {
         Some(t) if period_ns > 0 => now_ns.saturating_sub(t).max(0) / period_ns,
@@ -489,8 +517,40 @@ pub fn missed_scans(last: Option<i64>, period_ns: i64, now_ns: i64) -> i64 {
     }
 }
 
-/// Decodes one row into `counts` (the one CAT048 decoder, then the row-level checks). Returns
-/// true if the row became a plot.
+/// Admits a CAT034 row: one well-formed record from the row's own site, with a time of day inside
+/// the window. Counts it as a marker, a sector crossing or another service message; any other
+/// outcome is the refusal that names it. Returns true if admitted.
+fn admit_service(window: &SessionWindow, row: &RadarRow, counts: &mut SensorCounts) -> bool {
+    let Ok((Block::Cat034(records), n)) = oa_asterix::decode_block(&row.block) else {
+        counts.malformed_blocks += 1;
+        return false;
+    };
+    let (Some(record), 1, true) = (records.first(), records.len(), n == row.block.len()) else {
+        counts.not_one_record += 1;
+        return false;
+    };
+    if (record.source.sac, record.source.sic) != (row.sac, row.sic) {
+        counts.source_mismatch += 1;
+        return false;
+    }
+    let Some(tod) = record.time_of_day else {
+        counts.missing_time += 1;
+        return false;
+    };
+    if window.resolve(tod).is_none() {
+        counts.outside_window += 1;
+        return false;
+    }
+    match record.message_type {
+        oa_asterix::cat034::NORTH_MARKER => counts.markers += 1,
+        oa_asterix::cat034::SECTOR_CROSSING => counts.sector_crossings += 1,
+        _ => counts.service_other += 1,
+    }
+    true
+}
+
+/// Decodes one row into `counts` (the one CAT048 decoder, then the row-level checks; CAT034
+/// rows by [`admit_service`]). Returns true if the row was admitted: a plot or a service message.
 fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> bool {
     counts.rows += 1;
     let (Some(table), Some(sensor)) = (sites.table_of(row.sac), sites.sensor(row.sac, row.sic))
@@ -503,6 +563,9 @@ fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> b
         counts.outside_window += 1;
         return false;
     };
+    if row.block.first() == Some(&34) {
+        return admit_service(&window, row, counts);
+    }
     let mut out = [SensorPlot::EMPTY; 1];
     let c = cat048_to_plots(&row.block, table, &window, &mut out);
     if c.malformed_blocks > 0 {
@@ -722,25 +785,13 @@ impl RadarSide {
     pub fn totals_tsv(&self) -> String {
         let mut f = RadarFrames::new(self);
         f.admit_through(i64::MAX);
-        let mut out = String::from("OA_REGIONAL_RADAR_INPUT\t1\nsac\tsic\trows\tplots\tunknown_source\tmissing_position\tmissing_time\tout_of_range\toutside_window\tsource_mismatch\tnot_one_record\tmalformed_blocks\tother_category\tmode_a_unusable\taltitude_unusable\n");
+        let mut out = format!("OA_REGIONAL_RADAR_INPUT\t1\nsac\tsic\t{COUNT_COLUMNS}\n");
         for (site, c) in self.sites.rows.iter().zip(&f.counts) {
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\n",
                 site.sac,
                 site.sic,
-                c.rows,
-                c.plots,
-                c.unknown_source,
-                c.missing_position,
-                c.missing_time,
-                c.out_of_range,
-                c.outside_window,
-                c.source_mismatch,
-                c.not_one_record,
-                c.malformed_blocks,
-                c.other_category,
-                c.mode_a_unusable,
-                c.altitude_unusable
+                count_fields(c)
             ));
         }
         out.push_str(&format!(
@@ -764,18 +815,72 @@ impl RadarSide {
     }
 }
 
-/// Admits the radar rows in receipt order as frames pass and publishes each sensor's counts and
-/// feed state at each frame. A7.2: cold struct (one per session).
+/// The count columns of a per-sensor totals line, after the sensor's SAC and SIC.
+const COUNT_COLUMNS: &str = "rows\tplots\tmarkers\tsector_crossings\tservice_other\tunknown_source\tmissing_position\tmissing_time\tout_of_range\toutside_window\tsource_mismatch\tnot_one_record\tmalformed_blocks\tother_category\tmode_a_unusable\taltitude_unusable";
+
+/// The count fields of `c` in [`COUNT_COLUMNS`] order, tab separated, no line ending.
+fn count_fields(c: &SensorCounts) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        c.rows,
+        c.plots,
+        c.markers,
+        c.sector_crossings,
+        c.service_other,
+        c.unknown_source,
+        c.missing_position,
+        c.missing_time,
+        c.out_of_range,
+        c.outside_window,
+        c.source_mismatch,
+        c.not_one_record,
+        c.malformed_blocks,
+        c.other_category,
+        c.mode_a_unusable,
+        c.altitude_unusable
+    )
+}
+
+/// Whether a window of `rows` plot rows with `refused` refused is degraded.
+fn window_degraded(rows: u64, refused: u64) -> bool {
+    rows >= DEGRADED_MIN_PLOTS
+        && refused.saturating_mul(100) > rows.saturating_mul(DEGRADED_REFUSED_PERCENT)
+}
+
+/// What a frame knows of one sensor besides its counts. A7.2: cold struct (one per site).
+#[derive(Debug, Clone, Copy, Default)]
+struct SensorTrack {
+    /// Receipt of the first row of any kind: the origin of the sensor's judging windows.
+    origin: Option<i64>,
+    /// Receipt of the latest north marker.
+    last_marker: Option<i64>,
+    /// Index of the current judging window, from `origin`.
+    window: i64,
+    /// Plot rows and refused plot rows in the current window.
+    window_plots: u64,
+    window_refused: u64,
+    /// The last completed window was degraded.
+    degraded: bool,
+    /// The state last written to the table (a state line is written when it changes).
+    shown: Option<SensorFeed>,
+}
+
+/// Admits the radar rows in receipt order as frames pass and publishes the feed state. The
+/// table has three kinds of line: a state line when a sensor's state changes, a per-sensor
+/// totals line once a minute, and a line of totals over all sensors at each frame; the
+/// per-sensor totals close the table. A7.2: cold struct (one per session).
 #[derive(Debug)]
 pub struct RadarFrames<'a> {
     side: &'a RadarSide,
     next: usize,
     counts: Vec<SensorCounts>,
-    last: Vec<Option<i64>>,
+    tracks: Vec<SensorTrack>,
     unknown_sensor_rows: u64,
     out: String,
     frames: u64,
     frames_cap: usize,
+    /// The minute (frame receipt time over [`FRAMES_TOTALS_INTERVAL_NS`]) last written.
+    minute: Option<i64>,
 }
 
 impl<'a> RadarFrames<'a> {
@@ -783,16 +888,22 @@ impl<'a> RadarFrames<'a> {
         let n = side.sites.rows.len();
         let mut out = String::from(FRAMES_HEADER);
         out.push('\n');
-        out.push_str("sequence\treceipt_ns\tsac\tsic\tfeed\tlast_receipt_ns\tmissed_scans\trows\tplots\tunknown_source\tmissing_position\tmissing_time\tout_of_range\toutside_window\tsource_mismatch\tnot_one_record\tmalformed_blocks\tother_category\tmode_a_unusable\taltitude_unusable\n");
+        out.push_str("#F\tsequence\treceipt_ns\tsensors_seen\tup\tdegraded\tlost\trows\tplots\tmarkers\tsector_crossings\tservice_other\trefused\n");
+        out.push_str("#S\tsequence\treceipt_ns\tsac\tsic\tstate\tlast_marker_ns\tmissed_scans\n");
+        out.push_str(&format!(
+            "#M\tsequence\treceipt_ns\tsac\tsic\t{COUNT_COLUMNS}\n"
+        ));
+        out.push_str(&format!("#T\tframes\t-\tsac\tsic\t{COUNT_COLUMNS}\n"));
         Self {
             side,
             next: 0,
             counts: vec![SensorCounts::default(); n],
-            last: vec![None; n],
+            tracks: vec![SensorTrack::default(); n],
             unknown_sensor_rows: 0,
             out,
             frames: 0,
             frames_cap: MAX_RADAR_FRAMES_BYTES,
+            minute: None,
         }
     }
 
@@ -801,6 +912,33 @@ impl<'a> RadarFrames<'a> {
     fn with_frames_cap(mut self, cap: usize) -> Self {
         self.frames_cap = cap;
         self
+    }
+
+    /// Moves sensor `sensor`'s judging window up to `now_ns`: a window that has ended is judged,
+    /// and a gap of whole empty windows clears the degraded flag.
+    fn roll(&mut self, sensor: usize, now_ns: i64) {
+        let width = self
+            .side
+            .sites
+            .period_ns(sensor)
+            .saturating_mul(DEGRADED_WINDOW_SCANS);
+        let Some(t) = self.tracks.get_mut(sensor) else {
+            return;
+        };
+        let Some(origin) = t.origin else {
+            return;
+        };
+        if width <= 0 {
+            return;
+        }
+        let index = now_ns.saturating_sub(origin).max(0) / width;
+        if index > t.window {
+            t.degraded = index == t.window.saturating_add(1)
+                && window_degraded(t.window_plots, t.window_refused);
+            t.window = index;
+            t.window_plots = 0;
+            t.window_refused = 0;
+        }
     }
 
     fn admit_through(&mut self, receipt_ns: i64) {
@@ -812,10 +950,23 @@ impl<'a> RadarFrames<'a> {
                 self.side.row(self.next),
                 self.side.sites.sensor(r.sac, r.sic),
             ) {
-                if let (Some(c), Some(l)) = (self.counts.get_mut(sensor), self.last.get_mut(sensor))
+                self.roll(sensor, r.receipt_ns);
+                if let (Some(c), Some(t)) =
+                    (self.counts.get_mut(sensor), self.tracks.get_mut(sensor))
                 {
-                    admit_row(&self.side.sites, &row, c);
-                    *l = Some(r.receipt_ns);
+                    let markers = c.markers;
+                    let is_plot_row = row.block.first() != Some(&34);
+                    let admitted = admit_row(&self.side.sites, &row, c);
+                    t.origin.get_or_insert(r.receipt_ns);
+                    if c.markers > markers {
+                        t.last_marker = Some(r.receipt_ns);
+                    }
+                    if is_plot_row {
+                        t.window_plots += 1;
+                        if !admitted {
+                            t.window_refused += 1;
+                        }
+                    }
                 }
             } else {
                 self.unknown_sensor_rows += 1;
@@ -826,41 +977,83 @@ impl<'a> RadarFrames<'a> {
 
     /// Admits every radar row received at or before `receipt_ns` (a row at the frame's own
     /// receipt time is counted in that frame, after the ordinary events of that receipt), then
-    /// writes one line for each sensor that has sent a row.
+    /// writes a state line for each sensor whose state changed, the per-sensor totals if a new
+    /// minute has begun, and the line of totals over all sensors.
     pub fn publish_frame(&mut self, sequence: u64, receipt_ns: i64) -> Result<(), RadarInputError> {
         self.admit_through(receipt_ns);
         self.frames += 1;
+        let minute = receipt_ns.div_euclid(FRAMES_TOTALS_INTERVAL_NS);
+        let write_minute = self.minute.is_none_or(|m| minute > m);
+        let mut tally = [0u64; 4];
+        let mut sum = SensorCounts::default();
         for (sensor, site) in self.side.sites.rows.iter().enumerate() {
-            let (Some(c), Some(&last)) = (self.counts.get(sensor), self.last.get(sensor)) else {
+            self.roll(sensor, receipt_ns);
+            let (Some(c), Some(&t)) = (self.counts.get(sensor), self.tracks.get(sensor)) else {
                 continue;
             };
-            if last.is_none() {
+            if t.origin.is_none() {
                 continue;
             }
             let period = self.side.sites.period_ns(sensor);
-            let feed = feed_state(last, period, receipt_ns);
-            let missed = missed_scans(last, period, receipt_ns);
-            let last_text = last.map_or_else(|| "-".to_owned(), |t| t.to_string());
-            self.out.push_str(&format!(
-                "{sequence}\t{receipt_ns}\t{}\t{}\t{}\t{last_text}\t{missed}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                site.sac,
-                site.sic,
-                feed.name(),
-                c.rows,
-                c.plots,
-                c.unknown_source,
-                c.missing_position,
-                c.missing_time,
-                c.out_of_range,
-                c.outside_window,
-                c.source_mismatch,
-                c.not_one_record,
-                c.malformed_blocks,
-                c.other_category,
-                c.mode_a_unusable,
-                c.altitude_unusable,
-            ));
+            let mut feed = feed_state(t.last_marker, period, receipt_ns);
+            if feed == SensorFeed::Up && t.degraded {
+                feed = SensorFeed::Degraded;
+            }
+            if t.shown != Some(feed) {
+                let last_text = t
+                    .last_marker
+                    .map_or_else(|| "-".to_owned(), |m| m.to_string());
+                let missed = missed_scans(t.last_marker, period, receipt_ns);
+                self.out.push_str(&format!(
+                    "S\t{sequence}\t{receipt_ns}\t{}\t{}\t{}\t{last_text}\t{missed}\n",
+                    site.sac,
+                    site.sic,
+                    feed.name(),
+                ));
+                if let Some(slot) = self.tracks.get_mut(sensor) {
+                    slot.shown = Some(feed);
+                }
+            }
+            if write_minute {
+                self.out.push_str(&format!(
+                    "M\t{sequence}\t{receipt_ns}\t{}\t{}\t{}\n",
+                    site.sac,
+                    site.sic,
+                    count_fields(c)
+                ));
+            }
+            let slot = match feed {
+                SensorFeed::Up => 0,
+                SensorFeed::Degraded => 1,
+                SensorFeed::Lost => 2,
+                SensorFeed::Unseen => 3,
+            };
+            if let Some(n) = tally.get_mut(slot) {
+                *n += 1;
+            }
+            sum.rows += c.rows;
+            sum.plots += c.plots;
+            sum.markers += c.markers;
+            sum.sector_crossings += c.sector_crossings;
+            sum.service_other += c.service_other;
         }
+        if write_minute {
+            self.minute = Some(minute);
+        }
+        let [up, degraded, lost, unseen_now] = tally;
+        let seen = up + degraded + lost + unseen_now;
+        let refused = sum.rows.saturating_sub(sum.accepted());
+        self.out.push_str(&format!(
+            "F\t{sequence}\t{receipt_ns}\t{seen}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{refused}\n",
+            up,
+            degraded,
+            lost,
+            sum.rows,
+            sum.plots,
+            sum.markers,
+            sum.sector_crossings,
+            sum.service_other
+        ));
         if self.out.len() > self.frames_cap {
             return Err(RadarInputError::FramesFull {
                 bytes: self.out.len(),
@@ -871,15 +1064,34 @@ impl<'a> RadarFrames<'a> {
         Ok(())
     }
 
-    /// Closes the table: the rows no frame reached are admitted and counted, then a trailer line
-    /// `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>rows_unknown_sensor<TAB>
-    /// sensors_seen<TAB>sensors_unseen`. Returns the table's text.
+    /// Closes the table: the rows no frame reached are admitted and counted, then each seen
+    /// sensor's final totals (`T` lines) and a trailer line `END<TAB>frames<TAB>rows<TAB>
+    /// rows_after_last_frame<TAB>rows_unknown_sensor<TAB>sensors_seen<TAB>sensors_unseen`.
+    /// Returns the table's text.
     pub fn finish(mut self) -> String {
         let before = self.next as u64;
         self.admit_through(i64::MAX);
         let after = self.next as u64 - before;
-        let seen = self.last.iter().filter(|l| l.is_some()).count();
-        let unseen = self.last.iter().filter(|l| l.is_none()).count();
+        let mut seen = 0usize;
+        for (site, (c, t)) in self
+            .side
+            .sites
+            .rows
+            .iter()
+            .zip(self.counts.iter().zip(self.tracks.iter()))
+        {
+            if t.origin.is_some() {
+                seen += 1;
+                self.out.push_str(&format!(
+                    "T\t{}\t-\t{}\t{}\t{}\n",
+                    self.frames,
+                    site.sac,
+                    site.sic,
+                    count_fields(c)
+                ));
+            }
+        }
+        let unseen = self.tracks.iter().filter(|t| t.origin.is_none()).count();
         self.out.push_str(&format!(
             "END\t{}\t{}\t{after}\t{}\t{seen}\t{unseen}\n",
             self.frames,

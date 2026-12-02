@@ -169,25 +169,36 @@ fn fixture() -> Fixture {
     // Two sites' files: plots at 4.5 s, 5.0 s and 5.5 s after the 03:04:00 minute, one record the
     // tracker cannot take (range under 500 m), one for a SAC/SIC not in the table.
     let at = |ms: i64| base_ns + ms * 1_000_000;
-    fs::write(
-        scratch.join("site-1-0.cat048"),
+    // Each file also carries the site's CAT034 north marker for its first revolution.
+    let north = |sac: u8, sic: u8, t: i64| {
+        let ms = u32::try_from(t.div_euclid(1_000_000).rem_euclid(86_400_000)).unwrap();
+        encode_block(&Block::Cat034(vec![oa_asterix::cat034::Cat034 {
+            source: SourceId { sac, sic },
+            message_type: 1,
+            time_of_day: Some(ms_to_time128(ms)),
+            ..Default::default()
+        }]))
+        .unwrap()
+    };
+    let mut site10 = north(1, 0, at(0));
+    site10.extend(
         encode_block(&Block::Cat048(vec![
             record(1, 0, at(500), 2000),
             record(1, 0, at(1_000), 2001),
             record(1, 0, at(1_500), 10),
         ]))
         .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        scratch.join("site-1-1.cat048"),
+    );
+    fs::write(scratch.join("site-1-0.cat048"), site10).unwrap();
+    let mut site11 = north(1, 1, at(0));
+    site11.extend(
         encode_block(&Block::Cat048(vec![
             record(1, 1, at(1_000), 900),
             record(7, 7, at(1_200), 900),
         ]))
         .unwrap(),
-    )
-    .unwrap();
+    );
+    fs::write(scratch.join("site-1-1.cat048"), site11).unwrap();
     fs::write(scratch.join("sites.tsv"), SITES).unwrap();
     let importer = scratch.join("regional-recording-import");
     install_importer(&importer);
@@ -254,13 +265,15 @@ fn an_import_with_radar_writes_a_version_two_recording_bound_in_the_manifest() {
     })
     .unwrap();
     assert_eq!(side.core_text(), normalized);
-    assert_eq!(side.row_count(), 3);
+    assert_eq!(side.row_count(), 5);
     let report = fs::read_to_string(dir.join("radar-report.tsv")).unwrap();
     for line in [
         "files\t2",
-        "blocks\t2",
-        "records\t5",
-        "rows_written\t3",
+        "blocks\t4",
+        "records\t7",
+        "service_records\t2",
+        "service_rows_written\t2",
+        "rows_written\t5",
         "unknown_source\t1",
         "out_of_range\t1",
         "base_rows_dropped_surveillance\t0",
@@ -353,7 +366,7 @@ fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_im
         merged.contains("\tSFDPS") || merged.contains("\tFLIGHT\t"),
         "{merged}"
     );
-    assert!(merged.lines().filter(|l| l.starts_with("RADAR\t")).count() == 3);
+    assert!(merged.lines().filter(|l| l.starts_with("RADAR\t")).count() == 5);
     let report = fs::read_to_string(dir.join("radar-report.tsv")).unwrap();
     assert!(
         report

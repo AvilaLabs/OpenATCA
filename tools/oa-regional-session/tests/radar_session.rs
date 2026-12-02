@@ -55,6 +55,22 @@ fn block(sac: u8, sic: u8, time_ns: i64, rho: u16, code: Option<(u16, bool)>) ->
     encode_block(&Block::Cat048(vec![rec])).unwrap()
 }
 
+fn marker_row(t: i64, sac: u8, sic: u8) -> String {
+    let ms = u32::try_from(t / 1_000_000).unwrap();
+    let rec = oa_asterix::cat034::Cat034 {
+        source: SourceId { sac, sic },
+        message_type: 1,
+        time_of_day: Some(ms_to_time128(ms)),
+        ..Default::default()
+    };
+    serialize_row(&RadarRow {
+        receipt_ns: t,
+        sac,
+        sic,
+        block: encode_block(&Block::Cat034(vec![rec])).unwrap(),
+    })
+}
+
 fn radar_row(t: i64, sac: u8, sic: u8, rho: u16, code: Option<(u16, bool)>) -> String {
     serialize_row(&RadarRow {
         receipt_ns: t,
@@ -72,9 +88,12 @@ const BASE: &str = include_str!("../examples/synthetic-session.tsv");
 fn v2_text(digest: &str) -> String {
     let radar = [
         radar_row(1_500_000_000, 1, 0, 3000, Some((0o1200, false))),
+        marker_row(1_500_000_000, 1, 0),
         radar_row(2_000_000_000, 1, 1, 900, Some((0o7777, true))),
+        marker_row(2_000_000_000, 1, 1),
         radar_row(2_000_000_000, 1, 0, 3001, None),
         radar_row(4_500_000_000, 1, 0, 3002, None),
+        marker_row(4_500_000_000, 1, 0),
         radar_row(5_000_000_000, 9, 9, 3000, None),
         radar_row(60_000_000_000, 1, 1, 900, None),
     ];
@@ -134,7 +153,7 @@ fn the_ordinary_rows_of_a_radar_recording_are_the_base_recording_byte_for_byte()
     let side =
         oa_regional_session::radar_input::split(&text, |_| Ok(SITES.as_bytes().to_vec())).unwrap();
     assert_eq!(side.core_text(), BASE);
-    assert_eq!(side.row_count(), 6);
+    assert_eq!(side.row_count(), 9);
     let _ = SITES_HEADER;
 }
 
@@ -183,7 +202,7 @@ fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
     let sa = fs::read_to_string(a.join("settings.tsv")).unwrap();
     let sb = fs::read_to_string(b.join("settings.tsv")).unwrap();
     let radar_lines = format!(
-        "radar_sites_sha256\t{}\nradar_rows\t6\nradar_use\tCOUNTED_NOT_TRACKED\n",
+        "radar_sites_sha256\t{}\nradar_rows\t9\nradar_use\tCOUNTED_NOT_TRACKED\n",
         digest()
     );
     assert_eq!(sb.replace(&radar_lines, ""), sa);
@@ -208,40 +227,46 @@ fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
         .unwrap()
         .contains("radar"));
 
-    // The per-frame table: header, one line per seen sensor per frame, a trailer.
+    // The frame table: state lines on change, per-sensor totals each minute, a totals line per
+    // frame, final per-sensor totals and a trailer.
     let table = String::from_utf8(frames).unwrap();
-    let rows: Vec<Vec<&str>> = table
-        .lines()
-        .skip(2)
-        .map(|l| l.split('\t').collect())
-        .collect();
-    let at = |receipt: &str, sic: &str| {
-        rows.iter()
-            .find(|r| r[1] == receipt && r[3] == sic && r[2] == "1")
-            .map(|r| r.to_vec())
-    };
-    // 1 s: no row yet. 2 s: the 1.5 s row and the two at 2 s (equal receipt counted in that
-    // frame): sensor 1/0 has 2 rows, 1/1 has 1 (garbled code dropped).
-    assert_eq!(at("1000000000", "0"), None);
-    let s10 = at("2000000000", "0").unwrap();
-    assert_eq!(s10[4..9], ["UP", "2000000000", "0", "2", "2"]);
-    let s11 = at("2000000000", "1").unwrap();
-    assert_eq!(s11[4..9], ["UP", "2000000000", "0", "1", "1"]);
-    assert_eq!(s11[18], "1"); // mode_a_unusable
-                              // 8 s: 1/0's latest row was 4.5 s (3.5 s ago, 3 periods of 1 s: lost) and 1/1's 2 s (6 s
-                              // ago: lost, 6 missed scans).
-    assert_eq!(at("8000000000", "0").unwrap()[4], "LOST");
-    assert_eq!(at("8000000000", "0").unwrap()[6], "3");
-    assert_eq!(at("8000000000", "1").unwrap()[4], "LOST");
-    assert_eq!(at("8000000000", "1").unwrap()[6], "6");
-    // 4 s: 1/0's latest row was at 2 s: 2 s ago, up with 2 missed scans.
-    assert_eq!(at("4000000000", "0").unwrap()[4], "UP");
-    assert_eq!(at("4000000000", "0").unwrap()[6], "2");
-    // Trailer: 6 rows; the 60 s row is after the last frame, the 9/9 row names no site.
+    let lines: Vec<Vec<&str>> = table.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines[0].join("\t"), "OA_REGIONAL_RADAR_FRAMES\t2");
+    let of = |kind: &str| -> Vec<&Vec<&str>> { lines.iter().filter(|l| l[0] == kind).collect() };
+    // Per sensor the states run UP then LOST; the markers were last at 4.5 s (1/0) and 2 s
+    // (1/1), each lost three periods later. Up is first written at the 2 s frame.
+    for (sic, last_marker) in [("0", "4500000000"), ("1", "2000000000")] {
+        let mine: Vec<&Vec<&str>> = of("S")
+            .into_iter()
+            .filter(|l| l[3] == "1" && l[4] == sic)
+            .collect();
+        let states: Vec<&str> = mine.iter().map(|l| l[5]).collect();
+        assert_eq!(states, ["UP", "LOST"], "sensor 1/{sic}");
+        assert_eq!(mine[0][2], "2000000000");
+        assert_eq!(mine[1][6], last_marker);
+    }
+    // Every frame has its totals line, and none counts a row after the last frame: the 60 s
+    // radar row of 1/1 and the 9/9 row are not in any frame line.
+    let frames_seen = of("F");
+    assert!(frames_seen.len() >= 6);
+    let last = frames_seen[frames_seen.len() - 1];
+    assert_eq!(last[3], "2");
+    assert_eq!(
+        last[7], "7",
+        "rows seen at the last frame: 5 of 1/0 and 2 of 1/1"
+    );
+    // Final per-sensor totals: 1/0 has 5 rows (3 plots, 2 markers), 1/1 has 3 (2 plots, a
+    // garbled code dropped on one, 1 marker).
+    let t = of("T");
+    assert_eq!(t.len(), 2);
+    assert_eq!(t[0][3..9], ["1", "0", "5", "3", "2", "0"]);
+    assert_eq!(t[1][3..9], ["1", "1", "3", "2", "1", "0"]);
+    assert_eq!(t[1][19], "1"); // mode_a_unusable
+                               // Trailer: 9 radar rows; the 60 s row is after the last frame, the 9/9 row names no site.
     let end = table.lines().last().unwrap();
     assert_eq!(
         end.split('\t').collect::<Vec<_>>()[2..],
-        ["6", "1", "1", "2", "0"]
+        ["9", "1", "1", "2", "0"]
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -314,13 +339,13 @@ fn input_staging_reports_the_same_and_adds_the_radar_totals() {
     // no site.
     assert_eq!(
         lines[2].split('\t').collect::<Vec<_>>()[..4],
-        ["1", "0", "3", "3"]
+        ["1", "0", "5", "3"]
     );
     assert_eq!(
         lines[3].split('\t').collect::<Vec<_>>()[..4],
-        ["1", "1", "2", "2"]
+        ["1", "1", "3", "2"]
     );
-    assert_eq!(lines[3].split('\t').nth(13), Some("1"));
-    assert_eq!(lines[4], "END\t6\t1");
+    assert_eq!(lines[3].split('\t').nth(16), Some("1"));
+    assert_eq!(lines[4], "END\t9\t1");
     fs::remove_dir_all(root).unwrap();
 }

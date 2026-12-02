@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! oa-asterix: encoder and decoder for EUROCONTROL ASTERIX categories 021 (ADS-B target
-//! reports), 048 (monoradar target reports) and 062 (system track data), written from the
+//! reports), 034 (monoradar service messages, the items [`cat034`] lists), 048 (monoradar target reports) and 062 (system track data), written from the
 //! specifications: Part 1 Ed 3.1 (general structure), CAT021 Ed 2.7 (and Ed 2.4, see
 //! [`Cat021Edition`]), CAT048 Ed 1.32, CAT062
 //! Ed 1.21. All of it is core, pure functions of bytes and values (B1); there is no shell.
@@ -42,6 +42,7 @@
 
 pub mod block;
 pub mod cat021;
+pub mod cat034;
 pub mod cat048;
 pub mod cat062;
 pub mod common;
