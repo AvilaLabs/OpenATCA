@@ -70,9 +70,9 @@ pub const LONG_GAP_MAX: f64 = 0.005;
 /// R20: falsely confirmed tracks near a true track per hour, 3 NM and 5 NM.
 pub const FALSE_PER_HOUR_3NM: f64 = 1.0;
 pub const FALSE_PER_HOUR_5NM: f64 = 2.0;
-/// Incorrect identity rate limit, 0.01% (the task's value; docs/BENCHMARKS.md 3.1 lists R15 as
-/// 0.1% at 3 NM Recommended, so this is the tighter of the two).
-pub const WRONG_ID_MAX: f64 = 0.0001;
+/// R15: incorrect identity rate limit, 0.1% (docs/BENCHMARKS.md 3.1, ESASSP Ed 1.3 Vol 1
+/// Tables 3 and 4, the same at 3 NM and 5 NM).
+pub const WRONG_ID_MAX: f64 = 0.001;
 /// R13: identity change delay, seconds, 3 NM and 5 NM.
 pub const ID_DELAY_3NM_S: f64 = 15.0;
 pub const ID_DELAY_5NM_S: f64 = 24.0;

@@ -792,7 +792,7 @@ fn esassp_identity_rate_and_change_delay() {
     assert_eq!((e.idchg_p95, e.idchg_max), (6.0, 6.0));
     let text = c.render("id");
     assert!(
-        text.contains("1 of 21 updates = 4.7619% (limit 0.01%) FAIL"),
+        text.contains("1 of 21 updates = 4.7619% (limit 0.10%) FAIL"),
         "{text}"
     );
     assert!(text.contains("1 changes, 0 never shown, p95 6.0 max 6.0 s (limit 15 s at 3 NM PASS, 24 s at 5 NM PASS)"), "{text}");
