@@ -6601,11 +6601,6 @@
           "test_name": "symbol_only_emergency_adds_exactly_one_line_holding_only_the_word"
         },
         {
-          "requirement_id": "OA-DSP-084",
-          "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "codes_one_step_either_side_of_each_emergency_code_show_no_word"
-        },
-        {
           "requirement_id": "OA-DSP-089",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "functions_never_reported_by_this_build_take_no_row_and_are_named_once"
@@ -6866,11 +6861,6 @@
           "test_name": "random_stacked_columns_give_every_target_its_own_rows"
         },
         {
-          "requirement_id": "OA-DSP-100",
-          "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "a_span_over_rows_that_are_not_block_text_is_refused"
-        },
-        {
           "requirement_id": "OA-DSP-101",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks"
@@ -6994,6 +6984,16 @@
           "requirement_id": "OA-DSP-117",
           "file": "crates/oa-display/tests/ctl_tools.rs",
           "test_name": "no_tool_appends_nothing_and_the_frame_is_the_traffic_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-115",
+          "file": "crates/oa-display/tests/ctl_tools.rs",
+          "test_name": "the_history_trail_length_is_the_controllers_up_to_ten"
+        },
+        {
+          "requirement_id": "OA-DSP-116",
+          "file": "tools/oa-regional-session/src/runtime.rs",
+          "test_name": "a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look"
         }
       ],
       "proof_refs": []
