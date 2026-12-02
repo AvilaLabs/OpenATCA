@@ -184,7 +184,8 @@ structured method for issuing them. Ours:
     (x86_64), and no check that a rebuild on a third-party machine matches a release
     attachment. The build is not hermetic: both runners use the GitHub-provided rustup and
     `cc`.
-  - Result: see the run recorded in the commit that last changed this paragraph (run id below).
+  - Result: run 46821619404 (musl only, after the rebase onto 249ea22): all 17 binaries and the wasm
+    demo matched across the two hosts.
 
 ## 8. Releases and the version description document
 
