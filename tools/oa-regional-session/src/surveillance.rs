@@ -7300,17 +7300,19 @@ mod tests {
         // No ground report and no other doubt: the symbol-only target has no tag to show, so no
         // block at all.
         assert_eq!(s.symbol_only_targets, vec![0x123456]);
-        // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", and the
+        // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", the `CA` tag
+        // above each block of the open conflict pair (the two aircraft are one pair), and the
         // status line that shares the layer. The symbol-only target contributes no row.
         let block_texts: Vec<&str> = (0..s.scope.list.texts.layer.len())
             .filter(|&row| s.scope.list.texts.layer.get(row) == Some(&LAYER_BLOCK))
             .map(|row| text_at(&s.scope.list, row))
             .collect();
-        assert_eq!(block_texts.len(), 2, "{block_texts:?}");
+        assert_eq!(block_texts.len(), 4, "{block_texts:?}");
         assert_eq!(block_texts.iter().filter(|text| **text == "200").count(), 1);
+        assert_eq!(block_texts.iter().filter(|text| **text == "CA").count(), 2);
         assert!(block_texts
             .iter()
-            .all(|text| *text == "200" || text.starts_with("REGIONAL RESEARCH")));
+            .all(|text| ["200", "CA"].contains(text) || text.starts_with("REGIONAL RESEARCH")));
         Ok(())
     }
 
