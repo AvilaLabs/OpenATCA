@@ -723,6 +723,13 @@ fn recorded_hour_extra_columns(
             "alert_track_lost_shown",
             loss.alert_track_lost.len().to_string(),
         ),
+        (
+            "altitude_deviation_tracks",
+            frame.traffic_stats.as_ref().map_or_else(
+                || "UNAVAILABLE".to_owned(),
+                |stats| stats.altitude_deviation_tracks.to_string(),
+            ),
+        ),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -757,6 +764,7 @@ fn recorded_hour_extra_names() -> Vec<String> {
         "tracks_dropped",
         "alerting_track_dropped",
         "alert_track_lost_shown",
+        "altitude_deviation_tracks",
     ]
     .into_iter()
     .map(str::to_owned)

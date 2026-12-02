@@ -115,6 +115,8 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: Some(callsign("UAL4321")),
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
         },
         TrafficBlockPolicy {
             address: 2,
@@ -122,6 +124,8 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
         },
         TrafficBlockPolicy {
             address: 3,
@@ -129,6 +133,8 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
         },
     ];
     let mut list = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
@@ -213,6 +219,8 @@ fn regional_policy_rejects_over_capacity_sorted_complete_input_atomically() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
         })
         .collect();
     assert_bad_policy_is_atomic(&target, &policy);
@@ -230,6 +238,8 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
         })
         .collect();
     let mut set = targets_new(1).unwrap();
@@ -259,6 +269,8 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_full);
 
@@ -268,6 +280,8 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_altitude_only);
 
@@ -278,6 +292,8 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     assert_bad_policy_is_atomic(&target, &invalid_symbol_only);
 }
@@ -1175,6 +1191,8 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         flight_callsign: matches!(detail, TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -1429,6 +1447,8 @@ fn draw_with_doubt(
         flight_callsign: (detail == TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground,
         flight_plan_in_doubt,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
@@ -1846,6 +1866,8 @@ fn policy_flags_add_only_the_doubt_bit() {
         flight_callsign: None,
         ground,
         flight_plan_in_doubt,
+        assigned_ft: None,
+        interim_ft: None,
     };
     let own = T_COAST | T_ON_GROUND;
     for ground in [
@@ -2275,6 +2297,7 @@ fn mark(address: u32, conflict: AlertState, terrain: AlertState) -> BlockAlertMa
         address,
         conflict,
         terrain,
+        altitude: AlertState::None,
     }
 }
 
@@ -2382,6 +2405,58 @@ fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
 
 // REQ: OA-DSP-040, OA-DSP-101
 #[test]
+fn an_altitude_deviation_tag_stands_beside_ca_and_la_and_is_counted() {
+    let (none, unack, ack) = (
+        AlertState::None,
+        AlertState::Unacknowledged,
+        AlertState::Acknowledged,
+    );
+    let with_alt = |conflict, terrain, altitude| BlockAlertMark {
+        address: 1,
+        conflict,
+        terrain,
+        altitude,
+    };
+    let rows = |m: BlockAlertMark, f: Flash| -> (Vec<String>, u32, u32) {
+        let (l, st, _) = draw_marked(&[m], f);
+        let tags = texts_of(&l)
+            .into_iter()
+            .filter(|t| t.2 == pal::ALERT)
+            .map(|t| t.0)
+            .filter(|t| t.contains("CA") || t.contains("LA") || t.contains("ALT"))
+            .collect();
+        (tags, st.alert_tags, st.altitude_deviation_tracks)
+    };
+    // All three show together in one red row, one row in the count and one deviation track.
+    assert_eq!(
+        rows(with_alt(unack, unack, unack), Flash::Static),
+        (vec!["CA LA ALT".to_owned()], 1, 1)
+    );
+    // Alone, and beside either of the others: the others are never replaced.
+    assert_eq!(rows(with_alt(none, none, unack), Flash::Static).0, ["ALT"]);
+    assert_eq!(
+        rows(with_alt(unack, none, ack), Flash::Static).0,
+        ["CA ALT"]
+    );
+    assert_eq!(rows(with_alt(none, ack, ack), Flash::Static).0, ["LA ALT"]);
+    // In the off phase only the acknowledged tags stay, and the count follows the drawn tag.
+    assert_eq!(
+        rows(with_alt(unack, unack, ack), Flash::Off),
+        (vec!["ALT".to_owned()], 1, 1)
+    );
+    assert_eq!(
+        rows(with_alt(none, none, unack), Flash::Off),
+        (vec![], 0, 0)
+    );
+    // No altitude mark: no tag and no count.
+    assert_eq!(
+        rows(with_alt(unack, unack, none), Flash::Static),
+        (vec!["CA LA".to_owned()], 1, 0)
+    );
+}
+
+// REQ: OA-DSP-040, OA-DSP-101
+#[test]
 fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
     let unack = AlertState::Unacknowledged;
     let none = AlertState::None;
@@ -2416,6 +2491,8 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     build_traffic_marked(
@@ -3003,6 +3080,8 @@ fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
@@ -3424,6 +3503,7 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
                 address,
                 conflict: AlertState::Unacknowledged,
                 terrain: AlertState::None,
+                altitude: AlertState::None,
             })
             .collect();
         let mut set = targets_new(1).unwrap();
@@ -3538,6 +3618,8 @@ fn the_span_builder_applies_the_block_policy() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
     }];
     let rows = |policy: Option<&[TrafficBlockPolicy]>| {
         let mut spans = block_spans_new(1);

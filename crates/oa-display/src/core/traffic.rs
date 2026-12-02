@@ -47,7 +47,7 @@
 //! line alone, or nothing when no doubt is active. No block level drops a doubt tag.
 //!
 //! A target with an alert has a red tag at the top left of its data block, a row above line 1: `CA`
-//! for a conflict alert, `LA` for a terrain warning ([`BlockAlertMark`], [`build_traffic_marked`]).
+//! for a conflict alert, `LA` for a terrain warning, `ALT` for an altitude deviation ([`BlockAlertMark`], [`build_traffic_marked`]).
 //! The block's own colour does not change. An unacknowledged tag flashes, with [`Flash`] the
 //! frame's phase; an acknowledged one is solid, and a static frame draws every tag solid.
 //!
@@ -1048,6 +1048,11 @@ pub struct TrafficBlockPolicy {
     pub ground: TrafficGround,
     /// A flight plan claims this aircraft but is not shown: tag `FP?` at every detail level.
     pub flight_plan_in_doubt: bool,
+    /// The flight's assigned altitude, feet, when it has one single level: the reference of the
+    /// altitude conformance check, never drawn by the block itself.
+    pub assigned_ft: Option<i32>,
+    /// The flight's interim altitude, feet, when it has one single level.
+    pub interim_ft: Option<i32>,
 }
 
 /// Both ground bits (128 and 256); a test checks it against the two flags.
@@ -1107,13 +1112,15 @@ pub enum AlertState {
 }
 
 /// The alert tags on one aircraft's data block: red `CA` for a conflict alert, `LA` for a terrain
-/// warning, at the top left of the block. The block's own colour does not change (HF-STD-010A 5.2
+/// warning, `ALT` for an altitude deviation, at the top left of the block. The block's own colour does not change (HF-STD-010A 5.2
 /// keeps flashing red for unacknowledged alarms).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockAlertMark {
     pub address: u32,
     pub conflict: AlertState,
     pub terrain: AlertState,
+    /// The altitude deviation (a level bust) tag, beside `CA` and `LA`, never in place of them.
+    pub altitude: AlertState,
 }
 
 /// How an unacknowledged tag is drawn in this frame.
@@ -1241,8 +1248,10 @@ impl BlockExtras<'_> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrafficStats {
     pub drawn: u32,
-    /// Alert tags (`CA`, `LA`) drawn this frame, a tag in its off phase not counted.
+    /// Alert tag rows (`CA`, `LA`, `ALT`) drawn this frame, a tag in its off phase not counted.
     pub alert_tags: u32,
+    /// Targets whose block shows the `ALT` altitude-deviation tag this frame.
+    pub altitude_deviation_tracks: u32,
     /// Leader lines drawn, joining a symbol to its data block.
     pub leader_lines: u32,
     /// Targets drawn as owned (white, full block), as not owned (green, limited block) and of
@@ -1987,17 +1996,28 @@ fn draw_emergency_word(
     )
 }
 
+/// The tag of an altitude deviation. GUESS: the repository's ERAM references name no text for a
+/// level-bust tag, so this is a placeholder to be replaced by the ERAM one.
+const ALT_DEVIATION_TAG: &str = "ALT";
+
 /// The alert tags that show in this frame, as the row of text above the block, or an empty text.
-fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) {
-    let Some(mark) = mark else { return };
+/// True when the altitude-deviation tag is among them.
+fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> bool {
+    let Some(mark) = mark else { return false };
     let shown = |state: AlertState| match state {
         AlertState::None => false,
         AlertState::Acknowledged => true,
         AlertState::Unacknowledged => flash != Flash::Off,
     };
     let mut first = true;
-    for (state, tag) in [(mark.conflict, "CA"), (mark.terrain, "LA")] {
+    let mut altitude = false;
+    for (state, tag) in [
+        (mark.conflict, "CA"),
+        (mark.terrain, "LA"),
+        (mark.altitude, ALT_DEVIATION_TAG),
+    ] {
         if shown(state) {
+            altitude |= tag == ALT_DEVIATION_TAG;
             if !first {
                 text_push_char(b, b' ');
             }
@@ -2005,6 +2025,7 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
             first = false;
         }
     }
+    altitude
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2022,7 +2043,7 @@ fn draw_data_block(
     let mut text = text_new();
     let ink = extras.ink();
     // The alert tags are the first row of the block, a line above it, at every detail level.
-    alert_tags_text(&mut text, extras.alert, extras.flash);
+    let altitude_tag = alert_tags_text(&mut text, extras.alert, extras.flash);
     if !text_is_empty(&text) {
         push_text(
             list,
@@ -2034,6 +2055,9 @@ fn draw_data_block(
             text_str(&text),
         )?;
         stats.alert_tags = stats.alert_tags.saturating_add(1);
+        if altitude_tag {
+            stats.altitude_deviation_tracks = stats.altitude_deviation_tracks.saturating_add(1);
+        }
         text_clear(&mut text);
     }
     if detail == TrafficBlockDetail::SymbolOnly {
