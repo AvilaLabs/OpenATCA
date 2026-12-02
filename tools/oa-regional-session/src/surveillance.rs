@@ -24,8 +24,8 @@ use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    doubt_tags_present, is_tag_line, policy_flags, targets_columns, TrafficGround, DEFAULT_STYLE,
-    LAYER_BLOCK, LAYER_EMERGENCY,
+    block_span, doubt_tags_present, is_tag_line, policy_flags, targets_columns, BlockSpans,
+    TrafficGround, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -2902,6 +2902,7 @@ fn render_scope_frame(
             projection: &s.scope.view.proj,
             targets: &displayed,
             symbol_only: &s.symbol_only_targets,
+            spans: &s.scope.spans,
             obstacle_start: None,
         },
         &mut s.traffic_blocks,
@@ -2938,6 +2939,7 @@ fn render_scope_frame(
                 projection: &s.scope.view.proj,
                 targets: &targets_columns(&s.scope.set),
                 symbol_only: &s.symbol_only_targets,
+                spans: &s.scope.spans,
                 obstacle_start: Some(appended_text_start),
             },
             &mut s.traffic_blocks,
@@ -4096,14 +4098,16 @@ fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduce
 /// Places data blocks in a clear in-view candidate, then tries the renderer's validated first
 /// callsign row; if neither fits, only the target symbol remains and the shared strip reports it.
 /// Colliding map labels yield. Work is bounded by the profile's track cap and text-row limit.
+/// The rows of each block are the ones the traffic build recorded in `spans`, never found again by
+/// their position, so two blocks that sit one row pitch apart cannot take each other's rows.
 fn collect_block_groups(
     list: &DisplayList,
     projection: &Projection,
     targets: &oa_display::core::traffic::TargetColumns<'_>,
     symbol_only: &[u32],
+    spans: &BlockSpans,
 ) -> Result<Vec<BlockGroup>, String> {
     let mut groups = Vec::with_capacity(targets.addr.len());
-    let mut cursor = 0usize;
     for (source, &address) in targets.addr.iter().enumerate() {
         let lat = *targets
             .lat_e7
@@ -4116,36 +4120,20 @@ fn collect_block_groups(
         let Some(center) = project(projection, lat, lon) else {
             return Err("displayed target cannot be projected for block layout".into());
         };
-        let old_x = center.0.saturating_add(14 * 16);
-        let old_y = center.1.saturating_sub(30 * 16);
         // A `SymbolOnly` target is drawn without a data block by design; a Full or AltitudeOnly
         // target without one is still an error.
         if symbol_only.binary_search(&address).is_ok() {
             continue;
         }
-        let Some(start) = (cursor..list.texts.x.len()).find(|&row| {
-            list.texts.layer.get(row) == Some(&LAYER_BLOCK)
-                && list.texts.x.get(row) == Some(&old_x)
-                && list.texts.y.get(row) == Some(&old_y)
-        }) else {
+        let Some((start, rows)) = block_span(spans, source) else {
             return Err("displayed target has no corresponding data block".into());
         };
-        let mut end = start;
-        while end < start.saturating_add(4)
-            && list.texts.layer.get(end) == Some(&LAYER_BLOCK)
-            && list.texts.x.get(end) == Some(&old_x)
-            && list.texts.y.get(end).is_some_and(|&row_y| {
-                row_y
-                    == old_y
-                        .saturating_add(i32::try_from(end - start).unwrap_or(i32::MAX) * 14 * 16)
-            })
+        let end = start.saturating_add(rows);
+        if end > list.texts.x.len()
+            || (start..end).any(|row| list.texts.layer.get(row) != Some(&LAYER_BLOCK))
         {
-            end += 1;
+            return Err("displayed target's data block is not in the display list".into());
         }
-        if end == start {
-            return Err("displayed target has an empty data block".into());
-        }
-        cursor = end;
         let original = block_bounds(list, start, end)?;
         let mut original_lengths = [0u8; 4];
         for (offset, row) in (start..end).enumerate() {
@@ -4573,7 +4561,45 @@ struct BlockPass<'a> {
     projection: &'a Projection,
     targets: &'a oa_display::core::traffic::TargetColumns<'a>,
     symbol_only: &'a [u32],
+    /// Where the traffic build put each target's block rows.
+    spans: &'a BlockSpans,
     obstacle_start: Option<usize>,
+}
+
+/// The block rows of a list the old way, by the position a block starts at and the one-row pitch.
+/// Right only where no two symbols sit one row pitch apart in a column; the tests use it to show
+/// the recorded spans give the same rows on every other scene.
+#[cfg(test)]
+fn spans_by_pitch(
+    list: &DisplayList,
+    projection: &Projection,
+    targets: &oa_display::core::traffic::TargetColumns<'_>,
+) -> BlockSpans {
+    let mut rows = Vec::with_capacity(targets.addr.len());
+    let mut cursor = 0usize;
+    for (&lat, &lon) in targets.lat_e7.iter().zip(targets.lon_e7) {
+        let center = project(projection, lat, lon).expect("projectable target");
+        let (old_x, old_y) = (center.0 + 14 * 16, center.1 - 30 * 16);
+        let Some(start) = (cursor..list.texts.x.len()).find(|&row| {
+            list.texts.layer.get(row) == Some(&LAYER_BLOCK)
+                && list.texts.x.get(row) == Some(&old_x)
+                && list.texts.y.get(row) == Some(&old_y)
+        }) else {
+            rows.push((0, 0));
+            continue;
+        };
+        let mut end = start;
+        while end < start + 4
+            && list.texts.layer.get(end) == Some(&LAYER_BLOCK)
+            && list.texts.x.get(end) == Some(&old_x)
+            && list.texts.y.get(end) == Some(&(old_y + i32::try_from(end - start).unwrap() * 224))
+        {
+            end += 1;
+        }
+        cursor = end;
+        rows.push((start, end - start));
+    }
+    oa_display::core::traffic::block_spans_from_rows(&rows)
 }
 
 /// A declutter pass over a list with the exhaustive placement, as the tests call it.
@@ -4593,12 +4619,14 @@ fn declutter_scope_blocks(
         projection.height,
         BLOCK_GRID_TEXT_ENTRIES,
     )?;
+    let spans = spans_by_pitch(list, projection, targets);
     declutter_blocks(
         list,
         &BlockPass {
             projection,
             targets,
             symbol_only,
+            spans: &spans,
             obstacle_start,
         },
         cached_groups,
@@ -4616,7 +4644,7 @@ fn declutter_blocks(
 ) -> Result<usize, String> {
     let projection = pass.projection;
     let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, pass.targets, pass.symbol_only)?
+        collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
     } else {
         refresh_block_groups(list, cached_groups)?
     };
@@ -4929,6 +4957,7 @@ fn surveillance_present_controls_inner(
             projection: &s.scope.view.proj,
             targets: &targets_columns(&s.scope.set),
             symbol_only: &s.symbol_only_targets,
+            spans: &s.scope.spans,
             obstacle_start: Some(priority_text_start),
         },
         &mut s.traffic_blocks,
@@ -6368,16 +6397,35 @@ mod tests {
         let columns = targets_columns(&targets);
         // Not listed symbol-only: the missing block is an error.
         assert_eq!(
-            collect_block_groups(&list, &projection, &columns, &[])
-                .err()
-                .as_deref(),
+            collect_block_groups(
+                &list,
+                &projection,
+                &columns,
+                &[],
+                &spans_by_pitch(&list, &projection, &columns)
+            )
+            .err()
+            .as_deref(),
             Some("displayed target has no corresponding data block")
         );
         // Another address listed symbol-only does not excuse this target.
-        assert!(collect_block_groups(&list, &projection, &columns, &[0x123457]).is_err());
+        assert!(collect_block_groups(
+            &list,
+            &projection,
+            &columns,
+            &[0x123457],
+            &spans_by_pitch(&list, &projection, &columns)
+        )
+        .is_err());
         // Listed symbol-only: no block expected, no group.
-        let groups = collect_block_groups(&list, &projection, &columns, &[0x123456])
-            .expect("symbol-only target needs no block");
+        let groups = collect_block_groups(
+            &list,
+            &projection,
+            &columns,
+            &[0x123456],
+            &spans_by_pitch(&list, &projection, &columns),
+        )
+        .expect("symbol-only target needs no block");
         assert!(groups.is_empty());
     }
 
@@ -10412,9 +10460,9 @@ mod tests {
     use oa_display::core::list::{list_new, push_text, ListCaps};
     use oa_display::core::project::projection_new;
     use oa_display::core::traffic::{
-        build_traffic_with_policy, caps_add, targets_new, targets_push, traffic_caps, Target,
-        TargetSet, TrafficBlockDetail, TrafficBlockPolicy, IDENT_OBSERVED, NO_ALT, NO_IDENT,
-        NO_REACQ, NO_U16, NO_VRATE, T_LOW_QUALITY,
+        block_spans_new, build_traffic_spans, caps_add, targets_new, targets_push, traffic_caps,
+        Target, TargetSet, TrafficBlockDetail, TrafficBlockPolicy, IDENT_OBSERVED, NO_ALT,
+        NO_IDENT, NO_REACQ, NO_U16, NO_VRATE, T_LOW_QUALITY,
     };
 
     /// The target of the block tests: UAL1 at 27 000 ft, 42 kt over ten, a known level rate and
@@ -10463,13 +10511,15 @@ mod tests {
         }];
         let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
             .expect("bounded list");
-        build_traffic_with_policy(
+        let mut spans = block_spans_new(1);
+        build_traffic_spans(
             &mut list,
             &block_projection(),
             &oa_geo::wgs84(),
             &set,
             &DEFAULT_STYLE,
             Some(&policy),
+            &mut spans,
         )
         .expect("traffic render");
         let groups = collect_block_groups(
@@ -10481,6 +10531,7 @@ mod tests {
             } else {
                 vec![]
             },
+            &spans,
         )
         .expect("block groups");
         (list, set, groups)
@@ -10490,6 +10541,256 @@ mod tests {
         (0..list.texts.x.len())
             .map(|row| text_at(list, row))
             .collect()
+    }
+
+    /// A column of targets one block pitch (14 px) apart, each with the given policy detail and
+    /// flags, drawn by the real renderer; the list, the set and the recorded spans.
+    fn stacked_column(
+        column: &[(TrafficBlockDetail, u16)],
+    ) -> (
+        DisplayList,
+        TargetSet,
+        oa_display::core::traffic::BlockSpans,
+    ) {
+        let projection = block_projection();
+        let top = block_target(0);
+        let top_centre = project(&projection, top.lat_e7, top.lon_e7).expect("on the map");
+        let mut set = targets_new(column.len()).expect("target slots");
+        let mut policy = Vec::new();
+        for (k, &(detail, flags)) in column.iter().enumerate() {
+            // The latitude whose symbol is exactly `k` pitches below the first, in its column.
+            let lat = (0..400_000)
+                .map(|step| top.lat_e7 - step * 250)
+                .find(|&lat| {
+                    project(&projection, lat, top.lon_e7)
+                        .is_some_and(|c| c == (top_centre.0, top_centre.1 + 14 * 16 * k as i32))
+                })
+                .expect("a latitude on the pitch");
+            let target = Target {
+                lat_e7: lat,
+                addr: 0x100 + k as u32,
+                alt_ft: if detail == TrafficBlockDetail::SymbolOnly {
+                    NO_ALT
+                } else {
+                    27_000
+                },
+                ..block_target(flags)
+            };
+            targets_push(&mut set, &target).expect("well-formed target");
+            policy.push(TrafficBlockPolicy {
+                address: target.addr,
+                detail,
+                flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
+                ground: TrafficGround::Airborne,
+                flight_plan_in_doubt: false,
+            });
+        }
+        let mut list = list_new(traffic_caps(column.len(), &DEFAULT_STYLE).expect("capacity"))
+            .expect("bounded list");
+        let mut spans = block_spans_new(column.len());
+        build_traffic_spans(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            Some(&policy),
+            &mut spans,
+        )
+        .expect("traffic render");
+        (list, set, spans)
+    }
+
+    // Random scenes of targets on a grid whose cells are one block pitch (14 px) tall: many
+    // stacked pairs and triples with every mix of row counts. Every displayed target gets exactly
+    // its own rows, at its own position, and the layout pass never refuses the frame.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn random_stacked_columns_give_every_target_its_own_rows() {
+        let projection = block_projection();
+        let top = block_target(0);
+        let origin = project(&projection, top.lat_e7, top.lon_e7).expect("on the map");
+        // The longitude of each column (28 px apart) and, for every cell, the latitude that puts
+        // its symbol exactly on the pitch.
+        let lons: Vec<i32> = (0..4)
+            .map(|k| {
+                (0..400_000)
+                    .map(|step| top.lon_e7 + step * 250)
+                    .find(|&lon| {
+                        project(&projection, top.lat_e7, lon)
+                            .is_some_and(|c| c.0 == origin.0 + 28 * 16 * k)
+                    })
+                    .expect("a longitude on the column")
+            })
+            .collect();
+        let lat_of = |c: usize, r: usize| {
+            (0..400_000)
+                .map(|step| top.lat_e7 - step * 250)
+                .find(|&lat| {
+                    project(&projection, lat, lons[c])
+                        .is_some_and(|p| p.1 == origin.1 + 14 * 16 * r as i32)
+                })
+                .expect("a latitude on the pitch")
+        };
+        let lats: Vec<Vec<i32>> = (0..4)
+            .map(|c| (0..6).map(|r| lat_of(c, r)).collect())
+            .collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut stacked_pairs = 0;
+        for _scene in 0..300 {
+            let mut cells: Vec<(usize, usize)> = (0..4)
+                .flat_map(|c| (0..6).map(move |r| (c, r)))
+                .filter(|_| next(3) != 0)
+                .collect();
+            if cells.is_empty() {
+                cells.push((0, 0));
+            }
+            stacked_pairs += cells
+                .windows(2)
+                .filter(|w| w[0].0 == w[1].0 && w[1].1 == w[0].1 + 1)
+                .count();
+            let mut set = targets_new(cells.len()).expect("target slots");
+            let mut policy = Vec::new();
+            for (n, &(c, r)) in cells.iter().enumerate() {
+                let detail = match next(3) {
+                    0 => TrafficBlockDetail::Full,
+                    1 => TrafficBlockDetail::AltitudeOnly,
+                    _ => TrafficBlockDetail::SymbolOnly,
+                };
+                let flags = [0, T_LOW_QUALITY, T_LOW_QUALITY | 1][next(3) as usize];
+                let target = Target {
+                    lat_e7: lats[c][r],
+                    lon_e7: lons[c],
+                    addr: 0x100 + n as u32,
+                    alt_ft: if detail == TrafficBlockDetail::SymbolOnly {
+                        NO_ALT
+                    } else {
+                        27_000
+                    },
+                    ..block_target(flags)
+                };
+                targets_push(&mut set, &target).expect("well-formed target");
+                policy.push(TrafficBlockPolicy {
+                    address: target.addr,
+                    detail,
+                    flight_callsign: (detail == TrafficBlockDetail::Full)
+                        .then_some(target.callsign),
+                    ground: TrafficGround::Airborne,
+                    flight_plan_in_doubt: false,
+                });
+            }
+            let mut list = list_new(traffic_caps(cells.len(), &DEFAULT_STYLE).expect("capacity"))
+                .expect("bounded list");
+            let mut spans = block_spans_new(cells.len());
+            build_traffic_spans(
+                &mut list,
+                &projection,
+                &oa_geo::wgs84(),
+                &set,
+                &DEFAULT_STYLE,
+                Some(&policy),
+                &mut spans,
+            )
+            .expect("traffic render");
+            let columns = targets_columns(&set);
+            // The symbol-only targets that drew no row are the ones listed blockless.
+            let mut blockless: Vec<u32> = (0..cells.len())
+                .filter(|&i| block_span(&spans, i).is_none())
+                .map(|i| columns.addr[i])
+                .collect();
+            blockless.sort_unstable();
+            let groups = collect_block_groups(&list, &projection, &columns, &blockless, &spans)
+                .expect("the layout never refuses a frame");
+            let mut expected_start = 0;
+            for group in &groups {
+                let i = columns
+                    .addr
+                    .iter()
+                    .position(|&a| a == group.address)
+                    .expect("a displayed target");
+                let (start, rows) = block_span(&spans, i).expect("a block");
+                assert_eq!(
+                    (group.start as usize, (group.end - group.start) as usize),
+                    (start, rows)
+                );
+                // Its own rows: at its own symbol, one pitch apart, and in drawing order.
+                let centre = project(&projection, columns.lat_e7[i], columns.lon_e7[i]).unwrap();
+                for k in 0..rows {
+                    assert_eq!(list.texts.layer[start + k], LAYER_BLOCK);
+                    assert_eq!(list.texts.x[start + k], centre.0 + 14 * 16);
+                    assert_eq!(
+                        list.texts.y[start + k],
+                        centre.1 - 30 * 16 + 14 * 16 * k as i32
+                    );
+                }
+                assert!(start >= expected_start, "blocks are in drawing order");
+                expected_start = start + rows;
+            }
+            let mut grid = BlockGrid::new(
+                cells.len(),
+                projection.width,
+                projection.height,
+                BLOCK_GRID_TEXT_ENTRIES,
+            )
+            .expect("grid");
+            let mut kept = Vec::new();
+            declutter_blocks(
+                &mut list,
+                &BlockPass {
+                    projection: &projection,
+                    targets: &columns,
+                    symbol_only: &blockless,
+                    spans: &spans,
+                    obstacle_start: None,
+                },
+                &mut kept,
+                &mut BlockCounts::default(),
+                &mut grid,
+            )
+            .expect("the declutter pass never refuses a frame");
+        }
+        assert!(
+            stacked_pairs > 300,
+            "the scenes stack targets: {stacked_pairs}"
+        );
+    }
+
+    // Two targets one block pitch apart in a column, the upper with one text row and the lower
+    // with two: the lower block's first row sits exactly where a second row of the upper block
+    // would. Real traffic (whole-US hour, second 254) drew this and the layout pass refused the
+    // frame, which failed the session: the upper block took the lower block's rows and the lower
+    // found none.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn stacked_blocks_one_pitch_apart_each_keep_their_own_rows() {
+        let projection = block_projection();
+        let (list, set, spans) = stacked_column(&[
+            (TrafficBlockDetail::AltitudeOnly, 0),
+            (TrafficBlockDetail::AltitudeOnly, T_LOW_QUALITY),
+        ]);
+        // The old matching by position refuses this scene.
+        assert_eq!(
+            collect_block_groups(
+                &list,
+                &projection,
+                &targets_columns(&set),
+                &[],
+                &spans_by_pitch(&list, &projection, &targets_columns(&set)),
+            )
+            .err()
+            .as_deref(),
+            Some("displayed target has no corresponding data block")
+        );
+        let groups = collect_block_groups(&list, &projection, &targets_columns(&set), &[], &spans)
+            .expect("every displayed target keeps its own block");
+        let rows: Vec<u32> = groups.iter().map(|g| g.end - g.start).collect();
+        assert_eq!(rows, vec![1, 2], "one row above, two rows below");
     }
 
     // Mutation killed: keep the speed or the Mode A line when shortening, drop the tag line or
@@ -11611,12 +11912,14 @@ mod tests {
         let mut out = Vec::new();
         for obstacle_start in [None, Some(scene.warning_start), Some(scene.warning_start)] {
             let mut counts = BlockCounts::default();
+            let spans = spans_by_pitch(&scene.list, &projection, &targets_columns(&scene.set));
             let yielded = declutter_blocks(
                 &mut scene.list,
                 &BlockPass {
                     projection: &projection,
                     targets: &targets_columns(&scene.set),
                     symbol_only: &[],
+                    spans: &spans,
                     obstacle_start,
                 },
                 &mut groups,

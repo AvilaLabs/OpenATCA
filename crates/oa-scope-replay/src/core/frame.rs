@@ -30,9 +30,9 @@ use oa_display::core::scene::{
 };
 use oa_display::core::text::{text_clipped, text_new, text_push_dec, text_push_str, text_str};
 use oa_display::core::traffic::{
-    build_traffic, build_traffic_with_policy, caps_add, targets_clear, targets_malformed,
-    targets_new, targets_refused, traffic_caps, TargetSet, TrafficBlockPolicy, TrafficStats,
-    TrafficStyle, LAYER_BLOCK, MAX_TARGET_SYMBOL_RADIUS_PX,
+    block_spans_new, build_traffic, build_traffic_spans, caps_add, targets_clear,
+    targets_malformed, targets_new, targets_refused, traffic_caps, BlockSpans, TargetSet,
+    TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK, MAX_TARGET_SYMBOL_RADIUS_PX,
 };
 use oa_safety::inhibit::InhibitTable;
 use oa_safety::net::StateTable;
@@ -126,6 +126,8 @@ pub struct Replay {
     pub buf: Vec<u8>,
     pub list: DisplayList,
     pub set: TargetSet,
+    /// Where the last build put each target's data block.
+    pub spans: BlockSpans,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -146,6 +148,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         },
         list: oa_display::core::list::list_checkpoint(&source.list)?,
         set: oa_display::core::traffic::targets_checkpoint(&source.set)?,
+        spans: block_spans_new(source.cfg.max_targets),
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -251,6 +254,7 @@ pub fn replay_new_with_top_inset(
         spec,
         list: list_new(caps)?,
         set: targets_new(cfg.max_targets)?,
+        spans: block_spans_new(cfg.max_targets),
         view,
         model,
         index,
@@ -456,16 +460,25 @@ pub fn replay_build_with_overlays(
     let convert = targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set);
     let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
     let traffic = if let Some(policy) = safety.and_then(|s| s.traffic_block_policies) {
-        build_traffic_with_policy(
+        build_traffic_spans(
             &mut r.list,
             &r.view.proj,
             &r.ell,
             &r.set,
             &r.cfg.style,
             Some(policy),
+            &mut r.spans,
         )?
     } else {
-        build_traffic(&mut r.list, &r.view.proj, &r.ell, &r.set, &r.cfg.style)?
+        build_traffic_spans(
+            &mut r.list,
+            &r.view.proj,
+            &r.ell,
+            &r.set,
+            &r.cfg.style,
+            None,
+            &mut r.spans,
+        )?
     };
     let safety_stats = if let Some(s) = safety {
         let scene = SafetyScene {

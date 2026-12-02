@@ -410,6 +410,46 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
     })
 }
 
+/// Where each target's data block went in the display list, by position in the target set: the
+/// first text row and how many rows. Written by the traffic build as it draws, so a layout pass
+/// reads the rows instead of finding them again by their coordinates. A7.2: cold struct (columns).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockSpans {
+    first: Vec<u32>,
+    rows: Vec<u8>,
+}
+
+/// Spans for up to `capacity` targets; nothing is allocated after this.
+pub fn block_spans_new(capacity: usize) -> BlockSpans {
+    BlockSpans {
+        first: Vec::with_capacity(capacity),
+        rows: Vec::with_capacity(capacity),
+    }
+}
+
+/// Spans from known `(first row, row count)` pairs, one per target in order; a zero count is a
+/// target with no block. For callers and tests that lay out a list they did not draw with
+/// [`build_traffic_spans`].
+pub fn block_spans_from_rows(rows: &[(usize, usize)]) -> BlockSpans {
+    BlockSpans {
+        first: rows
+            .iter()
+            .map(|&(first, _)| u32::try_from(first).unwrap_or(u32::MAX))
+            .collect(),
+        rows: rows
+            .iter()
+            .map(|&(_, count)| u8::try_from(count).unwrap_or(u8::MAX))
+            .collect(),
+    }
+}
+
+/// The first text row and the row count of target `index`'s data block; `None` when the target
+/// drew no block (off the map, skipped, or nothing to show).
+pub fn block_span(spans: &BlockSpans, index: usize) -> Option<(usize, usize)> {
+    let rows = usize::from(*spans.rows.get(index)?);
+    (rows > 0).then(|| (spans.first.get(index).map_or(0, |&f| f as usize), rows))
+}
+
 /// Number of targets in the set.
 pub fn targets_len(s: &TargetSet) -> usize {
     s.lat_e7.len()
@@ -1472,7 +1512,25 @@ pub fn build_traffic_with_policy(
     st: &TrafficStyle,
     policy: Option<&[TrafficBlockPolicy]>,
 ) -> Result<TrafficStats, DisplayError> {
+    build_traffic_spans(l, proj, ell, set, st, policy, &mut BlockSpans::default())
+}
+
+/// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
+/// data block. `spans` keeps the capacity it was made with.
+pub fn build_traffic_spans(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    policy: Option<&[TrafficBlockPolicy]>,
+    spans: &mut BlockSpans,
+) -> Result<TrafficStats, DisplayError> {
     style_check(st)?;
+    spans.first.clear();
+    spans.rows.clear();
+    spans.first.resize(set.lat_e7.len(), 0);
+    spans.rows.resize(set.lat_e7.len(), 0);
     validate_block_policy(set, policy)?;
     let mut stats = TrafficStats {
         refused: set.refused_full,
@@ -1556,7 +1614,12 @@ pub fn build_traffic_with_policy(
                 t.callsign = callsign;
             }
         }
+        let block_first = l.texts.x.len();
         draw_data_block(l, c, t, detail, reacq, no_circle, &mut stats)?;
+        if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
+            *first = u32::try_from(block_first).unwrap_or(u32::MAX);
+            *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
+        }
         draw_emergency_word(l, c, &t)?;
         match detail {
             TrafficBlockDetail::Full => stats.full_blocks = stats.full_blocks.saturating_add(1),
