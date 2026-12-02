@@ -16,15 +16,52 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 FIRST_OFFSETS = 8
 
 
+def _manifest_lines(text: str) -> dict:
+    """The few keys this script reads, for hosts whose Python (before 3.11) has no `tomllib`.
+
+    Understands `[package]` `name`/`autobins`, each `[[bin]]` `name`/`path`, and the
+    `[workspace]` `members` list (strings, one or many per line); anything else is ignored.
+    """
+    out: dict = {"package": {}, "bin": [], "workspace": {"members": []}}
+    section = ""
+    in_members = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if in_members:
+            out["workspace"]["members"] += re.findall(r'"([^"]*)"', line.split("]", 1)[0])
+            in_members = "]" not in line
+            continue
+        if line.startswith("["):
+            section = line
+            if section == "[[bin]]":
+                out["bin"].append({})
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if section == "[package]" and key == "name":
+            out["package"]["name"] = value.strip('"')
+        elif section == "[package]" and key == "autobins":
+            out["package"]["autobins"] = value == "true"
+        elif section == "[[bin]]" and key in ("name", "path"):
+            out["bin"][-1][key] = value.strip('"')
+        elif section == "[workspace]" and key == "members":
+            out["workspace"]["members"] += re.findall(r'"([^"]*)"', value.split("]", 1)[0])
+            in_members = "]" not in value
+    return out
+
+
 def _manifest(path: Path) -> dict:
-    with path.open("rb") as stream:
-        return tomllib.load(stream)
+    text = path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        return _manifest_lines(text)
+    return tomllib.loads(text)
 
 
 def package_bins(crate_dir: Path) -> list[str]:

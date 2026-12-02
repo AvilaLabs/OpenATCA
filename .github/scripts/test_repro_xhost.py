@@ -51,6 +51,29 @@ class Discovery(unittest.TestCase):
             self.assertEqual(r.package_bins(crate), ["p"])
 
 
+class FallbackParser(unittest.TestCase):
+    def test_matches_tomllib_on_every_manifest(self):
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            self.skipTest("no tomllib on this Python")
+        paths = [REPO / "Cargo.toml"] + sorted(REPO.glob("crates/*/Cargo.toml")) + sorted(REPO.glob("tools/*/Cargo.toml"))
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            full, lines = tomllib.loads(text), r._manifest_lines(text)
+            self.assertEqual(lines["package"].get("name"), full.get("package", {}).get("name"), path)
+            self.assertEqual(
+                [(b.get("name"), b.get("path")) for b in lines["bin"]],
+                [(b.get("name"), b.get("path")) for b in full.get("bin", [])], path)
+            self.assertEqual(lines["workspace"]["members"], full.get("workspace", {}).get("members", []), path)
+            self.assertEqual(lines["package"].get("autobins", True), full.get("package", {}).get("autobins", True), path)
+
+    def test_multiline_members(self):
+        text = '[workspace]\nmembers = [\n  "a", # c\n  "b"\n]\n[package]\nname = "x"\n'
+        self.assertEqual(r._manifest_lines(text)["workspace"]["members"], ["a", "b"])
+        self.assertEqual(r._manifest_lines('[workspace]\nmembers = ["a", "b"]\n')["workspace"]["members"], ["a", "b"])
+
+
 class Hashing(unittest.TestCase):
     def test_missing_product_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
