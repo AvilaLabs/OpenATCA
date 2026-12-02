@@ -808,6 +808,7 @@ pub(crate) struct Hashed<R: Read> {
     inner: std::io::BufReader<std::io::Take<R>>,
     hasher: oa_sha256::Sha256,
     len: u64,
+    limit: u64,
 }
 
 impl<R: Read> Hashed<R> {
@@ -819,12 +820,14 @@ impl<R: Read> Hashed<R> {
             ),
             hasher: oa_sha256::Sha256::new(),
             len: 0,
+            limit,
         }
     }
 
     /// Reads what is left of the file through the hash, and gives its length and digest.
     pub(crate) fn finish(mut self) -> std::io::Result<(u64, [u8; 32])> {
-        loop {
+        // Every pass takes at least a byte, so the passes the limit allows are all there can be.
+        for _ in 0..=self.limit.saturating_add(1) {
             let n = self.fill_buf()?.len();
             if n == 0 {
                 break;
