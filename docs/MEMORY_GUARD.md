@@ -13,10 +13,11 @@ once per page, after the runtime is built and before the first input. It writes 
 - Tables are listed through the `ReservedTables` trait. It is implemented for `RegionalRuntime`
   (`runtime.rs`), which visits `Surveillance` (`surveillance.rs`), the flight table
   (`flight.rs`), the filed-plan table (`nam_flight.rs`), the route store and the runtime's own
-  `views`, `observed` and `known_flights`. Crates that cannot depend on the session offer their
-  tables through a plain visitor: `oa_ca::ca_visit_reserved` (14 conflict-alert tables) and
-  `oa_track::tracker_visit_reserved` (the 6 columns of the ended-track log). The scale tool's
-  memory report can read the same list.
+  `views`, `observed` and `known_flights`. The core crates cannot offer callbacks or read an
+  allocator capacity (RULESET B5, B8), so they lend their tables plainly: `oa_ca::ca_tables_mut`
+  (14 conflict-alert tables) and `oa_track::tracker_log_tables_mut` (the 6 columns of the
+  ended-track log); the shell does the prefault. The scale tool's memory report can read the same
+  list.
 - Source-scan tests fail if a `with_capacity` or `table(..)` table is added to a constructor and
   not to its visitor.
 - The switch is `RegionalRunProfile::prefault_at_start`. It is false in the default, recorded and
