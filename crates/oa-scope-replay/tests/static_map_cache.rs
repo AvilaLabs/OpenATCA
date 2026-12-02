@@ -119,7 +119,8 @@ fn every_view_change_that_moves_the_map_redraws_the_background() {
     frame_matches(&mut r, &store, T0);
     assert_eq!(replay_static_cache_stats(&r).misses, 1);
     let mut last = 1;
-    let changes: [(&str, fn(&mut Replay)); 5] = [
+    type Change = fn(&mut Replay);
+    let changes: [(&str, Change); 5] = [
         ("range", |r| {
             r.view = oa_display::scene::view_new(ORD.0, ORD.1, 90.0, 400, 300).unwrap();
         }),

@@ -790,9 +790,10 @@ mod tests {
         }
     }
 
+    type Edit = Box<dyn Fn(&mut DisplayList)>;
+
     /// Changes the static layers of the primed list in one way and says what changed.
-    fn static_edits() -> Vec<(&'static str, Box<dyn Fn(&mut DisplayList)>)> {
-        type Edit = Box<dyn Fn(&mut DisplayList)>;
+    fn static_edits() -> Vec<(&'static str, Edit)> {
         let mut e: Vec<(&'static str, Edit)> = Vec::new();
         e.push((
             "line pushed",

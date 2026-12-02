@@ -62,7 +62,10 @@ fn stage_times_by_traffic_level() {
                 assert_eq!(r.buf, reference);
                 assert_eq!(d, frame_digest(&r.spec, &reference).unwrap());
                 if frame >= 2 {
-                    (build.push(b), whole.push(w), cached.push(c), digest.push(g));
+                    build.push(b);
+                    whole.push(w);
+                    cached.push(c);
+                    digest.push(g);
                 }
             }
             let stats = replay_static_cache_stats(&r);
