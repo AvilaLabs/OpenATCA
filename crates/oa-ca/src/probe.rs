@@ -477,7 +477,8 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
     }
     let mut known = Known {
         miss_m: f64::INFINITY,
-        index: usize::MAX,
+        // No segment: past every index.
+        index: PROBE_MAX_SAMPLES,
     };
     // A refusal in the seed is ignored here and found in its turn, in segment order.
     let seed = lowest.and_then(|(index, _)| {

@@ -1166,7 +1166,7 @@ mod tests {
     // The pair comparison on flights sampled once each is bit-identical to sampling the pair on
     // its merged timeline: the same result, and the same merged trajectories, on random pairs,
     // most with route vertices that differ between the two flights.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_pair_of_sampled_flights_equals_the_pair_sampled_together_on_random_pairs() {
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
@@ -1271,7 +1271,7 @@ mod tests {
     }
 
     // A sample past the trajectory's count is stale table data and is never read as its own.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_stale_entry_past_the_sample_count_is_not_the_flights_sample() {
         let mut trajectory = EMPTY_PROBE_TRAJECTORY;
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     // Each way a predictor sample can be unusable refuses it, and only that.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_predictor_sample_is_usable_only_when_every_check_holds() {
         let good = t::HorizonOutput {
@@ -1329,7 +1329,7 @@ mod tests {
 
     // A flight that cannot be sampled (its route ends inside the horizon) makes the pair what it
     // always was, not a result built from the half-filled table.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_pair_with_an_unsampleable_flight_is_what_the_pair_probe_always_gave() {
         let short_route = [point(1_000_000)];
@@ -1371,7 +1371,7 @@ mod tests {
 
     // Leg lengths computed once and supplied give the predictor's outputs bit for bit, from the
     // active point on; a slice of the wrong length is ignored; a refused input gives none.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn supplied_leg_lengths_give_the_same_samples_as_computing_them() {
         let mut route: Vec<RoutePoint> = (1..=30usize)

@@ -1795,7 +1795,7 @@ mod tests {
 
     // Exactly at the budget every pair is evaluated and the cycle is complete; one over, one pair
     // is deferred, the cycle is degraded with that count, and both its flights say so.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_cycle_exactly_at_the_pair_budget_is_complete_and_one_over_is_degraded() {
         let points = [point(200_000_000)];
@@ -1821,7 +1821,7 @@ mod tests {
 
     // Over budget the pairs of smallest separation are evaluated first, wherever they are in the
     // table.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
         let points = [point(200_000_000)];
@@ -1840,7 +1840,7 @@ mod tests {
     }
 
     // Equal separations are broken by the lower flight address, then the higher.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn equal_separations_are_broken_by_the_lower_address_then_the_higher() {
         let points = [point(200_000_000)];
@@ -1871,7 +1871,7 @@ mod tests {
 
     // A deferred pair is never reported clear: with no budget a converging pair has no alert and
     // no clear count, and each of its flights says its pairs were not evaluated.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_deferred_converging_pair_is_never_reported_clear() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1903,7 +1903,7 @@ mod tests {
     }
 
     // A flight's not-evaluated entry sorts after its dated alerts and its unresolved ones.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_not_evaluated_entry_is_listed_after_dated_and_unresolved_alerts() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1929,7 +1929,7 @@ mod tests {
     }
 
     // Flights far apart are prefiltered, not deferred, and do not use the budget.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn prefiltered_pairs_do_not_use_the_pair_budget() {
         let points = [point(200_000_000)];
@@ -1946,7 +1946,7 @@ mod tests {
 
     // The ordering key: the separation of the current positions, east-west scaled by the cosine
     // step of the mean latitude, across the antimeridian the short way.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn the_separation_key_orders_by_north_south_and_scaled_east_west_distance() {
         let at = |lat: i32, lon: i32| FlightNow {
@@ -2812,7 +2812,7 @@ mod tests {
     // prefilter says clear, the full probe says clear too. Near-tangent pairs just outside and just
     // inside the reach, both hemispheres, and the antimeridian are drawn. Reports the looseness:
     // pairs the prefilter passed that the probe then found clear.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear() {
         let rounds: u32 = 100_000;
@@ -2938,7 +2938,7 @@ mod tests {
     // floats to the bit, equals the result of solving every segment, on the property test's
     // 100,000 pairs and 40,000 pairs that start further apart. Reports how often a segment is
     // skipped, so the test is known to exercise skipping.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn skipping_segments_never_changes_the_probes_result() {
         fn same(a: &ProbeResult, b: &ProbeResult) -> bool {
@@ -3002,7 +3002,7 @@ mod tests {
 
     // Paths that overlap in the plane but are never together are counted as prefiltered by segment
     // boxes, not probed and not deferred, and the cycle stays complete.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn pairs_clear_at_every_shared_instant_are_prefiltered_not_deferred() {
         let points = [point(200_000_000)];
@@ -3033,7 +3033,7 @@ mod tests {
 
     // A pair costs the samples of its timeline, so one with route vertices uses more of the budget
     // than the 41-sample pair, and a pair that does not fit is deferred whole, never half-run.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_pair_costs_the_samples_of_its_timeline() {
         let a_route = vertex_route(20, 0);
@@ -3069,7 +3069,7 @@ mod tests {
 
     // A flight no bucket can hold is paired with every other flight, counted on the cycle, and its
     // pairs are still tested and still evaluated.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn an_off_grid_flight_is_counted_and_still_paired() {
         let points = [point(200_000_000)];
@@ -3092,7 +3092,7 @@ mod tests {
     }
 
     // The workspace reports the capacity it was sized with.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn the_workspace_reports_its_capacity() {
         assert_eq!(ProbeWorkspace::new(7, 3).capacity(), 7);
@@ -3101,7 +3101,7 @@ mod tests {
 
     // A later pair that ties the kept pair on separation and has the lower address replaces it, and
     // a closer later pair replaces a farther kept one; the selection never exceeds the budget.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_later_closer_or_tied_lower_pair_replaces_the_kept_pair_within_the_budget() {
         let points = [point(200_000_000)];

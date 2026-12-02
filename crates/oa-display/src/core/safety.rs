@@ -107,9 +107,9 @@ pub const MAX_FEEDS: usize = 8;
 /// Bytes of a feed's name.
 pub const FEED_NAME_BYTES: usize = 8;
 /// Banner lines: the picture, the record, the four nets and the line of each net's other
-/// degradations, the feeds, the unplaced-areas notice, the targets under the banner and the "more
-/// states" line that replaces a last one.
-pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + MAX_FEEDS + 1 + 1;
+/// degradations, the conflict probe's two lines, the feeds, the unplaced-areas notice, the targets
+/// under the banner and the "more states" line that replaces a last one.
+pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1;
 
 /// Longest a net's "also" line is written before it says how many reasons it left out, bytes. The
 /// line with its "more" tail (at most nine bytes) stays under the 96 characters of the longest net
@@ -189,6 +189,20 @@ pub struct SafetyScene<'a> {
     pub frozen_limit_ns: i64,
     /// The targets drawn: those under the opaque banner are counted on it. Required.
     pub targets: &'a TargetSet,
+    /// The conflict probe's state, from the session that runs it.
+    pub probe: ProbeBanner,
+}
+
+/// What the conflict probe could not do in its last cycle, for the banner. Plain counts: a zero is
+/// no line. The probe is a research function with no net of its own in the state table, so it
+/// reports here.
+// A7.2: cold struct, size guard waived (one per frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeBanner {
+    /// Pairs the cycle's work budget left unevaluated.
+    pub pairs_not_evaluated: u32,
+    /// Special-use volumes of the airspace model that were not loaded.
+    pub sua_not_loaded: u32,
 }
 
 /// What a safety build drew. A7.2: cold struct, size guard waived (one per frame).
@@ -212,6 +226,8 @@ pub struct SafetyStats {
     pub targets_under_banner: u32,
     /// Functions named on the `NOT PROVIDED` status line instead of taking a banner row.
     pub not_provided: u32,
+    /// Conflict probe lines on the banner (zero, one or two).
+    pub probe_lines: u32,
 }
 
 /// List capacities for every safety primitive the build can add, to be added to the map's and the
@@ -989,6 +1005,39 @@ fn more_states_line(tb: &mut TextBuf, count: u32) {
     text_push_str(tb, " MORE STATES NOT SHOWN");
 }
 
+/// The banner line of a conflict probe cycle that left pairs unevaluated, or false (and an empty
+/// line) when it left none: `PROBE DEGRADED: 37 PAIRS NOT EVALUATED`.
+pub fn probe_degraded_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
+    text_clear(tb);
+    if probe.pairs_not_evaluated == 0 {
+        return false;
+    }
+    text_push_str(tb, "PROBE DEGRADED: ");
+    push_capped(tb, u64::from(probe.pairs_not_evaluated), SHOW_MAX);
+    text_push_str(
+        tb,
+        if probe.pairs_not_evaluated == 1 {
+            " PAIR NOT EVALUATED"
+        } else {
+            " PAIRS NOT EVALUATED"
+        },
+    );
+    true
+}
+
+/// The banner line of special-use volumes that were not loaded, or false (and an empty line) when
+/// all were: `PROBE: SUA NOT LOADED (3)`.
+pub fn probe_sua_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
+    text_clear(tb);
+    if probe.sua_not_loaded == 0 {
+        return false;
+    }
+    text_push_str(tb, "PROBE: SUA NOT LOADED (");
+    push_capped(tb, u64::from(probe.sua_not_loaded), SHOW_MAX);
+    text_push_char(tb, b')');
+    true
+}
+
 fn safety_display_error_line(tb: &mut TextBuf, error: &DisplayError) {
     text_clear(tb);
     text_push_str(tb, "SAFETY DISPLAY ERROR ");
@@ -1145,6 +1194,16 @@ pub(crate) fn reserved_header_maximum_width(
         })?,
     );
     measure(&text)?;
+    let widest_probe = ProbeBanner {
+        pairs_not_evaluated: u32::MAX,
+        sua_not_loaded: u32::MAX,
+    };
+    if probe_degraded_line(&mut text, &widest_probe) {
+        measure(&text)?;
+    }
+    if probe_sua_line(&mut text, &widest_probe) {
+        measure(&text)?;
+    }
     more_states_line(
         &mut text,
         u32::try_from(MAX_BANNER_LINES.saturating_sub(1)).map_err(|_| {
@@ -1273,6 +1332,14 @@ fn build_inner(
     }
     let picture_lines = b.n;
     let not_provided = collect_nets(&mut b, &mut tb, s, stats);
+    if probe_degraded_line(&mut tb, &s.probe) {
+        banner_add(&mut b, &tb, stats);
+        stats.probe_lines += 1;
+    }
+    if probe_sua_line(&mut tb, &s.probe) {
+        banner_add(&mut b, &tb, stats);
+        stats.probe_lines += 1;
+    }
     let mut promoted_lost_feed = false;
     for f in s.feeds {
         if f.state != FeedState::Live {
@@ -1547,6 +1614,7 @@ mod banner_tests {
                 newest_track_ns: None,
                 frozen_limit_ns: 5_000_000_000,
                 targets: &targets,
+                probe: ProbeBanner::default(),
             },
         )
         .expect("legacy safety banner is admitted");
@@ -1676,6 +1744,7 @@ mod banner_tests {
                 newest_track_ns: Some(100_000_000_000),
                 frozen_limit_ns: 5_000_000_000,
                 targets: &targets,
+                probe: ProbeBanner::default(),
             },
         )
         .expect("status faults render");
@@ -1742,6 +1811,7 @@ mod banner_tests {
                 newest_track_ns: None,
                 frozen_limit_ns: 5_000_000_000,
                 targets: &targets,
+                probe: ProbeBanner::default(),
             },
         )
         .is_err());

@@ -631,21 +631,21 @@ fn runtime_with_unloadable_sua() -> RegionalRuntime {
     .unwrap()
 }
 
-fn strip_notices(frame: &RegionalFrame) -> Vec<&str> {
+fn banner_notices(frame: &RegionalFrame) -> Vec<&str> {
     frame
         .surveillance
         .warnings
         .iter()
         .map(String::as_str)
-        .filter(|text| text.starts_with("PROBE ") || text.starts_with("SUA "))
+        .filter(|text| text.starts_with("PROBE"))
         .collect()
 }
 
-// A degraded probe cycle reaches the status strip text, on the cycle frame and the frames after it
+// A degraded probe cycle reaches the safety banner text, on the cycle frame and the frames after it
 // until a complete cycle; a complete cycle shows no notice.
-// REQ: OA-REG-061
+// REQ: OA-REG-062
 #[test]
-fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
+fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
     // Ten flights that pass the prefilter make 45 pairs. With the budget lowered to five of the
     // least-cost pairs (41 samples each) at most five are evaluated and the rest are deferred.
     let specs: Vec<Spec> = (0..10)
@@ -671,10 +671,14 @@ fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
         .alerts
         .iter()
         .any(|alert| alert.status == AlertStatus::NotEvaluated)));
-    assert!(strip_notices(&frames[3]).is_empty());
-    assert_eq!(strip_notices(&frames[4]), vec!["PROBE DEGRADED"]);
+    assert!(banner_notices(&frames[3]).is_empty());
+    let notice = format!(
+        "PROBE DEGRADED: {} PAIRS NOT EVALUATED",
+        cycle.pairs_deferred + cycle.pairs_refused
+    );
+    assert_eq!(banner_notices(&frames[4]), vec![notice.as_str()]);
     // The notice stays on the frames after the cycle, which the next cycle refreshes.
-    assert_eq!(strip_notices(&frames[5]), vec!["PROBE DEGRADED"]);
+    assert_eq!(banner_notices(&frames[5]), vec![notice.as_str()]);
     assert_ne!(
         frames[3].surveillance.frame_sha256,
         frames[4].surveillance.frame_sha256
@@ -689,14 +693,14 @@ fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
         (cycle.pairs_deferred, cycle.state),
         (0, ProbeState::Complete)
     );
-    assert!(strip_notices(&frames[4]).is_empty());
+    assert!(banner_notices(&frames[4]).is_empty());
 }
 
-// A special-use volume the session could not load is counted and shown on the strip from the first
+// A special-use volume the session could not load is counted and shown on the safety banner from the first
 // frame, with or without a degraded cycle.
-// REQ: OA-REG-061
+// REQ: OA-REG-062
 #[test]
-fn an_unloaded_special_use_volume_reaches_the_status_strip_text() {
+fn an_unloaded_special_use_volume_reaches_the_safety_banner_text() {
     let mut engine = runtime_with_unloadable_sua();
     let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
     let cycle = cycle_frame(&frames);
@@ -708,11 +712,17 @@ fn an_unloaded_special_use_volume_reaches_the_status_strip_text() {
         }
     );
     assert_eq!(cycle.sua_volumes, 0);
-    assert_eq!(strip_notices(&frames[0]), vec!["SUA NOT LOADED"]);
-    assert_eq!(strip_notices(&frames[4]), vec!["SUA NOT LOADED"]);
+    assert_eq!(
+        banner_notices(&frames[0]),
+        vec!["PROBE: SUA NOT LOADED (1)"]
+    );
+    assert_eq!(
+        banner_notices(&frames[4]),
+        vec!["PROBE: SUA NOT LOADED (1)"]
+    );
     // Supplying volumes ends the unloaded state and its notice.
     let mut engine = runtime_with_unloadable_sua();
     regional_set_sua_volumes(&mut engine, vec![volume(SuaSchedule::Inactive)]).unwrap();
     let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
-    assert!(strip_notices(&frames[4]).is_empty());
+    assert!(banner_notices(&frames[4]).is_empty());
 }

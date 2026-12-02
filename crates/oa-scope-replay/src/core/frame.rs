@@ -209,6 +209,8 @@ pub struct ReplaySafety<'a> {
     pub use_reserved_status_header: bool,
     /// Optional regional per-target detail policy derived from the same frame's flight views.
     pub traffic_block_policies: Option<&'a [TrafficBlockPolicy]>,
+    /// The conflict probe's state for the banner; none (the default) draws no probe line.
+    pub probe: oa_display::core::safety::ProbeBanner,
 }
 
 /// What one frame build drew and left out. A7.2: cold struct (one per frame).
@@ -615,6 +617,7 @@ pub fn replay_build_prepared(
             newest_track_ns: s.newest_track_ns,
             frozen_limit_ns: s.frozen_limit_ns,
             targets: &r.set,
+            probe: s.probe,
         };
         if s.use_reserved_status_header {
             Some(oa_display::core::safety::build_safety_in_reserved_header(

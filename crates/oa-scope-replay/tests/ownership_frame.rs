@@ -224,6 +224,7 @@ fn ownership_after_timeout_stays_actionable_beside_frozen_and_degraded_warnings(
         frozen_limit_ns: S,
         use_reserved_status_header: false,
         traffic_block_policies: None,
+        probe: oa_display::core::safety::ProbeBanner::default(),
     };
     let store = store_of(&output());
     let baseline = replay_build_with_overlays(
@@ -420,6 +421,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         }),
         None,
     )
@@ -451,6 +453,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         }),
         None,
     )
@@ -485,6 +488,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         }),
         None,
     )

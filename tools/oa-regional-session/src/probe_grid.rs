@@ -1,5 +1,5 @@
 //! Bucket index over the flights' path boxes, so the probe cycle tests only pairs whose boxes can
-//! meet (shell, A8; OA-REG-061).
+//! meet (shell, A8; OA-REG-062).
 //!
 //! The index is a superset filter in front of `boxes_may_conflict`: it yields every pair that test
 //! admits, and `boxes_may_conflict` is then applied to each yielded pair unchanged, so the final
@@ -214,7 +214,7 @@ mod tests {
     // The index yields exactly the pairs the all-pairs box scan admits: dense, spread, at the edges
     // of the cell grid, across the antimeridian, at high latitude, and with boxes wider than the
     // per-flight cell limit.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn the_index_yields_exactly_the_pairs_the_all_pairs_scan_admits() {
         let mut rng = Lcg(0x5eed);
@@ -322,7 +322,7 @@ mod tests {
 
     // The reach in longitude grows with latitude, so a pair near the largest bucketed latitude is
     // found at the widest reach.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_pair_at_the_widest_reach_is_found_at_the_highest_bucketed_latitude() {
         let lat = 790 * DEGREE / 10;
@@ -341,7 +341,7 @@ mod tests {
     }
 
     // A grid is reused across cycles: a flight visited in one cycle is visited again in the next.
-    // REQ: OA-REG-061
+    // REQ: OA-REG-062
     #[test]
     fn a_grid_reused_for_a_second_cycle_gives_the_same_pairs() {
         let mut rng = Lcg(7);

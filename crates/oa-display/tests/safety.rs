@@ -72,6 +72,7 @@ fn scene<'a>(
         newest_track_ns: Some(NOW - S),
         frozen_limit_ns: 5 * S,
         targets: no_targets(),
+        probe: oa_display::core::safety::ProbeBanner::default(),
     }
 }
 
@@ -121,6 +122,7 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
         newest_track_ns: Some(NOW - S),
         frozen_limit_ns: 5 * S,
         targets: no_targets(),
+        probe: oa_display::core::safety::ProbeBanner::default(),
     };
     let mut exact = list_new(safety_caps()).unwrap();
     let stats = build_safety_in_reserved_header(
@@ -247,6 +249,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
             newest_track_ns,
             frozen_limit_ns: 5 * S,
             targets: no_targets(),
+            probe: oa_display::core::safety::ProbeBanner::default(),
         };
         let mut list = list_new(safety_caps()).unwrap();
         let stats = build_safety_in_reserved_header(&mut list, &projection, &context).unwrap();
@@ -1267,14 +1270,14 @@ fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
 // REQ: OA-SAF-024
 #[test]
 fn the_banner_has_room_for_a_second_line_for_every_net() {
-    // Picture 1, record 1, the four nets 4 and their "also" lines 4, eight feeds 8, the unplaced
-    // areas 1 and the "more states" line 1: 20.
-    assert_eq!(MAX_BANNER_LINES, 20);
-    // One more text than the labels and lines: the `NOT PROVIDED` status line (this is 84 plus 1).
-    assert_eq!(safety_caps().texts, INHIBIT_CAP + 20 + 1);
+    // Picture 1, record 1, the four nets 4 and their "also" lines 4, the probe's two lines 2,
+    // eight feeds 8, the unplaced areas 1 and the "more states" line 1: 22.
+    assert_eq!(MAX_BANNER_LINES, 22);
+    // One more text than the labels and lines: the `NOT PROVIDED` status line (this is 86 plus 1).
+    assert_eq!(safety_caps().texts, INHIBIT_CAP + 22 + 1);
     // The work bound covers every one of those lines at 128 bytes each, with 64 inhibitions of 32
-    // vertices (33 with the closing one): 64 * 33 + (64 + 20) * 128 = 2112 + 10752.
-    assert_eq!(MAX_SAFETY_WORK, 12_864);
+    // vertices (33 with the closing one): 64 * 33 + (64 + 22) * 128 = 2112 + 11008.
+    assert_eq!(MAX_SAFETY_WORK, 13_120);
     // Every net degraded with another reason beside it, every feed lost and a frozen picture:
     // the whole banner builds without error and counts each net once.
     let (mut states, inhibits, mut feeds) = well();
@@ -1777,12 +1780,186 @@ fn a_degraded_net_is_listed_before_an_inhibited_one_whatever_the_net_order() {
 // REQ: OA-DSP-089
 #[test]
 fn the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_status_line() {
-    // 64 inhibition labels, 20 banner lines (the picture, the record, two lines for each of the
-    // four nets, eight feeds, the unplaced areas and the "more states" line) and the NOT PROVIDED
-    // line. The unimplemented functions take no banner row, so the 20 are unchanged.
-    assert_eq!(MAX_BANNER_LINES, 1 + 1 + 2 * NET_COUNT + MAX_FEEDS + 1 + 1);
-    assert_eq!(MAX_BANNER_LINES, 20);
-    assert_eq!(safety_caps().texts, 64 + 20 + 1);
+    // 64 inhibition labels, 22 banner lines (the picture, the record, two lines for each of the
+    // four nets, the probe's two lines, eight feeds, the unplaced areas and the "more states"
+    // line) and the NOT PROVIDED line. The unimplemented functions take no banner row.
+    assert_eq!(
+        MAX_BANNER_LINES,
+        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1
+    );
+    assert_eq!(MAX_BANNER_LINES, 22);
+    assert_eq!(safety_caps().texts, 64 + 22 + 1);
+}
+
+fn probe_text(
+    f: impl Fn(&mut oa_display::text::TextBuf, &ProbeBanner) -> bool,
+    p: ProbeBanner,
+) -> (bool, String) {
+    let mut b = oa_display::text::text_new();
+    let written = f(&mut b, &p);
+    (written, oa_display::text::text_str(&b).to_string())
+}
+
+fn pairs(count: u32) -> ProbeBanner {
+    ProbeBanner {
+        pairs_not_evaluated: count,
+        sua_not_loaded: 0,
+    }
+}
+
+fn unloaded(count: u32) -> ProbeBanner {
+    ProbeBanner {
+        pairs_not_evaluated: 0,
+        sua_not_loaded: count,
+    }
+}
+
+// The probe's degraded line says how many pairs were left out, in the singular for one, and
+// shows a count past 999,999 as the cap with a plus; no pairs left out is no line.
+// REQ: OA-REG-062
+#[test]
+fn the_probe_degraded_line_counts_the_pairs_left_unevaluated() {
+    assert_eq!(
+        probe_text(probe_degraded_line, pairs(0)),
+        (false, String::new())
+    );
+    for (count, text) in [
+        (1, "PROBE DEGRADED: 1 PAIR NOT EVALUATED"),
+        (2, "PROBE DEGRADED: 2 PAIRS NOT EVALUATED"),
+        (37, "PROBE DEGRADED: 37 PAIRS NOT EVALUATED"),
+        (999_999, "PROBE DEGRADED: 999999 PAIRS NOT EVALUATED"),
+        (1_000_000, "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED"),
+        (u32::MAX, "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED"),
+    ] {
+        assert_eq!(
+            probe_text(probe_degraded_line, pairs(count)),
+            (true, text.to_string())
+        );
+    }
+    // Unloaded volumes alone make no degraded line.
+    assert!(!probe_text(probe_degraded_line, unloaded(5)).0);
+}
+
+// The unloaded-volume line counts the volumes the session did not load, with the same cap.
+// REQ: OA-REG-062
+#[test]
+fn the_probe_sua_line_counts_the_special_use_volumes_not_loaded() {
+    assert_eq!(
+        probe_text(probe_sua_line, unloaded(0)),
+        (false, String::new())
+    );
+    for (count, text) in [
+        (1, "PROBE: SUA NOT LOADED (1)"),
+        (3, "PROBE: SUA NOT LOADED (3)"),
+        (999_999, "PROBE: SUA NOT LOADED (999999)"),
+        (1_000_000, "PROBE: SUA NOT LOADED (999999+)"),
+        (u32::MAX, "PROBE: SUA NOT LOADED (999999+)"),
+    ] {
+        assert_eq!(
+            probe_text(probe_sua_line, unloaded(count)),
+            (true, text.to_string())
+        );
+    }
+    // Pairs left out alone make no volume line.
+    assert!(!probe_text(probe_sua_line, pairs(5)).0);
+}
+
+// A probe that did all its work and loaded everything draws nothing; each state, and both, draw
+// their own lines on the banner, counted in the stats.
+// REQ: OA-REG-062
+#[test]
+fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
+    let (states, inhibits, feeds) = well();
+    let mut sc = scene(&states, &inhibits, &feeds);
+    let (l, stats) = draw(&sc);
+    assert!(empty(&l));
+    assert_eq!((stats.probe_lines, stats.banner_lines), (0, 0));
+    for (probe, lines) in [
+        (pairs(37), vec!["PROBE DEGRADED: 37 PAIRS NOT EVALUATED"]),
+        (unloaded(3), vec!["PROBE: SUA NOT LOADED (3)"]),
+        (
+            ProbeBanner {
+                pairs_not_evaluated: 37,
+                sua_not_loaded: 3,
+            },
+            vec![
+                "PROBE DEGRADED: 37 PAIRS NOT EVALUATED",
+                "PROBE: SUA NOT LOADED (3)",
+            ],
+        ),
+    ] {
+        sc.probe = probe;
+        let (l, stats) = draw(&sc);
+        assert_eq!(texts(&l), lines);
+        assert_eq!(stats.probe_lines as usize, lines.len());
+        assert_eq!(stats.banner_lines as usize, lines.len());
+        assert_eq!(stats.nets_shown, 0);
+    }
+}
+
+// The probe lines follow the nets' lines and come before the feeds'.
+// REQ: OA-REG-062
+#[test]
+fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
+    let (mut states, inhibits, mut feeds) = well();
+    state_report(
+        &mut states,
+        NetId::Msaw,
+        NetReport::Unavailable {
+            reason: Reason::AltimeterRefused,
+        },
+        NOW,
+        NOW,
+    )
+    .unwrap();
+    feeds[0].state = FeedState::Lost { age_ms: 60_000 };
+    let mut sc = scene(&states, &inhibits, &feeds);
+    sc.probe = ProbeBanner {
+        pairs_not_evaluated: 2,
+        sua_not_loaded: 1,
+    };
+    let (l, stats) = draw(&sc);
+    let lines = texts(&l);
+    assert_eq!(stats.banner_lines, 4);
+    assert!(lines[0].starts_with("MSAW UNAVAILABLE"), "{lines:?}");
+    assert_eq!(lines[1], "PROBE DEGRADED: 2 PAIRS NOT EVALUATED");
+    assert_eq!(lines[2], "PROBE: SUA NOT LOADED (1)");
+    assert!(lines[3].starts_with("FEED ADSB LOST"), "{lines:?}");
+}
+
+// The longest probe lines are inside the width the reserved header is sized for, and the banner has
+// room for every line the build can write.
+// REQ: OA-REG-062
+#[test]
+fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
+    assert_eq!(
+        MAX_BANNER_LINES,
+        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1
+    );
+    assert_eq!(MAX_BANNER_LINES, 22);
+    let widest = ProbeBanner {
+        pairs_not_evaluated: u32::MAX,
+        sua_not_loaded: u32::MAX,
+    };
+    assert_eq!(
+        probe_text(probe_degraded_line, widest).1.len(),
+        "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED".len()
+    );
+    let (states, inhibits, feeds) = well();
+    let mut sc = scene(&states, &inhibits, &feeds);
+    sc.probe = widest;
+    let plan = oa_display::status_strip::regional_status_plan().unwrap();
+    let mut l = list_new(safety_caps()).unwrap();
+    let stats = build_safety_in_reserved_header(
+        &mut l,
+        &projection_new(ORD.0, ORD.1, 20.0, 800, 600, plan.top_inset_px()).unwrap(),
+        &sc,
+    )
+    .unwrap();
+    assert_eq!(
+        (stats.probe_lines, stats.banner_lines, stats.text_clipped),
+        (2, 2, 0)
+    );
 }
 
 // REQ: OA-DSP-027

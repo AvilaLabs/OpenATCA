@@ -293,8 +293,9 @@ pub struct RegionalRuntime {
     /// Fixed probe storage, owned from start. It is scratch with no state between cycles, so a
     /// staged checkpoint clone shares it rather than copying it.
     probe_workspace: std::sync::Arc<std::sync::Mutex<ProbeWorkspace>>,
-    /// The last probe cycle was degraded: shown on the strip until a cycle completes.
-    probe_degraded: bool,
+    /// Pairs the last probe cycle did not evaluate (deferred or refused): shown on the safety
+    /// banner until a cycle completes.
+    probe_pairs_not_evaluated: u32,
     phase_candidate_totals: PhaseCandidateTotals,
     last_cutoff_audit: CutoffAudit,
     final_monitor: crate::final_monitor::FinalMonitorSession,
@@ -499,7 +500,7 @@ impl RegionalRuntime {
             )?,
             sua_not_loaded: self.sua_not_loaded,
             probe_workspace: std::sync::Arc::clone(&self.probe_workspace),
-            probe_degraded: self.probe_degraded,
+            probe_pairs_not_evaluated: self.probe_pairs_not_evaluated,
             phase_candidate_totals: self.phase_candidate_totals,
             last_cutoff_audit: self.last_cutoff_audit,
             final_monitor: self.final_monitor.checkpoint()?,
@@ -1853,10 +1854,15 @@ fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     let ownership = selected_ownership(runtime);
     surveillance::surveillance_set_ownership(&mut runtime.surveillance, ownership);
-    let unloaded = runtime.sua_not_loaded != SuaNotLoaded::default();
-    surveillance::surveillance_set_probe_notice(
+    surveillance::surveillance_set_probe_banner(
         &mut runtime.surveillance,
-        oa_display::core::status_strip::probe_notice_text(runtime.probe_degraded, unloaded),
+        oa_display::core::safety::ProbeBanner {
+            pairs_not_evaluated: runtime.probe_pairs_not_evaluated,
+            sua_not_loaded: runtime
+                .sua_not_loaded
+                .over_capacity
+                .saturating_add(runtime.sua_not_loaded.no_outline),
+        },
     );
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
@@ -2426,7 +2432,7 @@ fn regional_new_with_source_identity_and_checkpoint(
             profile.max_flights,
             MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE,
         ))),
-        probe_degraded: false,
+        probe_pairs_not_evaluated: 0,
         phase_candidate_totals: PhaseCandidateTotals::default(),
         last_cutoff_audit: CutoffAudit::default(),
         final_monitor: final_session,
@@ -3188,7 +3194,10 @@ fn execute(
         )?
     };
     if let Some(cycle) = conflict_probe.as_ref() {
-        runtime.probe_degraded = matches!(cycle.state, ProbeState::Degraded { .. });
+        runtime.probe_pairs_not_evaluated = match cycle.state {
+            ProbeState::Complete => 0,
+            ProbeState::Degraded { shortfall } => shortfall,
+        };
     }
     if runtime.profile.surveillance.render_scope {
         surveillance.frame_sha256 = present_runtime_controls(runtime)?;

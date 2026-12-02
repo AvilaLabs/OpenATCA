@@ -338,6 +338,7 @@ pub(super) fn safety_window(inject: bool) -> Result<SafetyEvidence, &'static str
             newest_track_ns: Some(NOW - 30 * S),
             frozen_limit_ns: 5 * S,
             targets: &targets,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         };
         match build_safety(&mut list, &proj, &sc) {
             Ok(s) => {
@@ -367,6 +368,7 @@ pub(super) fn safety_window(inject: bool) -> Result<SafetyEvidence, &'static str
             newest_track_ns: Some(NOW - 30 * S),
             frozen_limit_ns: 5 * S,
             targets: &targets,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         };
         if let Ok(s) = build_safety(&mut list, &small, &sc) {
             hidden += u64::from(s.banner_hidden);

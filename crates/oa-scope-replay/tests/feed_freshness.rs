@@ -105,6 +105,7 @@ fn render_feed_status(
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: false,
             traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         }),
         None,
     )
@@ -255,6 +256,7 @@ fn reserved_status_header_uses_compact_band_only_when_explicitly_enabled() {
             frozen_limit_ns: 5 * S,
             use_reserved_status_header: true,
             traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
         }),
         None,
     )
