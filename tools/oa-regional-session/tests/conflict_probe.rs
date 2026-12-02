@@ -331,7 +331,18 @@ fn flights_flying_apart_or_far_apart_get_no_alert() {
         5,
     );
     let cycle = cycle_frame(&frames);
-    assert_eq!((cycle.probed_flights, cycle.pairs_probed), (2, 1));
+    // Their paths overlap but they are 30 km apart at every instant: provably clear, so not probed
+    // and not deferred.
+    assert_eq!(cycle.probed_flights, 2);
+    assert_eq!(
+        (
+            cycle.pairs_probed,
+            cycle.pairs_prefiltered,
+            cycle.pairs_prefiltered_by_segments,
+            cycle.pairs_deferred
+        ),
+        (0, 1, 1, 0)
+    );
     assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
 }
 

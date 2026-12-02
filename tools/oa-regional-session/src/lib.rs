@@ -30,6 +30,7 @@ pub mod operator;
 pub mod performance;
 pub mod probe_cycle;
 mod probe_grid;
+mod probe_segments;
 pub mod processor_inventory;
 pub mod radar_input;
 pub mod radar_merge;

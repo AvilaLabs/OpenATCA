@@ -23,6 +23,7 @@ use crate::conflict_probe::{
 };
 use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 use crate::probe_grid::ProbeGrid;
+use crate::probe_segments::{provably_clear, segments_of, FlightSegments, EMPTY_SEGMENTS};
 use crate::route;
 use crate::runtime::FlightEvidence;
 use crate::surveillance::ObservedTrack;
@@ -87,7 +88,7 @@ pub const SUA_UNLIMITED_CEILING_MSL_FT: i32 = 100_000;
 /// (the probe measures in a local projection) and a fixed margin for the bulge of a geodesic
 /// between two samples and the rounding of the integer reach.
 const PREFILTER_REACH_M: i64 = (PROBE_HORIZONTAL_M * 1.1) as i64 + 1_000 + 1;
-const PREFILTER_REACH_FT: i64 = (PROBE_VERTICAL_FT * 1.1) as i64 + 100 + 1;
+pub(crate) const PREFILTER_REACH_FT: i64 = (PROBE_VERTICAL_FT * 1.1) as i64 + 100 + 1;
 /// A box this close to a pole or to the antimeridian is never prefiltered.
 const PREFILTER_MAX_LAT_E7: i64 = 800_000_000;
 const PREFILTER_MAX_LON_E7: i64 = 1_790_000_000;
@@ -244,6 +245,9 @@ pub struct ProbeCycle {
     pub state: ProbeState,
     /// Pairs whose boxes cannot come within the probe's reach, so no probe was run.
     pub pairs_prefiltered: u32,
+    /// Of `pairs_prefiltered`, the pairs whose paths overlap in the plane but are provably clear
+    /// at every shared instant (segment boxes, `probe_segments`). Never deferred.
+    pub pairs_prefiltered_by_segments: u32,
     /// Flights not bucketed for the box scan (a position the box test always admits, or a path box
     /// wider than the bucket limit). Their pairs are tested exhaustively, so nothing is dropped;
     /// the scan is only slower.
@@ -355,7 +359,7 @@ impl FlightBox {
 }
 
 /// True when two closed spans come within `reach` of each other.
-fn spans_meet(a_min: i64, a_max: i64, b_min: i64, b_max: i64, reach: i64) -> bool {
+pub(crate) fn spans_meet(a_min: i64, a_max: i64, b_min: i64, b_max: i64, reach: i64) -> bool {
     a_min.saturating_sub(reach) <= b_max && b_min.saturating_sub(reach) <= a_max
 }
 
@@ -552,6 +556,9 @@ struct FlightNow {
     lon_e7: i32,
     address: u32,
     samples: u16,
+    state_ms: i64,
+    /// The flight has a box for every segment (`probe_segments`).
+    segments_ok: bool,
 }
 
 impl FlightNow {
@@ -561,6 +568,8 @@ impl FlightNow {
             lon_e7: trajectory.lon_e7.first().copied().unwrap_or(0),
             address: trajectory.aircraft_address,
             samples: trajectory.sample_count,
+            state_ms: trajectory.state_ms,
+            segments_ok: false,
         }
     }
 }
@@ -590,6 +599,7 @@ pub struct ProbeWorkspace {
     sample_budget_limit: usize,
     grid: ProbeGrid,
     trajectories: Box<[ProbeTrajectory]>,
+    segments: Box<[FlightSegments]>,
     legs: Box<[RouteLegs]>,
     probeable: Vec<u32>,
     boxes: Vec<FlightBox>,
@@ -612,6 +622,7 @@ impl ProbeWorkspace {
             sample_budget_limit: sample_budget,
             grid: ProbeGrid::new(capacity),
             trajectories: vec![EMPTY_PROBE_TRAJECTORY; capacity].into_boxed_slice(),
+            segments: vec![EMPTY_SEGMENTS; capacity].into_boxed_slice(),
             legs: vec![EMPTY_ROUTE_LEGS; capacity].into_boxed_slice(),
             probeable: Vec::with_capacity(capacity),
             boxes: Vec::with_capacity(capacity),
@@ -681,6 +692,7 @@ fn sample_flights(
     let ProbeWorkspace {
         capacity,
         trajectories,
+        segments,
         legs,
         probeable,
         boxes,
@@ -714,7 +726,11 @@ fn sample_flights(
                     probe_volumes(cycle, &mut row, trajectory, &extent, volumes);
                     probeable.push(u32::try_from(index).unwrap_or(u32::MAX));
                     boxes.push(extent);
-                    now.push(FlightNow::of(trajectory));
+                    let mut here = FlightNow::of(trajectory);
+                    here.segments_ok = segments
+                        .get_mut(slot)
+                        .is_some_and(|out| segments_of(trajectory, out));
+                    now.push(here);
                 }
                 _ => {
                     row.not_probed = Some(NotProbed::NoTrajectory);
@@ -737,6 +753,7 @@ fn select_pairs(cycle: &mut ProbeCycle, sample_budget: usize, workspace: &mut Pr
     let ProbeWorkspace {
         pair_capacity,
         grid,
+        segments,
         probeable,
         boxes,
         now,
@@ -751,10 +768,23 @@ fn select_pairs(cycle: &mut ProbeCycle, sample_budget: usize, workspace: &mut Pr
     grid.build(boxes);
     cycle.flights_off_grid = count_of(grid.off_grid_flights());
     let capacity = *pair_capacity;
+    let mut cleared = 0u64;
     let admitted = grid.for_each_admitted(boxes, |first, second| {
         let (Some(a), Some(b)) = (now.get(first), now.get(second)) else {
             return;
         };
+        if let (true, Some(a_segments), Some(b_segments), Some(a_box), Some(b_box)) = (
+            a.segments_ok && b.segments_ok && a.state_ms == b.state_ms,
+            segments.get(first),
+            segments.get(second),
+            boxes.get(first),
+            boxes.get(second),
+        ) {
+            if provably_clear(a_segments, a_box, b_segments, b_box) {
+                cleared += 1;
+                return;
+            }
+        }
         let timeline = (usize::from(a.samples) + usize::from(b.samples))
             .saturating_sub(MIN_PAIR_SAMPLES)
             .max(MIN_PAIR_SAMPLES);
@@ -781,7 +811,9 @@ fn select_pairs(cycle: &mut ProbeCycle, sample_budget: usize, workspace: &mut Pr
         }
     });
     let total = (probeable.len() as u64) * (probeable.len().saturating_sub(1) as u64) / 2;
-    cycle.pairs_prefiltered = u32::try_from(total.saturating_sub(admitted)).unwrap_or(u32::MAX);
+    cycle.pairs_prefiltered =
+        u32::try_from(total.saturating_sub(admitted) + cleared).unwrap_or(u32::MAX);
+    cycle.pairs_prefiltered_by_segments = u32::try_from(cleared).unwrap_or(u32::MAX);
     order.clear();
     order.extend(heap.drain());
     order.sort_unstable();
@@ -904,6 +936,7 @@ pub(crate) fn probe_cycle(
         pairs_deferred: 0,
         state: ProbeState::Complete,
         pairs_prefiltered: 0,
+        pairs_prefiltered_by_segments: 0,
         flights_off_grid: 0,
         sua_volumes: count_of(volumes.len()),
         sua_inactive: count_of(sua_inactive),
@@ -1762,7 +1795,7 @@ mod tests {
     #[test]
     fn a_cycle_exactly_at_the_pair_budget_is_complete_and_one_over_is_degraded() {
         let points = [point(200_000_000)];
-        let inputs = row_of_flights(&[0, 4_000_000, 8_000_000, 8_050_000], &points);
+        let inputs = row_of_flights(&[0, 40_000, 80_000, 80_500], &points);
         let flights: Vec<_> = inputs.iter().map(entry).collect();
         let full = cycle_with(&flights, 4, 6, NO_VOLUMES);
         assert_eq!((full.pairs_probed, full.pairs_deferred), (6, 0));
@@ -1788,7 +1821,7 @@ mod tests {
     #[test]
     fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
         let points = [point(200_000_000)];
-        let inputs = row_of_flights(&[0, 4_000_000, 8_000_000, 8_050_000], &points);
+        let inputs = row_of_flights(&[0, 40_000, 80_000, 80_500], &points);
         let flights: Vec<_> = inputs.iter().map(entry).collect();
         let one = cycle_with(&flights, 4, 1, NO_VOLUMES);
         assert_eq!((one.pairs_probed, one.pairs_deferred), (1, 5));
@@ -2570,15 +2603,303 @@ mod tests {
             }
             let cycle = cycle.unwrap();
             eprintln!(
-                "{label:13} flights {count:5}: cycle {full:8.1} ms (scan only {scan_only:8.1} ms); evaluated {} pairs ({} refused), deferred {}, prefiltered {}, off grid {}, {:?}",
+                "{label:13} flights {count:5}: cycle {full:8.1} ms (scan only {scan_only:8.1} ms); evaluated {} pairs ({} refused), deferred {}, prefiltered {} (by segments {}), off grid {}, {:?}",
                 cycle.pairs_probed,
                 cycle.pairs_refused,
                 cycle.pairs_deferred,
                 cycle.pairs_prefiltered,
+                cycle.pairs_prefiltered_by_segments,
                 cycle.flights_off_grid,
                 cycle.state,
             );
         }
+    }
+
+    /// One flight of the property test: a start, a speed, an altitude and a destination far past
+    /// the horizon on the given heading (so the route holds for the whole horizon).
+    fn heading_flight(
+        number: u32,
+        lat_e7: i64,
+        lon_e7: i64,
+        heading_deg: f64,
+        speed_mps: i64,
+        altitude_ft: i64,
+        vertical_rate_fpm: i64,
+    ) -> (Spec, [RoutePoint; 1]) {
+        let (north, east) = (
+            heading_deg.to_radians().cos(),
+            heading_deg.to_radians().sin(),
+        );
+        // Twenty degrees of latitude, or the same of longitude kept inside the valid range.
+        let dest_lat = (lat_e7 + (north * 200_000_000.0) as i64).clamp(-850_000_000, 850_000_000);
+        let dest_lon =
+            (lon_e7 + (east * 200_000_000.0) as i64).clamp(-1_790_000_000, 1_790_000_000);
+        (
+            Spec {
+                number,
+                lat_e7: i32::try_from(lat_e7).unwrap(),
+                lon_e7: i32::try_from(lon_e7).unwrap(),
+                speed_mmps: u32::try_from(speed_mps * 1_000).unwrap(),
+                altitude_ft: i32::try_from(altitude_ft).unwrap(),
+                vertical_rate_fpm: i32::try_from(vertical_rate_fpm).unwrap(),
+                state_ms: 1_000_000,
+            },
+            [point_at(
+                i32::try_from(dest_lat).unwrap(),
+                i32::try_from(dest_lon).unwrap(),
+            )],
+        )
+    }
+
+    /// Fixed-point degrees of latitude for a distance in metres.
+    fn lat_e7_of(metres: f64) -> i64 {
+        (metres / 111_190.0 * 1e7) as i64
+    }
+
+    /// A pair for the property test, by mode: near-tangent offsets just outside and just inside the
+    /// reach, parallel, head-on, crossing at one instant, vertical near the band, random near, and
+    /// both hemispheres and the antimeridian.
+    fn property_pair(rng: &mut Lcg, round: u32) -> [(Spec, [RoutePoint; 1]); 2] {
+        // Offsets around the probe's separation (9,260 m) and the prefilter's reach (11,187 m).
+        const OFFSETS_M: [f64; 12] = [
+            8_000.0, 9_200.0, 9_300.0, 10_500.0, 11_000.0, 11_150.0, 11_190.0, 11_250.0, 11_400.0,
+            12_000.0, 14_000.0, 25_000.0,
+        ];
+        let offset =
+            OFFSETS_M[usize::try_from(rng.between(0, 11)).unwrap()] + rng.between(-40, 40) as f64;
+        let south = rng.between(0, 1) == 0;
+        let lat = rng.between(5_000_000, 600_000_000) * if south { -1 } else { 1 };
+        let lon = rng.between(-1_000_000_000, 1_000_000_000);
+        let alt = rng.between(10_000, 35_000);
+        let speed = rng.between(100, 250);
+        let rate = rng.between(-2, 2) * 1_000;
+        let cos_lat = (lat as f64 / 1e7).to_radians().cos();
+        match round % 7 {
+            // Parallel, the second offset to the north, equal speed: a constant separation.
+            0 => [
+                heading_flight(1, lat, lon, 90.0, speed, alt, rate),
+                heading_flight(2, lat + lat_e7_of(offset), lon, 90.0, speed, alt, rate),
+            ],
+            // Head-on with the offset as the miss distance.
+            1 => [
+                heading_flight(1, lat, lon, 90.0, speed, alt, rate),
+                heading_flight(
+                    2,
+                    lat + lat_e7_of(offset),
+                    lon + (rng.between(50_000, 150_000) as f64 / (111_190.0 * cos_lat) * 1e7)
+                        as i64,
+                    270.0,
+                    rng.between(100, 250),
+                    alt,
+                    rate,
+                ),
+            ],
+            // Crossing: both reach one point at one instant, the second displaced by the offset.
+            2 => {
+                let seconds = rng.between(200, 900);
+                let (speed_b, rate_b) = (rng.between(100, 250), rng.between(-2, 2) * 1_000);
+                let lon_back = |metres: f64| (metres / (111_190.0 * cos_lat) * 1e7) as i64;
+                [
+                    heading_flight(
+                        1,
+                        lat,
+                        lon - lon_back((speed * seconds) as f64),
+                        90.0,
+                        speed,
+                        alt,
+                        rate,
+                    ),
+                    heading_flight(
+                        2,
+                        lat - lat_e7_of((speed_b * seconds) as f64),
+                        lon + lon_back(offset),
+                        0.0,
+                        speed_b,
+                        alt,
+                        rate_b,
+                    ),
+                ]
+            }
+            // Same place and time, the altitudes apart by about the vertical band.
+            3 => {
+                let apart = [900, 990, 1_000, 1_010, 1_100, 1_190, 1_210, 1_300, 2_000]
+                    [usize::try_from(rng.between(0, 8)).unwrap()];
+                [
+                    heading_flight(1, lat, lon, 90.0, speed, alt, 0),
+                    heading_flight(
+                        2,
+                        lat + lat_e7_of(rng.between(0, 4_000) as f64),
+                        lon,
+                        90.0,
+                        speed,
+                        alt + apart,
+                        0,
+                    ),
+                ]
+            }
+            // Random pairs near each other, as the other tests draw them.
+            4 => {
+                let (a, pa) = random_spec(rng, 1, None);
+                let (b, pb) = random_spec(rng, 2, Some(&a));
+                [(a, pa), (b, pb)]
+            }
+            // Antimeridian and polar edges: east and west of 180 degrees and near the poles.
+            5 => {
+                let edge_lon = if rng.between(0, 1) == 0 {
+                    rng.between(1_700_000_000, 1_795_000_000)
+                } else {
+                    -rng.between(1_700_000_000, 1_795_000_000)
+                };
+                let edge_lat = if rng.between(0, 3) == 0 {
+                    rng.between(780_000_000, 840_000_000) * if south { -1 } else { 1 }
+                } else {
+                    lat
+                };
+                [
+                    heading_flight(1, edge_lat, edge_lon, 0.0, speed, alt, rate),
+                    heading_flight(
+                        2,
+                        edge_lat + lat_e7_of(rng.between(0, 30_000) as f64),
+                        edge_lon,
+                        180.0,
+                        speed,
+                        alt,
+                        rate,
+                    ),
+                ]
+            }
+            // Crossing paths flown minutes apart: overlapping boxes, never together.
+            _ => {
+                let behind = rng.between(60, 700);
+                [
+                    heading_flight(1, lat, lon, 90.0, speed, alt, 0),
+                    heading_flight(
+                        2,
+                        lat,
+                        lon - lat_e7_of((speed * behind) as f64) / 2,
+                        90.0,
+                        speed,
+                        alt,
+                        0,
+                    ),
+                ]
+            }
+        }
+    }
+
+    // The segment boxes never clear a pair the probe finds in loss or cannot compare: whenever the
+    // prefilter says clear, the full probe says clear too. Near-tangent pairs just outside and just
+    // inside the reach, both hemispheres, and the antimeridian are drawn. Reports the looseness:
+    // pairs the prefilter passed that the probe then found clear.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear() {
+        let rounds: u32 = 100_000;
+        let mut rng = Lcg(0x5e6_0001);
+        let mut scratch = ConflictProbeScratch::new();
+        let mut table = [EMPTY_PROBE_TRAJECTORY; 2];
+        let mut legs = [EMPTY_ROUTE_LEGS; 2];
+        let mut segments = [EMPTY_SEGMENTS; 2];
+        let (mut compared, mut cleared, mut passed_clear, mut passed_loss) =
+            (0u32, 0u32, 0u32, 0u32);
+        let (mut always_admitted, mut tight_clears, mut not_clear_but_cleared) = (0u32, 0u32, 0u32);
+        for round in 0..rounds {
+            let pair = property_pair(&mut rng, round);
+            let inputs = [
+                flight_of(&pair[0].0, &pair[0].1),
+                flight_of(&pair[1].0, &pair[1].1),
+            ];
+            let mut ok = true;
+            for side in 0..2 {
+                ok &= crate::conflict_probe::sample_active_trajectory_into(
+                    &inputs[side],
+                    &mut scratch,
+                    &mut table[side],
+                    &mut legs[side],
+                );
+            }
+            if !ok {
+                continue;
+            }
+            let boxes = [FlightBox::of(&table[0]), FlightBox::of(&table[1])];
+            let both = segments_of(&table[0], &mut segments[0])
+                && segments_of(&table[1], &mut segments[1]);
+            assert!(
+                both,
+                "round {round}: every sampled flight has all its segments"
+            );
+            // The cycle probes only pairs the whole-horizon box test admits.
+            if !boxes_may_conflict(&boxes[0], &boxes[1]) {
+                continue;
+            }
+            compared += 1;
+            always_admitted += u32::from(boxes[0].always_admitted() || boxes[1].always_admitted());
+            let clear = provably_clear(&segments[0], &boxes[0], &segments[1], &boxes[1]);
+            let result =
+                crate::conflict_probe::probe_active_pair(&inputs[0], &inputs[1], &mut scratch);
+            if clear {
+                cleared += 1;
+                if result.status != ProbeStatus::Clear {
+                    not_clear_but_cleared += 1;
+                }
+                assert_eq!(
+                    result.status,
+                    ProbeStatus::Clear,
+                    "round {round} mode {}: cleared a pair the probe finds {:?} (cpa {} m, loss at {})",
+                    round % 7,
+                    result.status,
+                    result.cpa_horizontal_m,
+                    result.first_loss_ms
+                );
+                // A clear pair whose closest approach in the probe is within 15% of the reach.
+                tight_clears += u32::from(result.cpa_horizontal_m < 12_900.0);
+            } else if boxes[0].always_admitted() || boxes[1].always_admitted() {
+                // Never cleared at the edges, whatever the probe says.
+            } else if result.status == ProbeStatus::Clear {
+                passed_clear += 1;
+            } else if result.status == ProbeStatus::Loss {
+                passed_loss += 1;
+            }
+        }
+        eprintln!(
+            "segment prefilter property: {compared} pairs compared, {cleared} cleared (exceptions {not_clear_but_cleared}), {passed_clear} passed and then found clear by the probe, {passed_loss} passed and found in loss, {always_admitted} at an edge never cleared, {tight_clears} cleared pairs within 15% of the reach"
+        );
+        assert!(compared >= 50_000, "{compared}");
+        assert!(cleared >= 15_000, "{cleared}");
+        assert!(passed_loss >= 5_000, "{passed_loss}");
+        assert!(always_admitted >= 1_000, "{always_admitted}");
+        assert!(tight_clears >= 1_000, "{tight_clears}");
+    }
+
+    // Paths that overlap in the plane but are never together are counted as prefiltered by segment
+    // boxes, not probed and not deferred, and the cycle stays complete.
+    // REQ: OA-REG-061
+    #[test]
+    fn pairs_clear_at_every_shared_instant_are_prefiltered_not_deferred() {
+        let points = [point(200_000_000)];
+        // Three flights on one track 0.4 degrees apart at one speed: whole-horizon boxes overlap,
+        // but they are 44 km apart at every instant.
+        let inputs = row_of_flights(&[0, 4_000_000, 8_000_000], &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let cycle = cycle_with(&flights, 3, 0, NO_VOLUMES);
+        assert_eq!(cycle.pairs_prefiltered, 3);
+        assert_eq!(cycle.pairs_prefiltered_by_segments, 3);
+        assert_eq!((cycle.pairs_probed, cycle.pairs_deferred), (0, 0));
+        assert_eq!(cycle.state, ProbeState::Complete);
+        assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
+        // The same flights 440 m apart are together all the time: all three pairs are probed.
+        let close = row_of_flights(&[0, 40_000, 80_000], &points);
+        let flights: Vec<_> = close.iter().map(entry).collect();
+        let cycle = cycle_with(&flights, 3, 3, NO_VOLUMES);
+        assert_eq!(cycle.pairs_prefiltered_by_segments, 0);
+        assert_eq!(cycle.pairs_probed, 3);
+        // Differently timed tracks are never cleared here: the probe refuses them.
+        let early = flight(1, 0, 999_000, &points);
+        let late = flight(2, 40_000, 1_000_000, &points);
+        let flights = [entry(&early), entry(&late)];
+        let cycle = cycle_with(&flights, 2, 4, NO_VOLUMES);
+        assert_eq!(cycle.pairs_prefiltered_by_segments, 0);
+        assert_eq!(cycle.pairs_refused, 1);
     }
 
     // A pair costs the samples of its timeline, so one with route vertices uses more of the budget
