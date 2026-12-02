@@ -873,6 +873,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // frame text.
 // Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
 // output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
+// Re-recorded for the duplicate-code track count (`duplicate_code_tracks` in the tracker statistics):
+// the digest takes the new counter, zero in every frame here; with that one field cut from the frame
+// text the digest is the previous one, b849f23b...ccaf, on all 300 frames (checked on d9e527f).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -884,6 +887,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "b849f23b4db3f09051999277a2d044b7dd53b0ef2106cb75bc5d27173c49ccaf"
+        "8f748394bf0d64a50915e247d8f2b48015081f7a034c60e0b0d6147059b53079"
     );
 }
