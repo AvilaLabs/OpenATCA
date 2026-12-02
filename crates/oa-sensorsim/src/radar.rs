@@ -201,7 +201,7 @@ fn check_realism(z: &Realism) -> Result<(), SimError> {
     let fin = |v: f64| v.is_finite();
     let unit = |v: f64| (0.0..=1.0).contains(&v);
     if let Some(f) = &z.fade {
-        if !(fin(f.mean_len_scans) && f.mean_len_scans >= 1.0 && f.mean_len_scans <= 1.0e6) {
+        if !((1.0..=1.0e6).contains(&f.mean_len_scans)) {
             return Err(SimError::BadSite("fade length"));
         }
         if !(f.pd > 0.0 && f.pd <= 1.0) {
@@ -717,7 +717,7 @@ fn clutter_plots(
                 let start = scan_start_ns(site, k);
                 let dt_s = (start - first) as f64 * 1.0e-9;
                 let (x, y) = (x0 + sp.wind_mps.0 * dt_s, y0 + sp.wind_mps.1 * dt_s);
-                let mut r = Rng::from_stream(seed, SALT_CLUTTER | sp.kind << 16 | idx, k as u64);
+                let mut r = Rng::from_stream(seed, SALT_CLUTTER | (sp.kind << 16) | idx, k as u64);
                 let active = r.chance(sp.p_active);
                 let count = poisson(sp.mean_plots, &mut r);
                 for _ in 0..count {

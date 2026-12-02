@@ -10,7 +10,7 @@
 
 use oa_adsb::{reports_push, Reports, ROW_EMPTY};
 use oa_asterix::{decode_stream, Block};
-use oa_sensorsim::geom::{az_diff, central_angle, elevation_deg, offset_geodesic_deg, FT_M, NM_M};
+use oa_sensorsim::geom::{az_diff, central_angle, elevation_deg, offset_geodesic_deg, FT_M};
 use oa_sensorsim::plots::{
     plots_len, to_cat048, Plots, KIND_CLUTTER, KIND_FALSE, KIND_GHOST, KIND_SPLIT, KIND_TRUE,
     NONE_ADDR, NONE_ALT, NONE_CODE,
@@ -947,134 +947,123 @@ fn the_realistic_profile_is_named_documented_and_the_sourced_profiles_are_off() 
     assert!(plots_len(&p) > 100);
 }
 
+fn refuses(r: Realism, why: &str) {
+    let truth = field(10.0);
+    match simulate_radar(&truth, &site(exact(r)), 1, 0, i64::MAX / 2) {
+        Err(SimError::BadSite(w)) => assert_eq!(w, why),
+        other => panic!("{why}: {other:?}"),
+    }
+}
+
+fn accepts(r: Realism) {
+    let truth = field(10.0);
+    assert!(simulate_radar(&truth, &site(exact(r)), 1, 0, i64::MAX / 2).is_ok());
+}
+
+fn with_fade(mean_len_scans: f64, pd: f64) -> Realism {
+    Realism {
+        fade: Some(Fade { mean_len_scans, pd }),
+        ..Realism::OFF
+    }
+}
+
 // REQ: OA-SIM-042
 #[test]
-fn invalid_realism_values_are_refused_by_name() {
-    let truth = field(10.0);
-    let bad =
-        |r: Realism, why: &str| match simulate_radar(&truth, &site(exact(r)), 1, 0, i64::MAX / 2) {
-            Err(SimError::BadSite(w)) => assert_eq!(w, why),
-            other => panic!("{why}: {other:?}"),
-        };
-    let off = Realism::OFF;
-    let nan = f64::NAN;
-    bad(
-        Realism {
-            fade: Some(Fade {
-                mean_len_scans: 0.99,
-                pd: 0.9,
-            }),
-            ..off
-        },
-        "fade length",
-    );
-    bad(
-        Realism {
-            fade: Some(Fade {
-                mean_len_scans: nan,
-                pd: 0.9,
-            }),
-            ..off
-        },
-        "fade length",
-    );
-    bad(
-        Realism {
-            fade: Some(Fade {
-                mean_len_scans: 3.0,
-                pd: 0.0,
-            }),
-            ..off
-        },
-        "fade detection probability",
-    );
-    bad(
-        Realism {
-            fade: Some(Fade {
-                mean_len_scans: 3.0,
-                pd: 1.1,
-            }),
-            ..off
-        },
-        "fade detection probability",
-    );
-    bad(
-        Realism {
-            pd_range: Some(PdRange {
-                knee_frac: 1.0,
-                edge_factor: 0.5,
-            }),
-            ..off
-        },
-        "range detection curve",
-    );
-    bad(
-        Realism {
-            pd_range: Some(PdRange {
-                knee_frac: 0.5,
-                edge_factor: 1.1,
-            }),
-            ..off
-        },
-        "range detection curve",
-    );
-    bad(
-        Realism {
-            cone_elev_deg: Some(90.1),
-            ..off
-        },
-        "cone of silence",
-    );
-    bad(
-        Realism {
-            cone_elev_deg: Some(-0.1),
-            ..off
-        },
-        "cone of silence",
-    );
-    bad(
-        Realism {
-            terrain: Some(TerrainMask { horizon_deg: &[] }),
-            ..off
-        },
-        "terrain mask",
-    );
+fn invalid_fade_and_range_curve_values_are_refused_by_name() {
+    refuses(with_fade(0.99, 0.9), "fade length");
+    refuses(with_fade(f64::NAN, 0.9), "fade length");
+    refuses(with_fade(3.0, 0.0), "fade detection probability");
+    refuses(with_fade(3.0, 1.1), "fade detection probability");
+    accepts(with_fade(1.0, 1.0));
+    let curve = |knee_frac, edge_factor| Realism {
+        pd_range: Some(PdRange {
+            knee_frac,
+            edge_factor,
+        }),
+        ..Realism::OFF
+    };
+    refuses(curve(1.0, 0.5), "range detection curve");
+    refuses(curve(-0.1, 0.5), "range detection curve");
+    refuses(curve(0.5, 1.1), "range detection curve");
+    refuses(curve(0.5, -0.1), "range detection curve");
+    accepts(curve(0.0, 0.0));
+    accepts(curve(0.999, 1.0));
+}
+
+// REQ: OA-SIM-042
+#[test]
+fn invalid_blind_spot_values_are_refused_by_name() {
+    let cone = |e| Realism {
+        cone_elev_deg: Some(e),
+        ..Realism::OFF
+    };
+    refuses(cone(90.1), "cone of silence");
+    refuses(cone(-0.1), "cone of silence");
+    refuses(cone(f64::INFINITY), "cone of silence");
+    accepts(cone(90.0));
+    accepts(cone(0.0));
+    let terrain = |t: &'static [f64]| Realism {
+        terrain: Some(TerrainMask { horizon_deg: t }),
+        ..Realism::OFF
+    };
+    refuses(terrain(&[]), "terrain mask");
+    refuses(terrain(&[0.0, f64::NAN]), "terrain mask");
+    accepts(terrain(&[0.0, -2.0]));
+}
+
+// REQ: OA-SIM-042
+#[test]
+fn invalid_clutter_values_are_refused_by_name() {
     let g = GroundClutter {
         clusters: 1,
         mean_plots: 1.0,
         radius_m: 1.0,
         max_range_m: 1.0,
     };
-    bad(
-        Realism {
-            ground: Some(GroundClutter {
-                clusters: MAX_CLUSTERS + 1,
-                ..g
-            }),
-            ..off
-        },
+    let ground = |g| Realism {
+        ground: Some(g),
+        ..Realism::OFF
+    };
+    refuses(
+        ground(GroundClutter {
+            clusters: MAX_CLUSTERS + 1,
+            ..g
+        }),
         "ground clutter",
     );
-    bad(
-        Realism {
-            ground: Some(GroundClutter {
-                mean_plots: MAX_MEAN_PLOTS + 0.1,
-                ..g
-            }),
-            ..off
-        },
+    refuses(
+        ground(GroundClutter {
+            mean_plots: MAX_MEAN_PLOTS + 0.1,
+            ..g
+        }),
         "ground clutter",
     );
-    bad(
-        Realism {
-            ground: Some(GroundClutter {
-                radius_m: -1.0,
-                ..g
-            }),
-            ..off
-        },
+    refuses(
+        ground(GroundClutter {
+            mean_plots: -0.1,
+            ..g
+        }),
         "ground clutter",
     );
+    refuses(
+        ground(GroundClutter {
+            radius_m: -1.0,
+            ..g
+        }),
+        "ground clutter",
+    );
+    refuses(
+        ground(GroundClutter {
+            max_range_m: -1.0,
+            ..g
+        }),
+        "ground clutter",
+    );
+    accepts(ground(GroundClutter {
+        clusters: MAX_CLUSTERS,
+        mean_plots: MAX_MEAN_PLOTS,
+        ..g
+    }));
     let w = WeatherClutter {
         cells: 1,
         mean_plots: 1.0,
@@ -1082,16 +1071,32 @@ fn invalid_realism_values_are_refused_by_name() {
         wind_east_mps: 0.0,
         wind_north_mps: 0.0,
     };
-    bad(
-        Realism {
-            weather: Some(WeatherClutter {
-                wind_east_mps: nan,
-                ..w
-            }),
-            ..off
-        },
+    let weather = |w| Realism {
+        weather: Some(w),
+        ..Realism::OFF
+    };
+    refuses(
+        weather(WeatherClutter {
+            wind_east_mps: f64::NAN,
+            ..w
+        }),
         "weather clutter",
     );
+    refuses(
+        weather(WeatherClutter {
+            wind_north_mps: f64::INFINITY,
+            ..w
+        }),
+        "weather clutter",
+    );
+    refuses(
+        weather(WeatherClutter {
+            cells: MAX_CLUSTERS + 1,
+            ..w
+        }),
+        "weather clutter",
+    );
+    accepts(weather(w));
     let a = AnomalousProp {
         patches: 1,
         p_active: 0.5,
@@ -1100,142 +1105,130 @@ fn invalid_realism_values_are_refused_by_name() {
         min_range_m: 1.0,
         max_range_m: 2.0,
     };
-    bad(
-        Realism {
-            anomalous: Some(AnomalousProp { p_active: 1.1, ..a }),
-            ..off
-        },
+    let ap = |a| Realism {
+        anomalous: Some(a),
+        ..Realism::OFF
+    };
+    refuses(
+        ap(AnomalousProp { p_active: 1.1, ..a }),
         "anomalous propagation",
     );
-    bad(
-        Realism {
-            anomalous: Some(AnomalousProp {
-                max_range_m: 0.9,
-                ..a
-            }),
-            ..off
-        },
+    refuses(
+        ap(AnomalousProp {
+            p_active: -0.1,
+            ..a
+        }),
         "anomalous propagation",
     );
+    refuses(
+        ap(AnomalousProp {
+            max_range_m: 0.9,
+            ..a
+        }),
+        "anomalous propagation",
+    );
+    refuses(
+        ap(AnomalousProp {
+            min_range_m: -1.0,
+            ..a
+        }),
+        "anomalous propagation",
+    );
+    accepts(ap(AnomalousProp {
+        max_range_m: 1.0,
+        ..a
+    }));
+    accepts(ap(AnomalousProp { p_active: 1.0, ..a }));
+}
+
+// REQ: OA-SIM-042
+#[test]
+fn invalid_reflector_garble_drift_and_jitter_values_are_refused_by_name() {
     let r = Reflector {
         az_deg: 10.0,
         range_m: 100.0,
         half_width_m: 1.0,
         pd: 0.5,
     };
-    bad(
-        Realism {
-            reflector: Some(Reflector { az_deg: 360.0, ..r }),
-            ..off
-        },
+    let refl = |r| Realism {
+        reflector: Some(r),
+        ..Realism::OFF
+    };
+    refuses(refl(Reflector { az_deg: 360.0, ..r }), "reflector");
+    refuses(refl(Reflector { az_deg: -0.1, ..r }), "reflector");
+    refuses(refl(Reflector { range_m: 0.0, ..r }), "reflector");
+    refuses(
+        refl(Reflector {
+            half_width_m: -1.0,
+            ..r
+        }),
         "reflector",
     );
-    bad(
-        Realism {
-            reflector: Some(Reflector { range_m: 0.0, ..r }),
-            ..off
-        },
-        "reflector",
-    );
-    bad(
-        Realism {
-            reflector: Some(Reflector { pd: 1.1, ..r }),
-            ..off
-        },
-        "reflector",
-    );
+    refuses(refl(Reflector { pd: 1.1, ..r }), "reflector");
+    accepts(refl(Reflector {
+        az_deg: 0.0,
+        half_width_m: 0.0,
+        pd: 1.0,
+        ..r
+    }));
     let gb = Garble {
         dr_m: 1.0,
         daz_deg: 1.0,
         base_rate: 0.0,
         pair_rate: 0.5,
     };
-    bad(
-        Realism {
-            garble: Some(Garble { daz_deg: 0.0, ..gb }),
-            ..off
-        },
+    let garble = |g| Realism {
+        garble: Some(g),
+        ..Realism::OFF
+    };
+    refuses(garble(Garble { daz_deg: 0.0, ..gb }), "garble");
+    refuses(
+        garble(Garble {
+            daz_deg: 90.1,
+            ..gb
+        }),
         "garble",
     );
-    bad(
-        Realism {
-            garble: Some(Garble {
-                daz_deg: 90.1,
-                ..gb
-            }),
-            ..off
-        },
+    refuses(garble(Garble { dr_m: -1.0, ..gb }), "garble");
+    refuses(
+        garble(Garble {
+            base_rate: 1.1,
+            ..gb
+        }),
         "garble",
     );
-    bad(
-        Realism {
-            garble: Some(Garble {
-                pair_rate: 1.1,
-                ..gb
-            }),
-            ..off
-        },
+    refuses(
+        garble(Garble {
+            pair_rate: 1.1,
+            ..gb
+        }),
         "garble",
     );
-    bad(
-        Realism {
-            drift: Some(Drift {
-                range_m_per_h: nan,
-                az_deg_per_h: 0.0,
-            }),
-            ..off
-        },
-        "registration drift",
-    );
-    bad(
-        Realism {
-            time_jitter_s: 10.1,
-            ..off
-        },
-        "time jitter",
-    );
-    bad(
-        Realism {
-            time_jitter_s: -0.1,
-            ..off
-        },
-        "time jitter",
-    );
-    // The edges are accepted.
-    for ok in [
-        Realism {
-            fade: Some(Fade {
-                mean_len_scans: 1.0,
-                pd: 1.0,
-            }),
-            ..off
-        },
-        Realism {
-            cone_elev_deg: Some(90.0),
-            ..off
-        },
-        Realism {
-            garble: Some(Garble {
-                daz_deg: 90.0,
-                ..gb
-            }),
-            ..off
-        },
-        Realism {
-            time_jitter_s: 10.0,
-            ..off
-        },
-        Realism {
-            anomalous: Some(AnomalousProp {
-                max_range_m: 1.0,
-                ..a
-            }),
-            ..off
-        },
-    ] {
-        assert!(simulate_radar(&truth, &site(exact(ok)), 1, 0, i64::MAX / 2).is_ok());
-    }
-    let _ = (NM_M, KIND_FALSE);
+    accepts(garble(Garble {
+        daz_deg: 90.0,
+        dr_m: 0.0,
+        base_rate: 1.0,
+        pair_rate: 1.0,
+    }));
+    let drift = |range_m_per_h, az_deg_per_h| Realism {
+        drift: Some(Drift {
+            range_m_per_h,
+            az_deg_per_h,
+        }),
+        ..Realism::OFF
+    };
+    refuses(drift(f64::NAN, 0.0), "registration drift");
+    refuses(drift(0.0, f64::INFINITY), "registration drift");
+    accepts(drift(-5.0, -0.1));
+    let jitter = |time_jitter_s| Realism {
+        time_jitter_s,
+        ..Realism::OFF
+    };
+    refuses(jitter(10.1), "time jitter");
+    refuses(jitter(-0.1), "time jitter");
+    refuses(jitter(f64::NAN), "time jitter");
+    accepts(jitter(10.0));
+    accepts(jitter(0.0));
 }
 
 /// 24 aircraft 15 to 110 km out, a third of them flying at 200 m/s, for 1 200 s.
