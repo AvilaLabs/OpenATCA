@@ -171,6 +171,25 @@ pub fn merge_recording(
     files: &[Vec<u8>],
     drop_surveillance: bool,
 ) -> Result<(String, MergeReport), String> {
+    merge_capped(
+        base_text,
+        sites_name,
+        sites_bytes,
+        files,
+        drop_surveillance,
+        MAX_MERGED_BYTES,
+    )
+}
+
+/// [`merge_recording`] with the output cap given, so the refusal past it can be tested small.
+fn merge_capped(
+    base_text: &str,
+    sites_name: &str,
+    sites_bytes: &[u8],
+    files: &[Vec<u8>],
+    drop_surveillance: bool,
+    max_bytes: usize,
+) -> Result<(String, MergeReport), String> {
     if !crate::radar_input::is_plain_file_name(sites_name) {
         return Err("the site table's name is not a plain file name".into());
     }
@@ -230,9 +249,9 @@ pub fn merge_recording(
     for p in next {
         emit(&mut out, p)?;
     }
-    if out.len() > MAX_MERGED_BYTES {
+    if out.len() > max_bytes {
         return Err(format!(
-            "merged recording is {} bytes with {} radar rows; the limit is {MAX_MERGED_BYTES}",
+            "merged recording is {} bytes with {} radar rows; the limit is {max_bytes}",
             out.len(),
             report.rows_written
         ));

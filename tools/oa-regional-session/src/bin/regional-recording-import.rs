@@ -84,7 +84,7 @@ struct RadarBundle {
 /// Most CAT048 files, one per site of the largest table.
 const MAX_RADAR_FILES: usize = oa_regional_session::radar_input::MAX_RADAR_TABLE_SITES;
 /// Most bytes in one CAT048 file (a whole-US hour is about 100 MiB per 543 sites).
-const MAX_RADAR_FILE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RADAR_FILE_BYTES: usize = 268_435_456;
 
 fn parse_epoch_ns(value: &std::ffi::OsStr, label: &str) -> Result<i64, String> {
     let text = value
@@ -283,6 +283,14 @@ fn radar_manifest_lines(bundle: &RadarBundle) -> String {
         bundle.sites_name,
         oa_sha256::to_hex(&oa_sha256::sha256(&bundle.sites_bytes)),
     )
+}
+
+/// Refuses a manifest past its limit.
+fn check_manifest_size(bytes: usize) -> Result<(), String> {
+    if bytes > MAX_MANIFEST_BYTES {
+        return Err("hour manifest exceeds the 1 MiB limit".into());
+    }
+    Ok(())
 }
 
 /// Writes the radar recording, its report and a copy of its site table (under the name the
@@ -828,9 +836,7 @@ fn publish_window_bundle(
     )?;
     if let Some(bundle) = radar {
         manifest.push_str(&radar_manifest_lines(bundle));
-        if manifest.len() > MAX_MANIFEST_BYTES {
-            return Err("hour manifest exceeds the 1 MiB limit".into());
-        }
+        check_manifest_size(manifest.len())?;
     }
     let manifest_hash = oa_sha256::sha256(manifest.as_bytes());
 
@@ -1193,5 +1199,16 @@ fn main() {
             eprintln!("regional-recording-import: {error}");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_limit_is_exact() {
+        assert!(check_manifest_size(MAX_MANIFEST_BYTES).is_ok());
+        assert!(check_manifest_size(MAX_MANIFEST_BYTES + 1).is_err());
     }
 }

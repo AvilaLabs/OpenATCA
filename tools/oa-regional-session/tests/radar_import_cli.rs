@@ -1,5 +1,5 @@
 //! Importing radar with a recording (R3): the merged recording, its evidence, and a session on it.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod common;
 use common::RunCopiedBinary;
@@ -383,5 +383,51 @@ fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_im
         .unwrap();
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("require --radar-sites"));
+    fs::remove_dir_all(&f.scratch).unwrap();
+}
+
+// REQ: OA-REG-013
+#[test]
+fn a_repeated_or_incomplete_radar_option_is_a_usage_error_before_any_output() {
+    let f = fixture();
+    let sites = f.scratch.join("sites.tsv");
+    let sites = sites.to_str().unwrap();
+    let cat = f.scratch.join("site-1-0.cat048");
+    let cat = cat.to_str().unwrap();
+    for (out, extra, said) in [
+        ("two-tables", vec!["--radar-sites", sites], "usage"),
+        ("two-no-adsb", vec!["--no-adsb", "--no-adsb"], "usage"),
+        ("two-outs", vec!["--out", "elsewhere"], "usage"),
+    ] {
+        let r = import(&f, out, &extra);
+        assert!(!r.status.success(), "{out}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains(said), "{out}");
+        assert!(!f.scratch.join(out).exists(), "{out}");
+    }
+    // A table with no CAT048 file says so; a CAT048 file with no table says so.
+    let head: Vec<&String> = f.args.iter().take(6).collect();
+    for (out, tail, said) in [
+        (
+            "table-alone",
+            vec!["--radar-sites", sites],
+            "requires at least one --radar-cat048",
+        ),
+        (
+            "files-alone",
+            vec!["--radar-cat048", cat],
+            "require --radar-sites",
+        ),
+    ] {
+        let r = Command::new(&f.importer)
+            .args(&head)
+            .args(&tail)
+            .arg("--out")
+            .arg(f.scratch.join(out))
+            .output_retrying()
+            .unwrap();
+        assert!(!r.status.success(), "{out}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains(said), "{out}");
+        assert!(!f.scratch.join(out).exists(), "{out}");
+    }
     fs::remove_dir_all(&f.scratch).unwrap();
 }

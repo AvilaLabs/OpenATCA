@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use super::*;
 use crate::radar_input::{split, SITES_HEADER};
@@ -271,4 +276,31 @@ fn a_merge_that_cannot_be_trusted_is_refused() {
     let (text, r) = merge_recording(&b, "sites.tsv", table.as_bytes(), &[], false).unwrap();
     assert_eq!((r.files, r.rows_written), (0, 0));
     assert_eq!(text.lines().count(), 3);
+}
+
+// REQ: OA-REG-004
+#[test]
+fn other_categories_are_counted_and_the_merged_size_is_capped_exactly() {
+    use oa_asterix::cat021::Cat021;
+    use oa_asterix::cat062::Cat062;
+    let table = sites_text();
+    let mut f = file(vec![vec![rec(1, 0, T0 + 1_000_000_000, 2000)]]);
+    f.extend(encode_block(&Block::Cat021(vec![Cat021::default(), Cat021::default()])).unwrap());
+    f.extend(encode_block(&Block::Cat062(vec![Cat062::default(); 3])).unwrap());
+    let b = base(&[(T0, "FLIGHT", "GROUND")]);
+    let (text, report) =
+        merge_recording(&b, "sites.tsv", table.as_bytes(), &[f.clone()], false).unwrap();
+    assert_eq!(
+        (report.blocks, report.records, report.rows_written),
+        (3, 6, 1)
+    );
+    assert_eq!(report.other_category_records, 5);
+    // A cap equal to the output passes; one byte under refuses with the size and the rows.
+    let go = |cap: usize| merge_capped(&b, "sites.tsv", table.as_bytes(), &[f.clone()], false, cap);
+    assert!(go(text.len()).is_ok());
+    let e = go(text.len() - 1).unwrap_err();
+    assert!(
+        e.contains(&format!("{} bytes with 1 radar rows", text.len())),
+        "{e}"
+    );
 }

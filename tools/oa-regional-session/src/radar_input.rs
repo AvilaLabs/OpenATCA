@@ -51,9 +51,11 @@ pub const MAX_RADAR_BLOCK_BYTES: usize = 256;
 /// Most sites in a table (SAC and SIC are one octet each; the grid writer's limit).
 pub const MAX_RADAR_TABLE_SITES: usize = 4096;
 /// Most bytes in a site table.
-pub const MAX_SITE_TABLE_BYTES: usize = 512 * 1024;
+pub const MAX_SITE_TABLE_BYTES: usize = 524_288;
 /// Most bytes in `radar-frames.tsv`.
-pub const MAX_RADAR_FRAMES_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_RADAR_FRAMES_BYTES: usize = 268_435_456;
+/// One I048/040 range count in metres (1/256 NM, exact).
+const CAT048_RANGE_QUANTUM_M: f64 = 7.234375;
 /// How far a record's time of day may be from the receipt of its row, nanoseconds. GUESS: 10 s,
 /// a little over one en-route scan (12 s) either side; no source states a plot latency bound.
 pub const RADAR_TIME_WINDOW_NS: i64 = 10_000_000_000;
@@ -215,7 +217,8 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
         }
         let bad = |why| RadarInputError::BadSites { line: line_no, why };
         let f: Vec<&str> = line.split('\t').collect();
-        let [sac, sic, name, lat, lon, height, period, coverage, br, baz] = f.as_slice() else {
+        let [sac, sic, name, lat, lon, height, period, coverage, br, azimuth_bias] = f.as_slice()
+        else {
             return Err(bad("not ten fields"));
         };
         let sac: u8 = sac.parse().map_err(|_| bad("SAC is not 0 to 255"))?;
@@ -233,7 +236,8 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
             period_s: finite(period).ok_or_else(|| bad("period is not a finite number"))?,
             coverage_nm: finite(coverage).ok_or_else(|| bad("coverage is not a finite number"))?,
             bias_range_m: finite(br).ok_or_else(|| bad("range bias is not a finite number"))?,
-            bias_az_deg: finite(baz).ok_or_else(|| bad("azimuth bias is not a finite number"))?,
+            bias_az_deg: finite(azimuth_bias)
+                .ok_or_else(|| bad("azimuth bias is not a finite number"))?,
         };
         if !(0.1..=600.0).contains(&row.period_s) {
             return Err(bad("period is not 0.1 to 600 s"));
@@ -266,7 +270,7 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
             height_m: row.height_m,
             sigma_range_m: PLACEHOLDER_SIGMA_RANGE_M,
             sigma_az_deg: PLACEHOLDER_SIGMA_AZ_DEG,
-            range_quantum_m: 1852.0 / 256.0,
+            range_quantum_m: CAT048_RANGE_QUANTUM_M,
             alt_quantum_ft: PLACEHOLDER_ALT_QUANTUM_FT,
             period_ns: (row.period_s * 1e9).round() as i64,
             epoch_ns: 0,
@@ -388,7 +392,7 @@ pub fn parse_row(line: &str, line_no: usize) -> Result<RadarRow, RadarInputError
         let (Some(hi), Some(lo)) = (hex_nibble(hi), hex_nibble(lo)) else {
             return Err(bad("block is not lower-case hex"));
         };
-        block.push((hi << 4) | lo);
+        block.push(hi.wrapping_shl(4).wrapping_add(lo));
     }
     Ok(RadarRow {
         receipt_ns,
@@ -558,6 +562,15 @@ pub fn split(
     text: &str,
     load_sites: impl FnOnce(&str) -> Result<Vec<u8>, String>,
 ) -> Result<RadarSide, RadarInputError> {
+    split_capped(text, load_sites, MAX_RADAR_ROWS)
+}
+
+/// [`split`] with the row cap given, so the refusal past it can be tested at a small size.
+fn split_capped(
+    text: &str,
+    load_sites: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    max_rows: u64,
+) -> Result<RadarSide, RadarInputError> {
     let mut pieces = text.split_inclusive('\n');
     if pieces.next().map(|p| p.trim_end_matches(['\r', '\n'])) != Some(RS2_HEADER) {
         return Err(RadarInputError::BadHeader);
@@ -620,15 +633,16 @@ pub fn split(
             return Err(RadarInputError::ReceiptRegression { line: line_no });
         }
         prior = row.receipt_ns;
-        if rows.len() as u64 >= MAX_RADAR_ROWS {
+        let seen_rows = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+        if seen_rows >= max_rows {
             return Err(RadarInputError::TooManyRows {
-                rows: rows.len() as u64 + 1,
-                limit: MAX_RADAR_ROWS,
+                rows: seen_rows.saturating_add(1),
+                limit: max_rows,
             });
         }
         let offset = u32::try_from(arena.len()).map_err(|_| RadarInputError::TooManyRows {
-            rows: rows.len() as u64 + 1,
-            limit: MAX_RADAR_ROWS,
+            rows: seen_rows.saturating_add(1),
+            limit: max_rows,
         })?;
         let len = u16::try_from(row.block.len()).map_err(|_| RadarInputError::BadRow {
             line: line_no,
@@ -756,6 +770,7 @@ pub struct RadarFrames<'a> {
     unknown_sensor_rows: u64,
     out: String,
     frames: u64,
+    frames_cap: usize,
 }
 
 impl<'a> RadarFrames<'a> {
@@ -772,7 +787,15 @@ impl<'a> RadarFrames<'a> {
             unknown_sensor_rows: 0,
             out,
             frames: 0,
+            frames_cap: MAX_RADAR_FRAMES_BYTES,
         }
+    }
+
+    /// The table's byte cap, lowered so the refusal past it can be tested at a small size.
+    #[cfg(test)]
+    fn with_frames_cap(mut self, cap: usize) -> Self {
+        self.frames_cap = cap;
+        self
     }
 
     fn admit_through(&mut self, receipt_ns: i64) {
@@ -792,7 +815,7 @@ impl<'a> RadarFrames<'a> {
             } else {
                 self.unknown_sensor_rows += 1;
             }
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
         }
     }
 
@@ -833,10 +856,10 @@ impl<'a> RadarFrames<'a> {
                 c.altitude_unusable,
             ));
         }
-        if self.out.len() > MAX_RADAR_FRAMES_BYTES {
+        if self.out.len() > self.frames_cap {
             return Err(RadarInputError::FramesFull {
                 bytes: self.out.len(),
-                limit: MAX_RADAR_FRAMES_BYTES,
+                limit: self.frames_cap,
                 frame: sequence,
             });
         }
@@ -851,7 +874,7 @@ impl<'a> RadarFrames<'a> {
         self.admit_through(i64::MAX);
         let after = self.next as u64 - before;
         let seen = self.last.iter().filter(|l| l.is_some()).count();
-        let unseen = self.last.len() - seen;
+        let unseen = self.last.iter().filter(|l| l.is_none()).count();
         self.out.push_str(&format!(
             "END\t{}\t{}\t{after}\t{}\t{seen}\t{unseen}\n",
             self.frames,

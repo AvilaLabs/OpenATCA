@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use super::*;
 use oa_asterix::cat048::{Cat048, FlightLevel048, Polar, Trd048};
@@ -88,7 +93,7 @@ fn a_radar_row_round_trips_and_is_canonical() {
     assert_eq!(parse_row(&line, 3).unwrap(), r);
     // Lower-case hex only, and the line is well inside the protocol's line limit.
     assert!(line.len() < crate::input::MAX_EVENT_LINE_BYTES);
-    assert!(parse_row(&line.to_uppercase().replace("RADAR", "RADAR"), 3).is_err());
+    assert!(parse_row(&line.to_uppercase(), 3).is_err());
 }
 
 // REQ: OA-REG-018
@@ -290,7 +295,7 @@ fn every_refusal_stops_the_session_before_it_starts() {
     // Wrong digest (and the digest of a changed table).
     let wrong = "0".repeat(64);
     assert_eq!(
-        err(recording(&table, &wrong, &[r1.clone()]), &table),
+        err(recording(&table, &wrong, std::slice::from_ref(&r1)), &table),
         RadarInputError::DigestMismatch {
             expected: wrong,
             actual: good.clone()
@@ -298,7 +303,10 @@ fn every_refusal_stops_the_session_before_it_starts() {
     );
     let changed = sites_text(&[A, B]);
     assert!(matches!(
-        err(recording(&table, &good, &[r1.clone()]), &changed),
+        err(
+            recording(&table, &good, std::slice::from_ref(&r1)),
+            &changed
+        ),
         RadarInputError::DigestMismatch { .. }
     ));
     // Malformed table with the right digest; duplicate SAC/SIC with the right digest.
@@ -309,7 +317,7 @@ fn every_refusal_stops_the_session_before_it_starts() {
     ] {
         let d = sha_hex(t.as_bytes());
         assert!(matches!(
-            err(recording(&t, &d, &[r1.clone()]), &t),
+            err(recording(&t, &d, std::slice::from_ref(&r1)), &t),
             RadarInputError::BadSites { .. } | RadarInputError::DuplicateSite { .. }
         ));
     }
@@ -647,4 +655,193 @@ fn prepare_reads_only_a_version_two_recording_and_its_table_beside_it() {
     let e = prepare(rec.as_bytes(), &input).unwrap_err();
     assert!(e.contains("digest differs"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// REQ: OA-REG-008
+#[test]
+fn every_limit_of_the_site_table_and_a_row_is_exact() {
+    // The table's byte limit: a table of exactly the limit is read (and refused for what is in
+    // it, not for its size); one byte more is refused for its size.
+    let table = sites_text(&[A]);
+    let padded = |n: usize| {
+        let mut t = table.clone().into_bytes();
+        t.resize(n, b'\n');
+        t
+    };
+    let why_of = |t: Vec<u8>| match parse_sites(&t) {
+        Err(RadarInputError::BadSites { why, .. }) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(
+        why_of(padded(MAX_SITE_TABLE_BYTES)),
+        "table exceeds its byte limit"
+    );
+    assert_eq!(
+        why_of(padded(MAX_SITE_TABLE_BYTES + 1)),
+        "table exceeds its byte limit"
+    );
+    // A name of 8 bytes is a name; 9 is not.
+    let named = |n: &str| sites_text(&[&A.replacen("1\t0\t", &format!("1\t0\t{n}"), 1)]);
+    assert_eq!(
+        parse_sites(named("ABCDEFGH").as_bytes()).unwrap().rows()[0].name,
+        "ABCDEFGH"
+    );
+    assert!(parse_sites(named("ABCDEFGHI").as_bytes()).is_err());
+    // The period reaches the tracker in whole nanoseconds, and a range count is 1/256 NM.
+    assert_eq!(sites().period_ns(0), 12_000_000_000);
+    assert_eq!(CAT048_RANGE_QUANTUM_M * 256.0, 1852.0);
+    // The row line limit: a garbage line of exactly the limit is a bad row, one byte more is too
+    // long.
+    let line = |n: usize| format!("RADAR\t{}", "9".repeat(n - 6));
+    assert!(matches!(
+        parse_row(&line(crate::input::MAX_EVENT_LINE_BYTES), 5),
+        Err(RadarInputError::BadRow { line: 5, .. })
+    ));
+    assert!(matches!(
+        parse_row(&line(crate::input::MAX_EVENT_LINE_BYTES + 1), 5),
+        Err(RadarInputError::RowTooLong { line: 5, .. })
+    ));
+    // SAC and SIC: each must be digits, and an empty one is the digits refusal, not a range one.
+    let why = |l: &str| match parse_row(l, 1) {
+        Err(RadarInputError::BadRow { why, .. }) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(why("RADAR\t1\t\t0\tabcdef"), "SAC or SIC is not decimal");
+    assert_eq!(why("RADAR\t1\t1\t\tabcdef"), "SAC or SIC is not decimal");
+    assert_eq!(why("RADAR\t1\tx\t0\tabcdef"), "SAC or SIC is not decimal");
+    assert_eq!(why("RADAR\t1\t1\tx\tabcdef"), "SAC or SIC is not decimal");
+    // Every byte value survives the hex round trip (the two nibbles do not overlap).
+    let all: Vec<u8> = (0..=255u8).collect();
+    let r = row(1, 1, 1, all.clone());
+    assert_eq!(parse_row(&serialize_row(&r), 1).unwrap().block, all);
+}
+
+// REQ: OA-REG-018
+#[test]
+fn missed_scans_with_no_usable_period_are_zero() {
+    assert_eq!(missed_scans(Some(T0), 0, T0 + 5), 0);
+    assert_eq!(missed_scans(Some(T0), -1, T0 + 5), 0);
+    assert_eq!(missed_scans(Some(T0), 1, T0 + 5), 5);
+}
+
+// REQ: OA-REG-017
+#[test]
+fn rows_the_decoder_cannot_place_are_counted_in_the_field_that_names_why() {
+    let s = sites();
+    let mut c = SensorCounts::default();
+    let t = T0 + 60_000_000_000;
+    let with = |f: fn(&mut Cat048)| {
+        let mut rec = Cat048 {
+            source: SourceId { sac: 1, sic: 0 },
+            time_of_day: Some(oa_asterix::ms_to_time128(
+                u32::try_from((t / 1_000_000) % 86_400_000).unwrap(),
+            )),
+            descriptor: Some(Trd048 {
+                typ: 2,
+                simulated: true,
+                ..Trd048::default()
+            }),
+            polar: Some(Polar {
+                rho: 2000,
+                theta: 1000,
+            }),
+            ..Cat048::default()
+        };
+        f(&mut rec);
+        encode_block(&Block::Cat048(vec![rec])).unwrap()
+    };
+    // No position, no time (twice each, so a repeated count cannot pass as one).
+    for _ in 0..2 {
+        assert!(!admit_row(
+            &s,
+            &row(t, 1, 0, with(|r| r.polar = None)),
+            &mut c
+        ));
+        assert!(!admit_row(
+            &s,
+            &row(t, 1, 0, with(|r| r.time_of_day = None)),
+            &mut c
+        ));
+    }
+    assert_eq!((c.missing_position, c.missing_time), (2, 2));
+    // A receipt the tracker's clock cannot hold is outside every window.
+    for _ in 0..2 {
+        assert!(!admit_row(&s, &row(i64::MAX, 1, 0, with(|_| {})), &mut c));
+    }
+    assert_eq!(c.outside_window, 2);
+    assert_eq!(c.rows, 6);
+    assert_eq!(
+        c.refused(),
+        c.rows - c.plots,
+        "every refused row is counted once"
+    );
+}
+
+// REQ: OA-REG-008
+#[test]
+fn a_line_that_only_starts_like_a_radar_row_is_an_ordinary_line() {
+    let table = sites_text(&[A]);
+    let mut text = recording(&table, &sha_hex(table.as_bytes()), &[]);
+    text.push_str("RADARX\tnot a radar row\nRADAR no tab\nRADAR\n");
+    let side = split(&text, loader(&table)).unwrap();
+    assert_eq!(side.row_count(), 0);
+    assert_eq!(
+        side.core_text(),
+        "OA-RS\t1\nRADARX\tnot a radar row\nRADAR no tab\nRADAR\n"
+    );
+}
+
+// REQ: OA-REG-004
+#[test]
+fn the_row_cap_refuses_the_row_past_it_with_the_count() {
+    let table = sites_text(&[A]);
+    let rows: Vec<String> = (0..3)
+        .map(|i| serialize_row(&row(T0 + i, 1, 0, block(1, 0, T0, 2000, None))))
+        .collect();
+    let text = recording(&table, &sha_hex(table.as_bytes()), &rows);
+    assert_eq!(
+        split_capped(&text, loader(&table), 3).unwrap().row_count(),
+        3
+    );
+    assert_eq!(
+        split_capped(&text, loader(&table), 2).unwrap_err(),
+        RadarInputError::TooManyRows { rows: 3, limit: 2 }
+    );
+}
+
+// REQ: OA-REG-004
+#[test]
+fn the_frame_table_cap_is_exact_and_the_counts_and_trailer_are_whole() {
+    let table = sites_text(&[A, B, C]);
+    let rows = [
+        serialize_row(&row(T0, 1, 0, block(1, 0, T0, 2000, None))),
+        serialize_row(&row(T0 + 1, 1, 0, block(1, 0, T0 + 1, 2000, None))),
+    ];
+    let side = split(
+        &recording(&table, &sha_hex(table.as_bytes()), &rows),
+        loader(&table),
+    )
+    .unwrap();
+    let mut probe = RadarFrames::new(&side);
+    probe.publish_frame(1, T0 + 1).unwrap();
+    let size = probe.out.len();
+    // The cap equal to the table's size passes; one byte under refuses, with that size.
+    let mut exact = RadarFrames::new(&side).with_frames_cap(size);
+    assert!(exact.publish_frame(1, T0 + 1).is_ok());
+    let mut under = RadarFrames::new(&side).with_frames_cap(size - 1);
+    assert_eq!(
+        under.publish_frame(1, T0 + 1).unwrap_err(),
+        RadarInputError::FramesFull {
+            bytes: size,
+            limit: size - 1,
+            frame: 1
+        }
+    );
+    // The counts are readable in table order and are exact; the trailer names seen and unseen.
+    let c = exact.counts();
+    assert_eq!(c.len(), 3);
+    assert_eq!((c[0].rows, c[0].plots), (2, 2));
+    assert_eq!((c[1].rows, c[2].rows), (0, 0));
+    let text = exact.finish();
+    assert!(text.ends_with("END\t1\t2\t0\t0\t1\t2\n"), "{text}");
 }

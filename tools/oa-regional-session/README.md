@@ -295,7 +295,7 @@ RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block hol
   input limit of 768 MiB. A whole-US hour of the 543-site grid is about 7.0 million rows: the
   measured 10-minute run is 1,170,682 rows in 79.8 MB (68.2 bytes a row), so an hour is about 479
   MB, which leaves about 326 MB for ordinary rows (the importer's own hour output limit is 256
-  MiB). `radar-frames.tsv` for such an hour is about 190 MB at 543 sensors and 3,600 frames. The
+  MiB). `radar-frames.tsv` for such an hour is estimated at about 180 MB (543 sensors, 3,600 frames, about 90 bytes a line; not measured). The
   default 16 MiB profile does not hold a whole-US hour of radar; the recorded-hour profile does.
 * **Importer.** `regional-recording-import ... --radar-sites sites.tsv --radar-cat048 FILE ...
   [--no-adsb]` also writes `radar-recording.tsv` (the version-2 recording), `radar-report.tsv`

@@ -1,7 +1,7 @@
 //! Radar rows in a session's input (R3): the session computes the same with and without them,
 //! publishes per-sensor counts and feed state each frame, and refuses a wrong site table before
 //! it creates any output.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 mod common;
 use common::RunCopiedBinary;
