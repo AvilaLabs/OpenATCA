@@ -1816,7 +1816,7 @@ fn unloaded(count: u32) -> ProbeBanner {
 
 // The probe's degraded line says how many pairs were left out, in the singular for one, and
 // shows a count past 999,999 as the cap with a plus; no pairs left out is no line.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_probe_degraded_line_counts_the_pairs_left_unevaluated() {
     assert_eq!(
@@ -1841,7 +1841,7 @@ fn the_probe_degraded_line_counts_the_pairs_left_unevaluated() {
 }
 
 // The unloaded-volume line counts the volumes the session did not load, with the same cap.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_probe_sua_line_counts_the_special_use_volumes_not_loaded() {
     assert_eq!(
@@ -1866,7 +1866,7 @@ fn the_probe_sua_line_counts_the_special_use_volumes_not_loaded() {
 
 // A probe that did all its work and loaded everything draws nothing; each state, and both, draw
 // their own lines on the banner, counted in the stats.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
     let (states, inhibits, feeds) = well();
@@ -1898,7 +1898,7 @@ fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
 }
 
 // The probe lines follow the nets' lines and come before the feeds'.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
     let (mut states, inhibits, mut feeds) = well();
@@ -1929,7 +1929,7 @@ fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
 
 // The longest probe lines are inside the width the reserved header is sized for, and the banner has
 // room for every line the build can write.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
     assert_eq!(

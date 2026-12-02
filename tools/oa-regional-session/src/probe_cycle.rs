@@ -1,4 +1,4 @@
-//! Conflict-probe cycle over the active flight table (shell, A8; OA-REG-060).
+//! Conflict-probe cycle over the active flight table (shell, A8; OA-REG-073).
 //!
 //! The session runs this on a fixed cycle: every `PROBE_CYCLE_FRAMES` frames, which at the
 //! session's one-second frame cadence is one cycle per 4.8-second sensor scan period, rounded up
@@ -1306,7 +1306,7 @@ mod tests {
         cycle_with(flights, capacity, 64, volumes)
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn every_sua_refusal_has_its_own_count() {
         let mut counts = SuaRefusalCounts::default();
@@ -1337,7 +1337,7 @@ mod tests {
 
     // Tracks from different state epochs are not compared as if they were simultaneous: the
     // pair is counted refused, and each flight is still probed on its own.
-    // REQ: OA-ENC-023, OA-REG-060
+    // REQ: OA-ENC-023, OA-REG-073
     #[test]
     fn a_pair_from_different_track_epochs_is_refused_and_counted() {
         let points = [point(200_000_000)];
@@ -1360,7 +1360,7 @@ mod tests {
 
     // Both of a closing pair's rows carry the other flight, and a third flight that never
     // closes on either is not named.
-    // REQ: OA-ENC-023, OA-REG-060
+    // REQ: OA-ENC-023, OA-REG-073
     #[test]
     fn a_closing_pair_names_each_other_and_a_third_is_not_named() {
         let (east, west, away) = (
@@ -1391,7 +1391,7 @@ mod tests {
         assert!(named(1).contains(&1));
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn flights_past_the_capacity_are_listed_as_over_capacity_in_table_order() {
         let points = [point(200_000_000)];
@@ -1420,7 +1420,7 @@ mod tests {
     }
 
     // The probe's capacity is the session's own flight-table ceiling.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_probe_capacity_is_the_session_flight_table_ceiling() {
         assert_eq!(MAX_PROBE_FLIGHTS, 8_192);
@@ -1435,7 +1435,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn spans_meet_agrees_with_a_brute_force_check_over_every_small_case() {
         for a_min in -4..=4i64 {
@@ -1458,7 +1458,7 @@ mod tests {
     }
 
     // The cosine bound only ever widens the longitude reach.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_cosine_bound_never_exceeds_the_true_cosine() {
         for tenth_degree in 0..=800i64 {
@@ -1483,7 +1483,7 @@ mod tests {
     }
 
     // The cosine steps, pinned at each edge: a step at or below the edge, one unit above it.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_cosine_steps_hold_at_each_edge() {
         let steps = [
@@ -1525,7 +1525,7 @@ mod tests {
     }
 
     // The polar and antimeridian guards switch on one unit past their limits, not at them.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_polar_and_antimeridian_guards_switch_on_just_past_their_limits() {
         let edge_lat = PREFILTER_MAX_LAT_E7 - reach_lat_e7();
@@ -1561,7 +1561,7 @@ mod tests {
     }
 
     // Boxes that just touch the reach are probed; boxes that just miss it are not, on each axis.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn boxes_exactly_at_the_reach_are_probed_and_one_unit_beyond_are_not() {
         // The reach is the development values widened: 1.1 of each, plus a margin.
@@ -1602,7 +1602,7 @@ mod tests {
     }
 
     // An unknown altitude, a polar box and a box near the antimeridian are always probed.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn unbounded_altitude_poles_and_the_antimeridian_are_never_prefiltered() {
         let far_alt = box_at(0, 0, 10_000_000);
@@ -1631,7 +1631,7 @@ mod tests {
 
     // A box is the extent of the sampled path, so pairs far apart in height are prefiltered and
     // pairs at one height are not.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_flights_box_is_its_paths_extent_and_height_separates_pairs() {
         let points = [point(200_000_000)];
@@ -1712,7 +1712,7 @@ mod tests {
 
     // The prefilter never skips a pair the full probe alerts on. Random synthetic pairs near each
     // other (so many alert) and far apart (so many are skipped) are run through both.
-    // REQ: OA-ENC-023, OA-REG-060
+    // REQ: OA-ENC-023, OA-REG-073
     #[test]
     fn the_prefilter_never_skips_a_pair_the_full_probe_alerts_on() {
         let mut rng = Lcg(0x5eed_0001);
@@ -1751,7 +1751,7 @@ mod tests {
 
     // A pair whose closest approach is just inside the horizontal value alerts and is probed;
     // just outside it is clear; the reach leaves room on both sides.
-    // REQ: OA-ENC-023, OA-REG-060
+    // REQ: OA-ENC-023, OA-REG-073
     #[test]
     fn a_pair_just_inside_and_just_outside_the_horizontal_value_is_probed() {
         let points = [point(200_000_000)];
@@ -1825,7 +1825,7 @@ mod tests {
 
     // Exactly at the budget every pair is evaluated and the cycle is complete; one over, one pair
     // is deferred, the cycle is degraded with that count, and both its flights say so.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_cycle_exactly_at_the_pair_budget_is_complete_and_one_over_is_degraded() {
         let points = [point(200_000_000)];
@@ -1851,7 +1851,7 @@ mod tests {
 
     // Over budget the pairs of smallest separation are evaluated first, wherever they are in the
     // table.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
         let points = [point(200_000_000)];
@@ -1870,7 +1870,7 @@ mod tests {
     }
 
     // Equal separations are broken by the lower flight address, then the higher.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn equal_separations_are_broken_by_the_lower_address_then_the_higher() {
         let points = [point(200_000_000)];
@@ -1901,7 +1901,7 @@ mod tests {
 
     // A deferred pair is never reported clear: with no budget a converging pair has no alert and
     // no clear count, and each of its flights says its pairs were not evaluated.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_deferred_converging_pair_is_never_reported_clear() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1933,7 +1933,7 @@ mod tests {
     }
 
     // A flight's not-evaluated entry sorts after its dated alerts and its unresolved ones.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_not_evaluated_entry_is_listed_after_dated_and_unresolved_alerts() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1959,7 +1959,7 @@ mod tests {
     }
 
     // Flights far apart are prefiltered, not deferred, and do not use the budget.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn prefiltered_pairs_do_not_use_the_pair_budget() {
         let points = [point(200_000_000)];
@@ -1976,7 +1976,7 @@ mod tests {
 
     // The ordering key: the separation of the current positions, east-west scaled by the cosine
     // step of the mean latitude, across the antimeridian the short way.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_separation_key_orders_by_north_south_and_scaled_east_west_distance() {
         let at = |lat: i32, lon: i32| FlightNow {
@@ -2036,7 +2036,7 @@ mod tests {
         cycle_of(&[entry(&a)], 10, &[volume])
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_continuous_volume_gives_a_predicted_entry_and_an_inactive_one_none() {
         let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Continuous));
@@ -2051,7 +2051,7 @@ mod tests {
     }
 
     // RULESET S1: a volume of unknown schedule is never read as no conflict.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_path_entering_a_volume_of_unknown_schedule_carries_an_entry_marked_unknown() {
         let cycle = crossing_cycle(volume_of(crossing_area(), SuaSchedule::Unknown));
@@ -2086,7 +2086,7 @@ mod tests {
     }
 
     // Each other airspace refusal on the flight's path is listed on its row with its reason.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn every_airspace_refusal_on_a_flights_path_is_listed_with_its_reason() {
         // An altitude the volume does not give.
@@ -2161,7 +2161,7 @@ mod tests {
     }
 
     // A flight whose path box misses a volume's box is not queried; the skip is counted.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_volume_far_from_the_path_is_prefiltered_and_counted() {
         let far = area_of(&[
@@ -2181,7 +2181,7 @@ mod tests {
 
     // A path near the antimeridian is never excluded by a volume's box; one just inside the limit
     // is, and the margin around the volume's box is honoured on each side.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn box_misses_volume_has_a_margin_and_an_antimeridian_guard() {
         let area = crossing_area();
@@ -2225,7 +2225,7 @@ mod tests {
 
     // The volume's box edges are exact integers: a path point on the edge is not excluded, one
     // unit outside is, on each of the four sides.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn box_misses_volume_is_exact_at_each_edge() {
         let area = crossing_area();
@@ -2248,7 +2248,7 @@ mod tests {
     }
 
     // Alerts sort soonest first with the unresolved ones last.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn unresolved_airspace_results_are_listed_after_dated_ones() {
         let points = [point(200_000_000)];
@@ -2327,7 +2327,7 @@ mod tests {
         crate::cli::synthetic_model().unwrap()
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn volumes_come_from_the_models_special_use_boundaries_with_the_schedule_the_source_gives() {
         let mut m = base_model();
@@ -2439,7 +2439,7 @@ mod tests {
         assert_eq!(sua_volumes_from_model(&base_model()).volumes.len(), 0);
     }
 
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn volumes_beyond_the_capacity_are_counted_not_dropped() {
         let mut m = base_model();
@@ -2478,7 +2478,7 @@ mod tests {
     }
 
     // One core-second over the seven microseconds a solve costs at twice the margin.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_cycle_ceiling_is_one_core_second_over_the_doubled_solve_cost() {
         assert_eq!(MAX_PROBE_SOLVES_PER_CYCLE, 71_428);
@@ -2861,7 +2861,7 @@ mod tests {
     // prefilter says clear, the full probe says clear too. Near-tangent pairs just outside and just
     // inside the reach, both hemispheres, and the antimeridian are drawn. Reports the looseness:
     // pairs the prefilter passed that the probe then found clear.
-    // REQ: OA-REG-064
+    // REQ: OA-REG-074
     #[test]
     fn the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear() {
         let rounds: u32 = 100_000;
@@ -2987,7 +2987,7 @@ mod tests {
     // floats to the bit, equals the result of solving every segment, on the property test's
     // 100,000 pairs and 40,000 pairs that start further apart. Reports how often a segment is
     // skipped, so the test is known to exercise skipping.
-    // REQ: OA-REG-064
+    // REQ: OA-REG-074
     #[test]
     fn skipping_segments_never_changes_the_probes_result() {
         fn same(a: &ProbeResult, b: &ProbeResult) -> bool {
@@ -3051,7 +3051,7 @@ mod tests {
 
     // Paths that overlap in the plane but are never together are counted as prefiltered by segment
     // boxes, not probed and not deferred, and the cycle stays complete.
-    // REQ: OA-REG-064
+    // REQ: OA-REG-074
     #[test]
     fn pairs_clear_at_every_shared_instant_are_prefiltered_not_deferred() {
         let points = [point(200_000_000)];
@@ -3082,7 +3082,7 @@ mod tests {
 
     // A pair costs the samples of its timeline, so one with route vertices uses more of the budget
     // than the 41-sample pair, and a pair that does not fit is deferred whole, never half-run.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_pair_costs_the_samples_of_its_timeline() {
         let a_route = vertex_route(20, 0);
@@ -3159,7 +3159,7 @@ mod tests {
     // the budget: more pairs are evaluated than their worst cases would allow, the first pair that
     // does not fit is exactly one that needs one more solve, and a cycle never charges more than its
     // budget.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_pair_that_skipped_segments_leaves_its_unspent_budget_to_the_next_pairs() {
         let specs = flying_apart();
@@ -3206,7 +3206,7 @@ mod tests {
 
     // Pairs that skip nothing are charged their whole worst case: a cycle of near-parallel pairs
     // charges exactly the solves of their timelines, and the budget sizes the number evaluated.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_pair_that_skips_nothing_is_charged_all_its_solves() {
         let points = [point(200_000_000)];
@@ -3218,7 +3218,7 @@ mod tests {
 
     // A flight no bucket can hold is paired with every other flight, counted on the cycle, and its
     // pairs are still tested and still evaluated.
-    // REQ: OA-REG-064
+    // REQ: OA-REG-074
     #[test]
     fn an_off_grid_flight_is_counted_and_still_paired() {
         let points = [point(200_000_000)];
@@ -3241,7 +3241,7 @@ mod tests {
     }
 
     // The workspace reports the capacity it was sized with.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_workspace_reports_its_capacity() {
         assert_eq!(ProbeWorkspace::new(7, 3).capacity(), 7);
@@ -3250,7 +3250,7 @@ mod tests {
 
     // A later pair that ties the kept pair on separation and has the lower address replaces it, and
     // a closer later pair replaces a farther kept one; the selection never exceeds the budget.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn a_later_closer_or_tied_lower_pair_replaces_the_kept_pair_within_the_budget() {
         let points = [point(200_000_000)];

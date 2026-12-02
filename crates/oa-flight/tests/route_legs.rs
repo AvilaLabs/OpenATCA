@@ -148,7 +148,7 @@ fn about_a_degree(metres: f64, degrees: f64) -> bool {
 
 // Each entry is a length in metres from where the flight is, then along the route; the count is
 // the points from the active one on.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn route_leg_lengths_are_the_metres_from_the_flight_then_along_the_route() {
     // The flight is at 1 N, 1 E; the route runs due east along 1 N to 2 E, then north to 3 N,
@@ -185,7 +185,7 @@ fn route_leg_lengths_are_the_metres_from_the_flight_then_along_the_route() {
 }
 
 // A refused input and a buffer too short for the legs give none; one just long enough gives all.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn no_leg_lengths_for_a_refused_input_or_a_short_buffer() {
     let route = [
@@ -206,7 +206,7 @@ fn no_leg_lengths_for_a_refused_input_or_a_short_buffer() {
 
 // Looking the lengths up gives the very samples computing them does, from every point on the
 // route, over a route of many legs of different lengths; a slice of the wrong length is ignored.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn supplied_leg_lengths_give_the_same_samples_as_computing_them() {
     let mut route: Vec<RoutePoint> = (1..=30usize)

@@ -1825,7 +1825,7 @@ mod banner_tests {
     // The reserved header is as wide as the widest line the banner can show, the 96-character
     // degraded net line at x=8, size=8 with the renderer's padding, and no narrower: it is the
     // maximum itself, and no probe line passes it.
-    // REQ: OA-REG-060
+    // REQ: OA-REG-073
     #[test]
     fn the_reserved_header_is_as_wide_as_the_widest_banner_line() {
         let plan = crate::core::status_strip::regional_status_plan().unwrap();

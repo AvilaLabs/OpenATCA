@@ -947,7 +947,7 @@ pub struct RegionalFrame {
     /// Bounded address-join counts for the exact rendered frame; unavailable other-centre keys
     /// remain separately represented by `flight_data_unavailable`.
     pub flight_correlation: FlightCorrelationSummary,
-    /// The conflict-probe cycle's aircraft list; `Some` only on cycle frames (OA-REG-060).
+    /// The conflict-probe cycle's aircraft list; `Some` only on cycle frames (OA-REG-073).
     pub conflict_probe: Option<ProbeCycle>,
     pub flight_report: FlightDriverReport,
     pub refused_legacy_route_events: u64,

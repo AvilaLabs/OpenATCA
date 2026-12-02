@@ -1,4 +1,4 @@
-//! The conflict-probe cycle and aircraft list the regional session publishes (A8, OA-REG-060).
+//! The conflict-probe cycle and aircraft list the regional session publishes (A8, OA-REG-073).
 //! The separation values are the probe's development values, not facility minima.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -247,7 +247,7 @@ fn volume(schedule: SuaSchedule) -> SuaVolume {
     }
 }
 
-// REQ: OA-ENC-023, OA-REG-060
+// REQ: OA-ENC-023, OA-REG-073
 #[test]
 fn the_probe_runs_on_every_fifth_frame_and_not_between() {
     assert_eq!(PROBE_CYCLE_FRAMES, 5);
@@ -269,7 +269,7 @@ fn the_probe_runs_on_every_fifth_frame_and_not_between() {
 
 // Two flights flying toward each other on one airway close at 200 m/s from the gap between
 // their tracks; the first loss is when that gap reaches the development horizontal value.
-// REQ: OA-ENC-023, OA-REG-060
+// REQ: OA-ENC-023, OA-REG-073
 #[test]
 fn converging_flights_each_get_one_alert_at_the_expected_time() {
     let mut engine = runtime();
@@ -320,7 +320,7 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
     );
 }
 
-// REQ: OA-ENC-023, OA-REG-060
+// REQ: OA-ENC-023, OA-REG-073
 #[test]
 fn flights_flying_apart_or_far_apart_get_no_alert() {
     let mut engine = runtime();
@@ -346,7 +346,7 @@ fn flights_flying_apart_or_far_apart_get_no_alert() {
     assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
 }
 
-// REQ: OA-ENC-023, OA-REG-060
+// REQ: OA-ENC-023, OA-REG-073
 #[test]
 fn a_flight_through_active_airspace_alerts_and_the_same_airspace_inactive_does_not() {
     let flight = east_flight(1, 41.0, -87.0);
@@ -436,7 +436,7 @@ fn a_flight_through_active_airspace_alerts_and_the_same_airspace_inactive_does_n
     assert_eq!(cycle.sua_refused.unknown_schedule, 1);
 }
 
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn volumes_are_bounded_and_a_refused_set_leaves_the_held_volumes() {
     let mut engine = runtime();
@@ -459,7 +459,7 @@ fn volumes_are_bounded_and_a_refused_set_leaves_the_held_volumes() {
     assert_eq!(row(cycle, 0xabc101).alerts.len(), MAX_PROBE_SUA_VOLUMES);
 }
 
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn an_unprobeable_flight_is_counted_with_its_reason_and_listed() {
     let ok = east_flight(1, 41.0, -87.0);
@@ -495,7 +495,7 @@ fn an_unprobeable_flight_is_counted_with_its_reason_and_listed() {
     );
 }
 
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn the_cycle_is_deterministic_and_repeats_on_the_next_cycle() {
     let specs = [
@@ -526,7 +526,7 @@ fn the_cycle_is_deterministic_and_repeats_on_the_next_cycle() {
 
 // The runtime matches a flight view to a track only for an active or departed plan, so a
 // proposed plan is not an active flight and has no row.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn a_proposed_plan_is_not_an_active_flight() {
     let active = east_flight(1, 41.0, -87.0);
@@ -543,7 +543,7 @@ fn a_proposed_plan_is_not_an_active_flight() {
 }
 
 // A pair alert that comes before an airspace entry is listed first, whichever was found first.
-// REQ: OA-ENC-023, OA-REG-060
+// REQ: OA-ENC-023, OA-REG-073
 #[test]
 fn a_flights_alerts_are_listed_soonest_first() {
     let a = east_flight(1, 41.0, -87.0);
@@ -643,7 +643,7 @@ fn banner_notices(frame: &RegionalFrame) -> Vec<&str> {
 
 // A degraded probe cycle reaches the safety banner text, on the cycle frame and the frames after it
 // until a complete cycle; a complete cycle shows no notice.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
     // Ten flights that pass the prefilter make 45 pairs. With the budget lowered to five of the
@@ -698,7 +698,7 @@ fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
 
 // A special-use volume the session could not load is counted and shown on the safety banner from the first
 // frame, with or without a degraded cycle.
-// REQ: OA-REG-060
+// REQ: OA-REG-073
 #[test]
 fn an_unloaded_special_use_volume_reaches_the_safety_banner_text() {
     let mut engine = runtime_with_unloadable_sua();

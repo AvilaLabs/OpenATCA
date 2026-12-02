@@ -93,13 +93,6 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-040** The frame index and compact report carry the track feed state, the track, CA and
   MSAW product states, the withheld counts, source clock regressions, off-map alerts and the CA work
   and input shortfalls.
-- **OA-REG-060** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
-  trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
-  at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
-  worst pair with a twofold margin. Pairs are evaluated closest first, and a pair not evaluated in a
-  cycle is never reported clear. While any pair is left out, the safety banner shows
-  `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
-  `PROBE: SUA NOT LOADED (<k>)`.
 - **OA-REG-061** The `scale_tracks` profile holds 12,288 simultaneous tracks. On the pinned
   10,000-aircraft load, every frame keeps all 10,000 tracks with every loss and refusal count at
   zero, and a 60 s receipt gap at that load is accepted. Drawing the scope at this load is not
@@ -200,7 +193,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   event-count limit, a receipt out of order, a sealed time, or a source time after its receipt still
   stops the run. The `run` command and operator replay follow this; the strict parser is
   unchanged.
-- **OA-REG-063** A pair that the probe's prefilters leave out (the cell index, the whole-horizon box test
+- **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
+  trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
+  at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
+  worst pair with a twofold margin. Pairs are evaluated closest first, and a pair not evaluated in a
+  cycle is never reported clear. While any pair is left out, the safety banner shows
+  `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
+  `PROBE: SUA NOT LOADED (<k>)`.
+- **OA-REG-074** A pair that the probe's prefilters leave out (the cell index, the whole-horizon box test
   and the per-segment box test) is one the full probe would report clear. Skipping a segment inside the
   probe never changes any value the probe reports. Each prefilter's reach is derived from the probe's
   separation with a stated margin. A flight whose position or trajectory defeats a prefilter (near a
