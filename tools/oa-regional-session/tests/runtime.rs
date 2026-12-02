@@ -1534,3 +1534,89 @@ fn a_one_sided_outage_needs_no_declared_gap_and_shows_down() {
     .expect_err("a 61 s gap with the flight feed up is not declared");
     assert!(error.contains("frame gap"), "{error}");
 }
+
+fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, String) {
+    (
+        oa_sha256::to_hex(&oa_sha256::sha256(format!("{frame:#?}").as_bytes())),
+        oa_sha256::to_hex(&frame.surveillance.frame_sha256),
+    )
+}
+
+// Byte-identity pin for the FlightEvidence memory cut. The expected values were recorded on
+// origin/main at c0fb688 (before the profile table and refusal codes existed): the SHA-256 of each
+// frame's full `{:#?}` evidence text (the text the CLI and operator write and hash into receipts)
+// and the rendered-frame SHA-256. Evidence rows, refusal texts and profiles must print unchanged.
+// REQ: OA-REG-014
+#[test]
+fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
+    let mut frames = Vec::new();
+    frames.push(("baseline", confirmed(&mut runtime())));
+    frames.push((
+        "opt_in",
+        confirmed_with_performance(&[performance_for(first_flight_key())]),
+    ));
+    let mut mismatched_key = first_flight_key();
+    mismatched_key.plan_id[0] ^= 1;
+    frames.push((
+        "mismatched_key",
+        confirmed_with_performance(&[performance_for(mismatched_key)]),
+    ));
+    let envelope = performance_for(first_flight_key());
+    frames.push((
+        "duplicate",
+        confirmed_with_performance(&[envelope, envelope]),
+    ));
+    let mut engine = runtime();
+    confirmed(&mut engine);
+    let changed = ReceiptBatch {
+        receipt_ns: 3 * SECOND,
+        source_clock_regressions: 0,
+        events: vec![row(
+            3 * SECOND,
+            9,
+            "FLIGHT",
+            1,
+            0xabc101,
+            "FLIGHT\tPLAN\tPLAN00000003\t2",
+        )],
+    };
+    frames.push(("plan_changed", regional_step(&mut engine, &changed).unwrap()));
+    let mut bare = runtime();
+    for second in [1, 2] {
+        let frame = regional_step(
+            &mut bare,
+            &ReceiptBatch {
+                receipt_ns: second * SECOND,
+                source_clock_regressions: 0,
+                events: vec![row(
+                    second * SECOND,
+                    second as u64,
+                    "SURVEILLANCE",
+                    0,
+                    0xabc101,
+                    "POS\t410000000\t-870000000\t10000\t0\t0\t0",
+                )],
+            },
+        )
+        .unwrap();
+        if second == 2 {
+            frames.push(("unknown_flight", frame));
+        }
+    }
+    let actual: Vec<String> = frames
+        .iter()
+        .map(|(name, frame)| {
+            let (text, rendered) = frame_pin(frame);
+            format!("{name} {text} {rendered}")
+        })
+        .collect();
+    let expected: [&str; 6] = [
+        "baseline a4b99407229f6e6bca27931b53c6ab3b7263801e1a2ef4d73e4557f02513cb96 546aa9ea5e1a7f4330107dbcced92873661b9b33f5b83f3555c342424dd7ace5",
+        "opt_in d6ae8fae484ce3dbe810028337b8cb8c33f3ef4064813964ae4f876a5f553ec7 546aa9ea5e1a7f4330107dbcced92873661b9b33f5b83f3555c342424dd7ace5",
+        "mismatched_key ab11be7085dfb9da4f167e0678c4561b380746e0e9bfce75e59ae53b4ee25abb 546aa9ea5e1a7f4330107dbcced92873661b9b33f5b83f3555c342424dd7ace5",
+        "duplicate 1b7c2c42069c9b95f5f4e8406c456839679b563b5720a443e5a3351441a3f926 546aa9ea5e1a7f4330107dbcced92873661b9b33f5b83f3555c342424dd7ace5",
+        "plan_changed c18abdc8d594f1677d1c698ed7bbdac600c42c2e35ae5a0c309b81df688c3d4f 644341e9276e8bdc7ec877c013dc5b8cda1d12e69ea84a5e725ec9537aa80ecb",
+        "unknown_flight 51876e513349d179fc2612576d048f101b9f4651d9f498938487e1671cb9aa8c af1c016a99ffe13d459fe23a89ca59c36dce84b309142e59c6c15a4449d79daf",
+    ];
+    assert_eq!(actual, expected, "{actual:#?}");
+}
