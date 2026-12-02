@@ -152,6 +152,21 @@ fn plan_found_alone(result: FlightViewResult) -> bool {
     result.claimants == 1 && result.views_written == 1
 }
 
+/// The assigned and interim altitudes the altitude conformance check judges a flight against, feet:
+/// each only as one level. A cleared or never-stated interim altitude leaves the assigned one as
+/// the reference; any other interim form (a block, VFR, at a fix) is authoritative but not one
+/// level, so nothing is judged.
+fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
+    let level = |altitude: &flight::SharedAltitude| {
+        (altitude.form == oa_flight::ALT_SIMPLE).then_some(altitude.a_ft)
+    };
+    match view.interim.form {
+        oa_flight::ALT_NONE | oa_flight::ALT_NIL => (level(&view.assigned), None),
+        oa_flight::ALT_SIMPLE => (level(&view.assigned), level(&view.interim)),
+        _ => (None, None),
+    }
+}
+
 /// Whether a flight plan claims the aircraft but the block does not show it, so the block says
 /// so with `FP?` and an aircraft with a plan never looks like one with none (S1). `identity_matched`
 /// is [`flight_identity_matches`] for the plan found, in any plan state.
@@ -537,6 +552,7 @@ impl RegionalRunProfile {
                 ifr_airports_only: false,
                 fixes_to_view_range: false,
                 frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
+                scope_unit: None,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -2913,6 +2929,7 @@ fn execute(
                     )
                 });
             let view = candidate.filter(|_| identity_corroborated);
+            let conformance_levels = view.map_or((None, None), |row| conformance_levels(&row));
             let detail = traffic_detail_for_current_view(
                 observed,
                 result,
@@ -2941,6 +2958,11 @@ fn execute(
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+                assigned_ft: conformance_levels.0,
+                interim_ft: conformance_levels.1,
+                owner_unit: view
+                    .map(|row| row.owner_unit)
+                    .filter(|owner| *owner != [0; 8]),
             })
         };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(

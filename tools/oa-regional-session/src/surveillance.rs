@@ -5,6 +5,7 @@ use crate::block_grid::{
     BlockGrid, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED, BLOCK_KIND_PRIORITY,
     BLOCK_KIND_SYMBOL,
 };
+use crate::block_marks::{flash_clock_ns, scene_marks, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::track_counts::{
     alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
@@ -26,15 +27,16 @@ use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    block_span, doubt_tags_present, is_tag_line, policy_flags, targets_columns, BlockSpans,
-    TrafficGround, DEFAULT_STYLE, LAYER_BLOCK, LAYER_EMERGENCY, MAX_BLOCK_LINES,
+    block_span, doubt_tags_present, flash_at, is_tag_line, policy_flags, targets_columns,
+    AlertState, BlockAlertMark, BlockMarks, BlockSpans, TrafficGround, DEFAULT_STYLE, LAYER_BLOCK,
+    LAYER_EMERGENCY, MAX_BLOCK_LINES,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::adapt::{row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
-    replay_build_with_overlays, replay_new_with_top_inset, replay_raster, Replay, ReplayConfig,
-    ReplaySafety,
+    replay_build_prepared, replay_new_with_top_inset, replay_prepare, replay_raster, Replay,
+    ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add, store_finish};
@@ -45,6 +47,7 @@ use oa_track::{
     TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
     NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
+use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
@@ -280,6 +283,10 @@ pub struct SurveillanceProfile {
     /// The picture is frozen, and the data age is in the alert colour, when the newest track
     /// update is at least this old. Positive.
     pub frozen_limit_ns: i64,
+    /// The position this scope is (OA-DSP-104), named as a flight view names its owner. A
+    /// corroborated flight owned by this unit draws as owned (white, full block), another unit's as
+    /// not owned (green, limited block); `None` draws no ownership.
+    pub scope_unit: Option<[u8; 8]>,
 }
 
 /// Explicit timing configuration for report confirmation and track retention.
@@ -311,6 +318,7 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     ifr_airports_only: false,
     fixes_to_view_range: false,
     frozen_limit_ns: DEFAULT_FROZEN_LIMIT_NS,
+    scope_unit: None,
 };
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
@@ -337,6 +345,15 @@ pub struct ObservedTrack {
     pub r95_mm: u32,
 }
 const _: () = assert!(core::mem::size_of::<ObservedTrack>() == 48);
+
+/// One track's altitude conformance: the memory, the newest measurement it has folded in (the
+/// decision runs once for each track update, not once a frame) and the alert it gave.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AltConformSlot {
+    source_ns: i64,
+    mem: AltConformMem,
+    alert: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurveillanceConfig {
@@ -399,6 +416,10 @@ pub struct Surveillance {
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// The altitude conformance memory of each track with an assigned or interim altitude, by
+    /// address and never more than the profile's track capacity; an entry goes with its track, so
+    /// a slot the tracker reuses starts from nothing.
+    alt_conform: BTreeMap<u32, AltConformSlot>,
     ground_transitions: BTreeMap<u32, GroundCausality>,
     ground_transitions_applied: u64,
     ground_transitions_unmatched: u64,
@@ -501,6 +522,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "track_callsigns map",
         core::mem::size_of::<u32>() + core::mem::size_of::<TrackCallsignEvidence>(),
         s.track_callsigns.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "alt_conform map",
+        core::mem::size_of::<u32>() + core::mem::size_of::<AltConformSlot>(),
+        s.alt_conform.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
@@ -741,6 +769,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
+        alt_conform: source.alt_conform.clone(),
         ground_transitions: source.ground_transitions.clone(),
         ground_transitions_applied: source.ground_transitions_applied,
         ground_transitions_unmatched: source.ground_transitions_unmatched,
@@ -1121,6 +1150,8 @@ struct ProductCycleContext<'a, 'policy> {
 
 struct ProductCycleOutput {
     traffic_block_policies: Option<Vec<oa_display::core::traffic::TrafficBlockPolicy>>,
+    /// The altitude-deviation tag of each track in `Deviation`, strictly increasing by address.
+    altitude_marks: Vec<BlockAlertMark>,
     msaw: Option<crate::msaw_bridge::RegionalMsawFrame>,
     ca_presented: Vec<oa_ca::Alert>,
     /// Open pairs hidden by an explicit suppression: active, so listed, but never drawn.
@@ -1149,6 +1180,7 @@ struct ScopeRenderContext<'a> {
     ca_suppressed_open: &'a [oa_ca::Alert],
     feeds: &'a [FeedStatus],
     traffic_block_policies: Option<&'a [oa_display::core::traffic::TrafficBlockPolicy]>,
+    altitude_marks: &'a [BlockAlertMark],
     msaw: Option<&'a crate::msaw_bridge::RegionalMsawFrame>,
 }
 
@@ -1528,6 +1560,7 @@ pub fn surveillance_new_with_profile_and_ca(
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
+        alt_conform: BTreeMap::new(),
         ground_transitions: BTreeMap::new(),
         ground_transitions_applied: 0,
         ground_transitions_unmatched: 0,
@@ -2186,6 +2219,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             if after.time_steps_back > before.time_steps_back {
                 s.baro_seen.clear();
                 s.track_callsigns.clear();
+                s.alt_conform.clear();
                 s.ground_transitions.clear();
             } else if after.started > before.started
                 || after.init_implausible > before.init_implausible
@@ -2195,6 +2229,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             {
                 s.baro_seen.remove(&event.identity.aircraft_address);
                 s.track_callsigns.remove(&event.identity.aircraft_address);
+                s.alt_conform.remove(&event.identity.aircraft_address);
             }
             update_position_causality(
                 s,
@@ -3020,6 +3055,58 @@ fn append_msaw_track(
     Ok(())
 }
 
+/// The altitude conformance of every track that has an assigned or interim altitude, run once for
+/// each track update, and the `ALT` mark of each one in `Deviation`. `policies` and `tracks` are
+/// both strictly increasing by address. A track that has left the list takes its memory with it; a
+/// track with no reference holds none.
+fn altitude_deviation_marks(
+    s: &mut Surveillance,
+    tracks: &[ObservedTrack],
+    policies: &[oa_display::core::traffic::TrafficBlockPolicy],
+) -> Vec<BlockAlertMark> {
+    s.alt_conform
+        .retain(|address, _| tracks.binary_search_by_key(address, |t| t.address).is_ok());
+    let mut marks = Vec::new();
+    for policy in policies {
+        let Ok(index) = tracks.binary_search_by_key(&policy.address, |t| t.address) else {
+            continue;
+        };
+        let Some(track) = tracks.get(index) else {
+            continue;
+        };
+        if policy.assigned_ft.is_none() && policy.interim_ft.is_none() {
+            s.alt_conform.remove(&policy.address);
+            continue;
+        }
+        if !s.alt_conform.contains_key(&policy.address)
+            && s.alt_conform.len() >= s.profile.max_tracks
+        {
+            continue;
+        }
+        let slot = s.alt_conform.entry(policy.address).or_default();
+        // A slot with no update folded yet has `source_ns` 0 and no memory: the first update
+        // folds whatever its time, and a later frame with the same update only repeats the alert.
+        let first = slot.mem == AltConformMem::default();
+        if first || slot.source_ns != track.newest_source_ns {
+            let alt = (track.altitude_ft != NONE_I32).then_some(track.altitude_ft);
+            slot.alert =
+                altitude_conform(&mut slot.mem, alt, policy.assigned_ft, policy.interim_ft)
+                    .is_alert();
+            slot.source_ns = track.newest_source_ns;
+        }
+        if slot.alert {
+            marks.push(BlockAlertMark {
+                address: policy.address,
+                conflict: AlertState::None,
+                terrain: AlertState::None,
+                // The decision has no acknowledge input: the tag is solid.
+                altitude: AlertState::Acknowledged,
+            });
+        }
+    }
+    marks
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_>,
@@ -3050,6 +3137,13 @@ fn run_frame_products(
         }
     } else {
         None
+    };
+    let altitude_marks = match traffic_block_policies.as_deref() {
+        Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
+        None => {
+            s.alt_conform.clear();
+            Vec::new()
+        }
     };
     if context.tracks_not_shown > 0 {
         // Rows the tracker lost before they reached the nets: both nets read this cycle as
@@ -3140,6 +3234,7 @@ fn run_frame_products(
         feed_statuses_with_track_period(s, context.time_ns, context.track_health_period_ns)?;
     Ok(ProductCycleOutput {
         traffic_block_policies,
+        altitude_marks,
         msaw,
         ca_presented,
         ca_suppressed_open,
@@ -3248,6 +3343,60 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
+/// The scope frame of the observed tracks: the targets of `store`, the safety layer, the
+/// ownership line and the `ALT` tags of the frame's altitude deviations.
+fn build_scope(
+    s: &mut Surveillance,
+    store: &RowStore,
+    context: &ScopeRenderContext<'_>,
+    newest_track: i64,
+) -> Result<oa_scope_replay::frame::FrameInfo, String> {
+    let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    let scene = if context.include_surveillance {
+        scene_marks(
+            context.ca_presented,
+            context
+                .msaw
+                .into_iter()
+                .flat_map(|frame| frame.open.iter().map(|alert| alert.addr)),
+            context.altitude_marks,
+            context.traffic_block_policies.unwrap_or_default(),
+            s.profile.scope_unit,
+        )
+    } else {
+        SceneMarks::default()
+    };
+    let marks =
+        (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
+            .then(|| BlockMarks {
+                alerts: &scene.alerts,
+                assigned: &scene.assigned,
+                ownership: &scene.ownership,
+                // The session has no acknowledge input: a tag flashes with the frame time for as long as
+                // its alert is open. The altitude tag is solid (acknowledged).
+                flash: flash_at(flash_clock_ns(context.time_ns)),
+                ..BlockMarks::default()
+            });
+    replay_build_prepared(
+        &mut s.scope,
+        &convert,
+        context.time_ns,
+        "REGIONAL RESEARCH",
+        Some(&ReplaySafety {
+            states: &s.states,
+            inhibits: &s.inhibits,
+            feeds: context.feeds,
+            newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
+            frozen_limit_ns: s.profile.frozen_limit_ns,
+            use_reserved_status_header: true,
+            traffic_block_policies: context.traffic_block_policies,
+        }),
+        context.ownership,
+        marks.as_ref(),
+    )
+    .map_err(err)
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -3276,24 +3425,7 @@ fn render_scope_frame(
         }
     }
     let newest_track = tracker_newest_update_ns(&s.tracker);
-    let info = replay_build_with_overlays(
-        &mut s.scope,
-        &store,
-        &Callsigns::default(),
-        context.time_ns,
-        "REGIONAL RESEARCH",
-        Some(&ReplaySafety {
-            states: &s.states,
-            inhibits: &s.inhibits,
-            feeds: context.feeds,
-            newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
-            frozen_limit_ns: s.profile.frozen_limit_ns,
-            use_reserved_status_header: true,
-            traffic_block_policies: context.traffic_block_policies,
-        }),
-        context.ownership,
-    )
-    .map_err(err)?;
+    let info = build_scope(s, &store, &context, newest_track)?;
     let safety_stats = info
         .safety_stats
         .ok_or("regional scope omitted safety-layer accounting")?;
@@ -3903,6 +4035,7 @@ fn surveillance_finish_with_policy(
     )?;
     let ProductCycleOutput {
         traffic_block_policies,
+        altitude_marks,
         msaw,
         ca_presented,
         ca_suppressed_open,
@@ -3941,6 +4074,7 @@ fn surveillance_finish_with_policy(
             ca_suppressed_open: &ca_suppressed_open,
             feeds: &feeds,
             traffic_block_policies: traffic_block_policies.as_deref(),
+            altitude_marks: &altitude_marks,
             msaw: msaw.as_ref(),
         },
     )?;
@@ -7037,6 +7171,144 @@ mod tests {
         event
     }
 
+    /// Runs one track through `steps` frames a second apart, each with its reported altitude and
+    /// the assigned altitude its flight has then; returns, for each frame, the tracker's altitude,
+    /// the count of deviation tracks and whether an `ALT` tag row is on the scope.
+    fn run_alt_conform(steps: &[(i32, Option<i32>)]) -> Result<Vec<(i32, u32, bool)>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        let assigned = std::cell::Cell::new(None);
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: assigned.get(),
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        let mut previous = steps.first().map_or(0, |step| step.0);
+        for (index, &(altitude, assign)) in steps.iter().enumerate() {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            assigned.set(assign);
+            surveillance_begin(&mut s, time)?;
+            let mut event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(altitude),
+            );
+            // The reported climb or descent rate, so the tracker follows a change of level.
+            if let EventKind::Position {
+                vertical_rate_fpm, ..
+            } = &mut event.kind
+            {
+                *vertical_rate_fpm = Some((altitude - previous) * 60);
+            }
+            previous = altitude;
+            surveillance_event(&mut s, &event)?;
+            let frame = surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let tracked = frame.tracks.first().map_or(NONE_I32, |t| t.altitude_ft);
+            let count = frame
+                .traffic_stats
+                .ok_or("scope not rendered")?
+                .altitude_deviation_tracks;
+            let tag = (0..s.scope.list.texts.layer.len())
+                .any(|row| text_at(&s.scope.list, row).contains("ALT"));
+            out.push((tracked, count, tag));
+        }
+        Ok(out)
+    }
+
+    // A flight assigned FL300, level, then 400 ft high for the hold: the tag and the count show,
+    // and clear on its return.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns() -> Result<(), String>
+    {
+        let a = Some(30_000);
+        let mut steps = vec![(30_000, a); 5];
+        steps.extend([
+            (30_100, a),
+            (30_200, a),
+            (30_300, a),
+            (30_400, a),
+            (30_400, a),
+            (30_400, a),
+        ]);
+        steps.extend([
+            (30_300, a),
+            (30_200, a),
+            (30_100, a),
+            (30_000, a),
+            (30_000, a),
+            (30_000, a),
+        ]);
+        let got = run_alt_conform(&steps)?;
+        assert!(got[..5].iter().all(|r| r.1 == 0 && !r.2), "{got:?}");
+        assert!(got.iter().any(|r| r.1 == 1 && r.2), "{got:?}");
+        assert!(got.iter().all(|r| (r.1 == 1) == r.2), "count and tag agree");
+        let last = got.last().ok_or("no frames")?;
+        assert_eq!((last.1, last.2), (0, false), "cleared on return: {got:?}");
+        Ok(())
+    }
+
+    // A new assignment clears the tag at once: the track that was high is judged anew against it.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_new_assignment_clears_the_alt_tag() -> Result<(), String> {
+        let a = Some(30_000);
+        let mut steps = vec![(30_000, a); 6];
+        steps.extend([
+            (30_100, a),
+            (30_200, a),
+            (30_300, a),
+            (30_400, a),
+            (30_400, a),
+        ]);
+        steps.extend([(30_400, a), (30_400, a)]);
+        let before = run_alt_conform(&steps)?;
+        let shown = before.iter().filter(|r| r.2).count();
+        assert!(shown > 0, "the setup shows the tag: {before:?}");
+        // The same track, assigned FL304 from the frame the tag first showed.
+        let first = before.iter().position(|r| r.2).ok_or("no tag")?;
+        for step in steps.iter_mut().skip(first) {
+            step.1 = Some(30_400);
+        }
+        let after = run_alt_conform(&steps)?;
+        assert!(after[..first].iter().all(|r| !r.2));
+        assert!(after[first..].iter().all(|r| r.1 == 0 && !r.2), "{after:?}");
+        Ok(())
+    }
+
+    // A climb to a new assignment is never alerted, however far from it the track is.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_climb_to_a_new_assignment_shows_no_alt_tag() -> Result<(), String> {
+        let old = Some(30_000);
+        let new = Some(32_000);
+        let mut steps = vec![(30_000, old); 5];
+        // Cleared to FL320 and climbing 100 ft a second: 200 to 2,000 ft below it all the way.
+        steps.extend((1..=20).map(|k| (30_000 + 100 * k, new)));
+        steps.extend([(32_000, new); 4]);
+        let got = run_alt_conform(&steps)?;
+        assert!(got.iter().all(|r| r.1 == 0 && !r.2), "{got:?}");
+        Ok(())
+    }
+
     // Kills refusing the whole frame because a symbol-only target has no data block, and
     // dropping an altitude-unknown aircraft from the scope.
     // REQ: OA-REG-019, OA-DSP-078
@@ -7057,6 +7329,9 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
         };
         let mut sequence = 0u64;
@@ -7096,17 +7371,19 @@ mod tests {
         // No ground report and no other doubt: the symbol-only target has no tag to show, so no
         // block at all.
         assert_eq!(s.symbol_only_targets, vec![0x123456]);
-        // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", and the
+        // Block-layer text: the one altitude-only block, 20,000 ft drawn as "200", the `CA` tag
+        // above each block of the open conflict pair (the two aircraft are one pair), and the
         // status line that shares the layer. The symbol-only target contributes no row.
         let block_texts: Vec<&str> = (0..s.scope.list.texts.layer.len())
             .filter(|&row| s.scope.list.texts.layer.get(row) == Some(&LAYER_BLOCK))
             .map(|row| text_at(&s.scope.list, row))
             .collect();
-        assert_eq!(block_texts.len(), 2, "{block_texts:?}");
+        assert_eq!(block_texts.len(), 4, "{block_texts:?}");
         assert_eq!(block_texts.iter().filter(|text| **text == "200").count(), 1);
+        assert_eq!(block_texts.iter().filter(|text| **text == "CA").count(), 2);
         assert!(block_texts
             .iter()
-            .all(|text| *text == "200" || text.starts_with("REGIONAL RESEARCH")));
+            .all(|text| ["200", "CA"].contains(text) || text.starts_with("REGIONAL RESEARCH")));
         Ok(())
     }
 
@@ -7714,6 +7991,9 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
         };
         surveillance_finish_with_traffic_policy_and_track_period(
@@ -9685,6 +9965,9 @@ mod tests {
                     .then_some(*b"UAL1\0\0\0\0"),
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
         };
         let altitude = (detail != TrafficBlockDetail::SymbolOnly).then_some(20_000);
@@ -10508,6 +10791,93 @@ mod tests {
             texts.contains(&"DATA 00:00:02 AGE 0 S".to_owned()),
             "{texts:?}"
         );
+    }
+
+    /// One track a second apart for as many frames as `owners` has entries, each frame with its
+    /// flight's owner; the scope is the position `scope_unit`. Returns, per frame, the owned and
+    /// not-owned counts and the frame digest.
+    fn run_ownership(
+        scope_unit: Option<[u8; 8]>,
+        owners: &[Option<[u8; 8]>],
+    ) -> Result<Vec<(u32, u32, [u8; 32])>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.scope_unit = scope_unit;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
+        let owner = std::cell::Cell::new(None);
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: owner.get(),
+            })
+        };
+        let mut out = Vec::new();
+        for (index, &frame_owner) in owners.iter().enumerate() {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            owner.set(frame_owner);
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(30_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            let frame = surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let stats = frame.traffic_stats.ok_or("scope not rendered")?;
+            out.push((
+                stats.owned_tracks,
+                stats.not_owned_tracks,
+                frame.frame_sha256,
+            ));
+        }
+        Ok(out)
+    }
+
+    // With no scope unit nothing is marked, whoever owns the flight: the frame is the one of a
+    // flight with no owner.
+    // REQ: OA-DSP-104
+    #[test]
+    fn with_no_scope_unit_the_frame_is_the_same_whoever_owns_the_flight() -> Result<(), String> {
+        let owned = run_ownership(None, &[Some(*b"SECTOR1\0"); 3])?;
+        let none = run_ownership(None, &[None; 3])?;
+        assert_eq!(owned, none);
+        assert!(owned.iter().all(|&(o, n, _)| (o, n) == (0, 0)));
+        Ok(())
+    }
+
+    // The flight's owner is this scope's unit: owned. Another unit's: not owned, a different
+    // frame. A flight with no view stays as unset. A handoff changes the colour on the next frame.
+    // REQ: OA-DSP-104
+    #[test]
+    fn a_scope_unit_marks_owned_and_not_owned_and_a_handoff_flips_it() -> Result<(), String> {
+        let mine = *b"SECTOR1\0";
+        let other = *b"SECTOR2\0";
+        let unit = Some(mine);
+        let frames = run_ownership(unit, &[None, Some(mine), Some(other), Some(mine), None])?;
+        let counts: Vec<_> = frames.iter().map(|&(o, n, _)| (o, n)).collect();
+        assert_eq!(counts, [(0, 0), (1, 0), (0, 1), (1, 0), (0, 0)]);
+        let plain = run_ownership(None, &[None; 5])?;
+        // Not owned is green, as an unknown owner is: the owned frame is the one that differs.
+        assert_ne!(frames[1].2, plain[1].2);
+        assert_ne!(frames[1].2, frames[2].2);
+        assert_eq!(frames[4].2, plain[4].2);
+        Ok(())
     }
 
     /// A rendered session, the default profile but for the frozen limit.
@@ -11371,6 +11741,9 @@ mod tests {
             flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
             ground: TrafficGround::Airborne,
             flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
         }];
         let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
             .expect("bounded list");
@@ -11446,6 +11819,9 @@ mod tests {
                 flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
                 ground: TrafficGround::Airborne,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             });
         }
         let mut list = list_new(traffic_caps(column.len(), &DEFAULT_STYLE).expect("capacity"))
@@ -11482,6 +11858,20 @@ mod tests {
         assert!(collect_block_groups(&list, &projection, &columns, &[], &past).is_err());
     }
 
+    /// The policy of an airborne target with no assigned altitude and no owner.
+    fn airborne_policy(target: &Target, detail: TrafficBlockDetail) -> TrafficBlockPolicy {
+        TrafficBlockPolicy {
+            address: target.addr,
+            detail,
+            flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
+            ground: TrafficGround::Airborne,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }
+    }
+
     // Random scenes of targets on a grid whose cells are one block pitch (14 px) tall: many
     // stacked pairs and triples with every mix of row counts. Every displayed target gets exactly
     // its own rows, at its own position, and the layout pass never refuses the frame.
@@ -11491,8 +11881,7 @@ mod tests {
         let projection = block_projection();
         let top = block_target(0);
         let origin = project(&projection, top.lat_e7, top.lon_e7).expect("on the map");
-        // The longitude of each column (28 px apart) and, for every cell, the latitude that puts
-        // its symbol exactly on the pitch.
+        // Each column's longitude (28 px apart) and each cell's latitude, on the pitch.
         let lons: Vec<i32> = (0..4)
             .map(|k| {
                 (0..400_000)
@@ -11557,14 +11946,7 @@ mod tests {
                     ..block_target(flags)
                 };
                 targets_push(&mut set, &target).expect("well-formed target");
-                policy.push(TrafficBlockPolicy {
-                    address: target.addr,
-                    detail,
-                    flight_callsign: (detail == TrafficBlockDetail::Full)
-                        .then_some(target.callsign),
-                    ground: TrafficGround::Airborne,
-                    flight_plan_in_doubt: false,
-                });
+                policy.push(airborne_policy(&target, detail));
             }
             let mut list = list_new(traffic_caps(cells.len(), &DEFAULT_STYLE).expect("capacity"))
                 .expect("bounded list");
@@ -12244,6 +12626,9 @@ mod tests {
                 flight_callsign: None,
                 ground,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
             .collect();
         policies.sort_unstable_by_key(|policy| policy.address);
@@ -12367,6 +12752,9 @@ mod tests {
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
         };
         let mut sequence = 0u64;
@@ -12438,6 +12826,9 @@ mod tests {
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
             })
         };
         surveillance_begin(s, seconds * SECOND_NS)?;
@@ -13307,6 +13698,7 @@ mod tests {
                 ca_suppressed_open: &[],
                 feeds: &[],
                 traffic_block_policies: None,
+                altitude_marks: &[],
                 msaw: None,
             },
         )
@@ -13351,6 +13743,184 @@ mod tests {
             ]
         );
         assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
+    }
+
+    /// The text of every data-block row of the scope list.
+    fn scope_block_rows(s: &Surveillance) -> Vec<String> {
+        (0..s.scope.list.texts.layer.len())
+            .filter(|&row| s.scope.list.texts.layer[row] == LAYER_BLOCK)
+            .map(|row| text_at(&s.scope.list, row).to_owned())
+            .collect()
+    }
+
+    fn rows_equal(s: &Surveillance, tag: &str) -> usize {
+        scope_block_rows(s)
+            .iter()
+            .filter(|row| row.as_str() == tag)
+            .count()
+    }
+
+    /// One frame at `time` with both aircraft of a conflict pair reported.
+    fn pair_frame_at(s: &mut Surveillance, time: i64) -> SurveillanceFrame {
+        surveillance_begin(s, time).expect("begin pair scan");
+        for address in [0x123456, 0x123457] {
+            let mut event = position(time, time, address, u64::try_from(time).unwrap());
+            event.identity.flight_gufi = u128::from(address);
+            surveillance_event(s, &event).expect("position is admitted");
+        }
+        surveillance_finish(s, None).expect("pair frame is rendered")
+    }
+
+    // Both aircraft of an open conflict alert carry `CA` over the block; it flashes at 1 Hz from
+    // the frame time (frames are whole seconds, so on at one frame and off at the next) and, with
+    // no acknowledge input in the session, stays for as long as the alert is open.
+    // Mutation killed: no tag, a tag on one aircraft, a tag that does not flash by frame time.
+    // REQ: OA-DSP-101
+    #[test]
+    fn both_aircraft_of_an_open_conflict_alert_carry_a_flashing_ca_tag() {
+        let mut s = new_surveillance();
+        pair_frame_at(&mut s, SECOND_NS);
+        let on = pair_frame_at(&mut s, 2 * SECOND_NS);
+        assert_eq!(on.ca_open.len(), 1, "the pair is in conflict");
+        assert_eq!(on.traffic_stats.map(|t| t.alert_tags), Some(2));
+        assert_eq!(rows_equal(&s, "CA"), 2);
+        let off = pair_frame_at(&mut s, 3 * SECOND_NS);
+        assert_eq!(off.ca_open.len(), 1, "still open");
+        assert_eq!(off.traffic_stats.map(|t| t.alert_tags), Some(0));
+        assert_eq!(rows_equal(&s, "CA"), 0);
+        let on_again = pair_frame_at(&mut s, 4 * SECOND_NS);
+        assert_eq!(on_again.traffic_stats.map(|t| t.alert_tags), Some(2));
+        assert_eq!(rows_equal(&s, "CA"), 2);
+    }
+
+    // A terrain warning puts `LA` on its aircraft, flashing with the frame time, and no `CA`.
+    // REQ: OA-DSP-101
+    #[test]
+    fn an_open_terrain_warning_carries_a_flashing_la_tag() -> Result<(), String> {
+        let mut s = loss_session(8);
+        let mut seen = Vec::new();
+        for step in 1..=60i64 {
+            let time = step * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position_with(
+                time,
+                0x0010_0001,
+                u64::try_from(step).map_err(|_| "step")?,
+                -870_000_000,
+                0,
+                Some(1_500 - 10 * i32::try_from(step).map_err(|_| "step")?),
+            );
+            if let EventKind::Position {
+                vertical_rate_fpm, ..
+            } = &mut event.kind
+            {
+                *vertical_rate_fpm = Some(-600);
+            }
+            surveillance_event(&mut s, &event)?;
+            let frame = surveillance_finish(&mut s, None)?;
+            let open = frame.msaw.as_ref().map_or(0, |m| m.open.len());
+            let tags = frame.traffic_stats.map_or(0, |t| t.alert_tags);
+            seen.push((open, tags, rows_equal(&s, "LA"), rows_equal(&s, "CA")));
+        }
+        assert!(seen.iter().any(|r| r.0 == 1), "a warning opens: {seen:?}");
+        assert!(
+            seen.iter()
+                .filter(|r| r.0 == 1)
+                .all(|r| usize::try_from(r.1) == Ok(r.2) && r.1 <= 1 && r.3 == 0),
+            "the tag is `LA` only: {seen:?}"
+        );
+        assert!(seen.iter().any(|r| r.0 == 1 && r.2 == 1), "shown: {seen:?}");
+        assert!(
+            seen.iter().any(|r| r.0 == 1 && r.2 == 0),
+            "flashed off: {seen:?}"
+        );
+        Ok(())
+    }
+
+    /// One aircraft level at FL300 over four frames with `assigned` as its flight's altitude; the
+    /// data-block rows of the last frame.
+    fn level_flight_rows(assigned: Option<i32>) -> Result<Vec<String>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: assigned,
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        for step in 1..=4i64 {
+            let time = step * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(step).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(30_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+        }
+        Ok(scope_block_rows(&s))
+    }
+
+    // The altitude line takes the ERAM form of the flight view's assigned altitude: a level
+    // flight at its assignment reads `300C`; with no view the line is the plain altitude.
+    // Mutation killed: the assigned altitude not reaching the scope build.
+    // REQ: OA-DSP-103
+    #[test]
+    fn an_assigned_altitude_shows_in_the_altitude_line_form() -> Result<(), String> {
+        let plain = level_flight_rows(None)?;
+        let assigned = level_flight_rows(Some(30_000))?;
+        assert!(plain.iter().any(|row| row == "300"), "{plain:?}");
+        assert!(plain.iter().all(|row| row != "300C"), "{plain:?}");
+        assert!(assigned.iter().any(|row| row == "300C"), "{assigned:?}");
+        Ok(())
+    }
+
+    // With no open alert and no flight view the scope has no tag and the line is as it was.
+    // REQ: OA-DSP-101, OA-DSP-103
+    #[test]
+    fn no_alerts_and_no_flight_views_give_no_tags_and_no_altitude_form() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let mut last = None;
+        for step in 1..=3i64 {
+            let time = step * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(step).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(30_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            last = Some(surveillance_finish(&mut s, None)?);
+        }
+        let frame = last.ok_or("no frame")?;
+        assert!(frame.ca_open.is_empty());
+        assert_eq!(frame.traffic_stats.map(|t| t.alert_tags), Some(0));
+        let rows = scope_block_rows(&s);
+        assert!(!rows.is_empty(), "the block is drawn");
+        assert!(rows
+            .iter()
+            .all(|row| row != "CA" && row != "LA" && row != "300C"));
+        Ok(())
     }
 }
 

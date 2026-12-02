@@ -873,6 +873,14 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // frame text.
 // Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
 // output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
+// Re-recorded for the altitude deviation count: the frame text prints `altitude_deviation_tracks: 0`
+// in the traffic stats; with that text left out the old digest is reproduced, and the 300th frame
+// hash is unchanged (the excerpt has no assigned altitude).
+// Re-recorded for the alert tags on the live blocks (OA-DSP-101): the 300th frame hash moves
+// (a0d48ab0... to 35fe03eb...) because the excerpt has open conflict alerts, whose aircraft now
+// carry `CA`; the output digest (bef1108c... to 15b6472d...) takes each frame hash and the tag count
+// in the frame text. With the tags left out both old values are reproduced; no track, alert or
+// receipt moves.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -880,10 +888,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "a0d48ab06220ba8a5c1050edd0c73784d0d4b5484f97ce39664f8f3913c9984b"
+        "35fe03eb7c7f6db71454ad84a93024268fdc308d93ffffd4c0025323e7198bbd"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "b849f23b4db3f09051999277a2d044b7dd53b0ef2106cb75bc5d27173c49ccaf"
+        "15b6472dc16977db4b9521b63149c29aafcd87e6632c58a29325fcafb0c4e194"
     );
 }

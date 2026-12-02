@@ -10,6 +10,7 @@
 
 pub mod alert_control;
 mod block_grid;
+mod block_marks;
 mod ca_onset;
 mod checkpoint;
 pub mod cli;
