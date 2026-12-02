@@ -9,7 +9,7 @@ use crate::core::raw::{
 };
 use crate::core::rows::{
     coast_entries_at, convert_check, targets_at, Callsigns, ConvertConfig, ConvertStats, RowStore,
-    RowsError,
+    RowsError, NS_PER_S,
 };
 use oa_airspace::core::model::Model;
 use oa_display::core::coast_list::{build_coast_list, coast_caps, CoastEntry, CoastListStats};
@@ -29,6 +29,9 @@ use oa_display::core::safety::{
 use oa_display::core::scene::{
     build_scene, scene_caps, scene_index, scratch_for, view_new_with_top_inset, SceneIndex,
     SceneStats, Scratch, View, LEGEND_STRIP_PX,
+};
+use oa_display::core::status_area::{
+    build_status_area, status_area_caps, StatusAreaInputs, SurveillanceState,
 };
 use oa_display::core::text::{text_clipped, text_new, text_push_dec, text_push_str, text_str};
 use oa_display::core::traffic::{
@@ -252,7 +255,7 @@ pub fn replay_new_with_top_inset(
                 &caps_add(&safety_caps(), &ownership_caps())?,
             )?,
         )?,
-        &caps_add(&stamp, &coast_caps())?,
+        &caps_add(&stamp, &caps_add(&coast_caps(), &status_area_caps())?)?,
     )?;
     let index = scene_index(&model);
     let scratch = scratch_for(&model, &view)?;
@@ -452,6 +455,33 @@ pub(crate) fn replay_build_raw_with_after_gap(
     result
 }
 
+/// What the status area shows for a frame at `t_ns`. The replay knows no altimeter setting and no
+/// altitude filter, so those are unknown and open. The surveillance state is that of the safety
+/// layer when one was composed (a frozen picture failed, anything on the banner degraded) and
+/// unknown otherwise: a replay with no health data never claims the picture is normal.
+fn status_inputs(
+    range_nm: f64,
+    t_ns: i64,
+    safety: Option<&SafetyStats>,
+    traffic: &TrafficStats,
+) -> StatusAreaInputs {
+    let day_s = (t_ns / NS_PER_S).rem_euclid(86_400);
+    StatusAreaInputs {
+        utc_seconds_of_day: u32::try_from(day_s).ok(),
+        range_nm: range_nm.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+        altimeter_hundredths: None,
+        filter_low_hundreds: None,
+        filter_high_hundreds: None,
+        surveillance: match safety {
+            None => SurveillanceState::Unknown,
+            Some(s) if s.frozen => SurveillanceState::Failed,
+            Some(s) if s.banner_lines > 0 => SurveillanceState::Degraded,
+            Some(_) => SurveillanceState::Normal,
+        },
+        unowned_tracks: traffic.ownership_unknown_tracks,
+    }
+}
+
 /// Builds a scope frame with optional safety telemetry and caller-supplied ownership evidence.
 /// Ownership is presentation input only; this function does not infer it from NAM acknowledgments.
 /// A valid line that cannot fit is omitted and reported by `FrameInfo`. If safety rendering returns
@@ -543,6 +573,11 @@ pub fn replay_build_prepared(
         None
     };
     let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast)?;
+    build_status_area(
+        &mut r.list,
+        &r.view.proj,
+        &status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic),
+    )?;
     let ownership_clipped = if let Some(status) = ownership {
         if ownership_status_fits(&r.view.proj, status)? {
             build_ownership_status(&mut r.list, &r.view.proj, status)?;

@@ -808,7 +808,7 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN: &str = "c5703c2a6dc60da2f703646bf621947705f971292b891d67685612a5d347b529";
+const GOLDEN: &str = "6466fdcab227e286a647223ea8b7b787f0b968ddbd64f5b1833c6366fe53e99b";
 
 // REQ: OA-DSP-072
 #[test]
@@ -3766,4 +3766,46 @@ fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
     assert!(list(&aged_store(Some(T0), O_TICK), T0).is_empty());
     // No measurement time: listed, the age unknown.
     assert_eq!(list(&aged_store(None, O_COAST | O_TICK), T0), [(1, None)]);
+}
+
+// The status area and the coast list are on every replay frame at their fixed places: the time of
+// the frame as HHMM SS, the range, an unknown altimeter and an open filter, a surveillance state
+// that is unknown without health data, every drawn track counted as unowned, and the coasting
+// tracks listed.
+// REQ: OA-DSP-025
+#[test]
+fn a_replay_frame_has_the_status_area_and_the_coast_list() {
+    let store = synthetic_store();
+    let mut r = replay_new(model(), &frame_cfg()).unwrap();
+    // 20 s in: track 2 has been coasting for 5 s; all three are shown.
+    let t = T0 + 20 * S;
+    let info = replay_build(&mut r, &store, &Callsigns::default(), t, "STAMP").unwrap();
+    let texts: Vec<String> = (0..r.list.texts.x.len())
+        .map(|i| {
+            let (s, n) = (r.list.texts.start[i] as usize, r.list.texts.len[i] as usize);
+            r.list.text[s..s + n].to_string()
+        })
+        .collect();
+    let day = (t / S).rem_euclid(86_400);
+    let time = format!("{:04} {:02}", day / 3600 * 100 + day / 60 % 60, day % 60);
+    for want in [
+        time.as_str(),
+        "RNG 30 NM",
+        "ALTIM --.--",
+        "FILTER NONE",
+        "SURV --",
+        "UNOWNED 3",
+        "COAST 1",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
+    }
+    assert_eq!(info.traffic.ownership_unknown_tracks, 3);
+    assert_eq!((info.coast.listed, info.coast.shown), (1, 1));
+    // The coasting track is listed by its address (no callsign) and the age of its measurement.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("000002") && t.ends_with("0:00")),
+        "{texts:?}"
+    );
 }

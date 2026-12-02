@@ -50,6 +50,9 @@ The run ends with a report of everything it excluded or lost, by reason, with de
 ONLY, and `--raw-receipt` must state whether receipt times are recorded or reconstructed from the
 archive.
 
+- Every frame also has the coast list (tracks whose newest row is coasting, with the age of their
+  newest measurement; at the left edge) and the status area (time of the frame, range, surveillance
+  state, unowned count; at the top right). See the `oa-display` README.
 - Only the newest observation at or before the frame time is drawn. There is no coasting and no
   extrapolation.
 - A row with the ADS-B stale flag follows a gap of 20 s without a position. Its position is

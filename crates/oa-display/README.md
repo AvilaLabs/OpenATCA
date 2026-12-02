@@ -163,6 +163,15 @@ symbol for ADS-B only and below it for beacon only, in the track's own colour, s
 without colour. A track with several or unknown sources keeps the plain symbol. The replay's rows do
 not carry the source, so it supplies none.
 
+## Status area
+
+`status_area::build_status_area` draws six rows in the top right corner, right-aligned, 8 px from the
+right edge and 8 px under the legend strip: `HHMM SS` (UTC), `RNG n NM`, `ALTIM nn.nn`, `FILTER lll-hhh`
+(hundreds of feet; `NONE` when open), `SURV NORMAL|DEGRADED|FAILED|--` and `UNOWNED n`. The rows never
+move or change in number; a value that is not known is dashes, never left out or read as normal.
+Only `SURV FAILED` is in the alert colour. The replay knows no altimeter or filter, shows the surveillance
+state of its safety layer (unknown without one) and counts every drawn track as unowned.
+
 ## Coast list
 
 `coast_list::build_coast_list` draws the tracks that have lost surveillance in a list at a fixed place
