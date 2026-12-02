@@ -66,7 +66,8 @@ const RUNWAY_MARGIN_NM: f64 = 0.3;
 /// How far outside the threshold the strip along the runway begins, metres.
 const RUNWAY_OVERLAP_M: f64 = NM_M;
 /// The range of a final approach's published vertical path angle taken as one, degrees: a value
-/// outside it is a step-down or a data fault, not the glidepath.
+/// outside it is a step-down or a data fault, not the glidepath. The file codes 0.00 where an
+/// approach has no angle (a VOR, NDB or localizer approach with no vertical path).
 const MIN_PATH_ANGLE_DEG: f64 = 2.0;
 const MAX_PATH_ANGLE_DEG: f64 = 6.0;
 /// The vertical path angle and threshold crossing height taken where the CIFP gives none.
@@ -111,13 +112,26 @@ pub struct CifpCounts {
     pub refused_corridor_invalid: u64,
     /// Corridors beyond the room the configuration's own leave.
     pub refused_corridor_capacity: u64,
-    /// Approach corridors whose final approach fix the file does not place: 5 NM is taken.
+    /// Approach corridors whose final approach fix the file does not place: 5 NM is taken. The
+    /// five counts below, one for the reason each, add up to it.
     pub default_fix_unplaced: u64,
+    /// The final approach leg names no fix.
+    pub unplaced_fix_not_named: u64,
+    /// The fix is a terminal waypoint (`PC`) the file does not hold.
+    pub unplaced_terminal_waypoint: u64,
+    /// The fix is an enroute waypoint (`EA`) the file does not hold.
+    pub unplaced_enroute_waypoint: u64,
+    /// The fix is a VOR or DME (`D`), an NDB (`DB`) or a terminal NDB (`PN`) the file does not
+    /// hold.
+    pub unplaced_navaid: u64,
+    /// The fix is in a section the loader does not place (a localizer, an airport point).
+    pub unplaced_other_section: u64,
     /// Approach corridors whose final approach fix is placed nearer than 1 NM to the threshold:
     /// 5 NM is taken.
     pub default_fix_too_near: u64,
     /// Approach corridors whose final approach fix is placed farther than 5 NM from the threshold:
-    /// 5 NM is taken (the box is not made longer than the capture rule allows).
+    /// 5 NM is taken, as the capture rule sets (A2.08: 5 NM with a fix further out). The file
+    /// places the fix; this is the rule's length, not a fix left open.
     pub default_fix_beyond_5_nm: u64,
     /// Approach corridors with no published final approach angle (3 degrees taken) and none
     /// with a threshold crossing height (50 ft taken).
@@ -273,6 +287,25 @@ enum FixKind {
     Vor,
 }
 
+/// Why a fix is not placed: the table it is looked up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplaced {
+    TerminalWaypoint,
+    EnrouteWaypoint,
+    Navaid,
+    Other,
+}
+
+/// Where a final approach fix is, as far as the file says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FafAt {
+    /// Metres from the runway threshold.
+    Placed(f64),
+    /// The leg names no fix.
+    NotNamed,
+    Missing(Unplaced),
+}
+
 /// A fix as it is looked up: its table and the two parts of its name (airport and identifier for
 /// the terminal ones, identifier and region for the others), padded to five bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -363,7 +396,8 @@ impl Held {
                 .or_default()
                 .push(r),
             Item::VhfNavaid(v) => {
-                if let Some(p) = v.vor_position {
+                // A DME-only facility has no VOR position: its DME's is the fix.
+                if let Some(p) = v.vor_position.or(v.dme_position) {
                     self.fixes
                         .push((FixKey::new(FixKind::Vor, &v.ident, &v.icao_region), p));
                 }
@@ -410,19 +444,44 @@ impl Held {
     }
 
     /// The position of the fix a leg names, from the terminal waypoints of the airport, the
-    /// enroute waypoints, the NDBs and the VORs; `None` if the CIFP does not place it.
-    fn fix_position(&self, airport: &str, fix: &FixRef) -> Option<Position> {
+    /// enroute waypoints, the NDBs, the VORs and DMEs and the airport's runway thresholds; the
+    /// reason if the CIFP does not place it.
+    fn fix_position(&self, airport: &str, fix: &FixRef) -> Result<Position, Unplaced> {
         let (id, region) = (fix.ident.as_str(), fix.icao_region.as_str());
-        let key = match (fix.section, fix.subsection) {
-            ('P', 'C') => FixKey::new(FixKind::TerminalWaypoint, airport, id),
-            ('E', 'A') => FixKey::new(FixKind::EnrouteWaypoint, id, region),
-            ('P', 'N') => FixKey::new(FixKind::TerminalNdb, airport, id),
-            ('D', 'B') => FixKey::new(FixKind::Ndb, id, region),
-            ('D', _) => FixKey::new(FixKind::Vor, id, region),
-            _ => return None,
+        let (key, why) = match (fix.section, fix.subsection) {
+            ('P', 'C') => (
+                FixKey::new(FixKind::TerminalWaypoint, airport, id),
+                Unplaced::TerminalWaypoint,
+            ),
+            ('E', 'A') => (
+                FixKey::new(FixKind::EnrouteWaypoint, id, region),
+                Unplaced::EnrouteWaypoint,
+            ),
+            ('P', 'N') => (
+                FixKey::new(FixKind::TerminalNdb, airport, id),
+                Unplaced::Navaid,
+            ),
+            ('D', 'B') => (FixKey::new(FixKind::Ndb, id, region), Unplaced::Navaid),
+            ('D', _) => (FixKey::new(FixKind::Vor, id, region), Unplaced::Navaid),
+            // A runway threshold named as a fix (`RW36`, `RW09L`).
+            ('P', 'G') => {
+                return id
+                    .strip_prefix("RW")
+                    .and_then(|d| {
+                        self.runways_at(airport)
+                            .iter()
+                            .find(|r| runway_designator(r) == d.trim())
+                    })
+                    .map(|r| r.threshold)
+                    .ok_or(Unplaced::Other);
+            }
+            _ => return Err(Unplaced::Other),
         };
-        let at = self.fixes.binary_search_by_key(&key, |(k, _)| *k).ok()?;
-        self.fixes.get(at).map(|(_, p)| *p)
+        let at = self
+            .fixes
+            .binary_search_by_key(&key, |(k, _)| *k)
+            .map_err(|_| why)?;
+        self.fixes.get(at).map(|(_, p)| *p).ok_or(why)
     }
 
     fn runways_at(&self, airport: &str) -> &[Runway] {
@@ -517,7 +576,7 @@ fn landing_course(
 /// the fix is from the threshold if the file places it, and the lowest published final angle.
 struct Finals {
     any: bool,
-    fix_altitude_ft: Option<(i32, Option<f64>)>,
+    fix_altitude_ft: Option<(i32, FafAt)>,
     angle_deg: Option<f64>,
 }
 
@@ -536,11 +595,13 @@ fn finals(ix: &Held, airport: &str, r: &Runway, designator: &str) -> Finals {
             out.angle_deg = Some(out.angle_deg.map_or(a, |b| b.min(a)));
         }
         if let Some(faf) = &p.faf {
-            let dist = faf
-                .fix
-                .as_ref()
-                .and_then(|f| ix.fix_position(airport, f))
-                .map(|pos| distance_m(&r.threshold, &pos));
+            let dist = match faf.fix.as_ref() {
+                None => FafAt::NotNamed,
+                Some(f) => match ix.fix_position(airport, f) {
+                    Ok(pos) => FafAt::Placed(distance_m(&r.threshold, &pos)),
+                    Err(why) => FafAt::Missing(why),
+                },
+            };
             // The lowest altitude wins; its distance goes with it.
             if out
                 .fix_altitude_ft
@@ -599,17 +660,30 @@ impl Maker<'_> {
                 self.counts.refused_runway_no_elevation += 1;
                 continue;
             };
-            let faf_nm = match dist.map(|d| d / NM_M) {
-                Some(nm) if (FAF_MIN_NM..=DEFAULT_FAF_NM).contains(&nm) => nm,
-                Some(nm) => {
-                    match nm.partial_cmp(&FAF_MIN_NM) {
-                        Some(core::cmp::Ordering::Less) => self.counts.default_fix_too_near += 1,
-                        _ => self.counts.default_fix_beyond_5_nm += 1,
+            let faf_nm = match dist {
+                FafAt::Placed(d) if (FAF_MIN_NM..=DEFAULT_FAF_NM).contains(&(d / NM_M)) => d / NM_M,
+                FafAt::Placed(d) => {
+                    if d / NM_M < FAF_MIN_NM {
+                        self.counts.default_fix_too_near += 1;
+                    } else {
+                        self.counts.default_fix_beyond_5_nm += 1;
                     }
                     DEFAULT_FAF_NM
                 }
-                None => {
+                unplaced => {
                     self.counts.default_fix_unplaced += 1;
+                    let why = match unplaced {
+                        FafAt::Missing(Unplaced::TerminalWaypoint) => {
+                            &mut self.counts.unplaced_terminal_waypoint
+                        }
+                        FafAt::Missing(Unplaced::EnrouteWaypoint) => {
+                            &mut self.counts.unplaced_enroute_waypoint
+                        }
+                        FafAt::Missing(Unplaced::Navaid) => &mut self.counts.unplaced_navaid,
+                        FafAt::Missing(Unplaced::Other) => &mut self.counts.unplaced_other_section,
+                        _ => &mut self.counts.unplaced_fix_not_named,
+                    };
+                    *why += 1;
                     DEFAULT_FAF_NM
                 }
             };
@@ -978,16 +1052,13 @@ pub(crate) mod records {
     }
 
     /// A fix a leg can name, from `kind airport ident lat lon`: `EA` an enroute waypoint, `PN` a
-    /// terminal NDB of the airport, `DB` an NDB and `D_` a VOR.
+    /// terminal NDB of the airport, `DB` an NDB, `D_` a VOR and `DM` a DME with no VOR.
     pub fn fix(spec: &str) -> String {
         let f = fields(spec, 5);
-        let mut fields = vec![
-            (5, &f[0][..1]),
-            (22, "0"),
-            (33, &*f[3]),
-            (42, &*f[4]),
-            (87, "NAR"),
-        ];
+        let mut fields = vec![(5, &f[0][..1]), (22, "0"), (87, "NAR")];
+        // A DME alone (`DM`) has its position in the DME's columns, the VOR's blank.
+        let at = if f[0] == "DM" { (56, 65) } else { (33, 42) };
+        fields.extend([(at.0, &*f[3]), (at.1, &*f[4])]);
         match f[0].as_str() {
             "EA" => fields.extend([(6, "A"), (7, "ENRT"), (14, &*f[2]), (20, "K5")]),
             "PN" => fields.extend([(6, "N"), (7, &*f[1]), (11, "K5"), (14, &*f[2]), (20, "K5")]),
@@ -1620,11 +1691,12 @@ mod tests {
             let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
             (c.path_angle_deg, b.counts.default_path_angle)
         };
-        // The range is 2 to 6 degrees, both ends in; anything else is a step-down or a fault.
+        // The range is 2 to 6 degrees, both ends in; anything else is a step-down, no angle (the
+        // file codes 0.00) or a fault.
         assert_eq!(angle_of("-200"), (2.0, 0));
         assert_eq!(angle_of("-600"), (6.0, 0));
         assert_eq!(angle_of("-300"), (3.0, 0));
-        for out in ["-199", "-601", "+300", "+000", "-000", "-"] {
+        for out in ["-199", "-601", "-891", "+300", "+000", "-000", "-"] {
             assert_eq!(angle_of(out), (3.0, 1), "{out}");
         }
         // Several approaches to one end and a step-down before the fix: the lowest of the final
@@ -1770,6 +1842,137 @@ mod tests {
         for c in b.corridors.iter().filter(|c| c.kind == CK_APPROACH) {
             assert!(near(c.length_m, want, 1.0), "{}", c.length_m);
         }
+    }
+
+    /// An airport with one runway per approach, each approach to the fix `spec` names (`EA` and
+    /// the like, as the legs write it) 0.05 degree (3 NM) north of its threshold; the fix is in the
+    /// file only where `put` is `Some`.
+    fn approach_to(spec: &str, put: Option<&str>) -> CifpBuild {
+        let mut v = vec![
+            airport("KXYZ", 'Y', "N40000000", "W090000000", "00100"),
+            runway("KXYZ 04 05000 0400 N40000000 W090000000 00100 50 100"),
+        ];
+        if let Some(kind) = put {
+            v.push(fix(&format!("{kind} KXYZ FIXA N40030000 W090000000")));
+        }
+        v.push(leg(&format!("KXYZ F I04 I - 010 {spec} E__F @ 02500 -")));
+        let named = names(&["KXYZ"]);
+        build(&parse(&v), &params(&named, &|_| true)).unwrap()
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_fix_left_unplaced_is_counted_under_the_table_it_would_be_in() {
+        let reasons = |c: CifpCounts| {
+            [
+                c.default_fix_unplaced,
+                c.unplaced_fix_not_named,
+                c.unplaced_terminal_waypoint,
+                c.unplaced_enroute_waypoint,
+                c.unplaced_navaid,
+                c.unplaced_other_section,
+            ]
+        };
+        // The file holds the fix: placed, nothing counted.
+        assert_eq!(reasons(approach_to("FIXA:EA", Some("EA")).counts), [0; 6]);
+        // The leg names no fix, or one the file lacks in each table, or one in a section the
+        // loader does not place (a localizer): 5 NM is taken and the reason is counted once.
+        for (spec, want) in [
+            ("-", [1, 1, 0, 0, 0, 0]),
+            ("FIXA:PC", [1, 0, 1, 0, 0, 0]),
+            ("FIXA:EA", [1, 0, 0, 1, 0, 0]),
+            ("FIXA:PN", [1, 0, 0, 0, 1, 0]),
+            ("FIXA:DB", [1, 0, 0, 0, 1, 0]),
+            ("FIXA:D_", [1, 0, 0, 0, 1, 0]),
+            ("FIXA:PI", [1, 0, 0, 0, 0, 1]),
+            ("RW99:PG", [1, 0, 0, 0, 0, 1]),
+        ] {
+            let b = approach_to(spec, None);
+            assert_eq!(reasons(b.counts), want, "{spec}");
+            let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
+            assert_eq!(c.length_m, 5.0 * 1852.0, "{spec}");
+        }
+    }
+
+    // REQ: OA-MSAW-060
+    #[test]
+    fn a_fix_of_a_dme_alone_and_a_runway_threshold_are_placed() {
+        let want = 0.05 * MPD;
+        // A DME with no VOR position is placed from the DME's.
+        let b = approach_to("FIXA:D_", Some("DM"));
+        assert_eq!(b.counts.default_fix_unplaced, 0);
+        let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
+        assert!(near(c.length_m, want, 1.0), "{}", c.length_m);
+        // A runway threshold named as the fix (`RW22`, 3 NM from 04's threshold).
+        let v = vec![
+            airport("KXYZ", 'Y', "N40000000", "W090000000", "00100"),
+            runway("KXYZ 04 05000 0400 N40000000 W090000000 00100 50 100"),
+            runway("KXYZ 22 05000 2200 N40030000 W090000000 00100 50 100"),
+            leg("KXYZ F I04 I - 010 RW22:PG E__F @ 02500 -"),
+        ];
+        let named = names(&["KXYZ"]);
+        let b = build(&parse(&v), &params(&named, &|_| true)).unwrap();
+        assert_eq!(b.counts.default_fix_unplaced, 0);
+        let c = b
+            .corridors
+            .iter()
+            .find(|c| c.kind == CK_APPROACH && c.thr_lat_e7 == e7(40.0))
+            .unwrap();
+        assert!(near(c.length_m, want, 1.0), "{}", c.length_m);
+    }
+
+    /// A reader that hands out at most `step` bytes a call, as a pipe or a slow disk does.
+    struct Trickle<'a> {
+        bytes: &'a [u8],
+        step: usize,
+    }
+
+    impl std::io::Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.step.min(buf.len()).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+
+    // REQ: OA-MSAW-059
+    #[test]
+    fn a_cifp_read_in_pieces_gives_the_same_build_as_one_read_whole() {
+        let bytes = file(&lines());
+        let whole = Held::read(bytes.as_slice(), "test").unwrap();
+        for step in [1, 7, 131, 133, 4096] {
+            let reader = std::io::BufReader::with_capacity(
+                64,
+                Trickle {
+                    bytes: &bytes,
+                    step,
+                },
+            );
+            let held = Held::read(reader, "test").unwrap();
+            let named = names(&["KTST", "KAAA"]);
+            assert_eq!(
+                build(&held, &params(&named, &|_| true)).unwrap(),
+                build(&whole, &params(&named, &|_| true)).unwrap(),
+                "{step}"
+            );
+        }
+    }
+
+    // REQ: OA-MSAW-059
+    #[test]
+    fn the_stream_keeps_airports_runways_approaches_and_fixes_and_no_other_procedure() {
+        let mut v = lines();
+        // A STAR and a SID that names no runway: nothing of them is kept.
+        v.push(leg("KTST E TESTR5 5 ALL 010 FAF36 E___ - - -"));
+        v.push(leg("KTST D TESTD5 5 ALL 010 FAF36 E___ - - -"));
+        let held = parse(&v);
+        let base = parse(&lines());
+        assert_eq!(held.sid_runways, base.sid_runways);
+        assert_eq!(held.approaches, base.approaches);
+        assert_eq!(held.fixes.len(), base.fixes.len());
+        assert_eq!(held.runways.len(), base.runways.len());
+        assert_eq!(held.refused_records, 0);
     }
 
     // REQ: OA-MSAW-060

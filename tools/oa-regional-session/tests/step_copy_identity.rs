@@ -27,19 +27,21 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // on each manifest line hashes that counter; the image digests on the same lines are unchanged
 // (the pixel digests above). The frame digests were re-recorded on origin/train/stack-17 with the
 // value masked, and are equal on the scan before and after (checked with both scans); the
-// controller-entry changes of that base (OA-UI-021, OA-UI-025, OA-UI-026) are in them.
+// controller-entry changes of that base (OA-UI-021, OA-UI-025, OA-UI-026) are in them. The two
+// MSAW digests (frames and CLI frame lines) were re-recorded when the frame text gained the CIFP
+// identity (none in these sessions) on top of the rebased main; the pixel digests did not change.
 const DEFAULT_FRAMES: &str = "640da98a666567bc05586b5acfd896e5daab3953fcde379aca6869b5e04e6859";
 const DEFAULT_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
 const PEAK_FRAMES: &str = "640da98a666567bc05586b5acfd896e5daab3953fcde379aca6869b5e04e6859";
 const PEAK_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
 const HOUR_FRAMES: &str = "1d81a81ca5efab9fb7ad38c1fdba0396d241faf398c1da7918f288861462c0af";
 const HOUR_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const MSAW_FRAMES: &str = "adf920e939f4a88ee1ab218596663a662deb422ccbcadf320cb3b7b1585c84c8";
+const MSAW_FRAMES: &str = "a11b0fed7960923a9cd9e87b1219d77836fe328729561c148b8d6097ad18254b";
 const MSAW_PIXELS: &str = "daea84cdbe0931adaa96a128db3cbcb571087572a22cb7673ef9ce3fedcbba03";
 const CLI_SESSION_FRAME_LINES: &str =
     "33a528dfc20be7188a1930e58f8616daeb837a59659beb0ddf537b165edadea8";
 const CLI_MSAW_FRAME_LINES: &str =
-    "8ed05c6e3e1bfda494cd5e211c0dc229eb8080c2663f8eed5e96b8bb10466800";
+    "a38ee1cedf745d8543409c869f508d1f802401cb423159b836913dd515f3309e";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
