@@ -241,15 +241,28 @@ fn stale_from_the_first_nanosecond_past_the_limit() {
 }
 
 #[test]
-fn a_stale_suspect_reads_stale_and_is_still_held() {
+fn a_stale_suspect_keeps_its_verdict_and_only_results_clear_it() {
     let c = config();
     let mut t = CheckTable::<4>::new();
     for _ in 0..3 {
         obs(&mut t, 7, T0, false, &c).unwrap();
     }
     assert_eq!(t.state(7, T0, &c), Some(State::Suspect));
-    assert_eq!(t.state(7, T0 + 61 * SEC, &c), Some(State::Stale));
+    assert_eq!(t.state(7, T0 + 61 * SEC, &c), Some(State::StaleSuspect));
+    assert_eq!(t.state(7, T0 + 60 * SEC, &c), Some(State::Suspect));
+    // Time alone never clears it.
+    assert_eq!(
+        t.state(7, T0 + 1_000_000 * SEC, &c),
+        Some(State::StaleSuspect)
+    );
     assert_eq!(t.len(), 1);
+    // Results that bring the window below the limit do: three agreeing ones after a long gap.
+    let later = T0 + 1_000 * SEC;
+    for _ in 0..3 {
+        obs(&mut t, 7, later, true, &c).unwrap();
+    }
+    assert_eq!(t.state(7, later, &c), Some(State::Agrees));
+    assert_eq!(t.state(7, later + 61 * SEC, &c), Some(State::Stale));
 }
 
 #[test]
@@ -345,32 +358,116 @@ fn a_replaced_entry_starts_clean() {
     );
 }
 
+/// Three bad results for `addr` at `time`: a suspect.
+fn suspect<const N: usize>(t: &mut CheckTable<N>, addr: u32, time: u64, c: &Config) {
+    for _ in 0..3 {
+        obs(t, addr, time, false, c).unwrap();
+    }
+}
+
 #[test]
-fn a_suspect_is_never_replaced_even_when_stale() {
+fn a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect() {
+    // Changed from the earlier "a suspect is never replaced even when stale": a stale suspect
+    // kept its slot for ever, so a long run could fill the table with them and refuse every new
+    // aircraft. Now a stale suspect is replaced, after the clean stale entries, and counted.
     let c = config();
     let mut t = CheckTable::<3>::new();
-    for _ in 0..3 {
-        obs(&mut t, 10, T0, false, &c).unwrap();
-        obs(&mut t, 30, T0, false, &c).unwrap();
-    }
+    suspect(&mut t, 10, T0, &c);
+    suspect(&mut t, 30, T0, &c);
     obs(&mut t, 20, T0, true, &c).unwrap();
     let later = T0 + 61 * SEC;
-    // Only 20 is stale and not suspect.
+    // First the stale entry that is not suspect.
     obs(&mut t, 5, later, true, &c).unwrap();
     assert_eq!(addresses(&t), [5, 10, 30]);
-    assert_eq!(t.state(10, later, &c), Some(State::Stale));
-    assert_eq!(t.state(30, later, &c), Some(State::Stale));
-    // Now every other entry is suspect or fresh: the next new address is refused.
-    assert_eq!(obs(&mut t, 7, later, true, &c), Err(Refusal::TableFull));
-    let much_later = later + 1_000 * SEC;
-    assert!(obs(&mut t, 7, much_later, true, &c).is_ok());
-    // (5 went stale, was not suspect, and was replaced; 10 and 30 stay.)
-    assert_eq!(addresses(&t), [7, 10, 30]);
+    assert_eq!(t.counts().dropped_suspects, 0);
+    assert_eq!(t.state(10, later, &c), Some(State::StaleSuspect));
+    assert_eq!(t.state(30, later, &c), Some(State::StaleSuspect));
+    // Then a stale suspect: of 10 and 30, equally old, the lower address.
+    obs(&mut t, 7, later, true, &c).unwrap();
+    assert_eq!(addresses(&t), [5, 7, 30]);
+    assert_eq!(t.counts().dropped_suspects, 1);
+    obs(&mut t, 8, later, true, &c).unwrap();
+    assert_eq!(addresses(&t), [5, 7, 8]);
+    assert_eq!(t.counts().dropped_suspects, 2);
+    // Nothing left that is stale: refused and counted, nothing dropped.
+    assert_eq!(obs(&mut t, 9, later, true, &c), Err(Refusal::TableFull));
+    assert_eq!(t.counts().count(Refusal::TableFull), 1);
+    assert_eq!(t.counts().dropped_suspects, 2);
+}
+
+#[test]
+fn the_oldest_stale_suspect_goes_first_and_a_live_suspect_stays() {
+    let c = config();
+    let mut t = CheckTable::<3>::new();
+    suspect(&mut t, 10, T0 + 5 * SEC, &c);
+    suspect(&mut t, 20, T0, &c);
+    suspect(&mut t, 30, T0 + 100 * SEC, &c); // live at `now`
+    let now = T0 + 120 * SEC;
+    assert_eq!(t.state(30, now, &c), Some(State::Suspect));
+    obs(&mut t, 40, now, true, &c).unwrap(); // 20 is the oldest stale suspect
+    assert_eq!(addresses(&t), [10, 30, 40]);
+    obs(&mut t, 50, now, true, &c).unwrap(); // then 10
+    assert_eq!(addresses(&t), [30, 40, 50]);
+    assert_eq!(t.counts().dropped_suspects, 2);
+    // 30 is live, 40 and 50 are fresh: the next one is refused.
+    assert_eq!(obs(&mut t, 60, now, true, &c), Err(Refusal::TableFull));
+    assert_eq!(t.state(30, now, &c), Some(State::Suspect));
+    // Registering takes the same path. By `far` 30, 40 and 50 are all stale; 40 and 50 are clean
+    // and equally old, so the lower address of those goes and no suspect is dropped.
+    let far = now + 1_000 * SEC;
+    t.register(70, far, &c).unwrap();
+    assert_eq!(addresses(&t), [30, 50, 70]);
+    assert_eq!(t.counts().dropped_suspects, 2);
+}
+
+#[test]
+fn a_live_suspect_is_kept_under_pressure() {
+    let c = config();
+    let mut t = CheckTable::<4>::new();
+    for a in [1, 2, 3, 4] {
+        suspect(&mut t, a, T0, &c);
+    }
+    // For 60 s, up to the stale limit exactly, a hundred new aircraft find no room.
+    for k in 0..100_u32 {
+        let now = T0 + (u64::from(k) * 60 * SEC) / 99;
+        assert_eq!(obs(&mut t, 100 + k, now, true, &c), Err(Refusal::TableFull));
+    }
+    assert_eq!(t.counts().count(Refusal::TableFull), 100);
+    assert_eq!(t.counts().dropped_suspects, 0);
+    assert_eq!(addresses(&t), [1, 2, 3, 4]);
+    for a in [1, 2, 3, 4] {
+        assert_eq!(t.state(a, T0 + 60 * SEC, &c), Some(State::Suspect));
+    }
+}
+
+#[test]
+fn a_new_aircraft_always_gets_a_slot_once_a_stale_one_exists() {
+    // 1 000 addresses, one every 61 s, each made suspect: far more than the 8 slots.
+    let c = config();
+    let mut t = CheckTable::<8>::new();
+    for k in 0..1_000_u32 {
+        let now = T0 + u64::from(k) * 61 * SEC;
+        suspect(&mut t, 1_000 + k, now, &c);
+        assert!(t.len() <= 8);
+        assert_eq!(t.state(1_000 + k, now, &c), Some(State::Suspect));
+    }
+    assert_eq!(t.counts().count(Refusal::TableFull), 0);
+    assert_eq!(t.counts().dropped_suspects, 1_000 - 8);
+    // The newest eight are held, the older ones were dropped.
+    let held = addresses(&t);
     assert_eq!(
-        obs(&mut t, 8, much_later, true, &c),
-        Err(Refusal::TableFull)
+        held,
+        [1_992, 1_993, 1_994, 1_995, 1_996, 1_997, 1_998, 1_999]
     );
-    assert_eq!(t.counts().count(Refusal::TableFull), 2);
+    // Under the same pressure a live suspect is kept: refresh one, and flood with new aircraft
+    // at the same instant, so that only that one and the fresh ones are live.
+    let now = T0 + 1_000 * 61 * SEC;
+    suspect(&mut t, 1_999, now, &c);
+    for k in 0..7_u32 {
+        obs(&mut t, 5_000 + k, now, true, &c).unwrap();
+    }
+    assert_eq!(obs(&mut t, 6_000, now, true, &c), Err(Refusal::TableFull));
+    assert_eq!(t.state(1_999, now, &c), Some(State::Suspect));
 }
 
 #[test]

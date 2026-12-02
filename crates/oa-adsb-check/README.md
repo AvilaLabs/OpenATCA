@@ -15,9 +15,12 @@ nothing. No product binary runs it.
   that sigma over the ground range, at most pi. A missing 95% radius is refused.
 - `CheckTable<N>` keeps the last results (a window of at most 16, as a bit field) for up to `N`
   aircraft, one entry per address, listed ascending by address. A state is `Unchecked`, `Agrees`,
-  `Suspect` (`bad_needed` of the last `window` results outside the bound) or `Stale`. A full
-  table refuses a new address and counts it; only a stale entry that is not suspect is replaced,
-  the oldest first, the lower address among equals. The table never changes a report.
+  `Suspect` (`bad_needed` of the last `window` results outside the bound), `StaleSuspect` (suspect,
+  and no result for longer than `stale_after_ns`) or `Stale`. Only new results clear a suspect
+  verdict, never time. Lookups are a binary search. A full table replaces a stale entry that is
+  not suspect (the oldest first), else the oldest `StaleSuspect`, counted in `dropped_suspects`;
+  the lower address wins a tie. A suspect that is not stale is never replaced: the new address is
+  refused and counted. The table never changes a report. `list_into` fills a caller's slice.
 - Every refusal is a named `Refusal` variant with its own saturating count. The checks run in a
   fixed order, documented on the enum.
 

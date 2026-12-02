@@ -261,12 +261,15 @@ impl Refusal {
 // A7.2: cold struct, size guard waived
 pub struct RefusalCounts {
     pub accepted: u32,
+    /// Stale suspect entries replaced to make room for a new aircraft (see [`CheckTable`]).
+    pub dropped_suspects: u32,
     pub refused: [u32; REFUSAL_COUNT],
 }
 
 impl RefusalCounts {
     const ZERO: RefusalCounts = RefusalCounts {
         accepted: 0,
+        dropped_suspects: 0,
         refused: [0; REFUSAL_COUNT],
     };
 
@@ -279,6 +282,10 @@ impl RefusalCounts {
         if let Some(c) = self.refused.get_mut(reason.index()) {
             *c = c.saturating_add(1);
         }
+    }
+
+    fn drop_suspect(&mut self) {
+        self.dropped_suspects = self.dropped_suspects.saturating_add(1);
     }
 
     fn accept(&mut self) {
@@ -581,9 +588,14 @@ pub enum State {
     Unchecked,
     /// Fewer than `bad_needed` of the newest `window` results are outside their bound.
     Agrees,
-    /// At least `bad_needed` of the newest `window` results are outside their bound.
+    /// At least `bad_needed` of the newest `window` results are outside their bound. Only new
+    /// results that bring the count in the newest `window` below `bad_needed` clear it; the
+    /// passage of time never does.
     Suspect,
-    /// No result for longer than `stale_after_ns`. This takes precedence over the other states.
+    /// The window is suspect (as for [`State::Suspect`]) and no result has come for longer than
+    /// `stale_after_ns`. The verdict stands until later results clear it.
+    StaleSuspect,
+    /// No result for longer than `stale_after_ns`, and the window is not suspect.
     Stale,
 }
 
@@ -601,7 +613,8 @@ pub struct Entry {
     pub last_ns: u64,
 }
 
-const EMPTY_ENTRY: Entry = Entry {
+/// An entry to fill a caller's slice with before [`CheckTable::list_into`].
+pub const EMPTY_ENTRY: Entry = Entry {
     address: 0,
     state: State::Unchecked,
     outside_in_window: 0,
@@ -650,7 +663,11 @@ fn is_suspect(slot: &Slot, config: &Config) -> bool {
 
 fn state_of(slot: &Slot, now_ns: u64, config: &Config) -> State {
     if is_stale(slot, now_ns, config) {
-        State::Stale
+        if is_suspect(slot, config) {
+            State::StaleSuspect
+        } else {
+            State::Stale
+        }
     } else if slot.held == 0 {
         State::Unchecked
     } else if is_suspect(slot, config) {
@@ -664,6 +681,15 @@ fn state_of(slot: &Slot, now_ns: u64, config: &Config) -> State {
 ///
 /// Entries are kept ascending by address, so a listing never depends on the order of the calls
 /// that made it. The table only describes: it holds no report and changes none.
+///
+/// Lookups (`observe`, `register`, `state`) find an entry by binary search, `O(log N)`. Adding or
+/// removing an entry shifts up to `N` entries in place (a move, not a scan). The only scan of the
+/// table is the choice of an entry to replace, made when the table is full and a new address
+/// arrives: `N` entries, once. A full table gives way to a stale entry only: first the oldest
+/// stale one that is not suspect, then the oldest stale suspect (counted in
+/// [`RefusalCounts::dropped_suspects`]), the lower address on a tie. A suspect that is not stale
+/// is never replaced; with none to replace the new address is refused with
+/// [`Refusal::TableFull`].
 #[derive(Debug, Clone)]
 // A7.2: cold struct, size guard waived
 pub struct CheckTable<const N: usize> {
@@ -756,17 +782,24 @@ impl<const N: usize> CheckTable<N> {
 
     /// The state of one aircraft at `now_ns`, or `None` if it is not held.
     pub fn state(&self, address: u32, now_ns: u64, config: &Config) -> Option<State> {
-        let live = self.slots.get(..self.len)?;
-        live.iter()
-            .find(|s| s.address == address)
-            .map(|s| state_of(s, now_ns, config))
+        let index = self.locate(address).ok()?;
+        self.slots.get(index).map(|s| state_of(s, now_ns, config))
     }
 
-    /// Every aircraft held, ascending by address, as of `now_ns`.
+    /// Every aircraft held, ascending by address, as of `now_ns`. The listing is returned by
+    /// value and holds `N` entries; for a large `N` use [`CheckTable::list_into`].
     pub fn list(&self, now_ns: u64, config: &Config) -> Listing<N> {
         let mut entries = [EMPTY_ENTRY; N];
+        let len = self.list_into(now_ns, config, &mut entries);
+        Listing { len, entries }
+    }
+
+    /// Writes the aircraft held, ascending by address, as of `now_ns`, into the front of `out`
+    /// and returns how many were written: the smaller of the aircraft held and `out.len()`.
+    pub fn list_into(&self, now_ns: u64, config: &Config, out: &mut [Entry]) -> usize {
         let live = self.slots.get(..self.len).unwrap_or(&[]);
-        for (slot, entry) in live.iter().zip(entries.iter_mut()) {
+        let mut written = 0;
+        for (slot, entry) in live.iter().zip(out.iter_mut()) {
             *entry = Entry {
                 address: slot.address,
                 state: state_of(slot, now_ns, config),
@@ -774,38 +807,32 @@ impl<const N: usize> CheckTable<N> {
                 results_in_window: history::counted(slot.held, config.window),
                 last_ns: slot.last_ns,
             };
+            written += 1;
         }
-        Listing {
-            len: self.len,
-            entries,
-        }
+        written
     }
 
-    /// Where `address` is, or where it would go.
+    /// Where `address` is, or where it would go. A binary search over the sorted entries:
+    /// at most `log2(N) + 1` probes.
     fn locate(&self, address: u32) -> Result<usize, usize> {
         let live = self.slots.get(..self.len).unwrap_or(&[]);
-        for (pos, slot) in live.iter().enumerate() {
-            if slot.address == address {
-                return Ok(pos);
-            }
-            if slot.address > address {
-                return Err(pos);
-            }
-        }
-        Err(live.len())
+        live.binary_search_by_key(&address, |s| s.address)
     }
 
     /// The index of the entry for `address`, made if there is none. A full table gives way only
-    /// to a stale entry that is not suspect: the oldest, the lower address among equals.
+    /// to a stale entry, chosen as `victim` says.
     fn slot_for(&mut self, address: u32, now_ns: u64, config: &Config) -> Result<usize, Refusal> {
         let mut at = match self.locate(address) {
             Ok(i) => return Ok(i),
             Err(pos) => pos,
         };
         if self.len >= N {
-            let Some(victim) = self.victim(now_ns, config) else {
+            let Some((victim, was_suspect)) = self.victim(now_ns, config) else {
                 return Err(Refusal::TableFull);
             };
+            if was_suspect {
+                self.counts.drop_suspect();
+            }
             self.remove(victim);
             if victim < at {
                 at -= 1;
@@ -826,21 +853,34 @@ impl<const N: usize> CheckTable<N> {
         Ok(at)
     }
 
-    /// The entry that may be replaced: the stale one that is not suspect with the oldest result.
-    /// Entries run ascending by address, so a strict comparison keeps the lower address on a tie.
-    fn victim(&self, now_ns: u64, config: &Config) -> Option<usize> {
+    /// The entry to replace and whether it was a suspect. First the stale entry that is not
+    /// suspect with the oldest result; failing that, the stale suspect with the oldest result;
+    /// a suspect that is not stale is never chosen. Entries run ascending by address, so a strict
+    /// comparison keeps the lower address on a tie. This is a scan of all `N` entries, made only
+    /// when the table is full and a new address arrives.
+    fn victim(&self, now_ns: u64, config: &Config) -> Option<(usize, bool)> {
         let live = self.slots.get(..self.len)?;
-        let mut best: Option<(usize, u64)> = None;
+        let mut clean: Option<(usize, u64)> = None;
+        let mut suspect: Option<(usize, u64)> = None;
         for (i, slot) in live.iter().enumerate() {
-            if !is_stale(slot, now_ns, config) || is_suspect(slot, config) {
+            if !is_stale(slot, now_ns, config) {
                 continue;
             }
-            let kept = matches!(best, Some((_, ns)) if ns <= slot.last_ns);
+            let best = if is_suspect(slot, config) {
+                &mut suspect
+            } else {
+                &mut clean
+            };
+            let kept = matches!(*best, Some((_, ns)) if ns <= slot.last_ns);
             if !kept {
-                best = Some((i, slot.last_ns));
+                *best = Some((i, slot.last_ns));
             }
         }
-        best.map(|(i, _)| i)
+        match (clean, suspect) {
+            (Some((i, _)), _) => Some((i, false)),
+            (None, Some((i, _))) => Some((i, true)),
+            (None, None) => None,
+        }
     }
 
     fn remove(&mut self, index: usize) {
@@ -879,6 +919,11 @@ mod tests {
         let mut c = RefusalCounts::ZERO;
         c.refused[3] = u32::MAX - 1;
         c.accepted = u32::MAX - 1;
+        c.dropped_suspects = u32::MAX - 1;
+        c.drop_suspect();
+        assert_eq!(c.dropped_suspects, u32::MAX);
+        c.drop_suspect();
+        assert_eq!(c.dropped_suspects, u32::MAX);
         c.refuse(Refusal::ConfigBadNeededOutOfRange);
         c.accept();
         assert_eq!(c.count(Refusal::ConfigBadNeededOutOfRange), u32::MAX);
@@ -981,5 +1026,95 @@ mod tests {
         assert_eq!(t.observe(&bad, &plot, &config), Err(Refusal::RadiusMissing));
         assert_eq!(t.counts().count(Refusal::RadiusMissing), u32::MAX);
         assert_eq!(t.counts().count(Refusal::RadiusNotFinite), 0);
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn step(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+    }
+
+    /// The plain scan that `locate` replaces.
+    fn locate_scan<const N: usize>(t: &CheckTable<N>, address: u32) -> Result<usize, usize> {
+        let live = t.slots.get(..t.len).unwrap();
+        for (pos, slot) in live.iter().enumerate() {
+            if slot.address == address {
+                return Ok(pos);
+            }
+            if slot.address > address {
+                return Err(pos);
+            }
+        }
+        Err(live.len())
+    }
+
+    #[test]
+    fn binary_search_agrees_with_a_scan_over_random_inserts_replacements_and_lookups() {
+        let (report, plot, config) = sample();
+        let mut t = CheckTable::<16>::new();
+        let mut rng = Lcg(0x5EED_0001);
+        let mut replacements = 0;
+        for step in 0..4_000_u64 {
+            // Time moves on so that entries go stale and replacements happen; some results are
+            // bad so that suspects exist.
+            let now = 1_000 + step * 3_000_000_000;
+            let address = (rng.step() % 60) as u32;
+            let bad = rng.step() % 3 == 0;
+            let r = Report {
+                address,
+                time_ns: now,
+                ..report
+            };
+            let p = Plot {
+                time_ns: now,
+                range_m: if bad { 120_000.0 } else { 110_000.0 },
+                ..plot
+            };
+            let full_before = t.len() == 16;
+            let known = t.locate(address).is_ok();
+            let _ = t.observe(&r, &p, &config);
+            if !known && full_before && t.state(address, now, &config).is_some() {
+                replacements += 1;
+            }
+            let live = &t.slots[..t.len];
+            assert!(live.windows(2).all(|w| w[0].address < w[1].address));
+            for probe in 0..64_u32 {
+                assert_eq!(t.locate(probe), locate_scan(&t, probe), "probe {probe}");
+                assert_eq!(
+                    t.state(probe, now, &config).is_some(),
+                    t.locate(probe).is_ok()
+                );
+            }
+        }
+        assert!(replacements > 100, "{replacements} replacements");
+    }
+
+    #[test]
+    fn list_into_fills_a_callers_slice_in_address_order() {
+        let (report, plot, config) = sample();
+        let mut t = CheckTable::<8>::new();
+        for a in [5_u32, 1, 9, 3] {
+            let r = Report {
+                address: a,
+                ..report
+            };
+            t.observe(&r, &plot, &config).unwrap();
+        }
+        let listing = t.list(1_000, &config);
+        let mut out = [EMPTY_ENTRY; 8];
+        assert_eq!(t.list_into(1_000, &config, &mut out), 4);
+        assert_eq!(&out[..4], listing.entries());
+        assert_eq!(out[4], EMPTY_ENTRY);
+        let mut short = [EMPTY_ENTRY; 2];
+        assert_eq!(t.list_into(1_000, &config, &mut short), 2);
+        assert_eq!(short[0].address, 1);
+        assert_eq!(short[1].address, 3);
+        assert_eq!(t.list_into(1_000, &config, &mut []), 0);
     }
 }
