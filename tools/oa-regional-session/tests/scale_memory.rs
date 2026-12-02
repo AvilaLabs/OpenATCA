@@ -40,6 +40,8 @@ fn frames_of(config: &RunConfig, memory: bool) -> (Vec<(String, [u8; 32])>, Opti
     (frames, report)
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_memory_report_on_and_off_gives_identical_frames_and_receipts() {
     for (render, msaw) in [(false, false), (true, false), (false, true)] {
@@ -52,6 +54,8 @@ fn scale_memory_report_on_and_off_gives_identical_frames_and_receipts() {
         assert_eq!(off, on, "render {render} msaw {msaw}");
     }
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_memory_rows_come_from_size_of_and_the_buffers() {
@@ -115,6 +119,8 @@ fn scale_memory_rows_come_from_size_of_and_the_buffers() {
         .any(|r| r.name == "MSAW sample points"));
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_memory_flight_table_rows_have_their_exact_names_and_element_sizes() {
     let (_, report) = frames_of(&small(false, false), true);
@@ -160,6 +166,8 @@ fn scale_memory_flight_table_rows_have_their_exact_names_and_element_sizes() {
     assert!(free.peak_used_bytes > 0);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_memory_scope_list_and_map_rows_pin_their_columns_and_entry_sizes() {
     let (_, report) = frames_of(&small(false, false), true);
@@ -197,6 +205,8 @@ fn scale_memory_scope_list_and_map_rows_pin_their_columns_and_entry_sizes() {
     assert!(row("track_callsigns map").reserved_bytes > 0);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_memory_tsv_has_a_header_and_twelve_columns_per_structure() {
     let (_, report) = frames_of(&small(false, false), true);
@@ -220,6 +230,8 @@ fn huge_pages_always() -> bool {
 }
 
 const PAGE: u64 = PAGE_BYTES as u64;
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_resident_counts_exactly_the_touched_pages_and_both_sides_of_each_boundary() {
@@ -278,6 +290,8 @@ fn scale_resident_counts_exactly_the_touched_pages_and_both_sides_of_each_bounda
     );
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_resident_spans_whole_pages_exactly_on_a_written_buffer() {
     // Written bytes are resident in any environment, so the page arithmetic is exact here.
@@ -305,6 +319,8 @@ fn scale_resident_spans_whole_pages_exactly_on_a_written_buffer() {
     );
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_resident_counts_no_page_that_is_not_mapped() {
     // The first pages of the address space are never mapped (the kernel's minimum map address),
@@ -321,6 +337,8 @@ fn scale_resident_counts_no_page_that_is_not_mapped() {
     let spanned = if start % PAGE_BYTES == 0 { 1 } else { 2 };
     assert_eq!(map.resident_bytes(start, buf.len()), spanned * PAGE);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_resident_rows_read_a_full_vector_exactly_and_an_empty_one_as_zero() {
@@ -342,6 +360,8 @@ fn scale_resident_rows_read_a_full_vector_exactly_and_an_empty_one_as_zero() {
     assert_eq!(row("empty").reserved_bytes, 0);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_resident_status_reads_the_process_fields() {
     let rss = status_kib("VmRSS");
@@ -350,6 +370,8 @@ fn scale_resident_status_reads_the_process_fields() {
     assert!(status_kib("RssAnon") > 0);
     assert_eq!(status_kib("NoSuchField"), 0);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_memory_report_names_the_stages_the_step_copy_and_msaw_skips() {
@@ -390,6 +412,8 @@ fn scale_memory_report_names_the_stages_the_step_copy_and_msaw_skips() {
     assert!(plain.unwrap().msaw_skips.is_none());
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_resident_entry_bits_present_and_swapped_each_count_alone() {
     use oa_regional_session::scale_resident::entry_is_resident;
@@ -405,6 +429,8 @@ fn scale_resident_entry_bits_present_and_swapped_each_count_alone() {
     assert!(entry_is_resident((1 << 62) | 0x007f_ffff_ffff_ffff));
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_resident_empty_range_counts_nothing_even_inside_a_written_page() {
     let buf = vec![1u8; 4 * PAGE_BYTES];
@@ -415,6 +441,8 @@ fn scale_resident_empty_range_counts_nothing_even_inside_a_written_page() {
     assert_eq!(map.resident_bytes(0, 0), 0);
     assert_eq!(map.resident_bytes(usize::MAX, 2), 0);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_memory_a_one_frame_run_still_walks_the_airspace_model_and_names_frame_one_the_peak() {
@@ -434,6 +462,8 @@ fn scale_memory_a_one_frame_run_still_walks_the_airspace_model_and_names_frame_o
     }
     assert!((1..=report.frames_sampled).contains(&report.peak_frame));
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_resident_reads_ranges_that_span_several_chunks_and_refuses_a_range_past_the_cap() {
@@ -463,6 +493,8 @@ fn scale_resident_reads_ranges_that_span_several_chunks_and_refuses_a_range_past
         0
     );
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_resident_cap_accepts_exactly_the_cap_and_refuses_one_page_more() {

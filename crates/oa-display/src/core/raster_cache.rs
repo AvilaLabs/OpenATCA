@@ -596,7 +596,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn cached_frames_are_byte_identical_to_the_uncached_raster_over_200_frames() {
         let shapes = [(61, 47, 0), (96, 64, 5), (33, 90, 1), (128, 40, 0)];
@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(frames, 256);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn the_background_is_reused_while_the_static_layers_and_key_hold() {
         let spec = spec(80, 50, 2);
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(static_cache_stats(&cache).hits, 2, "{what} did not settle");
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn every_key_field_invalidates_the_background() {
         assert_key_change_misses(|k| k.spec.width += 1, "spec width");
@@ -778,7 +778,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn a_key_with_a_nan_never_matches_and_always_redraws() {
         let spec = spec(70, 60, 0);
@@ -895,7 +895,7 @@ mod tests {
         l
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn every_change_to_a_static_primitive_redraws_and_no_change_above_them_does() {
         let spec = spec(64, 48, 0);
@@ -923,7 +923,7 @@ mod tests {
         assert_eq!((st.hits, st.misses), (1, 1));
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn only_the_layers_the_list_says_it_uses_are_drawn_whole_or_cached() {
         let spec = spec(64, 48, 0);
@@ -950,7 +950,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn the_static_layers_end_below_the_text_layer() {
         let spec = spec(64, 48, 0);
@@ -975,7 +975,7 @@ mod tests {
         assert_eq!(STATIC_LAYERS, 6);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn a_list_the_scratch_or_cache_cannot_serve_is_drawn_uncached_with_the_same_pixels() {
         let spec = spec(64, 48, 0);
@@ -1036,7 +1036,7 @@ mod tests {
         assert_eq!(static_cache_stats(&cache).bypassed, 1);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn a_refused_list_leaves_the_buffer_and_the_background_alone() {
         let spec = spec(64, 48, 0);
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(static_cache_stats(&cache).hits, before.hits + 1);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn rows_are_grouped_by_table_and_layer_in_list_order() {
         let mut l = list_new(caps()).unwrap();
@@ -1085,7 +1085,7 @@ mod tests {
         assert_eq!(s.start[0][LAYERS] - s.start[0][0], 2);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn the_hash_is_pinned_and_tells_apart_what_a_frame_can_show() {
         assert_eq!(mix(1, 2), 15173113486080567242);
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(static_hash(&l, &s), 18224990800859489777);
     }
 
-    // REQ: OA-DSP-008
+    // REQ: OA-DSP-113
     #[test]
     fn the_scratch_is_sized_from_the_caps_and_refuses_what_cannot_be_counted() {
         let s = raster_scratch_new(&caps()).unwrap();

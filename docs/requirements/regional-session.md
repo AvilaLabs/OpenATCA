@@ -124,6 +124,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     find and 1,048,576. A full table keeps the nearest pairs and counts the rest as dropped. Its
     open-alert table holds 32,768. Both are more than 4 times the peaks of the densest measured
     10,000-aircraft load.
+  - **One frame of output.** The tracker's output table holds the rows stamped at the frame's own
+    time, one tick of every live track plus the cutoff's update rows (20,480 at 12,288 tracks; it
+    was 745,472). Older rows of a receipt gap are not stored, so a 60 s gap still fits; a frame
+    with more rows overflows, is counted and is refused as before. The per-frame flight evidence
+    table is sized to the tracks the frame exports, not the profile's track capacity.
   - **Reused buffers.** The step's event buffer and the frame's snapshot, alert and terrain rows
     are kept by the runtime between steps and emptied before reuse, with the same capacities and
     refusals as new ones.
@@ -153,6 +158,23 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   the import when the table is bad, a radar option is repeated or incomplete, or a file is past its
   size limit (268,435,456 bytes, at most 4,096 files). Leaving out ADS-B removes the surveillance rows,
   so a radar-only recording can be made.
+- **OA-REG-069** `regional-scale-load --clip FILE` runs a recorded ADS-B clip through the same
+  normalizer, runtime, profile and measurement as the synthetic load: one receipt cutoff per
+  second, counted from the clip's first cutoff, with empty seconds ticked. A receipt off the
+  one-second grid or out of order is refused and the run fails naming its second; a failed feed
+  fails the run, and only the run's own stop at `--to` ends it cleanly. `--from` and `--to` set the
+  window. The report gives the frame times in microseconds, the peaks, and each frame's counts and
+  warnings added to the totals, with warnings grouped by their first characters up to a cap of
+  kinds. `--progress` prints a line every tenth frame. A drawn run writes the frames named by
+  `--snap` and, after the warmup and with `--out`, the busiest frame. With `--msaw` the synthetic
+  terrain warning table is sized to its composed allowance, never above the row capacity. Wall time
+  and memory are measurements only.
+- **OA-REG-070** `regional-scale-load --memory` reports, per structure, the reserved capacity and
+  the largest use seen at the end of any frame, from each buffer's own capacity and length and
+  `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead,
+  temporaries inside a step) is named in the row and the trailer, never estimated. `--stages`
+  prints each stage's time by traffic level. The sampler only reads: a run with it computes the
+  same frames as a run without it.
 
 ## Recorded-day streaming (oa-regional-session)
 

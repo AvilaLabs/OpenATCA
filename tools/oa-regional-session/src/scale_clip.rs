@@ -680,7 +680,7 @@ mod tests {
         Ok(steps)
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn ticker_closes_each_second_and_ticks_the_empty_ones_between() {
         let n = |s| events_at(s).len();
@@ -703,7 +703,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn ticker_refuses_an_off_grid_or_out_of_order_receipt() {
         let mut ticker = Ticker::default();
@@ -724,7 +724,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn ticker_passes_a_failed_step_on() {
         let mut ticker = Ticker::default();
@@ -748,7 +748,7 @@ mod tests {
         Ok((args, left))
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn clip_flags_set_their_fields_and_leave_the_rest_to_the_caller() {
         let (args, left) = parse(&[
@@ -768,7 +768,7 @@ mod tests {
         assert!(!viewed.chicago);
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn clip_flags_refuse_a_missing_or_malformed_value() {
         for flags in [
@@ -816,7 +816,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn summary_helpers_print_exact_values() {
         let frames = [
@@ -864,7 +864,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_frame_adds_its_counts_peaks_and_warnings_to_the_totals() {
         let mut t = ClipTotals::default();
@@ -892,7 +892,7 @@ mod tests {
         assert_eq!(t.frames.len(), 3);
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_frames_msaw_report_is_counted_open_closed_and_degraded() {
         let mut t = ClipTotals::default();
@@ -926,7 +926,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn warnings_are_counted_by_their_first_characters_and_kinds_stop_at_the_cap() {
         let mut t = ClipTotals::default();
@@ -956,14 +956,14 @@ mod tests {
         assert_eq!(t.last_warning, "kind05");
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_failed_feed_that_is_not_the_stop_fails_the_run() {
         let failed = run_clip_events(&config(), |_| Err("the feed broke".to_string()));
         assert_eq!(failed.err(), Some("the feed broke".to_string()));
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn the_report_prints_the_frame_times_in_microseconds_and_the_run_header_and_body() {
         let mut run = run_clip_events(&config(), feed_seconds(&[1])).unwrap();
@@ -991,7 +991,7 @@ mod tests {
         assert!(text.contains(&body));
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_progress_line_is_due_on_every_tenth_frame_when_asked_for() {
         for index in [0, 10, 20, 100] {
@@ -1004,7 +1004,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn only_a_running_net_is_not_degraded() {
         use oa_safety::net::{NetReport, Reason};
@@ -1014,7 +1014,7 @@ mod tests {
         }));
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn the_runs_own_stop_ends_it_and_any_other_failure_does_not() {
         assert_eq!(stopped_is_done(Ok(())), Ok(()));
@@ -1041,7 +1041,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_run_steps_every_cutoff_and_reports_the_profile_and_peaks() {
         let run = run_clip_events(&config(), feed_seconds(&[1, 2, 3, 4, 7])).unwrap();
@@ -1074,7 +1074,7 @@ mod tests {
         assert!(!text.contains("MSAW:"));
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn the_window_skips_before_from_and_stops_at_to() {
         let mut windowed = config();
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(all.totals.frames.len(), 2);
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_refused_cutoff_names_its_second() {
         let one = events_at(1).remove(0);
@@ -1110,7 +1110,7 @@ mod tests {
         assert!(text.starts_with("second 0: "), "{text}");
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_failed_feed_fails_the_run() {
         let failed = run_clip_events(&config(), |_| Err("feed broke".to_string()));
@@ -1127,7 +1127,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-REG-061, OA-DSP-078
+    // REQ: OA-REG-069, OA-DSP-078
     #[test]
     fn a_drawn_run_writes_the_asked_frames_and_the_busiest_one() {
         let out = temp_path("frames");
@@ -1153,7 +1153,7 @@ mod tests {
         fs::remove_dir_all(&out).unwrap();
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_drawn_run_without_an_output_directory_or_before_the_warmup_writes_no_busiest_frame() {
         let mut drawn = config();
@@ -1172,7 +1172,7 @@ mod tests {
         fs::remove_dir_all(&out).unwrap();
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn the_chicago_view_runs_the_dense_variant_view() {
         let mut chicago = config();
@@ -1182,7 +1182,7 @@ mod tests {
         assert!(clip_report(&run, &chicago).contains("view chicago, analysis only"));
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-069
     #[test]
     fn a_clip_file_is_streamed_ticked_and_reported() {
         let dir = temp_path("file");

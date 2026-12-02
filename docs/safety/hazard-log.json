@@ -1081,7 +1081,8 @@
     "OA-REG-065",
     "OA-REG-066",
     "OA-REG-067",
-    "OA-DSP-112"
+    "OA-DSP-112",
+    "OA-DSP-113"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4353,6 +4354,18 @@
       "function": "synthetic_truth_and_offline_scoring",
       "register_clause": "CAT034 (monoradar service messages, Ed 1.29) decodes and encodes the data source, message type (1 north marker, 2 sector crossing, others kept as sent), time of day, sector number and antenna rotation period; its other items come back as the bytes put in. A record with the compound system status items I034/050 or I034/060 is refused, never half read.",
       "rationale": "Decoding only: radar liveness decisions use it under OA-REG-067, which carries the safety assessment."
+    },
+    {
+      "id": "OA-REG-069",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "`regional-scale-load --clip FILE` runs a recorded ADS-B clip through the same normalizer, runtime, profile and measurement as the synthetic load: one receipt cutoff per second, counted from the clip's first cutoff, with empty seconds ticked. A receipt off the one-second grid or out of order is refused and the run fails naming its second; a failed feed fails the run, and only the run's own stop at `--to` ends it cleanly. `--from` and `--to` set the window. The report gives the frame times in microseconds, the peaks, and each frame's counts and warnings added to the totals, with warnings grouped by their first characters up to a cap of kinds. `--progress` prints a line every tenth frame. A drawn run writes the frames named by `--snap` and, after the warmup and with `--out`, the busiest frame. With `--msaw` the synthetic terrain warning table is sized to its composed allowance, never above the row capacity. Wall time and memory are measurements only.",
+      "rationale": "Measurement tooling: it runs a recorded clip through the session to measure it, and changes nothing the session computes."
+    },
+    {
+      "id": "OA-REG-070",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "`regional-scale-load --memory` reports, per structure, the reserved capacity and the largest use seen at the end of any frame, from each buffer's own capacity and length and `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead, temporaries inside a step) is named in the row and the trailer, never estimated. `--stages` prints each stage's time by traffic level. The sampler only reads: a run with it computes the same frames as a run without it.",
+      "rationale": "Measurement tooling: the sampler only reads, and a test pins that a run with it computes the same frames."
     }
   ],
   "unclassified_requirement_policy": {
@@ -6156,7 +6169,8 @@
         "OA-DSP-108",
         "OA-DSP-109",
         "OA-DSP-110",
-        "OA-DSP-111"
+        "OA-DSP-111",
+        "OA-DSP-113"
       ],
       "source_refs": [
         {
@@ -6944,6 +6958,16 @@
           "requirement_id": "OA-DSP-111",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "source_entries_must_be_address_sorted_and_others_are_ignored"
+        },
+        {
+          "requirement_id": "OA-DSP-113",
+          "file": "crates/oa-display/src/core/raster_cache.rs",
+          "test_name": "cached_frames_are_byte_identical_to_the_uncached_raster_over_200_frames"
+        },
+        {
+          "requirement_id": "OA-DSP-113",
+          "file": "crates/oa-scope-replay/tests/static_map_cache.rs",
+          "test_name": "every_view_change_that_moves_the_map_redraws_the_background"
         }
       ],
       "proof_refs": []
@@ -19505,6 +19529,12 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A controller who misreads who owns a flight, or whether a handoff went through, may act on traffic that is not theirs or leave traffic unworked."
+    },
+    {
+      "id": "OA-DSP-113",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A stale cached background would draw the wrong map under live traffic, putting boundaries, airways or fixes in the wrong place."
     }
   ],
   "unresolved_requirement_assessments": []

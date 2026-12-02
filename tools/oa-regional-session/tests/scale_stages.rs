@@ -13,11 +13,15 @@ fn stats(p50: u64, p99: u64, max: u64, total: u64) -> StageStats {
     }
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_stage_stats_of_no_values_and_one_value() {
     assert_eq!(stage_stats(&[]), stats(0, 0, 0, 0));
     assert_eq!(stage_stats(&[7_000]), stats(7, 7, 7, 7));
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_stage_stats_use_nearest_rank_at_each_boundary() {
@@ -38,6 +42,8 @@ fn scale_stage_stats_use_nearest_rank_at_each_boundary() {
     assert_eq!(stage_stats(&v), stats(26, 51, 51, 1_326));
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_stage_stats_round_microseconds_half_up() {
     assert_eq!(us_rounded(0), 0);
@@ -50,6 +56,8 @@ fn scale_stage_stats_round_microseconds_half_up() {
     assert_eq!(stage_stats(&[400, 400, 400]).total_us, 1);
     assert_eq!(stage_stats(&[400, 400, 400]).max_us, 0);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_stage_share_is_parts_per_thousand_rounded_down() {

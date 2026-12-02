@@ -25,6 +25,8 @@ fn row(holder: &'static str, name: &str, sizes: [u64; 6]) -> MemRow {
     }
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_merge_row_keeps_the_largest_and_takes_resident_only_at_the_peak() {
     let mut kept = Vec::new();
@@ -91,6 +93,8 @@ fn scale_merge_row_keeps_the_largest_and_takes_resident_only_at_the_peak() {
     assert_eq!(kept.len(), 3);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_clone_totals_add_the_models_and_every_row() {
     let models = [
@@ -154,6 +158,8 @@ fn line<'a>(text: &'a str, key: &str) -> &'a str {
         .expect("the report has the line")
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_report_totals_and_mib_columns_are_exact() {
     let r = report(10 * 1024, Some(probe()));
@@ -208,6 +214,8 @@ fn scale_report_totals_and_mib_columns_are_exact() {
     );
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_report_unattributed_bytes_can_be_negative_and_a_missing_clone_counts_zero() {
     // 1 MiB - 3 MiB - 1 MiB.
@@ -226,6 +234,8 @@ fn scale_report_unattributed_bytes_can_be_negative_and_a_missing_clone_counts_ze
 }
 
 use oa_regional_session::scale_memory::{model_tables, model_total, peak_frame_after, Rows};
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_peak_frame_is_the_one_number_after_the_frames_sampled_and_ties_take_the_later() {
@@ -252,6 +262,8 @@ fn buf(
         resident,
     }
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_rows_add_groups_buffers_of_one_name_and_marks_unequal_capacities() {
@@ -281,6 +293,8 @@ fn scale_rows_add_groups_buffers_of_one_name_and_marks_unequal_capacities() {
     assert_eq!(rows.rows().len(), 3);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_rows_raise_lifts_use_only_for_a_one_buffer_row_and_never_lowers_it() {
     let mut rows = Rows::default();
@@ -300,6 +314,8 @@ fn scale_rows_raise_lifts_use_only_for_a_one_buffer_row_and_never_lowers_it() {
     assert_eq!(rows.rows()[1].used_bytes, 32);
     assert_eq!(rows.rows()[2].used_bytes, 16);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_rows_fixed_note_string_and_counted_record_exact_sizes() {
@@ -355,6 +371,8 @@ fn scale_rows_fixed_note_string_and_counted_record_exact_sizes() {
     assert_eq!(c.note, "resident bytes not read");
     assert_eq!(c.resident_bytes, 0);
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_model_tables_pin_every_table_name_and_the_bytes_of_every_buffer_kind() {
@@ -437,6 +455,8 @@ fn scale_model_tables_pin_every_table_name_and_the_bytes_of_every_buffer_kind() 
     assert_eq!(total.used, meta.used + by("strings").used + points.used);
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_model_total_adds_reserved_and_used_separately() {
     use oa_regional_session::scale_memory::Bytes;
@@ -468,6 +488,8 @@ fn scale_model_total_adds_reserved_and_used_separately() {
     assert_eq!(model_total(&[]), Bytes::default());
 }
 
+// REQ: OA-REG-070
+
 #[test]
 fn scale_tentative_summary_finds_the_first_peak_the_last_count_and_the_last_nonzero_frame() {
     use oa_regional_session::scale_memory::tentative_summary;
@@ -478,6 +500,8 @@ fn scale_tentative_summary_finds_the_first_peak_the_last_count_and_the_last_nonz
     assert_eq!(tentative_summary(&[0, 0, 4, 9]), (4, 9, 2, 4));
     assert_eq!(tentative_summary(&[7, 2, 7]), (1, 7, 3, 3));
 }
+
+// REQ: OA-REG-070
 
 #[test]
 fn scale_rows_raise_matches_holder_name_and_one_column_together_not_any_of_them() {

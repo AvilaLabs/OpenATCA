@@ -961,6 +961,15 @@ frame of their feed has been fed (as the ADS-B table is).
   The line follows the flight across frames until another is selected, the operator deselects, input
   is lost or the flight is gone; commands still need a fresh selection. It is an overlay only: a frame
   without a selection is the same bits, and a line that does not fit is left out and reported.
+- **OA-DSP-113** The static map layers (rings, airways, boundaries and symbols, below the text
+  layer) are drawn once into a cached background and copied under each frame, and the display list
+  is grouped by table and layer so each primitive is visited once. Every frame's pixels equal the
+  uncached raster. The background is reused only while both the key (frame geometry, view, model
+  identity) and a hash of every static primitive match; any change to either, or a key holding a
+  NaN, redraws it. A list or buffer the cache cannot serve is drawn uncached with the same pixels,
+  a refused list leaves the buffer and background untouched, and a checkpoint starts cold. Only
+  the layers the list marks as used are drawn, whole or cached. Every table is allocated once; a
+  frame allocates nothing.
 
 ## Controller interaction (oa-display)
 

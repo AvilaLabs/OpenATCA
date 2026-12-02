@@ -33,7 +33,7 @@ fn frame_matches(r: &mut Replay, store: &oa_scope_replay::rows::RowStore, t: i64
     );
 }
 
-// REQ: OA-DSP-008
+// REQ: OA-DSP-113
 #[test]
 fn replay_frames_equal_the_uncached_raster_over_views_layers_and_traffic() {
     let model = busy_model(400, 300, 11);
@@ -77,7 +77,7 @@ fn replay_frames_equal_the_uncached_raster_over_views_layers_and_traffic() {
     assert_eq!(stats.bypassed, 0);
 }
 
-// REQ: OA-DSP-008
+// REQ: OA-DSP-113
 #[test]
 fn a_full_scope_and_an_empty_scope_match_and_a_checkpoint_starts_cold() {
     let mut r = replay_new(busy_model(300, 200, 3), &config(800, 600, 120.0, 2000)).unwrap();
@@ -96,7 +96,7 @@ fn a_full_scope_and_an_empty_scope_match_and_a_checkpoint_starts_cold() {
     assert_eq!(copy.buf, r.buf);
 }
 
-// REQ: OA-DSP-008
+// REQ: OA-DSP-113
 #[test]
 fn the_background_is_one_frame_and_a_released_cache_draws_whole() {
     let mut r = replay_new(busy_model(50, 40, 1), &config(320, 240, 60.0, 10)).unwrap();
@@ -110,7 +110,7 @@ fn the_background_is_one_frame_and_a_released_cache_draws_whole() {
     assert_eq!(stats.bypassed, 1);
 }
 
-// REQ: OA-DSP-008
+// REQ: OA-DSP-113
 #[test]
 fn every_view_change_that_moves_the_map_redraws_the_background() {
     let mut r = replay_new(busy_model(200, 100, 9), &config(400, 300, 60.0, 20)).unwrap();
@@ -141,7 +141,7 @@ fn every_view_change_that_moves_the_map_redraws_the_background() {
     }
 }
 
-// REQ: OA-DSP-008
+// REQ: OA-DSP-113
 #[test]
 fn a_replaced_list_is_drawn_whole_until_the_row_order_is_fitted_to_it() {
     use oa_display::list::{list_new, push_line, ListCaps};
