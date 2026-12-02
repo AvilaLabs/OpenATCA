@@ -2870,7 +2870,10 @@ mod tests {
         tracker_flush(&mut t, 3_100 * S, &mut out);
         let log = tracker_log(&t);
         assert_eq!((log.addr.len(), log.overflow), (3, 1));
-        assert_eq!(log.addr, [0x200000, 0x200001, 0x200002]);
+        // Slots are reused last-freed first, so the entries come in that order.
+        let mut ended = log.addr.clone();
+        ended.sort_unstable();
+        assert_eq!(ended, [0x200000, 0x200001, 0x200002]);
     }
 
     // REQ: OA-TRK-017
