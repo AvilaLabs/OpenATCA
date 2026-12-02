@@ -397,6 +397,15 @@ pub struct Surveillance {
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
+    /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
+    /// here is read by the tracker, conflict alert or terrain warning.
+    first_reports: BTreeMap<u32, FirstReport>,
+    first_reports_enabled: bool,
+    first_reports_expired: u64,
+    first_reports_overflow: u64,
+    /// First-report symbols drawn in the current frame.
+    first_reports_shown: u32,
     ground_transitions: BTreeMap<u32, GroundCausality>,
     ground_transitions_applied: u64,
     ground_transitions_unmatched: u64,
@@ -497,6 +506,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "track_callsigns map",
         core::mem::size_of::<u32>() + core::mem::size_of::<TrackCallsignEvidence>(),
         s.track_callsigns.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "first_reports map",
+        core::mem::size_of::<u32>() + core::mem::size_of::<FirstReport>(),
+        s.first_reports.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
@@ -736,6 +752,11 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
+        first_reports: source.first_reports.clone(),
+        first_reports_enabled: source.first_reports_enabled,
+        first_reports_expired: source.first_reports_expired,
+        first_reports_overflow: source.first_reports_overflow,
+        first_reports_shown: source.first_reports_shown,
         ground_transitions: source.ground_transitions.clone(),
         ground_transitions_applied: source.ground_transitions_applied,
         ground_transitions_unmatched: source.ground_transitions_unmatched,
@@ -767,6 +788,119 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
 pub(crate) struct TrackCallsignEvidence {
     pub callsign: [u8; 8],
     pub source_ns: i64,
+}
+
+/// The first report of an aircraft the tracker has not yet confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FirstReport {
+    lat_e7: i32,
+    lon_e7: i32,
+    source_ns: i64,
+}
+
+/// GUESS: how long a first-report symbol stays without confirmation, 60 s. It is above the 54 s
+/// p99 time to the second report measured on the 13 Nov hour; not a derived value.
+pub const FIRST_REPORT_LIFETIME_NS: i64 = 60 * SECOND_NS;
+/// Half-size of the plus of a first-report symbol, pixels.
+const FIRST_REPORT_HALF_PX: i32 = 4;
+/// Lines of one first-report symbol: the two strokes of the plus.
+const FIRST_REPORT_LINES: usize = 2;
+const FIRST_REPORT_LAYER: u8 = oa_display::core::traffic::LAYER_SYMBOL;
+
+/// Turns the first-report symbols on or off. They are on by default; off, a session is exactly
+/// the one without the feature (the identity test runs both).
+pub fn surveillance_set_first_reports(s: &mut Surveillance, enabled: bool) {
+    s.first_reports_enabled = enabled;
+    if !enabled {
+        s.first_reports.clear();
+    }
+}
+
+/// Notes the report just offered to the tracker: when it started or restarted a tentative track
+/// the report is the aircraft's first, held for the scope. A full table counts the report, never
+/// evicts another aircraft.
+fn note_first_report(
+    s: &mut Surveillance,
+    address: u32,
+    report: FirstReport,
+    before: &TrackerStats,
+    after: &TrackerStats,
+) {
+    if !s.first_reports_enabled {
+        return;
+    }
+    if after.confirmed > before.confirmed {
+        s.first_reports.remove(&address);
+    }
+    let began = after.started > before.started
+        || after.init_implausible > before.init_implausible
+        || after.init_window_expired > before.init_window_expired;
+    if !began {
+        return;
+    }
+    if s.first_reports.len() < s.profile.max_tracks || s.first_reports.contains_key(&address) {
+        s.first_reports.insert(address, report);
+    } else {
+        s.first_reports_overflow = s.first_reports_overflow.saturating_add(1);
+    }
+}
+
+/// Before a frame: drops the first reports whose aircraft the tracker now holds confirmed, and
+/// expires those older than [`FIRST_REPORT_LIFETIME_NS`] (counted).
+fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &BTreeSet<u32>) {
+    s.first_reports_shown = 0;
+    let mut expired = 0u64;
+    s.first_reports.retain(|address, report| {
+        if live.contains(address) {
+            return false;
+        }
+        let aged = time_ns
+            .checked_sub(report.source_ns)
+            .is_some_and(|age| age > FIRST_REPORT_LIFETIME_NS);
+        expired += u64::from(aged);
+        !aged
+    });
+    s.first_reports_expired = s.first_reports_expired.saturating_add(expired);
+}
+
+/// Draws each held first report as a plain plus in the dim colour, with no data block: a form
+/// no confirmed track uses (those are squares and diamonds), so colour is not the only code.
+/// It adds only display primitives; the display set, tracker and alert nets are untouched.
+fn append_first_reports(
+    list: &mut DisplayList,
+    projection: &Projection,
+    reports: &BTreeMap<u32, FirstReport>,
+) -> Result<u32, String> {
+    let rect = scope_rect(projection).ok_or("invalid scope bounds for first reports")?;
+    let half = FIRST_REPORT_HALF_PX * 16;
+    let mut shown = 0u32;
+    for report in reports.values() {
+        let Some((x, y)) = project(projection, report.lat_e7, report.lon_e7) else {
+            continue;
+        };
+        if x < rect.0 || x > rect.2 || y < rect.1 || y > rect.3 {
+            continue;
+        }
+        let ink = oa_display::core::palette::DIM_TEXT;
+        oa_display::core::list::push_line(
+            list,
+            (x - half, y),
+            (x + half, y),
+            ink,
+            FIRST_REPORT_LAYER,
+        )
+        .map_err(err)?;
+        oa_display::core::list::push_line(
+            list,
+            (x, y - half),
+            (x, y + half),
+            ink,
+            FIRST_REPORT_LAYER,
+        )
+        .map_err(err)?;
+        shown = shown.saturating_add(1);
+    }
+    Ok(shown)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -1221,6 +1355,12 @@ pub struct SurveillanceFrame {
     /// Tentative (not yet confirmed) tracks at this frame's time: reports the tracker holds but
     /// has not yet confirmed, so they are not in `tracks`.
     pub tentative_tracks: u32,
+    /// Unconfirmed first-report symbols drawn in this frame (display only).
+    pub first_reports_shown: u32,
+    /// First reports that aged out unconfirmed, and first reports a full table could not hold
+    /// (session totals).
+    pub first_reports_expired: u64,
+    pub first_reports_overflow: u64,
     pub ground_transitions_applied: u64,
     pub ground_transitions_unmatched: u64,
     pub ground_transitions_stale: u64,
@@ -1522,6 +1662,11 @@ pub fn surveillance_new_with_profile_and_ca(
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
+        first_reports: BTreeMap::new(),
+        first_reports_enabled: true,
+        first_reports_expired: 0,
+        first_reports_overflow: 0,
+        first_reports_shown: 0,
         ground_transitions: BTreeMap::new(),
         ground_transitions_applied: 0,
         ground_transitions_unmatched: 0,
@@ -1709,6 +1854,7 @@ fn new_regional_scope(
         // One current conflict connector and one label per retained active alert, and the dashes
         // of the doubted connectors that are dashed; MSAW markers add one dashed ring each (shared marker reservation).
         lines: 1
+            + profile.max_tracks * FIRST_REPORT_LINES
             + profile.max_open_alerts
             + CA_DASHED_CONNECTORS * CA_DASHES_PER_CONNECTOR
             + oa_display::core::alert_markers::MAX_ALERT_MARKERS
@@ -2174,7 +2320,19 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             // identity. A source timestamp from the previous generation must not make a
             // restarted filter's older observation appear younger. Re-filtering is handled
             // conservatively: only this accepted altitude can seed new freshness evidence.
+            note_first_report(
+                s,
+                event.identity.aircraft_address,
+                FirstReport {
+                    lat_e7: latitude_e7,
+                    lon_e7: longitude_e7,
+                    source_ns: event.source_ns,
+                },
+                &before,
+                &after,
+            );
             if after.time_steps_back > before.time_steps_back {
+                s.first_reports.clear();
                 s.baro_seen.clear();
                 s.track_callsigns.clear();
                 s.ground_transitions.clear();
@@ -3377,6 +3535,10 @@ fn render_scope_frame(
     s.data_blocks_decluttered = counts.decluttered;
     #[cfg(test)]
     force_data_blocks(s);
+    if context.include_surveillance && s.first_reports_enabled {
+        s.first_reports_shown =
+            append_first_reports(&mut s.scope.list, &s.scope.view.proj, &s.first_reports)?;
+    }
     s.overlay_base = Some(capture_overlay_base(&s.scope.list)?);
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut s.scope.list, &counts)?;
@@ -3857,6 +4019,7 @@ fn surveillance_finish_with_policy(
         &live_now,
     );
     let tracks_not_shown = track_loss.tracks_not_shown;
+    settle_first_reports(s, time_ns, &live_now);
     let products = run_frame_products(
         s,
         ProductCycleContext {
@@ -3986,6 +4149,9 @@ fn surveillance_finish_with_policy(
         baro_table_full: s.baro_table_full,
         low_quality_tracks,
         tentative_tracks,
+        first_reports_shown: s.first_reports_shown,
+        first_reports_expired: s.first_reports_expired,
+        first_reports_overflow: s.first_reports_overflow,
         ground_transitions_applied: s.ground_transitions_applied,
         ground_transitions_unmatched: s.ground_transitions_unmatched,
         ground_transitions_stale: s.ground_transitions_stale,
@@ -13291,6 +13457,177 @@ mod tests {
             ]
         );
         assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
+    }
+
+    // ---- First-report symbols: display only, never seen by the tracker or the alert nets. ----
+
+    /// One report of `address` at its own place, so no two aircraft conflict unless asked to.
+    fn first_report_event(second: i64, address: u32, conflicting: bool) -> NormalizedEvent {
+        let time = second * SECOND_NS;
+        let mut event = position(time, time, address, u64::try_from(second).unwrap() * 100);
+        if !conflicting {
+            if let EventKind::Position { latitude_e7, .. } = &mut event.kind {
+                *latitude_e7 += i32::try_from(address % 1000).unwrap() * 20_000;
+            }
+        }
+        event
+    }
+
+    /// The same scripted session, with the symbols on or off: two aircraft in conflict from
+    /// second 1, one that reports once (never confirmed), and one that reports at 3 s and 5 s.
+    fn first_report_session(enabled: bool, render: bool) -> Result<Vec<SurveillanceFrame>, String> {
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.render_scope = render;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
+        surveillance_set_first_reports(&mut s, enabled);
+        let mut frames = Vec::new();
+        for second in 1..=8i64 {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            for address in [0x123456u32, 0x123457] {
+                surveillance_event(&mut s, &first_report_event(second, address, true))?;
+            }
+            if second == 3 {
+                surveillance_event(&mut s, &first_report_event(second, 0x200001, false))?;
+            }
+            if second == 3 || second == 5 {
+                surveillance_event(&mut s, &first_report_event(second, 0x200002, false))?;
+            }
+            frames.push(surveillance_finish(&mut s, None)?);
+        }
+        Ok(frames)
+    }
+
+    /// Everything the tracker and the alert nets produced, as text: nothing the symbols may change.
+    fn alert_side(frame: &SurveillanceFrame) -> String {
+        format!(
+            "{:?}",
+            (
+                (frame.time_ns, &frame.tracks, &frame.flags),
+                (&frame.ca_open, &frame.ca_closed, &frame.ca_altitude_lost),
+                (&frame.ca_suppressed, frame.ca_suppressed_overflow),
+                (&frame.ca_stats, &frame.msaw),
+                (&frame.tracker_stats, &frame.track_loss),
+                frame.tentative_tracks,
+            )
+        )
+    }
+
+    // The key proof: the same session with the symbols on and off gives byte-identical tracker,
+    // conflict-alert and terrain-warning output; with no scope drawn the frame digest is the
+    // alert projection digest, and it is identical too. Only the raster differs, and only in
+    // the frames that show a symbol.
+    #[test]
+    fn first_report_symbols_leave_every_alert_output_byte_identical() -> Result<(), String> {
+        let on = first_report_session(true, true)?;
+        let off = first_report_session(false, true)?;
+        let on_digest_only = first_report_session(true, false)?;
+        let off_digest_only = first_report_session(false, false)?;
+        assert!(
+            on.iter().any(|f| !f.ca_open.is_empty()),
+            "the session must alert"
+        );
+        let mut differing = 0;
+        for (((a, b), c), d) in on
+            .iter()
+            .zip(&off)
+            .zip(&on_digest_only)
+            .zip(&off_digest_only)
+        {
+            assert_eq!(alert_side(a), alert_side(b));
+            assert_eq!(a.warnings, b.warnings);
+            assert_eq!(alert_side(c), alert_side(d));
+            assert_eq!(alert_side(a), alert_side(c));
+            assert_eq!(c.frame_sha256, d.frame_sha256);
+            assert_eq!(c.first_reports_shown, 0);
+            assert_eq!(b.first_reports_shown, 0);
+            // A symbol under the opaque safety banner is drawn and counted but covered.
+            let banner = a
+                .safety_stats
+                .as_ref()
+                .is_some_and(|stats| stats.banner_lines != 0);
+            if !banner {
+                assert_eq!(
+                    a.first_reports_shown != 0,
+                    a.frame_sha256 != b.frame_sha256,
+                    "{} shown, frame at {}",
+                    a.first_reports_shown,
+                    a.time_ns
+                );
+            }
+            differing += u32::from(a.frame_sha256 != b.frame_sha256);
+        }
+        assert!(differing > 0);
+        Ok(())
+    }
+
+    // The plain symbol shows on the first report, not before; the confirming report replaces it,
+    // so the frame of the confirmation is the frame with the feature off.
+    #[test]
+    fn first_report_symbol_shows_then_the_confirmed_track_replaces_it() -> Result<(), String> {
+        let on = first_report_session(true, true)?;
+        let off = first_report_session(false, true)?;
+        // Second 3: two unconfirmed aircraft report first (0x200001 and 0x200002).
+        assert_eq!(on[2].first_reports_shown, 2);
+        assert_ne!(on[2].frame_sha256, off[2].frame_sha256);
+        // Second 4: nothing new; both still held unconfirmed.
+        assert_eq!(on[3].first_reports_shown, 2);
+        // Second 5: 0x200002 confirms; its symbol is gone, the other stays.
+        assert_eq!(on[4].first_reports_shown, 1);
+        assert!(on[4].tracks.iter().any(|t| t.address == 0x200002));
+        assert!(on[4].tracks.iter().all(|t| t.address != 0x200001));
+        Ok(())
+    }
+
+    // A first report that never gets a second expires at the fixed lifetime, is counted, and is
+    // left unshown.
+    #[test]
+    fn unconfirmed_first_report_expires_counted_and_unshown() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let mut frames = Vec::new();
+        for second in [1i64, 30, 61, 62, 63] {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            if second == 1 {
+                surveillance_event(&mut s, &first_report_event(second, 0x0100_0001, false))?;
+            }
+            frames.push(surveillance_finish(&mut s, None)?);
+        }
+        assert_eq!(frames[0].first_reports_shown, 1);
+        assert_eq!(frames[1].first_reports_shown, 1);
+        assert_eq!(frames[1].first_reports_expired, 0);
+        // 60 s old at second 61 is the limit itself: still shown; older is expired.
+        assert_eq!(frames[2].first_reports_shown, 1);
+        assert_eq!(frames[3].first_reports_shown, 0);
+        assert_eq!(frames[3].first_reports_expired, 1);
+        assert_eq!(frames[4].first_reports_expired, 1);
+        assert!(frames[4].tracks.is_empty());
+        Ok(())
+    }
+
+    // A full table counts the report it cannot hold and never evicts a held aircraft.
+    #[test]
+    fn full_first_report_table_counts_overflow_and_keeps_held_reports() {
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.max_tracks = 1;
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)
+            .expect("one-track surveillance");
+        let before = TrackerStats::default();
+        let started = TrackerStats {
+            started: 1,
+            ..TrackerStats::default()
+        };
+        let report = FirstReport {
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            source_ns: SECOND_NS,
+        };
+        note_first_report(&mut s, 1, report, &before, &started);
+        note_first_report(&mut s, 2, report, &before, &started);
+        assert_eq!(s.first_reports.len(), 1);
+        assert!(s.first_reports.contains_key(&1));
+        assert_eq!(s.first_reports_overflow, 1);
+        // The held aircraft's own restart replaces its entry rather than counting.
+        note_first_report(&mut s, 1, report, &before, &started);
+        assert_eq!(s.first_reports_overflow, 1);
     }
 }
 
