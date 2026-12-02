@@ -6155,10 +6155,15 @@ mod memory_guard_tests {
 
     #[test]
     fn profiles_default_prefault_off_and_operator_on() {
-        assert!(!DEFAULT_REGIONAL_RUN_PROFILE.prefault_at_start);
-        assert!(!RegionalRunProfile::recorded_peak().prefault_at_start);
-        assert!(!RegionalRunProfile::scale_tracks().prefault_at_start);
-        assert!(OPERATOR_REGIONAL_RUN_PROFILE.prefault_at_start);
+        let off = [
+            DEFAULT_REGIONAL_RUN_PROFILE,
+            RegionalRunProfile::recorded_peak(),
+            RegionalRunProfile::recorded_peak_rendered(),
+            RegionalRunProfile::scale_tracks(),
+        ];
+        assert!(off.iter().all(|profile| !profile.prefault_at_start));
+        let on = [OPERATOR_REGIONAL_RUN_PROFILE];
+        assert!(on.iter().all(|profile| profile.prefault_at_start));
         let mut same = OPERATOR_REGIONAL_RUN_PROFILE;
         same.prefault_at_start = false;
         assert_eq!(same, DEFAULT_REGIONAL_RUN_PROFILE);

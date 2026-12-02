@@ -12472,6 +12472,8 @@ mod tests {
 
 #[cfg(test)]
 mod reserved_tables_tests {
+    #![allow(clippy::expect_used)]
+
     /// Every table the surveillance constructor reserves is offered by its visitor: the
     /// conflict-alert and tracker tables, both logs and every column of the drain.
     #[test]
