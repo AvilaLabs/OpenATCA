@@ -863,7 +863,7 @@ impl CandList {
                 list: self,
                 at: self.head.get(radar).copied().unwrap_or(NOTE_NIL),
             }
-            .take(self.list.len() + 1)
+            .take(self.list.capacity())
             .collect();
             // A chain is in the order the records were made, which is the order of their places
             // only while no place has been reused.
