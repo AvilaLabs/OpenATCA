@@ -22,7 +22,11 @@ use oa_display::core::ownership::{
     build_ownership_status, ownership_caps, ownership_status_fits, OwnershipStatus,
 };
 use oa_display::core::palette;
-use oa_display::core::raster::{frame_len, rasterize, FrameSpec, RenderError};
+use oa_display::core::raster::{frame_len, FrameSpec, RenderError};
+use oa_display::core::raster_cache::{
+    raster_scratch_new, rasterize_cached, static_cache_bytes, static_cache_new, static_cache_stats,
+    RasterScratch, StaticCache, StaticCacheStats, StaticKey,
+};
 use oa_display::core::safety::{
     build_safety, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER, LAYER_BANNER_BG,
 };
@@ -146,6 +150,13 @@ pub struct Replay {
     index: SceneIndex,
     scratch: Scratch,
     ell: oa_geo::Ellipsoid,
+    /// The row order of the list, for the one visit per primitive of [`replay_raster`].
+    raster: RasterScratch,
+    /// The static map layers as last drawn, and what they were drawn from.
+    static_cache: StaticCache,
+    /// SHA-256 of the model's snapshot, the model part of the background's key. The model is
+    /// private and never changes after [`replay_new`], so this is fixed for the replay.
+    model_hash: [u8; 32],
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -170,6 +181,10 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         index: source.index.clone(),
         scratch: source.scratch.clone(),
         ell: source.ell.clone(),
+        raster: raster_scratch_new(&source.list.caps).ok()?,
+        // Cold: the first frame after a checkpoint draws the background again.
+        static_cache: static_cache_new(&source.spec).ok()?,
+        model_hash: source.model_hash,
     })
 }
 
@@ -271,11 +286,20 @@ pub fn replay_new_with_top_inset(
     )?;
     let index = scene_index(&model);
     let scratch = scratch_for(&model, &view)?;
+    // An unencodable model keys the background as all zeros; the model cannot change, so the key
+    // still names it.
+    let model_hash = oa_airspace::core::snapshot::encode(&model)
+        .map(|bytes| oa_sha256::core::sha256::sha256(&bytes))
+        .unwrap_or([0; 32]);
+    let list = list_new(caps)?;
     Ok(Replay {
         cfg: *cfg,
         buf: vec![0u8; frame_len(&spec)],
+        raster: raster_scratch_new(&list.caps)?,
+        static_cache: static_cache_new(&spec)?,
+        model_hash,
         spec,
-        list: list_new(caps)?,
+        list,
         set: targets_new(cfg.max_targets)?,
         spans: block_spans_new(cfg.max_targets),
         coast: Vec::with_capacity(cfg.max_targets),
@@ -660,8 +684,52 @@ pub fn replay_build_prepared(
     })
 }
 
-/// Draws the list into `r.buf`.
+/// Draws the list into `r.buf`: the static map layers from the cached background while the view,
+/// the model and those layers are as they were, the rest over it. The pixels are exactly those of
+/// drawing the whole list ([`oa_display::raster::rasterize`]).
 pub fn replay_raster(r: &mut Replay) -> Result<(), ReplayError> {
-    rasterize(&r.list, &r.spec, &mut r.buf)?;
+    let key = StaticKey {
+        spec: r.spec,
+        view: r.view,
+        model: r.model_hash,
+    };
+    rasterize_cached(
+        &r.list,
+        &r.spec,
+        &mut r.buf,
+        &mut r.raster,
+        &mut r.static_cache,
+        &key,
+    )?;
+    Ok(())
+}
+
+/// How often the background was reused, redrawn and bypassed since the replay was made.
+pub fn replay_static_cache_stats(r: &Replay) -> StaticCacheStats {
+    static_cache_stats(&r.static_cache)
+}
+
+/// Bytes the background buffer holds (one frame).
+pub fn replay_static_cache_bytes(r: &Replay) -> usize {
+    static_cache_bytes(&r.static_cache)
+}
+
+/// Gives up the background and the row order, for a replay that never draws (its list is empty):
+/// every later [`replay_raster`] is drawn whole.
+pub fn replay_release_static_cache(r: &mut Replay) -> Result<(), ReplayError> {
+    let none = FrameSpec {
+        width: 0,
+        height: 0,
+        stride: 0,
+    };
+    r.static_cache = static_cache_new(&none)?;
+    replay_fit_raster_scratch(r)
+}
+
+/// Sizes the row order to the list's present capacities. A caller that replaces `r.list` with one
+/// of other capacities calls this once, at start; until then a list larger than the old order is
+/// drawn whole, with the same pixels.
+pub fn replay_fit_raster_scratch(r: &mut Replay) -> Result<(), ReplayError> {
+    r.raster = raster_scratch_new(&r.list.caps)?;
     Ok(())
 }

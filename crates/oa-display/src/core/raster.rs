@@ -209,11 +209,11 @@ fn check_charge(charged: u128) -> Result<(), RenderError> {
 }
 
 /// The geometry and bytes a primitive draws into.
-struct Canvas<'a> {
-    buf: &'a mut [u8],
-    w: i64,
-    h: i64,
-    stride: i64,
+pub(crate) struct Canvas<'a> {
+    pub(crate) buf: &'a mut [u8],
+    pub(crate) w: i64,
+    pub(crate) h: i64,
+    pub(crate) stride: i64,
 }
 
 /// Writes one pixel; a position outside the frame writes nothing.
@@ -230,7 +230,7 @@ fn put(c: &mut Canvas<'_>, bytes: [u8; 4], x: i64, y: i64) {
     }
 }
 
-fn clamp(v: i32) -> i64 {
+pub(crate) fn clamp(v: i32) -> i64 {
     i64::from(v).clamp(-LIMIT, LIMIT)
 }
 
@@ -349,7 +349,13 @@ fn draw_line(c: &mut Canvas<'_>, bytes: [u8; 4], p0: (i64, i64), p1: (i64, i64))
 /// it moved one pixel along its minor axis (down for a shallow line, right for a steep one), so it
 /// is two pixels thick measured along that axis and at least 1.41 pixels thick across the line.
 /// Both copies are clipped exactly like any line, so the result is deterministic and exact.
-fn draw_line_w(c: &mut Canvas<'_>, bytes: [u8; 4], p0: (i64, i64), p1: (i64, i64), width: u8) {
+pub(crate) fn draw_line_w(
+    c: &mut Canvas<'_>,
+    bytes: [u8; 4],
+    p0: (i64, i64),
+    p1: (i64, i64),
+    width: u8,
+) {
     draw_line(c, bytes, p0, p1);
     if width >= 2 {
         let shallow = (p1.0 - p0.0).abs() >= (p1.1 - p0.1).abs();
@@ -476,13 +482,19 @@ fn for_each_dash(
 }
 
 /// Draws a polyline as dashes (see [`for_each_dash`]).
-fn draw_dashed_polyline(c: &mut Canvas<'_>, bytes: [u8; 4], xs: &[i32], ys: &[i32], width: u8) {
+pub(crate) fn draw_dashed_polyline(
+    c: &mut Canvas<'_>,
+    bytes: [u8; 4],
+    xs: &[i32],
+    ys: &[i32],
+    width: u8,
+) {
     let (w, h) = (c.w, c.h);
     for_each_dash(w, h, xs, ys, |p, q| draw_line_w(c, bytes, p, q, width));
 }
 
 /// Fills the pixels whose centres lie inside the rectangle between two corners.
-fn fill_rect(c: &mut Canvas<'_>, bytes: [u8; 4], x0: i64, y0: i64, x1: i64, y1: i64) {
+pub(crate) fn fill_rect(c: &mut Canvas<'_>, bytes: [u8; 4], x0: i64, y0: i64, x1: i64, y1: i64) {
     let (xa, xb) = (x0.min(x1), x0.max(x1));
     let (ya, yb) = (y0.min(y1), y0.max(y1));
     let left = ((xa + 8) >> 4).max(0);
@@ -519,7 +531,7 @@ fn round_sqrt(v: i64) -> i64 {
 /// Draws a circle outline. Each row of the circle that is on screen contributes its two end
 /// pixels and each column its two end pixels, which together leave no gaps; the work is bounded by
 /// the frame size, not the radius, so a circle far larger than the screen costs no more.
-fn draw_circle(c: &mut Canvas<'_>, bytes: [u8; 4], x16: i64, y16: i64, r16: i64) {
+pub(crate) fn draw_circle(c: &mut Canvas<'_>, bytes: [u8; 4], x16: i64, y16: i64, r16: i64) {
     let cx = px(x16.clamp(-LIMIT, LIMIT));
     let cy = px(y16.clamp(-LIMIT, LIMIT));
     let r = (r16.clamp(0, LIMIT) + 8) >> 4;
@@ -540,7 +552,7 @@ fn draw_circle(c: &mut Canvas<'_>, bytes: [u8; 4], x16: i64, y16: i64, r16: i64)
 }
 
 /// Draws a string. `(x16, y16)` is the anchor, 1/16 pixel; `size` is the cap height in pixels.
-fn draw_text(
+pub(crate) fn draw_text(
     c: &mut Canvas<'_>,
     bytes: [u8; 4],
     x16: i64,
@@ -695,11 +707,14 @@ pub fn validate_list(l: &DisplayList) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// Clears the frame to palette entry 0 and draws the list. An error leaves the buffer untouched:
-/// the list and the frame are validated before any pixel is written. The padding at the end of
-/// each row (stride beyond width) is never written.
-pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<(), RenderError> {
-    check_frame(spec, buf.len())?;
+/// Every check that comes before the first pixel is written: the frame, the table lengths, the
+/// list and the render work.
+pub(crate) fn prepare(
+    l: &DisplayList,
+    spec: &FrameSpec,
+    buf_len: usize,
+) -> Result<(), RenderError> {
+    check_frame(spec, buf_len)?;
     if [
         l.lines.x0.len(),
         l.lines.y0.len(),
@@ -745,7 +760,31 @@ pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<()
         });
     }
     validate_list(l)?;
-    check_render_work(l, spec)?;
+    check_render_work(l, spec)
+}
+
+/// Clears the frame to palette entry 0 and draws the list. An error leaves the buffer untouched:
+/// the list and the frame are validated before any pixel is written. The padding at the end of
+/// each row (stride beyond width) is never written.
+pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<(), RenderError> {
+    prepare(l, spec, buf.len())?;
+    clear_frame(spec, buf);
+    let mut c = Canvas {
+        buf,
+        w: i64::from(spec.width),
+        h: i64::from(spec.height),
+        stride: i64::from(spec.stride),
+    };
+    for layer in 0..MAX_LAYERS as u8 {
+        if l.layers_used & (1 << layer) != 0 {
+            draw_layer(&mut c, l, layer);
+        }
+    }
+    Ok(())
+}
+
+/// Sets every visible pixel to palette entry 0; the padding at the end of a row is not touched.
+pub(crate) fn clear_frame(spec: &FrameSpec, buf: &mut [u8]) {
     let (width, stride, height) = (
         spec.width as usize,
         spec.stride as usize,
@@ -759,18 +798,6 @@ pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<()
             }
         }
     }
-    let mut c = Canvas {
-        buf,
-        w: i64::from(spec.width),
-        h: i64::from(spec.height),
-        stride: i64::from(spec.stride),
-    };
-    for layer in 0..MAX_LAYERS as u8 {
-        if l.layers_used & (1 << layer) != 0 {
-            draw_layer(&mut c, l, layer);
-        }
-    }
-    Ok(())
 }
 
 /// Draws one layer: rectangles, circles, polylines, lines, text, each in list order.

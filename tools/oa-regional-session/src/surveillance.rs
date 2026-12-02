@@ -1701,6 +1701,7 @@ fn new_regional_scope(
             text_bytes: 0,
         })
         .map_err(err)?;
+        oa_scope_replay::frame::replay_release_static_cache(&mut scope).map_err(err)?;
         return Ok(scope);
     }
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
@@ -1729,6 +1730,7 @@ fn new_regional_scope(
     };
     let caps = oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
     scope.list = oa_display::list::list_new(caps).map_err(err)?;
+    oa_scope_replay::frame::replay_fit_raster_scratch(&mut scope).map_err(err)?;
     Ok(scope)
 }
 
