@@ -35,6 +35,12 @@ pub const NOTICE_MAX_CHARS: usize = 40;
 /// How long a control that ended stays counted on the strip: the window for its review.
 pub const ENDED_NOTICE_NS: i64 = 60 * SECOND_NS;
 
+/// How long a console pair suppression lasts: two minutes from the entry. GUESS: the function
+/// suppresses "the CA/MCI display between specific aircraft for a specific alert" (JO 7110.65BB
+/// 5-13-1 en route, 5-14-6 terminal), which matches one alert instance, but no duration or end
+/// condition is public. The facility preset's maximum still caps it.
+pub const CA_SUPPRESS_NS: i64 = 120 * SECOND_NS;
+
 /// Ended controls held for the strip. A control past this count is lost to the record and counted
 /// into the safety banner's event losses.
 pub const ENDED_CAP: usize = 64;
@@ -171,6 +177,31 @@ pub fn alert_controls_text(suppressions: u32, inhibits: u32, ended: u32) -> Opti
         .then(|| format!("CA SUPPRESSIONS {suppressions} INHIBITS {inhibits} ENDED {ended}"))
 }
 
+/// The addresses of both aircraft of every pair whose open alert a controller suppressed and whose
+/// suppression is in force at `now_ns`, sorted and without repeats: the aircraft whose data blocks
+/// carry the `CI` mark. A pair counts only while its alert instance is still open, so a pair whose
+/// track was lost (the alert closed) is no longer marked, and a later alert between the same two
+/// aircraft is a new instance the suppression does not cover.
+pub fn inhibited_addresses(table: &InhibitTable, open: &[oa_ca::Alert], now_ns: i64) -> Vec<u32> {
+    let mut out = Vec::new();
+    for control in pair_suppressions(table)
+        .iter()
+        .filter(|c| c.start_ns <= now_ns && now_ns < c.end_ns)
+    {
+        let live = open.iter().any(|a| {
+            a.addr_a.min(a.addr_b) == control.addr_a
+                && a.addr_a.max(a.addr_b) == control.addr_b
+                && a.start_ns == control.alert_start_ns
+        });
+        if live {
+            out.extend([control.addr_a, control.addr_b]);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// One control that ended: which kind, its id, and when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndedControl {
@@ -178,12 +209,51 @@ pub struct EndedControl {
     pub kind: AlertControlKind,
     pub id: u32,
     pub end_ns: i64,
+    /// A pair suppression that ran out or lost its alert and whose end is not yet on the audit
+    /// chain; `None` for every other end.
+    pub audit: Option<PairEnd>,
+}
+
+/// Why a pair suppression ended without a command.
+// A7.2: cold enum, size guard waived; one per ended control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// The suppression ran out at its end.
+    Expired,
+    /// A track of the pair is gone, so its alert closed.
+    TrackLost,
+    /// The alert closed with both tracks still there (the pair separated).
+    AlertClosed,
+}
+
+impl EndReason {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Expired => "EXPIRED",
+            Self::TrackLost => "TRACK LOST",
+            Self::AlertClosed => "ALERT CLOSED",
+        }
+    }
+}
+
+/// The record of a pair suppression's end, kept until it is on the audit chain.
+// A7.2: cold struct, size guard waived; one per ended control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairEnd {
+    pub reason: EndReason,
+    /// The principal that entered the suppression (its author).
+    pub principal: u64,
+    pub addr_a: u32,
+    pub addr_b: u32,
+    pub alert_start_ns: i64,
+    pub start_ns: i64,
 }
 
 const ENDED_EMPTY: EndedControl = EndedControl {
     kind: AlertControlKind::Pair,
     id: 0,
     end_ns: 0,
+    audit: None,
 };
 
 /// The controls that ended in the last `ENDED_NOTICE_NS` of session time, in the order they were
@@ -267,23 +337,109 @@ pub fn alert_control_counts(table: &InhibitTable, now_ns: i64) -> (u32, u32) {
 /// An end that does not fit in `ended` is counted into the table's event losses, which the safety
 /// banner shows.
 pub(crate) fn housekeeping(table: &mut InhibitTable, ended: &mut EndedControls, now_ns: i64) {
+    housekeeping_inner(table, ended, now_ns, true, &[]);
+}
+
+/// [`housekeeping`] for the pass right after a command: the only control that ended is the one the
+/// command removed, which the command's own audit record covers.
+fn housekeeping_quiet(table: &mut InhibitTable, ended: &mut EndedControls, now_ns: i64) {
+    housekeeping_inner(table, ended, now_ns, false, &[]);
+}
+
+/// The author text of a control as the principal that entered it (`P<id>`); 0 when it is not one.
+fn author_principal(author: &[u8]) -> u64 {
+    let end = author.iter().position(|&b| b == 0).unwrap_or(author.len());
+    author
+        .get(..end)
+        .and_then(|a| core::str::from_utf8(a).ok())
+        .and_then(|a| a.strip_prefix('P'))
+        .and_then(|a| a.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Ends the pair suppressions in force whose alert instance is no longer open at `now_ns`, and
+/// returns each with why: [`EndReason::TrackLost`] when `track_alive` is false for either aircraft
+/// (true for an address the cycle holds a track for), [`EndReason::AlertClosed`] otherwise. The ends
+/// are taken at `now_ns`; the next [`housekeeping_ended`] pass notes them.
+pub(crate) fn end_pairs_without_alert(
+    table: &mut InhibitTable,
+    open: &[oa_ca::Alert],
+    track_alive: impl Fn(u32) -> bool,
+    now_ns: i64,
+) -> Vec<(u32, EndReason)> {
+    let mut lost = Vec::new();
+    for c in pair_suppressions(table)
+        .iter()
+        .filter(|c| c.start_ns <= now_ns && now_ns < c.end_ns)
+    {
+        let live = open.iter().any(|a| {
+            a.addr_a.min(a.addr_b) == c.addr_a
+                && a.addr_a.max(a.addr_b) == c.addr_b
+                && a.start_ns == c.alert_start_ns
+        });
+        if !live {
+            let both = track_alive(c.addr_a) && track_alive(c.addr_b);
+            let reason = if both {
+                EndReason::AlertClosed
+            } else {
+                EndReason::TrackLost
+            };
+            lost.push((c.id, reason));
+        }
+    }
+    for (id, _) in &lost {
+        let _ = alert_control_remove(table, *id, "SYSTEM", now_ns);
+    }
+    lost
+}
+
+/// [`housekeeping`] after [`end_pairs_without_alert`]: the ends in `lost` are noted with their
+/// reason instead of as expiries.
+pub(crate) fn housekeeping_ended(
+    table: &mut InhibitTable,
+    ended: &mut EndedControls,
+    now_ns: i64,
+    lost: &[(u32, EndReason)],
+) {
+    housekeeping_inner(table, ended, now_ns, true, lost);
+}
+
+fn housekeeping_inner(
+    table: &mut InhibitTable,
+    ended: &mut EndedControls,
+    now_ns: i64,
+    record_pairs: bool,
+    lost: &[(u32, EndReason)],
+) {
     ended.prune(now_ns);
-    let mut lost = 0u64;
+    let mut lost_count = 0u64;
     let mut note = |ended: &mut EndedControls, control: EndedControl| {
         if !ended.push(control) {
-            lost = lost.saturating_add(1);
+            lost_count = lost_count.saturating_add(1);
         }
     };
     for c in pair_suppressions(table)
         .iter()
         .filter(|c| c.end_ns <= now_ns)
     {
+        let reason = lost
+            .iter()
+            .find(|(id, _)| *id == c.id)
+            .map_or(EndReason::Expired, |(_, r)| *r);
         note(
             ended,
             EndedControl {
                 kind: AlertControlKind::Pair,
                 id: c.id,
                 end_ns: c.end_ns,
+                audit: record_pairs.then(|| PairEnd {
+                    reason,
+                    principal: author_principal(&c.author),
+                    addr_a: c.addr_a,
+                    addr_b: c.addr_b,
+                    alert_start_ns: c.alert_start_ns,
+                    start_ns: c.start_ns,
+                }),
             },
         );
     }
@@ -297,6 +453,7 @@ pub(crate) fn housekeeping(table: &mut InhibitTable, ended: &mut EndedControls, 
                 kind: AlertControlKind::Group,
                 id: c.id,
                 end_ns: c.end_ns,
+                audit: None,
             },
         );
     }
@@ -313,11 +470,12 @@ pub(crate) fn housekeeping(table: &mut InhibitTable, ended: &mut EndedControls, 
                     kind: AlertControlKind::Area,
                     id: event.id,
                     end_ns: event.time_ns,
+                    audit: None,
                 },
             );
         }
     }
-    oa_safety::inhibit::events_overflow_add(table, lost);
+    oa_safety::inhibit::events_overflow_add(table, lost_count);
 }
 
 const EVENT_EMPTY: InhibitEvent = InhibitEvent {
@@ -683,6 +841,59 @@ fn audit_event(
     Ok(event)
 }
 
+/// Appends the audit record of every pair suppression that ended without a command (ran out, or
+/// lost its alert) and is not yet on the chain, to the same chain as its entry and removal, under
+/// the principal that entered it and dated at its end. Returns how many it recorded. A record that
+/// cannot be appended stays pending, and the error says why.
+pub(crate) fn audit_ended(
+    ended: &mut EndedControls,
+    audit: &mut AlertControlAudit,
+) -> Result<u32, String> {
+    let mut recorded = 0u32;
+    for control in ended.items.iter_mut().take(ended.len) {
+        let Some(end) = control.audit else { continue };
+        let role = oa_audit_core::authorize_principal(
+            &audit.registry,
+            end.principal,
+            Action::AlertAcknowledge,
+        )
+        .map_err(|error| format!("alert control end principal refused: {error:?}"))?;
+        let (lo, hi) = (end.addr_a, end.addr_b);
+        let planned = Planned {
+            kind: AlertControlKind::Pair,
+            op: "end",
+            target: format!("CA-PAIR {lo:06X}/{hi:06X}"),
+            detail: format!(
+                "addrs\t{lo:06X},{hi:06X}\nalert_start_ns\t{}\nstart_ns\t{}\nend_ns\t{}",
+                end.alert_start_ns, control.end_ns, control.end_ns,
+            ),
+        };
+        let cmd = AlertControlCommand {
+            principal: end.principal,
+            time_ns: u64::try_from(control.end_ns).map_err(|_| "negative end time".to_owned())?,
+            reason: end.reason.word().into(),
+            request: AlertControlRequest::Remove {
+                kind: AlertControlKind::Pair,
+                id: control.id,
+            },
+        };
+        let applied = Applied {
+            id: control.id,
+            removed: true,
+            start_ns: end.start_ns,
+            end_ns: control.end_ns,
+        };
+        let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
+        let (checkpoint, _) =
+            oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
+                .map_err(|error| format!("alert control end audit append: {error:?}"))?;
+        audit.checkpoint = checkpoint;
+        control.audit = None;
+        recorded += 1;
+    }
+    Ok(recorded)
+}
+
 /// Runs one command against the session's table. `open` are the open conflict alerts, `clock_ns`
 /// the session clock (a command may not be dated before it).
 pub(crate) fn run(
@@ -733,7 +944,7 @@ pub(crate) fn run(
                     .map_err(|error| refuse(format!("alert control audit append: {error:?}")))?;
             audit.checkpoint = checkpoint;
             *inhibits = *trial;
-            housekeeping(inhibits, ended, now_ns);
+            housekeeping_quiet(inhibits, ended, now_ns);
             Ok(AlertControlReceipt {
                 kind: planned.kind,
                 id: applied.id,
@@ -1118,7 +1329,8 @@ mod tests {
             [EndedControl {
                 kind: AlertControlKind::Area,
                 id: area_ids[0],
-                end_ns: 4 * S
+                end_ns: 4 * S,
+                audit: None,
             }]
         );
         housekeeping(&mut table, &mut ended, 9 * S);
@@ -1150,6 +1362,7 @@ mod tests {
             kind: AlertControlKind::Pair,
             id,
             end_ns,
+            audit: None,
         }
     }
 

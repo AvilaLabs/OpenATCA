@@ -1824,6 +1824,14 @@ pub fn surveillance_alert_control(
     )
 }
 
+/// Puts the end of each pair suppression that ran out or lost its alert on the audit chain.
+pub(crate) fn surveillance_audit_ended(
+    s: &mut Surveillance,
+    audit: &mut crate::alert_control::AlertControlAudit,
+) -> Result<u32, String> {
+    crate::alert_control::audit_ended(&mut s.ended_controls, audit)
+}
+
 impl Surveillance {
     /// The controls that ended in the last minute, for the tests.
     #[cfg(test)]
@@ -3174,6 +3182,22 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
+    // A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
+    // the reason, rather than left to run to its end unseen.
+    let lost = crate::alert_control::end_pairs_without_alert(
+        &mut s.inhibits,
+        ca_open(&s.ca),
+        |address| context.tracks.iter().any(|t| t.address == address),
+        context.time_ns,
+    );
+    if !lost.is_empty() {
+        crate::alert_control::housekeeping_ended(
+            &mut s.inhibits,
+            &mut s.ended_controls,
+            context.time_ns,
+            &lost,
+        );
+    }
     if let Some(ledger) = s.ca_onsets.as_mut() {
         ledger.observe(
             context.time_ns,
@@ -3350,6 +3374,7 @@ fn build_scope(
     store: &RowStore,
     context: &ScopeRenderContext<'_>,
     newest_track: i64,
+    ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
     let scene = if context.include_surveillance {
@@ -3390,11 +3415,26 @@ fn build_scope(
             frozen_limit_ns: s.profile.frozen_limit_ns,
             use_reserved_status_header: true,
             traffic_block_policies: context.traffic_block_policies,
+            ca_inhibited,
         }),
         context.ownership,
         marks.as_ref(),
     )
     .map_err(err)
+}
+
+/// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
+/// without a track in the session's list has none (0), which the scope shows as `OLD?`.
+fn measurement_times(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i64> {
+    let measured: BTreeMap<u32, i64> = tracks
+        .iter()
+        .map(|track| (track.address, track.newest_source_ns))
+        .collect();
+    snapshot
+        .addr
+        .iter()
+        .map(|address| measured.get(address).copied().unwrap_or(0))
+        .collect()
 }
 
 fn render_scope_frame(
@@ -3405,19 +3445,7 @@ fn render_scope_frame(
     if context.include_surveillance {
         let mut buf = ColumnBuf::default();
         let mut cols = row_columns(context.snapshot, &mut buf);
-        // The time of the newest measurement applied to each track (OA-DSP-099); a row without a
-        // track in the session's list has none (0), which the scope shows as `OLD?`.
-        let measured: BTreeMap<u32, i64> = context
-            .tracks
-            .iter()
-            .map(|track| (track.address, track.newest_source_ns))
-            .collect();
-        let meas_ns: Vec<i64> = context
-            .snapshot
-            .addr
-            .iter()
-            .map(|address| measured.get(address).copied().unwrap_or(0))
-            .collect();
+        let meas_ns = measurement_times(context.snapshot, context.tracks);
         cols.meas_ns = Some(&meas_ns);
         let stats = store_add(&mut store, &cols, context.time_ns).map_err(err)?;
         if stats.kept != stats.rows_in || store_finish(&mut store) != 0 {
@@ -3425,7 +3453,12 @@ fn render_scope_frame(
         }
     }
     let newest_track = tracker_newest_update_ns(&s.tracker);
-    let info = build_scope(s, &store, &context, newest_track)?;
+    let ca_inhibited = crate::alert_control::inhibited_addresses(
+        &s.inhibits,
+        context.ca_suppressed_open,
+        context.time_ns,
+    );
+    let info = build_scope(s, &store, &context, newest_track, &ca_inhibited)?;
     let safety_stats = info
         .safety_stats
         .ok_or("regional scope omitted safety-layer accounting")?;

@@ -1581,6 +1581,10 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
 // hashes and rendered-frame hashes of the four fixtures with a flight view and an open conflict
 // move; the others (plan_changed's rendered frame, unknown_flight) do not. With the marks left out
 // every earlier value is reproduced.
+// Re-pinned for the duplicate-code track count (`duplicate_code_tracks`, in the traffic statistics) and
+// the beacon bank's refusal count (`beacon_codes_refused`, in the flight driver statistics): both print 0
+// here; with those two lines cut from the text the previous hashes come back, and the rendered-frame
+// hashes did not change.
 // REQ: OA-REG-014
 #[test]
 fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {

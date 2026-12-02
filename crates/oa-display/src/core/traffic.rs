@@ -26,6 +26,7 @@
 //! | flight plan in doubt  | a flight plan claims the aircraft but is not shown; the data block tag `FP?` ([`T_FLIGHT_PLAN_DOUBT`], set by the block policy, never by a target) |
 //! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
 //! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
+//! | conflict alert inhibited | a controller suppressed conflict alert for a pair this aircraft is in: the tag `CI` on both blocks ([`T_CA_INHIBITED`], set by the shell) |
 //! | measurement old       | the newest measurement is [`MEAS_OLD_S`] seconds old or more: the tag `OLD nn` (whole seconds, `OLD 99+` from 100 s) ([`T_MEASUREMENT_OLD`], [`Target::meas_age_s`]) |
 //! | measurement age unknown | the measurement time is missing, later than the frame or not computable: the tag `OLD?` ([`T_MEASUREMENT_AGE_UNKNOWN`]) |
 //!
@@ -35,7 +36,7 @@
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
 //! rounded down (never above the measured altitude) and the vertical trend, then the state tags when
-//! there are any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ` (on a
+//! there are any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? CI DUP R95? REACQ` (on a
 //! row of their own, so that a block that has to be shortened keeps the callsign, the altitude and
 //! the tags), then line 3, the computer ID ([`cid_of`], three characters, fixed for the life of
 //! the track) and the ground speed in whole knots, three digits (`K7M 486`, `---` when absent),
@@ -160,6 +161,15 @@ pub const T_GROUND_UNKNOWN: u16 = 256;
 /// block policy carries it ([`TrafficBlockPolicy::flight_plan_in_doubt`]) and [`policy_flags`]
 /// sets it for drawing. A target that carries it is refused as an unknown bit.
 pub const T_FLIGHT_PLAN_DOUBT: u16 = 512;
+/// Another track in the same frame squawks the same discrete code, observed within
+/// [`DUP_MAX_AGE_S`]; tag `DUP`. Like [`T_FLIGHT_PLAN_DOUBT`] it is not part of a target's own
+/// flags: the set works it out from the codes it holds ([`targets_push`]), the build sets it for
+/// drawing, and a target that carries it is refused as an unknown bit. It changes no track's
+/// association; the tracker never sees it.
+pub const T_DUPLICATE_CODE: u16 = 8192;
+/// A Mode 3/A code older than this, seconds, does not count toward a duplicate (GUESS: the
+/// measurement-old boundary).
+pub const DUP_MAX_AGE_S: u32 = 30;
 /// The newest contributing measurement is [`MEAS_OLD_S`] seconds old or more; tag `OLD nn`. The
 /// age is [`Target::meas_age_s`]. Not the tracker's coast state (`CST`): the boundary is fixed and
 /// does not depend on the profile.
@@ -167,6 +177,10 @@ pub const T_MEASUREMENT_OLD: u16 = 1024;
 /// The age of the newest measurement is not known (no measurement time, one later than the frame,
 /// or an age that cannot be computed); tag `OLD?`. Never read as fresh.
 pub const T_MEASUREMENT_AGE_UNKNOWN: u16 = 2048;
+/// Conflict alert is inhibited for a pair this aircraft is in (a controller suppression in force);
+/// tag `CI`. Set on both aircraft of the pair by the shell, never by a target's own report, so a
+/// suppressed pair is never invisible.
+pub const T_CA_INHIBITED: u16 = 4096;
 /// A measurement this old, whole seconds, is shown as old.
 pub const MEAS_OLD_S: u16 = 30;
 /// [`Target::meas_age_s`] when the age is 100 s or more: the tag reads `99+`.
@@ -175,12 +189,13 @@ pub const MEAS_AGE_99_PLUS: u16 = 100;
 /// Bits 1 to 256 (the nine flags, none missing) and the two measurement-age flags, 1024 and 2048;
 /// not bit 512 (`FP?`, the policy's). Written as one number: the flags are disjoint bits, so a
 /// computed union could not be told from a different operator on it. A test pins every bit.
-const FLAGS_KNOWN: u16 = 0x0DFF;
+const FLAGS_KNOWN: u16 = 0x1DFF;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
-/// Every flag bit but the callsign conflict (4): bits 1, 2, 8 to 512 and the two measurement-age
-/// flags. One number for the same reason as [`FLAGS_KNOWN`]; a test pins every bit.
-pub const DOUBT_FLAGS: u16 = 0x0FFB;
+/// Every flag bit but the callsign conflict (4): bits 1, 2, 8 to 512, the two measurement-age
+/// flags, the conflict-alert inhibit (4096) and the duplicate code (8192). One number for the same
+/// reason as [`FLAGS_KNOWN`]; a test pins every bit.
+pub const DOUBT_FLAGS: u16 = 0x3FFB;
 
 /// Largest velocity vector, minutes.
 pub const MAX_VECTOR_MIN: f64 = 30.0;
@@ -228,8 +243,8 @@ const NOTICES: usize = 2;
 pub const MAX_BLOCK_LINES: usize = 6;
 /// Text bytes one target can need: the alert tag row at most 5 (`CA LA`), line 1 at most 8 (a
 /// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
-/// at most 8 (`K7M 999+`), the tag line at most 58 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
-/// GND? R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 117 in all, 128
+/// at most 8 (`K7M 999+`), the tag line at most 65 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
+/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 124 in all, 128
 /// allowed.
 const BYTES_PER_TARGET: usize = 128;
 const NOTICE_BYTES: usize = 96;
@@ -346,7 +361,12 @@ pub struct TargetSet {
     trail_len: Vec<u8>,
     trail_lat_e7: Vec<i32>,
     trail_lon_e7: Vec<i32>,
+    /// Tracks holding each code ([`CODE_SPACE`] entries): the observed, fresh, discrete ones.
+    code_count: Vec<u32>,
 }
+
+/// Codes of four octal digits.
+const CODE_SPACE: usize = 0o10000;
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
 pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
@@ -373,6 +393,7 @@ pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
         trail_len: crate::core::checkpoint_vec(&source.trail_len, source.capacity)?,
         trail_lat_e7: crate::core::checkpoint_vec(&source.trail_lat_e7, trail_capacity)?,
         trail_lon_e7: crate::core::checkpoint_vec(&source.trail_lon_e7, trail_capacity)?,
+        code_count: crate::core::checkpoint_vec(&source.code_count, CODE_SPACE)?,
     })
 }
 
@@ -427,7 +448,28 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
         trail_len: Vec::with_capacity(capacity),
         trail_lat_e7: Vec::with_capacity(trail),
         trail_lon_e7: Vec::with_capacity(trail),
+        code_count: alloc_codes(),
     })
+}
+
+fn alloc_codes() -> Vec<u32> {
+    vec![0; CODE_SPACE]
+}
+
+/// True when a target's observed code can be a duplicate: observed within [`DUP_MAX_AGE_S`], a
+/// discrete code (not a code ending 00, JO 7110.66H App C 2.e; not 1200, 7500, 7600 or 7700; not
+/// 1202, 1203, 1255 or 1277, which JO 7110.65BB lists among monitored codes many aircraft share).
+/// The tag text `DUP` is our choice: no FAA document gives a display text for a duplicate beacon
+/// code (`DA` in STARS and `DUP` in MEARTS mean a duplicate ICAO address, 7110.65BB ch 5 sec 2).
+fn counts_toward_duplicate(ident: u16, state: u8, age_s: u32) -> bool {
+    state == IDENT_OBSERVED
+        && age_s <= DUP_MAX_AGE_S
+        && ident <= 0o7777
+        && ident & 0o77 != 0
+        && !matches!(
+            ident,
+            0o1200 | 0o1202 | 0o1203 | 0o1255 | 0o1277 | 0o7500 | 0o7600 | 0o7700
+        )
 }
 
 /// Where each target's data block went in the display list, by position in the target set: the
@@ -536,6 +578,7 @@ pub fn targets_clear(s: &mut TargetSet) {
     s.trail_len.clear();
     s.trail_lat_e7.clear();
     s.trail_lon_e7.clear();
+    s.code_count.fill(0);
 }
 
 /// True when `lat_e7`, `lon_e7` is a position on the globe (within 90 and 180 degrees).
@@ -601,6 +644,11 @@ pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
     s.ident.push(t.ident);
     s.ident_age_s.push(t.ident_age_s);
     s.ident_state.push(t.ident_state);
+    if counts_toward_duplicate(t.ident, t.ident_state, t.ident_age_s) {
+        if let Some(n) = s.code_count.get_mut(usize::from(t.ident)) {
+            *n = n.saturating_add(1);
+        }
+    }
     s.callsign.push(t.callsign);
     s.flags.push(t.flags);
     s.vrate_fpm.push(t.vrate_fpm);
@@ -1088,6 +1136,19 @@ pub fn doubt_tags_present(flags: u16) -> bool {
     flags & DOUBT_FLAGS != 0
 }
 
+/// Sets `flag` on every target whose address is in `addrs` (sorted not required); returns how many
+/// targets it marked. Only the marks the shell owns (such as [`T_CA_INHIBITED`]) are set this way.
+pub fn targets_mark(set: &mut TargetSet, addrs: &[u32], flag: u16) -> usize {
+    let mut marked = 0;
+    for (addr, flags) in set.addr.iter().zip(set.flags.iter_mut()) {
+        if addrs.contains(addr) {
+            *flags |= flag;
+            marked += 1;
+        }
+    }
+    marked
+}
+
 /// No velocity vector, five history dots, a reacquired mark for ten seconds.
 pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
     vector_min: 0.0,
@@ -1315,6 +1376,9 @@ pub struct TrafficStats {
     /// Targets whose observed Mode 3/A code is 7500, 7600 or 7700, counted whether or not the
     /// position is on the map area; each on the map area carries its emergency word.
     pub emergency_tracks: u32,
+    /// Tracks that share a discrete observed code with another track of the frame, counted
+    /// whether or not the position is on the map area; each on the map area carries `DUP`.
+    pub duplicate_code_tracks: u32,
 }
 
 /// The sum of the counts in `s` that are work lost, as opposed to a scope's edge (`off_screen`) or
@@ -1600,6 +1664,8 @@ pub fn tags_text(
         (flags & T_LOW_QUALITY != 0, "LQ"),
         (flags & T_ON_GROUND != 0, "GND"),
         (flags & T_GROUND_UNKNOWN != 0, "GND?"),
+        (flags & T_CA_INHIBITED != 0, "CI"),
+        (flags & T_DUPLICATE_CODE != 0, "DUP"),
         (r95_unknown, "R95?"),
         (reacquired, "REACQ"),
     ] {
@@ -1631,9 +1697,9 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
 }
 
 /// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 13] = [
-    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "R95?",
-    "REACQ",
+const TAG_WORDS: [&str; 15] = [
+    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "CI", "DUP",
+    "R95?", "REACQ",
 ];
 
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
@@ -2424,6 +2490,14 @@ fn build_traffic_inner(
         if emergency_word(t.ident, t.ident_state).is_some() {
             stats.emergency_tracks = stats.emergency_tracks.saturating_add(1);
         }
+        let duplicate = counts_toward_duplicate(t.ident, t.ident_state, t.ident_age_s)
+            && set
+                .code_count
+                .get(usize::from(t.ident))
+                .is_some_and(|&n| n >= 2);
+        if duplicate {
+            stats.duplicate_code_tracks = stats.duplicate_code_tracks.saturating_add(1);
+        }
         let c = match map_position(proj, t.lat, t.lon) {
             MapPos::On(c) => c,
             MapPos::Off => {
@@ -2479,6 +2553,9 @@ fn build_traffic_inner(
             if let Some(callsign) = entry.flight_callsign {
                 t.callsign = callsign;
             }
+        }
+        if duplicate {
+            t.flags |= T_DUPLICATE_CODE;
         }
         let block_first = l.texts.x.len();
         draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;

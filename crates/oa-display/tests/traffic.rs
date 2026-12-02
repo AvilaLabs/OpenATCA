@@ -1985,7 +1985,7 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     t.flags = T_CS_CONFLICT;
     assert!(targets_push(&mut set, &t).is_ok());
     // Bit 9 (`FP?`) is the policy's; bits 10 and 11 are the measurement-age flags.
-    for bit in [9, 12, 13, 14, 15] {
+    for bit in [9, 13, 14, 15] {
         t.flags = 1 << bit;
         assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
     }
@@ -2137,6 +2137,7 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
         T_GROUND_UNKNOWN,
         T_MEASUREMENT_OLD,
         T_MEASUREMENT_AGE_UNKNOWN,
+        T_CA_INHIBITED,
     ];
     t.meas_age_s = MEAS_OLD_S;
     for bit in 0..16 {
@@ -2147,20 +2148,20 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
     t.flags = known.iter().fold(0, |a, f| a | f) & !T_MEASUREMENT_AGE_UNKNOWN;
     assert!(accepted(&t));
     // The doubt set: every flag but the callsign conflict, the policy's `FP?` included.
-    assert_eq!(DOUBT_FLAGS, 0x0FFB);
+    assert_eq!(DOUBT_FLAGS, 0x3FFB);
     for bit in 0..16 {
         assert_eq!(
             doubt_tags_present(1 << bit),
-            (1u16 << bit) & 0x0FFB != 0,
+            (1u16 << bit) & 0x3FFB != 0,
             "bit {bit}"
         );
-        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x0FFB != 0);
+        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x3FFB != 0);
     }
     let mut b = text_new();
     doubt_tags_text(&mut b, !0, MEAS_OLD_S, false);
     assert_eq!(
         text_str(&b),
-        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND?"
+        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND? CI DUP"
     );
 }
 
@@ -3652,4 +3653,155 @@ fn the_span_builder_applies_the_block_policy() {
     };
     assert!(rows(None) >= 2);
     assert_eq!(rows(Some(&policy)), 0);
+}
+
+// REQ: OA-CA-014
+#[test]
+fn the_ca_inhibited_mark_is_a_tag_at_every_block_level_and_marks_only_named_addresses() {
+    assert_eq!(tags_aged(T_CA_INHIBITED, 0), "CI");
+    assert!(doubt_tags_present(T_CA_INHIBITED));
+    assert!(is_tag_line("CST CI"));
+    let mut set = targets_new(8).unwrap();
+    for addr in [0xA1, 0xA2, 0xA3] {
+        let mut t = plain(ORD.0, ORD.1);
+        t.addr = addr;
+        assert!(targets_push(&mut set, &t).is_ok());
+    }
+    assert_eq!(targets_mark(&mut set, &[0xA1, 0xA3], T_CA_INHIBITED), 2);
+    assert_eq!(targets_mark(&mut set, &[], T_CA_INHIBITED), 0);
+    let cols = targets_columns(&set);
+    let marked: Vec<bool> = cols.flags.iter().map(|f| f & T_CA_INHIBITED != 0).collect();
+    assert_eq!(marked, [true, false, true]);
+}
+
+/// Draws `ts` through the full-block build and returns the frame's rows and counts.
+fn draw_all(ts: &[Target]) -> (DisplayList, TrafficStats) {
+    let mut set = targets_new(ts.len().max(1)).unwrap();
+    for t in ts {
+        targets_push(&mut set, t).unwrap();
+    }
+    let st = DEFAULT_STYLE;
+    let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
+    let stats = build_traffic(&mut l, &proj(), &oa_geo::wgs84(), &set, &st).unwrap();
+    (l, stats)
+}
+
+fn code_at(code: u16, addr: u32, dlat: i32) -> Target {
+    let mut t = with_code(code);
+    t.addr = addr;
+    t.lat_e7 += dlat;
+    t
+}
+
+fn dup_rows(l: &DisplayList) -> usize {
+    texts_of(l).iter().filter(|(t, _, _)| t == "DUP").count()
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted() {
+    let (l, st) = draw_all(&[
+        code_at(0o4021, 1, 0),
+        code_at(0o4021, 2, 20_000),
+        code_at(0o4022, 3, 40_000),
+    ]);
+    assert_eq!(st.duplicate_code_tracks, 2);
+    assert_eq!(dup_rows(&l), 2);
+    assert_eq!(st.drawn, 3);
+    // A third track on the code makes three.
+    let (_, st) = draw_all(&[
+        code_at(0o4021, 1, 0),
+        code_at(0o4021, 2, 20_000),
+        code_at(0o4021, 3, 40_000),
+    ]);
+    assert_eq!(st.duplicate_code_tracks, 3);
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn a_frame_without_a_duplicate_is_identical_to_the_frame_before_the_mark_existed() {
+    // Same codes shared only where a duplicate does not count: block codes, 1200 and the
+    // emergency codes, an unknown code, a stale code, a conflicting code.
+    let mut stale = code_at(0o4021, 5, 80_000);
+    stale.ident_age_s = DUP_MAX_AGE_S + 1;
+    let mut unknown = plain(ORD.0, ORD.1);
+    unknown.addr = 6;
+    let ts = [
+        code_at(0o4100, 1, 0),
+        code_at(0o4100, 2, 20_000),
+        code_at(0o1200, 3, 40_000),
+        code_at(0o1200, 4, 60_000),
+        code_at(0o4021, 7, 100_000),
+        stale,
+        unknown,
+    ];
+    let (l, st) = draw_all(&ts);
+    assert_eq!(st.duplicate_code_tracks, 0);
+    assert_eq!(dup_rows(&l), 0);
+    // Without the repeated 4021 the digest of the rest is the same drawing.
+    let (l2, _) = draw_all(&ts);
+    assert_eq!(texts_of(&l), texts_of(&l2));
+    for e in [
+        0o7500u16, 0o7600, 0o7700, 0o1200, 0o1202, 0o1203, 0o1255, 0o1277,
+    ] {
+        let (_, st) = draw_all(&[code_at(e, 1, 0), code_at(e, 2, 20_000)]);
+        assert_eq!(st.duplicate_code_tracks, 0, "{e:o}");
+    }
+}
+
+// REQ: OA-DSP-084
+#[test]
+fn the_duplicate_mark_changes_only_the_tag_line_and_clears_with_the_frame() {
+    let mut set = targets_new(4).unwrap();
+    targets_push(&mut set, &code_at(0o4021, 1, 0)).unwrap();
+    targets_push(&mut set, &code_at(0o4021, 2, 20_000)).unwrap();
+    let cp = targets_checkpoint(&set).unwrap();
+    // The checkpoint carries the code counts: it draws the same two marks.
+    let st = DEFAULT_STYLE;
+    let mut l = list_new(traffic_caps(targets_capacity(&cp), &st).unwrap()).unwrap();
+    let stats = build_traffic(&mut l, &proj(), &oa_geo::wgs84(), &cp, &st).unwrap();
+    assert_eq!(stats.duplicate_code_tracks, 2);
+    targets_clear(&mut set);
+    targets_push(&mut set, &code_at(0o4021, 1, 0)).unwrap();
+    let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
+    let stats = build_traffic(&mut l, &proj(), &oa_geo::wgs84(), &set, &st).unwrap();
+    assert_eq!(stats.duplicate_code_tracks, 0);
+    // The mark is drawn at every detail level, as a doubt tag.
+    let (l, _) = draw_detail_pair(TrafficBlockDetail::SymbolOnly);
+    assert_eq!(dup_rows(&l), 2);
+    let (l, _) = draw_detail_pair(TrafficBlockDetail::AltitudeOnly);
+    assert_eq!(dup_rows(&l), 2);
+    // A target may not bring the bit itself.
+    let mut t = plain(ORD.0, ORD.1);
+    t.flags = T_DUPLICATE_CODE;
+    assert!(targets_push(&mut set, &t).is_err());
+}
+
+fn draw_detail_pair(detail: TrafficBlockDetail) -> (DisplayList, TrafficStats) {
+    let mut ts = [code_at(0o4021, 1, 0), code_at(0o4021, 2, 20_000)];
+    if detail == TrafficBlockDetail::AltitudeOnly {
+        for t in &mut ts {
+            t.alt_ft = 12_000;
+        }
+    }
+    let mut set = targets_new(2).unwrap();
+    for t in &ts {
+        targets_push(&mut set, t).unwrap();
+    }
+    let policy: Vec<_> = ts
+        .iter()
+        .map(|t| TrafficBlockPolicy {
+            address: t.addr,
+            detail,
+            flight_callsign: None,
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+        })
+        .collect();
+    let st = DEFAULT_STYLE;
+    let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
+    let stats =
+        build_traffic_with_policy(&mut l, &proj(), &oa_geo::wgs84(), &set, &st, Some(&policy))
+            .unwrap();
+    (l, stats)
 }

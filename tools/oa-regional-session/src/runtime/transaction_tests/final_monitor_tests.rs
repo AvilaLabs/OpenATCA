@@ -881,6 +881,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // carry `CA`; the output digest (bef1108c... to 15b6472d...) takes each frame hash and the tag count
 // in the frame text. With the tags left out both old values are reproduced; no track, alert or
 // receipt moves.
+// Re-recorded for the duplicate-code track count (`duplicate_code_tracks` in the tracker statistics):
+// the digest takes the new counter, zero in every frame here; with that one field cut from the frame
+// text the digest is the previous one, b849f23b...ccaf, on all 300 frames (checked on d9e527f).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {

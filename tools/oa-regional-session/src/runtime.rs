@@ -1803,6 +1803,14 @@ pub(crate) fn regional_ownership_line_for_test(
     surveillance::surveillance_ownership_line_for_test(&runtime.surveillance)
 }
 
+/// The text rows on the scope now, for the console tests.
+#[cfg(test)]
+pub(crate) fn regional_text_rows_for_test(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .map(|rows| rows.into_iter().map(|row| row.text).collect())
+        .unwrap_or_default()
+}
+
 /// The ownership line for the flight being followed, from the flight table's record. A flight
 /// that is no longer held reads `NOT IN VIEW` for the rest of the frame it was found gone in, then
 /// the line clears and the flight is no longer followed.
@@ -2076,6 +2084,24 @@ pub fn regional_alert_control(
         });
     }
     surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
+}
+
+/// Takes one conflict-alert control command on the session's own entry chain: the controller
+/// console's path to [`regional_alert_control`]. Refused, unaudited, when the session keeps no
+/// chain.
+pub fn regional_ca_control(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(crate::alert_control::AlertControlRefusal {
+            reason: "no audit chain for this session".into(),
+            audited: false,
+        });
+    };
+    let result = regional_alert_control(runtime, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
 }
 
 /// Returns the immutable validated capacities selected at construction.
@@ -2976,6 +3002,11 @@ fn execute(
         (surveillance, current_flight_views)
     };
     runtime.frame_sequence = next_frame_sequence;
+    // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
+    // entry and removal.
+    if let Some(audit) = runtime.entry_audit.as_mut() {
+        surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit)?;
+    }
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());
     }

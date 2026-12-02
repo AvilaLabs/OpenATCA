@@ -60,6 +60,10 @@ pub enum Action {
     Enter,
     /// A controller tool: range and bearing, halo, separation readout, trail length, quick look.
     Ctl(CtlCommand),
+    /// Suppress conflict alert between the selected flight and this other one (one pair only).
+    CaSuppress(u32),
+    /// End the pair suppression with this id now.
+    CaRestore(u32),
     Quit,
 }
 
@@ -278,6 +282,19 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
             }
             Ok(Action::Select(parsed))
         }
+        ["CA_SUPPRESS", address] => {
+            let address = address.strip_prefix("0x").unwrap_or(address);
+            let parsed =
+                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
+            if parsed == 0 || parsed > 0x01ff_ffff {
+                return Err("CA_SUPPRESS requires a positive full address".into());
+            }
+            Ok(Action::CaSuppress(parsed))
+        }
+        ["CA_RESTORE", id] => Ok(Action::CaRestore(
+            id.parse::<u32>()
+                .map_err(|_| "CA_RESTORE requires a suppression number")?,
+        )),
         ["ACTOR", unit] => {
             let parsed = unit.parse::<u32>().map_err(|_| "ACTOR must be 1 or 2")?;
             if !(1..=2).contains(&parsed) {
@@ -887,6 +904,8 @@ impl SessionRunner {
             Action::Undo => self.undo(ordinal, stamp)?,
             Action::Enter => self.enter(ordinal, stamp)?,
             Action::Ctl(command) => self.ctl(command, ordinal, stamp)?,
+            Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
+            Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -1041,6 +1060,77 @@ impl SessionRunner {
             }
             Err(reason) => self.refusal(ordinal, &reason),
         }
+    }
+
+    /// A conflict-alert suppression (`other` is the second flight) or its removal (`id`) for the
+    /// selected flight's pair, taken as the actor unit. The reason is audited with the command; a
+    /// refusal says why on the console row.
+    fn ca_control(
+        &mut self,
+        other: Option<u32>,
+        id: u32,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::alert_control::{
+            AlertControlCommand, AlertControlKind, AlertControlRequest, CA_SUPPRESS_NS,
+        };
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "CA control requires a completed current frame");
+        };
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "CA control requires an ACTOR");
+        };
+        let time_ns =
+            u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
+        let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
+        let (request, text) = if let Some(other) = other {
+            let Some(selected) = self.selected else {
+                return self.refusal(ordinal, "CA_SUPPRESS requires a selected flight");
+            };
+            let first = selected.identity.aircraft_address;
+            if selected_target(&frame.controller_views, other, view_sequence).is_err() {
+                return self.refusal(ordinal, "CA_SUPPRESS: unknown flight");
+            }
+            (
+                AlertControlRequest::PairSuppress {
+                    addr_a: first,
+                    addr_b: other,
+                    duration_ns: CA_SUPPRESS_NS,
+                },
+                format!("CA_SUPPRESS {first:08X} {other:08X}"),
+            )
+        } else {
+            (
+                AlertControlRequest::Remove {
+                    kind: AlertControlKind::Pair,
+                    id,
+                },
+                format!("CA_RESTORE {id}"),
+            )
+        };
+        let command = AlertControlCommand {
+            principal: u64::from(unit),
+            time_ns,
+            reason: "CONTROLLER ENTRY".into(),
+            request,
+        };
+        let outcome = crate::runtime::regional_ca_control(&mut self.runtime, &command);
+        let line = match outcome {
+            Ok(receipt) => format!(
+                "{text} ACCEPTED {} AUDIT {}",
+                receipt.id, receipt.audit_sequence
+            ),
+            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "CA_CONTROL\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
     }
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
@@ -2881,6 +2971,134 @@ mod entry_console_tests {
         run(&mut runner, 0, "NEXT");
     }
 
+    /// Two stationary aircraft 85 m apart at 10,000 ft, reported every 10 s from 6 s to 126 s:
+    /// the conflict between ABC101 and ABC102 that the synthetic session opens at 5 s goes on.
+    fn conflict_rows() -> String {
+        // ABC102 gets the identity ABC101 has, so a controller can name it.
+        let mut rows = String::new();
+        for (n, second) in (6..=130_u64).step_by(10).enumerate() {
+            let ns = second * 1_000_000_000;
+            let seq = 100 + 2 * n;
+            rows.push_str(&format!(
+                "v1\t{ns}\t{ns}\t{seq}\tSURVEILLANCE\t00000000000000000000000000000001\tABC101\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tABC101\n"
+            ));
+            rows.push_str(&format!(
+                "v1\t{ns}\t{ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000002\tABC102\tZAU1\tPOS\t410000000\t-869990000\t10000\t0\t0\t0\tCALLSIGN\tABC102\n",
+                seq + 1
+            ));
+            if n == 0 {
+                rows.push_str(&format!("v1\t{ns}\t{ns}\t20\tFLIGHT\t00000000000000000000000000000002\tABC102\tZAU1\tFLIGHT\tIDENTITY\tABC102\tKAAA\tKBBB\n"));
+            }
+        }
+        rows
+    }
+
+    /// The data blocks on the scope now that carry the `CI` tag.
+    fn ci_blocks(runner: &SessionRunner) -> usize {
+        crate::runtime::regional_text_rows_for_test(&runner.runtime)
+            .iter()
+            .filter(|text| text.split(' ').any(|word| word == "CI"))
+            .count()
+    }
+
+    // Derivation: the synthetic session's ABC101 and ABC102 are in conflict from its second frame,
+    // and the extra rows keep them 85 m apart and reported every 10 s. At the 6 s frame the
+    // actor, unit 1, selects ABC101 and suppresses the pair with ABC102 (address ABC102): the
+    // entry is accepted and audited, and from the next frame both data blocks carry `CI`. The
+    // suppression is for 120 s, so it runs to 126 s: at 116 s both blocks still carry the mark; at
+    // the 126 s frame it is gone and the chain holds one end record, EXPIRED, under principal 1,
+    // dated 126 s.
+    // REQ: OA-CA-035, OA-CA-060, OA-AUDIT-005
+    #[test]
+    fn a_console_pair_suppression_marks_both_blocks_and_its_expiry_is_audited() {
+        let (mut runner, output) = runner_with_rows("ca-suppress", 5_000_000_000, &conflict_rows());
+        // The synthetic model ships no facility preset, which permits no suppression; an issued
+        // package carries one. Give the runner a runtime on a preset that allows 120 s.
+        let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
+        let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=false\n";
+        runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+            model,
+            model_sha,
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+            preset.as_bytes(),
+        )
+        .unwrap();
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: output.join(ENTRY_AUDIT_FILE),
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry().unwrap(),
+            },
+        );
+        for _ in 0..5 {
+            run(&mut runner, 0, "NEXT");
+        }
+        let frame = runner.current_frame.as_ref().unwrap();
+        assert_eq!(frame.surveillance.time_ns, 6_000_000_000);
+        assert_eq!(frame.surveillance.ca_open.len(), 1, "the conflict is open");
+        assert_eq!(ci_blocks(&runner), 0);
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "CA_SUPPRESS ABC102");
+        let entered = rows(&journal(&runner), "CA_CONTROL");
+        assert_eq!(entered.len(), 1, "{}", journal(&runner));
+        assert!(entered[0].contains("ACCEPTED"), "{entered:?}");
+
+        // 16 s to 116 s: in force.
+        for _ in 0..11 {
+            run(&mut runner, 0, "NEXT");
+            let frame = runner.current_frame.as_ref().unwrap();
+            assert!(frame.surveillance.time_ns < 126_000_000_000);
+            assert_eq!(
+                ci_blocks(&runner),
+                2,
+                "both blocks at {} ns",
+                frame.surveillance.time_ns
+            );
+        }
+        let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        let end_records = |checkpoint| {
+            let mut ends = 0;
+            let mut last = None;
+            oa_audit_log::shell::read_records(
+                &output.join(ENTRY_AUDIT_FILE),
+                checkpoint,
+                &mut |record: oa_audit_core::Record| {
+                    let details = &record.event.details[..usize::from(record.event.details_len)];
+                    if String::from_utf8_lossy(details).contains("\nop\tend\n") {
+                        ends += 1;
+                        last = Some(record);
+                    }
+                },
+            )
+            .unwrap();
+            (ends, last)
+        };
+        assert_eq!(end_records(checkpoint).0, 0, "nothing ended yet");
+
+        // 126 s: the 120 s are over.
+        run(&mut runner, 0, "NEXT");
+        let frame = runner.current_frame.as_ref().unwrap();
+        assert_eq!(frame.surveillance.time_ns, 126_000_000_000);
+        assert_eq!(ci_blocks(&runner), 0);
+        let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        let (ends, last) = end_records(checkpoint);
+        assert_eq!(ends, 1);
+        let record = last.unwrap();
+        assert_eq!(record.event.principal, 1);
+        assert_eq!(record.event.time_ns, 126_000_000_000);
+        let details = &record.event.details[..usize::from(record.event.details_len)];
+        assert!(String::from_utf8_lossy(details).contains("\noperator_reason\tEXPIRED\n"));
+        let _ = fs::remove_dir_all(output);
+    }
+
     // REQ: OA-UI-021
     #[test]
     fn preview_and_undo_are_console_entries() {
@@ -2889,6 +3107,14 @@ mod entry_console_tests {
             Ok(Action::Preview(Intent::SetAssignedAltitude(31_000)))
         );
         assert_eq!(parse_action("UNDO"), Ok(Action::Undo));
+        assert_eq!(
+            parse_action("CA_SUPPRESS ac0001"),
+            Ok(Action::CaSuppress(0xac0001))
+        );
+        assert_eq!(parse_action("CA_RESTORE 7"), Ok(Action::CaRestore(7)));
+        assert!(parse_action("CA_SUPPRESS 0").is_err());
+        assert!(parse_action("CA_SUPPRESS zz").is_err());
+        assert!(parse_action("CA_RESTORE -1").is_err());
         assert_eq!(parse_action("ENTER"), Ok(Action::Enter));
         assert!(parse_action("PREVIEW").is_err());
         assert!(parse_action("PREVIEW NEXT").is_err());
