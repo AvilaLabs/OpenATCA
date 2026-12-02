@@ -331,6 +331,14 @@ fn fixture_console_journals_fresh_authorized_and_stale_requests() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    // One start-time memory line, printed before any input; the operator profile prefaults.
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("memory: reserved="))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert!(!lines[0].contains(" prefaulted=0 "), "{}", lines[0]);
     let journal = fs::read_to_string(output.join("operator.tsv")).unwrap();
     assert!(journal.contains("SELECT\t"));
     assert!(journal.contains("QUEUE\t"));
