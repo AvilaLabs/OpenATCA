@@ -2102,3 +2102,63 @@ fn the_old_flag_needs_an_age_from_the_boundary_to_the_largest() {
     t.flags = T_MEASUREMENT_AGE_UNKNOWN;
     assert!(accepted(&t));
 }
+
+// The rows of each target's data block, by position in the set: the first text row and the count,
+// none for a target off the map, and rows in drawing order.
+// REQ: OA-DSP-078
+#[test]
+fn block_spans_record_each_targets_own_text_rows() {
+    let mut first = plain(ORD.0, ORD.1);
+    first.addr = 1;
+    first.callsign = callsign("AAL1");
+    first.alt_ft = 35_000;
+    let mut off = plain(ORD.0 + 200_000_000, ORD.1);
+    off.addr = 2;
+    let mut last = plain(ORD.0 + 100_000, ORD.1);
+    last.addr = 3;
+    last.alt_ft = 12_000;
+    let rows_of = |t: Target| draw(&[t], &DEFAULT_STYLE).0.texts.x.len();
+    let (first_rows, last_rows) = (rows_of(first), rows_of(last));
+    assert!(first_rows >= 2 && last_rows >= 1);
+
+    let mut set = targets_new(3).unwrap();
+    for t in [first, off, last] {
+        targets_push(&mut set, &t).unwrap();
+    }
+    let mut spans = block_spans_new(3);
+    let mut l = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_spans(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+    )
+    .unwrap();
+    assert_eq!(block_span(&spans, 0), Some((0, first_rows)));
+    assert_eq!(block_span(&spans, 1), None, "off the map: no block");
+    assert_eq!(block_span(&spans, 2), Some((first_rows, last_rows)));
+    assert_eq!(block_span(&spans, 3), None, "past the set");
+    // Built again over a smaller set, nothing of the earlier frame is left.
+    let mut one = targets_new(1).unwrap();
+    targets_push(&mut one, &last).unwrap();
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_spans(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &one,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+    )
+    .unwrap();
+    assert_eq!(block_span(&spans, 0), Some((0, last_rows)));
+    assert_eq!(block_span(&spans, 1), None);
+    // Spans made from known rows read back the same, and a zero count is no block.
+    let made = block_spans_from_rows(&[(5, 2), (0, 0)]);
+    assert_eq!(block_span(&made, 0), Some((5, 2)));
+    assert_eq!(block_span(&made, 1), None);
+}

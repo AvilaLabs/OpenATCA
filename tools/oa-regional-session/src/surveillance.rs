@@ -4570,6 +4570,7 @@ struct BlockPass<'a> {
 /// Right only where no two symbols sit one row pitch apart in a column; the tests use it to show
 /// the recorded spans give the same rows on every other scene.
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 fn spans_by_pitch(
     list: &DisplayList,
     projection: &Projection,
