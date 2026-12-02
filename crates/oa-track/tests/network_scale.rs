@@ -24,7 +24,8 @@ use oa_track::fusion::{
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
-    MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX, NETWORK_RADAR_PLOTS_MAX,
+    MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX, NETWORK_PENDING_MAX,
+    NETWORK_RADAR_PLOTS_MAX,
 };
 use oa_track::radar::{RadarPlot, RadarSite, NONE_CODE};
 use oa_track::{output_new, tracker_live, DEFAULT_CONFIG, NO_ADDR};
@@ -209,7 +210,7 @@ const _: () = assert!(MAX_NETWORK_RADARS >= 543);
 fn the_network_event_capacity_covers_every_source_at_the_per_source_plot_limit() {
     assert_eq!(
         NETWORK_BUCKET_EVENTS_MAX,
-        MAX_PENDING + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX
+        NETWORK_PENDING_MAX + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX
     );
     assert_eq!(
         BUCKET_EVENTS_MAX,
@@ -269,10 +270,13 @@ fn a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_543_sites() {
     sensor_lost(543, 24);
 }
 
+/// The sites and the (time, site, plot) rows of the generated grid, in time order.
+type RealPlots = (Vec<RadarSite>, Vec<(i64, usize, RadarPlot)>);
+
 /// The generated 543-site grid's plots over the real 13 Nov 2026 hour (`oa-sensorsim --grid 70`,
 /// files `sites.tsv` and `site-<sac>-<sic>.plots.csv`), read from the directory named by
 /// `OPENATCA_R4_PLOTS_DIR`; `None` if it is unset.
-fn real_grid(n_sites: usize) -> Option<(Vec<RadarSite>, Vec<(i64, usize, RadarPlot)>)> {
+fn real_grid(n_sites: usize) -> Option<RealPlots> {
     let dir = std::path::PathBuf::from(std::env::var_os("OPENATCA_R4_PLOTS_DIR")?);
     let tsv = std::fs::read_to_string(dir.join("sites.tsv")).unwrap();
     let mut sites = Vec::new();
@@ -330,6 +334,14 @@ fn real_grid(n_sites: usize) -> Option<(Vec<RadarSite>, Vec<(i64, usize, RadarPl
 
 /// Memory and time with the real plots of the first `n_sites` sites, the first `seconds` of the
 /// hour, one second per call. The first 60 s (tracks forming) are not in the time figures.
+/// CPU time of this thread in nanoseconds (Linux), which does not count a busy machine's waits.
+fn thread_cpu_ns() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0)
+}
+
 fn measure_real(n_sites: usize, seconds: i64) {
     let Some((sites, plots)) = real_grid(n_sites) else {
         println!("R4A: OPENATCA_R4_PLOTS_DIR is unset; nothing measured");
@@ -341,6 +353,7 @@ fn measure_real(n_sites: usize, seconds: i64) {
     let mut out = output_new(1 << 18);
     let mut next = 0usize;
     let mut per_site: Vec<Vec<RadarPlot>> = vec![Vec::new(); sites.len()];
+    let (mut cpu_total, mut cpu_worst) = (0u64, 0u64);
     let (mut timed, mut worst, mut timed_s) =
         (std::time::Duration::ZERO, std::time::Duration::ZERO, 0i64);
     for sec in 1..=seconds {
@@ -353,6 +366,7 @@ fn measure_real(n_sites: usize, seconds: i64) {
             next += 1;
         }
         let step = std::time::Instant::now();
+        let cpu0 = thread_cpu_ns();
         for (si, v) in per_site.iter().enumerate() {
             if !v.is_empty() {
                 fusion_plots_for_sensor(&mut f, sites[si].sensor, v);
@@ -360,7 +374,10 @@ fn measure_real(n_sites: usize, seconds: i64) {
         }
         fusion_advance(&mut f, until, &mut out);
         let d = step.elapsed();
+        let cpu = thread_cpu_ns().saturating_sub(cpu0);
         if sec > 60 {
+            cpu_total += cpu;
+            cpu_worst = cpu_worst.max(cpu);
             timed += d;
             timed_s += 1;
             worst = worst.max(d);
@@ -377,17 +394,21 @@ fn measure_real(n_sites: usize, seconds: i64) {
     let st = fusion_stats(&f);
     println!(
         "R4A {n_sites} sites {} units, {seconds} s of the hour, {} plots in: reserved {owned} B ({:.1} MiB), \
-         peak RSS {rss_mib:.0} MiB, {:.3} s per 12 s rotation, worst 1 s call {:.1} ms, live tracks {}, \
-         overflow {} refused {} scratch_full {}",
+         peak RSS {rss_mib:.0} MiB, {:.3} s per 12 s rotation, worst 1 s call {:.1} ms, CPU {:.3} s per rotation, worst CPU call {:.1} ms, live tracks {}, \
+         overflow {} refused {} scratch_full {} pending_peak {} pairs_peak {}",
         st.network_units,
         st.plots_in,
         owned as f64 / 1_048_576.0,
         timed.as_secs_f64() * 12.0 / timed_s.max(1) as f64,
         worst.as_secs_f64() * 1e3,
+        cpu_total as f64 * 1e-9 * 12.0 / timed_s.max(1) as f64,
+        cpu_worst as f64 * 1e-6,
         tracker_live(fusion_tracker(&f)).len(),
         st.bucket_plot_overflow,
         st.plots_refused,
         st.scratch_full,
+        st.pending_peak,
+        st.bucket_pairs_peak,
     );
 }
 

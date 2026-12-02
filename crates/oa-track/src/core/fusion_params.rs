@@ -189,6 +189,17 @@ pub const NETWORK_RADAR_PLOTS_MAX: usize = 512;
 /// is kept for was 306, so 2 x 306 = 612, rounded up to the power of two 1,024 live entries; the
 /// map prunes at half full and so needs twice that, 2,048 slots.
 pub const NETWORK_PLOT_SCAN_SLOTS: usize = 2_048;
+/// Inputs of each kind (addressed, plots) waiting for their bucket at once in the network
+/// profile, 8,192. Measured on the real 13 Nov 2026 hour over the generated 543-site grid
+/// (`hour.clip`, 150 s, one call a second): at most 3,049 plots waited at once (869 at 120 sites),
+/// so 2 x 3,049 = 6,098, rounded up to the power of two 8,192. Inputs beyond it are refused and
+/// counted (`pending_overflow`). It also sizes the ready lists and the bucket events.
+pub const NETWORK_PENDING_MAX: usize = 8_192;
+/// Gated pairs one source forms in one bucket in the network profile, 256. The same run: the most
+/// pairs any one source formed in one 1 s bucket was 83 (81 at 120 sites; at most 52 plots), so
+/// 2 x 83 = 166, rounded up to the power of two 256. Pairs beyond it are not formed and the
+/// bucket is counted capped, as for [`MAX_BUCKET_PAIRS`].
+pub const NETWORK_BUCKET_PAIRS_MAX: usize = 256;
 /// Maximum physical radar sources in the opt-in network profile.
 pub const MAX_NETWORK_RADARS: usize = MAX_RADARS * MAX_RADAR_NETWORK_UNITS;
 /// Radar-only tracks are keyed above every 24-bit address (and the non-ICAO bit 24).
@@ -254,7 +265,7 @@ pub const READY_MAX: usize = MAX_PENDING;
 pub const BUCKET_EVENTS_MAX: usize = MAX_PENDING + MAX_RADARS * MAX_BUCKET_PLOTS;
 /// Absolute event capacity of the largest admitted 68-unit network profile.
 pub const NETWORK_BUCKET_EVENTS_MAX: usize =
-    MAX_PENDING + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX;
+    NETWORK_PENDING_MAX + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX;
 /// Capacity of the candidate indices of one radar's association: the candidates, at most
 /// [`MAX_CANDIDATES`].
 pub const CAND_IX_MAX: usize = MAX_CANDIDATES;

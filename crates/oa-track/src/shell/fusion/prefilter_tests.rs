@@ -12,6 +12,22 @@
 mod network_world;
 
 use super::*;
+use crate::radar::{polar_of, NONE_CODE};
+use crate::types::{DEFAULT_CONFIG, NONE_I32};
+
+/// O'Hare as a test radar site (the values of the main tests' `SITE`).
+const SITE: RadarSite = RadarSite {
+    lat_deg: 41.976_940_27,
+    lon_deg: -87.908_149_72,
+    height_m: 207.0,
+    sigma_range_m: 70.0,
+    sigma_az_deg: 0.08,
+    range_quantum_m: 0.0,
+    alt_quantum_ft: 100,
+    period_ns: 4_800_000_000,
+    epoch_ns: 0,
+    sensor: 1,
+};
 use crate::shell::tracker::tracker_live;
 use network_world::{
     big_output, boundary_pairs, crossing, drive, network_fusion, world, world_plots, Flight, World,
@@ -90,10 +106,146 @@ fn the_range_prefilter_changes_nothing_on_a_dense_random_sky() {
             y0: (rng.unit() - 0.5) * span * 0.6 * 10.0 / 12.0,
             vx: (rng.unit() - 0.5) * 600.0,
             vy: (rng.unit() - 0.5) * 600.0,
-            alt_ft: 5_000 + 1_000 * (k % 35) as i32,
+            alt_ft: 5_000 + 1_000 * (k % 35),
             t0_s: 20.0,
             t1_s: 160.0,
         })
         .collect();
     assert_same(&w, &flights, 165);
+}
+
+fn adsb_at(addr: u32, t_ns: i64, lat: f64, lon: f64, alt_ft: i32) -> Measurement {
+    Measurement {
+        toa_ns: t_ns,
+        pos_cov_m2: [144.0, 0.0, 144.0],
+        vel_cov_m2s2: [1.0, 0.0, 1.0],
+        vel_east_mps: 0.0,
+        vel_north_mps: 0.0,
+        lat_e7: (lat * 1.0e7).round() as i32,
+        lon_e7: (lon * 1.0e7).round() as i32,
+        alt_ft,
+        vrate_fpm: 0,
+        addr,
+        alt_quant_ft: 25,
+        sensor: 7,
+        ident: crate::types::NO_IDENT,
+        flags: crate::types::M_HAS_VEL,
+        category: 0,
+        vel_lag_s: 0.0,
+    }
+}
+
+/// The latitude due north of `site` at which a target at `alt_ft` is `slant_m` from it.
+fn lat_at_slant(site: &RadarSite, alt_ft: i32, slant_m: f64) -> f64 {
+    let g = radar_geom(site);
+    let (mut lo, mut hi) = (site.lat_deg, site.lat_deg + 6.0);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        let (rho, _) = polar_of(&g, mid, site.lon_deg, f64::from(alt_ft) * FT_M);
+        if rho < slant_m {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// A two-site network fusion holding one confirmed track per `slants` (metres from site 0, due
+/// north, at 20,000 ft, or without altitude if `no_alt`), a plot of site 0 waiting at 6 s.
+fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
+    let sites = [
+        RadarSite { sensor: 1, ..SITE },
+        RadarSite { sensor: 2, ..SITE },
+    ];
+    let mut cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+    cfg.registration = false;
+    let mut f = fusion_new_network(&cfg, &sites).unwrap();
+    let mut out = output_new(1 << 18);
+    for (i, &s) in slants.iter().enumerate() {
+        let lat = lat_at_slant(&SITE, 20_000, s);
+        for k in 0..4i64 {
+            let mut m = adsb_at(
+                0xA0_0000 + i as u32,
+                k * NS_PER_S,
+                lat,
+                SITE.lon_deg,
+                20_000,
+            );
+            if no_alt {
+                m.alt_ft = NONE_I32;
+                m.alt_quant_ft = 0;
+            }
+            fusion_adsb(&mut f, &m);
+        }
+    }
+    fusion_advance(&mut f, 4 * NS_PER_S, &mut out);
+    f.rscratch[0].plots.push(RadarPlot {
+        time_ns: 6 * NS_PER_S,
+        range_m: 50_000.0,
+        az_deg: 0.0,
+        alt_ft: 20_000,
+        addr: NO_ADDR,
+        label: 0,
+        mode_a: NONE_CODE,
+    });
+    f
+}
+
+// REQ: OA-TRK-291
+#[test]
+fn a_track_is_left_out_exactly_when_it_cannot_reach_the_radars_plots() {
+    let probe = {
+        let mut f = fusion_with_tracks(&[100_000.0], false);
+        snapshot_tracks(&mut f);
+        assert!(f.snap_valid);
+        f.snap[0].sigma_m
+    };
+    assert!(probe > 1.0 && probe < 200.0, "sigma {probe}");
+    let dt_ns = NS_PER_S;
+    let travel = (514.444_444_444 + 100.0 * 0.3048) * 1.0;
+    let window = 3_000.0 + 8.0 * (2.0 * probe + 50.0);
+    let reach = 80_000.0;
+    let edge = reach + travel + window + 100.0;
+    let mut f = fusion_with_tracks(&[edge - 20.0, edge + 20.0, 30_000.0], false);
+    snapshot_tracks(&mut f);
+    assert_eq!(f.snap.len(), 3);
+    assert!(f.snap.iter().all(|s| s.ecef.is_some()));
+    let mut v = Vec::with_capacity(8);
+    tracks_at_within(&f, 0, f.snap_ns + dt_ns, reach, &mut v);
+    let kept: Vec<u32> = v.iter().map(|t| t.key).collect();
+    // The track a hair inside the edge and the near one stay; the one a hair outside goes.
+    assert_eq!(kept, [0xA0_0000, 0xA0_0002], "edge {edge}");
+    // With no reach limit every track is forecast.
+    tracks_at_within(&f, 0, f.snap_ns + dt_ns, f64::INFINITY, &mut v);
+    assert_eq!(v.len(), 3);
+    // Only a track that has no altitude is never left out; a failed or missing snapshot too.
+    let mut g = fusion_with_tracks(&[edge + 20.0], true);
+    snapshot_tracks(&mut g);
+    assert_eq!(g.snap.len(), 1);
+    assert!(g.snap[0].ecef.is_none());
+    tracks_at_within(&g, 0, g.snap_ns + dt_ns, reach, &mut v);
+    assert_eq!(v.len(), 1);
+    // The filter also yields to the reference switch and to a stale snapshot.
+    f.prefilter_off = true;
+    tracks_at_within(&f, 0, f.snap_ns + dt_ns, reach, &mut v);
+    assert_eq!(v.len(), 3);
+}
+
+// REQ: OA-TRK-291
+#[test]
+fn the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit() {
+    let mut p = RadarPlot {
+        time_ns: 0,
+        range_m: 1_000.0,
+        az_deg: 0.0,
+        alt_ft: 0,
+        addr: NO_ADDR,
+        label: 0,
+        mode_a: NONE_CODE,
+    };
+    let near = p;
+    p.range_m = 5_000.0;
+    assert_eq!(plot_reach(&[near, p, near]), 5_000.0 + REG_LIMIT_RANGE_M);
+    assert_eq!(plot_reach(&[]), REG_LIMIT_RANGE_M);
 }

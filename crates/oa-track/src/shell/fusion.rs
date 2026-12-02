@@ -85,11 +85,11 @@ use crate::fusion_params::{
     INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
     MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
     MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
-    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_PLOT_SCAN_SLOTS,
-    NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, RADAR_DISAGREE_SCANS, RADAR_INIT_M,
-    RADAR_INIT_N, RADAR_PLOTS_MAX, READY_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M,
-    REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP,
-    REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
+    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
+    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
+    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
+    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
+    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
     RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
@@ -417,6 +417,10 @@ pub struct FusionStats {
     /// Items a scratch buffer refused at its capacity (none within the limits: they are sized
     /// from them, RULESET C2).
     pub scratch_full: u64,
+    /// Most inputs of one kind (addressed, or plots) waiting at once (network sizing evidence).
+    pub pending_peak: u64,
+    /// Most gated pairs one radar formed in one bucket (network sizing evidence).
+    pub bucket_pairs_peak: u64,
     /// Registration estimates not published because the history was at [`REG_HISTORY_MAX`].
     pub reg_history_full: u64,
     /// Live tracks predicted for association, summed over the radar-buckets (the size of the
@@ -803,6 +807,12 @@ pub struct Fusion {
     /// Plots of one source taken in one bucket at most: [`RADAR_PLOTS_MAX`], or
     /// [`NETWORK_RADAR_PLOTS_MAX`] in the network profile.
     radar_plots_max: usize,
+    /// Inputs of each kind waiting at most: [`MAX_PENDING`], or [`NETWORK_PENDING_MAX`] in the
+    /// network profile (which also sizes the ready lists).
+    pending_max: usize,
+    /// Gated pairs of one radar in one bucket at most: [`MAX_BUCKET_PAIRS`], or
+    /// [`NETWORK_BUCKET_PAIRS_MAX`] in the network profile.
+    pairs_max: usize,
     reg_pub_ns: Vec<i64>,
     /// Inputs waiting for their bucket, made with [`MAX_PENDING`] each (a full queue counts
     /// `pending_overflow`).
@@ -993,6 +1003,16 @@ fn fusion_new_profile(
     } else {
         RADAR_PLOTS_MAX
     };
+    let pending_max = if network_profile {
+        NETWORK_PENDING_MAX
+    } else {
+        MAX_PENDING
+    };
+    let pairs_max = if network_profile {
+        NETWORK_BUCKET_PAIRS_MAX
+    } else {
+        MAX_BUCKET_PAIRS
+    };
     let network_plot_scan_slots = u64::try_from(plot_scan_maps)
         .map_err(|_| FusionError::BadConfig("plot-scan map count width"))?
         .saturating_mul(plot_scan_slots as u64);
@@ -1021,13 +1041,15 @@ fn fusion_new_profile(
             .collect(),
         reg_history_max,
         radar_plots_max,
+        pending_max,
+        pairs_max,
         reg_pub_ns: sites.iter().map(|_| i64::MIN).collect(),
-        pend_adsb: Vec::with_capacity(MAX_PENDING),
-        pend_plots: Vec::with_capacity(MAX_PENDING),
-        sort_a: Vec::with_capacity(READY_MAX),
-        sort_p: Vec::with_capacity(READY_MAX),
-        ready_a: Vec::with_capacity(READY_MAX),
-        ready_p: Vec::with_capacity(READY_MAX),
+        pend_adsb: Vec::with_capacity(pending_max),
+        pend_plots: Vec::with_capacity(pending_max),
+        sort_a: Vec::with_capacity(pending_max),
+        sort_p: Vec::with_capacity(pending_max),
+        ready_a: Vec::with_capacity(pending_max),
+        ready_p: Vec::with_capacity(pending_max),
         rscratch: sites
             .iter()
             .map(|_| radar_scratch_new(radar_plots_max))
@@ -1036,7 +1058,7 @@ fn fusion_new_profile(
             .map(|_| radar_workspace_new(cfg.tracker.max_tracks))
             .collect(),
         evs: Vec::with_capacity(
-            MAX_PENDING.saturating_add(sites.len().saturating_mul(radar_plots_max)),
+            pending_max.saturating_add(sites.len().saturating_mul(radar_plots_max)),
         ),
         init_free: Vec::with_capacity(RADAR_PLOTS_MAX),
         init_anon: Vec::with_capacity(RADAR_PLOTS_MAX),
@@ -1053,21 +1075,21 @@ fn fusion_new_profile(
             .collect(),
         pend_min_bucket: i64::MAX,
         assoc: if cfg.association_forensics {
-            assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, MAX_BUCKET_PAIRS)
+            assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
         } else {
-            assoc_scratch_new(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, MAX_BUCKET_PAIRS)
+            assoc_scratch_new(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
         },
-        pairs_buf: Vec::with_capacity(MAX_BUCKET_PAIRS),
-        ms_buf: Vec::with_capacity(MAX_BUCKET_PAIRS),
+        pairs_buf: Vec::with_capacity(pairs_max),
+        ms_buf: Vec::with_capacity(pairs_max),
         pairs_bufs: sites
             .iter()
             .take(MAX_RADARS)
-            .map(|_| Vec::with_capacity(MAX_BUCKET_PAIRS))
+            .map(|_| Vec::with_capacity(pairs_max))
             .collect(),
         infos_bufs: sites
             .iter()
             .take(MAX_RADARS)
-            .map(|_| Vec::with_capacity(MAX_BUCKET_PAIRS))
+            .map(|_| Vec::with_capacity(pairs_max))
             .collect(),
         grids: sites
             .iter()
@@ -1443,11 +1465,12 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
         f.stats.adsb_address_refused += 1;
         return;
     }
-    if f.pend_adsb.len() >= MAX_PENDING {
+    if f.pend_adsb.len() >= f.pending_max {
         f.stats.pending_overflow += 1;
         return;
     }
     f.pend_adsb.push(*m);
+    f.stats.pending_peak = f.stats.pending_peak.max(f.pend_adsb.len() as u64);
     f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
 }
 
@@ -1463,11 +1486,12 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
             f.stats.plots_refused += 1;
             continue;
         }
-        if f.pend_plots.len() >= MAX_PENDING {
+        if f.pend_plots.len() >= f.pending_max {
             f.stats.pending_overflow += 1;
             continue;
         }
         f.pend_plots.push(PendPlot { radar: r, plot: *p });
+        f.stats.pending_peak = f.stats.pending_peak.max(f.pend_plots.len() as u64);
         f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, p.time_ns));
     }
 }
@@ -2043,9 +2067,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
     } else {
         NO_BIAS
     };
-    // The farthest a plot of this radar can lie: its largest measured range, moved by the
-    // registration correction (held at `REG_LIMIT_RANGE_M`).
-    let plot_reach_m = plots.iter().map(|p| p.range_m).fold(0.0f64, f64::max) + REG_LIMIT_RANGE_M;
+    let plot_reach_m = plot_reach(&plots);
     let (track_refused, prediction_refused) =
         tracks_at_within(f, radar, t0, plot_reach_m, &mut tracks);
     f.stats.scratch_full += track_refused;
@@ -2611,7 +2633,7 @@ fn assoc_plot(
             continue;
         }
         // A flooded bucket costs a bounded amount: past the limits the rest are not tested.
-        if spent >= budget || ra.pairs.len() >= MAX_BUCKET_PAIRS {
+        if spent >= budget || ra.pairs.len() >= f.pairs_max {
             ra.capped = true;
             break;
         }
@@ -2756,6 +2778,7 @@ fn rank_assoc_candidates(
 /// The third part of one radar's association: the assignment of the gated pairs, and the
 /// decision for each plot, left in the radar's scratch (`dec`, parallel to `plots`).
 fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
+    f.stats.bucket_pairs_peak = f.stats.bucket_pairs_peak.max(ra.pairs.len() as u64);
     let RadarAssoc {
         radar,
         r8,
@@ -3239,6 +3262,12 @@ fn associate_bucket(f: &mut Fusion) {
             }
         }
     }
+}
+
+/// The farthest a plot of a radar can lie in the association: its largest measured range, moved by
+/// the registration correction (held at `REG_LIMIT_RANGE_M`).
+fn plot_reach(plots: &[RadarPlot]) -> f64 {
+    plots.iter().map(|p| p.range_m).fold(0.0f64, f64::max) + REG_LIMIT_RANGE_M
 }
 
 /// Records the places of the live tracks at the start of the bucket whose plots are in the
@@ -4342,10 +4371,7 @@ fn initiate_candidates(
                 }
                 _ => {}
             }
-            if tests >= MAX_BUCKET_TESTS
-                || pairs.len() >= MAX_BUCKET_PAIRS
-                || !charge_init_work(f, 1)
-            {
+            if tests >= MAX_BUCKET_TESTS || pairs.len() >= f.pairs_max || !charge_init_work(f, 1) {
                 capped = true;
                 f.stats.init_plots_refused += anon.len().saturating_sub(a) as u64;
                 mark_init_capped(f, radar);
@@ -4464,22 +4490,36 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
     }
     let mut kept = 0usize;
     for read in 0..retire_len {
-        let Some(c) = f.cands.get(read).copied() else {
+        // Look at the record in place: most candidates are other radars' and stay, and copying
+        // each one out and back costs more than the decision.
+        let Some(&Cand {
+            radar: c_radar,
+            n: c_n,
+            first_scan: c_first,
+            ..
+        }) = f.cands.get(read)
+        else {
             continue;
         };
-        let same_radar = usize::from(c.radar) == radar;
-        if same_radar && c.n >= f.cfg.init_m {
-            // Confirmation reads this copied record, never the candidate collection.
-            let _ = confirm(f, radar, &c, out);
+        let same_radar = usize::from(c_radar) == radar;
+        if same_radar && c_n >= f.cfg.init_m {
+            // Confirmation reads a copy of the record, never the candidate collection.
+            if let Some(c) = f.cands.get(read).copied() {
+                let _ = confirm(f, radar, &c, out);
+            }
         } else if same_radar
             && now_scan
-                .and_then(|n| n.checked_sub(c.first_scan))
+                .and_then(|n| n.checked_sub(c_first))
                 .is_some_and(|d| d >= i64::from(f.cfg.init_n))
         {
             f.stats.cand_expired += 1;
         } else {
-            if let Some(slot) = f.cands.get_mut(kept) {
-                *slot = c;
+            if kept != read {
+                if let Some(c) = f.cands.get(read).copied() {
+                    if let Some(slot) = f.cands.get_mut(kept) {
+                        *slot = c;
+                    }
+                }
             }
             kept += 1;
         }
@@ -7309,14 +7349,18 @@ mod tests {
         let mut out = output_new(1 << 18);
         let location = (42.15, -87.9);
         let per_source = 160;
-        for site in &sites {
-            let mut rows = plots_on(site, &vec![location; per_source], per_source, 0.0, 7);
-            for (i, row) in rows.iter_mut().enumerate() {
-                row.time_ns = 5 * NS_PER_S + i as i64 * 1_000;
+        // The pending queue holds `NETWORK_PENDING_MAX` plots, so the sources arrive in groups
+        // of 48 (7,680 plots), one group a bucket, each group's bucket closed before the next.
+        for (group, sources) in sites.chunks(48).enumerate() {
+            for site in sources {
+                let mut rows = plots_on(site, &vec![location; per_source], per_source, 0.0, 7);
+                for (i, row) in rows.iter_mut().enumerate() {
+                    row.time_ns = (5 + group as i64) * NS_PER_S + i as i64 * 1_000;
+                }
+                assert!(fusion_plots_for_sensor(&mut fusion, site.sensor, &rows));
             }
-            assert!(fusion_plots_for_sensor(&mut fusion, site.sensor, &rows));
+            fusion_advance(&mut fusion, (6 + group as i64) * NS_PER_S, &mut out);
         }
-        fusion_advance(&mut fusion, 6 * NS_PER_S, &mut out);
         let stats = fusion_stats(&fusion);
         assert_eq!(stats.network_radars as usize, MAX_NETWORK_RADARS);
         assert_eq!(stats.network_units as usize, MAX_RADAR_NETWORK_UNITS);
@@ -7342,6 +7386,32 @@ mod tests {
             (MAX_NETWORK_RADARS * per_source) as u64,
             "{stats:?}"
         );
+    }
+
+    // REQ: OA-TRK-291
+    #[test]
+    fn the_network_pending_queue_refuses_beyond_its_cap_and_counts_the_peak() {
+        let sites = [RadarSite { sensor: 1, ..SITE }];
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        assert_eq!(f.pending_max, NETWORK_PENDING_MAX);
+        assert_eq!(f.pairs_max, NETWORK_BUCKET_PAIRS_MAX);
+        let rows = plots_on(&sites[0], &vec![(42.15, -87.9); 100], 100, 0.0, 7);
+        for _ in 0..NETWORK_PENDING_MAX / 100 {
+            assert!(fusion_plots_for_sensor(&mut f, 1, &rows));
+        }
+        let held = NETWORK_PENDING_MAX / 100 * 100;
+        assert_eq!(fusion_stats(&f).pending_overflow, 0);
+        assert_eq!(fusion_stats(&f).pending_peak, held as u64);
+        let spare = NETWORK_PENDING_MAX - held;
+        let more: Vec<RadarPlot> = rows.iter().cycle().take(spare + 5).copied().collect();
+        fusion_plots_for_sensor(&mut f, 1, &more);
+        assert_eq!(f.pend_plots.len(), NETWORK_PENDING_MAX);
+        assert_eq!(
+            fusion_stats(&f).pending_overflow,
+            (more.len() - spare) as u64
+        );
+        assert_eq!(fusion_stats(&f).pending_peak, NETWORK_PENDING_MAX as u64);
     }
 
     // REQ: OA-TRK-291

@@ -28,5 +28,8 @@ exclude_re = [
   # And in `piece_box`'s `wrap`: a longitude difference moved by 360 degrees moves both ends of the
   # box by `n` cells, which `box_takes` reduces away.
   '^crates/oa-track/src/core/coarse\.rs:357:(47|63): replace [+-] with [+-] in piece_box$',
+  # A track whose slant range less its bounds is exactly the plots' reach (a float equality of
+  # sums of metres) is not reachable: `>` and `>=` leave the same tracks out.
+  '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace > with >= in tracks_at_within$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']
