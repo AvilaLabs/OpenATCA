@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 //! The step no longer copies the runtime (OA-REG-018). Every safety output of the committed
 //! fixtures must stay byte-identical to what the copying step produced. The constants below were
-//! recorded by running these same fixtures on origin/main at c0fb688, before the step copy was
+//! recorded by running these same fixtures on origin/main at c929299, before the step copy was
 //! removed: frame digests (tracks, conflict alert, MSAW, receipts, quarantine and controller
 //! evidence, as one `Debug` text per frame), the digest of the final raster, and the per-frame
 //! evidence and image digests that the CLI writes to its manifest.
@@ -21,19 +21,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SESSION: &str = include_str!("../examples/synthetic-session.tsv");
 const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 
-// Recorded from origin/main c0fb688 (the step still copied the runtime).
-const DEFAULT_FRAMES: &str = "4802d40ae9bad27ba575954e9891fa8c908658bd0dac6cd1ec1572e3f20f5d2a";
-const DEFAULT_PIXELS: &str = "2fd0a02adcd2391466721dad0bf703d507f568658aca762809e7fd34f0f89072";
-const PEAK_FRAMES: &str = "4802d40ae9bad27ba575954e9891fa8c908658bd0dac6cd1ec1572e3f20f5d2a";
-const PEAK_PIXELS: &str = "2fd0a02adcd2391466721dad0bf703d507f568658aca762809e7fd34f0f89072";
-const HOUR_FRAMES: &str = "6a9f180a00ce99ca6f0d6686fda90d129bf1da1c223944e5d3f167d39610e325";
-const HOUR_PIXELS: &str = "2fd0a02adcd2391466721dad0bf703d507f568658aca762809e7fd34f0f89072";
-const MSAW_FRAMES: &str = "43749cf01af008f71ad7230a7a8b0225372b461a05b277327d2aec10f709cd24";
-const MSAW_PIXELS: &str = "3e4c98341c6388f857c6b82de5396a31aa8b0f3b5c07a760a2eee7bde6a110c0";
+// Recorded from origin/main c929299 (the step still copied the runtime).
+const DEFAULT_FRAMES: &str = "57897f3cdca6bda2e931b93b9d69bf8f5bb01be39019c2f8a58f9f49b7dbff7f";
+const DEFAULT_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
+const PEAK_FRAMES: &str = "57897f3cdca6bda2e931b93b9d69bf8f5bb01be39019c2f8a58f9f49b7dbff7f";
+const PEAK_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
+const HOUR_FRAMES: &str = "7e70f1a93c8727097c2d2b5769c475372f34ee6e69e3c937e91e340a564cec66";
+const HOUR_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
+const MSAW_FRAMES: &str = "31bf1b44661feea18e27eef8cf1f7e613577d9e2791543dac526641c92d5a1e4";
+const MSAW_PIXELS: &str = "daea84cdbe0931adaa96a128db3cbcb571087572a22cb7673ef9ce3fedcbba03";
 const CLI_SESSION_FRAME_LINES: &str =
-    "1556c215f6a9ae553683f28845d2ef59fb5b22b92f966a6db11be9799c7ec7e0";
+    "a1cd2968d3d9b91bd6274f5cb25000b857861750fff443f2367d765ce23adc3f";
 const CLI_MSAW_FRAME_LINES: &str =
-    "5e0a5c233b77a6f1ce26ce5043a415922f01a2d901f241673ab9dd9db2cca744";
+    "7c1c231cf6214e307bade95bf32997fc36803adebd68847cb27dcd7a6b38ede6";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
