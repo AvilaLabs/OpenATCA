@@ -92,6 +92,7 @@ enum Kind {
     Edges,
     Budget,
     Airport,
+    Fast,
 }
 
 struct Rig {
@@ -208,6 +209,32 @@ fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
                         (t.alt_ft, t.vrate_fpm) = (stack, rate);
                     }
                 }
+            }
+        }
+        Kind::Fast => {
+            // A hundred aircraft over a couple of degrees, a few of them fast or with a wide 95 %
+            // radius (more than the scan's fast-track count of them, so the rest have a window
+            // of their own), at any latitude, a fifth of the time near a pole.
+            let near_pole = g.below(5) == 0;
+            let (hl, ho) = if near_pole {
+                (
+                    g.range(84.0, 89.0) * if g.below(2) == 0 { 1.0 } else { -1.0 },
+                    g.range(-179.0, 179.0),
+                )
+            } else {
+                (g.range(-70.0, 70.0), g.range(-179.0, 179.0))
+            };
+            for _ in 0..(50 + g.below(70)) {
+                let (dy, dx) = (g.range(-0.8, 0.8), g.range(-1.0, 1.0));
+                add(&mut rows, g, hl + dy, ho + dx);
+            }
+            for _ in 0..(1 + g.below(45)) {
+                let k = g.below(rows.len() as u64) as usize;
+                let hdg = g.range(0.0, core::f64::consts::TAU);
+                let speed = g.range(300.0, 690.0);
+                rows[k].vel_east_mps = (speed * oa_math::sin(hdg)) as f32;
+                rows[k].vel_north_mps = (speed * oa_math::cos(hdg)) as f32;
+                rows[k].r95_m = g.range(1_000.0, 25_000.0) as f32;
             }
         }
         Kind::Edges => {
@@ -357,9 +384,12 @@ fn same_cands(a: &[Cand], b: &[Cand], eval_budget: usize, ctx: &str) {
     assert_eq!(ta, tb, "candidates past the budget {ctx}");
 }
 
-/// `out` with the grid work counter cleared: the work is the one output the two scans differ in.
+/// `out` with the two counters of what the scan looked at cleared: the work, and the pairs it
+/// tested by the chord (a count of the pairs met in the windows, which differ), are the outputs
+/// the two scans differ in. Every other count, and every alert, is the same.
 fn without_work(mut out: crate::cycle::CycleOut) -> crate::cycle::CycleOut {
     out.stats.grid_work = 0;
+    out.stats.pairs_chord = 0;
     out
 }
 
@@ -404,6 +434,7 @@ fn compare(
     let (mut tn, mut to): (CycleStats, CycleStats) = (ca_totals(&new.st), ca_totals(&old.st));
     assert!(tn.grid_work <= to.grid_work, "total work {ctx}");
     (tn.grid_work, to.grid_work) = (0, 0);
+    (tn.pairs_chord, to.pairs_chord) = (0, 0);
     assert_eq!(tn, to, "totals {ctx}");
     assert_eq!(
         format!("{:?}", new.net),
@@ -549,9 +580,10 @@ fn the_cycle_equals_the_oracle_over_generated_traffic() {
         Kind::Edges,
         Kind::Budget,
         Kind::Airport,
+        Kind::Fast,
     ];
-    for seed in 0..1_800u64 {
-        run_scenario(seed, kinds[(seed % 5) as usize], 10, &mut seen);
+    for seed in 0..2_160u64 {
+        run_scenario(seed, kinds[(seed % 6) as usize], 10, &mut seen);
     }
     assert!(seen.cycles >= 11_000, "{}", seen.cycles);
     // The traffic reaches every path the change touches.
@@ -1114,6 +1146,100 @@ fn a_big_airport_gives_the_oracles_alerts_with_less_work() {
 
 // REQ: OA-CA-010, OA-CA-011
 #[test]
+fn a_few_fast_tracks_leave_the_windows_of_the_rest_alone() {
+    // Over a hundred aircraft in a few degrees, up to forty-five of them fast or uncertain: the
+    // oracle's alerts and candidates (the comparison inside `both`), with less work than the old
+    // scan, which stretches every window to the fastest track and the widest radius. The tracks
+    // that are not fast are searched with a reach of their own.
+    let (mut new_work, mut old_work, mut some_fast, mut cycles) = (0u64, 0u64, 0u64, 0u64);
+    for seed in 0..60u64 {
+        let mut g = Lcg(5_000 + seed);
+        let mut c = config();
+        c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][(seed % 3) as usize];
+        let rows = make_rows(&mut g, Kind::Fast, &ca_new(&c).unwrap());
+        let (r, out) = both(&c, &rows);
+        let mut old = rig(&c, 64);
+        let b = crate::cycle_oracle::ca_cycle(
+            &mut old.st,
+            10 * S,
+            &rows,
+            &mut old.alerts,
+            &mut old.events,
+            &mut old.net,
+        );
+        assert!(out.stats.grid_work <= b.stats.grid_work, "{seed}");
+        new_work += out.stats.grid_work;
+        old_work += b.stats.grid_work;
+        let (cut, vslow, rslow) = crate::grid::reach_of_slow(&r.st);
+        let fast = (0..r.st.obs.len())
+            .filter(|&k| crate::grid::weight(&r.st, r.st.speed[k], r.st.obs[k].r95_m) > cut)
+            .count();
+        assert!(fast <= crate::grid::FAST_TRACKS, "{seed}: {fast} fast");
+        if fast > 0 {
+            some_fast += 1;
+            // The reach of the rest is under the reach of all.
+            let vmax = r.st.speed.iter().copied().fold(0.0f64, f64::max);
+            assert!(vslow <= vmax && rslow <= 20_000.0, "{seed}");
+        }
+        cycles += 1;
+    }
+    assert!(some_fast > 40, "{some_fast} of {cycles}");
+    assert!(new_work < old_work, "{new_work} against {old_work}");
+}
+
+// REQ: OA-CA-010
+#[test]
+fn the_fast_tracks_are_the_widest_reaching_and_no_more_than_the_limit() {
+    use crate::grid::{reach_of_slow, weight, FAST_TRACKS};
+    let c = config();
+    let mut g = Lcg(33);
+    // Up to the limit, no track is fast: the reach of the rest is the reach of all.
+    for n in [0usize, 1, FAST_TRACKS - 1, FAST_TRACKS] {
+        let rows: Vec<CaTrack> = (0..n)
+            .map(|k| track(&mut g, 0.01 * k as f64, 0.0, k as u32 + 1, true))
+            .collect();
+        let (r, _) = both(&c, &rows);
+        let (cut, vslow, _) = reach_of_slow(&r.st);
+        assert_eq!(cut, f64::INFINITY, "{n} tracks");
+        let vmax = r.st.speed.iter().copied().fold(0.0f64, f64::max);
+        assert_eq!(vslow, vmax, "{n} tracks");
+    }
+    // One more than the limit: exactly the limit's worth are fast, the widest reaching, and the
+    // rest are not (a tie at the cut is not fast).
+    let rows: Vec<CaTrack> = (0..=FAST_TRACKS)
+        .map(|k| {
+            let mut t = still(&mut g, 0.01 * k as f64, 0.0, k as u32 + 1, 9_000.0);
+            t.vel_east_mps = (10 * k) as f32;
+            t
+        })
+        .collect();
+    let (r, _) = both(&c, &rows);
+    let (cut, vslow, _) = reach_of_slow(&r.st);
+    let fast: Vec<usize> = (0..r.st.obs.len())
+        .filter(|&k| weight(&r.st, r.st.speed[k], r.st.obs[k].r95_m) > cut)
+        .collect();
+    assert_eq!(fast.len(), FAST_TRACKS);
+    // The slowest track is the one that is not fast, and the reach of the rest is its speed.
+    assert_eq!(vslow, 0.0);
+    assert!(!fast.contains(&0));
+    // Equal reach at the cut: tracks 1 and 2 alike in speed leave both at the cut, not fast.
+    let mut alike = rows.clone();
+    for t in &mut alike {
+        t.vel_east_mps = 100.0;
+    }
+    let (r, _) = both(&c, &alike);
+    let (cut, vslow, _) = reach_of_slow(&r.st);
+    assert!(r
+        .st
+        .obs
+        .iter()
+        .enumerate()
+        .all(|(k, o)| weight(&r.st, r.st.speed[k], o.r95_m) <= cut));
+    assert_eq!(vslow, r.st.speed.iter().copied().fold(0.0f64, f64::max));
+}
+
+// REQ: OA-CA-010, OA-CA-011
+#[test]
 fn the_scan_pays_one_unit_for_a_run_of_cells_and_one_for_each_track_met_in_it() {
     // One level, still track at the equator: the window is the band of the track and one either
     // side (three band steps), one run of cells in each (three searches), and the track itself
@@ -1180,16 +1306,37 @@ fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() 
             let stood = n - s.tracks_unscanned as usize;
             let mut got = r.st.cands.clone();
             got.sort_unstable();
-            // Every pair of the tracks before it, and none that is not in the whole scan's.
+            // The track that finds a pair is the higher of the two if that one is fast and the
+            // lower is not, else the lower. Every pair found by a track before it, and none that
+            // is not in the whole scan's, and none found by a track after it.
+            let (cut, _, _) = crate::grid::reach_of_slow(&reference.st);
+            let fast = |k: u32| {
+                let k = k as usize;
+                crate::grid::weight(
+                    &reference.st,
+                    reference.st.speed[k],
+                    reference.st.obs[k].r95_m,
+                ) > cut
+            };
+            let finder = |k: &Cand| if fast(k.j) && !fast(k.i) { k.j } else { k.i } as usize;
             assert!(
                 got.iter().all(|k| want.binary_search(k).is_ok()),
                 "{budget}"
             );
-            assert!(got.iter().all(|k| k.i as usize <= stood), "{budget}");
+            assert!(got.iter().all(|k| finder(k) <= stood), "{budget}");
             assert!(
                 want.iter()
-                    .filter(|k| (k.i as usize) < stood)
+                    .filter(|k| finder(k) < stood)
                     .all(|k| got.binary_search(k).is_ok()),
+                "{budget}"
+            );
+            // Whichever finds it, a pair with an unreached track in it has a track at or after
+            // `stood`, so an alert of it is kept alive (its address is at or after the first
+            // unscanned one's).
+            assert!(
+                want.iter()
+                    .filter(|k| got.binary_search(k).is_err())
+                    .all(|k| k.j as usize >= stood),
                 "{budget}"
             );
         }

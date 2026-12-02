@@ -196,8 +196,15 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   keeps the pairs with the smallest current separation (ties by track numbers), whatever the scan order,
   with bounded work per pair, and counts each pair it gives up.
   The grid scan charges one unit for each run of consecutive cells it searches and one for each track
-  it meets, never one per empty cell, so its work is never more than a cell-by-cell scan's and it finds
-  the same pairs in the same order.
+  it meets, never one per empty cell. It makes the window of a track for the widest pair radius the
+  track can be in: for all but the 32 tracks of widest reach (look-ahead times speed, plus the 95 %
+  radius) that is with the widest speed and radius of those tracks only, and those 32 are searched with
+  the widest of all and meet every track that is not one of the 32 and every one of them of a higher
+  number, so a pair is found once, by the track that is fast if only one is, else by the lower number.
+  Its work is never more than a cell-by-cell scan's, it finds the same pairs, and the order it finds them
+  in decides nothing: the table that keeps the nearest and the evaluation order are total orders. A scan
+  that runs out of work leaves every pair that has a track it did not reach to the alerts it keeps alive,
+  as before.
 - **OA-CA-011** Each cycle publishes the net's state to the `oa-safety` table: running when everything was
   evaluated; degraded, with the count of every shortfall of the cycle (`BudgetExceeded` when work was left
   undone or lost, `InputMissing` for rows left out, lost before the cycle or altered; the cycle result gives

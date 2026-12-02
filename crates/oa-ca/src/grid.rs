@@ -220,10 +220,129 @@ fn cannot_converge(st: &CaState, a: &crate::types::CaTrack, b: &crate::types::Ca
     vertical_span(dz, dvz, v, st.look_ahead_s).is_none()
 }
 
+/// How many tracks, at most, are searched on their own with the cycle's widest reach (the fast
+/// tracks of [`reach_of_slow`]); every other track is searched with the widest reach of the rest.
+pub(crate) const FAST_TRACKS: usize = 32;
+
+/// How far a track's pair radius can reach: the look-ahead times its speed plus its 95 % radius.
+pub(crate) fn weight(st: &CaState, speed: f64, r95_m: f32) -> f64 {
+    st.look_ahead_s * speed + f64::from(r95_m)
+}
+
+/// The fast tracks and the reach of the others, for the scan: `(cut, vslow, rslow)`.
+///
+/// A track is fast if its weight is above `cut`, the weight of the `FAST_TRACKS + 1`th largest
+/// (infinite when there are not that many tracks, so none is fast); at most `FAST_TRACKS` are, ties
+/// at the cut are not. `vslow` and `rslow` are the largest speed and 95 % radius of the tracks that
+/// are not fast. Any choice of `cut` is exact (see [`grid_scan`]); this one takes the few tracks
+/// that stretch every other track's window out of the window of all the rest.
+pub(crate) fn reach_of_slow(st: &CaState) -> (f64, f64, f64) {
+    let mut top = [f64::NEG_INFINITY; FAST_TRACKS + 1];
+    let mut seen = 0usize;
+    for (k, o) in st.obs.iter().enumerate() {
+        let w = weight(st, st.speed.get(k).copied().unwrap_or(0.0), o.r95_m);
+        if w.is_nan() {
+            continue;
+        }
+        seen += 1;
+        // Insert into the descending top list, dropping the smallest.
+        let mut at = FAST_TRACKS + 1;
+        while at > 0 && top.get(at - 1).is_some_and(|&t| w > t) {
+            at -= 1;
+        }
+        if at <= FAST_TRACKS {
+            top.copy_within(at..FAST_TRACKS, at + 1);
+            if let Some(slot) = top.get_mut(at) {
+                *slot = w;
+            }
+        }
+    }
+    let cut = if seen > FAST_TRACKS {
+        top.get(FAST_TRACKS).copied().unwrap_or(f64::INFINITY)
+    } else {
+        f64::INFINITY
+    };
+    let (mut vslow, mut rslow) = (0.0f64, 0.0f64);
+    for (k, o) in st.obs.iter().enumerate() {
+        let v = st.speed.get(k).copied().unwrap_or(0.0);
+        if weight(st, v, o.r95_m) > cut {
+            continue;
+        }
+        vslow = oa_math::max_f64(vslow, v);
+        rslow = oa_math::max_f64(rslow, f64::from(o.r95_m));
+    }
+    (cut, vslow, rslow)
+}
+
+/// Tests the pair of tracks `lo < hi`: the flat or chord separation against the pair's own
+/// radius, then the vertical prefilter, and appends it to the candidates if it passes.
+fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
+    let (Some(oi), Some(cosl), Some(vi), Some(ti)) = (
+        st.obs.get(lo).copied(),
+        st.cos_lat.get(lo).copied(),
+        st.speed.get(lo).copied(),
+        st.tan_lat.get(lo).copied(),
+    ) else {
+        return;
+    };
+    let (Some(oj), Some(vj), Some(tj)) = (
+        st.obs.get(hi),
+        st.speed.get(hi).copied(),
+        st.tan_lat.get(hi).copied(),
+    ) else {
+        return;
+    };
+    let r = pair_radius(st, vi, vj, f64::from(oi.r95_m), f64::from(oj.r95_m)) * CHEAP_MARGIN;
+    let d2 = if flat_valid(ti, tj, r) {
+        flat_d2(&oi, cosl, oj)
+    } else {
+        stats.pairs_chord += 1;
+        let (Some(ua), Some(ub)) = (
+            unit_of(&mut st.unit, &st.obs, lo),
+            unit_of(&mut st.unit, &st.obs, hi),
+        ) else {
+            return;
+        };
+        chord_d2(&ua, &ub)
+    };
+    if d2 <= r * r {
+        if cannot_converge(st, &oi, oj) {
+            stats.pairs_skipped_vertical += 1;
+            return;
+        }
+        stats.candidates += 1;
+        let c = Cand {
+            d2: d2 as u64,
+            i: lo as u32,
+            j: hi as u32,
+        };
+        if !keep_nearest(&mut st.cands, st.cfg.max_candidates, c) {
+            stats.candidates_dropped += 1;
+        }
+    }
+}
+
 /// Scans every track's neighbourhood, appending the pairs within the flat-earth radius to
 /// `st.cands`. Each band step, each search for the first track of a run of cells and each track
 /// met in a cell is one unit of work, checked against the budget before it is done; when it runs
 /// out the scan stops and the tracks not reached are counted.
+///
+/// A track's window is wide enough for every pair it can be in: the pair radius with the other
+/// track's speed and 95 % radius taken as the largest there is. Left so, one fast or uncertain
+/// track would stretch every window. Instead the few tracks with the widest reach (`FAST_TRACKS`,
+/// [`reach_of_slow`]) are fast, and a track that is not fast looks only for tracks that are not
+/// fast and have a higher number, with the largest speed and radius of those; a fast track looks
+/// for every track that is not fast and every fast one with a higher number, with the largest of
+/// all. Each pair is then found once, by the track that has the wider reach of the two or, if
+/// both are alike, by the lower number, and its window holds the other track, because the window
+/// of a track holds every track within the radius it was made for, whichever of the two the pair
+/// test takes the latitude from (the bands it covers hold both, and the cosine the longitude
+/// half-width is made with is the least of those of the bands). The pair is tested as `(lo, hi)`,
+/// the lower number first, so the separation, the radius and the candidate are what the old scan
+/// made of it; the candidates are the same set, in another order, which is no change to the table
+/// that keeps the nearest nor to the evaluation order (a total order). The work of a track is
+/// never more than the old scan's, since its window is the old one or inside it and the tracks met
+/// in it are charged as before.
 pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
     let n = st.obs.len();
     let n_bands = st.lon_cells.len();
@@ -234,19 +353,17 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         .iter()
         .map(|o| f64::from(o.r95_m))
         .fold(0.0f64, oa_math::max_f64);
+    let (cut, vslow, rslow) = reach_of_slow(st);
     let budget = st.cfg.work_budget;
     let mut work = 0u64;
     'tracks: for i in 0..n {
-        let (Some(oi), Some(cosl), Some(vi), Some(ti)) = (
-            st.obs.get(i).copied(),
-            st.cos_lat.get(i).copied(),
-            st.speed.get(i).copied(),
-            st.tan_lat.get(i).copied(),
-        ) else {
+        let (Some(oi), Some(vi)) = (st.obs.get(i).copied(), st.speed.get(i).copied()) else {
             break;
         };
+        let fast_i = weight(st, vi, oi.r95_m) > cut;
         let ri = f64::from(oi.r95_m);
-        let search = pair_radius(st, vi, vmax, ri, rmax) * CHEAP_MARGIN;
+        let (v_other, r_other) = if fast_i { (vmax, rmax) } else { (vslow, rslow) };
+        let search = pair_radius(st, vi, v_other, ri, r_other) * CHEAP_MARGIN;
         let rdeg = search / M_PER_DEG_LOW;
         let la = lat_band(st, oi.lat_deg);
         // Bands either side the radius can reach; at least one, at most all of them.
@@ -267,11 +384,18 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         }
         // Half-width of the longitude window, degrees; 360 takes every cell of a band.
         let w = if cmin > 0.02 { rdeg / cmin } else { 360.0 };
+        // The window's edges as fractions of a turn, the same for every band.
+        let turn_lo = (oi.lon_deg - w + 180.0) / 360.0;
+        let turn_hi = (oi.lon_deg + w + 180.0) / 360.0;
+        // Positions in `keys` never go back from one band to the next: every cell of a band is
+        // above every cell of the band before it. `floor` is the least position a search in the
+        // current band can return, `next_floor` the greatest position a piece of it ended at.
+        let (mut floor, mut next_floor) = (0usize, 0usize);
         for lb in b0..=b1 {
             let nl = i64::from(st.lon_cells.get(lb).copied().unwrap_or(1));
             let first = u64::from(st.first_cell.get(lb).copied().unwrap_or(0));
-            let lo = oa_ieee::floor((oi.lon_deg - w + 180.0) / 360.0 * nl as f64) as i64;
-            let hi = oa_ieee::floor((oi.lon_deg + w + 180.0) / 360.0 * nl as f64) as i64;
+            let lo = floor_i64(turn_lo * nl as f64);
+            let hi = floor_i64(turn_hi * nl as f64);
             let (lo, hi) = if hi - lo + 1 >= nl {
                 (0, nl - 1)
             } else {
@@ -300,7 +424,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     break 'tracks;
                 }
                 work += 1;
-                let mut p = st.keys.partition_point(|&x| x < c_lo << 32);
+                let mut p = lower_bound_from(&st.keys, floor, c_lo << 32);
                 while let Some(&key) = st.keys.get(p) {
                     if key >> 32 > c_hi {
                         break;
@@ -312,54 +436,72 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     work += 1;
                     p += 1;
                     let j = (key & 0xFFFF_FFFF) as usize;
-                    if j <= i {
+                    // A track that is not fast leaves every lower number to the track that
+                    // finds the pair, without looking at it.
+                    if j == i || (!fast_i && j < i) {
                         continue;
                     }
-                    let (Some(oj), Some(vj), Some(tj)) = (
-                        st.obs.get(j),
-                        st.speed.get(j).copied(),
-                        st.tan_lat.get(j).copied(),
-                    ) else {
+                    let Some(oj) = st.obs.get(j) else {
                         continue;
                     };
-                    let r = pair_radius(st, vi, vj, ri, f64::from(oj.r95_m)) * CHEAP_MARGIN;
-                    let d2 = if flat_valid(ti, tj, r) {
-                        flat_d2(&oi, cosl, oj)
-                    } else {
-                        stats.pairs_chord += 1;
-                        let (Some(ua), Some(ub)) = (
-                            unit_of(&mut st.unit, &st.obs, i),
-                            unit_of(&mut st.unit, &st.obs, j),
-                        ) else {
-                            continue;
-                        };
-                        chord_d2(&ua, &ub)
-                    };
-                    if d2 <= r * r {
-                        if cannot_converge(st, &oi, oj) {
-                            stats.pairs_skipped_vertical += 1;
-                            continue;
-                        }
-                        stats.candidates += 1;
-                        let c = Cand {
-                            d2: d2 as u64,
-                            i: i as u32,
-                            j: j as u32,
-                        };
-                        if !keep_nearest(&mut st.cands, st.cfg.max_candidates, c) {
-                            stats.candidates_dropped += 1;
-                        }
+                    let fast_j =
+                        weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m) > cut;
+                    let mine = if fast_i { !(fast_j && j < i) } else { !fast_j };
+                    if mine {
+                        scan_pair(st, stats, i.min(j), i.max(j));
                     }
                 }
+                next_floor = next_floor.max(p);
                 // The next piece starts after `end`; there is none at the largest `i64`.
                 let Some(next) = end.checked_add(1) else {
                     break;
                 };
                 at = next;
             }
+            floor = next_floor;
         }
     }
     stats.grid_work = work;
+}
+
+/// `oa_ieee::floor(x) as i64`, without the call: the integer part of `x` taken toward zero, one
+/// less if that is above `x` (a negative `x` with a fraction). Exact for every `x`: below 2^52 in
+/// size the truncation is exact and the compare finds the floor; above it `x` is an integer, so
+/// the truncation is `x` itself and the compare is false; the saturation of the cast at the ends
+/// of `i64` and its zero for NaN are the cast of `floor` too.
+fn floor_i64(x: f64) -> i64 {
+    let t = x as i64;
+    if (t as f64) > x {
+        t.saturating_sub(1)
+    } else {
+        t
+    }
+}
+
+/// The first position in `keys` (sorted) of a key at or above `target`, given that every key
+/// before `floor` is below it: the answer of `keys.partition_point(|&x| x < target)`. It looks
+/// at `floor`, `floor + 1`, `floor + 3`, ... (doubling steps) until it passes the target, then
+/// searches the last gap, so it costs the log of the distance from `floor` and not of the length
+/// of `keys`; with `floor` zero it is the plain search.
+fn lower_bound_from(keys: &[u64], floor: usize, target: u64) -> usize {
+    if floor == 0 {
+        return keys.partition_point(|&x| x < target);
+    }
+    let mut lo = floor;
+    let mut step = 1usize;
+    let mut probe = floor;
+    while let Some(&key) = keys.get(probe) {
+        if key >= target {
+            break;
+        }
+        lo = probe + 1;
+        probe = probe.saturating_add(step);
+        step = step.saturating_mul(2);
+    }
+    let end = probe.min(keys.len());
+    lo + keys
+        .get(lo..end)
+        .map_or(0, |gap| gap.partition_point(|&x| x < target))
 }
 
 /// Keeps the `cap` smallest candidates (nearest first, ties by track numbers) in `v`, a binary
@@ -613,6 +755,92 @@ mod tests {
             l += 360.0;
         }
         (p2.to_degrees(), l)
+    }
+
+    // REQ: OA-CA-010
+    #[test]
+    fn the_integer_floor_is_the_floor_cast_for_every_float() {
+        let mut g = Lcg(77);
+        let mut specials = std::vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::MIN,
+            9_223_372_036_854_775_807.0,
+            -9_223_372_036_854_775_808.0,
+            4_503_599_627_370_496.0,
+            -4_503_599_627_370_496.0,
+            4_503_599_627_370_495.5,
+            -4_503_599_627_370_495.5,
+        ];
+        // The neighbours of each in the float order, and of every integer near zero.
+        let near: std::vec::Vec<f64> = specials
+            .iter()
+            .flat_map(|&x| {
+                [
+                    f64::from_bits(x.to_bits().wrapping_add(1)),
+                    f64::from_bits(x.to_bits().wrapping_sub(1)),
+                ]
+            })
+            .collect();
+        specials.extend(near);
+        for k in -5_000i64..5_000 {
+            let x = k as f64 / 8.0;
+            specials.push(x);
+            specials.push(f64::from_bits(x.to_bits().wrapping_add(1)));
+            specials.push(f64::from_bits(x.to_bits().wrapping_sub(1)));
+        }
+        for _ in 0..500_000 {
+            specials.push(f64::from_bits((g.next() * (u64::MAX as f64)) as u64));
+            specials.push((g.next() - 0.5) * 2.0e6);
+            specials.push((g.next() - 0.5) * 2.0e19);
+        }
+        for x in specials {
+            assert_eq!(floor_i64(x), oa_ieee::floor(x) as i64, "{x:e}");
+        }
+    }
+
+    // REQ: OA-CA-010
+    #[test]
+    fn the_search_from_a_floor_is_the_search_of_the_whole_list() {
+        let mut g = Lcg(8);
+        for case in 0..20_000u32 {
+            let n = (g.next() * 40.0) as usize;
+            let mut keys: std::vec::Vec<u64> = (0..n).map(|_| (g.next() * 30.0) as u64).collect();
+            keys.sort_unstable();
+            // Every target, and every floor at or before the first key at or above it.
+            for target in 0..32u64 {
+                let want = keys.partition_point(|&x| x < target);
+                for floor in 0..=want {
+                    assert_eq!(
+                        lower_bound_from(&keys, floor, target),
+                        want,
+                        "case {case} target {target} floor {floor} keys {keys:?}"
+                    );
+                }
+            }
+        }
+        // A list long enough for the doubling steps to run several times, and an empty one.
+        let long: std::vec::Vec<u64> = (0..5_000).map(|k| k * 2).collect();
+        for target in [0u64, 1, 2, 3, 4_999, 5_000, 9_998, 9_999, 10_000, 20_000] {
+            let want = long.partition_point(|&x| x < target);
+            for floor in [0, 1, 2, 3, 7, 100, 4_000]
+                .into_iter()
+                .filter(|&f| f <= want)
+            {
+                assert_eq!(lower_bound_from(&long, floor, target), want);
+            }
+        }
+        assert_eq!(lower_bound_from(&[], 0, 5), 0);
     }
 
     // REQ: OA-CA-033
