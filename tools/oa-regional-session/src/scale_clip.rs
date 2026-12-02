@@ -35,7 +35,7 @@ const MAX_WARNING_KINDS: usize = 24;
 const WARNING_KEY_CHARS: usize = 160;
 
 /// The command-line values `--clip` adds to the scale tool. A7.2: cold struct.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipArgs {
     pub clip: Option<PathBuf>,
     pub out: Option<PathBuf>,
@@ -43,19 +43,6 @@ pub struct ClipArgs {
     pub to_s: Option<i64>,
     pub snaps: Vec<i64>,
     pub chicago: bool,
-}
-
-impl Default for ClipArgs {
-    fn default() -> Self {
-        Self {
-            clip: None,
-            out: None,
-            from_s: 0,
-            to_s: None,
-            snaps: Vec::new(),
-            chicago: false,
-        }
-    }
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -130,11 +117,14 @@ impl Ticker {
         if event.receipt_ns % SECOND_NS != 0 {
             return Err("recorded receipt is not on a one-second cutoff".into());
         }
-        if !self.pending.is_empty() && event.receipt_ns != self.pending_ns {
-            if event.receipt_ns < self.pending_ns {
-                return Err("recorded cutoffs are not in order".into());
+        if !self.pending.is_empty() {
+            match event.receipt_ns.cmp(&self.pending_ns) {
+                std::cmp::Ordering::Less => {
+                    return Err("recorded cutoffs are not in order".into());
+                }
+                std::cmp::Ordering::Greater => self.close(Some(event.receipt_ns), step)?,
+                std::cmp::Ordering::Equal => {}
             }
-            self.close(Some(event.receipt_ns), step)?;
         }
         self.pending_ns = event.receipt_ns;
         self.pending.push(event);
@@ -576,7 +566,6 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
         let path = out.join("frames.csv");
         oa_sealed::refuse(&path).map_err(|e| format!("guarded output: {e}"))?;
         let _ = fs::remove_file(&path);
-        // seal-allow: aggregate per-second counts written create-only beside the frames
         fs::write(&path, frames_csv(&run.totals.frames)).map_err(|e| e.to_string())?;
     }
     Ok(clip_report(&run, config))
@@ -812,11 +801,11 @@ mod tests {
         );
     }
 
+    type Summary = Result<Option<NormalizedStreamSummary>, String>;
+
     fn feed_seconds(
         seconds: &'static [u32],
-    ) -> impl FnOnce(
-        &mut dyn FnMut(NormalizedEvent) -> Result<(), String>,
-    ) -> Result<Option<NormalizedStreamSummary>, String> {
+    ) -> impl FnOnce(&mut dyn FnMut(NormalizedEvent) -> Result<(), String>) -> Summary {
         move |sink| {
             for second in seconds {
                 for event in events_at(*second) {
@@ -885,7 +874,7 @@ mod tests {
         let one = events_at(1).remove(0);
         let run = run_clip_events(&config(), |sink| {
             for _ in 0..=crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT {
-                sink(one.clone())?;
+                sink(one)?;
             }
             for event in events_at(2) {
                 sink(event)?;
