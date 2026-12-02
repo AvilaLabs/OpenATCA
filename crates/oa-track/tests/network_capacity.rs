@@ -727,7 +727,9 @@ fn memory_and_time_at_three_sizes_with_64_radars() {
     // Ascending, so the process's peak RSS after each run is that run's.
     for n in [1_000, 5_000, 10_500] {
         let (audit, run) = run_case(n, 120, &[120]);
-        println!("{}", report(n, 120, &audit, &run));
+        let text = report(n, 120, &audit, &run);
+        println!("{text}");
+        assert_run(n, &audit, &run, &text);
     }
 }
 
