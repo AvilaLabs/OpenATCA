@@ -246,8 +246,8 @@ fn query_span(n_areas: usize, lat: f64, lon: f64, rad: f64) -> Option<Span> {
         return None;
     }
     let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
-    let half_lat = rad * (1.0 + 1e-9) / M + PAD_DEG;
-    let half_lon = rad * (1.0 + 1e-9) / (M * cos) + PAD_DEG;
+    let half_lat = rad / M + PAD_DEG;
+    let half_lon = rad / (M * cos) + PAD_DEG;
     let sp = span(
         lat - half_lat,
         lat + half_lat,
