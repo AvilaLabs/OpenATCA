@@ -2089,3 +2089,15 @@ fn unparsed_rows_are_counted_bounded_and_never_stop_the_session() {
         next.surveillance.frame_sha256
     );
 }
+
+// REQ: OA-DSP-117
+#[test]
+fn controller_tools_are_refused_before_the_first_frame() {
+    use oa_display::core::ctl_tools::CtlCommand;
+    use oa_regional_session::runtime::regional_ctl_apply;
+    let mut engine = runtime();
+    assert_eq!(
+        regional_ctl_apply(&mut engine, CtlCommand::Trail(5)),
+        Err("controller tools require a completed regional frame".to_owned())
+    );
+}
