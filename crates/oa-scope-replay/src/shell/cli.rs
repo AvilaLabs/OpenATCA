@@ -125,7 +125,7 @@ const USAGE: &str = "usage: oa-scope-replay --snapshot <file> --adsb <clip.oaf> 
 --centre <lat,lon> --range-nm <n> --size <WxH> --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> \
 --duration-s <n> --step-s <n> --out-dir <dir> [--leader-min <n>] [--trail-n <n>] \
 [--trail-step-s <n>] [--reacq-s <n>] [--max-targets <n>] [--warmup-s <n>] [--hashes-only] \
-[--overwrite] [--allow-loss] [--raw-only --raw-receipt recorded|archive-reconstructed]
+[--overwrite] [--allow-loss] [--diagnostics] [--raw-only --raw-receipt recorded|archive-reconstructed]
 [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]";
 
 // A7.2: cold struct, size guard waived (errors are rare).
@@ -183,6 +183,8 @@ pub struct ReplayArgs {
     pub overwrite: bool,
     /// Exit zero although work was lost (the report still says so).
     pub allow_loss: bool,
+    /// Show the developer readouts in the legend (off on a controller screen).
+    pub diagnostics: bool,
     /// Opt-in independent raw display with caller-declared receipt timestamp provenance.
     pub raw_receipt: Option<RawReceiptMode>,
     /// Write or verify a bounded raw replay witness; valid only in raw-only mode.
@@ -320,6 +322,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     let (mut max_targets, mut warmup) = (None, None);
     let (mut hashes_only, mut overwrite, mut allow_loss, mut raw_only, mut resume_raw_publication) =
         (false, false, false, false, false);
+    let mut diagnostics = false;
     let mut raw_receipt = None;
     let mut raw_witness = None;
     let mut it = args.iter();
@@ -380,6 +383,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
             "--hashes-only" => hashes_only = true,
             "--overwrite" => overwrite = true,
             "--allow-loss" => allow_loss = true,
+            "--diagnostics" => diagnostics = true,
             "--raw-only" => raw_only = true,
             "--resume-raw-publication" => resume_raw_publication = true,
             "--raw-receipt" => {
@@ -433,6 +437,11 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     if raw_only != raw_receipt.is_some() {
         return Err(CliError::Usage(
             "--raw-only requires exactly one --raw-receipt declaration, and --raw-receipt requires --raw-only".into(),
+        ));
+    }
+    if raw_witness.is_some() && diagnostics {
+        return Err(CliError::Usage(
+            "--diagnostics changes the pixels and cannot be combined with a raw witness".into(),
         ));
     }
     if raw_witness.is_some() && !raw_only {
@@ -518,6 +527,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         hashes_only,
         overwrite,
         allow_loss,
+        diagnostics,
         raw_receipt,
         raw_witness,
         resume_raw_publication,
@@ -1069,6 +1079,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         convert: a.convert,
     };
     let mut r = replay_new(model, &cfg)?;
+    r.view.diagnostics = a.diagnostics;
     // The net's last report may stand for ten steps before the line reads unavailable.
     let mut ca = replay_ca_new(a.max_targets.max(1), a.step_ns.saturating_mul(10))
         .map_err(|e| failed("conflict alert", e))?;

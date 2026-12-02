@@ -238,6 +238,9 @@ pub struct View {
     pub label_max_nm: f64,
     /// Labels of VORs and of airports with a coded instrument procedure: likewise.
     pub major_label_max_nm: f64,
+    /// Developer readouts in the legend (`HIDDEN NM:`, `LABELS DROPPED`, `NOT PLACED`). Off on a
+    /// controller screen; the command lines switch it on with `--diagnostics`.
+    pub diagnostics: bool,
 }
 
 /// A view with every layer on and the default thresholds.
@@ -293,6 +296,7 @@ pub fn view_new_with_top_inset(
         minor_navaid_max_nm: DEFAULT_MINOR_NAVAID_MAX_NM,
         label_max_nm: DEFAULT_LABEL_MAX_NM,
         major_label_max_nm: DEFAULT_MAJOR_LABEL_MAX_NM,
+        diagnostics: false,
     })
 }
 
@@ -1875,16 +1879,18 @@ fn legend(
     }
     y += pitch;
 
-    let h = hidden_line(v).map_err(legend_format_full)?;
-    legend_text_size(
-        l,
-        st,
-        width16,
-        (x, y),
-        palette::TEXT,
-        HIDDEN_LEGEND_SIZE,
-        label_str(&h),
-    )?;
+    if v.diagnostics {
+        let h = hidden_line(v).map_err(legend_format_full)?;
+        legend_text_size(
+            l,
+            st,
+            width16,
+            (x, y),
+            palette::TEXT,
+            HIDDEN_LEGEND_SIZE,
+            label_str(&h),
+        )?;
+    }
     y += pitch;
 
     let mut nx = x;
@@ -1898,7 +1904,7 @@ fn legend(
             .saturating_add(legend_width16(3));
     }
     // Normal colour: a dropped label is expected on a busy screen, not a fault.
-    if st.labels + st.labels_dropped > 0 {
+    if v.diagnostics && st.labels + st.labels_dropped > 0 {
         let mut t = label();
         write!(t, "LABELS DROPPED: {}", st.labels_dropped).map_err(legend_format_full)?;
         legend_text(l, st, width16, (nx, y), palette::TEXT, label_str(&t))?;
@@ -1906,7 +1912,7 @@ fn legend(
     y += pitch;
 
     // The alert colour is for what needs attention: data the map tried to place and could not.
-    if st.points_unplaced + st.legs_unplaced + st.edges_unplaced > 0 {
+    if v.diagnostics && st.points_unplaced + st.legs_unplaced + st.edges_unplaced > 0 {
         let mut t = label();
         write!(
             t,
@@ -1955,6 +1961,7 @@ mod work_budget_tests {
         view.minor_navaid_max_nm = 19_999.9;
         view.label_max_nm = 19_999.9;
         view.major_label_max_nm = 19_999.9;
+        view.diagnostics = true;
         view
     }
 

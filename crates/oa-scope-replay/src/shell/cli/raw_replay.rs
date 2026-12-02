@@ -872,6 +872,7 @@ pub(super) fn run_raw_only(
         convert: a.convert,
     };
     let mut replay = replay_new(model, &cfg)?;
+    replay.view.diagnostics = a.diagnostics;
     let acquired = if a.overwrite {
         OutputLock::acquire_for_overwrite(&a.out_dir, a.frames)
     } else {

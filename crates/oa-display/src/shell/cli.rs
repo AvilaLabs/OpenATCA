@@ -32,7 +32,7 @@ const USAGE: &str = "usage: oa-scope render --snapshot <file> --centre <lat,lon>
 --range-nm <n> --size <WxH> --out <file.ppm> \
 [--hide <layer,...>] [--fix-max-nm <n>] [--airport-max-nm <n>] [--navaid-max-nm <n>] \
 [--terminal-max-nm <n>] [--runway-max-nm <n>] [--label-max-nm <n>] \
-[--major-label-max-nm <n>] [--hash]";
+[--major-label-max-nm <n>] [--hash] [--diagnostics]";
 
 // A7.2: cold struct, size guard waived (errors are rare).
 #[derive(Debug)]
@@ -78,6 +78,8 @@ pub struct RenderArgs {
     pub major_label_max_nm: Option<f64>,
     /// Compute and print the frame's SHA-256.
     pub hash: bool,
+    /// Show the developer readouts in the legend.
+    pub diagnostics: bool,
 }
 
 /// A decimal text as `f64`; `None` if it is not a number or is NaN or infinite. Every number the
@@ -155,7 +157,7 @@ fn set_once<T>(slot: &mut Option<T>, flag: &str, v: T) -> Result<(), CliError> {
 /// Parses the arguments after `render`.
 pub fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
     let (mut snapshot, mut centre, mut range, mut size, mut out) = (None, None, None, None, None);
-    let (mut hide, mut hash) = (Vec::new(), false);
+    let (mut hide, mut hash, mut diagnostics) = (Vec::new(), false, false);
     let (mut fix, mut airport, mut navaid, mut label) = (None, None, None, None);
     let (mut terminal, mut runway, mut major) = (None, None, None);
     let mut it = args.iter();
@@ -174,6 +176,7 @@ pub fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
             "--size" => set_once(&mut size, flag, parse_size(value()?)?)?,
             "--out" => set_once(&mut out, flag, PathBuf::from(value()?))?,
             "--hash" => hash = true,
+            "--diagnostics" => diagnostics = true,
             "--hide" => {
                 for name in value()?.split(',') {
                     if !LAYER_NAMES.contains(&name) {
@@ -215,6 +218,7 @@ pub fn parse_render_args(args: &[String]) -> Result<RenderArgs, CliError> {
         runway_max_nm: runway,
         major_label_max_nm: major,
         hash,
+        diagnostics,
     })
 }
 
@@ -263,6 +267,7 @@ pub fn run_render(args: &[String], out: &mut dyn Write) -> Result<(), CliError> 
     view.terminal_wpt_max_nm = a.terminal_max_nm.unwrap_or(view.terminal_wpt_max_nm);
     view.runway_max_nm = a.runway_max_nm.unwrap_or(view.runway_max_nm);
     view.major_label_max_nm = a.major_label_max_nm.unwrap_or(view.major_label_max_nm);
+    view.diagnostics = a.diagnostics;
     let spec = FrameSpec {
         width: a.width,
         height: a.height,

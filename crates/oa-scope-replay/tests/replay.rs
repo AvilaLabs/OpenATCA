@@ -800,11 +800,13 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
     assert_eq!(first[2], GOLDEN, "the replay frame changed");
 }
 
-// Compact HIDDEN legend text, its 9px font, and the renderer-derived pitch bind these pixels.
-// The hash changed when the block gained the vertical trend: target 2 (no altitude, so no known
+// The legend without its developer readouts (the HIDDEN row), the renderer-derived pitch and the
+// block text bind these pixels. The hash changed when the block gained the vertical trend: target 2 (no altitude, so no known
 // rate) now draws "---? 12" where it drew "--- 12"; targets 1 and 3 have a known level rate and
 // draw "110 23" and "020 06" as before.
-const GOLDEN: &str = "c8d7b920398a718e3d052c375a64c3fcf87fe4fb921b29cc04dfdf339112b996";
+// It changed again when the HIDDEN row went behind `--diagnostics`: the frame is the controller
+// frame, the same targets and furniture without that row.
+const GOLDEN: &str = "08c766d43ade87113a43f81ba97b35fb15aa180bd44cde22091c4eb0be396220";
 
 // REQ: OA-DSP-072
 #[test]
@@ -1287,6 +1289,22 @@ fn bad_arguments_are_usage_errors_and_a_window_without_reports_fails_plainly() {
     extra.extend(args(&["--leader-min", "31"]));
     assert!(matches!(
         cli::run(&extra, &mut Vec::new()),
+        Err(cli::CliError::Usage(_))
+    ));
+    assert!(!cli::parse_args(&ok).unwrap().diagnostics);
+    let mut extra = ok.clone();
+    extra.extend(args(&["--diagnostics"]));
+    assert!(cli::parse_args(&extra).unwrap().diagnostics);
+    // The raw witness binds the pixels; the readouts change them.
+    extra.extend(args(&[
+        "--raw-only",
+        "--raw-receipt",
+        "recorded",
+        "--raw-witness-out",
+        "w.oarw",
+    ]));
+    assert!(matches!(
+        cli::parse_args(&extra),
         Err(cli::CliError::Usage(_))
     ));
     let mut extra = ok.clone();

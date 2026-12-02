@@ -266,9 +266,12 @@ fn texts(l: &DisplayList) -> Vec<&str> {
         .collect()
 }
 
-/// A built list, its stats and the view, for the hand-built model.
+/// A built list, its stats and the view, for the hand-built model. The developer readouts are on
+/// (the tests below read them); a controller view has them off, see
+/// `a_controller_screen_has_no_developer_readouts`.
 fn build(m: &Model, range: f64, tweak: impl Fn(&mut View)) -> (DisplayList, SceneStats, View) {
     let mut view = view_new(ORD.0, ORD.1, range, 800, 600).unwrap();
+    view.diagnostics = true;
     tweak(&mut view);
     let mut l = list_new(scene_caps(m).unwrap()).unwrap();
     let st = build_scene(
@@ -1073,6 +1076,7 @@ fn labels_in_a_dense_scene_never_overlap_keep_clear_of_the_legend_and_are_counte
         (1200, 900, 30.0),
     ] {
         let mut view = view_new(ORD.0, ORD.1, range, w, h).unwrap();
+        view.diagnostics = true;
         all_open(&mut view);
         let mut l = list_new(scene_caps(&m).unwrap()).unwrap();
         let st = build_scene(
@@ -1600,6 +1604,38 @@ fn the_hand_built_map_renders_to_a_pinned_hash() {
     );
 }
 
+// REQ: OA-DSP-025
+#[test]
+fn a_controller_screen_has_no_developer_readouts() {
+    let m = model(Tail::Border);
+    // Everything that raises a readout: ranges past every threshold, labels dropped, and a leg
+    // that cannot be placed.
+    let (on, st, _) = build(&m, 50.0, |_| {});
+    assert!(texts(&on).iter().any(|t| t.starts_with("HIDDEN NM:")));
+    let (off, st_off, view) = build(&m, 50.0, |v| v.diagnostics = false);
+    assert!(!view.diagnostics);
+    assert_eq!(
+        st, st_off,
+        "the scene itself does not change, only the legend"
+    );
+    let t = texts(&off);
+    assert!(!t.iter().any(|s| s.starts_with("HIDDEN")), "{t:?}");
+    assert!(!t.iter().any(|s| s.starts_with("LABELS DROPPED")), "{t:?}");
+    assert!(!t.iter().any(|s| s.starts_with("NOT PLACED")), "{t:?}");
+    // The facility and range line, and the boundary key, stay.
+    assert!(t.iter().any(|s| s.contains("RANGE 50 NM")), "{t:?}");
+    let default = view_new(ORD.0, ORD.1, 50.0, 800, 600).unwrap();
+    assert!(!default.diagnostics, "off by default");
+    // The controller frame, pinned. The diagnostics frame is pinned above.
+    let sp = spec(800, 600);
+    let mut buf = vec![0u8; frame_len(&sp)];
+    let d = render(&off, &sp, &mut buf).unwrap();
+    assert_eq!(
+        to_hex(&d),
+        "3f772040a289a829ad2aa7dd5d6c8224c0a6c438fbc6d63ad11ae950193a5949"
+    );
+}
+
 fn tmp(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
@@ -1877,6 +1913,7 @@ fn render_text(name: &str, size: &str) -> String {
             "fixes",
             "--hide",
             "labels",
+            "--diagnostics",
         ]),
         &mut out,
     )
@@ -1945,6 +1982,7 @@ fn compact_hidden_legend_uses_nine_pixel_text_and_fits_its_full_line() {
     assert!(8 + expected_chars * 12 + 2 > 1_500);
     for (width, expected_cuts) in [(1_500, 0u32), (1_450, 1u32)] {
         let mut view = view_new(ORD.0, ORD.1, 20_000.0, width, 600).unwrap();
+        view.diagnostics = true;
         view.fix_max_nm = 19_999.9;
         view.terminal_wpt_max_nm = 19_999.9;
         view.runway_max_nm = 19_999.9;

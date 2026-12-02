@@ -9,6 +9,7 @@ oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-n
                 --start <unix-seconds|YYYY-MM-DDTHH:MM:SSZ> --duration-s <n> --step-s <n> --out-dir <dir>
                 [--leader-min <n>] [--trail-n <n>] [--trail-step-s <n>] [--reacq-s <n>]
                 [--max-targets <n>] [--warmup-s <n>] [--hashes-only] [--overwrite] [--allow-loss]
+                [--diagnostics]
                 [--raw-only --raw-receipt recorded|archive-reconstructed]
                 [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]
 ```

@@ -51,7 +51,7 @@ supplied alert state; it does not compute MSAW alerts or provide full alert decl
 oa-scope render --snapshot <file> --centre <lat,lon> --range-nm <n> --size <WxH> --out <file.ppm>
                 [--hide <layer,...>] [--fix-max-nm <n>] [--terminal-max-nm <n>]
                 [--runway-max-nm <n>] [--airport-max-nm <n>] [--navaid-max-nm <n>]
-                [--label-max-nm <n>] [--major-label-max-nm <n>] [--hash]
+                [--label-max-nm <n>] [--major-label-max-nm <n>] [--hash] [--diagnostics]
 ```
 
 Draws a snapshot built by `oa-adapt` as a static scope picture. `--range-nm` is the range as a
@@ -76,15 +76,17 @@ the whole screen. Defaults, which declutter the picture (all configurable):
 | `labels`               | labels of fixes, minor navaids, other airports and terminal waypoints at range <= 40 NM (`--label-max-nm`); labels of VORs and instrument airports at range <= 100 NM (`--major-label-max-nm`) |
 | `rings`                | range rings, labelled on the 45 degree north-east diagonal         |
 
-A legend line `HIDDEN: ...` names every layer switched off and every threshold that is hiding
-something at the current range, so a clean picture never hides that it is clean.
+With `--diagnostics` a legend line `HIDDEN NM: ...` names every layer switched off and every
+threshold that is hiding something at the current range. It, the dropped-label count and the
+not-placed alert are developer readouts: a controller screen does not show them, and they are off
+by default.
 
 Labels are placed deterministically. Candidates are sorted by priority (VOR-class navaids, then
 airports with instrument procedures, other airports, fixes and minor navaids, terminal waypoints),
 then ident, then position, then table row. Each takes the first of four fixed offsets (north-east,
 south-east, north-west, south-west of its symbol) whose box overlaps no placed label, no ring
 label, the legend strip nor the screen edge. A label with no free offset is dropped and counted:
-the legend shows `LABELS DROPPED: N` in the normal colour. The placed boxes are kept in a coarse
+the diagnostics legend shows `LABELS DROPPED: N` in the normal colour. The placed boxes are kept in a coarse
 grid of 64 px cells with a bounded list each, allocated once; a full cell drops the label and
 counts it, it never overflows. The same input gives the same labels on every machine.
 
