@@ -29,11 +29,13 @@ use network_world::*;
 use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
-    fusion_adsb, fusion_advance, fusion_assign_log, fusion_network_owned_bytes,
-    fusion_plots_for_sensor, fusion_stats, fusion_tracker, fusion_tracker_stats, Fusion,
+    fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_forensics,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
+    fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics, Fusion,
     FusionStats,
 };
 use oa_track::radar::RadarPlot;
+use oa_track::DEFAULT_CONFIG;
 use oa_track::{
     output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
     NO_ADDR, NO_IDENT,
@@ -423,13 +425,43 @@ struct Run {
     out_overflow: u64,
     identity: Identity,
     rss_mib: f64,
+    /// Only for a diagnostic run: the assignment log, the forensics and each live track's place
+    /// at every second.
+    diag: Option<Diag>,
+}
+
+struct Diag {
+    assign: AssignLog,
+    forensics: AssocForensics,
+    /// (time ns, key, x, y) of every live track at each second.
+    trail: Vec<(i64, u32, f64, f64)>,
+}
+
+/// The network fusion of the capacity runs; `forensics` records every plot's decision.
+fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fusion {
+    let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
+    tc.out_capacity = 1 << 18;
+    tc.max_tracks = 12_288;
+    let mut cfg = fusion_config(tc);
+    cfg.registration = false;
+    cfg.log_assign = true;
+    cfg.association_forensics = forensics;
+    fusion_new_network(&cfg, sites).unwrap()
 }
 
 /// Runs the world through the network profile for `run_s` seconds in quarter-second steps,
 /// scoring at the `snaps` seconds.
-fn run_world(w: &World, ts: &[Target], feed: &mut Feed, run_s: i64, snaps: &[i64]) -> Run {
+fn run_world(
+    w: &World,
+    ts: &[Target],
+    feed: &mut Feed,
+    run_s: i64,
+    snaps: &[i64],
+    diag: bool,
+) -> Run {
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = network_fusion(&w.sites, true, 12_288);
+    let mut f = capacity_fusion(&w.sites, diag);
+    let mut trail = Vec::new();
     let owned_bytes = fusion_network_owned_bytes(&f);
     let mut out = big_output();
     let mut timing = Timing::default();
@@ -459,6 +491,9 @@ fn run_world(w: &World, ts: &[Target], feed: &mut Feed, run_s: i64, snaps: &[i64
             }
         }
         timing.seconds += i64::from(step_cpu_sum > 0);
+        if diag {
+            record_trail(&f, w, (sec + 1) * NS, &mut trail);
+        }
         if snaps.contains(&(sec + 1)) {
             snap_rows.push(snapshot(&f, w, ts, feed, (sec + 1) * NS));
         }
@@ -472,6 +507,24 @@ fn run_world(w: &World, ts: &[Target], feed: &mut Feed, run_s: i64, snaps: &[i64
         out_overflow: out.overflow,
         identity: identity_audit(&f, ts, feed),
         rss_mib: peak_rss_mib(),
+        diag: diag.then(|| Diag {
+            assign: fusion_assign_log(&f).clone(),
+            forensics: fusion_forensics(&f).clone(),
+            trail,
+        }),
+    }
+}
+
+fn record_trail(f: &Fusion, w: &World, t_ns: i64, trail: &mut Vec<(i64, u32, f64, f64)>) {
+    for (key, _) in tracker_live(fusion_tracker(f)) {
+        if let Some((row, _, _)) = tracker_predict(fusion_tracker(f), key, t_ns) {
+            let (x, y) = project(
+                &w.frame,
+                f64::from(row.lat_e7) / 1e7,
+                f64::from(row.lon_e7) / 1e7,
+            );
+            trail.push((t_ns, key, x, y));
+        }
     }
 }
 
@@ -615,11 +668,15 @@ fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
 }
 
 fn run_case(n: usize, run_s: i64, snaps: &[i64]) -> (Audit, Run) {
+    run_case_with(n, run_s, snaps, false)
+}
+
+fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool) -> (Audit, Run) {
     let w = world(SITES, COLS);
     let ts = build_targets(n, 0xC0FFEE);
     let audit = coverage_audit(&w, &ts, run_s);
     let mut feed = build_feed(&w, &ts, run_s);
-    let run = run_world(&w, &ts, &mut feed, run_s, snaps);
+    let run = run_world(&w, &ts, &mut feed, run_s, snaps, diag);
     (audit, run)
 }
 
@@ -654,4 +711,101 @@ fn memory_and_time_at_three_sizes_with_64_radars() {
         let (audit, run) = run_case(n, 120, &[120]);
         println!("{}", report(n, 120, &audit, &run));
     }
+}
+
+/// For each radar flight that got more than one key, the two tracks' creation and the plots
+/// between them, from the assignment log, the forensics and the live tracks' places.
+fn diagnose_duplicates(w: &World, ts: &[Target], feed: &Feed, d: &Diag) -> (usize, String) {
+    let mut rows: BTreeMap<u32, Vec<(i64, u32, u16, u8)>> = BTreeMap::new();
+    let a = &d.assign;
+    for i in 0..a.key.len() {
+        rows.entry(a.label[i])
+            .or_default()
+            .push((a.t_ns[i], a.key[i], a.radar[i], a.how[i]));
+    }
+    let mut text = String::new();
+    let mut dups = 0;
+    for (label, r) in &rows {
+        let mut firsts: Vec<(u32, i64, u16, u8)> = Vec::new();
+        for &(t, k, rad, how) in r {
+            if !firsts.iter().any(|x| x.0 == k) {
+                firsts.push((k, t, rad, how));
+            }
+        }
+        if firsts.len() < 2 {
+            continue;
+        }
+        dups += 1;
+        let target = &ts[feed.radar_target[*label as usize]];
+        let (k1, k2) = (firsts[0], firsts[1]);
+        let dist_at = |key: u32, t_ns: i64| {
+            let sec = t_ns.div_euclid(NS) * NS;
+            d.trail.iter().find(|x| x.0 >= sec && x.1 == key).map(|x| {
+                let (tx, ty) = target.flight.at(x.0 as f64 / 1e9);
+                (((x.2 - tx).powi(2) + (x.3 - ty).powi(2)).sqrt(), x.0 / NS)
+            })
+        };
+        text += &format!(
+            "DUP flight {label} ({:?}, {} ft): key {} made t={:.2}s by radar {} unit {} how {}; \
+             key {} made t={:.2}s by radar {} unit {} how {}; keys seen {}; \
+             key {} off truth {:?} at second of the second creation\n",
+            target.kind,
+            target.flight.alt_ft,
+            k1.0,
+            k1.1 as f64 / 1e9,
+            k1.2,
+            unit_of(k1.2 as usize),
+            k1.3,
+            k2.0,
+            k2.1 as f64 / 1e9,
+            k2.2,
+            unit_of(k2.2 as usize),
+            k2.3,
+            firsts.len(),
+            k1.0,
+            dist_at(k1.0, k2.1),
+        );
+        if dups <= 3 {
+            text += &window_rows(d, *label, k1.1, k2.1, k1.0, k2.0);
+        }
+    }
+    let _ = w;
+    (dups, text)
+}
+
+/// The label's forensics rows from the first track's creation to 24 s after the second's.
+fn window_rows(d: &Diag, label: u32, t1: i64, t2: i64, k1: u32, k2: u32) -> String {
+    let fo = &d.forensics;
+    let mut s = format!("  decisions of flight {label}, tracks {k1} then {k2}:\n");
+    let mut shown = 0;
+    for i in 0..fo.t_ns.len() {
+        if fo.label[i] != label || fo.t_ns[i] < t1 - NS || fo.t_ns[i] > t2 + 24 * NS || shown >= 40
+        {
+            continue;
+        }
+        shown += 1;
+        s += &format!(
+            "    t={:.2}s radar {} unit {} action {} selected {} cost {:.2} alternate {}\n",
+            fo.t_ns[i] as f64 / 1e9,
+            fo.radar[i],
+            unit_of(fo.radar[i] as usize),
+            fo.action[i],
+            fo.selected_key[i],
+            fo.selected_cost[i],
+            fo.alternate_key[i],
+        );
+    }
+    s + "  (action 1 applied, 2 held, 3 unassigned, 4 refused, 5 mismatch, 6 deferred, 7 init)\n"
+}
+
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "diagnosis of the duplicate radar tracks: fails while there are any, prints each one"]
+fn diagnose_duplicate_radar_tracks_at_300_targets() {
+    let w = world(SITES, COLS);
+    let ts = build_targets(300, 0xC0FFEE);
+    let mut feed = build_feed(&w, &ts, 120);
+    let run = run_world(&w, &ts, &mut feed, 120, &[120], true);
+    let (dups, text) = diagnose_duplicates(&w, &ts, &feed, run.diag.as_ref().unwrap());
+    assert_eq!(dups, 0, "radar flights with more than one track\n{text}");
 }
