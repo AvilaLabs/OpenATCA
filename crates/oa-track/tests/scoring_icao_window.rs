@@ -158,7 +158,7 @@ fn score(cfg: &TrackerConfig, sc: &Scenario, seed: u64) -> Score {
 // (1 s, 5 s), the sparse reporters (20 to 60 s), garbled addresses and a shared address the false
 // tracks must not rise (garbled addresses are unique, so none repeats within a minute), the missed
 // aircraft must not rise, and the time to confirm must not rise where the same aircraft confirmed. The table is printed.
-// REQ: OA-TRK-011
+// REQ: OA-TRK-011, OA-TRK-418
 #[test]
 fn the_icao_window_does_not_add_false_tracks_and_does_not_lose_aircraft() {
     let scenarios = [
@@ -268,7 +268,7 @@ fn the_icao_window_does_not_add_false_tracks_and_does_not_lose_aircraft() {
 // 107 for 111 sparse ghosts). The guard refuses the extension for a pair that lies on the
 // predicted position of a confirmed track of another address: the real aircraft, when it has one.
 // The bar: no more false tracks, no more missed aircraft than with the plain window.
-// REQ: OA-TRK-011
+// REQ: OA-TRK-011, OA-TRK-418
 #[test]
 fn a_repeated_ghost_address_adds_no_false_track_with_the_icao_window() {
     let before = TrackerConfig {

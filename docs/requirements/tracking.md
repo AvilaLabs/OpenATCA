@@ -105,6 +105,29 @@
   excerpt, at most 5 % of applied reports on confirmed tracks lie outside the 95 % radius of the
   predicted position covariance plus the measurement covariance, overall, per age bin and per
   source type.
+- **OA-TRK-416** A track's speed never exceeds `max_speed_mps`: by default 1,000 kt (514.444 m/s),
+  the largest ground speed the DO-260B subsonic velocity field can report.
+  - **Repair.** When an update would give a higher speed, the velocity becomes the displacement from
+    the track's last applied position over the elapsed time, with its covariance.
+  - **Fallback.** When that displacement speed is also over the bound, or less than 0.5 s has
+    passed, the predicted velocity is kept and its variance grown.
+  - **Count.** Each repaired update is counted once in `speed_implausible`; replaying the same
+    report (OA-TRK-040) does not count it again.
+- **OA-TRK-417** A large move (OA-TRK-347) whose altitude the vertical gate refused restarts the
+  track at the report, as a resync does (OA-TRK-414), and is counted in `moves_alt_restarted` and in
+  `resyncs`. A large move whose altitude was accepted stays a marked move.
+- **OA-TRK-418** A tentative track keyed by an ICAO 24-bit address, with no radar handle or
+  marker, keeps a plausible second report for up to `init_confirm_window_icao_ns` (by default
+  60 s, the drop age), so an aircraft that reports sparsely is confirmed; every other key keeps the
+  window of OA-TRK-011.
+  - **Guard.** The longer window is not used when the report lies within 926 m (0.5 NM, the
+    radius the tracker treats as one aircraft) of the predicted position of a confirmed track of
+    another address, so a garbled copy of a real aircraft's address does not become a second
+    track.
+  - **Count.** Each confirmation that needed the longer window is counted in
+    `init_window_extended`.
+  - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
+    reports, the window adds no false track.
 
 - **OA-TRK-040** Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track
   and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three

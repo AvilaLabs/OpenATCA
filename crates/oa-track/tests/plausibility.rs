@@ -80,7 +80,7 @@ fn with_max(max: f64) -> TrackerConfig {
 // the bound 1% above that the rule does not act; 1% below it does, once, and the velocity is the
 // displacement over the elapsed time: hypot(22 s * 60 m/s, 3,000 m) / 22 s = 149 m/s, +-3 (the
 // last applied report is at 39 s, 22 s before the one at 61 s).
-// REQ: OA-TRK-414
+// REQ: OA-TRK-414, OA-TRK-416
 #[test]
 fn a_posterior_speed_over_the_bound_is_replaced_by_displacement_over_time() {
     let ms = world(21.0, 3000.0, 60.0, 0.0);
@@ -98,7 +98,7 @@ fn a_posterior_speed_over_the_bound_is_replaced_by_displacement_over_time() {
 
 // Derivation: a report with no time since the last (under half a second) has no displacement to
 // read a speed from: the predicted velocity is kept, so the speed stays at the aircraft's.
-// REQ: OA-TRK-414
+// REQ: OA-TRK-414, OA-TRK-416
 #[test]
 fn a_report_within_half_a_second_keeps_the_predicted_velocity() {
     let ms = world(0.25, 3000.0, 60.0, 0.0);
@@ -111,7 +111,7 @@ fn a_report_within_half_a_second_keeps_the_predicted_velocity() {
 // ft higher (another aircraft on the same address): the track restarts at the report, counted
 // once as a resync and as `moves_alt_restarted`. The same move with the altitude unchanged stays
 // a move (unconfirmed), and nothing is restarted.
-// REQ: OA-TRK-347
+// REQ: OA-TRK-347, OA-TRK-417
 #[test]
 fn a_large_move_whose_altitude_was_refused_restarts_the_track() {
     let (jumped, _) = run_world(&big_config(), &world(36.0, 10_000.0, 120.0, 3000.0));
@@ -157,7 +157,7 @@ fn pair(addr: u32, gap_s: i64) -> (u64, u64, usize) {
 // (kept for either address). From 21 s to 60 s an ICAO address keeps the pair (extended 1, one
 // live track); a non-ICAO address (bit 24 set) restarts it or has its lone report ended by the
 // sweep first: never extended, no live track. At 61 s the ICAO pair restarts as well.
-// REQ: OA-TRK-011
+// REQ: OA-TRK-011, OA-TRK-418
 #[test]
 fn the_icao_window_runs_to_the_drop_age_and_the_non_icao_window_does_not() {
     let icao = ADDR;

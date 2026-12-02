@@ -1059,7 +1059,10 @@
     "OA-ZIP-010",
     "OA-ZIP-011",
     "OA-ZIP-061",
-    "OA-ZIP-062"
+    "OA-ZIP-062",
+    "OA-TRK-416",
+    "OA-TRK-417",
+    "OA-TRK-418"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -10404,7 +10407,8 @@
         "OA-REG-036",
         "OA-REG-040",
         "OA-REG-032",
-        "OA-REG-033"
+        "OA-REG-033",
+        "OA-TRK-418"
       ],
       "source_refs": [
         {
@@ -10777,6 +10781,51 @@
           "requirement_id": "OA-REG-033",
           "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
           "test_name": "a_window_import_marks_a_feed_outage_and_writes_every_refusal_count"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "an_icao_address_keeps_a_plausible_pair_up_to_its_own_window_and_another_key_does_not"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_pair_on_the_predicted_position_of_a_confirmed_track_of_another_address_is_not_extended"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "the_window_of_a_key_is_the_icao_one_only_below_the_radar_handles_and_with_no_marker"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_lone_report_of_an_icao_address_is_ended_by_the_sweep_at_its_own_window"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track/tests/core.rs",
+          "test_name": "scrambled_input_with_the_default_icao_window_refuses_the_extension_of_a_shadowing_pair"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track/tests/plausibility.rs",
+          "test_name": "the_icao_window_runs_to_the_drop_age_and_the_non_icao_window_does_not"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track/tests/scoring_icao_window.rs",
+          "test_name": "the_icao_window_does_not_add_false_tracks_and_does_not_lose_aircraft"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track/tests/scoring_icao_window.rs",
+          "test_name": "a_repeated_ghost_address_adds_no_false_track_with_the_icao_window"
+        },
+        {
+          "requirement_id": "OA-TRK-418",
+          "file": "crates/oa-track-core/src/types.rs",
+          "test_name": "check_config_bounds_the_icao_window_and_the_speed_bound_exactly"
         }
       ],
       "proof_refs": [
@@ -11236,7 +11285,9 @@
         "OA-TRK-355",
         "OA-TRK-401",
         "OA-TRK-403",
-        "OA-REG-061"
+        "OA-REG-061",
+        "OA-TRK-416",
+        "OA-TRK-417"
       ],
       "source_refs": [
         {
@@ -11489,6 +11540,51 @@
           "requirement_id": "OA-REG-061",
           "file": "tools/oa-regional-session/tests/scale_tracks.rs",
           "test_name": "a_gap_past_the_output_table_is_refused_loudly_and_one_within_it_is_taken"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-scope-replay/tests/real_onset_speed.rs",
+          "test_name": "the_real_onsets_reach_far_over_the_bound_without_the_rule_and_stay_under_it_with_it"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track-core/src/filter.rs",
+          "test_name": "a_speed_over_the_bound_becomes_the_displacement_over_the_time_with_its_covariance"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track-core/src/filter.rs",
+          "test_name": "only_the_first_application_counts_a_repaired_speed_and_a_replay_does_not"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "the_speed_bound_is_one_thousand_knots"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track/tests/plausibility.rs",
+          "test_name": "a_posterior_speed_over_the_bound_is_replaced_by_displacement_over_time"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track/tests/plausibility.rs",
+          "test_name": "a_report_within_half_a_second_keeps_the_predicted_velocity"
+        },
+        {
+          "requirement_id": "OA-TRK-416",
+          "file": "crates/oa-track-core/src/types.rs",
+          "test_name": "check_config_bounds_the_icao_window_and_the_speed_bound_exactly"
+        },
+        {
+          "requirement_id": "OA-TRK-417",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_large_move_with_a_refused_altitude_restarts_the_track_and_one_without_stays_a_move"
+        },
+        {
+          "requirement_id": "OA-TRK-417",
+          "file": "crates/oa-track/tests/plausibility.rs",
+          "test_name": "a_large_move_whose_altitude_was_refused_restarts_the_track"
         }
       ],
       "proof_refs": [
@@ -18922,6 +19018,24 @@
       "function": "bounded_archive_and_compressed_input",
       "hazard_id": "HZ-ARCHIVE-001",
       "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Offsets read from the archive (the zip64 locator and record, a local header) are added to constants with checked arithmetic: a value that would wrap is a typed truncation error, never a panic or a wrapped offset."
+    },
+    {
+      "id": "OA-TRK-416",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "A speed the tracker publishes beyond what any subsonic aircraft can report would send the conflict alert a wrong prediction or leave the aircraft out of it; the bound and its repair keep every published velocity physically possible."
+    },
+    {
+      "id": "OA-TRK-417",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "A track that jumps far with a refused altitude would keep an old altitude under a new position; restarting it at the report keeps the position and altitude from one aircraft."
+    },
+    {
+      "id": "OA-TRK-418",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A longer confirmation window could turn a garbled address into a false target; the guard and the scored ghost case keep the window from adding false tracks while sparse reporters are shown."
     }
   ],
   "unresolved_requirement_assessments": []

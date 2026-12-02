@@ -932,7 +932,7 @@ mod tests {
 
     const DAY_NS: i64 = 86_400 * 1_000_000_000;
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-416, OA-TRK-418
     #[test]
     fn check_config_bounds_the_icao_window_and_the_speed_bound_exactly() {
         // Derivation: the ICAO window is over 0 and at most one day, like the plain window; the

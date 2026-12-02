@@ -4681,7 +4681,7 @@ mod tests {
         assert!(!out.t_ns.is_empty());
     }
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-418
     #[test]
     fn an_icao_address_keeps_a_plausible_pair_up_to_its_own_window_and_another_key_does_not() {
         // Derivation: with the plain window 3 s and the ICAO window 60 s, reports of an ICAO
@@ -4714,7 +4714,7 @@ mod tests {
         assert_eq!(pair(ADDR | (1 << 24), 8 * S), ((1, 0), 0, 1));
     }
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-418
     #[test]
     fn a_pair_on_the_predicted_position_of_a_confirmed_track_of_another_address_is_not_extended() {
         // Derivation: address A is confirmed (three reports at the origin, 0, 1 and 8 s). A
@@ -4749,7 +4749,7 @@ mod tests {
         assert_eq!(run_pair(5_000.0), (1, 0));
     }
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-418
     #[test]
     fn the_window_of_a_key_is_the_icao_one_only_below_the_radar_handles_and_with_no_marker() {
         // Derivation: the plain window is 3 s and the ICAO one 60 s. A 24-bit address, and the
@@ -4782,7 +4782,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-418
     #[test]
     fn a_lone_report_of_an_icao_address_is_ended_by_the_sweep_at_its_own_window() {
         // Derivation: with the ICAO window 60 s, a lone report is still tentative 59 s later and
@@ -4810,7 +4810,7 @@ mod tests {
         assert_eq!(ended(ADDR | (1 << 24), 4), ((0, 0), 1));
     }
 
-    // REQ: OA-TRK-347
+    // REQ: OA-TRK-347, OA-TRK-417
     #[test]
     fn a_large_move_with_a_refused_altitude_restarts_the_track_and_one_without_stays_a_move() {
         // Derivation: a track with altitude 5,000 ft after 21 reports one second apart, then a
@@ -4848,7 +4848,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-TRK-011
+    // REQ: OA-TRK-011, OA-TRK-416
     #[test]
     fn the_speed_bound_is_one_thousand_knots() {
         // Derivation: 1,000 kt x 1,852 m/nmi / 3,600 s = 514.444... m/s.

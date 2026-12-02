@@ -1348,7 +1348,7 @@ fn scrambled_input_keeps_its_pinned_replay_counters_and_output() {
     assert_eq!(digest, GOLDEN_DIGEST);
 }
 
-// REQ: OA-TRK-040
+// REQ: OA-TRK-040, OA-TRK-418
 #[test]
 fn scrambled_input_with_the_default_icao_window_refuses_the_extension_of_a_shadowing_pair() {
     // The same world as the pin above, with the default ICAO confirmation window (up to the drop

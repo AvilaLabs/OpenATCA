@@ -85,7 +85,7 @@ fn live(max_speed_mps: f64) -> TrackerConfig {
     }
 }
 
-// REQ: OA-TRK-414
+// REQ: OA-TRK-414, OA-TRK-416
 #[test]
 fn the_real_onsets_reach_far_over_the_bound_without_the_rule_and_stay_under_it_with_it() {
     let (old, old_stats) = run(&live(f64::INFINITY));

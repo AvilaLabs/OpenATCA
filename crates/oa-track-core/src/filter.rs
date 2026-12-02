@@ -993,7 +993,7 @@ mod tests {
         h
     }
 
-    // REQ: OA-TRK-414
+    // REQ: OA-TRK-414, OA-TRK-416
     #[test]
     fn a_speed_over_the_bound_becomes_the_displacement_over_the_time_with_its_covariance() {
         // Derivation: both models carry the velocity (600, 0) m/s, speed 600. A displacement of
@@ -1052,7 +1052,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-TRK-414
+    // REQ: OA-TRK-414, OA-TRK-416
     #[test]
     fn only_the_first_application_counts_a_repaired_speed_and_a_replay_does_not() {
         // Derivation: with the bound at 1 m/s a 1 km step in 10 s repairs the velocity either way;
