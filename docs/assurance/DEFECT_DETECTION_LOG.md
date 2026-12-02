@@ -22,6 +22,9 @@ it first.
 
 | Found | Defect | Method | Fix |
 |---|---|---|---|
+| 2026-12-02 | The default regional profile held 32 tracks, far below the 10,000-aircraft target | Review (while sizing the capacity run) | On `wip/cap-10k` (e1a21c3) |
+| 2026-12-02 | The proof suite ran the nightly-tier proofs on every push, because the tier field was not applied there | Review (of the proof workflow) | On `wip/proof-tier` (e693364) |
+| 2026-12-02 | The controller tools, session and tracker tests left 111 mutants alive on the first train run | Mutation testing (17 shards) | In progress |
 | 2026-12-02 | Terrain warning's pressure-setting lookup caches gain entries all session and never evict, so memory grows over a shift (about 25 MiB after one hour) | Real-data run (resident memory attributed by address on the 13 Nov whole-US hour) | In progress |
 | 2026-12-02 | The live regional session drew no CA or LA tags and no assigned-altitude forms; only the stand-alone replay did | Review (while wiring the altitude-deviation tag) | In progress |
 | 2026-12-02 | The ESASSP incorrect-identity limit was coded as 0.01% where ESASSP gives 0.1% | Review (against the source) | 753e174 |
@@ -32,3 +35,4 @@ it first.
 | 2026-12-02 | The drawn session refused every frame after second 254 when two aircraft stacked exactly one block row apart | Real-data run (13 Nov whole-US hour) | 44296b2 (OA-DSP-100) |
 | 2026-12-02 | Conflict alert reached its work budget at the national peak; 26 pairs alerted late or not at all | Real-data run (13 Nov whole-US hour) | b9eaedf (OA-CA-010) |
 | 2026-12-02 | The tracker left one aircraft at about 1,620 m/s out of conflict alert, and restarted sparse ADS-B reporters without ever showing them | Real-data run | 20ee485 (OA-TRK-416 to 418) |
+| 2026-11-20 | The terrain warning's violation time divided 0 by 0 for a descent rate that rounds to nothing | Kani proof (recorded in the code comment at the fix, `oa-msaw/src/calc.rs`) | bf98e26 |
