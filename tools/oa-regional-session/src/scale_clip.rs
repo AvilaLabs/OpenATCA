@@ -184,6 +184,56 @@ pub struct ClipTotals {
     pub snapped: Vec<i64>,
 }
 
+/// What a frame says that the totals keep.
+pub struct FrameFacts<'a> {
+    pub ca_open: u64,
+    pub ca_closed: u64,
+    pub msaw: Option<MsawFacts>,
+    pub warnings: &'a [String],
+}
+
+/// What a frame's MSAW report says that the totals keep.
+pub struct MsawFacts {
+    pub open: u64,
+    pub closed: u64,
+    pub degraded: bool,
+}
+
+impl ClipTotals {
+    /// Adds one frame; true when it has more live tracks than any before it.
+    pub fn add_frame(&mut self, facts: &FrameFacts<'_>, sample: FrameSample, second: i64) -> bool {
+        self.events_total += u64::from(sample.events);
+        self.step_ns_total = self.step_ns_total.saturating_add(sample.step_ns);
+        self.ca_open_peak = self.ca_open_peak.max(facts.ca_open);
+        self.ca_closed_total += facts.ca_closed;
+        if let Some(m) = &facts.msaw {
+            self.msaw_frames += 1;
+            self.msaw_open_peak = self.msaw_open_peak.max(m.open);
+            self.msaw_closed_total += m.closed;
+            if m.degraded {
+                self.msaw_degraded_frames += 1;
+            }
+        }
+        for text in facts.warnings {
+            let key: String = text.chars().take(WARNING_KEY_CHARS).collect();
+            if self.warnings.len() < MAX_WARNING_KINDS || self.warnings.contains_key(&key) {
+                *self.warnings.entry(key).or_insert(0) += 1;
+            }
+        }
+        if let Some(text) = facts.warnings.first() {
+            self.last_warning.clone_from(text);
+        }
+        let busiest = sample.tracks > self.peak_tracks;
+        if busiest {
+            self.peak_tracks = sample.tracks;
+            self.peak_tracks_second = second;
+            self.peak_tracks_displayed = sample.displayed;
+        }
+        self.frames.push(sample);
+        busiest
+    }
+}
+
 /// A finished clip run. A7.2: cold struct.
 pub struct ClipRun {
     pub result: RunResult,
@@ -269,37 +319,19 @@ impl Stepper<'_> {
         sample: FrameSample,
         second: i64,
     ) -> bool {
-        let t = &mut self.totals;
         let s = &frame.surveillance;
-        t.events_total += u64::from(sample.events);
-        t.step_ns_total = t.step_ns_total.saturating_add(sample.step_ns);
-        t.ca_open_peak = t.ca_open_peak.max(s.ca_open.len() as u64);
-        t.ca_closed_total += s.ca_closed.len() as u64;
-        if let Some(m) = &s.msaw {
-            t.msaw_frames += 1;
-            t.msaw_open_peak = t.msaw_open_peak.max(m.open.len() as u64);
-            t.msaw_closed_total += m.closed.len() as u64;
-            if m.report != oa_safety::net::NetReport::Running {
-                t.msaw_degraded_frames += 1;
-            }
-        }
-        for text in &s.warnings {
-            let key: String = text.chars().take(WARNING_KEY_CHARS).collect();
-            if t.warnings.len() < MAX_WARNING_KINDS || t.warnings.contains_key(&key) {
-                *t.warnings.entry(key).or_insert(0) += 1;
-            }
-        }
-        if let Some(text) = s.warnings.first() {
-            t.last_warning.clone_from(text);
-        }
-        let busiest = sample.tracks > t.peak_tracks;
-        if busiest {
-            t.peak_tracks = sample.tracks;
-            t.peak_tracks_second = second;
-            t.peak_tracks_displayed = sample.displayed;
-        }
-        t.frames.push(sample);
-        busiest
+        let msaw = s.msaw.as_ref().map(|m| MsawFacts {
+            open: m.open.len() as u64,
+            closed: m.closed.len() as u64,
+            degraded: m.report != oa_safety::net::NetReport::Running,
+        });
+        let facts = FrameFacts {
+            ca_open: s.ca_open.len() as u64,
+            ca_closed: s.ca_closed.len() as u64,
+            msaw,
+            warnings: &s.warnings,
+        };
+        self.totals.add_frame(&facts, sample, second)
     }
 
     /// Writes the requested second's frame and, when this frame is the busiest so far, that one
@@ -799,6 +831,146 @@ mod tests {
             realtime_line(0, 3.0, 0),
             "stepped runtime time 0.0 s of 3.0 s wall for 1 s of traffic: real-time factor 3.00 wall/traffic (0.00 runtime-only)"
         );
+    }
+
+    fn facts<'a>(
+        ca_closed: u64,
+        msaw: Option<MsawFacts>,
+        warnings: &'a [String],
+    ) -> FrameFacts<'a> {
+        FrameFacts {
+            ca_open: 3,
+            ca_closed,
+            msaw,
+            warnings,
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_frame_adds_its_counts_peaks_and_warnings_to_the_totals() {
+        let mut t = ClipTotals::default();
+        let first = sample(0, 4, 0);
+        assert!(t.add_frame(&facts(2, None, &[]), first, 40));
+        assert_eq!((t.peak_tracks, t.peak_tracks_second), (100, 40));
+        assert_eq!(t.events_total, 10);
+        assert_eq!(t.step_ns_total, 2_500_000);
+        assert_eq!((t.ca_open_peak, t.ca_closed_total), (3, 2));
+        assert_eq!(t.msaw_frames, 0);
+        // The same track count is not busier; a larger one is.
+        let mut same = sample(1, 4, 0);
+        same.tracks = 100;
+        assert!(!t.add_frame(&facts(3, None, &[]), same, 41));
+        assert_eq!((t.peak_tracks, t.peak_tracks_second), (100, 40));
+        assert_eq!(t.ca_closed_total, 5);
+        let mut more = sample(2, 4, 0);
+        more.displayed = 9;
+        assert!(t.add_frame(&facts(0, None, &[]), more, 42));
+        assert_eq!(
+            (t.peak_tracks, t.peak_tracks_second, t.peak_tracks_displayed),
+            (102, 42, 9)
+        );
+        assert_eq!(t.events_total, 10 + 11 + 12);
+        assert_eq!(t.frames.len(), 3);
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_frames_msaw_report_is_counted_open_closed_and_degraded() {
+        let mut t = ClipTotals::default();
+        let msaw = |open, closed, degraded| {
+            Some(MsawFacts {
+                open,
+                closed,
+                degraded,
+            })
+        };
+        t.add_frame(&facts(0, msaw(2, 3, false), &[]), sample(0, 0, 0), 0);
+        assert_eq!(
+            (
+                t.msaw_frames,
+                t.msaw_open_peak,
+                t.msaw_closed_total,
+                t.msaw_degraded_frames
+            ),
+            (1, 2, 3, 0)
+        );
+        t.add_frame(&facts(0, msaw(1, 4, true), &[]), sample(1, 0, 0), 1);
+        t.add_frame(&facts(0, msaw(5, 2, true), &[]), sample(2, 0, 0), 2);
+        assert_eq!(
+            (
+                t.msaw_frames,
+                t.msaw_open_peak,
+                t.msaw_closed_total,
+                t.msaw_degraded_frames
+            ),
+            (3, 5, 9, 2)
+        );
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn warnings_are_counted_by_their_first_characters_and_kinds_stop_at_the_cap() {
+        let mut t = ClipTotals::default();
+        let long = format!("{}{}", "a".repeat(WARNING_KEY_CHARS), "tail");
+        let other = format!("{}{}", "a".repeat(WARNING_KEY_CHARS), "other");
+        t.add_frame(
+            &facts(0, None, &[long.clone(), other, "b".to_string()]),
+            sample(0, 0, 0),
+            0,
+        );
+        assert_eq!(t.warnings.len(), 2);
+        assert_eq!(t.warnings.get(&"a".repeat(WARNING_KEY_CHARS)), Some(&2));
+        assert_eq!(t.warnings.get("b"), Some(&1));
+        assert_eq!(t.last_warning, long);
+        // Fill the table to its cap with distinct kinds: the one that fits is kept, the next is not.
+        let mut t = ClipTotals::default();
+        let kinds: Vec<String> = (0..=MAX_WARNING_KINDS)
+            .map(|n| format!("kind{n:02}"))
+            .collect();
+        t.add_frame(&facts(0, None, &kinds), sample(0, 0, 0), 0);
+        assert_eq!(t.warnings.len(), MAX_WARNING_KINDS);
+        assert!(t.warnings.contains_key("kind23"));
+        assert!(!t.warnings.contains_key("kind24"));
+        // A kind already held still counts once the table is full.
+        t.add_frame(&facts(0, None, &["kind05".to_string()]), sample(1, 0, 0), 1);
+        assert_eq!(t.warnings.get("kind05"), Some(&2));
+        assert_eq!(t.last_warning, "kind05");
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_failed_feed_that_is_not_the_stop_fails_the_run() {
+        let failed = run_clip_events(&config(), |_| Err("the feed broke".to_string()));
+        assert_eq!(failed.err(), Some("the feed broke".to_string()));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_report_prints_the_frame_times_in_microseconds_and_the_run_header_and_body() {
+        let mut run = run_clip_events(&config(), feed_seconds(&[1])).unwrap();
+        run.totals.frames = vec![sample(0, 4, 0), sample(1, 5, 2)];
+        run.result.frames = run.totals.frames.clone();
+        run.result.config.seconds = 2;
+        let text = clip_report(&run, &config());
+        assert!(text
+            .contains("whole window frame compute us: min 2500  p50 2500  p99 2500  max 2500\n"));
+        let result = &run.result;
+        let header = crate::scale_run::report_header(result);
+        assert_eq!(
+            header,
+            format!(
+                "== {} variant: {} aircraft, seed {}, 2 s measured after 0 s warm-up, analysis only ==\n",
+                result.config.load.variant.name(),
+                result.config.load.aircraft,
+                result.config.load.seed
+            )
+        );
+        let body = report_body(result);
+        assert!(body.lines().next().unwrap().contains("frame compute ms"));
+        assert!(body.contains("p50 2.5"));
+        assert_eq!(crate::scale_run::report(result), format!("{header}{body}"));
+        assert!(text.contains(&body));
     }
 
     type Summary = Result<Option<NormalizedStreamSummary>, String>;
