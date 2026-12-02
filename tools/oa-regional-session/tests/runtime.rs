@@ -1559,6 +1559,12 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
         text.replace_range(i..to, "gw: X");
     }
+    // The first-report counters are new frame fields, not a change of any recorded output: the text
+    // is hashed without them, so the recorded values stand.
+    if let Some(i) = text.find("first_reports_shown: ") {
+        let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
+        text.replace_range(i..to, "");
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),
