@@ -9,6 +9,10 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Exposes the unskipped probe path, the reference the skipping path is tested against.
+probe-oracle = []
+
 [dependencies]
 # Workspace crates, not outside dependencies (RULESET F1); all core.
 oa-geo = { path = "../oa-geo" }

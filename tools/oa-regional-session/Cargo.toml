@@ -100,6 +100,8 @@ name = "oa-regional-console"
 path = "src/bin/regional-console.rs"
 
 [dev-dependencies]
+# The unskipped probe path, the reference the skipping probe is compared with on generated pairs.
+oa-ca = { path = "../../crates/oa-ca", features = ["probe-oracle"] }
 # F1a: construct the WGS84 ellipsoid for the real traffic-renderer declutter regression.
 oa-geo = { path = "../../crates/oa-geo" }
 oa-truth = { path = "../../crates/oa-truth" }

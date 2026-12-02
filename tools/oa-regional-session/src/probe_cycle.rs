@@ -52,7 +52,10 @@ const WORST_PAIR_SAMPLES: u64 = PROBE_MAX_SAMPLES as u64;
 /// optimized profile on the development laptop: two flights that each file 255 route vertices
 /// inside the 20-minute horizon, so the pair's timeline holds 551 samples. Measured at 3.5 ms by
 /// `measure_pair_cost` (the flights' predictor work is done once per flight, not per pair; what
-/// remains is the probe's three geodesic solves per timeline segment); 3,600 us is taken.
+/// remains is the probe's three geodesic solves per timeline segment); 3,600 us is taken. The
+/// probe skips a segment the two flights cannot be close in (`oa_ca::probe_bound`), but these two
+/// fly 220 m apart for the whole horizon, so no segment can be skipped: skipping lowers the typical
+/// pair's cost, never this worst case, and the worst case is what the budget below is derived from.
 const WORST_PAIR_COST_US: u64 = 3_600;
 /// Cost of one sample on a pair's timeline: the worst pair's cost over its samples, rounded up.
 const SAMPLE_COST_US: u64 = WORST_PAIR_COST_US.div_ceil(WORST_PAIR_SAMPLES);
@@ -1092,6 +1095,7 @@ mod tests {
     use super::*;
     use crate::conflict_probe::{probe_active_pair, sample_active_trajectory};
     use oa_airspace::core::geom::build_area_e7;
+    use oa_ca::probe::ProbeResult;
     use oa_flight::trajectory::*;
 
     const NO_VOLUMES: &[SuaVolume] = &[];
@@ -2449,17 +2453,21 @@ mod tests {
     #[ignore]
     fn measure_pair_cost() {
         use std::time::Instant;
-        for (label, vertices) in [
-            ("no vertices", 0usize),
-            ("64 vertices each", 64),
-            ("255 vertices each", 255),
+        // Flights 220 m apart for the whole horizon (nothing can be skipped: the worst pair) and
+        // flights 55 km apart (most segments skipped).
+        for (label, vertices, apart_e7) in [
+            ("no vertices", 0usize, 20_000),
+            ("64 vertices each", 64, 20_000),
+            ("255 vertices each", 255, 20_000),
+            ("no vertices far", 0, 5_000_000),
+            ("255 vertices far", 255, 5_000_000),
         ] {
             let a_route = vertex_route(vertices, 0);
             let b_route = vertex_route(vertices, 21_000);
             let mut a_spec = spec(1, 0, 1_000_000);
             let mut b_spec = spec(2, 0, 1_000_000);
             a_spec.lat_e7 = 0;
-            b_spec.lat_e7 = 20_000;
+            b_spec.lat_e7 = apart_e7;
             let mut a = flight_of(&a_spec, &a_route);
             let mut b = flight_of(&b_spec, &b_route);
             a.route_cursor.as_mut().unwrap().next_fix = a_route[0].fix;
@@ -2507,8 +2515,21 @@ mod tests {
                 last = Some(probe_active_pair(&a, &b, &mut scratch));
             }
             let together = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            // The probe alone on the merged trajectories, solving every segment and skipping.
+            let (merged_a, merged_b) = crate::conflict_probe::merged_pair(&scratch);
+            let started = Instant::now();
+            for _ in 0..reps {
+                last = Some(oa_ca::probe::probe_pair_unskipped(merged_a, merged_b));
+            }
+            let unskipped = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            let started = Instant::now();
+            for _ in 0..reps {
+                last = Some(oa_ca::probe::probe_pair(merged_a, merged_b));
+            }
+            let skipping = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
+            let (_, skips) = oa_ca::probe::probe_pair_counting_skips(merged_a, merged_b);
             eprintln!(
-                "{label:18}: sample one flight {sample:7.3} ms, pair on sampled flights {pair:7.3} ms, pair sampling both {together:7.3} ms, merged samples {}, status {:?}",
+                "{label:18}: sample one flight {sample:7.3} ms, pair on sampled flights {pair:7.3} ms, pair sampling both {together:7.3} ms, probe alone unskipped {unskipped:7.3} ms and skipping {skipping:7.3} ms ({skips} skipped), merged samples {}, status {:?}",
                 table[0].sample_count,
                 last.unwrap().status,
             );
@@ -2869,6 +2890,114 @@ mod tests {
         assert!(passed_loss >= 5_000, "{passed_loss}");
         assert!(always_admitted >= 1_000, "{always_admitted}");
         assert!(tight_clears >= 1_000, "{tight_clears}");
+    }
+
+    /// A pair for the skipping test: two flights on random headings and speeds, the second a few
+    /// to a couple of hundred kilometres away, so some pairs converge in the middle of the
+    /// horizon, some only come near at one end and some never meet.
+    fn wide_pair(rng: &mut Lcg) -> [(Spec, [RoutePoint; 1]); 2] {
+        let lat = rng.between(-600_000_000, 600_000_000);
+        let lon = rng.between(-1_000_000_000, 1_000_000_000);
+        let alt = rng.between(10_000, 35_000);
+        let cos_lat = (lat as f64 / 1e7).to_radians().cos();
+        let apart_m = rng.between(2_000, 200_000) as f64;
+        let bearing = (rng.between(0, 359) as f64).to_radians();
+        let (north, east) = (apart_m * bearing.cos(), apart_m * bearing.sin());
+        let other_lat = lat + lat_e7_of(north);
+        let other_lon = lon + (east / (111_190.0 * cos_lat) * 1e7) as i64;
+        let rate = |rng: &mut Lcg| rng.between(-2, 2) * 1_000;
+        let (rate_a, rate_b) = (rate(rng), rate(rng));
+        // Point the second flight back across the first's track half the time, so the pair
+        // converges, and otherwise at random.
+        let heading_a = rng.between(0, 359) as f64;
+        let heading_b = if rng.between(0, 1) == 0 {
+            (bearing.to_degrees() + 180.0 + rng.between(-25, 25) as f64).rem_euclid(360.0)
+        } else {
+            rng.between(0, 359) as f64
+        };
+        let heading_a = if rng.between(0, 1) == 0 {
+            bearing.to_degrees() + rng.between(-25, 25) as f64
+        } else {
+            heading_a
+        };
+        [
+            heading_flight(1, lat, lon, heading_a, rng.between(100, 250), alt, rate_a),
+            heading_flight(
+                2,
+                other_lat,
+                other_lon,
+                heading_b,
+                rng.between(100, 250),
+                alt + rng.between(-1_500, 1_500),
+                rate_b,
+            ),
+        ]
+    }
+
+    // Skipping a segment never changes what the probe returns: every field of the result, the
+    // floats to the bit, equals the result of solving every segment, on the property test's
+    // 100,000 pairs and 40,000 pairs that start further apart. Reports how often a segment is
+    // skipped, so the test is known to exercise skipping.
+    // REQ: OA-REG-061
+    #[test]
+    fn skipping_segments_never_changes_the_probes_result() {
+        fn same(a: &ProbeResult, b: &ProbeResult) -> bool {
+            a.status == b.status
+                && a.refusal == b.refusal
+                && a.examined_segments == b.examined_segments
+                && a.first_gufi == b.first_gufi
+                && a.first_aircraft_address == b.first_aircraft_address
+                && a.second_gufi == b.second_gufi
+                && a.second_aircraft_address == b.second_aircraft_address
+                && a.first_loss_ms == b.first_loss_ms
+                && a.cpa_ms == b.cpa_ms
+                && a.cpa_horizontal_m.to_bits() == b.cpa_horizontal_m.to_bits()
+                && a.cpa_vertical_ft.to_bits() == b.cpa_vertical_ft.to_bits()
+                && a.reserved_header == b.reserved_header
+                && a.reserved_tail == b.reserved_tail
+        }
+        let mut scratch = ConflictProbeScratch::new();
+        let (mut pairs, mut with_skips, mut skipped, mut examined) = (0u32, 0u32, 0u64, 0u64);
+        let (mut loss, mut clear, mut unavailable) = (0u32, 0u32, 0u32);
+        for (seed, rounds) in [(0x5e6_0001u64, 100_000u32), (0x5e6_0002, 40_000)] {
+            let mut rng = Lcg(seed);
+            for round in 0..rounds {
+                let pair = if seed == 0x5e6_0001 {
+                    property_pair(&mut rng, round)
+                } else {
+                    wide_pair(&mut rng)
+                };
+                let inputs = [
+                    flight_of(&pair[0].0, &pair[0].1),
+                    flight_of(&pair[1].0, &pair[1].1),
+                ];
+                let (got, want, skips) = crate::conflict_probe::probe_active_pair_against_unskipped(
+                    &inputs[0],
+                    &inputs[1],
+                    &mut scratch,
+                );
+                assert!(
+                    same(&got, &want),
+                    "seed {seed:x} round {round} (mode {}): {got:?} against {want:?}",
+                    round % 7
+                );
+                pairs += 1;
+                with_skips += u32::from(skips > 0);
+                skipped += skips as u64;
+                examined += u64::from(want.examined_segments);
+                match want.status {
+                    ProbeStatus::Loss => loss += 1,
+                    ProbeStatus::Clear => clear += 1,
+                    ProbeStatus::Unavailable => unavailable += 1,
+                }
+            }
+        }
+        eprintln!(
+            "skipping property: {pairs} pairs identical ({loss} loss, {clear} clear, {unavailable} refused); {with_skips} pairs skipped at least one segment, {skipped} of {examined} segments skipped"
+        );
+        assert!(loss >= 20_000 && clear >= 20_000, "{loss} {clear}");
+        assert!(with_skips >= 20_000, "{with_skips}");
+        assert!(skipped * 20 >= examined, "{skipped} of {examined}");
     }
 
     // Paths that overlap in the plane but are never together are counted as prefiltered by segment

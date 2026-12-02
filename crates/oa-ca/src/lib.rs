@@ -55,6 +55,7 @@ mod cycle;
 mod grid;
 mod preset;
 pub mod probe;
+mod probe_bound;
 pub mod solve;
 mod state;
 mod types;

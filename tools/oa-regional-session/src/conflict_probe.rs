@@ -565,6 +565,28 @@ pub fn probe_active_pair(
     )
 }
 
+/// `probe_active_pair`, the same pair solved in every segment, and how many segments the first
+/// skipped. The pair's merged trajectories are left in the scratch by the first call.
+#[cfg(test)]
+pub(crate) fn probe_active_pair_against_unskipped(
+    a: &t::TrajectoryIssueInput<'_>,
+    b: &t::TrajectoryIssueInput<'_>,
+    scratch: &mut ConflictProbeScratch,
+) -> (ProbeResult, ProbeResult, usize) {
+    let skipping = probe_active_pair(a, b, scratch);
+    let (_, skipped) =
+        oa_ca::probe::probe_pair_counting_skips(&scratch.trajectory_a, &scratch.trajectory_b);
+    let unskipped =
+        oa_ca::probe::probe_pair_unskipped(&scratch.trajectory_a, &scratch.trajectory_b);
+    (skipping, unskipped, skipped)
+}
+
+/// The merged trajectories the last pair probe compared, for measuring the probe alone.
+#[cfg(test)]
+pub(crate) fn merged_pair(scratch: &ConflictProbeScratch) -> (&ProbeTrajectory, &ProbeTrajectory) {
+    (&scratch.trajectory_a, &scratch.trajectory_b)
+}
+
 /// Evaluate a detached amendment for `trial_side` (0 or 1) against the other active plan.
 /// `active_a` and `active_b` are never mutated or replaced by the candidate.
 pub fn probe_trial_plan(

@@ -7,6 +7,7 @@
 
 use oa_geo::{wgs84, LatLon};
 
+use crate::probe_bound::{segment_floor, SegmentFloor};
 use crate::solve::{
     closest_time, horizontal_miss, horizontal_span, meet, vertical_miss, vertical_span,
 };
@@ -191,22 +192,23 @@ fn first_inside_ms(start_ms: i64, seconds: f64) -> Option<i64> {
     start_ms.checked_add(offset as i64)
 }
 
-/// Compare two forecasts emitted by the shared issue-time predictor. The local chart is
-/// azimuthal-equidistant from the first aircraft at each segment start. Segment velocity is the
-/// straight line between adjacent shared knots; CPA is quantized to the nearest millisecond, ties
-/// away from zero, and the first strict loss is the first integer millisecond after its boundary.
-/// This is a probe over predictor knots, not an independent trajectory predictor.
-pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
+/// Validate the pair and return its sample count, or the refusal.
+fn checked_count(a: &ProbeTrajectory, b: &ProbeTrajectory) -> Result<usize, ProbeResult> {
     if !identity_ok(a) || !identity_ok(b) {
-        return result(
+        return Err(result(
             a,
             b,
             ProbeStatus::Unavailable,
             ProbeRefusal::InvalidIdentity,
-        );
+        ));
     }
     if a.gufi == b.gufi || a.aircraft_address == b.aircraft_address {
-        return result(a, b, ProbeStatus::Unavailable, ProbeRefusal::SameAircraft);
+        return Err(result(
+            a,
+            b,
+            ProbeStatus::Unavailable,
+            ProbeRefusal::SameAircraft,
+        ));
     }
     let count = usize::from(a.sample_count);
     if a.reserved_sample_count != [0; 6]
@@ -218,20 +220,20 @@ pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
         || !time_axis_ok(b, count)
         || a.time_ms.get(..count) != b.time_ms.get(..count)
     {
-        return result(
+        return Err(result(
             a,
             b,
             ProbeStatus::Unavailable,
             ProbeRefusal::InvalidTimeAxis,
-        );
+        ));
     }
     if !position_ok(a, count) || !position_ok(b, count) {
-        return result(
+        return Err(result(
             a,
             b,
             ProbeStatus::Unavailable,
             ProbeRefusal::InvalidPosition,
-        );
+        ));
     }
     if a.altitude_ft
         .get(..count)
@@ -240,13 +242,298 @@ pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
             .get(..count)
             .is_none_or(|values| values.contains(&i32::MIN))
     {
-        return result(
+        return Err(result(
             a,
             b,
             ProbeStatus::Unavailable,
             ProbeRefusal::UnknownAltitude,
-        );
+        ));
     }
+    Ok(count)
+}
+
+/// Compare two forecasts emitted by the shared issue-time predictor. The local chart is
+/// azimuthal-equidistant from the first aircraft at each segment start. Segment velocity is the
+/// straight line between adjacent shared knots; CPA is quantized to the nearest millisecond, ties
+/// away from zero, and the first strict loss is the first integer millisecond after its boundary.
+/// This is a probe over predictor knots, not an independent trajectory predictor.
+///
+/// A segment is not solved when it provably cannot change any value this returns: it cannot hold
+/// a loss, it cannot refuse, and its closest approach cannot beat another segment's (see
+/// `probe_bound`). The result equals the one that solves every segment ([`probe_pair_unskipped`]).
+pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
+    match checked_count(a, b) {
+        Ok(count) => probe_segments(a, b, count).0,
+        Err(refused) => refused,
+    }
+}
+
+/// [`probe_pair`] and how many of its segments were skipped, for tests that check skipping happens.
+#[cfg(any(test, feature = "probe-oracle"))]
+pub fn probe_pair_counting_skips(a: &ProbeTrajectory, b: &ProbeTrajectory) -> (ProbeResult, usize) {
+    match checked_count(a, b) {
+        Ok(count) => probe_segments(a, b, count),
+        Err(refused) => (refused, 0),
+    }
+}
+
+/// The solved geometry of one segment: the relative position and velocity in the local chart
+/// (metres, metres per second), the vertical separation and rate (feet, feet per second).
+#[derive(Clone, Copy)]
+struct Segment {
+    time0: i64,
+    duration_ms: i64,
+    duration_s: f64,
+    rx: f64,
+    ry: f64,
+    vx: f64,
+    vy: f64,
+    dz: f64,
+    dvz: f64,
+}
+
+/// Solve segment `index` (the three geodesic inverse problems) and check what it needs. The
+/// refusals and their order are the probe's.
+fn solve_segment(
+    a: &ProbeTrajectory,
+    b: &ProbeTrajectory,
+    index: usize,
+) -> Result<Segment, ProbeRefusal> {
+    let (
+        Some(&alat0),
+        Some(&alon0),
+        Some(&alat1),
+        Some(&alon1),
+        Some(&blat0),
+        Some(&blon0),
+        Some(&blat1),
+        Some(&blon1),
+    ) = (
+        a.lat_e7.get(index),
+        a.lon_e7.get(index),
+        a.lat_e7.get(index + 1),
+        a.lon_e7.get(index + 1),
+        b.lat_e7.get(index),
+        b.lon_e7.get(index),
+        b.lat_e7.get(index + 1),
+        b.lon_e7.get(index + 1),
+    )
+    else {
+        return Err(ProbeRefusal::InvalidPosition);
+    };
+    let (Some(&time0), Some(&time1), Some(&aa0), Some(&aa1), Some(&ba0), Some(&ba1)) = (
+        a.time_ms.get(index),
+        a.time_ms.get(index + 1),
+        a.altitude_ft.get(index),
+        a.altitude_ft.get(index + 1),
+        b.altitude_ft.get(index),
+        b.altitude_ft.get(index + 1),
+    ) else {
+        return Err(ProbeRefusal::InvalidPosition);
+    };
+    let (Ok(a0), Ok(a1), Ok(b0), Ok(b1)) = (
+        LatLon::new(f64::from(alat0) * 1e-7, f64::from(alon0) * 1e-7),
+        LatLon::new(f64::from(alat1) * 1e-7, f64::from(alon1) * 1e-7),
+        LatLon::new(f64::from(blat0) * 1e-7, f64::from(blon0) * 1e-7),
+        LatLon::new(f64::from(blat1) * 1e-7, f64::from(blon1) * 1e-7),
+    ) else {
+        return Err(ProbeRefusal::InvalidPosition);
+    };
+    let (Some((bx0, by0)), Some((ax1, ay1)), Some((bx1, by1))) =
+        (local(a0, b0), local(a0, a1), local(a0, b1))
+    else {
+        return Err(ProbeRefusal::ProjectionOutOfBounds);
+    };
+    let duration_ms = time1 - time0;
+    let duration_s = duration_ms as f64 / 1_000.0;
+    let (rx, ry) = (bx0, by0);
+    let (avx, avy) = (ax1 / duration_s, ay1 / duration_s);
+    let (bvx, bvy) = ((bx1 - bx0) / duration_s, (by1 - by0) / duration_s);
+    let (vx, vy) = (bvx - avx, bvy - avy);
+    if ![rx, ry, vx, vy].iter().all(|v| v.is_finite())
+        || rx.abs() > 1_000_000.0
+        || ry.abs() > 1_000_000.0
+        || vx.abs() > 4_000.0
+        || vy.abs() > 4_000.0
+    {
+        return Err(ProbeRefusal::ProjectionOutOfBounds);
+    }
+    let dz = f64::from(ba0) - f64::from(aa0);
+    let dz_end = f64::from(ba1) - f64::from(aa1);
+    let dvz = (dz_end - dz) / duration_s;
+    if dz.abs() > 1_000_000.0 || dz_end.abs() > 1_000_000.0 || dvz.abs() > 2_000.0 {
+        return Err(ProbeRefusal::ProjectionOutOfBounds);
+    }
+    Ok(Segment {
+        time0,
+        duration_ms,
+        duration_s,
+        rx,
+        ry,
+        vx,
+        vy,
+        dz,
+        dvz,
+    })
+}
+
+/// Fold one solved segment into `out`: its first loss, and its closest approach when it beats
+/// `best_cpa_m`. Returns the segment's horizontal miss.
+fn fold_segment(
+    out: &mut ProbeResult,
+    best_cpa_m: &mut f64,
+    segment: &Segment,
+) -> Result<f64, ProbeRefusal> {
+    let Segment {
+        time0,
+        duration_ms,
+        duration_s,
+        rx,
+        ry,
+        vx,
+        vy,
+        dz,
+        dvz,
+    } = *segment;
+    if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, PROBE_HORIZONTAL_M, duration_s) {
+        if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
+            if let Some(loss) = meet(&horizontal, &vertical) {
+                let loss_offset_ms = if loss.now {
+                    Some(0)
+                } else {
+                    match first_inside_ms(0, loss.lo) {
+                        Some(value) if value <= duration_ms => Some(value),
+                        Some(_) => None,
+                        None => return Err(ProbeRefusal::InvalidTimeAxis),
+                    }
+                };
+                if let Some(loss_offset_ms) = loss_offset_ms {
+                    let Some(loss_ms) = time0.checked_add(loss_offset_ms) else {
+                        return Err(ProbeRefusal::InvalidTimeAxis);
+                    };
+                    if out.first_loss_ms == NO_PROBE_TIME_MS || loss_ms < out.first_loss_ms {
+                        out.first_loss_ms = loss_ms;
+                    }
+                }
+            }
+        }
+    }
+    let tc = closest_time(rx, ry, vx, vy, duration_s);
+    let hm = horizontal_miss(rx, ry, vx, vy, duration_s);
+    let vm = vertical_miss(dz, dvz, duration_s);
+    if !hm.is_finite() || !vm.is_finite() || hm < 0.0 || vm < 0.0 {
+        return Err(ProbeRefusal::ProjectionOutOfBounds);
+    }
+    if hm < *best_cpa_m {
+        let Some(cpa) = quantized_time_ms(time0, tc) else {
+            return Err(ProbeRefusal::InvalidTimeAxis);
+        };
+        *best_cpa_m = hm;
+        out.cpa_ms = cpa;
+        out.cpa_horizontal_m = hm;
+        out.cpa_vertical_ft = (dz + dvz * tc).abs();
+    }
+    out.examined_segments = out.examined_segments.saturating_add(1);
+    Ok(hm)
+}
+
+/// The smallest closest approach found so far, with the segment it is in, for deciding which
+/// segments cannot beat it. The probe keeps the first segment of the smallest miss.
+#[derive(Clone, Copy)]
+struct Known {
+    miss_m: f64,
+    index: usize,
+}
+
+impl Known {
+    fn note(&mut self, miss_m: f64, index: usize) {
+        if miss_m < self.miss_m || (miss_m == self.miss_m && index < self.index) {
+            *self = Known { miss_m, index };
+        }
+    }
+
+    /// True when a segment at `index` whose miss is at least `floor_m` cannot be the probe's
+    /// closest approach: it misses by more, or by the same with a later segment holding it.
+    fn beats(&self, floor_m: f64, index: usize) -> bool {
+        floor_m > self.miss_m || (floor_m == self.miss_m && index > self.index)
+    }
+}
+
+/// The result, and how many segments were skipped.
+fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (ProbeResult, usize) {
+    let unavailable = |refusal| (result(a, b, ProbeStatus::Unavailable, refusal), 0);
+    let segments = count - 1;
+    let mut floors = [None::<SegmentFloor>; PROBE_MAX_SAMPLES - 1];
+    // The segment with the smallest floor is the likeliest closest approach: solve it first, so
+    // every other segment can be tested against a real miss.
+    let mut lowest: Option<(usize, f64)> = None;
+    for (index, slot) in floors.iter_mut().enumerate().take(segments) {
+        *slot = segment_floor(a, b, index);
+        if let Some(floor) = slot {
+            if lowest.is_none_or(|(_, low)| floor.horizontal_m < low) {
+                lowest = Some((index, floor.horizontal_m));
+            }
+        }
+    }
+    let mut known = Known {
+        miss_m: f64::INFINITY,
+        index: usize::MAX,
+    };
+    // A refusal in the seed is ignored here and found in its turn, in segment order.
+    let seed = lowest.and_then(|(index, _)| {
+        let segment = solve_segment(a, b, index).ok()?;
+        let miss = horizontal_miss(
+            segment.rx,
+            segment.ry,
+            segment.vx,
+            segment.vy,
+            segment.duration_s,
+        );
+        miss.is_finite().then(|| {
+            known.note(miss, index);
+            (index, segment)
+        })
+    });
+    let mut out = result(a, b, ProbeStatus::Clear, ProbeRefusal::None);
+    let mut best_cpa_m = f64::INFINITY;
+    let mut skipped = 0usize;
+    for (index, floor) in floors.iter().enumerate().take(segments) {
+        let seeded = seed.filter(|(seeded, _)| *seeded == index).map(|(_, s)| s);
+        if seeded.is_none() {
+            if let Some(floor) = floor {
+                if floor.cannot_lose() && known.beats(floor.horizontal_m, index) {
+                    out.examined_segments = out.examined_segments.saturating_add(1);
+                    skipped += 1;
+                    continue;
+                }
+            }
+        }
+        let segment = match seeded {
+            Some(segment) => segment,
+            None => match solve_segment(a, b, index) {
+                Ok(segment) => segment,
+                Err(refusal) => return unavailable(refusal),
+            },
+        };
+        match fold_segment(&mut out, &mut best_cpa_m, &segment) {
+            Ok(miss) => known.note(miss, index),
+            Err(refusal) => return unavailable(refusal),
+        }
+    }
+    if out.first_loss_ms != NO_PROBE_TIME_MS {
+        out.status = ProbeStatus::Loss;
+    }
+    (out, skipped)
+}
+
+/// The reference path of [`probe_pair`]: every segment is solved. Kept so tests can prove that
+/// skipping a segment never changes a result.
+#[cfg(any(test, feature = "probe-oracle"))]
+pub fn probe_pair_unskipped(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
+    let count = match checked_count(a, b) {
+        Ok(count) => count,
+        Err(refused) => return refused,
+    };
     let mut out = result(a, b, ProbeStatus::Clear, ProbeRefusal::None);
     let mut best_cpa_m = f64::INFINITY;
     for index in 0..(count - 1) {
@@ -555,5 +842,53 @@ mod tests {
         let shifted_result = probe_pair(&a, &shifted);
         assert_eq!(shifted_result.status, ProbeStatus::Unavailable);
         assert_eq!(shifted_result.refusal, ProbeRefusal::InvalidTimeAxis);
+    }
+
+    // Segments that cannot hold a loss or beat the closest approach are skipped, and nothing the
+    // probe returns changes: not the closest approach (the first of equal ones), not the loss, not
+    // the count of segments examined.
+    // REQ: OA-ENC-023
+    #[test]
+    fn skipped_segments_leave_every_value_as_solving_them_gives() {
+        let a = trajectory(1, 1, [0; 4], [10_000; 4]);
+        // Far, close from sample 10 to 20 at a constant separation, then far again: the flat
+        // bottom ties every segment in it, so the first holds the closest approach.
+        let flat = trajectory(
+            2,
+            2,
+            [3_000_000, 1_000_000, 1_000_000, 3_000_000],
+            [10_000; 4],
+        );
+        let (out, skipped) = probe_pair_counting_skips(&a, &flat);
+        assert_eq!(out, probe_pair_unskipped(&a, &flat));
+        assert_eq!(out.status, ProbeStatus::Clear);
+        assert_eq!(out.examined_segments, 40);
+        assert_eq!(out.cpa_ms, a.time_ms[10]);
+        assert!(skipped >= 20, "{skipped}");
+        // The same with a loss at the bottom: the loss and its time are kept.
+        let close = trajectory(2, 2, [3_000_000, 50_000, 50_000, 3_000_000], [10_000; 4]);
+        let (out, skipped) = probe_pair_counting_skips(&a, &close);
+        assert_eq!(out, probe_pair_unskipped(&a, &close));
+        assert_eq!(out.status, ProbeStatus::Loss);
+        assert_eq!(out.first_loss_ms, 1_220_491);
+        assert!(skipped >= 15, "{skipped}");
+        // Far apart and drawing further apart, at different altitudes: only the nearest segments are solved.
+        let far = trajectory(
+            2,
+            2,
+            [9_000_000, 12_000_000, 14_000_000, 16_000_000],
+            [30_000; 4],
+        );
+        let (out, skipped) = probe_pair_counting_skips(&a, &far);
+        assert_eq!(out, probe_pair_unskipped(&a, &far));
+        assert_eq!(out.examined_segments, 40);
+        assert_eq!(skipped, 36);
+        // A refusal in a segment is still found, and nothing is skipped past it that matters.
+        let mut bad = flat;
+        bad.altitude_ft[5] = 2_000_000_000;
+        let (out, _) = probe_pair_counting_skips(&a, &bad);
+        assert_eq!(out, probe_pair_unskipped(&a, &bad));
+        assert_eq!(out.refusal, ProbeRefusal::ProjectionOutOfBounds);
+        assert_eq!(out.examined_segments, 0);
     }
 }
