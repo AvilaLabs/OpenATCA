@@ -535,10 +535,14 @@ fn the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items() {
     );
 }
 
+fn refused_input_notice_with_rows_for_test(lines: &[String]) -> Option<String> {
+    refused_input_notice_with_rows(lines, None, 0)
+}
+
 // REQ: OA-REG-018
 #[test]
 fn the_strip_line_names_the_flight_and_the_reason_and_is_absent_when_nothing_was_refused() {
-    assert_eq!(refused_input_notice(&[]), None);
+    assert_eq!(refused_input_notice_with_rows_for_test(&[]), None);
     let route = filed_route(1, 1, 7);
     assert_eq!(
         refused_item_line(&route, oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
@@ -550,11 +554,11 @@ fn the_strip_line_names_the_flight_and_the_reason_and_is_absent_when_nothing_was
     );
     let line = refused_item_line(&route, oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID);
     assert_eq!(
-        refused_input_notice(std::slice::from_ref(&line)).as_deref(),
+        refused_input_notice_with_rows_for_test(std::slice::from_ref(&line)).as_deref(),
         Some("REFUSED PLAN00000001 ROUTE REFUSED")
     );
     assert_eq!(
-        refused_input_notice(&[line.clone(), line.clone(), line]).as_deref(),
+        refused_input_notice_with_rows_for_test(&[line.clone(), line.clone(), line]).as_deref(),
         Some("REFUSED PLAN00000001 ROUTE REFUSED +2")
     );
     // A flight operation is named by its aircraft.

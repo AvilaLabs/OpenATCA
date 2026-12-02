@@ -1987,17 +1987,11 @@ fn nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged() {
 // REQ: OA-REG-018
 #[test]
 fn unresolvable_fix_and_unusable_key_are_set_aside_without_losing_the_batch() {
-    for (route, gufi, reason) in [(
-        "FIX:NOSUCH:K1:1:- DCT:FIXB:K1:1:-",
-        3_u128,
+    run_with_and_without(
+        synthetic_model().unwrap(),
+        bad_plan_row(3, 3, 0xabc103, "FIX:NOSUCH:K1:1:- DCT:FIXB:K1:1:-"),
         oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
-    )] {
-        run_with_and_without(
-            synthetic_model().unwrap(),
-            bad_plan_row(3, gufi, 0xabc103, route),
-            reason,
-        );
-    }
+    );
     // A route with no usable full key (the row parser refuses a zero identifier, so a caller that
     // builds the event itself): set aside alone, with no fence, and the batch is not refused.
     let mut keyless = bad_plan_row(3, 3, 0xabc103, ROUTE);

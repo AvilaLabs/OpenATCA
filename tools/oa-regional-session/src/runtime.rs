@@ -1368,11 +1368,9 @@ fn refused_item_line(event: &crate::input::NormalizedEvent, reasons: u16) -> Str
 
 /// The strip line for the items set aside this frame: the first one by name and reason, and how
 /// many more. `None` when nothing was refused, so a clean frame draws exactly what it always did.
-fn refused_input_notice(lines: &[String]) -> Option<String> {
-    refused_input_notice_with_rows(lines, None, 0)
-}
-
-/// As [`refused_input_notice`], with the rows set aside before the frame ahead of its items.
+/// The strip line for the items set aside this frame, after any rows set aside before it: the first
+/// one by name and reason, and how many more. `None` when nothing was refused, so a clean frame
+/// draws exactly what it always did.
 fn refused_input_notice_with_rows(
     lines: &[String],
     row_first: Option<&String>,
