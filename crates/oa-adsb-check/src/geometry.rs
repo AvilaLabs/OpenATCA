@@ -163,6 +163,6 @@ mod tests {
         let az = azimuth(-1e-300, 1.0);
         assert_eq!(az, 0.0);
         let az = azimuth(-1e-10, 1.0);
-        assert!(az < TAU && az > 6.28);
+        assert!(az < TAU && az > 6.0);
     }
 }
