@@ -826,13 +826,22 @@ impl<R: Read> Hashed<R> {
 
     /// Reads what is left of the file through the hash, and gives its length and digest.
     pub(crate) fn finish(mut self) -> std::io::Result<(u64, [u8; 32])> {
-        // Every pass takes at least a byte, so the passes the limit allows are all there can be.
-        for _ in 0..=self.limit.saturating_add(1) {
+        // A file's reads give 4096 bytes or more a pass until its end, so a pass count past the limit
+        // over that is a reader that does not end: refused, not waited for.
+        let mut ended = false;
+        for _ in 0..self.limit / 4096 + 2 {
             let n = self.fill_buf()?.len();
             if n == 0 {
+                ended = true;
                 break;
             }
             self.consume(n);
+        }
+        if !ended {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the file did not end within its limit",
+            ));
         }
         Ok((self.len, self.hasher.finalize()))
     }
