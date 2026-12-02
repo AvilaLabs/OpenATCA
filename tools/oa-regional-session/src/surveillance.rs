@@ -798,6 +798,23 @@ pub(crate) struct FirstReport {
     source_ns: i64,
 }
 
+/// What the first-report symbols did: drawn in this frame, and (session totals) aged out
+/// unconfirmed, and refused by a full table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstReportStats {
+    pub shown: u32,
+    pub expired: u64,
+    pub overflow: u64,
+}
+
+fn first_report_stats(s: &Surveillance) -> FirstReportStats {
+    FirstReportStats {
+        shown: s.first_reports_shown,
+        expired: s.first_reports_expired,
+        overflow: s.first_reports_overflow,
+    }
+}
+
 /// GUESS: how long a first-report symbol stays without confirmation, 60 s. It is above the 54 s
 /// p99 time to the second report measured on the 13 Nov hour; not a derived value.
 pub const FIRST_REPORT_LIFETIME_NS: i64 = 60 * SECOND_NS;
@@ -821,14 +838,20 @@ pub fn surveillance_set_first_reports(s: &mut Surveillance, enabled: bool) {
 /// evicts another aircraft.
 fn note_first_report(
     s: &mut Surveillance,
-    address: u32,
-    report: FirstReport,
+    event: &NormalizedEvent,
+    (lat_e7, lon_e7): (i32, i32),
     before: &TrackerStats,
     after: &TrackerStats,
 ) {
     if !s.first_reports_enabled {
         return;
     }
+    let address = event.identity.aircraft_address;
+    let report = FirstReport {
+        lat_e7,
+        lon_e7,
+        source_ns: event.source_ns,
+    };
     if after.confirmed > before.confirmed {
         s.first_reports.remove(&address);
     }
@@ -1355,12 +1378,8 @@ pub struct SurveillanceFrame {
     /// Tentative (not yet confirmed) tracks at this frame's time: reports the tracker holds but
     /// has not yet confirmed, so they are not in `tracks`.
     pub tentative_tracks: u32,
-    /// Unconfirmed first-report symbols drawn in this frame (display only).
-    pub first_reports_shown: u32,
-    /// First reports that aged out unconfirmed, and first reports a full table could not hold
-    /// (session totals).
-    pub first_reports_expired: u64,
-    pub first_reports_overflow: u64,
+    /// The first-report symbols: display only, never in `tracks`.
+    pub first_reports: FirstReportStats,
     pub ground_transitions_applied: u64,
     pub ground_transitions_unmatched: u64,
     pub ground_transitions_stale: u64,
@@ -2320,17 +2339,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             // identity. A source timestamp from the previous generation must not make a
             // restarted filter's older observation appear younger. Re-filtering is handled
             // conservatively: only this accepted altitude can seed new freshness evidence.
-            note_first_report(
-                s,
-                event.identity.aircraft_address,
-                FirstReport {
-                    lat_e7: latitude_e7,
-                    lon_e7: longitude_e7,
-                    source_ns: event.source_ns,
-                },
-                &before,
-                &after,
-            );
+            note_first_report(s, event, (latitude_e7, longitude_e7), &before, &after);
             if after.time_steps_back > before.time_steps_back {
                 s.first_reports.clear();
                 s.baro_seen.clear();
@@ -3003,6 +3012,7 @@ fn prepare_current_frame_rows(
             &mut prepared,
         )?;
     }
+    settle_first_reports(s, time_ns, &prepared.live_now);
     Ok(prepared)
 }
 
@@ -4018,8 +4028,6 @@ fn surveillance_finish_with_policy(
         &live_without_row,
         &live_now,
     );
-    let tracks_not_shown = track_loss.tracks_not_shown;
-    settle_first_reports(s, time_ns, &live_now);
     let products = run_frame_products(
         s,
         ProductCycleContext {
@@ -4031,7 +4039,7 @@ fn surveillance_finish_with_policy(
             msaw_rows: &msaw_rows,
             policy_for_track,
             tracks_not_shown: if include_surveillance {
-                tracks_not_shown
+                track_loss.tracks_not_shown
             } else {
                 0
             },
@@ -4149,9 +4157,7 @@ fn surveillance_finish_with_policy(
         baro_table_full: s.baro_table_full,
         low_quality_tracks,
         tentative_tracks,
-        first_reports_shown: s.first_reports_shown,
-        first_reports_expired: s.first_reports_expired,
-        first_reports_overflow: s.first_reports_overflow,
+        first_reports: first_report_stats(s),
         ground_transitions_applied: s.ground_transitions_applied,
         ground_transitions_unmatched: s.ground_transitions_unmatched,
         ground_transitions_stale: s.ground_transitions_stale,
@@ -13538,8 +13544,8 @@ mod tests {
             assert_eq!(alert_side(c), alert_side(d));
             assert_eq!(alert_side(a), alert_side(c));
             assert_eq!(c.frame_sha256, d.frame_sha256);
-            assert_eq!(c.first_reports_shown, 0);
-            assert_eq!(b.first_reports_shown, 0);
+            assert_eq!(c.first_reports.shown, 0);
+            assert_eq!(b.first_reports.shown, 0);
             // A symbol under the opaque safety banner is drawn and counted but covered.
             let banner = a
                 .safety_stats
@@ -13547,10 +13553,10 @@ mod tests {
                 .is_some_and(|stats| stats.banner_lines != 0);
             if !banner {
                 assert_eq!(
-                    a.first_reports_shown != 0,
+                    a.first_reports.shown != 0,
                     a.frame_sha256 != b.frame_sha256,
                     "{} shown, frame at {}",
-                    a.first_reports_shown,
+                    a.first_reports.shown,
                     a.time_ns
                 );
             }
@@ -13567,12 +13573,12 @@ mod tests {
         let on = first_report_session(true, true)?;
         let off = first_report_session(false, true)?;
         // Second 3: two unconfirmed aircraft report first (0x200001 and 0x200002).
-        assert_eq!(on[2].first_reports_shown, 2);
+        assert_eq!(on[2].first_reports.shown, 2);
         assert_ne!(on[2].frame_sha256, off[2].frame_sha256);
         // Second 4: nothing new; both still held unconfirmed.
-        assert_eq!(on[3].first_reports_shown, 2);
+        assert_eq!(on[3].first_reports.shown, 2);
         // Second 5: 0x200002 confirms; its symbol is gone, the other stays.
-        assert_eq!(on[4].first_reports_shown, 1);
+        assert_eq!(on[4].first_reports.shown, 1);
         assert!(on[4].tracks.iter().any(|t| t.address == 0x200002));
         assert!(on[4].tracks.iter().all(|t| t.address != 0x200001));
         Ok(())
@@ -13591,14 +13597,14 @@ mod tests {
             }
             frames.push(surveillance_finish(&mut s, None)?);
         }
-        assert_eq!(frames[0].first_reports_shown, 1);
-        assert_eq!(frames[1].first_reports_shown, 1);
-        assert_eq!(frames[1].first_reports_expired, 0);
+        assert_eq!(frames[0].first_reports.shown, 1);
+        assert_eq!(frames[1].first_reports.shown, 1);
+        assert_eq!(frames[1].first_reports.expired, 0);
         // 60 s old at second 61 is the limit itself: still shown; older is expired.
-        assert_eq!(frames[2].first_reports_shown, 1);
-        assert_eq!(frames[3].first_reports_shown, 0);
-        assert_eq!(frames[3].first_reports_expired, 1);
-        assert_eq!(frames[4].first_reports_expired, 1);
+        assert_eq!(frames[2].first_reports.shown, 1);
+        assert_eq!(frames[3].first_reports.shown, 0);
+        assert_eq!(frames[3].first_reports.expired, 1);
+        assert_eq!(frames[4].first_reports.expired, 1);
         assert!(frames[4].tracks.is_empty());
         Ok(())
     }
@@ -13615,18 +13621,15 @@ mod tests {
             started: 1,
             ..TrackerStats::default()
         };
-        let report = FirstReport {
-            lat_e7: 410_000_000,
-            lon_e7: -870_000_000,
-            source_ns: SECOND_NS,
-        };
-        note_first_report(&mut s, 1, report, &before, &started);
-        note_first_report(&mut s, 2, report, &before, &started);
+        let report = |address| first_report_event(1, address, true);
+        let at = (410_000_000, -870_000_000);
+        note_first_report(&mut s, &report(1), at, &before, &started);
+        note_first_report(&mut s, &report(2), at, &before, &started);
         assert_eq!(s.first_reports.len(), 1);
         assert!(s.first_reports.contains_key(&1));
         assert_eq!(s.first_reports_overflow, 1);
         // The held aircraft's own restart replaces its entry rather than counting.
-        note_first_report(&mut s, 1, report, &before, &started);
+        note_first_report(&mut s, &report(1), at, &before, &started);
         assert_eq!(s.first_reports_overflow, 1);
     }
 }

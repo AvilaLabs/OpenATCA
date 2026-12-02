@@ -1561,7 +1561,7 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
     }
     // The first-report counters are new frame fields, not a change of any recorded output: the text
     // is hashed without them, so the recorded values stand.
-    if let Some(i) = text.find("first_reports_shown: ") {
+    if let Some(i) = text.find("first_reports: FirstReportStats") {
         let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
         text.replace_range(i..to, "");
     }

@@ -859,7 +859,7 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
         }
         // The first-report counters are new frame fields, not a change of any recorded output:
         // the digest is taken without them.
-        while let Some(i) = text.find("first_reports_shown: ") {
+        while let Some(i) = text.find("first_reports: FirstReportStats") {
             let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
             text.replace_range(i..to, "");
         }
