@@ -530,7 +530,7 @@ fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun 
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn a_second_unit_confirming_in_the_same_bucket_keeps_both_hypotheses() {
+fn two_unit_same_bucket_confirmation_keeps_both_hypotheses() {
     // RULESET E7: identity needs a full identifier; when it cannot be settled both candidates
     // are kept, and showing an aircraft twice is better than hiding one. Both are source-local
     // keys, not an aircraft address.
@@ -548,7 +548,7 @@ fn a_second_unit_confirming_in_the_same_bucket_keeps_both_hypotheses() {
 /// bucket and is associated with the first radar's track, so there is one track.
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn a_second_unit_confirming_a_bucket_later_is_associated_with_the_first_track() {
+fn two_unit_later_bucket_confirmation_is_associated_with_the_first_track() {
     let w = world(16, 8);
     let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], 2 * NS, 60);
     assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
@@ -559,7 +559,7 @@ fn a_second_unit_confirming_a_bucket_later_is_associated_with_the_first_track() 
 /// radar B (46.1 s) after the confirmation.
 // REQ: OA-TRK-053, OA-TRK-419
 #[test]
-fn two_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
+fn two_unit_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
     let w = world(16, 8);
     let mut first = craft(mid_flight(&w, 0.0));
     first.seen_b = false;
@@ -578,7 +578,7 @@ fn two_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
 /// The same pair with both radars seeing both.
 // REQ: OA-TRK-053, OA-TRK-419
 #[test]
-fn two_close_aircraft_each_seen_by_both_radars_each_keep_a_track() {
+fn two_unit_close_aircraft_each_seen_by_both_radars_each_keep_a_track() {
     let w = world(16, 8);
     let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
     let r = two_unit_run(&crafts, NS / 10, 60);
@@ -595,7 +595,7 @@ fn two_close_aircraft_each_seen_by_both_radars_each_keep_a_track() {
 /// B the other: both have tracks.
 // REQ: OA-TRK-053, OA-TRK-419
 #[test]
-fn opposite_headings_crossing_at_one_point_keep_both_tracks() {
+fn two_unit_opposite_headings_crossing_at_one_point_keep_both_tracks() {
     let w = world(16, 8);
     let mut east = craft(mid_flight(&w, 0.0));
     east.seen_b = false;
@@ -611,7 +611,7 @@ fn opposite_headings_crossing_at_one_point_keep_both_tracks() {
 /// The run is a pure function of its input: twice gives equal rows, tracks and counters.
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-fn the_two_unit_run_replays_identically() {
+fn two_unit_run_replays_identically() {
     let w = world(16, 8);
     let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
     let (x, y) = (
