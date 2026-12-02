@@ -1146,6 +1146,8 @@ pub struct BlockOwnership {
 /// address and need not cover every target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockMarks<'a> {
+    /// The per-address block detail, as for [`build_traffic_with_policy`].
+    pub policy: Option<&'a [TrafficBlockPolicy]>,
     /// Alert tags (`CA`, `LA`).
     pub alerts: &'a [BlockAlertMark],
     /// How an unacknowledged tag is drawn in this frame.
@@ -2034,17 +2036,16 @@ fn draw_data_block(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_target_markers(
     list: &mut DisplayList,
-    proj: &Projection,
-    ellipsoid: &Ellipsoid,
+    geo: (&Projection, &Ellipsoid),
     center: (i32, i32),
     target: Scalars,
     style: &TrafficStyle,
     ink: u8,
     stats: &mut TrafficStats,
 ) -> Result<bool, DisplayError> {
+    let (proj, ellipsoid) = geo;
     let coast = target.flags & T_COAST != 0;
     let uncertain = target.flags & T_UNCERTAIN != 0;
     let reacquired = target.reacq_age != NO_REACQ && target.reacq_age < style.reacquired_s;
@@ -2136,7 +2137,18 @@ pub fn build_traffic_with_policy(
     st: &TrafficStyle,
     policy: Option<&[TrafficBlockPolicy]>,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_inner(l, proj, ell, set, st, policy, None, None)
+    build_traffic_inner(
+        l,
+        proj,
+        ell,
+        set,
+        st,
+        None,
+        BlockMarks {
+            policy,
+            ..BlockMarks::default()
+        },
+    )
 }
 
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
@@ -2150,91 +2162,145 @@ pub fn build_traffic_spans(
     policy: Option<&[TrafficBlockPolicy]>,
     spans: &mut BlockSpans,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans), None)
+    build_traffic_inner(
+        l,
+        proj,
+        ell,
+        set,
+        st,
+        Some(spans),
+        BlockMarks {
+            policy,
+            ..BlockMarks::default()
+        },
+    )
 }
 
-/// [`build_traffic_spans`] with the alert tags of `marks`: a red `CA` or `LA` at the top left of
-/// the data block of each marked aircraft that is drawn. The tag row is the first row of the
-/// block's span. Marks naming an aircraft that is not in the set are ignored.
-#[allow(clippy::too_many_arguments)]
+/// [`build_traffic_spans`] with what a frame adds to the blocks ([`BlockMarks`]): the block policy,
+/// a red `CA` or `LA` at the top left of each marked aircraft's block (the tag row is the first row
+/// of the block's span), assigned altitudes, ownership and leaders. Entries naming an aircraft that
+/// is not in the set are ignored.
 pub fn build_traffic_marked(
     l: &mut DisplayList,
     proj: &Projection,
     ell: &Ellipsoid,
     set: &TargetSet,
     st: &TrafficStyle,
-    policy: Option<&[TrafficBlockPolicy]>,
     spans: &mut BlockSpans,
     marks: &BlockMarks<'_>,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans), Some(marks))
+    build_traffic_inner(l, proj, ell, set, st, Some(spans), *marks)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// True when `entries` is strictly increasing by address, which is what every lookup needs.
+fn sorted_by<T>(entries: &[T], address: impl Fn(&T) -> u32) -> bool {
+    entries.len() <= MAX_TARGETS
+        && entries.windows(2).all(|pair| {
+            pair.first()
+                .zip(pair.get(1))
+                .is_none_or(|(left, right)| address(left) < address(right))
+        })
+}
+
+/// The entry of `entries` for `addr`, which [`sorted_by`] holds sorted.
+fn entry_of<T>(entries: &[T], addr: u32, address: impl Fn(&T) -> u32) -> Option<&T> {
+    entries
+        .binary_search_by_key(&addr, address)
+        .ok()
+        .and_then(|index| entries.get(index))
+}
+
+/// Checks every per-address list of `marks`.
+fn marks_check(marks: &BlockMarks<'_>) -> Result<(), DisplayError> {
+    let bad = |what: &'static str| Err(DisplayError::BadView(what));
+    if !sorted_by(marks.alerts, |e| e.address) {
+        return bad("alert marks are not strictly address-sorted");
+    }
+    if !sorted_by(marks.leaders, |e| e.address)
+        || marks.leaders.iter().any(|l| l.len > MAX_LEADER_LEN)
+    {
+        return bad("leaders are not strictly address-sorted or too long");
+    }
+    if !sorted_by(marks.ownership, |e| e.address) {
+        return bad("ownership entries are not strictly address-sorted");
+    }
+    if !sorted_by(marks.assigned, |e| e.address) {
+        return bad("assigned altitudes are not strictly address-sorted");
+    }
+    Ok(())
+}
+
+/// What the block of the target at `addr`, whose symbol is at `c`, is given by `marks`.
+fn extras_for<'a>(
+    marks: &BlockMarks<'a>,
+    st: &TrafficStyle,
+    addr: u32,
+    c: (i32, i32),
+) -> BlockExtras<'a> {
+    let own = entry_of(marks.leaders, addr, |e| e.address);
+    BlockExtras {
+        alert: entry_of(marks.alerts, addr, |e| e.address),
+        flash: marks.flash,
+        assigned: entry_of(marks.assigned, addr, |e| e.address),
+        owner: entry_of(marks.ownership, addr, |e| e.address).map(|e| e.owner),
+        place: block_place(
+            c,
+            own.map_or(st.leader_dir, |l| l.dir),
+            own.map_or(st.leader_len, |l| l.len),
+        ),
+    }
+}
+
+/// The history dots of target `i`, 2 px squares in the dim colour.
+fn draw_trail(
+    l: &mut DisplayList,
+    proj: &Projection,
+    set: &TargetSet,
+    i: usize,
+    trail_len: u8,
+    st: &TrafficStyle,
+    stats: &mut TrafficStats,
+) -> Result<(), DisplayError> {
+    let n = usize::from(trail_len).min(usize::from(st.trail_n));
+    for k in 0..n {
+        let at_k = i * MAX_TRAIL + k;
+        let pos = set
+            .trail_lat_e7
+            .get(at_k)
+            .zip(set.trail_lon_e7.get(at_k))
+            .and_then(|(&tla, &tlo)| project(proj, tla, tlo));
+        match pos {
+            Some(p) => push_rect(
+                l,
+                add(p, -px(TRAIL_HALF), -px(TRAIL_HALF)),
+                add(p, px(TRAIL_HALF), px(TRAIL_HALF)),
+                palette::DIM_TEXT,
+                LAYER_TRAIL,
+            )?,
+            None => stats.trail_dropped += 1,
+        }
+    }
+    Ok(())
+}
+
 fn build_traffic_inner(
     l: &mut DisplayList,
     proj: &Projection,
     ell: &Ellipsoid,
     set: &TargetSet,
     st: &TrafficStyle,
-    policy: Option<&[TrafficBlockPolicy]>,
     mut spans: Option<&mut BlockSpans>,
-    marks: Option<&BlockMarks<'_>>,
+    marks: BlockMarks<'_>,
 ) -> Result<TrafficStats, DisplayError> {
     style_check(st)?;
-    if let Some(marks) = marks {
-        if marks.alerts.len() > MAX_TARGETS
-            || marks.alerts.windows(2).any(|pair| {
-                pair.first()
-                    .zip(pair.get(1))
-                    .is_some_and(|(left, right)| left.address >= right.address)
-            })
-        {
-            return Err(DisplayError::BadView(
-                "alert marks are not strictly address-sorted",
-            ));
-        }
-        if marks.leaders.len() > MAX_TARGETS
-            || marks.leaders.windows(2).any(|pair| {
-                pair.first()
-                    .zip(pair.get(1))
-                    .is_some_and(|(left, right)| left.address >= right.address)
-            })
-            || marks.leaders.iter().any(|l| l.len > MAX_LEADER_LEN)
-        {
-            return Err(DisplayError::BadView(
-                "leaders are not strictly address-sorted or too long",
-            ));
-        }
-        if marks.ownership.len() > MAX_TARGETS
-            || marks.ownership.windows(2).any(|pair| {
-                pair.first()
-                    .zip(pair.get(1))
-                    .is_some_and(|(left, right)| left.address >= right.address)
-            })
-        {
-            return Err(DisplayError::BadView(
-                "ownership entries are not strictly address-sorted",
-            ));
-        }
-        if marks.assigned.len() > MAX_TARGETS
-            || marks.assigned.windows(2).any(|pair| {
-                pair.first()
-                    .zip(pair.get(1))
-                    .is_some_and(|(left, right)| left.address >= right.address)
-            })
-        {
-            return Err(DisplayError::BadView(
-                "assigned altitudes are not strictly address-sorted",
-            ));
-        }
-    }
+    marks_check(&marks)?;
     if let Some(spans) = spans.as_deref_mut() {
         spans.first.clear();
         spans.rows.clear();
         spans.first.resize(set.lat_e7.len(), 0);
         spans.rows.resize(set.lat_e7.len(), 0);
     }
+    let policy = marks.policy;
     validate_block_policy(set, policy)?;
     let mut stats = TrafficStats {
         refused: set.refused_full,
@@ -2266,41 +2332,7 @@ fn build_traffic_inner(
             }
         };
         let conflict = t.flags & T_CS_CONFLICT != 0;
-        let extras = BlockExtras {
-            alert: marks.and_then(|m| {
-                m.alerts
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| m.alerts.get(index))
-            }),
-            flash: marks.map_or(Flash::Static, |m| m.flash),
-            assigned: marks.and_then(|m| {
-                m.assigned
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| m.assigned.get(index))
-            }),
-            owner: marks.and_then(|m| {
-                m.ownership
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| m.ownership.get(index))
-                    .map(|entry| entry.owner)
-            }),
-            place: {
-                let own = marks.and_then(|m| {
-                    m.leaders
-                        .binary_search_by_key(&t.addr, |entry| entry.address)
-                        .ok()
-                        .and_then(|index| m.leaders.get(index))
-                });
-                block_place(
-                    c,
-                    own.map_or(st.leader_dir, |l| l.dir),
-                    own.map_or(st.leader_len, |l| l.len),
-                )
-            },
-        };
+        let extras = extras_for(&marks, st, t.addr, c);
         let ink = extras.ink();
         match extras.owner {
             Some(Ownership::Owned) => stats.owned_tracks += 1,
@@ -2311,26 +2343,7 @@ fn build_traffic_inner(
         let reacq = t.reacq_age != NO_REACQ && t.reacq_age < st.reacquired_s;
         let at = LatLon::new(f64::from(t.lat) * 1e-7, f64::from(t.lon) * 1e-7).ok();
 
-        // History dots, 2 px squares, in the dim colour.
-        let n = usize::from(t.trail_len).min(usize::from(st.trail_n));
-        for k in 0..n {
-            let at_k = i * MAX_TRAIL + k;
-            let pos = set
-                .trail_lat_e7
-                .get(at_k)
-                .zip(set.trail_lon_e7.get(at_k))
-                .and_then(|(&tla, &tlo)| project(proj, tla, tlo));
-            match pos {
-                Some(p) => push_rect(
-                    l,
-                    add(p, -px(TRAIL_HALF), -px(TRAIL_HALF)),
-                    add(p, px(TRAIL_HALF), px(TRAIL_HALF)),
-                    palette::DIM_TEXT,
-                    LAYER_TRAIL,
-                )?,
-                None => stats.trail_dropped += 1,
-            }
-        }
+        draw_trail(l, proj, set, i, t.trail_len, st, &mut stats)?;
 
         // The velocity vector.
         match vector_end(proj, ell, at, t.track, t.gs, st.vector_min) {
@@ -2345,7 +2358,7 @@ fn build_traffic_inner(
 
         // The symbol and its markers (diamond, X, circle, reacquired ring) are drawn at every block
         // level. The doubt tags are drawn at every level too (`draw_data_block`).
-        let no_circle = draw_target_markers(l, proj, ell, c, t, st, ink, &mut stats)?;
+        let no_circle = draw_target_markers(l, (proj, ell), c, t, st, ink, &mut stats)?;
 
         let entry = policy.and_then(|entries| {
             entries

@@ -79,7 +79,7 @@ fn settings_digest(a: &ReplayArgs, mode: RawReceiptMode) -> Result<[u8; 32], Cli
             .to_bits()
             .to_le_bytes(),
     );
-    bytes.push(a.style.leader_dir.name().as_bytes().len() as u8);
+    bytes.push(a.style.leader_dir.name().len() as u8);
     bytes.extend_from_slice(a.style.leader_dir.name().as_bytes());
     bytes.push(a.style.leader_len);
     bytes.push(a.style.trail_n);

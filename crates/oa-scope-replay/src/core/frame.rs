@@ -489,15 +489,15 @@ pub fn replay_build_prepared(
     let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
     let policy = safety.and_then(|s| s.traffic_block_policies);
     let traffic = if let Some(marks) = marks {
+        let marks = BlockMarks { policy, ..*marks };
         build_traffic_marked(
             &mut r.list,
             &r.view.proj,
             &r.ell,
             &r.set,
             &r.cfg.style,
-            policy,
             &mut r.spans,
-            marks,
+            &marks,
         )?
     } else {
         build_traffic_spans(

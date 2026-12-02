@@ -2250,7 +2250,6 @@ fn draw_marked(alerts: &[BlockAlertMark], flash: Flash) -> (DisplayList, Traffic
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             alerts,
@@ -2392,7 +2391,6 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             alerts: &bad,
@@ -2418,9 +2416,9 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        Some(&policy),
         &mut spans,
         &BlockMarks {
+            policy: Some(&policy),
             alerts: &good,
             flash: Flash::Static,
             assigned: &[],
@@ -2606,7 +2604,6 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             alerts: &[],
@@ -2645,7 +2642,6 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             alerts: &[],
@@ -2670,7 +2666,6 @@ fn draw_owned(owner: &[BlockOwnership], t: Target) -> (DisplayList, TrafficStats
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             ownership: owner,
@@ -2778,7 +2773,6 @@ fn a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             alerts: &alerts,
@@ -2813,7 +2807,6 @@ fn ownership_entries_must_be_sorted_by_address() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             ownership: &bad,
@@ -2839,7 +2832,6 @@ fn draw_leader(
         &oa_geo::wgs84(),
         &set,
         style,
-        None,
         &mut spans,
         &BlockMarks {
             leaders,
@@ -2958,7 +2950,6 @@ fn leader_lengths_run_from_none_to_three_and_centred_has_no_line() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             leaders: &bad,
@@ -3150,7 +3141,6 @@ fn the_declutter_result_draws_the_blocks_apart() {
         &oa_geo::wgs84(),
         &set,
         &DEFAULT_STYLE,
-        None,
         &mut spans,
         &BlockMarks {
             leaders: &out,
@@ -3212,8 +3202,6 @@ fn the_declutter_places_at_most_a_bounded_number_and_off_map_targets_have_no_ent
     }
     declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
     assert_eq!(out.iter().map(|l| l.address).collect::<Vec<_>>(), [1]);
-    assert!(
-        MAX_DECLUTTER_TARGETS >= 1024,
-        "the replay's default capacity fits"
-    );
+    // The replay's default capacity of 1024 targets fits.
+    const _: () = assert!(MAX_DECLUTTER_TARGETS >= 1024);
 }
