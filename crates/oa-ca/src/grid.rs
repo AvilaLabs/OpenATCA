@@ -293,13 +293,9 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     .saturating_add(1)
                     .saturating_mul(nl)
                     .saturating_sub(1);
-                let end = if wrap < hi { wrap } else { hi };
+                let end = wrap.min(hi);
                 let c_lo = first + at.rem_euclid(nl) as u64;
                 let c_hi = first + end.rem_euclid(nl) as u64;
-                // The next piece starts after `end`; past `hi` there is none (no overflow at the
-                // largest `hi`).
-                let more = end < hi;
-                at = if more { end + 1 } else { hi };
                 if work >= budget {
                     stats.tracks_unscanned = (n - i) as u64;
                     break 'tracks;
@@ -356,9 +352,11 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                         }
                     }
                 }
-                if !more {
+                // The next piece starts after `end`; there is none at the largest `i64`.
+                let Some(next) = end.checked_add(1) else {
                     break;
-                }
+                };
+                at = next;
             }
         }
     }
