@@ -432,6 +432,94 @@ fn reject_jump(
     Applied::Rejected
 }
 
+/// A step shorter than this has no displacement worth dividing by its time (the least separation
+/// at which a second report is taken as one, `CONFIRM_MIN_SEP_NS`), seconds.
+const MIN_SPEED_STEP_S: f64 = 0.5;
+
+/// Sets the velocity of both models to the displacement `z` (from the last applied position, the
+/// frame's origin) over `dt` seconds, with the covariance of that displacement (the report's
+/// position covariance `r` and the prior position variance, over `dt` squared), when the combined
+/// posterior speed is above `max_mps`; for a step under [`MIN_SPEED_STEP_S`], or a displacement that
+/// is itself over `max_mps`, the velocity is kept at its prediction instead (in the second case with
+/// its variance grown by the displacement speed squared). Its correlation with every other state is dropped. True if it did.
+fn repair_speed(
+    h: &mut HFilter,
+    pred: &HFilter,
+    old: &Filter,
+    z: [f64; 2],
+    r: &[f64; 3],
+    dt: f64,
+    max_mps: f64,
+) -> bool {
+    let (x, _) = h_combine(h);
+    let speed = oa_math::hypot(
+        x.get(2).copied().unwrap_or(0.0),
+        x.get(3).copied().unwrap_or(0.0),
+    );
+    if speed.is_nan() || speed <= max_mps {
+        return false;
+    }
+    let (_, prior) = h_combine(&old.h);
+    let pv = |i: usize| {
+        prior
+            .get(i)
+            .and_then(|row| row.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let vel = [z[0] / dt, z[1] / dt];
+    // A displacement that is itself over the bound is no speed to believe either (the report or
+    // the track is wrong, not the filter's reading of it): the predicted velocity stays and its
+    // variance grows by the displacement speed squared, which makes the rows uncertain.
+    let displacement_mps = oa_math::hypot(vel[0], vel[1]);
+    let long_step = dt >= MIN_SPEED_STEP_S && displacement_mps <= max_mps;
+    let extra = if dt >= MIN_SPEED_STEP_S && !long_step {
+        displacement_mps * displacement_mps
+    } else {
+        0.0
+    };
+    let var = [(r[0] + pv(0)) / (dt * dt), (r[2] + pv(1)) / (dt * dt)];
+    for (m, p) in h.m.iter_mut().zip(pred.m.iter()) {
+        for k in 0..crate::linalg::N {
+            for i in [2, 3] {
+                if let Some(c) = m.p.get_mut(i).and_then(|row| row.get_mut(k)) {
+                    *c = 0.0;
+                }
+                if let Some(c) = m.p.get_mut(k).and_then(|row| row.get_mut(i)) {
+                    *c = 0.0;
+                }
+            }
+        }
+        for (i, (&dv, &dvar)) in vel.iter().zip(var.iter()).enumerate() {
+            let (v, v_var) = if long_step {
+                (dv, dvar)
+            } else {
+                (
+                    p.x.get(2 + i).copied().unwrap_or(0.0),
+                    p.p.get(2 + i)
+                        .and_then(|row| row.get(2 + i))
+                        .copied()
+                        .unwrap_or(0.0)
+                        + extra,
+                )
+            };
+            if let Some(c) = m.x.get_mut(2 + i) {
+                *c = v;
+            }
+            if let Some(c) = m.p.get_mut(2 + i).and_then(|row| row.get_mut(2 + i)) {
+                *c = v_var;
+            }
+        }
+    }
+    true
+}
+
+/// The filter restarted at `m` as a resynchronisation does it, for a report taken as another
+/// aircraft's (the tracker's decision, counted there).
+pub(crate) fn filter_restart(old: &Filter, m: &Measurement) -> Filter {
+    filter_resync(old, m)
+}
+
 /// Distance of the plane position `(zx, zy)` from the predicted mean position, metres.
 fn pred_miss_m(pred: &HFilter, zx: f64, zy: f64) -> f64 {
     let mean = |i: usize| {
@@ -531,6 +619,10 @@ fn apply(
         }
     }
     let mut h = h_update(&pred, &[zx, zy], &r, vel, f.h_mode);
+    // A speed no aircraft has, read from a displacement through a covariance that grew with a
+    // coast, is replaced; a replay decides the same and the first application counts it.
+    let fixed = repair_speed(&mut h, &pred, f, [zx, zy], &r, dt, cfg.max_speed_mps);
+    stats.speed_implausible += u64::from(fixed && gated);
     // Re-centre on the filtered position.
     let (x, _) = h_combine(&h);
     let (px, py) = (
@@ -855,6 +947,15 @@ mod tests {
         }
     }
 
+    /// `cfg` without the speed rule: a plot too coarse to move the estimate is no displacement to
+    /// read a speed from, and the recentring tests compare the plain update.
+    fn no_speed_rule(cfg: TrackerConfig) -> TrackerConfig {
+        TrackerConfig {
+            max_speed_mps: f64::INFINITY,
+            ..cfg
+        }
+    }
+
     fn meas(lat: f64, lon: f64, t_s: i64, pos_cov: [f32; 3]) -> Measurement {
         Measurement {
             toa_ns: t_s * NS_PER_S,
@@ -874,6 +975,107 @@ mod tests {
             category: 0,
             vel_lag_s: 0.0,
         }
+    }
+
+    /// A two-model filter at rest (the models' velocities and variances set as given) whose
+    /// positions are the origin, with position variance 100 m^2.
+    fn rest_pair(vel: [f64; 2], var: f64) -> HFilter {
+        let f = filter_init(&meas(42.0, -88.0, 0, [100.0, 0.0, 100.0]), 0);
+        let mut h = f.h;
+        for m in &mut h.m {
+            m.x[2] = vel[0];
+            m.x[3] = vel[1];
+            m.p[2][2] = var;
+            m.p[3][3] = var;
+            m.p[2][3] = 0.0;
+            m.p[3][2] = 0.0;
+        }
+        h
+    }
+
+    // REQ: OA-TRK-414
+    #[test]
+    fn a_speed_over_the_bound_becomes_the_displacement_over_the_time_with_its_covariance() {
+        // Derivation: both models carry the velocity (600, 0) m/s, speed 600. A displacement of
+        // (3,000, 4,000) m over 10 s is (300, 400) m/s, speed 500. The velocity variance is the
+        // report's position variance plus the prior's, over the time squared: with the report
+        // covariance (25, 36) and the prior position variance (p0, p1) of the old filter,
+        // ((25 + p0) / 100, (36 + p1) / 100). Bounded at 599.9 the rule acts, at exactly 600 it
+        // does not (the test is `>`), and a NaN speed is left alone.
+        let old = filter_init(&meas(42.0, -88.0, 0, [100.0, 0.0, 100.0]), 0);
+        let (_, prior) = h_combine(&old.h);
+        let r = [25.0, 0.0, 36.0];
+        let go_z = |vel: [f64; 2], max: f64, dt: f64, z: [f64; 2]| {
+            let pred = rest_pair([1.0, 2.0], 7.0);
+            let mut h = rest_pair(vel, 1.0e6);
+            let fixed = repair_speed(&mut h, &pred, &old, z, &r, dt, max);
+            (fixed, h)
+        };
+        let go = |vel: [f64; 2], max: f64, dt: f64| go_z(vel, max, dt, [3000.0, 4000.0]);
+        let (fixed, h) = go([600.0, 0.0], 599.9, 10.0);
+        assert!(fixed);
+        for m in &h.m {
+            assert!((m.x[2] - 300.0).abs() < 1e-9 && (m.x[3] - 400.0).abs() < 1e-9);
+            assert!((m.p[2][2] - (25.0 + prior[0][0]) / 100.0).abs() < 1e-9);
+            assert!((m.p[3][3] - (36.0 + prior[1][1]) / 100.0).abs() < 1e-9);
+            assert_eq!(
+                (m.p[2][3], m.p[3][2], m.p[0][2], m.p[2][0], m.p[1][3]),
+                (0.0, 0.0, 0.0, 0.0, 0.0)
+            );
+        }
+        assert!(!go([600.0, 0.0], 600.0, 10.0).0);
+        assert!(!go([f64::NAN, 0.0], 10.0, 10.0).0);
+        // A step of 0.5 s is long enough to read a displacement from; one under it keeps the
+        // predicted velocity (1, 2) and its predicted variance (7).
+        let (fixed, h) = go_z([600.0, 0.0], 100.0, 0.5, [30.0, 40.0]);
+        assert!(fixed);
+        assert!((h.m[0].x[2] - 60.0).abs() < 1e-9 && (h.m[0].x[3] - 80.0).abs() < 1e-9);
+        // A displacement over the bound is not believed: 5,000 m in 1 s is 5,000 m/s, so the
+        // predicted velocity stays and its variance (7) grows by 5,000^2. Exactly at the bound
+        // (displacement 500 m/s, bound 500) it is believed.
+        let (fixed, h) = go([600.0, 0.0], 100.0, 1.0);
+        assert!(fixed);
+        for m in &h.m {
+            assert_eq!((m.x[2], m.x[3]), (1.0, 2.0));
+            assert!(
+                (m.p[2][2] - (7.0 + 25.0e6)).abs() < 1e-3
+                    && (m.p[3][3] - (7.0 + 25.0e6)).abs() < 1e-3
+            );
+        }
+        let (fixed, h) = go([600.0, 0.0], 500.0, 10.0);
+        assert!(fixed);
+        assert!((h.m[0].x[2] - 300.0).abs() < 1e-9);
+        let (fixed, h) = go_z([600.0, 0.0], 100.0, 0.499, [30.0, 40.0]);
+        assert!(fixed);
+        for m in &h.m {
+            assert_eq!((m.x[2], m.x[3], m.p[2][2], m.p[3][3]), (1.0, 2.0, 7.0, 7.0));
+        }
+    }
+
+    // REQ: OA-TRK-414
+    #[test]
+    fn only_the_first_application_counts_a_repaired_speed_and_a_replay_does_not() {
+        // Derivation: with the bound at 1 m/s a 1 km step in 10 s repairs the velocity either way;
+        // `filter_apply` counts it once, `filter_replay` (the same decision again) counts nothing.
+        let cfg = TrackerConfig {
+            max_speed_mps: 1.0,
+            confirm_moves: false,
+            ..vg(f64::INFINITY)
+        };
+        let start = filter_init(&meas(42.0, -88.0, 0, [100.0, 0.0, 100.0]), 0);
+        let far = meas(42.009, -88.0, 10, [100.0, 0.0, 100.0]);
+        let (mut first, mut again) = (start, start);
+        let (mut s1, mut s2) = (TrackerStats::default(), TrackerStats::default());
+        filter_apply(&mut first, &far, &mut s1, &cfg);
+        filter_replay(&mut again, &far, &mut s2, &cfg);
+        assert_eq!((s1.speed_implausible, s2.speed_implausible), (1, 0));
+        assert_eq!(first, again);
+        let off = no_speed_rule(cfg);
+        let mut plain = start;
+        let mut s3 = TrackerStats::default();
+        filter_apply(&mut plain, &far, &mut s3, &off);
+        assert_eq!(s3.speed_implausible, 0);
+        assert_ne!(plain, first);
     }
 
     // REQ: OA-TRK-330
@@ -1024,7 +1226,7 @@ mod tests {
             let mut f = f0;
             let mut stats = TrackerStats::default();
             assert_eq!(
-                filter_apply(&mut f, &m, &mut stats, &vg(f64::INFINITY)),
+                filter_apply(&mut f, &m, &mut stats, &no_speed_rule(vg(f64::INFINITY))),
                 Applied::Yes
             );
             assert!(f.lon_e7 != f0.lon_e7 || f.lat_e7 != f0.lat_e7);

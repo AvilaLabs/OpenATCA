@@ -219,6 +219,11 @@ pub struct TrackerConfig {
     /// the expected interval can still be confirmed. [`crate::params::ADSB_CONFIRM_WINDOW_NS`]
     /// for the live ADS-B profile; `init_n * init_interval_ns` for every other profile.
     pub init_confirm_window_ns: i64,
+    /// The fastest speed a posterior velocity is believed at, m/s ([`crate::params::MAX_TRACK_SPEED_MPS`];
+    /// infinity turns the rule off). After an update, a velocity above it is replaced by the
+    /// displacement over the time since the track's last applied report, with the covariance that
+    /// displacement has, and counted in `speed_implausible`. Positive; not a number is refused.
+    pub max_speed_mps: f64,
     /// Reports to confirm (M).
     pub init_m: u8,
     /// Window of the M, in reports (N).
@@ -251,6 +256,7 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     ooo_window_ns: OOO_WINDOW_NS,
     clock_step_limit_ns: CLOCK_STEP_LIMIT_NS,
     init_confirm_window_ns: INIT_N as i64 * EXPECTED_INTERVAL_NS,
+    max_speed_mps: crate::params::MAX_TRACK_SPEED_MPS,
     init_m: INIT_M,
     init_n: INIT_N,
     h_mode: 0,
@@ -346,6 +352,9 @@ pub fn check_config(c: &TrackerConfig) -> Result<(), TrackError> {
     }
     if c.init_confirm_window_ns <= 0 || c.init_confirm_window_ns > 86_400 * 1_000_000_000 {
         return bad("init_confirm_window_ns");
+    }
+    if c.max_speed_mps.is_nan() || c.max_speed_mps <= 0.0 {
+        return bad("max_speed_mps");
     }
     if c.clock_step_limit_ns < c.ooo_window_ns || c.clock_step_limit_ns >= c.drop_after_ns {
         return bad("clock_step_limit_ns below ooo_window_ns or not below drop_after_ns");
@@ -723,6 +732,14 @@ pub struct TrackerStats {
     pub init_implausible: u64,
     /// Tentative tracks restarted because the window passed without confirmation.
     pub init_window_expired: u64,
+    /// Updates whose posterior velocity was above `max_speed_mps`, so that the velocity was set from
+    /// the displacement over the elapsed time (or, for a step under half a second or a displacement
+    /// that is itself over the bound, kept at its prediction). The first application's count, as `velocity_gated`.
+    pub speed_implausible: u64,
+    /// Large moves that came with a rejected altitude: the report is taken as another aircraft
+    /// sharing the address, and the filter restarts at it instead of moving (also counted in
+    /// `resyncs`).
+    pub moves_alt_restarted: u64,
     /// Fixed-rate ticks emitted.
     pub ticks: u64,
     /// Ticks skipped, not emitted, because every track had already expired by then: the tick
@@ -896,6 +913,32 @@ mod tests {
     use super::*;
 
     const DAY_NS: i64 = 86_400 * 1_000_000_000;
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn check_config_bounds_the_speed_bound_exactly() {
+        // Derivation: the speed bound is a positive number (infinity, which turns the rule off, is accepted; zero,
+        // negative and NaN are refused), each error naming its field.
+        for (speed, ok) in [
+            (f64::NAN, false),
+            (-1.0, false),
+            (0.0, false),
+            (1e-9, true),
+            (514.4, true),
+            (f64::INFINITY, true),
+        ] {
+            let c = TrackerConfig {
+                max_speed_mps: speed,
+                ..DEFAULT_CONFIG
+            };
+            let want = if ok {
+                Ok(())
+            } else {
+                Err(TrackError::BadConfig("max_speed_mps"))
+            };
+            assert_eq!(check_config(&c), want, "speed {speed}");
+        }
+    }
 
     // REQ: OA-TRK-011
     #[test]

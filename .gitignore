@@ -8,6 +8,7 @@ DEFECTS.md
 *.oaf
 !/crates/openatca-core/tests/fixtures/synthetic-adsb.oaf
 !/testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf
+!/testdata/adsblol/onset-fast-speed-2026.11.13.oaf
 /.claude/
 
 # Locally generated browser engine artifacts.

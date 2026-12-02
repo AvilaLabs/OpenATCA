@@ -17,3 +17,12 @@ for automated accuracy tests.
   here.
 - **Licence.** ODbL 1.0, in [`LICENSE`](LICENSE). It covers this directory's data only; the code
   stays Apache-2.0. A database derived from this excerpt must be shared under the ODbL.
+
+## Onset excerpt of the speed rule
+
+`onset-fast-speed-2026.11.13.oaf` (SHA-256 `ab2b8d8260cd97c08eb45f11560233b203c2bc72cf7e460d254286f2d7d0760d`) holds 47 rows of two addresses over 150 s
+each, cut from adsb.lol's published globe history of 13 November 2026 (ZAU box, a development day,
+not a hold-out day), with the frames' own times. It is read by
+`crates/oa-scope-replay/tests/real_onset_speed.rs`, which shows that a tracker without the speed
+bound publishes rows up to 1,726 m/s on these reports and that the bound holds them under 1,000 kt.
+It is under the same permission and licence as the excerpt above.

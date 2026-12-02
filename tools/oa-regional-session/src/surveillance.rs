@@ -5522,7 +5522,10 @@ mod tests {
             let mut tracker = tracker_new(&DEFAULT_CONFIG).expect("tracker");
             let mut out = output_new(1 << 12);
             let descent = |t: i64| 6_000 - (1_283 * t / 60 / 25) as i32 * 25;
-            for t in (0..=20).chain(35..=37) {
+            // The report after the gap restarts the filter at once when its altitude jumped (the
+            // large move refused its altitude); without the jump, two consistent reports do.
+            let resync_s = if jump_ft == 0 { 37 } else { 35 };
+            for t in (0..=20).chain(35..=resync_s) {
                 let (north, jump) = if t >= 35 {
                     (1_500.0, jump_ft)
                 } else {
@@ -5531,9 +5534,9 @@ mod tests {
                 tracker_update(&mut tracker, &step(t, north, descent(t) + jump), &mut out);
             }
             assert_eq!(tracker_stats(&tracker).resyncs, 1);
-            let (row, _, _) =
-                oa_track::tracker_predict(&tracker, 7, 37_000_000_000).expect("the resync's row");
-            let newest = BTreeMap::from([(7_u32, 37_000_000_000_i64)]);
+            let (row, _, _) = oa_track::tracker_predict(&tracker, 7, resync_s * 1_000_000_000)
+                .expect("the resync's row");
+            let newest = BTreeMap::from([(7_u32, resync_s * 1_000_000_000_i64)]);
             let mut prepared = PreparedFrameRows {
                 snapshot: output_new(1),
                 ca_rows: Vec::new(),
@@ -5549,9 +5552,18 @@ mod tests {
             };
             let mut one = output_new(1);
             oa_track::output_push(&mut one, &row);
-            append_current_track_row(&s, 37_000_000_000, &one, &newest, 7, 0, &mut prepared)
-                .expect("row");
-            append_msaw_track(&s, 37_000_000_000, 7, row, 100.0, &mut prepared).expect("msaw row");
+            append_current_track_row(
+                &s,
+                resync_s * 1_000_000_000,
+                &one,
+                &newest,
+                7,
+                0,
+                &mut prepared,
+            )
+            .expect("row");
+            append_msaw_track(&s, resync_s * 1_000_000_000, 7, row, 100.0, &mut prepared)
+                .expect("msaw row");
             assert_eq!(
                 prepared.ca_rows[0].vrate_fpm.is_finite(),
                 known_after,

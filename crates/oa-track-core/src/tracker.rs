@@ -64,8 +64,8 @@ use oa_adsb_model::{
 use crate::confirm::{confirm_window_ns, move_is_large, resolve_decide, Resolve, Seen, NO_VOTE_NS};
 use crate::filter::{
     filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_init,
-    filter_miss_m, filter_output, filter_output_checked, filter_replay, filter_row_distance_m,
-    Applied, Filter,
+    filter_miss_m, filter_output, filter_output_checked, filter_replay, filter_restart,
+    filter_row_distance_m, Applied, Filter,
 };
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RING_DEPTH};
@@ -1114,7 +1114,7 @@ struct TrackTxn {
 // count and four byte fields.
 // A7.1: +16 bytes carry a source Mode 3/A range-refusal counter and same-time conflict counter.
 // One bounded stack checkpoint; no track key changes during an update or its replay.
-const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2744);
+const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2760);
 
 /// The pool entry of a move with no snapshot.
 const NO_SNAP: u32 = u32::MAX;
@@ -1509,7 +1509,16 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
             confirm_moves: false,
             ..t.cfg
         };
+        let (old, alt_rejected) = (f, t.stats.alt_rejected);
         verdict = filter_apply(&mut f, m, &mut t.stats, &plain);
+        // A large move whose altitude the filter refused is another aircraft on the same address:
+        // the track restarts at the report instead of moving.
+        if verdict == Applied::Yes && t.stats.alt_rejected > alt_rejected {
+            f = filter_restart(&old, m);
+            t.stats.resyncs += 1;
+            t.stats.moves_alt_restarted += 1;
+            verdict = Applied::Resync;
+        }
     }
     match verdict {
         Applied::NumericalRefused => Step::NumericalRefused,
@@ -3448,9 +3457,9 @@ mod tests {
         assert_eq!(snap(&t).hits, 1);
     }
 
-    /// A0 with a loose variance, a precise report `LATE_OFF_E7` (700 m) east at 1 s, then `n` precise
+    /// A0 with a loose variance, a precise report `LATE_OFF_E7` (445 m) east at 1 s, then `n` precise
     /// reports back at the origin that the late one's state rejects.
-    const LATE_OFF_E7: i32 = 62_900;
+    const LATE_OFF_E7: i32 = 40_000;
 
     fn streak_world(n: i64) -> (Vec<Measurement>, Vec<Measurement>) {
         let a0 = at(0, 0, 100.0);
@@ -4625,6 +4634,56 @@ mod tests {
         assert_eq!(tracker_counts(&t), (0, 1));
         assert_eq!(expiries(&t), 0);
         assert!(!out.t_ns.is_empty());
+    }
+
+    // REQ: OA-TRK-347
+    #[test]
+    fn a_large_move_with_a_refused_altitude_restarts_the_track_and_one_without_stays_a_move() {
+        // Derivation: a track with altitude 5,000 ft after 21 reports one second apart, then a
+        // report 40 s later 2.5 km north (a large move, over 926 m). With the altitude 20,000 ft
+        // higher the altitude innovation is refused: the filter restarts at the report, once
+        // (`moves_alt_restarted` and `resyncs` 1) and no move is left unconfirmed. With the same
+        // altitude the move is kept and marked: `moves_unconfirmed` 1, no restart.
+        let c = TrackerConfig {
+            tick_ns: 100_000 * S,
+            ..cfg(1, 0)
+        };
+        for (jump_ft, restarted) in [(0, false), (20_000, true)] {
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            for k in 0..=20 {
+                let mut m = at(k, 0, 100.0);
+                m.alt_ft = 5_000;
+                m.alt_quant_ft = 25;
+                tracker_update(&mut t, &m, &mut out);
+            }
+            let mut far = north(40_000, 225_000);
+            far.alt_ft = 5_000 + jump_ft;
+            far.alt_quant_ft = 25;
+            tracker_update(&mut t, &far, &mut out);
+            let s = tracker_stats(&t);
+            assert_eq!(
+                (s.moves_alt_restarted, s.resyncs, s.moves_unconfirmed),
+                (
+                    u64::from(restarted),
+                    u64::from(restarted),
+                    u64::from(!restarted)
+                ),
+                "{jump_ft}: {s:?}"
+            );
+        }
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn the_speed_bound_is_one_thousand_knots() {
+        // Derivation: 1,000 kt x 1,852 m/nmi / 3,600 s = 514.444... m/s.
+        assert_eq!(oa_adsb_model::CAP_ORDINARY_KT, 1000.0);
+        assert!((crate::params::MAX_TRACK_SPEED_MPS - 514.444_444).abs() < 1e-3);
+        assert_eq!(
+            DEFAULT_CONFIG.max_speed_mps,
+            crate::params::MAX_TRACK_SPEED_MPS
+        );
     }
 
     // REQ: OA-TRK-011

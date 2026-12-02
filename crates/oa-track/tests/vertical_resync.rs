@@ -128,8 +128,12 @@ fn a_resync_where_the_altitude_also_jumped_publishes_no_known_rate_until_it_reco
     }
     let (t, out) = run(&big_config(), &ms, 60.0);
     assert_eq!(tracker_stats(&t).resyncs, 1);
-    // From the report that resynchronised the filter (the second after the gap, 37 s).
-    let rows = rows_of(&out, a, 37_000_000_000);
+    // The first report after the gap is a large move whose altitude the filter refuses: another
+    // aircraft on the address, so the filter restarts at it (35 s), not two reports later when the
+    // run of refused reports used to re-anchor it (moves_alt_restarted, OA-TRK-414).
+    assert_eq!(tracker_stats(&t).moves_alt_restarted, 1);
+    // From the report that restarted the filter (35 s).
+    let rows = rows_of(&out, a, 35_000_000_000);
     let known = |r: &(i64, f32, f32, f32)| f64::from(r.3) <= RATE_KNOWN_MAX_STD_FPS.powi(2);
     // The rows made by the restart itself carry an unknown rate (the prior: level, 180 (ft/s)^2)
     // ...

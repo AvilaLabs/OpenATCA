@@ -247,6 +247,13 @@ pub const EXPECTED_INTERVAL_NS: i64 = NS_PER_S;
 /// A confirmed track is flagged coasting when its newest update is older than this many
 /// expected intervals.
 pub const COAST_AFTER_INTERVALS: i64 = 3;
+/// The fastest speed a posterior velocity is believed at, m/s: 1,000 kt, the subsonic ground-speed
+/// field maximum of the ADS-B airborne velocity message (RTCA DO-260B, 2.2.3.2.6.1), the same
+/// figure as `oa_adsb_model::CAP_ORDINARY_KT` that the position-pair rule uses for ordinary
+/// classes. A filter velocity above it, after an update, is replaced by the displacement over the
+/// elapsed time (`TrackerConfig::max_speed_mps`); a fast aircraft that really flies above it is
+/// then given its displacement speed, which is what the reports show.
+pub const MAX_TRACK_SPEED_MPS: f64 = oa_adsb_model::CAP_ORDINARY_KT * 0.514_444_444_444;
 /// A track with no update for this long is dropped, ns. Set per airspace from the recorded gap
 /// distribution (en route, terminal).
 pub const DROP_AFTER_NS: i64 = 60 * NS_PER_S;
