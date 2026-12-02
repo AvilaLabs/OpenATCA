@@ -1970,6 +1970,10 @@ fn plot_sector(plots: &[RadarPlot]) -> Option<PlotSector> {
     })
 }
 
+fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 /// Whether a point `e` metres east and `n` north of the radar lies outside `sector` widened by
 /// the angle a distance `reach` subtends there. Seen from the radar, a point at ground range `g`
 /// from which a plot is within `reach` is no more than `asin(reach / g)` off it; `g` is taken
@@ -2042,9 +2046,7 @@ fn tracks_at_sector(
                         + REG_LIMIT_RANGE_M
                         + SNAP_SECTOR_HEIGHT_M
                         + SNAP_MARGIN_M;
-                    let e = d[0] * g.east[0] + d[1] * g.east[1] + d[2] * g.east[2];
-                    let n = d[0] * g.north[0] + d[1] * g.north[1] + d[2] * g.north[2];
-                    if outside_sector(sec, e, n, reach) {
+                    if outside_sector(sec, dot3(&d, &g.east), dot3(&d, &g.north), reach) {
                         continue;
                     }
                 }

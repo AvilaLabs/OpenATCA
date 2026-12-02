@@ -380,8 +380,7 @@ fn ground_at_slant(slant_m: f64) -> f64 {
     let lat = lat_at_slant(&SITE, 20_000, slant_m);
     let p = ecef(lat, SITE.lon_deg, 20_000.0 * FT_M);
     let d = [p[0] - g.origin[0], p[1] - g.origin[1], p[2] - g.origin[2]];
-    let e = d[0] * g.east[0] + d[1] * g.east[1] + d[2] * g.east[2];
-    let n = d[0] * g.north[0] + d[1] * g.north[1] + d[2] * g.north[2];
+    let (e, n) = (dot3(&d, &g.east), dot3(&d, &g.north));
     oa_ieee::sqrt(e * e + n * n)
 }
 
@@ -422,4 +421,11 @@ fn the_sector_leaves_a_track_out_exactly_beyond_ninety_percent_of_its_reach_in_g
     tracks_at_sector(&f, 0, f.snap_ns + dt_ns, 400_000.0, sector, &mut v);
     let kept: Vec<u32> = v.iter().map(|t| t.key).collect();
     assert_eq!(kept, [0xA0_0000], "reach {reach} edge {edge}");
+}
+
+// REQ: OA-TRK-420
+#[test]
+fn the_dot_product_of_two_vectors_is_their_sum_of_products() {
+    assert_eq!(dot3(&[1.0, 10.0, 100.0], &[2.0, 3.0, 5.0]), 532.0);
+    assert_eq!(dot3(&[0.0, 0.0, 0.0], &[2.0, 3.0, 5.0]), 0.0);
 }
