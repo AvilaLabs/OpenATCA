@@ -68,7 +68,10 @@ and missing required covers.
 **What runs when** ([rust-proofs.yml](../.github/workflows/rust-proofs.yml)):
 - A push or pull request runs the push-tier proofs of the changed packages and of every package
   that depends on them.
-- The full registry runs nightly and on manual dispatch.
+- The full registry, nightly tier included, runs on the schedule (05:17 UTC daily) and on
+  manual dispatch. The nightly tier holds the heavy tracker-state proofs (large-move, late-append,
+  late-overflow, late-replay, snapshot, and any other oa-track-core proof over 60 s) and anything
+  recorded over 120 s. They are still proved, once a day, not on every push.
 
 **Bounds and assumptions.** Every harness states its bound, its assumptions about state, and its
 stubs. A bound is part of the result: a proof says nothing about a longer input. A stub replaces a

@@ -267,7 +267,7 @@ class SuiteConfigurationTests(unittest.TestCase):
         stubbed = {p["id"] for p in registry["proofs"] if p["package"] == "oa-adsb" and p["stubbing"]}
         self.assertEqual(stubbed, {"adsb-payload-ads3-4", "adsb-payload-ads1-4"})
 
-    def test_the_nightly_tier_is_exactly_the_proofs_recorded_over_the_threshold(self):
+    def test_every_proof_over_the_threshold_is_nightly_and_heavy_tracker_families_are_too(self):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertEqual(NIGHTLY_OVER_SECONDS, 120)
@@ -275,7 +275,8 @@ class SuiteConfigurationTests(unittest.TestCase):
             over = p["ci_seconds"] > NIGHTLY_OVER_SECONDS
             self.assertEqual(p["ci_seconds_source"] == "none", p["ci_seconds"] == 0, p["id"])
             if p["ci_seconds_source"] != "none":
-                self.assertEqual(p["tier"], "nightly" if over else "push", p["id"])
+                if over:
+                    self.assertEqual(p["tier"], "nightly", p["id"])
             elif p["enabled"]:
                 # Enabled but not yet timed in CI: nightly until a run records its seconds.
                 self.assertEqual(p["tier"], "nightly", p["id"])
@@ -284,6 +285,19 @@ class SuiteConfigurationTests(unittest.TestCase):
         self.assertEqual(tiers["large-move-decision-rejected-ring"], "nightly")
         self.assertEqual(tiers["asterix-fspec-cat021"], "nightly")
         self.assertEqual(tiers["output-append"], "push")
+        # The heavy tracker-state families are nightly whatever their recorded seconds; a tracker
+        # proof recorded over 60 s is nightly; the cheap table and index proofs stay on push.
+        for p in registry["proofs"]:
+            if p["package"] != "oa-track-core":
+                continue
+            if any(f in p["id"] for f in ("large-move", "late-append", "late-overflow", "late-replay", "snapshot")):
+                self.assertEqual(p["tier"], "nightly", p["id"])
+            if p["ci_seconds"] > 60:
+                self.assertEqual(p["tier"], "nightly", p["id"])
+        for pid in ("output-append", "output-capacity", "output-clear", "tracker-rejected-dispatch"):
+            self.assertEqual(tiers[pid], "push", pid)
+        push_seconds = sum(p["ci_seconds"] for p in registry["proofs"] if p["tier"] == "push")
+        self.assertLessEqual(push_seconds, 1000)
         local = {p["id"] for p in registry["proofs"] if p["ci_seconds_source"] == "local"}
         for added in ("safety-future-report-recovery", "replay-clock-vote", "fixed-map-two-slots"):
             self.assertIn(added, local)
@@ -364,7 +378,7 @@ class SuiteConfigurationTests(unittest.TestCase):
     def test_the_tier_must_follow_the_ci_seconds_rule(self):
         for seconds, tier, ok in (
             (120, "push", True), (121, "nightly", True), (121, "push", False),
-            (120, "nightly", False), (0, "push", True),
+            (120, "nightly", True), (0, "push", True),
         ):
             proof = proof_entry()
             proof.update(ci_seconds=seconds, tier=tier)
@@ -956,20 +970,19 @@ def sample_proofs():
 
 def selected_ids(changed):
     affected = affected_packages(sample_graph(), changed)
-    return {p["id"] for p in select_proofs(sample_proofs(), affected)}
+    return {p["id"] for p in select_proofs(sample_proofs(), affected, push_only=True)}
 
 
 class PushSelectionTests(unittest.TestCase):
-    # Kills the old push-tier-only filter: package changes must include registered nightly proofs.
-    def test_a_change_in_one_package_selects_all_its_enabled_tiers(self):
-        self.assertEqual(selected_ids(["crates/d/src/lib.rs"]), {"d-push", "d-nightly"})
-        self.assertEqual(selected_ids(["crates/c/tests/t.rs", "crates/c/Cargo.toml"]), {"c-push", "c-nightly"})
+    def test_a_change_in_one_package_selects_its_push_tier_only(self):
+        self.assertEqual(selected_ids(["crates/d/src/lib.rs"]), {"d-push"})
+        self.assertEqual(selected_ids(["crates/c/tests/t.rs", "crates/c/Cargo.toml"]), {"c-push"})
 
     def test_a_change_in_a_dependency_selects_its_dependents(self):
         self.assertEqual(selected_ids(["crates/a/src/lib.rs"]), {
-            "a-push", "a-nightly", "b-push", "b-nightly", "c-push", "c-nightly",
+            "a-push", "b-push", "c-push",
         })
-        self.assertEqual(selected_ids(["crates/b/src/x.rs"]), {"b-push", "b-nightly", "c-push", "c-nightly"})
+        self.assertEqual(selected_ids(["crates/b/src/x.rs"]), {"b-push", "c-push"})
 
     def test_a_change_outside_every_package_selects_nothing(self):
         self.assertEqual(selected_ids(["docs/VERIFICATION.md", "REQUIREMENTS.md"]), set())
@@ -980,13 +993,13 @@ class PushSelectionTests(unittest.TestCase):
             ".github/workflows/rust-proofs.yml", "Cargo.toml", "Cargo.lock",
         ):
             self.assertEqual(
-                selected_ids([path]), {f"{package}-{tier}" for package in "abcd" for tier in ("push", "nightly")}, path,
+                selected_ids([path]), {f"{package}-push" for package in "abcd"}, path,
             )
 
-    def test_changed_package_runs_include_nightly_and_full_runs_include_every_tier(self):
+    def test_changed_package_runs_skip_nightly_and_full_runs_include_every_tier(self):
         every = [p for p in sample_proofs()]
         for changed in (["crates/a/src/lib.rs"], ["tools/rust_proofs.json"]):
-            self.assertTrue(any(i.endswith("nightly") for i in selected_ids(changed)))
+            self.assertFalse(any(i.endswith("nightly") for i in selected_ids(changed)))
         full = {p["id"] for p in select_proofs(every, None)}
         self.assertEqual(full, {p["id"] for p in every})
 
