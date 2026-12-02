@@ -608,6 +608,35 @@ mod checkpoint_tests {
     use super::*;
 
     #[test]
+    fn block_spans_reserve_their_capacity_and_a_build_never_grows_it() {
+        let spans = block_spans_new(7);
+        assert!(spans.first.capacity() >= 7 && spans.rows.capacity() >= 7);
+        assert!(spans.first.is_empty() && spans.rows.is_empty());
+        let set = targets_new(7).unwrap();
+        let mut list =
+            crate::core::list::list_new(traffic_caps(7, &DEFAULT_STYLE).unwrap()).unwrap();
+        let proj =
+            crate::core::project::projection_new(419_786_000, -879_048_000, 20.0, 800, 600, 0)
+                .unwrap();
+        let mut spans = spans;
+        let (first, rows) = (spans.first.capacity(), spans.rows.capacity());
+        build_traffic_spans(
+            &mut list,
+            &proj,
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            None,
+            &mut spans,
+        )
+        .unwrap();
+        assert_eq!(
+            (spans.first.capacity(), spans.rows.capacity()),
+            (first, rows)
+        );
+    }
+
+    #[test]
     fn target_checkpoint_retains_target_and_trail_reservations() {
         let source = targets_new(3).unwrap();
         let checkpoint = targets_checkpoint(&source).expect("empty target set checkpoints");
@@ -1512,7 +1541,7 @@ pub fn build_traffic_with_policy(
     st: &TrafficStyle,
     policy: Option<&[TrafficBlockPolicy]>,
 ) -> Result<TrafficStats, DisplayError> {
-    build_traffic_spans(l, proj, ell, set, st, policy, &mut BlockSpans::default())
+    build_traffic_inner(l, proj, ell, set, st, policy, None)
 }
 
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
@@ -1526,11 +1555,25 @@ pub fn build_traffic_spans(
     policy: Option<&[TrafficBlockPolicy]>,
     spans: &mut BlockSpans,
 ) -> Result<TrafficStats, DisplayError> {
+    build_traffic_inner(l, proj, ell, set, st, policy, Some(spans))
+}
+
+fn build_traffic_inner(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    policy: Option<&[TrafficBlockPolicy]>,
+    mut spans: Option<&mut BlockSpans>,
+) -> Result<TrafficStats, DisplayError> {
     style_check(st)?;
-    spans.first.clear();
-    spans.rows.clear();
-    spans.first.resize(set.lat_e7.len(), 0);
-    spans.rows.resize(set.lat_e7.len(), 0);
+    if let Some(spans) = spans.as_deref_mut() {
+        spans.first.clear();
+        spans.rows.clear();
+        spans.first.resize(set.lat_e7.len(), 0);
+        spans.rows.resize(set.lat_e7.len(), 0);
+    }
     validate_block_policy(set, policy)?;
     let mut stats = TrafficStats {
         refused: set.refused_full,
@@ -1616,9 +1659,11 @@ pub fn build_traffic_spans(
         }
         let block_first = l.texts.x.len();
         draw_data_block(l, c, t, detail, reacq, no_circle, &mut stats)?;
-        if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
-            *first = u32::try_from(block_first).unwrap_or(u32::MAX);
-            *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
+        if let Some(spans) = spans.as_deref_mut() {
+            if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
+                *first = u32::try_from(block_first).unwrap_or(u32::MAX);
+                *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
+            }
         }
         draw_emergency_word(l, c, &t)?;
         match detail {

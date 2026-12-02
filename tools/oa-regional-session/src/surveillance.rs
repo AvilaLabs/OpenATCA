@@ -10602,6 +10602,24 @@ mod tests {
         (list, set, spans)
     }
 
+    // A recorded span that points at rows which are not data-block text is an error, not a block.
+    // REQ: OA-REG-019, OA-DSP-078
+    #[test]
+    fn a_span_over_rows_that_are_not_block_text_is_refused() {
+        let projection = block_projection();
+        let (mut list, set, spans) = stacked_column(&[(TrafficBlockDetail::AltitudeOnly, 0)]);
+        let (start, rows) = block_span(&spans, 0).expect("a block");
+        let columns = targets_columns(&set);
+        assert!(collect_block_groups(&list, &projection, &columns, &[], &spans).is_ok());
+        // Within the list, but not block text.
+        list.texts.layer[start] = LAYER_EMERGENCY;
+        assert!(collect_block_groups(&list, &projection, &columns, &[], &spans).is_err());
+        list.texts.layer[start] = LAYER_BLOCK;
+        // Past the end of the list.
+        let past = oa_display::core::traffic::block_spans_from_rows(&[(list.texts.x.len(), rows)]);
+        assert!(collect_block_groups(&list, &projection, &columns, &[], &past).is_err());
+    }
+
     // Random scenes of targets on a grid whose cells are one block pitch (14 px) tall: many
     // stacked pairs and triples with every mix of row counts. Every displayed target gets exactly
     // its own rows, at its own position, and the layout pass never refuses the frame.
