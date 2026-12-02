@@ -152,3 +152,33 @@ fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn parse(flags: &[&str]) -> Result<Args, String> {
+        parse_args(flags.iter().map(|f| f.to_string()))
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_flag_neither_the_run_nor_the_clip_takes_is_refused_with_the_usage() {
+        assert_eq!(parse(&["--no-such-flag"]).err(), Some(USAGE.to_string()));
+        assert_eq!(parse(&["--seconds"]).err(), Some(USAGE.to_string()));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_clip_flag_reaches_the_clip_arguments_and_a_run_flag_does_not() {
+        let args = parse(&["--clip", "a.clip", "--render", "--seconds", "7"]).unwrap();
+        assert_eq!(
+            args.clip.clip.as_deref(),
+            Some(std::path::Path::new("a.clip"))
+        );
+        assert!(args.render);
+        assert_eq!(args.seconds, 7);
+        assert!(parse(&[]).unwrap().clip.clip.is_none());
+    }
+}
