@@ -393,14 +393,9 @@ fn a_full_or_failing_log_is_counted_and_applies_nothing() {
     assert_eq!(failing.apply(&confirm()).err(), Some(LogWriteError::Closed));
 }
 
-// REQ: OA-REG-006
-#[test]
-fn every_event_form_round_trips_through_the_log() {
+fn flight_operations() -> Vec<oa_regional_session::FlightOperation> {
     use oa_flight::FlightKey;
-    use oa_regional_session::{
-        EventKind, FlightOperation, HandoffOperation, Identity, PositionAccuracy, RouteFixInput,
-        SourceKind,
-    };
+    use oa_regional_session::{FlightOperation, HandoffOperation};
     let key = FlightKey {
         gufi: 7,
         callsign: *b"ABC101\0\0",
@@ -461,7 +456,13 @@ fn every_event_form_round_trips_through_the_log() {
             to_unit: [9; 8],
         },
     ];
-    let mut kinds: Vec<EventKind> = ops.iter().copied().map(EventKind::Flight).collect();
+    ops.to_vec()
+}
+
+fn other_kinds() -> Vec<oa_regional_session::EventKind> {
+    use oa_regional_session::{EventKind, PositionAccuracy, RouteFixInput};
+    let mut kinds: Vec<EventKind> = Vec::new();
+
     let mut fixes = [RouteFixInput {
         name: [0; 8],
         region: [0; 4],
@@ -526,6 +527,18 @@ fn every_event_form_round_trips_through_the_log() {
             reason: 3,
         },
     ]);
+    kinds
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_event_form_round_trips_through_the_log() {
+    use oa_regional_session::{EventKind, Identity, SourceKind};
+    let mut kinds: Vec<EventKind> = flight_operations()
+        .into_iter()
+        .map(EventKind::Flight)
+        .collect();
+    kinds.extend(other_kinds());
     let events: Vec<NormalizedEvent> = kinds
         .into_iter()
         .enumerate()
