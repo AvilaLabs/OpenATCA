@@ -40,8 +40,19 @@ exceeds the ceiling.
 
 ## Operator note: ceiling and no swap
 
-`docs/deploy/oa-regional-session.service` sets `MemoryMax`, `MemoryHigh` and `MemorySwapMax=0`.
-The values come from the measured peak plus 25 percent; the unit cites the measurement run.
+The OS ceiling is the measured peak resident size of the profile being run, plus a stated margin
+(25 percent is the working figure). Set it on the service as `MemoryMax=`, put `MemoryHigh=`
+a little below it, and set `MemorySwapMax=0` so the session's pages stay in RAM, as `mlockall`
+would keep them, without `unsafe`. Measure the profile you will run with the "memory measure"
+workflow (`render` input for the drawn scope). Example, for the 10,000-aircraft scale load only:
+run 46807538871 measured 115,372 KiB with the scope drawn. It says nothing about the operated
+console, which runs the small default capacities.
+
+No service unit is shipped: the install path, arguments and limits belong to release packaging.
+
 With prefault on, the session refuses to start if the prefault cannot complete inside the
 ceiling: the cgroup kills it at start. That is a visible start failure, which is intended; read
 it as "not enough memory for this profile". Do not raise swap to get past it.
+
+Prefault is off in every profile except the operated console's, and must stay off for a
+structure whose reservation is far above its proven peak until the reservations are sized.

@@ -310,13 +310,22 @@ impl crate::memory_guard::ReservedTables for RegionalRuntime {
     }
 }
 
+/// The memory ceiling of this process's cgroup (`MemoryMax=` of its unit), when it has one.
+fn own_cgroup_ceiling() -> Option<u64> {
+    // seal-allow: a /proc file naming the process's own cgroup; it holds no sealed data.
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = crate::memory_guard::parse_cgroup_path(&cgroups)?;
+    let dir = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+    crate::memory_guard::read_cgroup_ceiling(&dir)
+}
+
 /// The one start-time memory line of a session. With `prefault_at_start` it first writes every
 /// page of every reserved table (a shortfall then ends the session here, at start, under its
 /// cgroup ceiling); without it nothing is written and `prefaulted` is zero.
 pub fn regional_start_memory_line(runtime: &mut RegionalRuntime) -> String {
     let guard = crate::memory_guard::MemoryGuardProfile {
         prefault_at_start: runtime.profile.prefault_at_start,
-        ceiling_bytes: crate::memory_guard::cgroup_ceiling_bytes(),
+        ceiling_bytes: own_cgroup_ceiling(),
     };
     let report = if guard.prefault_at_start {
         crate::memory_guard::prefault_all(runtime)
