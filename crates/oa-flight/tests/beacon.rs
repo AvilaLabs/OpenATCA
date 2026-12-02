@@ -70,7 +70,11 @@ fn no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued() {
         assert!(code_is_discrete(*c), "{c:o}");
         assert_ne!(c & 0o77, 0, "{c:o} is a block code");
     }
-    for s in [0o7500, 0o7600, 0o7700, 0o1200, 0o0000] {
+    // JO 7110.66H Table A-1: the named codes and the ends of each reserved range.
+    for s in [
+        0o7500, 0o7600, 0o7700, 0o1200, 0o0000, 0o1000, 0o1201, 0o1255, 0o1277, 0o4401, 0o4453,
+        0o4477, 0o7400, 0o7501, 0o7577, 0o7601, 0o7607, 0o7701, 0o7707, 0o7777,
+    ] {
         assert!(!got.contains(&s), "{s:o}");
         assert!(!code_is_discrete(s));
     }

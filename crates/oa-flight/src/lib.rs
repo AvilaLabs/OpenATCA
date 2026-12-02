@@ -63,8 +63,8 @@ mod types;
 pub use apply::{flights_apply, flights_op_avail, op_new};
 pub use beacon::{
     bank_assign, bank_check, bank_code_of, bank_held, bank_parse, bank_release, bank_size,
-    bank_sync, bank_synthetic, code_is_discrete, BankError, BankRefusal, BankStats, CodeBank,
-    CODE_MAX, MAX_RANGES, SPECIAL_CODES, SYNTHETIC_BANK,
+    bank_sync, bank_synthetic, code_is_discrete, code_is_reserved, BankError, BankRefusal,
+    BankStats, CodeBank, CODE_MAX, MAX_RANGES, RESERVED_RANGES, SYNTHETIC_BANK,
 };
 pub use table::{
     flight_get, flight_is_flying, flight_is_live, flight_key_index_cells, flights_check,

@@ -4,13 +4,15 @@
 //! A bank is adaptation data: a list of code ranges, parsed once ([`bank_parse`]). Everything is
 //! fixed at construction: the table of holders never grows, and a request the bank cannot meet is
 //! refused and counted, never met with a code that is not free. A code is never issued when it is
-//! held by a flight, is one of the [`SPECIAL_CODES`], or is not discrete (the last two digits are
+//! held by a flight, is in a reserved range ([`RESERVED_RANGES`]), or is not discrete (the last two digits are
 //! 00, a block code).
 //!
-//! Source for the code rules: none of the repository's references states the National Beacon Code
-//! Allocation Plan (FAA Order JO 7110.66 is not among `refs/`), so every value below that is not
-//! one of the five codes the task names is a GUESS, and each guess only shrinks the set of codes
-//! that may be issued.
+//! Source for the code rules: FAA Order JO 7110.66H, National Beacon Code Allocation Plan
+//! (effective 05/06/2024). Codes ending in 00 are non-discrete (Appendix C, 2.e: 64 codes); the
+//! other 4,032 are discrete (2.f). 0000 must never be assigned by ATC (body, para 8). Reserved and
+//! special codes are Appendix A, Table A-1 ([`RESERVED_RANGES`]). The allocation to a facility is
+//! adaptation data (JO 7110.65BB 5-2-1: the computer assigns only discrete codes unless every
+//! discrete code allocated to the facility is in use).
 
 use crate::table::{flight_get, flight_is_live};
 use crate::types::{FlightKey, FlightTable};
@@ -20,14 +22,35 @@ use alloc::vec::Vec;
 pub const CODE_MAX: u16 = 0o7777;
 /// Most ranges a bank takes.
 pub const MAX_RANGES: usize = 64;
-/// Codes never issued. 7500, 7600, 7700, 1200 and 0000 are the five the task names. GUESS: the
-/// rest (1202 glider, 1255 firefighting, 1276 air defence identification zone, 1277 search and
-/// rescue, 7000 VFR in Europe, 7400 lost-link unmanned aircraft, 7777 military intercept), from
-/// memory of JO 7110.66, unchecked against the order.
-pub const SPECIAL_CODES: [u16; 12] = [
-    0o7500, 0o7600, 0o7700, 0o1200, 0o0000, 0o1202, 0o1255, 0o1276, 0o1277, 0o7000, 0o7400, 0o7777,
+/// Codes never issued, as inclusive ranges, from JO 7110.66H Appendix A, Table A-1 (reserved or
+/// special) and body para 8 (0000). The xx00 codes (1000, 4400, 7500 and so on) are also barred as
+/// non-discrete, by Appendix C 2.e, whether or not a row lists them.
+pub const RESERVED_RANGES: [(u16, u16); 12] = [
+    (0o0000, 0o0000), // must never be assigned by ATC (para 8)
+    (0o1000, 0o1000), // ADS-B Mode 3A inhibit
+    (0o1200, 0o1200), // VFR
+    (0o1201, 0o1277), // LA and DC special flight rules areas, gliders, formations, firefighting
+    //                   1255, ADIZ 1276, search and rescue 1277, unique-purpose VFR
+    (0o4400, 0o4477), // reserved or allocated, incl. weather reconnaissance 4434-4437, balloons 4453
+    (0o7400, 0o7400), // unmanned aircraft lost link
+    (0o7500, 0o7500), // hijack
+    (0o7501, 0o7577), // reserved or allocated
+    (0o7600, 0o7600), // communication failure
+    (0o7601, 0o7607), // reserved or allocated
+    (0o7700, 0o7700), // emergency, reserved internationally
+    (0o7701, 0o7707), // reserved or allocated
 ];
-/// The synthetic bank of tests and the demo (GUESS: not a real facility's allocation): two
+/// 7777 is also reserved or allocated (Table A-1).
+const CODE_7777: u16 = 0o7777;
+
+/// True when `code` is in a reserved or special range of Table A-1.
+pub fn code_is_reserved(code: u16) -> bool {
+    code == CODE_7777
+        || RESERVED_RANGES
+            .iter()
+            .any(|&(lo, hi)| (lo..=hi).contains(&code))
+}
+/// The synthetic bank of tests and the demo (not a real facility's allocation): two
 /// ranges of 0o100 codes each.
 pub const SYNTHETIC_BANK: &str =
     "# synthetic bank, not a facility's allocation\nRANGE 4001 4077\nRANGE 4101 4177\n";
@@ -80,9 +103,9 @@ pub struct CodeBank {
 }
 
 /// True when `code` is a discrete code that may be issued by any bank: in range, not one of
-/// [`SPECIAL_CODES`], and not a block code (last two digits 00).
+/// reserved by [`RESERVED_RANGES`], and not non-discrete (last two digits 00, JO 7110.66H App C 2.e).
 pub fn code_is_discrete(code: u16) -> bool {
-    code <= CODE_MAX && code & 0o77 != 0 && !SPECIAL_CODES.contains(&code)
+    code <= CODE_MAX && code & 0o77 != 0 && !code_is_reserved(code)
 }
 
 fn bit(words: &[u64; WORDS], code: u16) -> bool {

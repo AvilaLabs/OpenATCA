@@ -35,8 +35,10 @@ pub const NOTICE_MAX_CHARS: usize = 40;
 /// How long a control that ended stays counted on the strip: the window for its review.
 pub const ENDED_NOTICE_NS: i64 = 60 * SECOND_NS;
 
-/// How long a console pair suppression lasts: two minutes from the entry. GUESS: no FAA figure is
-/// in `refs/` or `docs/`; the facility preset's maximum still caps it.
+/// How long a console pair suppression lasts: two minutes from the entry. GUESS: the function
+/// suppresses "the CA/MCI display between specific aircraft for a specific alert" (JO 7110.65BB
+/// 5-13-1 en route, 5-14-6 terminal), which matches one alert instance, but no duration or end
+/// condition is public. The facility preset's maximum still caps it.
 pub const CA_SUPPRESS_NS: i64 = 120 * SECOND_NS;
 
 /// Ended controls held for the strip. A control past this count is lost to the record and counted

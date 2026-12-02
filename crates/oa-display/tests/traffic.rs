@@ -3645,7 +3645,9 @@ fn a_frame_without_a_duplicate_is_identical_to_the_frame_before_the_mark_existed
     // Without the repeated 4021 the digest of the rest is the same drawing.
     let (l2, _) = draw_all(&ts);
     assert_eq!(texts_of(&l), texts_of(&l2));
-    for e in [0o7500u16, 0o7600, 0o7700] {
+    for e in [
+        0o7500u16, 0o7600, 0o7700, 0o1200, 0o1202, 0o1203, 0o1255, 0o1277,
+    ] {
         let (_, st) = draw_all(&[code_at(e, 1, 0), code_at(e, 2, 20_000)]);
         assert_eq!(st.duplicate_code_tracks, 0, "{e:o}");
     }

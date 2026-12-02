@@ -459,15 +459,19 @@ fn alloc_codes() -> Vec<u32> {
 }
 
 /// True when a target's observed code can be a duplicate: observed within [`DUP_MAX_AGE_S`], a
-/// discrete code (not a block code ending 00, not 0000, 1200, 7500, 7600 or 7700). GUESS: the
-/// other special codes of the bank (`oa_flight::SPECIAL_CODES`) are left to repeat; the
-/// display counts only the five the task names.
+/// discrete code (not a code ending 00, JO 7110.66H App C 2.e; not 1200, 7500, 7600 or 7700; not
+/// 1202, 1203, 1255 or 1277, which JO 7110.65BB lists among monitored codes many aircraft share).
+/// The tag text `DUP` is our choice: no FAA document gives a display text for a duplicate beacon
+/// code (`DA` in STARS and `DUP` in MEARTS mean a duplicate ICAO address, 7110.65BB ch 5 sec 2).
 fn counts_toward_duplicate(ident: u16, state: u8, age_s: u32) -> bool {
     state == IDENT_OBSERVED
         && age_s <= DUP_MAX_AGE_S
         && ident <= 0o7777
         && ident & 0o77 != 0
-        && !matches!(ident, 0o1200 | 0o7500 | 0o7600 | 0o7700)
+        && !matches!(
+            ident,
+            0o1200 | 0o1202 | 0o1203 | 0o1255 | 0o1277 | 0o7500 | 0o7600 | 0o7700
+        )
 }
 
 /// Where each target's data block went in the display list, by position in the target set: the
