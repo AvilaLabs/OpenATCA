@@ -76,7 +76,83 @@ fn identity(view: &crate::flight::SharedFlightView) -> FlightIdentity {
 
 /// Generation values are monotonic across all appearances/binding changes in this session;
 /// deleting an address from the current view never frees its generation for later reuse.
+///
+/// Each flight row is matched to the first row of `prior` with its address. That row is found by
+/// a binary search of the prior rows ordered by (address, position), whose first entry for an
+/// address is the first such row of `prior`, so the match is the one a scan of `prior` in order
+/// finds, and the result and the generations handed out are those of the scan
+/// ([`current_views_scan`], the oracle of the tests).
 pub fn current_views(
+    prior: &[TargetView],
+    flights: &[FlightEvidence],
+    next_generation: &mut u32,
+    capacity: usize,
+) -> Result<Vec<TargetView>, String> {
+    if capacity == 0
+        || capacity > ui::MAX_TARGET_VIEWS
+        || prior.len() > capacity
+        || flights.len() > capacity
+    {
+        return Err("controller view capacity exceeded".into());
+    }
+    // (address, position in `prior`), at most `capacity` pairs of 8 bytes, dropped on return.
+    let mut by_address: Vec<(u32, u32)> = Vec::with_capacity(prior.len());
+    for (position, row) in prior.iter().enumerate() {
+        by_address.push((
+            row.address,
+            u32::try_from(position).map_err(|_| "controller view position overflow")?,
+        ));
+    }
+    by_address.sort_unstable();
+    let first_with_address = |address: u32| -> Option<&TargetView> {
+        let at = by_address.partition_point(|&(a, _)| a < address);
+        let &(found, position) = by_address.get(at)?;
+        if found == address {
+            prior.get(usize::try_from(position).ok()?)
+        } else {
+            None
+        }
+    };
+    let empty = FlightIdentity {
+        gufi: [0; 16],
+        aircraft_address: 0,
+        centre: [0; 4],
+        plan_id: [0; 12],
+    };
+    let mut out = Vec::with_capacity(capacity);
+    for flight in flights {
+        let bound = flight.view.map(|view| identity(&view));
+        let claims = u16::try_from(flight.claimants)
+            .map_err(|_| "controller identity claimant count overflow")?;
+        let mut row = TargetView {
+            address: flight.address,
+            generation: 0,
+            identity_claims: claims,
+            identity_present: u8::from(bound.is_some()),
+            reserved: 0,
+            identity: bound.unwrap_or(empty),
+        };
+        let previous = first_with_address(flight.address);
+        if let Some(previous) = previous.filter(|p| {
+            p.identity_claims == claims
+                && p.identity_present == row.identity_present
+                && p.identity == row.identity
+        }) {
+            row.generation = previous.generation;
+        } else {
+            *next_generation = next_generation
+                .checked_add(1)
+                .ok_or("controller generation exhausted")?;
+            row.generation = *next_generation;
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// [`current_views`] as it was, a scan of the prior rows for each flight: the oracle. Test only.
+#[cfg(test)]
+pub(crate) fn current_views_scan(
     prior: &[TargetView],
     flights: &[FlightEvidence],
     next_generation: &mut u32,
@@ -831,6 +907,144 @@ mod tests {
     use crate::flight::{EffectiveClearance, SharedAltitude};
 
     const ADDRESS: u32 = 0x00AB_C101;
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    fn evidence_row(g: &mut Lcg, address: u32) -> FlightEvidence {
+        let mut bound = view();
+        bound.gufi = u128::from(g.below(3));
+        bound.plan_id[0] = g.below(2) as u8;
+        FlightEvidence {
+            address,
+            claimants: [0usize, 1, 1, 2][g.below(4) as usize],
+            view: (g.below(3) != 0).then_some(bound),
+            trajectory: None,
+            vertical_profile: crate::runtime::NO_VERTICAL_PROFILE,
+            vertical_note: crate::runtime::VerticalNote::None,
+            refusal: None,
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn current_views_equal_the_scan_of_the_prior_rows_over_generated_frames() {
+        let mut g = Lcg(41);
+        let (mut reused, mut fresh, mut duplicated) = (0u64, 0u64, 0u64);
+        for case in 0..12_000u64 {
+            let capacity = 1 + g.below(40) as usize;
+            // Addresses from a small pool so rows repeat, and prior rows may repeat an address.
+            let pool = 1 + g.below(30) as u32;
+            let flights_n = g.below(capacity as u64 + 1) as usize;
+            let flights: Vec<FlightEvidence> = (0..flights_n)
+                .map(|_| {
+                    let a = 0x10_0000 + g.below(u64::from(pool)) as u32;
+                    evidence_row(&mut g, a)
+                })
+                .collect();
+            let prior_n = g.below(capacity as u64 + 1) as usize;
+            let mut seed_generation = g.below(1_000) as u32;
+            let prior_flights: Vec<FlightEvidence> = (0..prior_n)
+                .map(|_| {
+                    let a = 0x10_0000 + g.below(u64::from(pool)) as u32;
+                    evidence_row(&mut g, a)
+                })
+                .collect();
+            let prior =
+                current_views_scan(&[], &prior_flights, &mut seed_generation, capacity).unwrap();
+            let base_generation = seed_generation;
+            if case % 97 == 0 {
+                seed_generation = u32::MAX - g.below(4) as u32;
+            }
+            let (mut a, mut b) = (seed_generation, seed_generation);
+            let new = current_views(&prior, &flights, &mut a, capacity);
+            let old = current_views_scan(&prior, &flights, &mut b, capacity);
+            assert_eq!(new, old, "case {case}");
+            assert_eq!(a, b, "generation {case}");
+            if let Ok(rows) = &new {
+                for row in rows {
+                    if row.generation <= base_generation {
+                        reused += 1;
+                    } else {
+                        fresh += 1;
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                duplicated += prior.iter().filter(|p| !seen.insert(p.address)).count() as u64;
+            }
+        }
+        assert!(
+            reused > 2_000 && fresh > 5_000 && duplicated > 1_000,
+            "{reused} {fresh} {duplicated}"
+        );
+    }
+
+    /// Timing: one `current_views` over 7,000 and 12,000 tracks, scan against search, release.
+    /// `cargo test --release -p oa-regional-session --lib timing_of_current_views -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing harness, run in release"]
+    fn timing_of_current_views_scan_against_search() {
+        for n in [1_000usize, 7_000, 12_000] {
+            let mut g = Lcg(9);
+            let flights: Vec<FlightEvidence> = (0..n)
+                .map(|k| evidence_row(&mut g, 0x10_0000 + k as u32))
+                .collect();
+            let mut next = 0;
+            let prior = current_views_scan(&[], &flights, &mut next, n).unwrap();
+            let time = |f: &dyn Fn(&mut u32) -> Vec<TargetView>| {
+                let mut best = f64::MAX;
+                for _ in 0..5 {
+                    let mut gen = next;
+                    let t = Instant::now();
+                    let out = f(&mut gen);
+                    best = best.min(t.elapsed().as_secs_f64());
+                    assert_eq!(out.len(), n);
+                }
+                best * 1e3
+            };
+            let old = time(&|gen| current_views_scan(&prior, &flights, gen, n).unwrap());
+            let new = time(&|gen| current_views(&prior, &flights, gen, n).unwrap());
+            std::eprintln!("TIMING current_views n={n}: scan {old:.3} ms  search {new:.3} ms");
+        }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_flight_takes_the_first_prior_row_of_its_address() {
+        let mut g = Lcg(5);
+        let mut flight = evidence_row(&mut g, 0x10_0007);
+        flight.claimants = 1;
+        flight.view = None;
+        let row = |generation: u32, claims: u16| TargetView {
+            address: 0x10_0007,
+            generation,
+            identity_claims: claims,
+            identity_present: 0,
+            reserved: 0,
+            identity: FlightIdentity {
+                gufi: [0; 16],
+                aircraft_address: 0,
+                centre: [0; 4],
+                plan_id: [0; 12],
+            },
+        };
+        // The first row matches the flight: its generation is kept, the second row is not looked at.
+        let mut next = 50;
+        let out = current_views(&[row(7, 1), row(9, 1)], &[flight.clone()], &mut next, 4).unwrap();
+        assert_eq!((out[0].generation, next), (7, 50));
+        // The first row does not match (claims differ): a new generation, whatever the second says.
+        let mut next = 50;
+        let out = current_views(&[row(7, 2), row(9, 1)], &[flight], &mut next, 4).unwrap();
+        assert_eq!((out[0].generation, next), (51, 51));
+    }
 
     fn stamp(ts_ms: i64, avail_ms: i64, msg: u64) -> oa_flight::Stamp {
         oa_flight::Stamp {
