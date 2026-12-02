@@ -190,7 +190,7 @@ fn counted_digest(result: &RunResult) -> String {
     oa_sha256::to_hex(&digest.finalize())
 }
 
-// Recorded on origin/main c0fb688, before the candidate, alert, output and log tables were sized
+// Recorded on origin/main c0fb688 and unchanged at c929299, before the candidate, alert, output and log tables were sized
 // from the profile: the same loads on the scale profile give the same counts in every frame (the
 // conflict-alert work and its open and closed alerts included in the dense load).
 // REQ: OA-REG-061

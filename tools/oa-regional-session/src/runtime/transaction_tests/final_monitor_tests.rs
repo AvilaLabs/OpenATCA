@@ -853,7 +853,7 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
     oa_sha256::to_hex(&digest.finalize())
 }
 
-// Recorded on origin/main c0fb688 (the table capacities not yet sized from the profile): the 300
+// Recorded on origin/main c929299 (the table capacities not yet sized from the profile): the 300
 // frames of the real excerpt, with the sizes of the big fixed tables cut, are byte-identical in
 // every safety output. Mutation killed: any change of a track, alert, receipt or frame hash.
 // REQ: OA-REG-061
@@ -863,10 +863,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "aa72a03bf98db2b89cc0c07559a757e64a07c30fedcc53771df77e03c600e58d"
+        "220a3f49e8b92485d10b86c1c899babc94790550fcb530f949fcb507affeb499"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "79040cc8ea14a53656809f445d237c6a573b336d9a08852f71313e58399e1c6f"
+        "906fcdda0ad3921907148ecef076e2ef13b6b8223c66d3967afa03474c980edd"
     );
 }
