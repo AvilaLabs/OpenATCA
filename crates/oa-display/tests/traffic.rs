@@ -2415,7 +2415,7 @@ fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
     assert!(rows(mark(9, unack, unack), Flash::Static).is_empty());
 }
 
-// REQ: OA-DSP-040, OA-DSP-101
+// REQ: OA-DSP-118, OA-DSP-101
 #[test]
 fn an_altitude_deviation_tag_stands_beside_ca_and_la_and_is_counted() {
     let (none, unack, ack) = (
@@ -3655,7 +3655,7 @@ fn the_span_builder_applies_the_block_policy() {
     assert_eq!(rows(Some(&policy)), 0);
 }
 
-// REQ: OA-CA-014
+// REQ: OA-CA-061
 #[test]
 fn the_ca_inhibited_mark_is_a_tag_at_every_block_level_and_marks_only_named_addresses() {
     assert_eq!(tags_aged(T_CA_INHIBITED, 0), "CI");
@@ -3697,7 +3697,7 @@ fn dup_rows(l: &DisplayList) -> usize {
     texts_of(l).iter().filter(|(t, _, _)| t == "DUP").count()
 }
 
-// REQ: OA-DSP-084
+// REQ: OA-DSP-119
 #[test]
 fn two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted() {
     let (l, st) = draw_all(&[
@@ -3719,7 +3719,7 @@ fn two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted() {
 
 // All of the block's tags at once: the red alert row `CA LA ALT` above the block and, in the tag
 // line, `CI DUP`; none replaces another, and each is counted once.
-// REQ: OA-DSP-084, OA-DSP-101, OA-CA-014
+// REQ: OA-DSP-101, OA-DSP-118, OA-DSP-119, OA-CA-061
 #[test]
 fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
     let mut set = targets_new(2).unwrap();
@@ -3767,7 +3767,7 @@ fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
     );
 }
 
-// REQ: OA-DSP-084
+// REQ: OA-DSP-119
 #[test]
 fn a_frame_without_a_duplicate_is_identical_to_the_frame_before_the_mark_existed() {
     // Same codes shared only where a duplicate does not count: block codes, 1200 and the
@@ -3799,7 +3799,7 @@ fn a_frame_without_a_duplicate_is_identical_to_the_frame_before_the_mark_existed
     }
 }
 
-// REQ: OA-DSP-084
+// REQ: OA-DSP-119
 #[test]
 fn the_duplicate_mark_changes_only_the_tag_line_and_clears_with_the_frame() {
     let mut set = targets_new(4).unwrap();

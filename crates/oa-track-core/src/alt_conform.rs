@@ -141,7 +141,7 @@ mod tests {
         last
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn no_reference_is_never_judged() {
         let mut m = AltConformMem::default();
@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(m, AltConformMem::default());
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn level_then_leaving_alerts_after_the_hold() {
         let mut m = AltConformMem::default();
@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(run(&mut m, &[10_600], a, None), AltConform::Deviation);
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn one_noisy_update_does_not_alert() {
         let mut m = AltConformMem::default();
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(run(&mut m, &[10_500], a, None), AltConform::Departing);
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn tolerance_edge_conforms() {
         let mut m = AltConformMem::default();
@@ -190,7 +190,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn alert_clears_on_return_and_on_new_assignment() {
         let mut m = AltConformMem::default();
@@ -210,7 +210,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn climb_to_a_new_altitude_is_not_alerted() {
         let mut m = AltConformMem::default();
@@ -227,7 +227,7 @@ mod tests {
         );
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn stalled_short_of_a_new_altitude_never_armed_never_alerts() {
         let mut m = AltConformMem::default();
@@ -240,7 +240,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn interim_altitude_is_the_reference_when_set() {
         let mut m = AltConformMem::default();
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(run(&mut m, &[11_700], a, None), AltConform::Converging);
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn unknown_altitude_keeps_the_state() {
         let mut m = AltConformMem::default();
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(altitude_conform(&mut m, None, a, None), AltConform::Level);
     }
 
-    // REQ: OA-CA-001
+    // REQ: OA-DSP-118
     #[test]
     fn extreme_values_do_not_overflow() {
         let mut m = AltConformMem::default();

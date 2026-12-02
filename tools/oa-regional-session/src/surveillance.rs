@@ -7515,7 +7515,7 @@ mod tests {
 
     // A flight assigned FL300, level, then 400 ft high for the hold: the tag and the count show,
     // and clear on its return.
-    // REQ: OA-REG-019
+    // REQ: OA-DSP-118
     #[test]
     fn a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns() -> Result<(), String>
     {
@@ -7547,7 +7547,7 @@ mod tests {
     }
 
     // A new assignment clears the tag at once: the track that was high is judged anew against it.
-    // REQ: OA-REG-019
+    // REQ: OA-DSP-118
     #[test]
     fn a_new_assignment_clears_the_alt_tag() -> Result<(), String> {
         let a = Some(30_000);
@@ -7575,7 +7575,7 @@ mod tests {
     }
 
     // A climb to a new assignment is never alerted, however far from it the track is.
-    // REQ: OA-REG-019
+    // REQ: OA-DSP-118
     #[test]
     fn a_climb_to_a_new_assignment_shows_no_alt_tag() -> Result<(), String> {
         let old = Some(30_000);
@@ -14313,6 +14313,7 @@ mod tests {
     // conflict-alert and terrain-warning output; with no scope drawn the frame digest is the
     // alert projection digest, and it is identical too. Only the raster differs, and only in
     // the frames that show a symbol.
+    // REQ: OA-REG-075
     #[test]
     fn first_report_symbols_leave_every_alert_output_byte_identical() -> Result<(), String> {
         let on = first_report_session(true, true)?;
@@ -14359,6 +14360,7 @@ mod tests {
 
     // The plain symbol shows on the first report, not before; the confirming report replaces it,
     // so the frame of the confirmation is the frame with the feature off.
+    // REQ: OA-REG-075
     #[test]
     fn first_report_symbol_shows_then_the_confirmed_track_replaces_it() -> Result<(), String> {
         let on = first_report_session(true, true)?;
@@ -14377,6 +14379,7 @@ mod tests {
 
     // A first report that never gets a second expires at the fixed lifetime, is counted, and is
     // left unshown.
+    // REQ: OA-REG-075
     #[test]
     fn unconfirmed_first_report_expires_counted_and_unshown() -> Result<(), String> {
         let mut s = new_surveillance();
@@ -14401,6 +14404,7 @@ mod tests {
     }
 
     // A full table counts the report it cannot hold and never evicts a held aircraft.
+    // REQ: OA-REG-075
     #[test]
     fn full_first_report_table_counts_overflow_and_keeps_held_reports() {
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;

@@ -134,6 +134,7 @@ mod tests {
         }
     }
 
+    // REQ: OA-DSP-101
     #[test]
     fn whole_second_frames_alternate_between_the_on_and_off_halves() {
         use oa_display::core::traffic::{flash_at, Flash};
@@ -143,12 +144,14 @@ mod tests {
         assert_eq!(phases, [Flash::Off, Flash::On, Flash::Off, Flash::On]);
     }
 
+    // REQ: OA-DSP-101, OA-DSP-103
     #[test]
     fn nothing_open_and_no_views_give_no_marks() {
         let marks = scene_marks(&[], std::iter::empty(), &[], &[policy(1, None, None)], None);
         assert_eq!(marks, SceneMarks::default());
     }
 
+    // REQ: OA-DSP-101, OA-DSP-118
     #[test]
     fn terrain_and_altitude_marks_share_one_entry_per_address() {
         let alt = BlockAlertMark {
@@ -172,6 +175,7 @@ mod tests {
         );
     }
 
+    // REQ: OA-DSP-103
     #[test]
     fn assigned_and_interim_come_from_the_policies_in_address_order() {
         let policies = [

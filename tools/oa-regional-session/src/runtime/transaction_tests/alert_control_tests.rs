@@ -971,7 +971,7 @@ fn ci_tag_rows(runtime: &RegionalRuntime) -> usize {
 // Derivation: the pair (0,1) is suppressed over [5 s, 8 s). While it is in force both data blocks
 // carry the `CI` tag and the open alert is still the same instance; at 8 s the window is over and
 // no block carries it. Another pair's aircraft are not marked by it.
-// REQ: OA-CA-035, OA-CA-060
+// REQ: OA-CA-035, OA-CA-061
 #[test]
 fn both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires() {
     let mut f = fixture();
@@ -1046,7 +1046,7 @@ fn report_moved(
 // Derivation: the pair (0,1) is suppressed by principal 51 at 5 s for 3 s; it runs out at 8 s. The
 // frame that finds it appends exactly one end record on the chain after the entry: reason EXPIRED,
 // principal 51, dated 8 s, naming the pair. Later frames append nothing more.
-// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005
 #[test]
 fn an_expired_suppression_is_audited_once_under_its_principal_at_its_end() {
     let mut f = chained();
@@ -1074,7 +1074,7 @@ fn an_expired_suppression_is_audited_once_under_its_principal_at_its_end() {
 // degree east (about 45 NM, past the 3 NM volume) from 6 s on. The alert closes with both tracks
 // still held; the suppression ends then, not at 65 s, with one record, reason ALERT CLOSED, under
 // principal 51.
-// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005
 #[test]
 fn a_suppression_whose_pair_parted_is_audited_as_alert_closed() {
     let mut f = chained();
@@ -1115,7 +1115,7 @@ fn a_suppression_whose_pair_parted_is_audited_as_alert_closed() {
 // Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then neither aircraft of it is
 // reported again while the other pairs are, until the tracker drops them. The alert closes with
 // the tracks gone; the suppression ends then with one record, reason TRACK LOST.
-// REQ: OA-CA-060, OA-AUDIT-001, OA-AUDIT-005
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005
 #[test]
 fn a_suppression_whose_track_was_lost_is_audited_as_track_lost() {
     // A preset allowing 120 s, so the suppression is still in force when the tracker drops the pair.

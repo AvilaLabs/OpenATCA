@@ -97,4 +97,13 @@
   is `INCOMPLETE` in the report and in the audit footer.
 - **OA-FLT-047** A position with no time is counted as `no_position_time`, and one more than 60 s older
   than its message as `position_stale`; neither replaces the held position.
+- **OA-FLT-048** A facility's beacon code bank gives each live flight one discrete code and takes it
+  back when the flight ends or leaves the table.
+  - **Codes.** The bank is adaptation text, up to 64 ranges of four octal digits. A code ending in 00,
+    0000, and every reserved or special code of FAA JO 7110.66H Table A-1 is never issued. Anything
+    else in the text that is not a range is refused by its line.
+  - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
+    to be reused. A bank with no free code refuses and counts the request.
+  - **Limits.** The flight driver uses a bank only when one is loaded, and no product program loads
+    one yet. The code is held in the bank; it is not sent to the aircraft or another system.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

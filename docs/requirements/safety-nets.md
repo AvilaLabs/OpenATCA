@@ -346,7 +346,19 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-060** Operators suppress a conflict alert pair or group, inhibit an area, or remove
   either only by a command naming a principal with the operate or configure role and a reason. The command is in the audit log before it takes effect, and one outside the
   preset's limits is refused and logged. While a control is in force or ended in the last 60 s, the
-  strip shows `CA SUPPRESSIONS a INHIBITS b ENDED c`.
+  strip shows `CA SUPPRESSIONS a INHIBITS b ENDED c`. The console has a command for one pair only
+  (OA-CA-061); group suppression and area inhibit are library calls.
+- **OA-CA-061** From the console, `CA_SUPPRESS <address>` suppresses the open conflict alert between
+  the selected flight and the named one, and `CA_RESTORE <number>` ends it. Both go through the
+  command of OA-CA-060, with the position as principal.
+  - **Scope.** It covers that one alert. A later alert between the same two aircraft is a new one and
+    is shown.
+  - **Mark.** Both data blocks carry `CI`, at every block detail, while the suppression is in force and
+    its alert is open.
+  - **End.** It ends after 120 s or the facility preset's maximum if shorter, when the aircraft part,
+    or when a track of the pair is lost. Each such end is on the audit chain once, under the principal
+    that entered it, with its reason (EXPIRED, ALERT CLOSED or TRACK LOST). The 120 s is a placeholder:
+    FAA JO 7110.65BB ties the suppression to a specific alert and gives no duration.
 
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 

@@ -193,6 +193,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   event-count limit, a receipt out of order, a sealed time, or a source time after its receipt still
   stops the run. The `run` command and operator replay follow this; the strict parser is
   unchanged.
+- **OA-REG-075** An aircraft's first report is drawn at once as a plain dim plus with no data block,
+  until the tracker confirms the track.
+  - **Display only.** The symbols are not in the track list. With them on or off, every track, conflict
+    alert and terrain warning output is the same bytes.
+  - **End.** The symbol goes when the aircraft's confirmed track is shown, or 60 s after the report if
+    none comes, which is counted. The 60 s is a placeholder, above the 54 s p99 time to a second
+    report measured on the 13 November 2026 hour.
+  - **Bounds.** The table holds the profile's track capacity. A full table counts the new report and
+    drops no other aircraft's symbol.
 
 ## Recorded-day streaming (oa-regional-session)
 

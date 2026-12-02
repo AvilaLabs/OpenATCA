@@ -36,7 +36,7 @@ fn end(t: &mut FlightTable, k: FlightKey) {
     assert_eq!(flights_apply(t, &o), Outcome::Applied);
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn a_live_flight_gets_a_discrete_code_from_the_bank_and_keeps_it() {
     let mut t = table();
@@ -51,7 +51,7 @@ fn a_live_flight_gets_a_discrete_code_from_the_bank_and_keeps_it() {
     assert!(bank_check(&b));
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued() {
     // A range that spans every special code in it and the block codes.
@@ -81,7 +81,7 @@ fn no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued() {
     assert!(bank_check(&b));
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn a_code_comes_back_when_the_flight_ends_or_leaves_and_is_the_last_to_be_reused() {
     let mut t = table();
@@ -109,7 +109,7 @@ fn a_code_comes_back_when_the_flight_ends_or_leaves_and_is_the_last_to_be_reused
     assert!(bank_check(&b));
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn an_exhausted_bank_refuses_and_counts_and_a_returned_code_serves_the_next_request() {
     let mut t = table();
@@ -132,7 +132,7 @@ fn an_exhausted_bank_refuses_and_counts_and_a_returned_code_serves_the_next_requ
     assert!(bank_check(&b));
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn a_flight_that_is_absent_or_ended_gets_no_code_and_is_counted() {
     let mut t = table();
@@ -148,7 +148,7 @@ fn a_flight_that_is_absent_or_ended_gets_no_code_and_is_counted() {
     assert_eq!(bank_held(&b), 0);
 }
 
-// REQ: OA-FLT-001
+// REQ: OA-FLT-048
 #[test]
 fn the_bank_text_is_ranges_of_four_octal_digits_and_anything_else_is_refused() {
     assert_eq!(bank_size(&bank_synthetic()), 126);

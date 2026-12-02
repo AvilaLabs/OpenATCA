@@ -905,7 +905,9 @@ frame of their feed has been fed (as the ADS-B table is).
   data blocks, and an aircraft with a terrain warning carries `LA`; an aircraft with both shows them
   on one row. In a live frame an unacknowledged tag flashes at 1 Hz, on and off for 500 ms each, and
   an acknowledged one is solid. A still, a report or a source with no clock draws every tag solid.
-  The tag shows at every block detail, the limited block included.
+  The tag shows at every block detail, the limited block included. The regional session draws the
+  tags from its open alerts. It has no acknowledge input, so a tag flashes until its alert closes,
+  on for one frame and off for the next.
 - **OA-DSP-102** A full data block reads callsign, altitude line, state tags when there are any,
   computer ID and groundspeed, then Mode A code. The computer ID is three characters from
   `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no 0, 1, I or O), fixed by the aircraft address, so it never
@@ -917,10 +919,15 @@ frame of their feed has been fed (as the ADS-B table is).
   once the aircraft has passed through it climbing or descending at 500 ft/min or more away from it;
   `100T253` for an interim altitude; `X` with no reported altitude. An unknown rate is read as
   approaching, never as passed. The 200 ft and 500 ft/min values are placeholders until sourced.
+  The regional session takes both altitudes from the corroborated flight view; a flight without one
+  keeps the plain form.
 - **OA-DSP-104** A track the position owns is drawn in white with a full block. A track another
   position owns is drawn in green with a limited block (callsign, altitude line, state tags, alert
   tag and emergency word). A track of unknown ownership is drawn in green with a full block and
-  counted as unowned. Opening a limited block to the full one is not yet built.
+  counted as unowned. Opening a limited block to the full one is not yet built. The regional session
+  marks ownership only when its profile names the position the scope is (`scope_unit`), from the
+  owner in the corroborated flight view; a handoff changes the mark on the next frame. The profile
+  names none by default, no command sets it, and then the frame does not depend on who owns a flight.
 - **OA-DSP-105** Each data block hangs from a leader with a direction (N, NE, E, SE, S, SW, W, NW or
   centred above the symbol) and a length of 0 to 3 (6, 14, 22 and 30 px out), with a line from the
   symbol's edge to the block when the length is not 0 and the block is not centred. East, length 1 is
@@ -941,11 +948,13 @@ frame of their feed has been fed (as the ADS-B table is).
   strip. It always shows the heading `COAST n`, then up to 8 coasting tracks by callsign (or address)
   and time since their last update, least time first, and `+n MORE` for the rest. A track is listed
   for 300 s from its last update, up to and including the stale time. A track whose time since update
-  is unknown is listed with `--:--`. A track left out for want of room is counted.
+  is unknown is listed with `--:--`. A track left out for want of room is counted. The stand-alone
+  replay draws the list; the regional console does not yet.
 - **OA-DSP-109** The status area sits at the top right, just under the legend strip, right-aligned,
   in six fixed rows: time, range, altimeter, altitude filter limits, surveillance state, and the
   count of tracks of unknown ownership. The rows never move or change number, and a value that is not
-  known is written as dashes, never left out or shown as a normal value.
+  known is written as dashes, never left out or shown as a normal value. The stand-alone replay
+  draws the area; the regional console does not yet.
 - **OA-DSP-110** The legend's third row is a colour key, each entry drawn in the colour it names:
   owned track white, other track green, low boundary dashed. The alert entry is written in the text
   colour, so the alert colour appears only where something needs attention.
@@ -993,6 +1002,23 @@ frame of their feed has been fed (as the ADS-B table is).
   journaled. A tool whose target is off the scope is kept and counted as lost. The tools draw in
   their own layer from palette colours and never read or change alert output; with no tool active
   the frame is the same pixels.
+- **OA-DSP-118** An aircraft that was level at its assigned altitude, or at its interim altitude when
+  it has one, and then leaves it carries a solid red `ALT` on its data block, beside `CA` and `LA` and
+  never in place of them.
+  - **Decision.** It runs once for each track update. Two updates in a row within 300 ft make the
+    aircraft level. Two in a row outside 300 ft and not moving toward the altitude raise the tag.
+  - **Clearing.** The tag clears when the aircraft is back within 300 ft or the altitude it is judged
+    against changes. A climb or descent to a new altitude raises nothing, and an update with no
+    altitude neither raises nor clears.
+  - **Limits.** The 300 ft and the two updates are placeholders until sourced, and so is the tag's
+    text. Only an aircraft with a corroborated flight view is judged. Tagged blocks are counted
+    (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
+- **OA-DSP-119** Two or more tracks of one frame with the same discrete Mode A code, each observed
+  within 30 s, carry `DUP` and are counted (`duplicate_code_tracks`), on the map area or off it.
+  - **Not duplicates.** Codes ending in 00, and 1200, 1202, 1203, 1255, 1277, 7500, 7600 and 7700,
+    which many aircraft may share (FAA JO 7110.66H and JO 7110.65BB).
+  - **Limits.** The 30 s is a placeholder and the text `DUP` is our own choice. The mark changes no
+    association, and a frame without a duplicate is the same as before the mark existed.
 
 ## Controller interaction (oa-display)
 

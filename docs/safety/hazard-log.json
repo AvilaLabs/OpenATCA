@@ -1088,7 +1088,12 @@
     "OA-DSP-114",
     "OA-DSP-115",
     "OA-DSP-116",
-    "OA-DSP-117"
+    "OA-DSP-117",
+    "OA-DSP-118",
+    "OA-DSP-119",
+    "OA-CA-061",
+    "OA-FLT-048",
+    "OA-REG-075"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5207,7 +5212,8 @@
         "OA-RWY-021",
         "OA-ENC-023",
         "OA-CA-060",
-        "OA-RWY-030"
+        "OA-RWY-030",
+        "OA-CA-061"
       ],
       "source_refs": [
         {
@@ -5586,6 +5592,16 @@
           "requirement_id": "OA-RWY-030",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
           "test_name": "a_gap_longer_than_4_8_seconds_is_degraded_per_aircraft_and_on_the_strip"
+        },
+        {
+          "requirement_id": "OA-CA-061",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires"
+        },
+        {
+          "requirement_id": "OA-CA-061",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_suppression_whose_track_was_lost_is_audited_as_track_lost"
         }
       ],
       "proof_refs": [
@@ -8359,7 +8375,8 @@
         "OA-TFMS-027",
         "OA-TFMS-029",
         "OA-TFMS-030",
-        "OA-NAM-039"
+        "OA-NAM-039",
+        "OA-FLT-048"
       ],
       "source_refs": [
         {
@@ -9073,6 +9090,11 @@
           "requirement_id": "OA-TFMS-034",
           "file": "crates/oa-replay/tests/tfms_rules.rs",
           "test_name": "what_the_decoders_were_unsure_of_is_counted_and_published"
+        },
+        {
+          "requirement_id": "OA-FLT-048",
+          "file": "crates/oa-flight/tests/beacon.rs",
+          "test_name": "no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued"
         }
       ],
       "proof_refs": []
@@ -9140,7 +9162,8 @@
         "OA-WS-002",
         "OA-WS-003",
         "OA-REG-071",
-        "OA-REG-072"
+        "OA-REG-072",
+        "OA-DSP-118"
       ],
       "source_refs": [
         {
@@ -9508,6 +9531,16 @@
           "requirement_id": "OA-REG-072",
           "file": "tools/oa-regional-session/tests/runtime.rs",
           "test_name": "unparsed_rows_are_counted_bounded_and_never_stop_the_session"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "crates/oa-track-core/src/alt_conform.rs",
+          "test_name": "level_then_leaving_alerts_after_the_hold"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns"
         }
       ],
       "proof_refs": []
@@ -10721,7 +10754,8 @@
         "OA-REG-033",
         "OA-TRK-418",
         "OA-TRK-419",
-        "OA-TRK-420"
+        "OA-TRK-420",
+        "OA-DSP-119"
       ],
       "source_refs": [
         {
@@ -11214,6 +11248,11 @@
           "requirement_id": "OA-TRK-420",
           "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
           "test_name": "the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit"
+        },
+        {
+          "requirement_id": "OA-DSP-119",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted"
         }
       ],
       "proof_refs": [
@@ -11719,7 +11758,8 @@
         "OA-TRK-403",
         "OA-REG-061",
         "OA-TRK-416",
-        "OA-TRK-417"
+        "OA-TRK-417",
+        "OA-REG-075"
       ],
       "source_refs": [
         {
@@ -12017,6 +12057,16 @@
           "requirement_id": "OA-TRK-417",
           "file": "crates/oa-track/tests/plausibility.rs",
           "test_name": "a_large_move_whose_altitude_was_refused_restarts_the_track"
+        },
+        {
+          "requirement_id": "OA-REG-075",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "first_report_symbols_leave_every_alert_output_byte_identical"
+        },
+        {
+          "requirement_id": "OA-REG-075",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "unconfirmed_first_report_expires_counted_and_unshown"
         }
       ],
       "proof_refs": [
@@ -19624,6 +19674,36 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Controller tools must never alter alert output or crowd the scope beyond their bounds."
+    },
+    {
+      "id": "OA-DSP-118",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "An aircraft leaving its assigned altitude without the controller noticing can enter airspace assigned to another aircraft."
+    },
+    {
+      "id": "OA-DSP-119",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Two aircraft on one discrete code can be taken for each other, so a clearance or a data block can go to the wrong one."
+    },
+    {
+      "id": "OA-CA-061",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A suppressed conflict alert that is not marked, or that outlasts its alert, can hide a loss of separation from the controller."
+    },
+    {
+      "id": "OA-FLT-048",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A code given to two flights, or an emergency code issued as an ordinary one, misidentifies aircraft on the scope."
+    },
+    {
+      "id": "OA-REG-075",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "An unconfirmed report drawn as a track, or read by a safety net, would show or alert on an aircraft that may not be there; leaving it off hides a real one."
     }
   ],
   "unresolved_requirement_assessments": []

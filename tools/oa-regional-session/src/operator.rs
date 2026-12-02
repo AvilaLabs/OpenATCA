@@ -3188,7 +3188,7 @@ mod entry_console_tests {
     // suppression is for 120 s, so it runs to 126 s: at 116 s both blocks still carry the mark; at
     // the 126 s frame it is gone and the chain holds one end record, EXPIRED, under principal 1,
     // dated 126 s.
-    // REQ: OA-CA-035, OA-CA-060, OA-AUDIT-005
+    // REQ: OA-CA-035, OA-CA-060, OA-CA-061, OA-AUDIT-005
     #[test]
     fn a_console_pair_suppression_marks_both_blocks_and_its_expiry_is_audited() {
         let (mut runner, output) = runner_with_rows("ca-suppress", 5_000_000_000, &conflict_rows());

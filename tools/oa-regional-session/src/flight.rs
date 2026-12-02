@@ -1551,7 +1551,7 @@ mod bank_tests {
 
     // Derivation: with no bank loaded (the default) a live flight is given nothing and nothing is
     // counted as refused.
-    // REQ: OA-FLT-001
+    // REQ: OA-FLT-048
     #[test]
     fn no_bank_changes_nothing() {
         let mut d = driver();
@@ -1563,7 +1563,7 @@ mod bank_tests {
 
     // Derivation: a bank of two codes (4001, 4002). Flights 1 and 2 go live and each holds a
     // distinct code from it. A repeat operation on flight 1 leaves its code as it was.
-    // REQ: OA-FLT-001
+    // REQ: OA-FLT-048
     #[test]
     fn a_live_flight_gets_a_code_and_keeps_it() {
         let mut d = driver();
@@ -1587,7 +1587,7 @@ mod bank_tests {
     // Derivation: the two codes are held, so flight 3 going live is refused and counted once, and
     // holds none. Flight 1 completes and is retired: its code comes back, the bank is still
     // consistent, and flight 3's next operation is given that code.
-    // REQ: OA-FLT-001
+    // REQ: OA-FLT-048
     #[test]
     fn a_retired_flight_returns_its_code_and_an_exhausted_bank_counts_a_refusal() {
         let mut d = driver();
