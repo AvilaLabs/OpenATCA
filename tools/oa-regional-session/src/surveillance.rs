@@ -1101,6 +1101,43 @@ pub(crate) fn alert_family_text_reservation() -> Result<(usize, usize), String> 
     Ok((rows, bytes))
 }
 
+impl crate::memory_guard::ReservedTables for Surveillance {
+    fn visit_tables(
+        &mut self,
+        visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
+    ) {
+        oa_ca::ca_visit_reserved(
+            &mut self.ca,
+            &mut crate::memory_guard::foreign_visitor(&mut *visit),
+        );
+        oa_track::tracker_visit_reserved(
+            &mut self.tracker,
+            &mut crate::memory_guard::foreign_visitor(&mut *visit),
+        );
+        visit("alerts.items", &mut self.alerts.items);
+        visit("events.items", &mut self.events.items);
+        visit("drain.t_ns", &mut self.drain.t_ns);
+        visit("drain.addr", &mut self.drain.addr);
+        visit("drain.ident", &mut self.drain.ident);
+        visit("drain.ident_ns", &mut self.drain.ident_ns);
+        visit("drain.ident_conflict", &mut self.drain.ident_conflict);
+        visit("drain.lat_e7", &mut self.drain.lat_e7);
+        visit("drain.lon_e7", &mut self.drain.lon_e7);
+        visit("drain.vel_east_mps", &mut self.drain.vel_east_mps);
+        visit("drain.vel_north_mps", &mut self.drain.vel_north_mps);
+        visit("drain.pos_cov_m2", &mut self.drain.pos_cov_m2);
+        visit("drain.vel_cov_m2s2", &mut self.drain.vel_cov_m2s2);
+        visit("drain.turn_rate_rps", &mut self.drain.turn_rate_rps);
+        visit("drain.alt_ft", &mut self.drain.alt_ft);
+        visit("drain.alt_var_ft2", &mut self.drain.alt_var_ft2);
+        visit("drain.vrate_fpm", &mut self.drain.vrate_fpm);
+        visit("drain.vrate_var_fps2", &mut self.drain.vrate_var_fps2);
+        visit("drain.mu_h", &mut self.drain.mu_h);
+        visit("drain.mu_v", &mut self.drain.mu_v);
+        visit("drain.flags", &mut self.drain.flags);
+    }
+}
+
 pub fn surveillance_new(model: Model, cfg: SurveillanceConfig) -> Result<Surveillance, String> {
     surveillance_new_with_profile(model, cfg, DEFAULT_SURVEILLANCE_PROFILE)
 }
@@ -12430,5 +12467,56 @@ mod tests {
             ]
         );
         assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod reserved_tables_tests {
+    /// Every table the surveillance constructor reserves is offered by its visitor: the
+    /// conflict-alert and tracker tables, both logs and every column of the drain.
+    #[test]
+    fn every_reserved_surveillance_table_is_visited() {
+        let source = include_str!("surveillance.rs");
+        let visitor = source
+            .split("impl crate::memory_guard::ReservedTables for Surveillance {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("visitor");
+        for owner in [
+            "&mut self.ca,",
+            "&mut self.tracker,",
+            "&mut self.alerts.items",
+            "&mut self.events.items",
+        ] {
+            assert!(visitor.contains(owner), "{owner} is not visited");
+        }
+        let types = include_str!("../../../crates/oa-track-core/src/types.rs");
+        let body = types
+            .split("pub fn output_new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("output_new body");
+        let mut columns = 0;
+        for line in body.lines() {
+            if let Some((name, _)) = line.trim().split_once(": Vec::with_capacity(") {
+                columns += 1;
+                assert!(
+                    visitor.contains(&format!("&mut self.drain.{name})")),
+                    "drain column {name} is not visited"
+                );
+            }
+        }
+        assert_eq!(columns, 19);
+        // The constructor reserves nothing else directly.
+        let constructor = source
+            .split("pub fn surveillance_new_with_profile_and_ca(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("constructor");
+        let direct = constructor
+            .lines()
+            .filter(|l| l.contains(": Vec::with_capacity("))
+            .count();
+        assert_eq!(direct, 0);
     }
 }

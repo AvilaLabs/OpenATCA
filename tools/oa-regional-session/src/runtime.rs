@@ -288,6 +288,47 @@ pub struct RegionalRuntime {
     over_budget_refusals: u64,
 }
 
+impl crate::memory_guard::ReservedTables for RegionalRuntime {
+    fn visit_tables(
+        &mut self,
+        visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
+    ) {
+        crate::memory_guard::ReservedTables::visit_tables(&mut self.surveillance, visit);
+        flight::visit_reserved(&mut self.flights, visit);
+        nam_flight::visit_reserved(&mut self.nam_flights, visit);
+        visit("routes.revisions", &mut self.routes.revisions);
+        visit("routes.route_refusals", &mut self.routes.route_refusals);
+        visit("routes.history_expiries", &mut self.routes.history_expiries);
+        visit("routes.cursors", &mut self.routes.cursors);
+        visit(
+            "routes.cursor_text_hashes",
+            &mut self.routes.cursor_text_hashes,
+        );
+        visit("runtime.views", &mut self.views);
+        visit("runtime.observed", &mut self.observed);
+        visit("runtime.known_flights", &mut self.known_flights);
+    }
+}
+
+/// The one start-time memory line of a session. With `prefault_at_start` it first writes every
+/// page of every reserved table (a shortfall then ends the session here, at start, under its
+/// cgroup ceiling); without it nothing is written and `prefaulted` is zero.
+pub fn regional_start_memory_line(runtime: &mut RegionalRuntime) -> String {
+    let guard = crate::memory_guard::MemoryGuardProfile {
+        prefault_at_start: runtime.profile.prefault_at_start,
+        ceiling_bytes: crate::memory_guard::cgroup_ceiling_bytes(),
+    };
+    let report = if guard.prefault_at_start {
+        crate::memory_guard::prefault_all(runtime)
+    } else {
+        crate::memory_guard::PrefaultReport {
+            reserved_bytes: crate::memory_guard::reserved_bytes(runtime),
+            ..Default::default()
+        }
+    };
+    crate::memory_guard::start_line(&report, &guard)
+}
+
 /// Cumulative scalar totals for unmatched or stale phase candidates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PhaseCandidateTotals {
@@ -356,6 +397,9 @@ pub struct RegionalRunProfile {
     pub max_flight_log_entries: usize,
     pub max_total_events: usize,
     pub max_events_per_receipt: usize,
+    /// Write every page of every reserved table before the first input, so a memory shortfall
+    /// shows at start and never mid-shift. Off except in the operator profile.
+    pub prefault_at_start: bool,
 }
 
 impl RegionalRunProfile {
@@ -392,6 +436,7 @@ impl RegionalRunProfile {
             max_flight_log_entries: MAX_DRIVER_LOG_ENTRIES,
             max_total_events: crate::session::MAX_RECORDED_PROFILE_EVENTS,
             max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+            prefault_at_start: false,
         }
     }
 
@@ -477,6 +522,13 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
     max_flight_log_entries: MAX_DRIVER_LOG_ENTRIES,
     max_total_events: crate::session::MAX_SESSION_EVENTS,
     max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+    prefault_at_start: false,
+};
+
+/// The profile of the operated console: the default capacities with the start-time prefault on.
+pub const OPERATOR_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile {
+    prefault_at_start: true,
+    ..DEFAULT_REGIONAL_RUN_PROFILE
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6062,5 +6114,169 @@ mod flight_evidence_tests {
             "FlightEvidence { address: 1, claimants: 1, view: None, trajectory: None, \
              vertical_profile: None, vertical_refusal: \"why\", refusal: \"no\" }"
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_guard_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::memory_guard::{prefault_all, reserved_bytes};
+
+    /// 16 tracks and flights: a fixture small enough to write out in full.
+    fn small_profile(prefault: bool) -> RegionalRunProfile {
+        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+        profile.surveillance.max_tracks = 16;
+        profile.surveillance.max_candidate_pairs = 16 * 15 / 2;
+        profile.surveillance.max_open_alerts = 16;
+        profile.surveillance.max_drain_rows = 64;
+        profile.max_flights = 16;
+        profile.prefault_at_start = prefault;
+        profile
+    }
+
+    fn small_runtime(prefault: bool) -> RegionalRuntime {
+        let model = crate::cli::synthetic_model().unwrap();
+        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+        regional_new_with_profile(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            small_profile(prefault),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn profiles_default_prefault_off_and_operator_on() {
+        assert!(!DEFAULT_REGIONAL_RUN_PROFILE.prefault_at_start);
+        assert!(!RegionalRunProfile::recorded_peak().prefault_at_start);
+        assert!(!RegionalRunProfile::scale_tracks().prefault_at_start);
+        assert!(OPERATOR_REGIONAL_RUN_PROFILE.prefault_at_start);
+        let mut same = OPERATOR_REGIONAL_RUN_PROFILE;
+        same.prefault_at_start = false;
+        assert_eq!(same, DEFAULT_REGIONAL_RUN_PROFILE);
+    }
+
+    #[test]
+    fn prefaulted_is_reserved_minus_used_with_exact_numbers() {
+        let mut runtime = small_runtime(true);
+        let reserved = reserved_bytes(&mut runtime);
+        let report = prefault_all(&mut runtime);
+        assert_eq!(report.reserved_bytes, reserved);
+        // At start only the flight slots and the free stack hold elements; every other table
+        // is all spare capacity.
+        let mut used = 0;
+        for (name, table) in &report.tables {
+            if matches!(*name, "flights.flights" | "flights.free") {
+                assert_eq!(table.spare_bytes, 0, "{name}");
+                used += table.reserved_bytes;
+            } else {
+                assert_eq!(table.spare_bytes, table.reserved_bytes, "{name}");
+            }
+        }
+        assert_eq!(report.prefaulted_bytes, reserved - used);
+        assert_eq!(
+            (report.reserved_bytes, used, report.prefaulted_bytes),
+            (8_613_600, 12_352, 8_601_248)
+        );
+        // A second pass writes the same pages and changes nothing.
+        let again = prefault_all(&mut runtime);
+        assert_eq!(again, report);
+        assert_eq!(reserved_bytes(&mut runtime), reserved);
+    }
+
+    #[test]
+    fn start_line_reports_the_prefault_only_when_on() {
+        let mut on = small_runtime(true);
+        let line = regional_start_memory_line(&mut on);
+        let reserved = reserved_bytes(&mut on);
+        let prefaulted = prefault_all(&mut on).prefaulted_bytes;
+        assert!(
+            line.starts_with(&format!(
+                "memory: reserved={reserved} prefaulted={prefaulted} ceiling="
+            )),
+            "{line}"
+        );
+        let mut off = small_runtime(false);
+        let line = regional_start_memory_line(&mut off);
+        assert!(
+            line.starts_with(&format!(
+                "memory: reserved={reserved} prefaulted=0 ceiling="
+            )),
+            "{line}"
+        );
+    }
+
+    /// Every `Vec` the constructor reserves with a capacity is offered by the visitor.
+    #[test]
+    fn every_reserved_runtime_table_is_visited() {
+        let source = include_str!("runtime.rs");
+        let literal = source
+            .split("    Ok(RegionalRuntime {\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    })").next())
+            .expect("constructor literal");
+        let visitor = source
+            .split("impl crate::memory_guard::ReservedTables for RegionalRuntime {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("visitor");
+        let mut reserved = 0;
+        for line in literal.lines() {
+            let line = line.trim();
+            if let Some((name, _)) = line.split_once(": Vec::with_capacity(") {
+                reserved += 1;
+                assert!(
+                    visitor.contains(&format!("&mut self.{name})")),
+                    "{name} is reserved but not visited"
+                );
+            }
+        }
+        assert_eq!(reserved, 3);
+        for owner in [
+            "self.surveillance",
+            "self.flights",
+            "self.nam_flights",
+            "self.routes.revisions",
+            "self.routes.route_refusals",
+            "self.routes.history_expiries",
+            "self.routes.cursors",
+            "self.routes.cursor_text_hashes",
+            "self.known_flights",
+        ] {
+            assert!(visitor.contains(owner), "{owner} is not visited");
+        }
+    }
+
+    /// Every `Vec` the route store reserves is offered by the runtime's visitor.
+    #[test]
+    fn every_route_store_table_is_visited() {
+        let source = include_str!("route.rs");
+        let body = source
+            .split("RouteStore {\n        revisions: Vec::with_capacity")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .expect("route_store_new_with_capacity literal");
+        let visitor = include_str!("runtime.rs");
+        let mut count = 1;
+        assert!(visitor.contains("&mut self.routes.revisions"));
+        for line in body.lines() {
+            if let Some((name, _)) = line.trim().split_once(": Vec::with_capacity(") {
+                count += 1;
+                assert!(
+                    visitor.contains(&format!("&mut self.routes.{name})"))
+                        || visitor.contains(&format!("&mut self.routes.{name},")),
+                    "routes.{name} is reserved but not visited"
+                );
+            }
+        }
+        assert_eq!(count, 5);
     }
 }

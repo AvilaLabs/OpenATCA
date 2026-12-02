@@ -5,8 +5,8 @@ use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
 use crate::runtime::{
-    regional_adaptation_sha256, regional_new, regional_new_from_issued_package, regional_pixels,
-    RegionalFrame, RegionalRuntime,
+    regional_adaptation_sha256, regional_new_from_issued_package, regional_new_with_profile,
+    regional_pixels, RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
@@ -1310,7 +1310,7 @@ fn init_runner(
         centre_lon_e7: -870_000_000,
         range_nm: 180.0,
     };
-    let (runtime, model_label, local_activation, processor_report) = match model_source {
+    let (mut runtime, model_label, local_activation, processor_report) = match model_source {
         crate::cli::ModelSource::IssuedPackage {
             root,
             expected_manifest_sha256,
@@ -1342,7 +1342,7 @@ fn init_runner(
                 package,
                 *b"ZAU1",
                 cfg,
-                crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
+                crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
             ) {
                 Ok(runtime) => runtime,
                 Err(reason) => {
@@ -1385,7 +1385,13 @@ fn init_runner(
         }
         _ => {
             let (model, model_sha, model_label) = load_model(model_source)?;
-            let runtime = regional_new(model, model_sha, *b"ZAU1", cfg)?;
+            let runtime = regional_new_with_profile(
+                model,
+                model_sha,
+                *b"ZAU1",
+                cfg,
+                crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+            )?;
             (
                 runtime,
                 model_label,
@@ -1394,6 +1400,11 @@ fn init_runner(
             )
         }
     };
+    // Before any input: a memory shortfall ends the session here, not mid-shift.
+    eprintln!(
+        "{}",
+        crate::runtime::regional_start_memory_line(&mut runtime)
+    );
     let model_sha = regional_adaptation_sha256(&runtime);
     if let Some(activation) = local_activation.as_ref() {
         if model_sha != activation.loaded_adaptation_sha256() {

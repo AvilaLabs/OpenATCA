@@ -65,7 +65,8 @@ pub use cycle::{
 pub use preset::{ca_preset_apply, ca_preset_parse, CaPreset, CA_PRESET_MAX_BYTES};
 pub use state::{
     alert_log_clear, alert_log_new, ca_check, ca_checkpoint, ca_new, ca_note_lost_input, ca_open,
-    ca_open_len, ca_totals, event_log_clear, event_log_new, CaState,
+    ca_open_len, ca_totals, ca_visit_reserved, event_log_clear, event_log_new, CaState,
+    ReservedVisitor,
 };
 pub use types::{
     Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume,

@@ -116,6 +116,18 @@ pub struct FlightDriver {
     capacity: usize,
 }
 
+/// Offers every table of the flight table to the start-time memory check.
+pub(crate) fn visit_reserved(
+    driver: &mut FlightDriver,
+    visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
+) {
+    visit("flights.flights", &mut driver.table.flights);
+    visit("flights.free", &mut driver.table.free);
+    visit("flights.refusals", &mut driver.table.refusals);
+    visit("flights.conflicts", &mut driver.table.conflicts);
+    visit("flights.removals", &mut driver.table.removals);
+}
+
 pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, String> {
     let mut table = driver.table.clone();
     table.flights =

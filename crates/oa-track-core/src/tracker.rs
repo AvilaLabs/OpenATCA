@@ -351,6 +351,63 @@ pub fn tracker_log(t: &Tracker) -> &TrackLog {
     &t.log
 }
 
+/// What a start-time memory check is told about one reserved table: its name, slot size,
+/// capacity and length, and a writer that zeroes one spare slot by index (never an element in
+/// use).
+pub type ReservedVisitor<'a> =
+    dyn FnMut(&'static str, usize, usize, usize, &mut dyn FnMut(usize)) + 'a;
+
+fn visit_table<T>(name: &'static str, v: &mut Vec<T>, visit: &mut ReservedVisitor<'_>) {
+    let (size, capacity, len) = (core::mem::size_of::<T>(), v.capacity(), v.len());
+    visit(name, size, capacity, len, &mut |i| {
+        if let Some(slot) = v.spare_capacity_mut().get_mut(i) {
+            *slot = core::mem::MaybeUninit::zeroed();
+        }
+    });
+}
+
+/// Offers the columns of the log of ended tracks (reserved by `log_new`) to `visit`. The
+/// per-track columns are filled at construction and have no spare capacity.
+pub fn tracker_visit_reserved(t: &mut Tracker, visit: &mut ReservedVisitor<'_>) {
+    visit_table("tracker.log.addr", &mut t.log.addr, visit);
+    visit_table("tracker.log.first_ns", &mut t.log.first_ns, visit);
+    visit_table("tracker.log.confirmed_ns", &mut t.log.confirmed_ns, visit);
+    visit_table("tracker.log.last_ns", &mut t.log.last_ns, visit);
+    visit_table("tracker.log.updates", &mut t.log.updates, visit);
+    visit_table("tracker.log.reason", &mut t.log.reason, visit);
+}
+
+#[cfg(test)]
+mod reserved_tests {
+    /// Every column `log_new` reserves is offered by `tracker_visit_reserved`.
+    #[test]
+    fn every_log_column_is_visited() {
+        let types = include_str!("types.rs");
+        let body = types
+            .split("pub fn log_new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("log_new body");
+        let source = include_str!("tracker.rs");
+        let visitor = source
+            .split("pub fn tracker_visit_reserved(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("visitor body");
+        let mut columns = 0;
+        for line in body.lines() {
+            if let Some((name, _)) = line.trim().split_once(": Vec::with_capacity(") {
+                columns += 1;
+                assert!(
+                    visitor.contains(&format!("&mut t.log.{name},")),
+                    "log column {name} is reserved but not visited"
+                );
+            }
+        }
+        assert_eq!(columns, 6);
+    }
+}
+
 /// Empties the log of ended tracks once its reader has taken the entries, so the log holds the
 /// tracks of one reading interval and not of the whole session. The overflow count is kept.
 pub fn tracker_log_clear(t: &mut Tracker) {

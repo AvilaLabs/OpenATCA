@@ -1,6 +1,7 @@
 //! The state of conflict alert: the tables, all allocated when it is made. Core (pure).
 
 use alloc::vec::Vec;
+use core::mem::{size_of, MaybeUninit};
 use oa_geo::aeqd::Frame;
 
 use crate::grid::{grid_tables, M_PER_DEG_LOW};
@@ -276,6 +277,39 @@ fn table<T>(n: usize) -> Result<Vec<T>, &'static str> {
     Ok(v)
 }
 
+/// What a start-time memory check is told about one reserved table: its name, slot size,
+/// capacity and length, and a writer that zeroes one spare slot by index (never an element in
+/// use). The caller decides which pages to write; this crate only offers the slots.
+pub type ReservedVisitor<'a> =
+    dyn FnMut(&'static str, usize, usize, usize, &mut dyn FnMut(usize)) + 'a;
+
+fn visit_table<T>(name: &'static str, v: &mut Vec<T>, visit: &mut ReservedVisitor<'_>) {
+    let (size, capacity, len) = (size_of::<T>(), v.capacity(), v.len());
+    visit(name, size, capacity, len, &mut |i| {
+        if let Some(slot) = v.spare_capacity_mut().get_mut(i) {
+            *slot = MaybeUninit::zeroed();
+        }
+    });
+}
+
+/// Offers every table reserved at construction (the `table()` calls of [`ca_new`]) to `visit`.
+pub fn ca_visit_reserved(st: &mut CaState, visit: &mut ReservedVisitor<'_>) {
+    visit_table("ca.scratch", &mut st.scratch, visit);
+    visit_table("ca.obs", &mut st.obs, visit);
+    visit_table("ca.cos_lat", &mut st.cos_lat, visit);
+    visit_table("ca.tan_lat", &mut st.tan_lat, visit);
+    visit_table("ca.unit", &mut st.unit, visit);
+    visit_table("ca.speed", &mut st.speed, visit);
+    visit_table("ca.frames", &mut st.frames, visit);
+    visit_table("ca.origin_vel", &mut st.origin_vel, visit);
+    visit_table("ca.keys", &mut st.keys, visit);
+    visit_table("ca.cands", &mut st.cands, visit);
+    visit_table("ca.sort_keys", &mut st.sort_keys, visit);
+    visit_table("ca.open", &mut st.open, visit);
+    visit_table("ca.alt_prev", &mut st.alt_prev, visit);
+    visit_table("ca.alt_next", &mut st.alt_next, visit);
+}
+
 /// Conflict alert with every table allocated for `cfg`.
 pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
     ca_check(cfg)?;
@@ -473,5 +507,37 @@ mod checkpoint_tests {
         assert!(checkpoint.obs.capacity() >= cfg.max_tracks);
         assert!(checkpoint.cands.capacity() >= cfg.max_candidates);
         assert!(checkpoint.open.capacity() >= cfg.max_open);
+    }
+}
+
+#[cfg(test)]
+mod reserved_tests {
+    /// Every table `ca_new` reserves with `table(..)` is offered by `ca_visit_reserved`.
+    #[test]
+    fn every_reserved_table_is_visited() {
+        let source = include_str!("state.rs");
+        let body = source
+            .split("pub fn ca_new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("ca_new body");
+        let visitor = source
+            .split("pub fn ca_visit_reserved(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("visitor body");
+        let mut fields = 0;
+        for line in body.lines() {
+            let line = line.trim();
+            if let Some((name, _)) = line.split_once(": table(") {
+                fields += 1;
+                assert!(
+                    visitor.contains(&alloc::format!("&mut st.{name},")),
+                    "table {name} is reserved but not visited"
+                );
+            }
+        }
+        // 14 tables with a spare capacity; `sort_keys` is the one sized by its own bound.
+        assert_eq!(fields, 14);
     }
 }

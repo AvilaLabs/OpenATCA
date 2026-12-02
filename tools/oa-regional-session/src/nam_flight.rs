@@ -146,6 +146,14 @@ pub struct NamFlightRuntime {
     last_applied_number: Option<u16>,
 }
 
+/// Offers the filed-plan table to the start-time memory check.
+pub(crate) fn visit_reserved(
+    runtime: &mut NamFlightRuntime,
+    visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
+) {
+    visit("nam_flights.plans", &mut runtime.plans);
+}
+
 pub(crate) fn checkpoint_clone(runtime: &NamFlightRuntime) -> Result<NamFlightRuntime, String> {
     Ok(NamFlightRuntime {
         plans: crate::checkpoint::clone_vec(&runtime.plans, runtime.plans.capacity())?,

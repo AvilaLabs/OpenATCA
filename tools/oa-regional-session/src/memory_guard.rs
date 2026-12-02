@@ -46,39 +46,76 @@ fn stride_slots(size: usize) -> usize {
     (PAGE_BYTES / size).max(1)
 }
 
+/// Writes one zeroed slot per page across `spare_slots` slots of `size` bytes through `set`, and
+/// the last slot when the stride skipped past it. Returns the number of writes.
+fn touch_slots(size: usize, spare_slots: usize, set: &mut dyn FnMut(usize)) -> usize {
+    if size == 0 || spare_slots == 0 {
+        return 0;
+    }
+    let stride = stride_slots(size);
+    let mut writes = 0;
+    let mut index = 0;
+    while index < spare_slots {
+        set(index);
+        writes += 1;
+        index += stride;
+    }
+    // The final slot closes the tail page when the stride skipped past it.
+    if (spare_slots - 1) % stride != 0 {
+        set(spare_slots - 1);
+        writes += 1;
+    }
+    writes
+}
+
+fn report(size: usize, capacity: usize, len: usize, writes: usize) -> TableReport {
+    let spare_bytes = capacity.saturating_sub(len).saturating_mul(size);
+    TableReport {
+        reserved_bytes: capacity.saturating_mul(size),
+        spare_bytes,
+        pages: spare_bytes.div_ceil(PAGE_BYTES),
+        writes,
+    }
+}
+
 impl<T> Prefault for Vec<T> {
     fn reserved_bytes(&self) -> usize {
         self.capacity().saturating_mul(size_of::<T>())
     }
 
     fn prefault(&mut self) -> TableReport {
-        let size = size_of::<T>();
-        let reserved_bytes = self.capacity().saturating_mul(size);
-        let spare_bytes = (self.capacity() - self.len()).saturating_mul(size);
-        let pages = spare_bytes.div_ceil(PAGE_BYTES);
-        let mut writes = 0;
-        if size != 0 {
-            let spare = self.spare_capacity_mut();
-            let last = spare.len();
-            let stride = stride_slots(size);
-            for slot in spare.iter_mut().step_by(stride) {
+        let (size, capacity, len) = (size_of::<T>(), self.capacity(), self.len());
+        let spare = self.spare_capacity_mut();
+        let writes = touch_slots(size, spare.len(), &mut |i| {
+            if let Some(slot) = spare.get_mut(i) {
                 *slot = MaybeUninit::zeroed();
-                writes += 1;
             }
-            // The final slot closes the tail page when the stride skipped past it.
-            if last > 0 && (last - 1) % stride != 0 {
-                if let Some(slot) = spare.last_mut() {
-                    *slot = MaybeUninit::zeroed();
-                    writes += 1;
-                }
-            }
-        }
-        TableReport {
-            reserved_bytes,
-            spare_bytes,
-            pages,
-            writes,
-        }
+        });
+        report(size, capacity, len, writes)
+    }
+}
+
+/// A `Vec` owned by another crate, which hands over its slot size, capacity and length and a
+/// writer for one spare slot, so that crate needs no dependency on this one.
+pub struct ForeignVec<'a> {
+    pub size: usize,
+    pub capacity: usize,
+    pub len: usize,
+    pub set: &'a mut dyn FnMut(usize),
+}
+
+impl Prefault for ForeignVec<'_> {
+    fn reserved_bytes(&self) -> usize {
+        self.capacity.saturating_mul(self.size)
+    }
+
+    fn prefault(&mut self) -> TableReport {
+        let writes = touch_slots(
+            self.size,
+            self.capacity.saturating_sub(self.len),
+            &mut *self.set,
+        );
+        report(self.size, self.capacity, self.len, writes)
     }
 }
 
@@ -86,6 +123,44 @@ impl<T> Prefault for Vec<T> {
 /// the scale tool reads the same list.
 pub trait ReservedTables {
     fn visit_tables(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn Prefault));
+}
+
+/// Adapts the visitor of a crate that cannot depend on this one (conflict alert, tracker) to
+/// this module's: each table it offers becomes a [`ForeignVec`].
+pub fn foreign_visitor<'a>(
+    visit: &'a mut dyn FnMut(&'static str, &mut dyn Prefault),
+) -> impl FnMut(&'static str, usize, usize, usize, &mut dyn FnMut(usize)) + 'a {
+    move |name, size, capacity, len, set| {
+        visit(
+            name,
+            &mut ForeignVec {
+                size,
+                capacity,
+                len,
+                set,
+            },
+        );
+    }
+}
+
+/// The path of this process's cgroup (version 2) from the text of `/proc/self/cgroup`.
+pub fn parse_cgroup_path(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(str::trim)
+}
+
+/// The byte limit in a cgroup `memory.max` file; `max` (no limit) and junk are `None`.
+pub fn parse_memory_max(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok()
+}
+
+/// The memory ceiling of this process's cgroup (`MemoryMax=` of its unit), when it has one.
+pub fn cgroup_ceiling_bytes() -> Option<u64> {
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = parse_cgroup_path(&cgroups)?;
+    let file = format!("/sys/fs/cgroup{path}/memory.max");
+    parse_memory_max(&std::fs::read_to_string(file).ok()?)
 }
 
 /// Totals across every table, with per-table lines in visit order.
@@ -327,5 +402,36 @@ mod tests {
             ceiling_bytes: Some(900),
         };
         assert!(start_line(&report, &tight).ends_with("headroom=-100"));
+    }
+
+    #[test]
+    fn cgroup_text_parsing() {
+        assert_eq!(
+            parse_cgroup_path("0::/system.slice/oa.service\n"),
+            Some("/system.slice/oa.service")
+        );
+        assert_eq!(parse_cgroup_path("12:cpu:/x\n0::/y\n"), Some("/y"));
+        assert_eq!(parse_cgroup_path("12:cpu:/x\n"), None);
+        assert_eq!(parse_memory_max("5368709120\n"), Some(5_368_709_120));
+        assert_eq!(parse_memory_max("max\n"), None);
+        assert_eq!(parse_memory_max(""), None);
+    }
+
+    #[test]
+    fn foreign_tables_count_and_write_like_vecs() {
+        let backing: Vec<u64> = Vec::with_capacity(600);
+        let (cap, len) = (backing.capacity(), backing.len());
+        let mut written = Vec::new();
+        let mut set = |i: usize| written.push(i);
+        let mut table = ForeignVec {
+            size: 8,
+            capacity: cap,
+            len,
+            set: &mut set,
+        };
+        let r = table.prefault();
+        assert_eq!(table.reserved_bytes(), 600 * 8);
+        assert_eq!((r.spare_bytes, r.pages, r.writes), (4800, 2, 3));
+        assert_eq!(written, vec![0, 512, 599]);
     }
 }

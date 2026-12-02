@@ -49,7 +49,8 @@ pub use tracker::{
     tracker_log_clear, tracker_moves_active, tracker_new, tracker_newest_update_ns,
     tracker_note_radar_disagreement, tracker_predict, tracker_predict_checked,
     tracker_predict_for_association, tracker_set_expected_interval, tracker_snapshot_at,
-    tracker_stats, tracker_update, AltitudeForecast, Tracker,
+    tracker_stats, tracker_update, tracker_visit_reserved, AltitudeForecast, ReservedVisitor,
+    Tracker,
 };
 pub use types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_new, output_clear,
