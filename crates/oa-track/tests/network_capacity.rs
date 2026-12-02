@@ -13,9 +13,9 @@
 //! No document states a mix of ADS-B and radar targets or the count 10,500; the mix below is a
 //! decision of this test (GUESS). Every expected value is derived from the known truth.
 //!
-//! The small run is `#[ignore]`d until the duplicate radar tracks it shows are fixed (see
-//! `network_scale.rs`, `a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track`); the
-//! full run is `#[ignore]`d for its size. Run them in release mode with
+//! The runs here use the same-bucket confirmation hold (`hold_same_bucket`, off by default; see
+//! `network_scale.rs`, `a_second_unit_confirming_in_the_same_bucket_makes_no_duplicate_track`). The
+//! small run is in the normal tests; the full run is `#[ignore]`d for its size. Run them in release mode with
 //! `cargo test --release -p oa-track --test network_capacity -- --ignored --nocapture`, or by
 //! dispatching `lane.yml` with `ignored` set.
 #![allow(
@@ -740,7 +740,6 @@ fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool, hold: bool) ->
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "fails today: radar-only targets get duplicate tracks (6 extra of 300 in the 2 Dec dispatch); un-ignore with the fix"]
 fn a_small_mixed_world_keeps_one_track_per_target_with_64_radars() {
     let n = 300;
     let (audit, run) = run_case(n, 120, &[72, 96, 120]);
@@ -882,7 +881,7 @@ fn window_rows(d: &Diag, label: u32, t1: i64, t2: i64, k1: u32, k2: u32) -> Stri
 
 // REQ: OA-TRK-291
 #[test]
-#[ignore = "diagnosis of the duplicate radar tracks: fails while there are any, prints each one"]
+#[ignore = "diagnosis with the same-bucket hold off: prints each duplicate track the default still makes"]
 fn diagnose_duplicate_radar_tracks_at_300_targets() {
     let w = world(SITES, COLS);
     let ts = build_targets(300, 0xC0FFEE);
