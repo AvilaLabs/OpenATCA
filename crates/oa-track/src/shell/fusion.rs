@@ -7182,6 +7182,29 @@ mod tests {
         );
     }
 
+    // REQ: OA-TRK-297
+    #[test]
+    fn the_initiation_capped_mask_counts_each_source_once_across_words() {
+        let sites: Vec<RadarSite> = (1..=130u16)
+            .map(|sensor| RadarSite { sensor, ..SITE })
+            .collect();
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        assert_eq!(f.init_capped_mask.len(), 3);
+        for radar in [3, 3, 67, 66, 129, 129, 64, 63, 0] {
+            mark_init_capped(&mut f, radar);
+        }
+        // Distinct sources 3, 67, 66, 129, 64, 63, 0; a repeat is not counted.
+        assert_eq!(f.stats.init_capped, 7);
+        assert_eq!(
+            f.init_capped_mask,
+            [1 | 1 << 3 | 1 << 63, 1 | 1 << 2 | 1 << 3, 1 << 1]
+        );
+        // Beyond the sources there is no word: nothing is marked or counted.
+        mark_init_capped(&mut f, 192);
+        assert_eq!(f.stats.init_capped, 7);
+    }
+
     // REQ: OA-TRK-054
     #[test]
     fn invalid_configuration_and_inputs_are_refused() {

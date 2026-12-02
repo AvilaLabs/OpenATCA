@@ -21,7 +21,10 @@ use oa_track::fusion::{
     fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
     fusion_tracker, fusion_tracker_config, fusion_tracker_stats, Fusion,
 };
-use oa_track::fusion_params::{MAX_NETWORK_RADARS, MAX_RADARS, MAX_RADAR_NETWORK_UNITS};
+use oa_track::fusion_params::{
+    MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS, MAX_RADAR_NETWORK_UNITS,
+    NETWORK_BUCKET_EVENTS_MAX,
+};
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
 use oa_track::{
     output_new, tracker_live, Measurement, DEFAULT_CONFIG, M_HAS_VEL, NO_ADDR, NO_IDENT,
@@ -411,6 +414,16 @@ fn sensor_lost(n_sites: usize, cols: usize) {
 }
 
 const _: () = assert!(MAX_NETWORK_RADARS >= 543);
+
+// REQ: OA-TRK-291
+#[test]
+fn the_network_event_capacity_covers_every_source_at_the_per_source_plot_limit() {
+    assert_eq!(
+        NETWORK_BUCKET_EVENTS_MAX,
+        MAX_PENDING + MAX_NETWORK_RADARS * MAX_BUCKET_PLOTS
+    );
+    assert_eq!(MAX_NETWORK_RADARS, 544);
+}
 
 // REQ: OA-TRK-291
 #[test]

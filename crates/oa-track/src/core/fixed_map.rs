@@ -29,7 +29,8 @@ impl TableKey for (u32, u8) {
 /// A (track key, source ordinal) pair for the network profile, whose ordinals exceed a byte.
 impl TableKey for (u32, u16) {
     fn bits(self) -> u64 {
-        u64::from(self.0) | u64::from(self.1) << 32
+        // The same bits as the byte form for ordinals below 256 (the two fields never overlap).
+        u64::from(self.0) + (u64::from(self.1) << 32)
     }
 }
 

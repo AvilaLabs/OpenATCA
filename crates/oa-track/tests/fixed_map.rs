@@ -157,3 +157,43 @@ fn a_source_ordinal_past_a_byte_is_a_distinct_key() {
     assert_eq!(m.get(&(7, 257)), Some(&20));
     assert_eq!(m.len(), 2);
 }
+
+// REQ: OA-TRK-292
+#[test]
+fn the_wide_ordinal_key_hashes_like_the_byte_key_below_256() {
+    // The same bits give the same slots, so the same iteration order.
+    let mut s = 0x0ddc_0ffe_e0dd_f00du64;
+    let mut wide: FixedMap<(u32, u16), u64> = FixedMap::new(512);
+    let mut byte: FixedMap<(u32, u8), u64> = FixedMap::new(512);
+    for _ in 0..200 {
+        let (key, ord) = ((next(&mut s) % 2_000) as u32, (next(&mut s) % 256) as u8);
+        let v = next(&mut s);
+        assert_eq!(
+            wide.insert((key, u16::from(ord)), v),
+            byte.insert((key, ord), v)
+        );
+    }
+    let wide_order: Vec<(u32, u16)> = wide.iter().map(|(k, _)| *k).collect();
+    let byte_order: Vec<(u32, u16)> = byte.iter().map(|(k, _)| (k.0, u16::from(k.1))).collect();
+    assert_eq!(wide_order, byte_order);
+    // Past a byte the ordinal still reaches the hash: a key and its ordinal-plus-256 twin differ.
+    let mut twins: FixedMap<(u32, u16), u8> = FixedMap::new(512);
+    for key in 0..200u32 {
+        assert!(twins.insert((key, 3), 0));
+        assert!(twins.insert((key, 259), 1));
+    }
+    let order: Vec<(u32, u16)> = twins.iter().map(|(k, _)| *k).collect();
+    let mut again: FixedMap<(u32, u16), u8> = FixedMap::new(512);
+    for key in 0..200u32 {
+        assert!(again.insert((key, 3), 0));
+    }
+    let only_three: Vec<(u32, u16)> = again.iter().map(|(k, _)| *k).collect();
+    assert_ne!(
+        order
+            .iter()
+            .filter(|k| k.1 == 3)
+            .copied()
+            .collect::<Vec<_>>(),
+        only_three
+    );
+}
