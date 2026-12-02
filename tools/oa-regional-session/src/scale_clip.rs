@@ -263,6 +263,19 @@ fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// A net report that is anything but running.
+fn net_degraded(report: &oa_safety::net::NetReport) -> bool {
+    *report != oa_safety::net::NetReport::Running
+}
+
+/// The result of a step with the run's own stop taken as done.
+fn stopped_is_done(result: Result<(), String>) -> Result<(), String> {
+    match result {
+        Err(text) if text.contains(STOP) => Ok(()),
+        other => other,
+    }
+}
+
 /// Whether the frame `index` of the window gets a progress line: every tenth, when asked for.
 fn progress_due(progress: bool, index: u32) -> bool {
     progress && index % 10 == 0
@@ -328,7 +341,7 @@ impl Stepper<'_> {
         let msaw = s.msaw.as_ref().map(|m| MsawFacts {
             open: m.open.len() as u64,
             closed: m.closed.len() as u64,
-            degraded: m.report != oa_safety::net::NetReport::Running,
+            degraded: net_degraded(&m.report),
         });
         let facts = FrameFacts {
             ca_open: s.ca_open.len() as u64,
@@ -392,11 +405,7 @@ pub fn run_clip_events(
         Err(text) => return Err(text),
     };
     if complete {
-        match ticker.finish(&mut |ns, events| stepper.step(ns, events)) {
-            Ok(()) => {}
-            Err(text) if text.contains(STOP) => {}
-            Err(text) => return Err(text),
-        }
+        stopped_is_done(ticker.finish(&mut |ns, events| stepper.step(ns, events)))?;
     }
     let wall_s = stepper.started.elapsed().as_secs_f64();
     let totals = stepper.totals;
@@ -989,6 +998,28 @@ mod tests {
             assert!(!progress_due(true, index), "{index}");
             assert!(!progress_due(false, index), "{index}");
         }
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn only_a_running_net_is_not_degraded() {
+        use oa_safety::net::{NetReport, Reason};
+        assert!(!net_degraded(&NetReport::Running));
+        assert!(net_degraded(&NetReport::Unavailable {
+            reason: Reason::SurveillanceLost
+        }));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_runs_own_stop_ends_it_and_any_other_failure_does_not() {
+        assert_eq!(stopped_is_done(Ok(())), Ok(()));
+        assert_eq!(stopped_is_done(Err(STOP.to_string())), Ok(()));
+        assert_eq!(stopped_is_done(Err(format!("second 4: {STOP}"))), Ok(()));
+        assert_eq!(
+            stopped_is_done(Err("second 4: broke".to_string())),
+            Err("second 4: broke".to_string())
+        );
     }
 
     type Summary = Result<Option<NormalizedStreamSummary>, String>;
