@@ -12,8 +12,8 @@ use oa_adsb::{reports_push, Reports, ROW_EMPTY};
 use oa_asterix::{decode_stream, Block};
 use oa_sensorsim::geom::{az_diff, central_angle, elevation_deg, offset_geodesic_deg, FT_M};
 use oa_sensorsim::plots::{
-    plots_len, to_cat048, Plots, KIND_CLUTTER, KIND_FALSE, KIND_GHOST, KIND_SPLIT, KIND_TRUE,
-    NONE_ADDR, NONE_ALT, NONE_CODE,
+    plots_len, to_cat048, Plots, KIND_CLUTTER, KIND_FALSE, KIND_FRUIT, KIND_GHOST, KIND_RING,
+    KIND_SPLIT, KIND_TRUE, NONE_ADDR, NONE_ALT, NONE_CODE,
 };
 use oa_sensorsim::profile::*;
 use oa_sensorsim::radar::{simulate_radar, RadarSite, SimStats};
@@ -472,6 +472,7 @@ fn garbling(dr_m: f64, daz_deg: f64, base_rate: f64, pair_rate: f64) -> RadarPro
             daz_deg,
             base_rate,
             pair_rate,
+            mode_s_ac_share: 0.0,
         }),
         ..Realism::OFF
     })
@@ -869,19 +870,34 @@ fn timing_jitter_moves_only_the_time_with_the_stated_sigma() {
 
 // REQ: OA-SIM-058
 #[test]
-fn every_false_ghost_and_clutter_plot_is_labelled_not_real() {
+fn every_false_ghost_clutter_fruit_and_ring_plot_is_labelled_not_real() {
     let truth = field(2_000.0);
     let mut s = site(REALISTIC_MSSR);
     s.profile.false_rate = 0.2;
     s.profile.split_rate = 0.2;
-    s.profile.realism.reflector = Some(Reflector {
+    let z = &mut s.profile.realism;
+    z.reflector = Some(Reflector {
         az_deg: 45.0,
         range_m: 60_000.0,
         half_width_m: 60_000.0,
         pd: 1.0,
     });
+    // The primary-radar clutter is off in the profile; here it is switched on to label it.
+    z.ground = Some(GroundClutter {
+        clusters: 3,
+        mean_plots: 1.0,
+        radius_m: 800.0,
+        max_range_m: 20_000.0,
+    });
+    z.fruit = Some(Fruit { mean_per_scan: 2.0 });
+    z.ring_around = Some(RingAround {
+        max_range_m: 100_000.0,
+        plots_at_zero: 4.0,
+        suppression: 0.5,
+        spread_deg: 3.0,
+    });
     let (p, st) = run(&truth, &s, 17);
-    let mut by_kind = [0usize; 5];
+    let mut by_kind = [0usize; 7];
     for i in 0..plots_len(&p) {
         by_kind[p.kind[i] as usize] += 1;
         match p.kind[i] {
@@ -889,7 +905,7 @@ fn every_false_ghost_and_clutter_plot_is_labelled_not_real() {
                 assert!((0xa00000..0xa00008).contains(&p.truth_addr[i]));
                 assert!(p.truth_range_m[i] > 0.0);
             }
-            KIND_FALSE | KIND_GHOST | KIND_CLUTTER => {
+            KIND_FALSE | KIND_GHOST | KIND_CLUTTER | KIND_FRUIT | KIND_RING => {
                 assert_eq!(p.truth_addr[i], NONE_ADDR);
                 assert_eq!((p.truth_range_m[i], p.truth_az_deg[i]), (0.0, 0.0));
                 assert!(!p.garbled[i]);
@@ -897,23 +913,20 @@ fn every_false_ghost_and_clutter_plot_is_labelled_not_real() {
             k => panic!("kind {k}"),
         }
     }
+    let counted = by_kind.map(|n| n as u64);
     assert_eq!(
-        (
-            by_kind[0] as u64,
-            by_kind[1] as u64,
-            by_kind[2] as u64,
-            by_kind[3] as u64,
-            by_kind[4] as u64
-        ),
-        (
+        [counted[0], counted[1], counted[2], counted[3], counted[4], counted[5], counted[6]],
+        [
             st.detected,
             st.false_plots,
             st.split_plots,
             st.clutter_plots,
-            st.ghost_plots
-        )
+            st.ghost_plots,
+            st.fruit_plots,
+            st.ring_plots
+        ]
     );
-    assert_eq!(by_kind, [3224, 645, 630, 1598, 2037]);
+    assert_eq!(by_kind, [3224, 645, 630, 1232, 2037, 852, 2564]);
 }
 
 // REQ: OA-SIM-059
@@ -939,7 +952,9 @@ fn the_realistic_profile_is_named_documented_and_the_sourced_profiles_are_off() 
     assert!((z.time_jitter_s - 0.212_132_034).abs() < 1e-8);
     // Every effect is on, the terrain hook aside.
     assert!(z.fade.is_some() && z.pd_range.is_some() && z.cone_elev_deg.is_some());
-    assert!(z.ground.is_some() && z.weather.is_some() && z.anomalous.is_some());
+    // Primary-radar clutter is off in a secondary radar's profile; its false targets are on.
+    assert!(z.ground.is_none() && z.weather.is_none() && z.anomalous.is_none());
+    assert!(z.fruit.is_some() && z.ring_around.is_some());
     assert!(z.reflector.is_some() && z.garble.is_some() && z.drift.is_some());
     assert!(z.terrain.is_none() && z.time_jitter_s > 0.0);
     // And it runs.
@@ -1176,6 +1191,7 @@ fn invalid_reflector_garble_drift_and_jitter_values_are_refused_by_name() {
         daz_deg: 1.0,
         base_rate: 0.0,
         pair_rate: 0.5,
+        mode_s_ac_share: 0.0,
     };
     let garble = |g| Realism {
         garble: Some(g),
@@ -1209,6 +1225,7 @@ fn invalid_reflector_garble_drift_and_jitter_values_are_refused_by_name() {
         dr_m: 0.0,
         base_rate: 1.0,
         pair_rate: 1.0,
+        mode_s_ac_share: 1.0,
     }));
     let drift = |range_m_per_h, az_deg_per_h| Realism {
         drift: Some(Drift {
@@ -1272,9 +1289,9 @@ fn comparison_clip() -> Truth {
     truth_of(&r)
 }
 
-/// (plots by kind [true, false, split, clutter, ghost], miss runs of 1, 2, 3, 4 and 5+ scans,
+/// (plots by kind [true, false, split, clutter, ghost, fruit, ring], miss runs of 1, 2, 3, 4 and 5+ scans,
 /// garbled plots) of one profile on the comparison clip.
-fn summary(truth: &Truth, profile: RadarProfile) -> ([usize; 5], [usize; 5], usize) {
+fn summary(truth: &Truth, profile: RadarProfile) -> ([usize; 7], [usize; 5], usize) {
     let mut s = site(profile);
     s.bias_range_m = 40.0;
     s.bias_az_deg = 0.05;
@@ -1284,7 +1301,7 @@ fn summary(truth: &Truth, profile: RadarProfile) -> ([usize; 5], [usize; 5], usi
         run(truth, &r, 99).0
     };
     let (p, _) = run(truth, &s, 99);
-    let mut kinds = [0usize; 5];
+    let mut kinds = [0usize; 7];
     for &k in &p.kind {
         kinds[k as usize] += 1;
     }
@@ -1313,9 +1330,286 @@ fn the_old_profile_and_the_realistic_one_on_the_same_clip() {
         "{:?}",
         old.1
     );
-    // Realistic: runs of three and more appear, there is clutter and ghosts, and some garbling.
+    // Realistic: runs of three and more appear, there is no primary-radar clutter but there are
+    // ghosts, FRUIT, ring-around and some garbling.
     assert!(new.1[2] + new.1[3] + new.1[4] > 20, "{:?}", new.1);
-    assert!(new.0[3] > 0 && new.0[4] > 0 && new.2 > 0);
-    assert_eq!(old, ([4973, 6, 17, 0, 0], [134, 7, 0, 0, 0], 0));
-    assert_eq!(new, ([4860, 6, 16, 894, 14], [35, 18, 11, 9, 16], 53));
+    assert!(new.0[3] == 0 && new.0[4] > 0 && new.0[5] > 0 && new.0[6] > 0 && new.2 > 0);
+    assert_eq!(old, ([4973, 6, 17, 0, 0, 0, 0], [134, 7, 0, 0, 0], 0));
+    assert_eq!(new, ([4860, 6, 16, 0, 14, 42, 2], [35, 18, 11, 9, 16], 53));
+}
+
+fn fruit_of(p: &Plots) -> Vec<usize> {
+    (0..plots_len(p))
+        .filter(|&i| p.kind[i] == KIND_FRUIT)
+        .collect()
+}
+
+// REQ: OA-SIM-055
+#[test]
+fn fruit_residuals_carry_a_real_code_at_a_random_place_and_are_labelled_not_real() {
+    let truth = field(1_000.0);
+    let plain = run(&truth, &site(exact(Realism::OFF)), 31).0;
+    let codes: Vec<u16> = (0..plots_len(&plain)).map(|i| plain.mode_a[i]).collect();
+    let fr = |mean_per_scan| {
+        let p = exact(Realism {
+            fruit: Some(Fruit { mean_per_scan }),
+            ..Realism::OFF
+        });
+        let s = site(p);
+        (s, run(&truth, &s, 31))
+    };
+    let (s, (plots, st)) = fr(2.0);
+    let f = fruit_of(&plots);
+    assert_eq!(f.len() as u64, st.fruit_plots);
+    // 209 revolutions at a mean of 2: 418 expected, 4 sigma of Poisson.
+    assert!(
+        (f.len() as f64 - 418.0).abs() < 4.0 * 418.0_f64.sqrt(),
+        "{}",
+        f.len()
+    );
+    assert_eq!(f.len(), 401);
+    let mut az_hi = 0;
+    for &i in &f {
+        assert_eq!(plots.truth_addr[i], NONE_ADDR);
+        assert_eq!(plots.addr[i], NONE_ADDR);
+        assert_eq!(plots.alt_ft[i], NONE_ALT);
+        assert_eq!((plots.truth_range_m[i], plots.truth_az_deg[i]), (0.0, 0.0));
+        assert!(codes.contains(&plots.mode_a[i]));
+        assert!((0.0..=150_000.0).contains(&plots.range_m[i]));
+        assert!(
+            az_diff(
+                oa_sensorsim::radar::beam_az_deg(&s, plots.time_ns[i]),
+                plots.az_deg[i]
+            )
+            .abs()
+                < 1e-4
+        );
+        az_hi += usize::from(plots.az_deg[i] >= 180.0);
+    }
+    // Spread over the turn and the range: about half in each azimuth half.
+    assert!((az_hi as f64 - f.len() as f64 / 2.0).abs() < 4.0 * (f.len() as f64 / 4.0).sqrt());
+    let ranges: Vec<f64> = f.iter().map(|&i| plots.range_m[i]).collect();
+    let mean_range = ranges.iter().sum::<f64>() / ranges.len() as f64;
+    assert!((mean_range - 75_000.0).abs() < 5_000.0, "{mean_range}");
+    assert_eq!(fruit_of(&fr(0.0).1 .0).len(), 0);
+}
+
+fn ring_of(p: &Plots) -> Vec<usize> {
+    (0..plots_len(p))
+        .filter(|&i| p.kind[i] == KIND_RING)
+        .collect()
+}
+
+// REQ: OA-SIM-055
+#[test]
+fn ring_around_copies_a_close_plot_at_its_range_over_adjacent_azimuths() {
+    // One aircraft 5 km north, low: a plot per revolution.
+    let mut r = Reports::default();
+    fixed(&mut r, 0xa00001, 0.0, 5_000.0, 500, 1_000.0);
+    let truth = truth_of(&r);
+    let ring = |max_range_m: f64, plots_at_zero: f64, suppression: f64| {
+        exact(Realism {
+            ring_around: Some(RingAround {
+                max_range_m,
+                plots_at_zero,
+                suppression,
+                spread_deg: 3.0,
+            }),
+            ..Realism::OFF
+        })
+    };
+    let plain = run(&truth, &site(exact(Realism::OFF)), 7).0;
+    let r0 = plain.range_m[0];
+    let n = plots_len(&plain);
+    // Mean 4 x 0.5 x (1 - 5000/10000) = 1 copy a revolution.
+    let (plots, st) = run(&truth, &site(ring(10_000.0, 4.0, 0.5)), 7);
+    let copies = ring_of(&plots);
+    assert_eq!(copies.len() as u64, st.ring_plots);
+    assert!(
+        (copies.len() as f64 - n as f64).abs() < 4.0 * (n as f64).sqrt(),
+        "{}",
+        copies.len()
+    );
+    assert_eq!(copies.len(), 217);
+    for &i in &copies {
+        let parent = (0..plots_len(&plots))
+            .find(|&j| plots.kind[j] == KIND_TRUE && plots.scan[j] == plots.scan[i])
+            .unwrap();
+        // The same range, the same codes and address, an azimuth within the spread, and not real.
+        assert_eq!(plots.range_m[i].to_bits(), plots.range_m[parent].to_bits());
+        assert!(az_diff(plots.az_deg[i], plots.az_deg[parent]).abs() <= 3.0);
+        assert_eq!(plots.mode_a[i], plots.mode_a[parent]);
+        assert_eq!(plots.alt_ft[i], plots.alt_ft[parent]);
+        assert_eq!(plots.addr[i], plots.addr[parent]);
+        assert_eq!(plots.truth_addr[i], NONE_ADDR);
+        assert_eq!((plots.truth_range_m[i], plots.truth_az_deg[i]), (0.0, 0.0));
+    }
+    // Some copies are off the target's azimuth on each side.
+    let side = |f: fn(f64) -> bool| {
+        copies
+            .iter()
+            .filter(|&&i| f(az_diff(plots.az_deg[i], plots.truth_az_deg[0])))
+            .count()
+    };
+    assert!(side(|d| d > 0.5) > 20 && side(|d| d < -0.5) > 20);
+    // Full suppression leaves none; none beyond the range limit; the limit itself is exclusive.
+    let none = |max, zero, sup| ring_of(&run(&truth, &site(ring(max, zero, sup)), 7).0).len();
+    assert_eq!(none(10_000.0, 4.0, 1.0), 0);
+    assert_eq!(none(r0, 50.0, 0.0), 0);
+    assert_eq!(none(r0 - 1.0, 50.0, 0.0), 0);
+    assert!(none(r0 * 1.01, 50.0, 0.0) > 20);
+    assert_eq!(none(10_000.0, 0.0, 0.0), 0);
+    // Nearer the site the ring is heavier: the same radar with the aircraft at 2 km.
+    let mut near = Reports::default();
+    fixed(&mut near, 0xa00001, 0.0, 2_000.0, 500, 1_000.0);
+    let tn = truth_of(&near);
+    let heavy = ring_of(&run(&tn, &site(ring(10_000.0, 4.0, 0.5)), 7).0).len();
+    assert!(heavy > copies.len() * 3 / 2, "{heavy} {}", copies.len());
+}
+
+// REQ: OA-SIM-054
+#[test]
+fn only_mode_a_c_replies_garble_and_a_mode_s_address_is_never_corrupted() {
+    let truth = garble_field(2_000.0);
+    let garble = Garble {
+        dr_m: 3_000.0,
+        daz_deg: 2.4,
+        base_rate: 0.0,
+        pair_rate: 0.5,
+        mode_s_ac_share: 0.0,
+    };
+    let with = |mode_s: bool, share: f64| {
+        let p = RadarProfile {
+            mode_s,
+            ..exact(Realism {
+                garble: Some(Garble {
+                    mode_s_ac_share: share,
+                    ..garble
+                }),
+                ..Realism::OFF
+            })
+        };
+        run(&truth, &site(p), 8).0
+    };
+    let total = |p: &Plots| p.garbled.iter().filter(|&&g| g).count();
+    // Not a Mode S sensor: every plot is a Mode A/C reply, as before.
+    let ac = with(false, 0.0);
+    assert_eq!(total(&ac), 391 + 921);
+    // A Mode S sensor with no Mode S aircraft answering Mode A/C: nothing garbles.
+    let s0 = with(true, 0.0);
+    assert_eq!(total(&s0), 0);
+    assert!(s0.addr.iter().all(|&a| a != NONE_ADDR));
+    // All of them answering Mode A/C: the same garbling as the Mode A/C sensor, address intact.
+    let s1 = with(true, 1.0);
+    assert_eq!(s1.garbled, ac.garbled);
+    assert_eq!(s1.mode_a, ac.mode_a);
+    assert!((0..plots_len(&s1)).all(|i| s1.addr[i] == s1.truth_addr[i]));
+    // Half: fewer garbled, more than none, and a plot's neighbours must be Mode A/C too.
+    let s5 = with(true, 0.5);
+    assert!(
+        total(&s5) > 0 && total(&s5) < total(&ac) / 2 + 100,
+        "{}",
+        total(&s5)
+    );
+    assert_eq!(total(&s5), 387);
+    assert!((0..plots_len(&s5)).all(|i| s5.addr[i] == s5.truth_addr[i]));
+}
+
+// REQ: OA-SIM-060
+#[test]
+fn invalid_fruit_and_ring_around_values_are_refused_by_name() {
+    let fruit = |mean_per_scan| Realism {
+        fruit: Some(Fruit { mean_per_scan }),
+        ..Realism::OFF
+    };
+    refuses(fruit(-0.1), "fruit");
+    refuses(fruit(MAX_MEAN_PLOTS + 0.1), "fruit");
+    refuses(fruit(f64::NAN), "fruit");
+    accepts(fruit(0.0));
+    accepts(fruit(MAX_MEAN_PLOTS));
+    let ra = RingAround {
+        max_range_m: 1_000.0,
+        plots_at_zero: 1.0,
+        suppression: 0.5,
+        spread_deg: 3.0,
+    };
+    let ring = |r| Realism {
+        ring_around: Some(r),
+        ..Realism::OFF
+    };
+    refuses(
+        ring(RingAround {
+            max_range_m: 0.0,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            max_range_m: f64::NAN,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            plots_at_zero: -0.1,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            plots_at_zero: MAX_MEAN_PLOTS + 0.1,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            suppression: 1.1,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            suppression: -0.1,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            spread_deg: 0.0,
+            ..ra
+        }),
+        "ring-around",
+    );
+    refuses(
+        ring(RingAround {
+            spread_deg: 90.1,
+            ..ra
+        }),
+        "ring-around",
+    );
+    accepts(ring(RingAround {
+        suppression: 1.0,
+        spread_deg: 90.0,
+        plots_at_zero: 0.0,
+        ..ra
+    }));
+    let share = |mode_s_ac_share| Realism {
+        garble: Some(Garble {
+            dr_m: 1.0,
+            daz_deg: 1.0,
+            base_rate: 0.0,
+            pair_rate: 0.5,
+            mode_s_ac_share,
+        }),
+        ..Realism::OFF
+    };
+    refuses(share(1.1), "garble");
+    refuses(share(-0.1), "garble");
+    accepts(share(1.0));
 }

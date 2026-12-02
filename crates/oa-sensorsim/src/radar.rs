@@ -35,15 +35,15 @@ use crate::geom::{
     NM_M,
 };
 use crate::plots::{
-    plots_len, plots_push, Plot, Plots, KIND_CLUTTER, KIND_FALSE, KIND_GHOST, KIND_SPLIT,
-    KIND_TRUE, MAX_PLOTS, NONE_ADDR, NONE_ALT, NONE_CODE,
+    plots_len, plots_push, Plot, Plots, KIND_CLUTTER, KIND_FALSE, KIND_FRUIT, KIND_GHOST,
+    KIND_RING, KIND_SPLIT, KIND_TRUE, MAX_PLOTS, NONE_ADDR, NONE_ALT, NONE_CODE,
 };
 use crate::prng::Rng;
 use crate::profile::RadarProfile;
 use crate::realism::{
     annulus_point, blind, fade_step, garble_chance, mirror_ghost, pd_range_factor, poisson,
-    Realism, MAX_CLUSTERS, MAX_MEAN_PLOTS, SALT_CENTRE, SALT_CLUTTER, SALT_FADE, SALT_GARBLE,
-    SALT_GHOST, SALT_JITTER, SALT_PD_RANGE,
+    ring_mean, Realism, MAX_CLUSTERS, MAX_MEAN_PLOTS, SALT_CENTRE, SALT_CLUTTER, SALT_FADE,
+    SALT_FRUIT, SALT_GARBLE, SALT_GARBLE_MODE, SALT_GHOST, SALT_JITTER, SALT_PD_RANGE, SALT_RING,
 };
 
 /// Limit: iterations of the crossing-time solve.
@@ -120,6 +120,10 @@ pub struct SimStats {
     pub clutter_plots: u64,
     /// Reflection ghost plots.
     pub ghost_plots: u64,
+    /// FRUIT residual plots.
+    pub fruit_plots: u64,
+    /// Side-lobe ring-around plots.
+    pub ring_plots: u64,
     /// True plots whose replies were garbled.
     pub garbled_plots: u64,
     /// Detections dropped because the measured range or azimuth was not finite.
@@ -260,9 +264,21 @@ fn check_realism(z: &Realism) -> Result<(), SimError> {
             return Err(SimError::BadSite("reflector"));
         }
     }
+    if let Some(f) = &z.fruit {
+        if !(0.0..=MAX_MEAN_PLOTS).contains(&f.mean_per_scan) {
+            return Err(SimError::BadSite("fruit"));
+        }
+    }
+    if let Some(r) = &z.ring_around {
+        let ok = fin(r.max_range_m) && r.max_range_m > 0.0 && unit(r.suppression);
+        let ok = ok && (0.0..=MAX_MEAN_PLOTS).contains(&r.plots_at_zero);
+        if !(ok && r.spread_deg > 0.0 && r.spread_deg <= 90.0) {
+            return Err(SimError::BadSite("ring-around"));
+        }
+    }
     if let Some(g) = &z.garble {
         let ok = fin(g.dr_m) && g.dr_m >= 0.0 && g.daz_deg > 0.0 && g.daz_deg <= 90.0;
-        if !(ok && unit(g.base_rate) && unit(g.pair_rate)) {
+        if !(ok && unit(g.base_rate) && unit(g.pair_rate) && unit(g.mode_s_ac_share)) {
             return Err(SimError::BadSite("garble"));
         }
     }
@@ -577,6 +593,24 @@ pub fn simulate_radar(
                         }
                     }
                 }
+                if let Some(ra) = &rz.ring_around {
+                    let mut rr = Rng::from_stream(seed, u64::from(addr) | SALT_RING, k as u64);
+                    let n = poisson(ring_mean(ra, range_m), &mut rr);
+                    for _ in 0..n {
+                        let off = (2.0 * rr.unit() - 1.0) * ra.spread_deg;
+                        let az = wrap360(az_deg + off);
+                        rows.push(Plot {
+                            time_ns: beam_time(site, start, az),
+                            kind: KIND_RING,
+                            az_deg: az,
+                            truth_addr: NONE_ADDR,
+                            truth_range_m: 0.0,
+                            truth_az_deg: 0.0,
+                            ..base
+                        });
+                        stats.ring_plots += 1;
+                    }
+                }
                 if false_hit {
                     // Uniform in area over the coverage disc, uniform in azimuth; the time is
                     // when the beam is at that azimuth in the same revolution.
@@ -606,6 +640,18 @@ pub fn simulate_radar(
     }
     if scan_lo <= scan_hi {
         clutter_plots(site, seed, (scan_lo, scan_hi), &mut rows, &mut stats);
+    }
+    if let (Some(f), true) = (&rz.fruit, scan_lo <= scan_hi) {
+        fruit_plots(
+            site,
+            seed,
+            f.mean_per_scan,
+            (scan_lo, scan_hi),
+            &codes,
+            addrs.len(),
+            &mut rows,
+        );
+        stats.fruit_plots = rows.iter().filter(|r| r.kind == KIND_FRUIT).count() as u64;
     }
     if let Some(g) = &rz.garble {
         garble_rows(g, seed, &mut rows, &mut stats, prof.alt_quantum_ft);
@@ -647,6 +693,49 @@ fn clutter_plot(site: &RadarSite, start: i64, k: i64, x: f64, y: f64) -> Option<
         truth_range_m: 0.0,
         truth_az_deg: 0.0,
     })
+}
+
+/// FRUIT residual plots for revolutions `scans` (inclusive): per revolution a Poisson count of
+/// plots at a range uniform over the coverage and an azimuth uniform over the turn, each with the
+/// Mode A code of a random one of the `n_aircraft` aircraft (by rank, as assigned to the real
+/// plots), no altitude and no address.
+fn fruit_plots(
+    site: &RadarSite,
+    seed: u64,
+    mean: f64,
+    scans: (i64, i64),
+    codes: &[u16],
+    n_aircraft: usize,
+    rows: &mut Vec<Plot>,
+) {
+    if n_aircraft == 0 {
+        return;
+    }
+    for k in scans.0..=scans.1 {
+        let start = scan_start_ns(site, k);
+        let mut r = Rng::from_stream(seed, SALT_FRUIT, k as u64);
+        for _ in 0..poisson(mean, &mut r) {
+            let (az, range, pick) = (r.unit() * 360.0, r.unit() * site.coverage_range_m, r.unit());
+            let rank = ((pick * n_aircraft as f64) as usize).min(n_aircraft - 1);
+            rows.push(Plot {
+                time_ns: beam_time(site, start, az),
+                scan: k,
+                kind: KIND_FRUIT,
+                range_m: range,
+                az_deg: az,
+                alt_ft: NONE_ALT,
+                mode_a: codes
+                    .get(rank % codes.len().max(1))
+                    .copied()
+                    .unwrap_or(NONE_CODE),
+                addr: NONE_ADDR,
+                garbled: false,
+                truth_addr: NONE_ADDR,
+                truth_range_m: 0.0,
+                truth_az_deg: 0.0,
+            });
+        }
+    }
 }
 
 /// One kind of cluster: how many, how big, how often present and where they sit and move.
@@ -737,7 +826,20 @@ fn clutter_plots(
     }
 }
 
-/// Garbles true plots whose reply overlaps another true plot's in the same revolution: within
+/// Whether a true plot is a Mode A/C reply, the only kind that garbles: one without a Mode S
+/// address always is, and a Mode S aircraft's reply is with the chance `mode_s_ac_share`
+/// (drawn from the aircraft's own stream for the revolution).
+fn mode_ac_reply(g: &crate::realism::Garble, seed: u64, r: &Plot) -> bool {
+    r.addr == NONE_ADDR
+        || Rng::from_stream(
+            seed,
+            u64::from(r.truth_addr) | SALT_GARBLE_MODE,
+            r.scan as u64,
+        )
+        .chance(g.mode_s_ac_share)
+}
+
+/// Garbles Mode A/C plots whose reply overlaps another Mode A/C plot's in the same revolution: within
 /// `dr_m` in range and `daz_deg` in azimuth (both inclusive). The chance is [`garble_chance`] for
 /// the number of such neighbours; a garbled plot gets its Mode A code XORed with a nonzero 12-bit
 /// mask, its altitude moved by one to five quanta up or down, and the garbled flag. Each plot
@@ -753,7 +855,7 @@ fn garble_rows(
     let mut ord: Vec<(i64, f64, f64, usize)> = rows
         .iter()
         .enumerate()
-        .filter(|(_, r)| r.kind == KIND_TRUE)
+        .filter(|(_, r)| r.kind == KIND_TRUE && mode_ac_reply(g, seed, r))
         .map(|(i, r)| (r.scan, r.az_deg, r.range_m, i))
         .collect();
     ord.sort_by(|a, b| {

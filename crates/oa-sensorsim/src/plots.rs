@@ -40,6 +40,12 @@ pub const KIND_CLUTTER: u8 = 3;
 /// address, but the label says no aircraft is at the plot).
 pub const KIND_GHOST: u8 = 4;
 
+/// Plot kind: a FRUIT residual, a reply to another interrogator that survived defruiting (it
+/// carries a real aircraft's Mode A code at an unrelated place).
+pub const KIND_FRUIT: u8 = 5;
+/// Plot kind: a side-lobe ring-around plot of a real aircraft, at its range, at another azimuth.
+pub const KIND_RING: u8 = 6;
+
 /// Radar plots, struct-of-arrays. Entry `i` of every column is one plot.
 #[derive(Debug, Clone, Default, PartialEq)]
 // A7.2: cold struct (collection of columns built once, read-only after)
@@ -48,7 +54,8 @@ pub struct Plots {
     pub time_ns: Vec<i64>,
     /// Scan index since the site's epoch (scan 0 starts at the epoch).
     pub scan: Vec<i64>,
-    /// [`KIND_TRUE`], [`KIND_FALSE`], [`KIND_SPLIT`], [`KIND_CLUTTER`] or [`KIND_GHOST`].
+    /// [`KIND_TRUE`], [`KIND_FALSE`], [`KIND_SPLIT`], [`KIND_CLUTTER`], [`KIND_GHOST`],
+    /// [`KIND_FRUIT`] or [`KIND_RING`].
     pub kind: Vec<u8>,
     /// Measured slant range, metres (noise, bias and quantum applied).
     pub range_m: Vec<f64>,

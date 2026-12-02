@@ -12,9 +12,7 @@
 //! only SSR rates in the table, so the two ATC-302 profiles reuse them (the ATC-302 rows give
 //! error figures only); that reuse is an assumption.
 
-use crate::realism::{
-    AnomalousProp, Drift, Fade, Garble, GroundClutter, PdRange, Realism, Reflector, WeatherClutter,
-};
+use crate::realism::{Drift, Fade, Fruit, Garble, PdRange, Realism, Reflector, RingAround};
 
 /// Scan period of a terminal radar, seconds (docs/BENCHMARKS.md 3.1: Stone and Anderson Table 1;
 /// ATC-302 section 2).
@@ -161,36 +159,29 @@ pub const REALISTIC_MSSR: RadarProfile = RadarProfile {
         cone_elev_deg: Some(45.0),
         // No terrain source in the crate: a viewshed table goes here (see `TerrainMask`).
         terrain: None,
-        // GUESS (all clutter numbers): a secondary radar has little ground or weather clutter
-        // (those are primary-radar effects, and false SSR plots come from reflections and
-        // fruit); these are magnitudes for a tracker's clutter handling, not measurements.
-        ground: Some(GroundClutter {
-            clusters: 3,
-            mean_plots: 0.3,
-            radius_m: 800.0,
-            max_range_m: 20_000.0,
-        }),
-        weather: Some(WeatherClutter {
-            cells: 2,
-            mean_plots: 1.0,
-            radius_m: 5_000.0,
-            wind_east_mps: 10.0,
-            wind_north_mps: 3.0,
-        }),
-        anomalous: Some(AnomalousProp {
-            patches: 2,
-            p_active: 0.2,
-            mean_plots: 2.0,
-            radius_m: 1_500.0,
-            min_range_m: 40_000.0,
-            max_range_m: 120_000.0,
-        }),
+        // Ground, weather and anomalous-propagation clutter are primary-radar echoes: a secondary
+        // radar receives transponder replies and does not see them, so they are off here (they
+        // are for a primary-radar profile). Its false targets are FRUIT and ring-around below.
+        ground: None,
+        weather: None,
+        anomalous: None,
         // GUESS: a 1.6 km wall 6 km out at 135 degrees reflecting a third of the scans.
         reflector: Some(Reflector {
             az_deg: 135.0,
             range_m: 6_000.0,
             half_width_m: 800.0,
             pd: 0.3,
+        }),
+        // The mechanisms are described in ICAO Doc 9684 (Manual on SSR systems); the numbers are
+        // not taken from it. GUESS: 0.2 FRUIT plots per scan survive the defruiter.
+        fruit: Some(Fruit { mean_per_scan: 0.2 }),
+        // GUESS: ring-around out to 20 km with 90% of side-lobe replies suppressed, so 0.2 copies
+        // at zero range (2.0 x 0.1), spread over 3 degrees either side.
+        ring_around: Some(RingAround {
+            max_range_m: 20_000.0,
+            plots_at_zero: 2.0,
+            suppression: 0.9,
+            spread_deg: 3.0,
         }),
         garble: Some(Garble {
             // Two replies overlap when their ranges differ by under half the 20.3 us framing
@@ -201,6 +192,9 @@ pub const REALISTIC_MSSR: RadarProfile = RadarProfile {
             // GUESS: no garble without an overlap; half the overlapped replies are garbled.
             base_rate: 0.0,
             pair_rate: 0.5,
+            // Only Mode A/C replies garble. This base profile is not a Mode S sensor, so every
+            // plot is one; a Mode S site would set the share of Mode S replies that are Mode A/C.
+            mode_s_ac_share: 0.0,
         }),
         // GUESS: 5 m and 0.005 degrees an hour; slow drift is reported for real radars but no
         // rate was found.

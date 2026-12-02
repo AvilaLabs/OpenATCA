@@ -12,7 +12,10 @@
 //! * [`Fade`]: misses in runs (a two-state Gilbert-Elliott chain per aircraft).
 //! * [`PdRange`], the cone of silence and [`TerrainMask`]: detection falling with range, and
 //!   blind spots.
-//! * [`GroundClutter`], [`WeatherClutter`], [`AnomalousProp`]: clustered false plots.
+//! * [`GroundClutter`], [`WeatherClutter`], [`AnomalousProp`]: clustered false plots. These are
+//!   primary-radar echoes: a secondary radar receives transponder replies and does not see them,
+//!   so the `realistic_mssr` profile has them off. They are for a primary-radar profile.
+//! * [`Fruit`] and [`RingAround`]: the false targets of a secondary radar.
 //! * [`Reflector`]: mirrored ghost plots of real aircraft.
 //! * [`Garble`]: overlapping replies, corrupted codes, the G bit set.
 //! * [`Drift`]: slow drift of the radar's registration bias.
@@ -55,7 +58,8 @@ pub struct TerrainMask {
     pub horizon_deg: &'static [f64],
 }
 
-/// Ground clutter: fixed clusters of plots near the site.
+/// Ground clutter (a primary-radar echo, not seen by a secondary radar): fixed clusters of
+/// plots near the site.
 #[derive(Debug, Clone, Copy, PartialEq)]
 // A7.2: cold struct
 pub struct GroundClutter {
@@ -69,7 +73,7 @@ pub struct GroundClutter {
     pub max_range_m: f64,
 }
 
-/// Weather cells: clusters that drift with the wind (a flat east-north drift in the radar's
+/// Weather cells (a primary-radar echo, not seen by a secondary radar): clusters that drift with the wind (a flat east-north drift in the radar's
 /// plane, from the first scan of the run).
 #[derive(Debug, Clone, Copy, PartialEq)]
 // A7.2: cold struct
@@ -86,7 +90,7 @@ pub struct WeatherClutter {
     pub wind_north_mps: f64,
 }
 
-/// Anomalous-propagation patches: fixed clusters at long range that are present in a scan with
+/// Anomalous-propagation patches (a primary-radar echo, not seen by a secondary radar): fixed clusters at long range that are present in a scan with
 /// a probability, as ground returns appear when the beam is ducted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 // A7.2: cold struct
@@ -102,6 +106,37 @@ pub struct AnomalousProp {
     /// Centres are uniform in area between these ranges of the site, metres.
     pub min_range_m: f64,
     pub max_range_m: f64,
+}
+
+/// FRUIT residual: replies of real aircraft to other interrogators that survive the defruiter.
+/// Each is a false plot at a range uniform over the coverage and an azimuth uniform over the
+/// revolution, carrying the Mode A code of a real aircraft of the run (and no altitude, no
+/// address), so a real code appears at the wrong place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+// A7.2: cold struct
+pub struct Fruit {
+    /// Mean false plots per revolution after the defruiter (Poisson, at most
+    /// [`MAX_MEAN_PLOTS`]).
+    pub mean_per_scan: f64,
+}
+
+/// Side-lobe ring-around: a real aircraft close to the site answers side-lobe interrogations, so
+/// copies of its plot appear at its range over adjacent azimuths (with its codes). The mean number
+/// of copies per detected plot is `plots_at_zero * (1 - suppression) * (1 - range / max_range_m)`
+/// inside `max_range_m` and 0 at and beyond it; each lies uniformly within `spread_deg` either
+/// side of the plot's azimuth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+// A7.2: cold struct
+pub struct RingAround {
+    /// Beyond this slant range there is no ring-around, metres.
+    pub max_range_m: f64,
+    /// Mean copies per plot at zero range with no side-lobe suppression (at most
+    /// [`MAX_MEAN_PLOTS`]).
+    pub plots_at_zero: f64,
+    /// Fraction of side-lobe replies removed by side-lobe suppression, in `[0, 1]`.
+    pub suppression: f64,
+    /// Half the azimuth spread of the copies, degrees, in `(0, 90]`.
+    pub spread_deg: f64,
 }
 
 /// A flat reflecting surface facing the radar: perpendicular to the line from the radar to the
@@ -133,6 +168,11 @@ pub struct Garble {
     /// Garble chance added by each overlapping neighbour, in `[0, 1]` (neighbours combine as
     /// independent chances).
     pub pair_rate: f64,
+    /// Only Mode A/C replies garble: a plot with no Mode S address is one, and the chance that
+    /// the reply of a Mode S aircraft (a plot with an address) is a Mode A/C reply is this share,
+    /// in `[0, 1]`. A selectively interrogated Mode S reply is never garbled and does not garble
+    /// others. The address is never corrupted.
+    pub mode_s_ac_share: f64,
 }
 
 /// Slow drift of the radar's registration: added to the site's constant bias, linear in the time
@@ -161,6 +201,8 @@ pub struct Realism {
     pub weather: Option<WeatherClutter>,
     pub anomalous: Option<AnomalousProp>,
     pub reflector: Option<Reflector>,
+    pub fruit: Option<Fruit>,
+    pub ring_around: Option<RingAround>,
     pub garble: Option<Garble>,
     pub drift: Option<Drift>,
     /// One sigma of the jitter added to each plot's time of applicability, seconds; 0 for none.
@@ -178,6 +220,8 @@ impl Realism {
         weather: None,
         anomalous: None,
         reflector: None,
+        fruit: None,
+        ring_around: None,
         garble: None,
         drift: None,
         time_jitter_s: 0.0,
@@ -197,6 +241,9 @@ pub const SALT_GHOST: u64 = 4 << 32;
 pub const SALT_GARBLE: u64 = 5 << 32;
 pub const SALT_CLUTTER: u64 = 6 << 32;
 pub const SALT_CENTRE: u64 = 7 << 32;
+pub const SALT_FRUIT: u64 = 8 << 32;
+pub const SALT_RING: u64 = 9 << 32;
+pub const SALT_GARBLE_MODE: u64 = 10 << 32;
 
 /// The chance of entering a fade per scan that gives long-run detection `pd` with fades of mean
 /// length `mean_len_scans`: the chain's stationary bad fraction is `p_gb / (p_gb + p_bg)`, which
@@ -272,6 +319,15 @@ pub fn mirror_ghost(rf: &Reflector, range_m: f64, az_deg: f64) -> Option<(f64, f
         return None;
     }
     Some((gx.hypot(gy), wrap360(gx.atan2(gy).to_degrees())))
+}
+
+/// The mean ring-around copies of a plot at slant range `range_m`.
+pub fn ring_mean(r: &RingAround, range_m: f64) -> f64 {
+    if range_m >= r.max_range_m {
+        0.0
+    } else {
+        r.plots_at_zero * (1.0 - r.suppression) * (1.0 - range_m / r.max_range_m)
+    }
 }
 
 /// The chance that a reply is garbled given `neighbours` overlapping others.
@@ -420,10 +476,32 @@ mod tests {
             daz_deg: 2.0,
             base_rate: 0.1,
             pair_rate: 0.5,
+            mode_s_ac_share: 0.0,
         };
         assert!((garble_chance(&g, 0) - 0.1).abs() < 1e-15);
         assert!((garble_chance(&g, 1) - 0.55).abs() < 1e-15);
         assert!((garble_chance(&g, 2) - 0.775).abs() < 1e-15);
+    }
+
+    // REQ: OA-SIM-055
+    #[test]
+    fn the_ring_mean_falls_with_range_and_is_zero_at_and_beyond_the_limit() {
+        let r = RingAround {
+            max_range_m: 10_000.0,
+            plots_at_zero: 4.0,
+            suppression: 0.5,
+            spread_deg: 3.0,
+        };
+        assert_eq!(ring_mean(&r, 0.0), 2.0);
+        assert_eq!(ring_mean(&r, 5_000.0), 1.0);
+        assert!((ring_mean(&r, 9_999.0) - 2.0e-4).abs() < 1e-12);
+        assert_eq!(ring_mean(&r, 10_000.0), 0.0);
+        assert_eq!(ring_mean(&r, 10_001.0), 0.0);
+        let full = RingAround {
+            suppression: 1.0,
+            ..r
+        };
+        assert_eq!(ring_mean(&full, 0.0), 0.0);
     }
 
     #[test]
