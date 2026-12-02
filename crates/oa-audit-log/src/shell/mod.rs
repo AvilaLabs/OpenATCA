@@ -550,6 +550,23 @@ mod tests {
         let _ = std::fs::remove_file(file);
     }
 
+    // REQ: OA-AUDIT-001, OA-UI-026
+    #[test]
+    fn a_controller_entry_record_decodes_with_its_action_and_role() {
+        let file = path("controller-entry");
+        let _ = std::fs::remove_file(&file);
+        let mut entry = event(Action::ControllerEntry);
+        entry.role = Role::Operate;
+        let checkpoint = append(&file, oa_audit_core::genesis(), entry).unwrap();
+        let mut seen = Vec::new();
+        let end = read_records(&file, checkpoint, &mut |record| seen.push(record)).unwrap();
+        assert_eq!(end, checkpoint);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].event.action, Action::ControllerEntry);
+        assert_eq!(seen[0].event.role, Role::Operate);
+        let _ = std::fs::remove_file(file);
+    }
+
     // REQ: OA-AUDIT-004
     #[test]
     fn truncated_record_and_missing_expected_tail_fail_closed() {

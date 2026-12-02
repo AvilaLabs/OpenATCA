@@ -916,3 +916,47 @@ fn the_prior_value_is_stored_with_the_entry_and_kept_for_undo() {
     complete_oldest(&mut state, 3, CommandOutcome::Accepted);
     assert_eq!(undo_record(&state), None);
 }
+
+// REQ: OA-UI-021
+#[test]
+fn preview_prints_the_sign_only_for_a_negative_altitude() {
+    let line = |feet: i32| {
+        preview(
+            "AAL123",
+            Prior::Altitude(feet),
+            "",
+            Intent::ClearAssignedAltitude,
+        )
+    };
+    assert_eq!(line(-100), "AAL123 ALT -1 -> NONE");
+    assert_eq!(line(-150), "AAL123 ALT -150FT -> NONE");
+    assert_eq!(line(0), "AAL123 ALT 0 -> NONE");
+    assert_eq!(line(100), "AAL123 ALT 1 -> NONE");
+}
+
+// REQ: OA-UI-023
+#[test]
+fn clearing_the_undo_context_spends_the_record() {
+    let key = identity(0xabc123, 1);
+    let views = [view(key, 4)];
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &views, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Applied
+    );
+    assert_eq!(
+        enqueue_intent(
+            &mut state,
+            &views,
+            1,
+            1,
+            7_000_000,
+            Intent::SetAssignedAltitude(31_000)
+        ),
+        InteractionResult::Applied
+    );
+    complete_oldest(&mut state, 1, CommandOutcome::Accepted);
+    assert!(undo_record(&state).is_some());
+    clear_undo(&mut state);
+    assert_eq!(undo_record(&state), None);
+}

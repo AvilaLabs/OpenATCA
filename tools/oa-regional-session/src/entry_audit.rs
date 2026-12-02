@@ -49,13 +49,7 @@ pub struct EntryRecord<'a> {
 fn clean(text: &str, max: usize) -> String {
     text.chars()
         .take(max)
-        .map(|c| {
-            if (' '..='~').contains(&c) && c != '\t' {
-                c
-            } else {
-                '?'
-            }
-        })
+        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
         .collect()
 }
 
@@ -145,4 +139,27 @@ pub fn append_entry(
             .map_err(|error| format!("entry audit append: {error:?}"))?;
     audit.checkpoint = checkpoint;
     Ok(receipt.sequence())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-UI-026
+    #[test]
+    fn clean_keeps_printable_ascii_and_masks_everything_else() {
+        assert_eq!(clean("AAL 123~!", 20), "AAL 123~!");
+        assert_eq!(clean("A\tB\nC\u{1}D\u{7f}E\u{e9}F", 20), "A?B?C?D?E?F");
+        assert_eq!(clean(" ", 4), " ");
+        assert_eq!(clean("ABCDEF", 4), "ABCD");
+        assert_eq!(clean("ABCDEF", 0), "");
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn hex_writes_two_lowercase_digits_per_byte() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0xab, 0x0f, 0xff]), "00ab0fff");
+    }
 }

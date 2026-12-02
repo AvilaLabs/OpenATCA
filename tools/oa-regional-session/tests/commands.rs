@@ -685,3 +685,41 @@ fn replaying_a_script_with_undo_gives_identical_state() {
     );
     assert_eq!(first.2[0].1, "N123AB ALT 120 -> 310");
 }
+
+// REQ: OA-UI-022
+#[test]
+fn a_pending_take_is_returned_when_it_expires_and_cancel_says_whether_one_was_waiting() {
+    use oa_regional_session::runtime::{
+        regional_take_arm, regional_take_cancel, regional_take_expire,
+    };
+    let (mut engine, _) = ready(true);
+    let identity = oa_display::interaction::FlightIdentity {
+        gufi: FLIGHT.to_be_bytes(),
+        aircraft_address: ADDRESS,
+        centre: *b"ZAU1",
+        plan_id: *PLAN.as_bytes().first_chunk::<12>().unwrap(),
+    };
+    let window = oa_display::interaction::TAKE_CONFIRM_MICROS;
+    assert_eq!(regional_take_expire(&mut engine, 5 * window), None);
+    assert!(!regional_take_cancel(&mut engine));
+
+    regional_take_arm(&mut engine, identity, 4, 2, 1_000);
+    assert_eq!(regional_take_expire(&mut engine, 1_000 + window - 1), None);
+    let expired = regional_take_expire(&mut engine, 1_000 + window).expect("expired take");
+    assert_eq!(
+        (
+            expired.identity,
+            expired.generation,
+            expired.unit,
+            expired.since_micros
+        ),
+        (identity, 4, 2, 1_000)
+    );
+    assert_eq!(regional_take_expire(&mut engine, 1_000 + window), None);
+    assert!(!regional_take_cancel(&mut engine));
+
+    regional_take_arm(&mut engine, identity, 4, 2, 1_000);
+    assert!(regional_take_cancel(&mut engine));
+    assert!(!regional_take_cancel(&mut engine));
+    assert_eq!(regional_take_expire(&mut engine, 1_000 + window), None);
+}

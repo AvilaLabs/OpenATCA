@@ -192,6 +192,11 @@ struct Trace {
     audit_sequence: Option<u64>,
 }
 
+/// Whole milliseconds in a nanosecond receipt time: the cutoff the flight views are read at.
+pub(crate) fn millis_of(ns: i64) -> i64 {
+    ns.div_euclid(1_000_000)
+}
+
 fn clocks() -> (i64, u64) {
     static START: OnceLock<Instant> = OnceLock::new();
     let start = START.get_or_init(Instant::now);
@@ -469,13 +474,14 @@ fn note_entry(
     event: &NormalizedEvent,
     request: OperatorCommand,
     seq: u32,
+    cutoff_ms: i64,
 ) {
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
     let result = flight::flight_views_for_address(
         driver,
         event.identity.aircraft_address,
         event.centre,
-        event.receipt_ns / 1_000_000,
+        cutoff_ms,
         &mut current,
     );
     match (result.status, current.as_slice()) {
@@ -588,12 +594,13 @@ fn apply(
         Ok(actor) => actor,
         Err(e) => return queued_refusal(interaction, e, false),
     };
+    let cutoff_ms = millis_of(event.receipt_ns);
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
     let result = flight::flight_views_for_address(
         driver,
         key.aircraft_address,
         event.centre,
-        event.receipt_ns / 1_000_000,
+        cutoff_ms,
         &mut current,
     );
     if result.status != FlightViewStatus::Found || current.len() != 1 {
@@ -692,8 +699,10 @@ fn apply(
             ui::CommandOutcome::Refused
         },
     )?;
-    if accepted && request.intent != Intent::UndoLast {
-        note_entry(driver, interaction, event, request, seq);
+    // An accepted undo spends the record; every other accepted entry leaves its context.
+    match (accepted, request.intent) {
+        (true, Intent::UndoLast) | (false, _) => {}
+        (true, _) => note_entry(driver, interaction, event, request, seq, cutoff_ms),
     }
     result
 }
@@ -792,17 +801,19 @@ pub fn dispatch_audited(
             record.result = refusal_result(&error.reason);
             record.refusal = error.reason;
             record.terminal_failure = error.terminal_failure;
-            if !record.terminal_failure && trace.audit_sequence.is_none() {
-                if let Some(audit) = audit {
-                    let result = EntryResult::Refused(&record.refusal);
-                    if let Err(reason) =
-                        append_entry(audit, &entry_record(event, request, &trace, result))
-                    {
-                        record.refusal = format!(
-                            "{}; the refusal could not be audited: {reason}",
-                            record.refusal
-                        );
-                    }
+            // A refusal not yet on the chain is recorded; a terminal failure or an entry already
+            // recorded is not.
+            if let (false, None, Some(audit)) =
+                (record.terminal_failure, trace.audit_sequence, audit)
+            {
+                let result = EntryResult::Refused(&record.refusal);
+                if let Err(reason) =
+                    append_entry(audit, &entry_record(event, request, &trace, result))
+                {
+                    record.refusal = format!(
+                        "{}; the refusal could not be audited: {reason}",
+                        record.refusal
+                    );
                 }
             }
         }
@@ -810,4 +821,373 @@ pub fn dispatch_audited(
     record.preview = trace.preview;
     record.audit_sequence = trace.audit_sequence;
     record
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::flight::{EffectiveClearance, SharedAltitude};
+
+    const ADDRESS: u32 = 0x00AB_C101;
+
+    fn stamp(ts_ms: i64, avail_ms: i64, msg: u64) -> oa_flight::Stamp {
+        oa_flight::Stamp {
+            ts_ms,
+            avail_ms,
+            msg,
+        }
+    }
+
+    /// An active flight owned by `SECTOR1` and offered to `SECTOR2`, assigned 240, no interim.
+    fn view() -> SharedFlightView {
+        SharedFlightView {
+            gufi: 1,
+            address: ADDRESS,
+            centre: *b"ZAU1",
+            plan_id: *b"PLAN00000001",
+            plan_state: oa_flight::ST_ACTIVE,
+            reserved_after_plan_state: [0; 3],
+            plan_stamp: oa_flight::Stamp::default(),
+            assigned: SharedAltitude {
+                form: oa_flight::ALT_SIMPLE,
+                reserved_form: [0; 3],
+                a_ft: 24_000,
+                b_ft: 0,
+            },
+            reserved_after_assigned: [0; 4],
+            assigned_stamp: stamp(1, 2, 3),
+            interim: SharedAltitude {
+                form: oa_flight::ALT_NONE,
+                reserved_form: [0; 3],
+                a_ft: 0,
+                b_ft: 0,
+            },
+            reserved_after_interim: [0; 4],
+            interim_stamp: stamp(4, 5, 6),
+            effective_clearance: EffectiveClearance {
+                kind: oa_flight::ALT_SIMPLE,
+                reserved_before_altitude: [0; 3],
+                altitude_ft: 24_000,
+                supported_as_single_level: true,
+                reserved_after_supported: [0; 3],
+            },
+            callsign: *b"AAL123\0\0",
+            departure: [0; 12],
+            arrival: [0; 12],
+            reserved_before_identity_stamp: [0; 4],
+            identity_stamp: oa_flight::Stamp::default(),
+            address_stamp: oa_flight::Stamp::default(),
+            owner_unit: UNITS[0],
+            owner_stamp: oa_flight::Stamp::default(),
+            handoff_state: oa_flight::HO_NONE,
+            handoff_from: UNITS[0],
+            handoff_to: UNITS[1],
+            handoff_accepted_by: [0; 8],
+            reserved_before_handoff_stamp: [0; 7],
+            handoff_stamp: stamp(7, 8, 9),
+            doubt: 0,
+            reserved_tail: [0; 7],
+        }
+    }
+
+    fn key() -> FlightIdentity {
+        FlightIdentity {
+            gufi: [1; 16],
+            aircraft_address: ADDRESS,
+            centre: *b"ZAU1",
+            plan_id: *b"PLAN00000001",
+        }
+    }
+
+    fn record(view: &SharedFlightView, intent: Intent, prior: Prior) -> UndoRecord {
+        UndoRecord {
+            identity: key(),
+            intent,
+            prior,
+            actor_unit: 1,
+            input_sequence: 1,
+            time_micros: 0,
+            evidence: evidence_for(view, intent),
+        }
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn the_cutoff_is_whole_milliseconds() {
+        assert_eq!(millis_of(0), 0);
+        assert_eq!(millis_of(999_999), 0);
+        assert_eq!(millis_of(1_000_000), 1);
+        assert_eq!(millis_of(2_500_000_000), 2_500);
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn the_clocks_are_wall_time_and_a_rising_monotonic_count() {
+        let (first_wall, first_mono) = clocks();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let (second_wall, second_mono) = clocks();
+        assert!(first_wall > 1_600_000_000_000, "{first_wall}");
+        assert!(second_wall >= first_wall);
+        assert!(
+            second_mono >= first_mono + 1_000_000,
+            "{first_mono} {second_mono}"
+        );
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn units_are_numbered_from_one_and_unknown_names_are_zero() {
+        assert_eq!(unit_number(UNITS[0]), 1);
+        assert_eq!(unit_number(UNITS[1]), 2);
+        assert_eq!(unit_number(*b"SECTOR3\0"), 0);
+        assert_eq!(unit_number([0; 8]), 0);
+    }
+
+    // REQ: OA-UI-021
+    #[test]
+    fn a_name_ends_at_the_first_zero_or_space_and_keeps_only_graphic_bytes() {
+        assert_eq!(name_text(b"SECTOR1\0"), "SECTOR1");
+        assert_eq!(name_text(b"AB CD\0\0\0"), "AB");
+        assert_eq!(name_text(b"AB\0CD EF"), "AB");
+        assert_eq!(name_text(b"AB\x01CD\0\0\0"), "ABCD");
+        assert_eq!(name_text(&[0; 8]), "");
+        assert_eq!(name_text(b" ABC\0\0\0\0"), "");
+    }
+
+    // REQ: OA-UI-021
+    #[test]
+    fn a_flight_with_no_callsign_is_named_by_its_address() {
+        let mut named = view();
+        assert_eq!(
+            entry_preview_for_view(&named, Intent::ClearAssignedAltitude).unwrap(),
+            "AAL123 ALT 240 -> NONE"
+        );
+        named.callsign = [0; 8];
+        assert_eq!(
+            entry_preview_for_view(&named, Intent::ClearAssignedAltitude).unwrap(),
+            "ABC101 ALT 240 -> NONE"
+        );
+    }
+
+    // REQ: OA-UI-024
+    #[test]
+    fn the_evidence_is_a_fingerprint_of_the_changed_fields_stamp() {
+        let flight = view();
+        let altitude = 0xd0aa_6218_672c_f5ab;
+        let interim = 0xb6b1_5a18_5877_e1ec;
+        let handoff = 0xbf6b_ca18_5d6e_4119;
+        assert_eq!(
+            evidence_for(&flight, Intent::SetAssignedAltitude(1)),
+            altitude
+        );
+        assert_eq!(
+            evidence_for(&flight, Intent::ClearAssignedAltitude),
+            altitude
+        );
+        assert_eq!(
+            evidence_for(&flight, Intent::SetInterimAltitude(1)),
+            interim
+        );
+        assert_eq!(evidence_for(&flight, Intent::ClearInterimAltitude), interim);
+        for intent in [
+            Intent::OfferHandoff(2),
+            Intent::AcceptHandoff(2),
+            Intent::TakeHandoff(2),
+            Intent::CancelHandoff(1),
+        ] {
+            assert_eq!(evidence_for(&flight, intent), handoff, "{intent:?}");
+        }
+        assert_eq!(evidence_for(&flight, Intent::UndoLast), 0);
+    }
+
+    // REQ: OA-UI-023
+    #[test]
+    fn the_reverse_of_an_entry_restores_the_prior_value() {
+        let flight = view();
+        let undo = |intent, prior| reverse_intent(&record(&flight, intent, prior), &flight);
+        let set = Intent::SetAssignedAltitude(31_000);
+        assert_eq!(
+            undo(set, Prior::Altitude(24_000)),
+            Ok(Intent::SetAssignedAltitude(24_000))
+        );
+        assert_eq!(undo(set, Prior::None), Ok(Intent::ClearAssignedAltitude));
+        assert_eq!(
+            undo(Intent::ClearAssignedAltitude, Prior::Altitude(24_000)),
+            Ok(Intent::SetAssignedAltitude(24_000))
+        );
+        let interim = Intent::SetInterimAltitude(11_000);
+        assert_eq!(
+            undo(interim, Prior::Altitude(9_000)),
+            Ok(Intent::SetInterimAltitude(9_000))
+        );
+        assert_eq!(undo(interim, Prior::None), Ok(Intent::ClearInterimAltitude));
+        assert_eq!(
+            undo(Intent::OfferHandoff(2), Prior::None),
+            Ok(Intent::CancelHandoff(1))
+        );
+        // A value in a form this entry cannot restore is never guessed at.
+        let cannot = Err(ENTRY_MESSAGES.undo_cannot_restore);
+        assert_eq!(undo(set, Prior::Other), cannot);
+        assert_eq!(undo(interim, Prior::Other), cannot);
+        assert_eq!(undo(Intent::OfferHandoff(2), Prior::Other), cannot);
+        assert_eq!(undo(Intent::CancelHandoff(1), Prior::Other), cannot);
+        // A cancelled offer is offered again to the unit it named, never to no unit.
+        assert_eq!(
+            undo(Intent::CancelHandoff(1), Prior::Unit(2)),
+            Ok(Intent::OfferHandoff(2))
+        );
+        assert_eq!(undo(Intent::CancelHandoff(1), Prior::Unit(0)), cannot);
+        assert_eq!(undo(Intent::CancelHandoff(1), Prior::None), cannot);
+        assert_eq!(undo(Intent::CancelHandoff(1), Prior::Altitude(1)), cannot);
+    }
+
+    // REQ: OA-UI-024
+    #[test]
+    fn a_take_an_accept_an_undo_and_a_changed_field_are_not_reversed() {
+        let flight = view();
+        for intent in [Intent::AcceptHandoff(2), Intent::TakeHandoff(2)] {
+            assert_eq!(
+                reverse_intent(&record(&flight, intent, Prior::Unit(1)), &flight),
+                Err(ENTRY_MESSAGES.undo_handoff_back)
+            );
+        }
+        assert_eq!(
+            reverse_intent(&record(&flight, Intent::UndoLast, Prior::None), &flight),
+            Err(ENTRY_MESSAGES.undo_nothing)
+        );
+        let mut stale = record(
+            &flight,
+            Intent::SetAssignedAltitude(31_000),
+            Prior::Altitude(24_000),
+        );
+        stale.evidence ^= 1;
+        assert_eq!(
+            reverse_intent(&stale, &flight),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+    }
+
+    fn operation(intent: Intent, actor_unit: u32) -> Result<FlightOperation, String> {
+        operation_for(intent, actor_unit, unit(actor_unit).unwrap(), &view())
+    }
+
+    fn denied() -> Result<FlightOperation, String> {
+        Err("operator unit has no authority for this request".into())
+    }
+
+    // REQ: OA-UI-023
+    #[test]
+    fn the_owner_alone_changes_altitudes_and_offers_or_cancels_a_handoff() {
+        assert_eq!(
+            operation(Intent::SetAssignedAltitude(31_000), 1),
+            Ok(FlightOperation::AssignAltitude {
+                altitude_ft: 31_000
+            })
+        );
+        assert_eq!(
+            operation(Intent::ClearAssignedAltitude, 1),
+            Ok(FlightOperation::ClearAssignedAltitude)
+        );
+        assert_eq!(
+            operation(Intent::SetInterimAltitude(11_000), 1),
+            Ok(FlightOperation::SetInterimAltitude {
+                altitude_ft: Some(11_000)
+            })
+        );
+        assert_eq!(
+            operation(Intent::ClearInterimAltitude, 1),
+            Ok(FlightOperation::SetInterimAltitude { altitude_ft: None })
+        );
+        assert_eq!(
+            operation(Intent::OfferHandoff(2), 1),
+            Ok(FlightOperation::Handoff {
+                operation: HandoffOperation::Offer,
+                unit: UNITS[1],
+            })
+        );
+        assert_eq!(
+            operation(Intent::CancelHandoff(1), 1),
+            Ok(FlightOperation::Handoff {
+                operation: HandoffOperation::Fail,
+                unit: UNITS[0],
+            })
+        );
+        // Not the owner: refused for every one of them.
+        for intent in [
+            Intent::SetAssignedAltitude(31_000),
+            Intent::ClearAssignedAltitude,
+            Intent::SetInterimAltitude(11_000),
+            Intent::ClearInterimAltitude,
+            Intent::OfferHandoff(1),
+            Intent::CancelHandoff(2),
+        ] {
+            assert_eq!(operation(intent, 2), denied(), "{intent:?}");
+        }
+        // The owner offering to itself, or cancelling for another unit, is refused.
+        assert_eq!(operation(Intent::OfferHandoff(1), 1), denied());
+        assert_eq!(operation(Intent::CancelHandoff(2), 1), denied());
+        assert_eq!(
+            operation(Intent::OfferHandoff(9), 1),
+            Err("unknown local controller unit".to_owned())
+        );
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn only_the_offered_unit_accepts_or_takes_and_only_as_itself() {
+        let handoff = |operation| {
+            Ok(FlightOperation::Handoff {
+                operation,
+                unit: UNITS[1],
+            })
+        };
+        assert_eq!(
+            operation(Intent::AcceptHandoff(2), 2),
+            handoff(HandoffOperation::Accept)
+        );
+        assert_eq!(
+            operation(Intent::TakeHandoff(2), 2),
+            handoff(HandoffOperation::Take)
+        );
+        for intent in [Intent::AcceptHandoff, Intent::TakeHandoff] {
+            // Naming itself, but not the offered unit.
+            assert_eq!(operation(intent(1), 1), denied());
+            // The offered unit, naming another unit.
+            assert_eq!(operation(intent(1), 2), denied());
+            // Another unit, naming the offered one.
+            assert_eq!(operation(intent(2), 1), denied());
+        }
+        assert_eq!(operation(Intent::UndoLast, 1), denied());
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn an_outcome_is_accepted_when_the_flight_data_applied_or_restated_it() {
+        let outcome = |operation, adapter_refusal| FlightApplyOutcome {
+            operation,
+            adapter_refusal,
+            ignored_non_flight_event: false,
+        };
+        let refusal = Some(crate::flight::AdapterRefusal::OfferRequiresCurrentOwner);
+        assert!(outcome_accepted(&outcome(
+            Some(oa_flight::Outcome::Applied),
+            None
+        )));
+        assert!(outcome_accepted(&outcome(
+            Some(oa_flight::Outcome::Unchanged),
+            None
+        )));
+        assert!(!outcome_accepted(&outcome(
+            Some(oa_flight::Outcome::Refused(1)),
+            None
+        )));
+        assert!(!outcome_accepted(&outcome(None, None)));
+        assert!(!outcome_accepted(&outcome(
+            Some(oa_flight::Outcome::Applied),
+            refusal
+        )));
+        assert!(!outcome_accepted(&outcome(None, refusal)));
+    }
 }

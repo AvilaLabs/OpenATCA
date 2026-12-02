@@ -29,7 +29,8 @@ const RESULT_SHOW_NS: i64 = 5_000_000_000;
 const MAX_RESULTS_SHOWN: usize = 3;
 /// The audit chain of controller entries, written beside the journal.
 pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
-const MAX_ENTRY_AUDIT_BYTES: usize = 128 * 1024 * 1024;
+/// 128 MiB.
+const MAX_ENTRY_AUDIT_BYTES: usize = 134_217_728;
 pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES: usize = 128 * 1024 * 1024;
@@ -941,10 +942,9 @@ impl SessionRunner {
         intent: Intent,
         ordinal: u64,
     ) -> Result<Option<String>, String> {
-        let cutoff_ms = self
-            .current_frame
-            .as_ref()
-            .map_or(0, |frame| frame.surveillance.time_ns / 1_000_000);
+        let cutoff_ms = self.current_frame.as_ref().map_or(0, |frame| {
+            crate::commands::millis_of(frame.surveillance.time_ns)
+        });
         match crate::runtime::regional_entry_preview(
             &mut self.runtime,
             selected.view.address,
@@ -1050,11 +1050,7 @@ impl SessionRunner {
             TakeConfirm::NoPending => self.refusal(ordinal, "NO TAKE PENDING"),
             TakeConfirm::Expired(take) => self.take_expired(take, ordinal, stamp),
             TakeConfirm::Confirmed(take) => {
-                let same = self.selected.is_some_and(|selected| {
-                    selected.identity == take.identity
-                        && selected.view.generation == take.generation
-                });
-                if !same {
+                if !take_matches(self.selected, &take) {
                     return self.refusal(ordinal, "TAKE REFUSED: SELECTION CHANGED");
                 }
                 self.queue_checked(Intent::TakeHandoff(take.unit), ordinal, stamp)
@@ -1701,6 +1697,13 @@ fn key_ascii(event: oa_display_present::InputEvent, shifted: bool) -> Option<cha
         }
     };
     Some(letter)
+}
+
+/// True when the confirming entry still has the flight and generation the take was armed on.
+fn take_matches(selected: Option<SelectedTarget>, take: &PendingTake) -> bool {
+    selected.is_some_and(|selected| {
+        selected.identity == take.identity && selected.view.generation == take.generation
+    })
 }
 
 fn usable_key_edge(event: oa_display_present::InputEvent, shift: bool) -> bool {
@@ -2421,6 +2424,125 @@ mod entry_console_tests {
             .ends_with("| ABC101 ALT 120 -> 310 ACCEPTED"));
         runner.note_results(&[], &[], 6_000_000_000).unwrap();
         assert_eq!(runner.with_results("NOTE".into()), "NOTE");
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-UI-026
+    #[test]
+    fn the_entry_audit_file_may_grow_to_128_mebibytes() {
+        assert_eq!(MAX_ENTRY_AUDIT_BYTES, 128 * 1024 * 1024);
+    }
+
+    fn selected(address: u32, seed: u8, generation: u32) -> SelectedTarget {
+        let identity = FlightIdentity {
+            gufi: [seed; 16],
+            aircraft_address: address,
+            centre: *b"ZAU1",
+            plan_id: [seed; 12],
+        };
+        SelectedTarget {
+            view: TargetView {
+                address,
+                generation,
+                identity_claims: 1,
+                identity_present: 1,
+                reserved: 0,
+                identity,
+            },
+            identity,
+            view_sequence: 1,
+        }
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn a_take_is_sent_only_for_the_flight_and_generation_it_was_armed_on() {
+        let armed = selected(0xabc101, 1, 4);
+        let take = PendingTake {
+            identity: armed.identity,
+            generation: 4,
+            unit: 2,
+            since_micros: 0,
+        };
+        assert!(take_matches(Some(armed), &take));
+        assert!(!take_matches(None, &take));
+        // The same flight at another generation.
+        assert!(!take_matches(Some(selected(0xabc101, 1, 5)), &take));
+        // Another flight at the same generation.
+        assert!(!take_matches(Some(selected(0xabc102, 2, 4)), &take));
+    }
+
+    /// The take scenario's start: unit 1 offers the flight, unit 2 is selected on it as actor.
+    fn offered(runner: &mut SessionRunner) {
+        run(runner, 0, "NEXT");
+        run(runner, 0, "NEXT");
+        run(runner, 0, "SELECT ABC101");
+        run(runner, 0, "ACTOR 1");
+        run(runner, 0, "HO_OFFER 2");
+        run(runner, 0, "ACTOR 2");
+        run(runner, 0, "SELECT ABC101");
+        run(runner, 0, "ACTOR 2");
+    }
+
+    // REQ: OA-UI-022, OA-UI-026
+    #[test]
+    fn any_entry_but_enter_finds_an_expired_take_and_records_it() {
+        let (mut runner, output) = runner("take-expiry");
+        offered(&mut runner);
+        run(&mut runner, 10 * SECOND_US, "HO_TAKE 2");
+        // Inside the window another entry leaves the take waiting.
+        run(&mut runner, 10 * SECOND_US + 4_999_999, "ACTOR 2");
+        assert!(rows(&journal(&runner), "TAKE_EXPIRED").is_empty());
+        assert_eq!(rows(&journal(&runner), "TAKE_PENDING").len(), 1);
+        // At the full five seconds it is dropped and recorded without an ENTER.
+        run(&mut runner, 15 * SECOND_US, "ACTOR 2");
+        assert_eq!(rows(&journal(&runner), "TAKE_EXPIRED").len(), 1);
+        assert!(!crate::runtime::regional_take_cancel(&mut runner.runtime));
+        run(&mut runner, 16 * SECOND_US, "ENTER");
+        assert_eq!(rows(&journal(&runner), "TAKE_EXPIRED").len(), 1);
+        assert!(journal(&runner).contains("NO TAKE PENDING"));
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn lost_input_discards_the_queue_the_take_and_the_selection() {
+        let (mut runner, output) = runner("input-lost");
+        offered(&mut runner);
+        run(&mut runner, 9 * SECOND_US, "ASSIGNED 31000");
+        run(&mut runner, 10 * SECOND_US, "HO_TAKE 2");
+        assert_eq!(runner.queue.len(), 1);
+        assert!(runner.selected.is_some() && runner.actor.is_some());
+        runner
+            .input_lost(77, "EVDEV", stamp(11 * SECOND_US))
+            .unwrap();
+        assert!(runner.queue.is_empty());
+        assert!(runner.selected.is_none() && runner.actor.is_none());
+        assert!(runner.input_loss_unresolved);
+        assert!(!crate::runtime::regional_take_cancel(&mut runner.runtime));
+        let lost = rows(&journal(&runner), "INPUT_LOSS");
+        assert_eq!(lost.len(), 1);
+        assert!(
+            lost[0].starts_with("INPUT_LOSS\t77\tEVDEV\t1\t"),
+            "{}",
+            lost[0]
+        );
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn a_submitted_line_says_whether_the_session_is_over() {
+        let (mut runner, output) = runner("submit");
+        let mut line = String::from("NEXT");
+        assert_eq!(submit_line(&mut runner, &mut line, stamp(0)), Ok(false));
+        assert!(line.is_empty(), "the line is consumed");
+        let mut line = String::from("NOT AN ACTION");
+        assert_eq!(submit_line(&mut runner, &mut line, stamp(0)), Ok(false));
+        assert!(!rows(&journal(&runner), "ACTION_REJECTED").is_empty());
+        let mut line = String::from("QUIT");
+        assert_eq!(submit_line(&mut runner, &mut line, stamp(0)), Ok(true));
+        assert_eq!(rows(&journal(&runner), "QUIT").len(), 1);
         let _ = fs::remove_dir_all(output);
     }
 }
