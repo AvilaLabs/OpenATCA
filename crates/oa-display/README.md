@@ -128,6 +128,11 @@ When flight data gives an assigned altitude (`BlockMarks::assigned`), the altitu
 forms: `350C` at the assigned level, `350↑280` and `350↓380` (assigned, direction, reported), `230+253`
 and `230-253` once through the level, `100T253` for an interim altitude and `X` without Mode C
 (`altitude_line_text`). Without one, the line is the reported altitude and the trend.
+Ownership (`BlockMarks::ownership`): a track the position owns is drawn in white (the text colour) with the
+full block; another position's track is green with a limited block (callsign, altitude and the state
+tags); a track with no entry (a replay with no sector assignment) is green with the full block and
+counted in `TrafficStats::ownership_unknown_tracks`. Ownership is never colour alone: the limited block
+carries less.
 Every doubt tag is shown at every block detail. Data blocks do not yet avoid one another (LS-401).
 A frame allocates nothing: the data block text is written into a stack buffer, and the list's tables
 are sized once (checked by `validation/oa-alloc-check`).

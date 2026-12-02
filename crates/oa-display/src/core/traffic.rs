@@ -772,9 +772,10 @@ pub struct BlockAlertMark {
 }
 
 /// How an unacknowledged tag is drawn in this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Flash {
     /// A static frame (a still, a report, a source with no clock): every tag is drawn solid.
+    #[default]
     Static,
     /// A live frame in the on half of the flash cycle: every tag is drawn.
     On,
@@ -808,9 +809,27 @@ pub struct AssignedAltitude {
     pub interim_ft: Option<i32>,
 }
 
+/// Whether the position owns a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    /// The position owns it: drawn in white with a full data block.
+    Owned,
+    /// Another position owns it: drawn in green with a limited block (callsign, altitude and the
+    /// state tags), which the controller can open to the full block.
+    NotOwned,
+}
+
+/// The ownership of one track. A track with no entry is of unknown ownership (a replay with no
+/// sector assignment): it is drawn in green with a full block and counted as unowned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockOwnership {
+    pub address: u32,
+    pub owner: Ownership,
+}
+
 /// What a frame adds to the data blocks, by aircraft address. Each slice is strictly increasing by
 /// address and need not cover every target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockMarks<'a> {
     /// Alert tags (`CA`, `LA`).
     pub alerts: &'a [BlockAlertMark],
@@ -818,6 +837,8 @@ pub struct BlockMarks<'a> {
     pub flash: Flash,
     /// Assigned altitudes, for the altitude line.
     pub assigned: &'a [AssignedAltitude],
+    /// Who owns each track, for the colour and the limited block.
+    pub ownership: &'a [BlockOwnership],
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -826,6 +847,19 @@ struct BlockExtras<'a> {
     alert: Option<&'a BlockAlertMark>,
     flash: Flash,
     assigned: Option<&'a AssignedAltitude>,
+    /// `None`: ownership unknown.
+    owner: Option<Ownership>,
+}
+
+impl BlockExtras<'_> {
+    /// The colour of the track's symbol, leader and block: white when owned, else green.
+    fn ink(&self) -> u8 {
+        if self.owner == Some(Ownership::Owned) {
+            palette::TEXT
+        } else {
+            palette::TARGET
+        }
+    }
 }
 
 /// What a traffic build drew and left out, by reason (E6). A7.2: cold struct, size guard waived
@@ -835,6 +869,11 @@ pub struct TrafficStats {
     pub drawn: u32,
     /// Alert tags (`CA`, `LA`) drawn this frame, a tag in its off phase not counted.
     pub alert_tags: u32,
+    /// Targets drawn as owned (white, full block), as not owned (green, limited block) and of
+    /// unknown ownership (green, full block; counted as unowned in the status area).
+    pub owned_tracks: u32,
+    pub not_owned_tracks: u32,
+    pub ownership_unknown_tracks: u32,
     /// Targets whose complete data block was allowed by the caller's current-view policy.
     pub full_blocks: u32,
     /// Targets shown with only their known altitude.
@@ -1341,7 +1380,7 @@ fn leader_end(
 }
 
 /// One square outline of half-size `h` pixels about `c`.
-fn square(l: &mut DisplayList, c: (i32, i32), h: i32) -> Result<(), DisplayError> {
+fn square(l: &mut DisplayList, c: (i32, i32), h: i32, ink: u8) -> Result<(), DisplayError> {
     let (a, b, d, e) = (
         add(c, -px(h), -px(h)),
         add(c, px(h), -px(h)),
@@ -1349,13 +1388,13 @@ fn square(l: &mut DisplayList, c: (i32, i32), h: i32) -> Result<(), DisplayError
         add(c, -px(h), px(h)),
     );
     for (p, q) in [(a, b), (b, d), (d, e), (e, a)] {
-        push_line(l, p, q, palette::TARGET, LAYER_SYMBOL)?;
+        push_line(l, p, q, ink, LAYER_SYMBOL)?;
     }
     Ok(())
 }
 
 /// One diamond outline of half-size `h` pixels about `c`.
-fn diamond(l: &mut DisplayList, c: (i32, i32), h: i32) -> Result<(), DisplayError> {
+fn diamond(l: &mut DisplayList, c: (i32, i32), h: i32, ink: u8) -> Result<(), DisplayError> {
     let (n, e, s, w) = (
         add(c, 0, -px(h)),
         add(c, px(h), 0),
@@ -1363,7 +1402,7 @@ fn diamond(l: &mut DisplayList, c: (i32, i32), h: i32) -> Result<(), DisplayErro
         add(c, -px(h), 0),
     );
     for (p, q) in [(n, e), (e, s), (s, w), (w, n)] {
-        push_line(l, p, q, palette::TARGET, LAYER_SYMBOL)?;
+        push_line(l, p, q, ink, LAYER_SYMBOL)?;
     }
     Ok(())
 }
@@ -1440,6 +1479,7 @@ fn block_line(
     l: &mut DisplayList,
     at_b: &mut (i32, i32),
     tb: &TextBuf,
+    ink: u8,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
@@ -1453,7 +1493,7 @@ fn block_line(
         *at_b,
         BLOCK_SIZE,
         ALIGN_LEFT,
-        palette::TARGET,
+        ink,
         LAYER_BLOCK,
         text_str(tb),
     )?;
@@ -1606,6 +1646,7 @@ fn draw_data_block(
 ) -> Result<(), DisplayError> {
     let mut at = add(center, px(BLOCK_DX), px(BLOCK_DY));
     let mut text = text_new();
+    let ink = extras.ink();
     // The alert tags are the first row of the block, a line above it, at every detail level.
     alert_tags_text(&mut text, extras.alert, extras.flash);
     if !text_is_empty(&text) {
@@ -1624,7 +1665,7 @@ fn draw_data_block(
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
-        return block_line(list, &mut at, &text, stats);
+        return block_line(list, &mut at, &text, ink, stats);
     }
     if detail == TrafficBlockDetail::Full {
         ident_text(
@@ -1633,19 +1674,21 @@ fn draw_data_block(
             target.addr,
             target.flags & T_CS_CONFLICT != 0,
         );
-        block_line(list, &mut at, &text, stats)?;
+        block_line(list, &mut at, &text, ink, stats)?;
         text_clear(&mut text);
     }
     let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
     stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
-    block_line(list, &mut at, &text, stats)?;
+    block_line(list, &mut at, &text, ink, stats)?;
     text_clear(&mut text);
+    // A track another position owns has the limited block: callsign, altitude and the tags.
+    let limited = extras.owner == Some(Ownership::NotOwned);
     // Line 3 of a full block: the computer ID and the ground speed.
-    if detail == TrafficBlockDetail::Full {
+    if detail == TrafficBlockDetail::Full && !limited {
         if cid_gs_text(&mut text, target.addr, target.gs) {
             stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
         }
-        block_line(list, &mut at, &text, stats)?;
+        block_line(list, &mut at, &text, ink, stats)?;
         text_clear(&mut text);
     }
     // The tags come before the Mode A line so that a placer that has to shorten the block can
@@ -1661,8 +1704,8 @@ fn draw_data_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
-    block_line(list, &mut at, &text, stats)?;
-    if detail == TrafficBlockDetail::Full {
+    block_line(list, &mut at, &text, ink, stats)?;
+    if detail == TrafficBlockDetail::Full && !limited {
         text_clear(&mut text);
         mode_a_text(
             &mut text,
@@ -1670,11 +1713,12 @@ fn draw_data_block(
             target.ident_age_s,
             target.ident_state,
         );
-        block_line(list, &mut at, &text, stats)?;
+        block_line(list, &mut at, &text, ink, stats)?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_target_markers(
     list: &mut DisplayList,
     proj: &Projection,
@@ -1682,6 +1726,7 @@ fn draw_target_markers(
     center: (i32, i32),
     target: Scalars,
     style: &TrafficStyle,
+    ink: u8,
     stats: &mut TrafficStats,
 ) -> Result<bool, DisplayError> {
     let coast = target.flags & T_COAST != 0;
@@ -1689,10 +1734,10 @@ fn draw_target_markers(
     let reacquired = target.reacq_age != NO_REACQ && target.reacq_age < style.reacquired_s;
     let at = LatLon::new(f64::from(target.lat) * 1e-7, f64::from(target.lon) * 1e-7).ok();
     let half = if uncertain {
-        diamond(list, center, DIAMOND_HALF)?;
+        diamond(list, center, DIAMOND_HALF, ink)?;
         DIAMOND_HALF
     } else {
-        square(list, center, SQUARE_HALF)?;
+        square(list, center, SQUARE_HALF, ink)?;
         SQUARE_HALF
     };
     if coast {
@@ -1700,14 +1745,14 @@ fn draw_target_markers(
             list,
             add(center, -px(half), -px(half)),
             add(center, px(half), px(half)),
-            palette::TARGET,
+            ink,
             LAYER_SYMBOL,
         )?;
         push_line(
             list,
             add(center, -px(half), px(half)),
             add(center, px(half), -px(half)),
-            palette::TARGET,
+            ink,
             LAYER_SYMBOL,
         )?;
         stats.coasting = stats.coasting.saturating_add(1);
@@ -1716,7 +1761,7 @@ fn draw_target_markers(
             list,
             add(center, -8, -8),
             add(center, 8, 8),
-            palette::TARGET,
+            ink,
             LAYER_SYMBOL,
         )?;
     }
@@ -1731,7 +1776,7 @@ fn draw_target_markers(
                     stats.circle_radius_clamped = stats
                         .circle_radius_clamped
                         .saturating_add(u32::from(clamped));
-                    push_circle(list, center, radius, palette::TARGET, LAYER_SYMBOL)?;
+                    push_circle(list, center, radius, ink, LAYER_SYMBOL)?;
                 }
                 None => {
                     stats.circle_failed = stats.circle_failed.saturating_add(1);
@@ -1833,6 +1878,17 @@ fn build_traffic_inner(
                 "alert marks are not strictly address-sorted",
             ));
         }
+        if marks.ownership.len() > MAX_TARGETS
+            || marks.ownership.windows(2).any(|pair| {
+                pair.first()
+                    .zip(pair.get(1))
+                    .is_some_and(|(left, right)| left.address >= right.address)
+            })
+        {
+            return Err(DisplayError::BadView(
+                "ownership entries are not strictly address-sorted",
+            ));
+        }
         if marks.assigned.len() > MAX_TARGETS
             || marks.assigned.windows(2).any(|pair| {
                 pair.first()
@@ -1882,6 +1938,35 @@ fn build_traffic_inner(
             }
         };
         let conflict = t.flags & T_CS_CONFLICT != 0;
+        let extras = BlockExtras {
+            alert: marks.and_then(|m| {
+                m.alerts
+                    .binary_search_by_key(&t.addr, |entry| entry.address)
+                    .ok()
+                    .and_then(|index| m.alerts.get(index))
+            }),
+            flash: marks.map_or(Flash::Static, |m| m.flash),
+            assigned: marks.and_then(|m| {
+                m.assigned
+                    .binary_search_by_key(&t.addr, |entry| entry.address)
+                    .ok()
+                    .and_then(|index| m.assigned.get(index))
+            }),
+            owner: marks.and_then(|m| {
+                m.ownership
+                    .binary_search_by_key(&t.addr, |entry| entry.address)
+                    .ok()
+                    .and_then(|index| m.ownership.get(index))
+                    .map(|entry| entry.owner)
+            }),
+        };
+        let ink = extras.ink();
+        match extras.owner {
+            Some(Ownership::Owned) => stats.owned_tracks += 1,
+            Some(Ownership::NotOwned) => stats.not_owned_tracks += 1,
+            None => stats.ownership_unknown_tracks += 1,
+        }
+
         let reacq = t.reacq_age != NO_REACQ && t.reacq_age < st.reacquired_s;
         let at = LatLon::new(f64::from(t.lat) * 1e-7, f64::from(t.lon) * 1e-7).ok();
 
@@ -1909,7 +1994,7 @@ fn build_traffic_inner(
         // The velocity leader.
         match leader_end(proj, ell, at, t.track, t.gs, st.leader_min) {
             Leader::End(end) => {
-                push_line(l, c, end, palette::TARGET, LAYER_LEADER)?;
+                push_line(l, c, end, ink, LAYER_LEADER)?;
                 stats.with_leader += 1;
             }
             Leader::BadTrack => stats.leader_bad_track += 1,
@@ -1919,7 +2004,7 @@ fn build_traffic_inner(
 
         // The symbol and its markers (diamond, X, circle, reacquired ring) are drawn at every block
         // level. The doubt tags are drawn at every level too (`draw_data_block`).
-        let no_circle = draw_target_markers(l, proj, ell, c, t, st, &mut stats)?;
+        let no_circle = draw_target_markers(l, proj, ell, c, t, st, ink, &mut stats)?;
 
         let entry = policy.and_then(|entries| {
             entries
@@ -1935,21 +2020,6 @@ fn build_traffic_inner(
             }
         }
         let block_first = l.texts.x.len();
-        let extras = BlockExtras {
-            alert: marks.and_then(|m| {
-                m.alerts
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| m.alerts.get(index))
-            }),
-            flash: marks.map_or(Flash::Static, |m| m.flash),
-            assigned: marks.and_then(|m| {
-                m.assigned
-                    .binary_search_by_key(&t.addr, |entry| entry.address)
-                    .ok()
-                    .and_then(|index| m.assigned.get(index))
-            }),
-        };
         draw_data_block(l, c, t, detail, reacq, no_circle, extras, &mut stats)?;
         if let Some(spans) = spans.as_deref_mut() {
             if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {

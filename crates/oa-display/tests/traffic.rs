@@ -2238,6 +2238,7 @@ fn draw_marked(alerts: &[BlockAlertMark], flash: Flash) -> (DisplayList, Traffic
             alerts,
             flash,
             assigned: &[],
+            ..BlockMarks::default()
         },
     )
     .unwrap();
@@ -2379,6 +2380,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
             alerts: &bad,
             flash: Flash::Static,
             assigned: &[],
+            ..BlockMarks::default()
         },
     )
     .is_err());
@@ -2404,6 +2406,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
             alerts: &good,
             flash: Flash::Static,
             assigned: &[],
+            ..BlockMarks::default()
         },
     )
     .unwrap();
@@ -2591,6 +2594,7 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
             alerts: &[],
             flash: Flash::Static,
             assigned: &assigned,
+            ..BlockMarks::default()
         },
     )
     .unwrap();
@@ -2629,6 +2633,173 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
             alerts: &[],
             flash: Flash::Static,
             assigned: &bad,
+            ..BlockMarks::default()
+        },
+    )
+    .is_err());
+}
+
+/// Draws one tracking target with a leader, its mode A code and an emergency code, given the
+/// ownership entries.
+fn draw_owned(owner: &[BlockOwnership], t: Target) -> (DisplayList, TrafficStats) {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let mut spans = block_spans_new(1);
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            ownership: owner,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    (l, st)
+}
+
+fn moving() -> Target {
+    let mut t = measured(5);
+    t.callsign = callsign("UAL5");
+    t.track_ddeg = 900;
+    t.gs_dkt = 4_500;
+    t.ident = 0o1200;
+    t.ident_age_s = 2;
+    t.ident_state = IDENT_OBSERVED;
+    t
+}
+
+fn colours(l: &DisplayList) -> std::collections::BTreeSet<u8> {
+    let mut c = std::collections::BTreeSet::new();
+    c.extend(l.lines.colour.iter().copied());
+    c.extend(l.rects.colour.iter().copied());
+    c.extend(l.texts.colour.iter().copied());
+    c
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn an_owned_track_is_white_with_a_full_block_and_a_not_owned_one_is_green_and_limited() {
+    let own = |owner| [BlockOwnership { address: 5, owner }];
+    let (full, st_full) = draw_owned(&own(Ownership::Owned), moving());
+    let (unknown, st_unknown) = draw_owned(&[], moving());
+    let (limited, st_limited) = draw_owned(&own(Ownership::NotOwned), moving());
+    // Owned: symbol, leader and every block row in white (the text colour), nothing in green.
+    assert_eq!(colours(&full), [pal::TEXT].into());
+    // Unknown ownership: green with the full block, as every track was before.
+    assert_eq!(colours(&unknown), [pal::TARGET].into());
+    assert_eq!(colours(&limited), [pal::TARGET].into());
+    let rows = |l: &DisplayList| block_lines(l);
+    let cid5 = format!("{} 450", cid(5));
+    assert_eq!(
+        rows(&full),
+        ["UAL5", "270", &cid5, "MODE A 1200 AGE 2s"],
+        "owned: the full block"
+    );
+    assert_eq!(rows(&unknown), rows(&full), "unknown: the full block");
+    // Not owned: the callsign, the altitude, and the tags; no ID, speed or Mode A line.
+    assert_eq!(rows(&limited), ["UAL5", "270"]);
+    // Same geometry in all three: only colour and rows differ.
+    assert_eq!(full.lines.x0, limited.lines.x0);
+    assert_eq!(full.rects.x0, limited.rects.x0);
+    assert_eq!(
+        (
+            st_full.owned_tracks,
+            st_full.not_owned_tracks,
+            st_full.ownership_unknown_tracks
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (
+            st_unknown.owned_tracks,
+            st_unknown.not_owned_tracks,
+            st_unknown.ownership_unknown_tracks
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        (
+            st_limited.owned_tracks,
+            st_limited.not_owned_tracks,
+            st_limited.ownership_unknown_tracks
+        ),
+        (0, 1, 0)
+    );
+}
+
+// REQ: OA-DSP-085
+#[test]
+fn a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word() {
+    let mut t = moving();
+    t.flags = T_COAST | T_LOW_QUALITY;
+    t.ident = SQUAWK_EMERGENCY;
+    let owner = [BlockOwnership {
+        address: 5,
+        owner: Ownership::NotOwned,
+    }];
+    let (l, _) = draw_owned(&owner, t);
+    assert_eq!(block_lines(&l)[..3], ["UAL5", "270", "CST LQ"]);
+    assert!(texts_of(&l)
+        .iter()
+        .any(|(text, _, colour)| text == "EMRG" && *colour == pal::ALERT));
+    // The tag row above a limited block is the same as above a full one.
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let alerts = [mark(5, AlertState::Unacknowledged, AlertState::None)];
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            alerts: &alerts,
+            ownership: &owner,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(block_lines(&l)[..4], ["CA", "UAL5", "270", "CST LQ"]);
+}
+
+// REQ: OA-DSP-040
+#[test]
+fn ownership_entries_must_be_sorted_by_address() {
+    let bad = [
+        BlockOwnership {
+            address: 9,
+            owner: Ownership::Owned,
+        },
+        BlockOwnership {
+            address: 5,
+            owner: Ownership::Owned,
+        },
+    ];
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &moving()).unwrap();
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    assert!(build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        None,
+        &mut spans,
+        &BlockMarks {
+            ownership: &bad,
+            ..BlockMarks::default()
         },
     )
     .is_err());
